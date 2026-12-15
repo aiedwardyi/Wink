@@ -9,14 +9,14 @@ import { PACKAGED_FILES } from "./proxy-paths.ts";
 import { revertHoldRow, revertHoldText, type RevertHit } from "./revert-index.ts";
 
 // orbit-msg is installed on Windows only (electron/terminal-mailbox.mjs).
-const REPORTS_WIN32 = `A worker's final message reaches this thread as a pane note. Do not poll the
-pane; you are woken when it lands.
+const REPORTS_WIN32 = `A worker can send a pane note. Delivery and wake can fail.
+If a receipt is missing, report unknown. A note does not prove process exit.
 
 - Every card, Claude and Codex included, ends with the line the worker must
   run last: \`orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME> --plain "<sentence>" "<text>"\`.
-  It adds branch, sha, dirty. That line is the guarantee.
+  It adds branch, sha, dirty.
 - A Claude Stop hook or the Codex \`notify\` setting in its spawn command may
-  also fire. They are extras, not the guarantee.`;
+  also fire. They report a turn, not a process exit.`;
 
 const REPORTS_OTHER = `orbit-msg is not installed on this platform, so no report arrives on its own.
 Once a worker goes quiet, terminal_read its pane for the final report its card

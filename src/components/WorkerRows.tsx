@@ -413,7 +413,7 @@ const WorkerCrest = memo(function WorkerCrest({ face, size }: { face?: WorkerFac
 });
 
 /** The side pane's Workers tab: the chat's one worker list. */
-export function WorkerPage({ source, maximized, kept, onClose }: { source: WorkerSource | undefined; maximized: boolean; kept?: boolean; onClose: () => void }) {
+export function WorkerPage({ source, maximized, kept, behind, onClose }: { source: WorkerSource | undefined; maximized: boolean; kept?: boolean; behind?: boolean; onClose: () => void }) {
   const { t } = useI18n();
   const phone = useIsPhone();
   useEffect(() => { trackScreen("workers"); }, []);
@@ -426,7 +426,10 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   const listed = source ? listedFor(source) : [];
   const count = openWorkerCount(listed, source?.livePanes);
   const read = source?.jobs?.read;
-  const jobs = useMemo(() => read ? workerJobs(read()) : [], [read]);
+  const shownJobs = useRef<GroupJob[]>([]);
+  // Behind another tab the page keeps its last rows: a read there converts the whole history on every update.
+  // `behind` is only true while the page is hidden (`data-kept`, ShowPane), so nobody reads those rows.
+  const jobs = useMemo(() => behind ? shownJobs.current : (shownJobs.current = read ? workerJobs(read()) : []), [read, behind]);
   const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
@@ -455,12 +458,12 @@ export interface PeopleRosterPerson { id: string; name: string; role?: string; h
 export interface PeopleRosterBot {
   id: string; name: string; avatar: PeopleRosterAvatar;
   title?: string | null; modelText?: string | null; modelAccent?: string;
-  busy: boolean; unreachablePc?: string; isLead: boolean; listed: boolean;
+  status: "working" | "waiting" | "queued" | "idle"; unreachablePc?: string; isLead: boolean; listed: boolean;
 }
 export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleRosterPerson[]; bots: PeopleRosterBot[] }
 
 type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "title" | "modelSelection" | "pendingModelSelection" | "hidden">;
-type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live">;
+type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live" | "needs" | "queued">;
 
 type RosterInputs = {
   name: string; face?: WorkerFace; leadId?: string;
@@ -470,6 +473,7 @@ type RosterInputs = {
 };
 
 export type PeopleRosterIdentity = RosterInputs & {
+  activeIds?: readonly string[]; waitingIds?: readonly string[]; queuedIds?: readonly string[];
   members?: RosterRoom["bots"]; teamBots?: RosterRoom["bots"]; people?: RosterRoom["people"];
   host?: string; meId?: string; meHost?: boolean; live?: boolean; online?: RosterRoom["online"]; localBots?: readonly { id: string }[];
 };
@@ -480,7 +484,17 @@ function sameRows<T>(a: readonly T[] | undefined, b: readonly T[] | undefined, s
   return a.length === b.length && a.every((row, index) => same(row, b[index]!));
 }
 
-const sameOnline = (a: RosterRoom["online"], b: RosterRoom["online"]) => a === b || Boolean(a && b && a.length === b.length && a.every((id, i) => id === b[i] || b.includes(id)));
+function sameOnline(a: RosterRoom["online"], b: RosterRoom["online"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length === b.length && a.every((id, i) => id === b[i])) return true;
+  // Presence and status depend on membership, regardless of order or repeated IDs.
+  const left = new Set(a);
+  const right = new Set(b);
+  if (left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
+}
 
 const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name === b.name && a.owner === b.owner && a.color === b.color && a.mascotStyle === b.mascotStyle && a.portrait === b.portrait && Boolean(a.hidden) === Boolean(b.hidden));
 
@@ -495,6 +509,7 @@ function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): b
 function sameRosterIdentity(a: PeopleRosterIdentity | undefined, b: PeopleRosterIdentity | undefined): boolean {
   if (a === b) return true;
   if (!a || !b || a.name !== b.name || a.face !== b.face || a.leadId !== b.leadId || a.host !== b.host || a.meId !== b.meId || a.meHost !== b.meHost || a.t !== b.t) return false;
+  if (!sameOnline(a.activeIds, b.activeIds) || !sameOnline(a.waitingIds, b.waitingIds) || !sameOnline(a.queuedIds, b.queuedIds)) return false;
   if (a.live !== b.live || !sameOnline(a.online, b.online) || !sameRows(a.localBots, b.localBots, (left, right) => left.id === right.id)) return false;
   if (!sameRows(a.members, b.members, sameMember) || !sameRows(a.teamBots, b.teamBots, sameMember)) return false;
   if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name)) return false;
@@ -522,7 +537,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
     ...(room.me.host ? [] : [{ id: "host", name: room.host, role: t("teamRoom.host"), here: room.live === true }]),
     ...room.people.filter((person) => person.id !== room.me.id).map((person) => ({ id: person.id, name: person.name, role: undefined, here: online.has(person.id) })),
   ];
-  const bots: PeopleRosterBot[] = room.bots.map((bot) => {
+  const bots = room.bots.map<PeopleRosterBot>((bot) => {
     const known = directory.find((candidate) => candidate.id === bot.id);
     const face = known ?? bot;
     // Same text BotModelLine shows, resolved here: the tab must not subscribe to the store.
@@ -536,7 +551,8 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
       modelText: label && compactSidebarModelLabel(label),
       modelAccent: label && engine ? modelFamilyAccent(engine.driverKind) : undefined,
       unreachablePc: roomBotReachable(bot, room) ? undefined : roomBotPc(bot, room) ?? "",
-      busy: working.has(bot.id), isLead: bot.id === input.leadId, listed: Boolean(known),
+      status: room.needs?.has(bot.id) ? "waiting" : working.has(bot.id) ? "working" : room.queued?.includes(bot.id) ? "queued" : "idle",
+      isLead: bot.id === input.leadId, listed: Boolean(known),
     };
   }).sort((a, b) => Number(b.isLead) - Number(a.isLead));
   return { name: input.name, face: input.face, people, bots };
@@ -591,7 +607,8 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
               </span>
               {bot.unreachablePc !== undefined
                 ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
-                : <WorkerStatus state={bot.busy ? "working" : "ended"} label={bot.busy ? undefined : t("show.idle")} />}
+                : bot.status === "idle" ? <WorkerStatus state="ended" label={t("show.idle")} />
+                : <WorkerStatus state={JOB_MARK[bot.status]} label={t(JOB_LABEL[bot.status])} />}
             </div>
           </li>
         ))}
@@ -606,7 +623,7 @@ const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", wait
 /** A group's bot jobs: a tap lands on the ask, or on a finished job's answer. A live row names no ask, so it has no tap. */
 function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: (messageId: string) => void; onClose: () => void }) {
   const { t } = useI18n();
-  const ticking = jobs.some((job) => job.state === "working");
+  const ticking = jobs.some((job) => job.state === "working" || job.state === "unreachable");
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!ticking) return;
@@ -617,6 +634,23 @@ function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: 
   return (
     <ul data-group-jobs className="min-h-0 shrink-0 overflow-y-auto">
       {jobs.map((job) => {
+        if (job.id.startsWith("helper:")) {
+          const time = new Date(job.since);
+          return (
+            <li key={job.id}>
+              <div data-group-job={job.id} data-job-state={job.state} className={cn(ENTRY_CLASS, "px-3")}>
+                <WorkerMark provider={null} />
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="break-words font-medium text-ink">{job.bot} · {job.id.slice(7)}</span>
+                  <span data-job-meta className="break-words text-[12.5px] text-ink-secondary">
+                    {job.pc} · <time dateTime={time.toISOString()}>{time.toLocaleString()}</time>
+                  </span>
+                </span>
+                <WorkerStatus state={job.state === "unreachable" ? "ended" : JOB_MARK[job.state]} label={t(job.state === "unreachable" ? "groupJobs.unknown" : JOB_LABEL[job.state])} />
+              </div>
+            </li>
+          );
+        }
         const target = job.askId && (job.state === "done" && job.answerId ? job.answerId : job.askId);
         const minutes = Math.max(0, Math.floor((now - job.since) / 60_000));
         const meta = [

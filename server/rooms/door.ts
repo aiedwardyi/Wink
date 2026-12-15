@@ -3,12 +3,16 @@
 // frozen in the door protocol; the guest key opens nothing else.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { z } from "zod";
 
 import { askStates, isOpenRequest } from "../../shared/open-question.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
 import { toolStep } from "../../shared/tool-step.ts";
 import { RateLimiter, rateKey } from "../phone-auth.ts";
 import { parseSendId } from "../send-idempotency.ts";
+import { helperJobs, type RoomSeat } from "../helper-jobs.ts";
+import type { HelperStatus } from "../../shared/helper-job.ts";
+import { roomsDatabase } from "./db.ts";
 import type { Message, Store } from "../store.ts";
 import { revalidatePersonAsks, type HostedGroup } from "./asks.ts";
 import { committedAs, committedRoomText, noticeText, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
@@ -16,6 +20,7 @@ import {
   anyDoorStreams,
   broadcastDoorReactions,
   broadcastDoorStatus,
+  statusFrames,
   compatibleDoorEntry,
   doorEntry,
   doorStreamCount,
@@ -91,6 +96,7 @@ let door: {
   snapshots: RateLimiter;
   connects: RateLimiter;
   names: RateLimiter;
+  helperUpdates: RateLimiter;
   reacts: RateLimiter;
   notices: RateLimiter;
   looks: RateLimiter;
@@ -116,6 +122,8 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     snapshots: new RateLimiter(30, MINUTE, now),
     connects: new RateLimiter(10, MINUTE, now),
     names: new RateLimiter(10, MINUTE, now),
+    // Each helper sends two pulses a minute, plus reservations, starts and exits.
+    helperUpdates: new RateLimiter(1_200, MINUTE, now),
     reacts: new RateLimiter(60, MINUTE, now),
     notices: new RateLimiter(10, MINUTE, now),
     looks: new RateLimiter(20, MINUTE, now),
@@ -160,7 +168,47 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
 }
 
 /** Which bots answer now, on the host's PC or a teammate's, who has the room open, and which host bots wait on a person. */
-function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: string[]; waiting?: string[] } {
+const registries = new WeakMap<ReturnType<typeof roomsDatabase>, ReturnType<typeof helperJobs>>();
+
+export function roomHelpers() {
+  const db = roomsDatabase();
+  let registry = registries.get(db);
+  if (!registry) {
+    registry = helperJobs(db, {
+      member: (room, person) => !!doorGroup(room) && (person === "host" || roomPeople(room, true).some(p => p.id === person)),
+      owns: (room, person, bot) => person === "host"
+        ? !!doorGroup(room)?.memberIds.includes(bot) && !!door?.deps.store.bot(bot)
+        : teamBot(room, bot)?.owner === person,
+    });
+    registries.set(db, registry);
+  }
+  return registry;
+}
+
+let expiry: ReturnType<typeof setTimeout> | undefined;
+export function helperReceipt(bot: string, pane: string, run: string, event: "start" | "pulse" | "exit", code?: number, origin?: RoomSeat) {
+  const jobs = roomHelpers();
+  const room = jobs.receipt(bot, pane, run, event, code, origin);
+  if (!room) return false;
+  pushRoomStatus(room);
+  if (!expiry && event !== "exit") {
+    const check = () => {
+      expiry = undefined;
+      for (const id of jobs.expire()) pushRoomStatus(id);
+      if (jobs.active()) expiry = setTimeout(check, 30_000).unref();
+    };
+    expiry = setTimeout(check, 30_000).unref();
+  }
+  return true;
+}
+
+export function sharedHelpers(roomId: string, botId?: string, lookup?: string): HelperStatus[] {
+  if (!doorGroup(roomId)) return [];
+  const seat: RoomSeat = { roomId, personId: "host", ...(botId ? { botId } : {}) };
+  return roomHelpers().read(seat, lookup);
+}
+
+function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: string[]; waiting?: string[]; helpers?: HelperStatus[] } {
   const roomId = group.hosted.roomId;
   const last = door!.status.get(roomId)?.speaking;
   const busy = group.busyBotId && group.memberIds.includes(group.busyBotId) ? group.busyBotId : undefined;
@@ -168,7 +216,8 @@ function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: strin
   const speaking = busy ? { id: busy, since: last?.id === busy ? last.since : Date.now(), ...busyTurn(group, busy, messages) } : undefined;
   const open = [...askStates(messages)].flatMap(([card, ask]) => (ask.state === "waiting" ? [card] : [])).concat(messages.filter(isOpenRequest));
   const waiting = [...new Set(open.flatMap((message) => (message.from && group.memberIds.includes(message.from.botId) ? [message.from.botId] : [])))];
-  return { working: [...(speaking ? [speaking] : []), ...teamBotsWorking(roomId)], online: onlinePeople(roomId), ...(waiting.length ? { waiting } : {}) };
+  const helpers = sharedHelpers(roomId);
+  return { working: [...(speaking ? [speaking] : []), ...teamBotsWorking(roomId)], online: onlinePeople(roomId), ...(waiting.length ? { waiting } : {}), ...(helpers.length ? { helpers } : {}) };
 }
 
 /** Whose ask the host's busy bot answers, and the step it is on: the host's own step line, as a fixed word. */
@@ -182,13 +231,13 @@ function busyTurn(group: HostedGroup, busy: string, messages: readonly Message[]
   return { ...(asker ? { asker } : {}), ...(step ? { step } : {}) };
 }
 
-function pushRoomStatus(roomId: string): void {
+export function pushRoomStatus(roomId: string): void {
   const group = door && doorGroup(roomId);
   if (!group) return;
   const status = roomStatus(group);
   const last = door!.status.get(roomId);
   const sent = JSON.stringify(status);
-  const host = JSON.stringify([teamBotsWorking(roomId), status.online]);
+  const host = JSON.stringify([teamBotsWorking(roomId), status.online, ...(status.helpers ? [status.helpers] : [])]);
   door!.status.set(roomId, { sent, host, speaking: status.working[0]?.id === group.busyBotId ? status.working[0] : undefined });
   if (last?.sent !== sent) broadcastDoorStatus(roomId, status);
   // the host's own views read teammates' bots and who is on from the group frame
@@ -387,12 +436,45 @@ async function botLook(req: IncomingMessage, res: ServerResponse, roomId: string
 }
 
 /** A teammate's PC says which of its own bots answer now. */
+const helperId = z.string().regex(/^[\w-]{1,128}$/);
+const helperUpdate = z.union([
+  z.object({ botId: helperId, lookup: helperId }).strict(),
+  z.object({ botId: helperId, jobId: helperId, release: z.string().uuid() }).strict(),
+  z.object({ botId: helperId, jobId: helperId, pc: z.string().min(1).max(80), after: helperId.optional() }).strict(),
+  z.object({ botId: helperId, run: z.string().uuid(), pane: z.string().regex(/^[a-f0-9]{64}$/), event: z.enum(["start", "pulse", "exit"]), code: z.number().int().optional() }).strict(),
+]);
+
 async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
-  if (!door!.statuses.take(person.id)) return send(res, 429, { error: "rate-limited" });
   const body = await readJson(req, JOIN_BODY_BYTES);
   if (!body.ok) return bodyError(res, body.status);
+  const helper = record(body.value)?.helper;
+  const budget = helper === undefined ? door!.statuses : door!.helperUpdates;
+  if (!budget.take(person.id)) return send(res, 429, { error: "rate-limited" });
   const still = guestByKey(bearerOf(req) ?? "");
   if (!doorGroup(roomId) || still?.roomId !== roomId || still.person.id !== person.id) return send(res, 401, { error: "unauthorized" });
+  if (helper !== undefined) {
+    const parsed = helperUpdate.safeParse(helper);
+    if (!parsed.success) return send(res, 400, { error: "bad request" });
+    const update = parsed.data;
+    if (teamBot(roomId, update.botId)?.owner !== person.id) return send(res, 403, { error: "forbidden" });
+    const owner = { roomId, personId: person.id, botId: update.botId };
+    if ("lookup" in update) return send(res, 200, { helpers: roomHelpers().read(owner, update.lookup) });
+    if ("event" in update) {
+      const ok = helperReceipt(update.botId, update.pane, update.run, update.event, update.code, owner);
+      return send(res, ok ? 200 : 403, { ok });
+    }
+    const jobs = roomHelpers();
+    if ("release" in update) {
+      if (!jobs.release(owner, update.jobId, update.release)) return send(res, 409, { error: "job conflict" });
+      pushRoomStatus(roomId);
+      return send(res, 200, { ok: true });
+    }
+    if (!jobs.reserve(owner, update.jobId, update.pc, update.after)) return send(res, 409, { error: "job conflict" });
+    const run = globalThis.crypto.randomUUID();
+    const claimed = jobs.take(owner, update.jobId, run);
+    pushRoomStatus(roomId);
+    return send(res, 200, claimed ? { run } : { helpers: jobs.read(owner, update.jobId) });
+  }
   const working = record(body.value)?.working;
   if (!Array.isArray(working) || working.length > 50 || !working.every((id) => typeof id === "string")) return send(res, 400, { error: "bad request" });
   setTeamBotsWorking(roomId, person.id, working.filter((id) => /^[\w-]{1,64}$/.test(id) && teamBot(roomId, id)?.owner === person.id));
@@ -663,7 +745,7 @@ async function stream(res: ServerResponse, url: URL, group: HostedGroup, person:
   const open = openDoorStream(roomId, person.id, res, url.searchParams.get("with") === "bots", largeFiles, media);
   // a stream that changed who is online already holds the status frame its opening sent
   const told = open.buffer?.some((frame) => frame.kind === "status");
-  const frames: DoorFrame[] = [{ kind: "state", state }, ...(told ? [] : [{ kind: "status" as const, ...roomStatus(group) }]), ...reactionFrames(group)];
+  const frames: DoorFrame[] = [{ kind: "state", state }, ...(told ? [] : statusFrames(roomStatus(group))), ...reactionFrames(group)];
   // A teammate who was away missed the deletions sent live.
   const seen = url.searchParams.get("deleted") ?? "";
   const deleted = deletedRoomFiles(roomId, /^\d{1,15}$/.test(seen) ? Number(seen) : 0);
