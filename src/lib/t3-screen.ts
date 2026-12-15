@@ -38,6 +38,7 @@ const palette = {
 export function themeScreen(doc: Document) {
   const source = getComputedStyle(document.documentElement);
   const root = doc.documentElement;
+  root.dataset.skin = document.documentElement.dataset.skin ?? "";
   root.classList.toggle("dark", source.colorScheme === "dark");
   root.style.colorScheme = source.colorScheme;
   for (const [token, color] of Object.entries(palette)) {
