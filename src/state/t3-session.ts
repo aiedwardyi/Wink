@@ -23,7 +23,7 @@ function update(rows: Message[], message: Message) {
   return index < 0 ? [...rows, message] : rows.with(index, message);
 }
 
-export function useT3Session(id: string) {
+export function useT3Session(id: string, threadId: string) {
   const base = "bots/" + encodeURIComponent(id);
   const [bot, setBot] = useState<Bot>();
   const [instances, setInstances] = useState<InstanceInfo[]>([]);
@@ -36,7 +36,7 @@ export function useT3Session(id: string) {
   const busy = useRef(false);
   const thread = useRef("");
   const delivered = useRef(new Set<string>());
-  const key = "wink.t3.composer." + id;
+  const key = "wink.t3.composer." + id + "." + threadId;
   const [draft, setDraft] = useState(() => {
     try { return JSON.parse(sessionStorage.getItem(key) ?? "null") ?? { text: "", seen: [] }; }
     catch { return { text: "", seen: [] }; }
