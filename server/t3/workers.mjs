@@ -8,7 +8,7 @@ const notification = item => item.type === "notification" && item.status === "co
   (["delegated_task", "subagent"].includes(item.source?.kind) ||
    (item.source?.kind === "background_task" && item.source.work === "subagent"));
 
-export function createWorkers(botId, threadId, publish) {
+export function createWorkers(botId, threadId, publish, onItems) {
   let attached;
   function attach(projection, scope) {
     if (attached === projection || scope.threadId !== threadId) return;
@@ -78,6 +78,7 @@ export function createWorkers(botId, threadId, publish) {
     }
 
     projection.watchWorkers(frames => {
+      onItems?.(frames, projection);
       const changed = new Set();
       for (const frame of frames) {
         if (frame.kind === "snapshot") {

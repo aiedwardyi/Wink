@@ -106,5 +106,7 @@ export function history(root: string) {
     return rows();
   }
   return { record, recover, message, react, selection: () => read("selection"),
+    trackNative: (id: string) => put.run("native:" + id, "true"),
+    isNative: (id: string) => read("native:" + id) === true,
     select: (choice: object) => put.run("selection", JSON.stringify(choice)), close: () => db.close() };
 }

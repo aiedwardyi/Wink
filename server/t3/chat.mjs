@@ -9,6 +9,8 @@ import { createPager } from "../../lab/t3/chat/paging.ts";
 import { chatFolder, history } from "./history.ts";
 import { createWorkers } from "./workers.mjs";
 import { promptWithReply } from "../replies.ts";
+import { createContext } from "../../lab/t3/live/context.mjs";
+import { nativeTurns } from "./screen-turns.mjs";
 
 export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
   const { instances } = host;
@@ -17,7 +19,8 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
   mkdirSync(folder, { recursive: true });
   const store = history(folder);
   let runtime, connection, chat;
-  const workers = createWorkers(botId, threadId, row => chat.worker(row));
+  const native = nativeTurns(store, row => chat.worker(row));
+  const workers = createWorkers(botId, threadId, row => chat.worker(row), native.observe);
   function attach(scope, projection) {
     tools.bind(scope.t3ThreadId, botId, threadId);
     workers.attach(projection, scope);
@@ -52,7 +55,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
   }
   try {
     const source = copiedHistory?.(threadId);
-    connection = createConnection({
+    const options = {
       root, draftParent: dirname(root), identity: { botId, threadId }, instances, selection: selection(),
       route: host.route, usageLimit: host.usageLimit,
       session: { ownerId: "owner", actorId: "owner", sessionId: "wink" },
@@ -78,7 +81,9 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
         } });
         return runtime;
       },
-    });
+    };
+    connection = createConnection(options);
+    const persona = createContext(options);
     const { chatOptions, openRuntime } = connection;
     const profile = () => {
       const { name, title, description, color } = lookup(botId) ?? bot;
@@ -100,10 +105,22 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
     const pager = createPager();
     return {
       ...chat, ...chatOptions.handlers, pager, close,
-      screen() {
+      async screen() {
         current();
         const { instanceId, model, effort } = chat.snapshot().bots[0].modelSelection;
-        return runtime.resume(threadId, { instanceId: host.route({ engine: instanceId, model }), model, effort });
+        const scope = await runtime.resume(threadId, { instanceId: host.route({ engine: instanceId, model }), model, effort });
+        return { ...scope, host, current, async prepare(payload) {
+          const choice = payload.modelSelection;
+          if (choice) {
+            const engine = host.providers.find(row => row.instanceId === choice.instanceId)?.driverKind === "claudeAgent"
+              ? "claudeAgent" : choice.instanceId;
+            choice.instanceId = host.route({ engine, model: choice.model });
+          }
+          if (!["message.dispatch", "queued-run.edit"].includes(payload.type)) return;
+          const { instructions, text } = await persona({ botId, threadId, ownerId: "owner", actorId: "owner", text: payload.text });
+          payload.text = (await options.prepareProvider(instructions, text)).text;
+          native.track(payload);
+        } };
       },
       react(messageId, emoji, by) {
         const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);
