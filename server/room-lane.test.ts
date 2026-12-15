@@ -15,6 +15,18 @@ describe("room lanes", () => {
     expect(lanes.claim("c", "room-3")).toBe(true);
   });
 
+  it("holds live room transcripts through Stop until settlement", () => {
+    const lanes = createRoomLanes();
+    lanes.claim("a", "room-1");
+    lanes.claim("b", "room-2");
+    lanes.release("a", "room-1", true);
+    expect([...lanes.threads()]).toEqual(["room-1", "room-2"]);
+    lanes.settle("room-1");
+    expect([...lanes.threads()]).toEqual(["room-2"]);
+    lanes.release("b", "room-2");
+    expect([...lanes.threads()]).toEqual([]);
+  });
+
   it("forgets a released lane so a later turn on its room is not a lane turn", () => {
     const lanes = createRoomLanes();
     lanes.claim("a", "room-1");

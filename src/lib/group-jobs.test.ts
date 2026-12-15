@@ -369,7 +369,7 @@ describe("the Workers tab over the frames the server sent", () => {
       store, group, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
       stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" },
       summaryBuild: { onSettled() {} },
-      groupSpeakers: new Map(), activeVpsThreads: new Map(), stopScreenPoller: () => {}, roomLanes: { thread: () => undefined },
+      groupSpeakers: new Map(), activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false,
     };
     const run = (body: string) => new Function(...Object.keys(deps), `{${body}}`)(...Object.values(deps));
     (deps.unreadTurns as ReturnType<typeof turnUnread>).start("t1", "turn-1", store.rowMark());

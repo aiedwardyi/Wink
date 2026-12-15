@@ -357,7 +357,7 @@ describe("turn completion disposition after stop", () => {
     expect(start).toBeGreaterThan(-1);
     expect(claimed).toBeGreaterThan(start);
     expect(indexSource.slice(start, claimed)).not.toContain('kind: "turn.dispatch"');
-    const busy = indexSource.indexOf("if (bot.busy) throw busyRejection", claimed);
+    const busy = indexSource.indexOf("if (bot.busy && !lane) throw busyRejection", claimed);
     const dispatch = indexSource.indexOf('kind: "turn.dispatch"', claimed);
     expect(busy).toBeGreaterThan(claimed);
     expect(dispatch).toBeGreaterThan(busy);
@@ -399,7 +399,7 @@ describe("turn completion disposition after stop", () => {
 
   it("settles the staged record on every early return before the dispatch", () => {
     const staged = indexSource.indexOf("persistTaskPacket(packet, { staged: true });");
-    const early = indexSource.slice(staged, indexSource.indexOf("const releaseStarting = takeStartingHold(bot.id);", staged));
+    const early = indexSource.slice(staged, indexSource.indexOf("const releaseStarting = takeStartingHold(turnKey);", staged));
     const exits = early.split("logSummaryWait();").slice(1);
     expect(exits).toHaveLength(6);
     for (const exit of exits) expect(exit.trimStart()).toMatch(/^store\.settleTaskPacket\(threadId\);/);

@@ -15,6 +15,9 @@ export function createRoomLanes(max = MAX_ROOM_LANES) {
   return {
     /** The room thread this bot's lane is working on, if any. */
     thread: (botId: string) => lanes.get(botId)?.threadId,
+    *threads() {
+      for (const lane of lanes.values()) yield lane.threadId;
+    },
     free: (botId: string) => !lanes.has(botId) && !full(),
     claim(botId: string, threadId: string): boolean {
       if (lanes.has(botId) || full()) return false;

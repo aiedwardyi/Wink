@@ -225,6 +225,23 @@ describe("foldContinuationStart", () => {
     expect(disowned).toEqual([]);
   });
 
+  it("owns a room lane's turn beside the bot's own turn, busy or idle", () => {
+    // a room's task thread belongs to the bot, like its own chat
+    const onLane = (deps: ContinuationDeps, bot: BotRecord): ContinuationDeps => ({
+      ...deps, botByThread: () => bot, lane: (_botId, threadId) => threadId === "room-task",
+    });
+    const working = { ...fakeBot(true), activeThreadId: "thread-b" };
+    const busy = rig(working);
+    expect(foldContinuationStart({ threadId: "room-task", turnId: "turn-lane" }, onLane(busy.deps, working))).toBe("owned");
+    expect(busy.disowned).toEqual([]);
+    expect(working.activeThreadId).toBe("thread-b");
+    const idle = fakeBot();
+    const free = rig(idle);
+    expect(foldContinuationStart({ threadId: "room-task", turnId: "turn-lane" }, onLane(free.deps, idle))).toBe("owned");
+    expect(idle.busy).toBeFalsy();
+    expect(free.watchdog.watching("room-task")).toBe(false);
+  });
+
   it("disowns a continuation while the bot works another thread or holds a claim", () => {
     const busyElsewhere = { ...fakeBot(true), activeThreadId: "thread-b" };
     const first = rig(busyElsewhere);
@@ -287,7 +304,7 @@ describe("joinRunningTurn", () => {
   function joining(live: Pick<ProviderInstance, "instanceId" | "driverKind"> & { adapter: Pick<ProviderAdapter, "hasSession" | "steer" | "capabilities"> }, turnId: string, threadId = turn.threadId) {
     const workerTurns = createWorkerTurns();
     const scope = {
-      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, joinRunningTurn, turnStartedByUser,
+      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, joinRunningTurn, turnStartedByUser, lane: false,
       folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(),
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
       opts: { sendId: "send", commsDepth: 0 }, isUnattended: () => false, isSendCancelled: () => false,
@@ -364,6 +381,13 @@ describe("joinRunningTurn", () => {
     expect(scope.disownedTurnIds.has("held")).toBe(true);
     expect(scope.turnRegistry.started).not.toHaveBeenCalled();
     expect(scope.limitWaits.bind).not.toHaveBeenCalled();
+  });
+
+  it("leaves the bot's own worker capture alone on a room lane dispatch", async () => {
+    const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter: engine(true).adapter }, "held");
+    scope.lane = true;
+    await runJoin(scope);
+    expect(scope.workerTurns.activeThread("bot")).toBeUndefined();
   });
 
   it.each(["ask", "unattended", "peer", "read-only"])("preserves %s restrictions on a joined dispatch", async mode => {
