@@ -238,7 +238,7 @@ const privateLaunchInGroup=async()=>{
   if(path==='/api/bots?messages=200')return reply({bots:[bot],groups:[groupA]})
   if(path==='/api/config')return reply({features:{terminalHost:true}})
   if(path==='/api/terminal/pane-counts')return reply({panes:{[bot.id]:[label]}})
-  if(path===session)return reply({panes:[{sessionId,label,main:false,exited:false}]})
+  if(path===session)return reply({panes:[{sessionId,label,main:false,exited:false,workerActivity:{state:'working',at:Date.now()}}]})
  }})
  await sendFrame({kind:'hello',resumed:false,cursor:'c0'})
  await select(bot.id)
