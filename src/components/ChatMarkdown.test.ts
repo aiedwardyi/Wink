@@ -191,6 +191,14 @@ describe("ChatMarkdown code highlight on remount", () => {
   });
 });
 
+describe("ChatMarkdown numbered lists", () => {
+  it("keeps the typed number when a list starts partway", () => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text: "1. one\n2. two\n\n**Next**\n\n11. eleven\n12. twelve" }));
+    expect([...host.querySelectorAll("ol")].map((list) => list.start)).toEqual([1, 11]);
+  });
+});
+
 describe("ChatMarkdown paragraphs", () => {
   it.each([
     ["English loose list", "1. First step\n\n   More detail.\n\n2. Second step"],
