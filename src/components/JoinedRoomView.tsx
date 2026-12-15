@@ -95,13 +95,13 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const firstLook = status === null && !meHost && myWorks !== undefined && !entries?.some((entry) => roomAuthorIsMine(entry.author, room?.me));
   const myTurns = (status === null ? myBots ?? [] : []).map((bot) => {
     const listed = teamBots?.find((candidate) => candidate.id === bot.id);
-    return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle };
+    return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle, portrait: listed?.portrait };
   });
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
   const others = (status === null ? room?.working ?? [] : []).flatMap((work, at, all) => {
     const bot = all.findIndex((each) => each.id === work.id) === at ? bots?.find((candidate) => candidate.id === work.id) : undefined;
     const asker = work.asker === undefined ? undefined : roomByName(work.asker, { me: room?.me, host, people, hostSeats });
-    return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, label: workingLine(bot.name, asker, work.step) }] : [];
+    return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, portrait: bot.portrait, label: workingLine(bot.name, asker, work.step) }] : [];
   });
   const chain = status === null ? room?.botChain : undefined;
   const jumpRef = useRef<((id: string) => void) | null>(null);
@@ -197,7 +197,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         presence={myTurns.map((bot) => (
           <TurnPresence
             key={bot.id}
-            avatar={<RoomBotAvatar bot={state.bots.find((local) => local.id === bot.botId) ?? { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle }} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
+            avatar={<RoomBotAvatar bot={state.bots.find((local) => local.id === bot.botId) ?? { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, portrait: bot.portrait }} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
             visible={Boolean(bot.working)}
             label={t("teamRoom.botWorking", { name: bot.name })}
             since={bot.since}

@@ -163,7 +163,7 @@ it("does not record a failed or no-op Main change", async () => {
 });
 
 it("tracks room and continuation turns on their captured accounts", async () => {
-  const oneToOne = section("      accountNote.commit();\n      markPaneMailRead", "\n      if (currentTurnEpoch(bot.id) !== epoch) return;");
+  const oneToOne = section("      accountNote.commit();\n      markPaneMailRead", "\n      if (currentTurnEpoch(turnKey) !== epoch) return;");
   const room = section("        accountNote.commit();\n        releaseStarting();", "\n      })\n      .catch((err) => {");
   for (const block of [oneToOne, room]) expect(block).toContain("boardTurnStarted(bot.id, threadId, started.turnId);");
   const settle = section("  if (event.turnId) {\n    if (settleMail(", "\n  drainQueuedSends();");
@@ -223,10 +223,10 @@ it("settles a stalled board turn when the watchdog releases it", async () => {
 it("holds a starting turn's account until it is accepted", async () => {
   const helpers = section("const startingHolds = new Map", "\n\n");
   const turn = section("async function startClaimedTurn(", "\n  return startedTurn(userMessage);\n}");
-  const hold = section("  startingHolds.set(bot.id, accountRuntime.holdStarting(instanceId", "\n", turn);
+  const hold = section("  startingHolds.set(turnKey, accountRuntime.holdStarting(instanceId", "\n", turn);
   expect(turn.indexOf(hold)).toBeGreaterThan(turn.indexOf("  const instanceId = instance.instanceId;"));
   expect(turn.indexOf(hold)).toBeLessThan(turn.indexOf("await summaryBuild.settle("));
-  const take = turn.indexOf("    const releaseStarting = takeStartingHold(bot.id);");
+  const take = turn.indexOf("    const releaseStarting = takeStartingHold(turnKey);");
   expect(take).toBeGreaterThan(turn.indexOf("  void (async () => {"));
   expect(take).toBeLessThan(turn.indexOf("await ", turn.indexOf("  void (async () => {")));
   expect(section("    } finally {\n      releaseStarting();", "\n  })()", turn)).toBeTruthy();
@@ -243,7 +243,7 @@ it("holds a starting turn's account until it is accepted", async () => {
     ${helpers}
     const steps = [];
     ${hold}
-    const releaseStarting = takeStartingHold(bot.id);
+    const releaseStarting = takeStartingHold(turnKey);
     takeStartingHold(bot.id)();
     steps.push(["claim released", held.size]);
     try { await dispatch(); steps.push(["accepted", held.size]); } catch { steps.push(["refused", held.size]); } finally { releaseStarting(); }
@@ -252,7 +252,7 @@ it("holds a starting turn's account until it is accepted", async () => {
     takeStartingHold(bot.id)();
     steps.push(["early exit", held.size]);
     return steps;`);
-  const scope = (dispatch: () => Promise<unknown>) => ({ accountRuntime, held, dispatch, bot: { id: "atlas" }, instanceId: "acct_studio", instance: { account: { generation: 3 } } });
+  const scope = (dispatch: () => Promise<unknown>) => ({ accountRuntime, held, dispatch, bot: { id: "atlas" }, turnKey: "atlas", instanceId: "acct_studio", instance: { account: { generation: 3 } } });
   expect(await run(scope(async () => ({ turnId: "t" })))).toEqual([["claim released", 1], ["accepted", 1], ["settled", 0], ["early exit", 0]]);
   expect(await run(scope(() => Promise.reject(new Error("provider unavailable"))))).toEqual([["claim released", 1], ["refused", 1], ["settled", 0], ["early exit", 0]]);
 });

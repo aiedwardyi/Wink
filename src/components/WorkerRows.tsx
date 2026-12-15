@@ -432,7 +432,7 @@ export function WorkerPage({ source, maximized, kept, behind, onClose }: { sourc
   );
 }
 
-export interface PeopleRosterAvatar { name: string; color?: string | null; mascotStyle?: string | null; avatarUrl?: string | null; avatarCrop?: BotAvatarCrop | null }
+export interface PeopleRosterAvatar { name: string; color?: string | null; mascotStyle?: string | null; avatarUrl?: string | null; avatarCrop?: BotAvatarCrop | null; portrait?: string }
 export interface PeopleRosterPerson { id: string; name: string; role?: string; here: boolean }
 export interface PeopleRosterBot {
   id: string; name: string; avatar: PeopleRosterAvatar;
@@ -475,7 +475,7 @@ function sameOnline(a: RosterRoom["online"], b: RosterRoom["online"]): boolean {
   return true;
 }
 
-const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name === b.name && a.owner === b.owner && a.color === b.color && a.mascotStyle === b.mascotStyle && Boolean(a.hidden) === Boolean(b.hidden));
+const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name === b.name && a.owner === b.owner && a.color === b.color && a.mascotStyle === b.mascotStyle && a.portrait === b.portrait && Boolean(a.hidden) === Boolean(b.hidden));
 
 function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): boolean {
   if (a === b) return true;
@@ -525,7 +525,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
     const label = shown && engine ? modelChipText({ instance: engine, model: shown.model, effort: shown.effort }, t) : null;
     return {
       id: bot.id, name: bot.name,
-      avatar: { name: face.name, color: face.color ?? null, mascotStyle: face.mascotStyle ?? null, avatarUrl: known?.avatarUrl ?? null, avatarCrop: known?.avatarCrop ?? null },
+      avatar: { name: face.name, color: face.color ?? null, mascotStyle: face.mascotStyle ?? null, avatarUrl: known?.avatarUrl ?? null, avatarCrop: known?.avatarCrop ?? null, ...(!known && bot.portrait ? { portrait: bot.portrait } : {}) },
       title: known?.title ?? null,
       modelText: label && compactSidebarModelLabel(label),
       modelAccent: label && engine ? modelFamilyAccent(engine.driverKind) : undefined,

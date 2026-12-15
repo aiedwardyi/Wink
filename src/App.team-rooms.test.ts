@@ -658,8 +658,9 @@ describe("Team rooms for the host", () => {
     await type($("main textarea"), "@Ed");
     expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent?.trim())).toEqual(["EdwardPerson"]);
     const details = await openDetails();
-    const people = details.querySelectorAll('[data-room-details-section="people"] li');
+    const people = [...details.querySelectorAll('[data-room-details-section="people"] li')].filter((row) => !row.querySelector("[data-group-invite]"));
     expect(people).toHaveLength(2);
+    expect(details.querySelector('[data-room-details-section="people"] [data-group-invite]') !== null).toBe(owner);
     expect(people[0]?.textContent).toContain("Edward");
     expect(people[0]?.firstElementChild?.textContent).toBe("E");
   });

@@ -2,6 +2,22 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.334] - 2026-12-15
+
+### Fixed
+- Chats open at the newest message again, with earlier messages ready to scroll.
+- Long chats with many worker notes stay responsive, and earlier messages load faster.
+- Chats no longer flicker or turn unread when a worker changes status.
+- Bots in a group answer in order while they are busy, and attachments can be stopped.
+- Group mentions, choices and stopped replies go to the right place.
+- First setup picks a working AI and signs in more reliably on Windows.
+- A bot's files and previews refresh when the files change.
+- Pins and section moves stay put in groups you joined.
+
+### Changed
+- The side pane does less work when it opens or changes.
+- The Model Index is easier to read, and Quick scores match the effort you pick.
+
 ## [1.0.333] - 2026-12-14
 
 ### Fixed

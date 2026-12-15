@@ -1172,9 +1172,12 @@ describe("ChatView transcript window", () => {
       expect(button(host, "Jump to latest")).toBeUndefined();
       expect(host.textContent).toContain("row 130;");
 
+      // a hidden tool step adds no row on screen, so the window keeps its size until the reply lands
       await render({ ...botA, messages: [...messages, tool(0)] });
-      expect(host.textContent).not.toContain("row 249;");
-      expect(host.textContent).toContain("row 250;");
+      expect(host.textContent).toContain("row 130;");
+      await render({ ...botA, messages: [...messages, tool(0), userMsg("m370", "row 370;")] });
+      expect(host.textContent).not.toContain("row 250;");
+      expect(host.textContent).toContain("row 251;");
       expect(button(host, "Show earlier messages")).toBeDefined();
     } finally {
       await unmount();

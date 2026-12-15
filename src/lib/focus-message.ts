@@ -7,7 +7,6 @@ import { api, useStore, type Action } from "@/state/store";
 import { findCurrentId, findRowSelector, revealFindMatch, subscribeFindCurrent } from "@/lib/chat-find";
 import { groupTaskTicket, showGroupTask } from "@/lib/group-archive";
 import type { SearchHit } from "@/lib/search-hit";
-import { restoreTranscriptAnchor, transcriptAnchorRow, type TranscriptAnchor } from "@/lib/bottom-follow";
 
 interface SearchOwner {
   id: string;
@@ -45,13 +44,10 @@ export function scrollElementIntoContainer(
 export function landInTranscript(
   scroller: HTMLElement,
   wrapper: Element,
-  target: Element | Range | TranscriptAnchor,
+  target: Element | Range,
   frame: (run: () => void) => number = requestAnimationFrame,
 ): () => void {
-  const align = () => {
-    if ("attribute" in target) restoreTranscriptAnchor(scroller, target);
-    else scrollElementIntoContainer(scroller, target);
-  };
+  const align = () => scrollElementIntoContainer(scroller, target);
   const near = [wrapper];
   for (let row = wrapper.previousElementSibling, n = 0; row && n < LANDING_ROWS; row = row.previousElementSibling, n++) near.push(row);
   for (let row = wrapper.nextElementSibling, n = 0; row && n < LANDING_ROWS; row = row.nextElementSibling, n++) near.push(row);
@@ -161,16 +157,7 @@ export function useFocusMessage(threadId: string, ready: boolean) {
         return;
       }
       const scroller = target.closest("[data-orbit-transcript]");
-      const anchor = focus.scrollAnchor;
-      if (anchor && scroller instanceof HTMLElement) {
-        const row = transcriptAnchorRow(scroller, anchor);
-        if (row) {
-          unland = landInTranscript(scroller, row, anchor);
-          dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
-          return;
-        }
-      }
-      const match = scroller && !focus.quiet ? revealFindMatch(scroller, focus.messageId) : null;
+      const match = scroller ? revealFindMatch(scroller, focus.messageId) : null;
       if (scroller instanceof HTMLElement) unland = landInTranscript(scroller, wrapper!, match ?? target);
       else {
         const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -178,7 +165,6 @@ export function useFocusMessage(threadId: string, ready: boolean) {
       }
       // Consuming the focus leaves its landing and flash in place until cleanup.
       dispatch({ type: "focusMessageConsumed", nonce: focus.nonce });
-      if (focus.quiet) return;
       restoreChatChrome();
       if (target.dataset.orbitMessage === "bot") flash = [...FLASH_CLASSES, ...BOT_ROW_ROOM];
       target.classList.add(...flash);

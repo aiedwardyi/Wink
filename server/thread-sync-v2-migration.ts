@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
+import { withoutTaker } from "./line-taker.ts";
 import { messageDatabase, withMessageTransaction } from "./message-db.ts";
 import { mapRow } from "./room-thread-sync.ts";
 import { redactBotAuthored, type Message } from "./store.ts";
@@ -144,7 +145,7 @@ export function createThreadMigration(options: SyncOptions, engine: ReturnType<t
       if (!isConflictNotice(prior)) break;
       parent = prior.parentId;
     }
-    const projected = redactBotAuthored({ ...message, parentId: parent });
+    const projected = withoutTaker(redactBotAuthored({ ...message, parentId: parent }));
     if (projected.kind === "screen" && projected.image) projected.hasImage = true;
     return shared({ title: "", createdAt: 0, messages: [projected], activeLeafId: null }).messages;
   }

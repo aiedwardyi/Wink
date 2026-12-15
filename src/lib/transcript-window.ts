@@ -63,7 +63,12 @@ export function followedTailStart(
   size: number = TRANSCRIPT_WINDOW_SIZE,
   renders?: (index: number) => boolean,
 ): number {
-  return total - startIndex > size * 2 ? tailWindowStart(total, size, renders) : startIndex;
+  if (total - startIndex <= size * 2) return startIndex;
+  if (!renders) return tailWindowStart(total, size);
+  // Counted in rows on screen like the window itself: one fold can hold thousands of messages.
+  let rows = 0;
+  for (let i = total - 1; i >= startIndex; i--) if (renders(i) && ++rows > size * 2) return tailWindowStart(total, size, renders);
+  return startIndex;
 }
 
 /** A followed tail lets go of opened scrollback, or one "Show earlier" pins every later row. */

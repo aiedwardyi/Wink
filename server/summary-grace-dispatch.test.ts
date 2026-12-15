@@ -200,7 +200,7 @@ describe("summary grace dispatch", () => {
       const seed = { cursor: "session" as unknown, compactionId: null as string | null };
       const model = "claude-opus-5-5";
       const scope = {
-        currentTurnEpoch: () => 1, epoch: 1, tracePart, trace: currentTurnTrace(),
+        currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
         accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
         providerReload: { started: () => {
           if (fold === "dispatch") enqueue();
@@ -367,7 +367,7 @@ describe("summary grace dispatch", () => {
     const model = "gpt-6.2-sol";
     const seed: { cursor: unknown; compactionId: string | null; nativeReplay?: true } = { cursor: undefined, compactionId: null, nativeReplay: true };
     const scope = {
-      currentTurnEpoch: () => epoch, epoch: 1, tracePart, trace: currentTurnTrace(),
+      currentTurnEpoch: () => epoch, epoch: 1, lane: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
       providerReload: { started: () => {
         queueSteeredMessage("bot", "thread", payload);

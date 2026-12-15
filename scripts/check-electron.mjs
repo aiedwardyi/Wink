@@ -15,6 +15,7 @@ const modules = readdirSync(electronDirectory, { withFileTypes: true })
 if (modules.length === 0) throw new Error("No Electron modules were found to syntax-check");
 for (const modulePath of modules) {
   execFileSync(electronExecutable, ["--check", modulePath], {
+    windowsHide: true,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     stdio: "inherit",
   });

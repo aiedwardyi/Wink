@@ -228,9 +228,11 @@ describe("followedTailStart", () => {
     expect(followedTailStart(180, total)).toBe(tailWindowStart(total));
   });
 
-  it("slides to the counted tail when given a render filter", () => {
-    const total = 180 + TRANSCRIPT_WINDOW_SIZE * 2 + 1;
-    expect(followedTailStart(180, total, TRANSCRIPT_WINDOW_SIZE, (i) => i % 2 === 0)).toBe(182);
+  it("slides to the counted tail once rows on screen outgrow two windows", () => {
+    const onScreen = (i: number) => i % 2 === 0;
+    const total = 180 + TRANSCRIPT_WINDOW_SIZE * 4;
+    expect(followedTailStart(180, total, TRANSCRIPT_WINDOW_SIZE, onScreen)).toBe(180);
+    expect(followedTailStart(180, total + 1, TRANSCRIPT_WINDOW_SIZE, onScreen)).toBe(tailWindowStart(total + 1, TRANSCRIPT_WINDOW_SIZE, onScreen));
   });
 
   it("leaves a stale boundary past the end for resolve to handle", () => {
@@ -239,6 +241,14 @@ describe("followedTailStart", () => {
 });
 
 describe("followedWindow", () => {
+  it("keeps a tail of few rows however many folded messages they hold", () => {
+    const onScreen = (index: number) => index % 25 === 0;
+    const window = { start: tailWindowStart(15_000, 40, onScreen), end: null };
+    expect(window.start).toBe(14_000);
+    expect(followedWindow(window, 15_010, 120, onScreen)).toBe(window);
+    expect(followedWindow({ start: 15_000 - 25 * 241, end: null }, 15_000, 120, onScreen).start).toBe(15_000 - 25 * 120);
+  });
+
   it("lets go of opened scrollback and slides to a fresh tail", () => {
     expect(followedWindow({ start: 0, end: null, expanded: true }, 400)).toEqual({ start: tailWindowStart(400), end: null, expanded: false });
   });

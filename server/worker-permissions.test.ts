@@ -4,7 +4,7 @@ import { Readable } from "node:stream";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { listedRuns, listedSessionId, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
-import { chatListPage } from "./cold-thread.ts";
+import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
@@ -12,7 +12,7 @@ import { mailboxGrant, permissionGrant } from "./mailbox.ts";
 import { appendMessage, applySyncedRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { Store, type Message } from "./store.ts";
-import { supersededReport, workerPermissions } from "./worker-permissions.ts";
+import { supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
 
@@ -589,4 +589,123 @@ it("does not send a delayed permission after its completion crossed the receipt"
   expect.soft(plan(store.activePath(threadId))).toEqual(new Set());
   expect(plan([start, done, { ...wait, at: 6 }])).toEqual(new Set([wait.id]));
   expect(plan([start, done, { ...wait, workerSessionId: "abc00001-second" }])).toEqual(new Set([wait.id]));
+});
+
+it("reads the worker history again only when a worker event could have changed it", () => {
+  const id = "busy-live";
+  const words = (key: string, at: number, parentId: string): Message => ({ id: key, role: "bot", kind: "text", at, parentId, text: key });
+  const step = (key: string, at: number, parentId: string, ok?: boolean): Message => ({ id: key, role: "bot", kind: "activity", at, parentId, tool: { name: "Read", ok } });
+  replaceThread(id, [start, ask, close], close.id);
+  let walks = 0;
+  const settledAt = (leaf: string) => {
+    const prepared = vi.spyOn(messageDatabase(), "prepare");
+    try {
+      const settled = workerPage([ask], id, leaf)[0]?.workerPermissionSettled;
+      walks += prepared.mock.calls.filter(([sql]) => sql.includes("CROSS JOIN messages")).length;
+      return settled;
+    } finally {
+      prepared.mockRestore();
+    }
+  };
+  expect(settledAt(close.id)).toBe(true);
+  expect(walks).toBe(1);
+  appendMessage(id, words("w1", 10, close.id));
+  appendMessage(id, step("s1", 11, "w1"));
+  expect(settledAt("s1")).toBe(true);
+  applySyncedRows(id, [step("s1", 11, "w1", true)]);
+  appendMessage(id, words("w2", 12, "s1"));
+  expect(settledAt("w2")).toBe(true);
+  expect(walks).toBe(1);
+
+  const reask: Message = { ...ask, id: "reask", at: 13, parentId: "w2" };
+  appendMessage(id, reask);
+  expect(workerPermissions(id, reask.id).map((row) => row.id)).toEqual([reask.id]);
+  appendMessage(id, words("w3", 14, reask.id));
+  expect(workerPermissions(id, "w3").map((row) => row.id)).toEqual([reask.id]);
+
+  // a reply on a branch from before the close sees the request open again
+  appendMessage(id, words("fork", 15, ask.id));
+  expect(workerPermissions(id, "fork").map((row) => row.id)).toEqual([ask.id]);
+  expect(workerPermissions(id, "w3").map((row) => row.id)).toEqual([reask.id]);
+  // an earlier row moved to another parent changes the branch
+  applySyncedRows(id, [step("s1", 11, ask.id, true)]);
+  expect(settledAt("w2")).toBeUndefined();
+});
+
+it("reads thousands of hidden worker notes once while Show earlier loads page after page of a live chat", async () => {
+  const id = "busy-earlier";
+  const rows: Message[] = Array.from({ length: 6000 }, (_, i): Message => {
+    const base = { id: `row${i}`, role: "bot" as const, at: i + 1, parentId: i ? `row${i - 1}` : null };
+    if (i % 25 === 0) return { ...base, kind: "text", text: `words ${i}` };
+    const closed = i % 2 === 0;
+    return { ...base, kind: "note", workerSessionId: "abc00001-first", workerPermission: closed ? "closed" : "open",
+      text: `[pane abc00001] [Check] PERMISSION${closed ? " CLOSED: The worker has moved on." : ": Review the request in the worker."}` };
+  });
+  replaceThread(id, rows, rows.at(-1)!.id);
+  const prepared = vi.spyOn(messageDatabase(), "prepare");
+  try {
+    let before = rows.at(-200)!.id;
+    for (let press = 0; press < 5; press++) {
+      const page = await coldPageBefore({ loaded: () => false }, id, before, 1000);
+      expect(page?.messages).toHaveLength(1000);
+      // every request but the newest is settled, so no hidden note comes back as waiting
+      expect(page!.messages.filter((row) => row.workerPermission === "open" && !row.workerPermissionSettled)).toEqual([]);
+      before = page!.messages[0]!.id;
+      appendMessage(id, { id: `live${press}`, role: "bot", kind: "text", at: 7000 + press, parentId: storedHead(id)!, text: "still replying" });
+    }
+    expect(prepared.mock.calls.filter(([sql]) => sql.includes("CROSS JOIN messages"))).toHaveLength(1);
+  } finally {
+    prepared.mockRestore();
+  }
+});
+
+it("reuses the worker history for pages on the same unchanged branch", () => {
+  const id = "busy-pages";
+  replaceThread(id, [start, ask, close], close.id);
+  const page = (head: string) => workerPage([ask], id, head)[0]?.workerPermissionSettled;
+  expect(page(close.id)).toBe(true);
+  const prepared = vi.spyOn(messageDatabase(), "prepare");
+  try {
+    expect(read(id)).toEqual([]);
+    expect(page(close.id)).toBe(true);
+    expect(prepared.mock.calls.some(([sql]) => sql.includes("FROM worker_steps"))).toBe(false);
+  } finally {
+    prepared.mockRestore();
+  }
+  expect(page(ask.id)).toBeUndefined();
+  expect(page(close.id)).toBe(true);
+  applySyncedRows(id, [{ ...close, workerPermission: undefined, text: "Still running" }]);
+  expect(page(close.id)).toBeUndefined();
+  const result = read(id);
+  expect(result.map(m => m.id)).toEqual([ask.id]);
+  result[0]!.text = "mutated by the caller";
+  expect(read(id)[0]?.text).toEqual(ask.text);
+  const external = new Set<string>();
+  workerPermissions(id, close.id, external);
+  external.add(ask.id);
+  expect(page(close.id)).toBeUndefined();
+  const db = messageDatabase();
+  db.exec("BEGIN");
+  try {
+    db.prepare("UPDATE messages SET json = ? WHERE thread_id = ? AND id = ?").run(JSON.stringify(close), id, close.id);
+    expect(page(close.id)).toBe(true);
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  expect(page(close.id)).toBeUndefined();
+  closeMessageDb();
+  expect(page(close.id)).toBeUndefined();
+  applySyncedRows(id, [close]);
+  expect(page(close.id)).toBe(true);
+});
+
+it("finds an open request when sync delivers the missing message above it", () => {
+  const id = "late-parent";
+  const gap: Message = { id: "gap", role: "bot", kind: "text", at: 10, parentId: ask.id, text: "gap" };
+  const leaf: Message = { ...gap, id: "leaf", at: 11, parentId: gap.id, text: "leaf" };
+  replaceThread(id, [start, ask], ask.id);
+  applySyncedRows(id, [leaf]);
+  expect(workerPermissions(id, leaf.id)).toEqual([]);
+  applySyncedRows(id, [gap]);
+  expect(workerPermissions(id, leaf.id).map((row) => row.id)).toEqual([ask.id]);
 });
