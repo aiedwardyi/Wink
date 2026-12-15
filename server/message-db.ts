@@ -219,10 +219,17 @@ export function threadVersion(threadId: string): string | undefined {
   const row = db().prepare("SELECT MAX(rowid) AS cursor FROM messages WHERE thread_id = ?").get(threadId) as { cursor: number | null };
   if (row.cursor === null) return undefined;
   // other handles see none of an open transaction's writes, so a read keyed inside one must match no key after it ends
-  if (db().isTransaction) return `open:${++transactionKeys}`;
+  const database = databaseVersion();
+  if (!database) return `open:${++transactionKeys}`;
+  return `${database}:${row.cursor}:${changes.get(threadId) ?? 0}`;
+}
+
+/** Moves when the file is opened again or another connection commits; undefined inside a transaction. */
+export function databaseVersion(): string | undefined {
+  if (db().isTransaction) return undefined;
   // SAFETY: PRAGMA data_version returns one integer row; it moves when another connection commits.
   const other = db().prepare("PRAGMA data_version").get() as { data_version: number };
-  return `${opened}:${other.data_version}:${row.cursor}:${changes.get(threadId) ?? 0}`;
+  return `${opened}:${other.data_version}`;
 }
 
 /** Whether a thread has more than `cap` rows; counts at most cap + 1 index entries. */

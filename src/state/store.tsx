@@ -789,8 +789,6 @@ export function reducer(state: AppState, action: Action): AppState {
           threadId: action.threadId,
           messageId: action.messageId,
           query: action.query,
-          ...(action.scrollAnchor ? { scrollAnchor: action.scrollAnchor } : {}),
-          ...(action.quiet ? { quiet: action.quiet } : {}),
           nonce: (state.focusMessage?.nonce ?? 0) + 1,
           consumed: false,
         },
@@ -1400,7 +1398,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { ...prev, reasoning };
     });
   };
-  // Launch rows are display-only: the in-flight reply follows them to the new tail.
+  // Launch rows and worker notes are display-only: the in-flight reply follows them to the new tail.
   const retargetStream = (threadId: string, fromTail: string, toTail: string) => {
     const pending = deltaBuffer.current.get(threadId);
     if (pending?.tail === fromTail) pending.tail = toTail;
@@ -1429,7 +1427,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     streamTails.current = rememberStreamTail(streamTails.current, threadId, messageId);
   };
   const appendStreamRow = (threadId: string, message: Message, workerPermissions?: Message[]) => {
-    const carriesStream = message.kind === "launch" || message.quick?.state === "answer" ||
+    const carriesStream = workerEvent(message) || message.quick?.state === "answer" ||
       (message.role === "user" && (message.steered || message.quick?.state === "asked"));
     const fromTail = carriesStream ? lastMessageIdFor(threadId) : undefined;
     rawDispatch({ type: "messageAdded", threadId, message, workerPermissions });
@@ -2030,9 +2028,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (bot && wake?.sourceThreadId && openWake) {
             if (wake.sourceThreadId !== bot.threadId) {
               dispatch({ type: "switchTask", botId: action.id, threadId: wake.sourceThreadId, wakeRunId: wake.id });
-            } else {
-              const messageId = wakeReplyId(wake, visibleMessages(bot));
-              if (messageId) dispatch({ type: "focusMessage", threadId: bot.threadId, messageId, quiet: true });
             }
           } else if (!routineChatOnScreen(stateRef.current)) {
             break;

@@ -32,7 +32,7 @@ import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
 import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
-import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
+import { isArcadeSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { isAskUserCard, needsYou, pinnedQuestion, shownAnswer } from "@/lib/open-question";
@@ -62,6 +62,7 @@ import { SecretRequestCard } from "./SecretRequestCard";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
 import { shownState, workerRuns } from "@/lib/worker-runs";
+import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { AttachedImageGallery, ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
 import { FileAttachmentRows } from "./FileAttachmentRow";
@@ -413,7 +414,9 @@ export const Transcript = memo(function Transcript({
         const streaming = m === streamingMessage;
         // rooms ship every branch, so two replies can share a parent
         const slot = !user && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
-        const key = (slot && replyKey(slot, slots, m)) || m.id;
+        const worker = workerAt.get(m.id);
+        // a worker's row moves to its newest note; a new key there would drop the row and build it again
+        const key = (slot && replyKey(slot, slots, m)) || (worker ? `worker:${worker.run.id}` : m.id);
         slots.add(key);
         const docked = dock && dock.slot === slot && m.id === dockTargetId ? dock : null;
         const said = shownAnswer(m);
@@ -452,7 +455,6 @@ export const Transcript = memo(function Transcript({
           ? { botId: routineOwner.id, threadId: routineExecutionThreadId }
           : undefined;
         const routineRun = m.kind === "routine.run" ? state.routineRuns.find((run) => run.id === m.routineRun?.runId) : undefined;
-        const worker = workerAt.get(m.id);
         const row = worker ? (
           <WorkerRow {...worker} live={null} open={open.has(worker.run.id)} onToggle={() => toggle(worker.run.id)} />
         ) :
@@ -1082,9 +1084,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);
-  const terminal = isTerminalSkin(skin);
   const showToolCalls = showToolCallsEnabled(state.config);
-  const showActivities = showToolCalls || isTerminalToolSkin(skin);
+  // Count rows the way MessagesList draws them, or a long run of tool steps counts as one.
+  const flatTools = isTerminalToolSkin(skin);
+  const showActivities = showToolCalls || flatTools;
   const speakerEngine = state.instances.find((instance) => instance.instanceId === speaker?.modelSelection?.instanceId);
   const turn = useThreadTurn(group.threadId, lastGroupMessage?.id);
   const { label: activityLabel, noReply, responding } = useRoomTurnStage(group.threadId, group.messages, turn, showActivities, speakerEngine?.driverKind, speaker?.activity === "no-signal");
@@ -1129,14 +1132,16 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     return linked.length ? [...shown, ...linked] : shown;
   }, [jump.messages, shown, messages]);
   // rooms have no pane liveness, so a run without a report stays Working
-  const workers = useMemo(() => workerRuns(group.messages, group.workerPermissions).map((run) => ({ run, state: shownState(run, null) })), [group.messages, group.workerPermissions]);
+  const workers = useMemo(() => heldWorkerRuns(group.messages, group.workerPermissions).map((run) => ({ run, state: shownState(run, null) })), [group.messages, group.workerPermissions]);
   const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
   const rowWorkers = useMemo(() => jump.messages ? workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers, group.workerPermissions]);
-  const renders = useCallback(
-    (index: number) => messageVisible(messages[index], showToolCalls, showActivities),
-    [messages, showToolCalls, showActivities],
-  );
+  const createWindow = useCallback((list: Message[], runs: typeof workers) => createEarlierWindow(list, {
+    terminal: flatTools, workers: runs, renders: (message) => messageVisible(message, showToolCalls, showActivities),
+  }), [flatTools, showToolCalls, showActivities]);
+  const liveWindow = useMemo(() => createWindow(messages, workers), [createWindow, messages, workers]);
+  const earlier = useMemo(() => shown === messages ? liveWindow : createWindow(shown, rowWorkers), [shown, messages, liveWindow, createWindow, rowWorkers]);
+  const renders = liveWindow.renders;
   const [transcriptWindow, setTranscriptWindow] = useState<{
     key: string;
     start: number;
@@ -1155,12 +1160,12 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, renders), end: null, size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined });
   }
   if (!compactWindow && windowSize < TRANSCRIPT_WINDOW_SIZE) setTranscriptWindow((w) => ({ ...w, size: TRANSCRIPT_WINDOW_SIZE }));
-  const [windowTerminal, setWindowTerminal] = useState(terminal);
-  if (windowTerminal !== terminal) {
-    setWindowTerminal(terminal);
+  const [windowTerminal, setWindowTerminal] = useState(flatTools);
+  if (windowTerminal !== flatTools) {
+    setWindowTerminal(flatTools);
     setTranscriptWindow({
       key: transcriptKey,
-      start: tailWindowStart(shown.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, (index) => messageVisible(shown[index], showToolCalls, showActivities)),
+      start: tailWindowStart(shown.length, compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE, earlier.renders),
       end: null,
       size: compactWindow ? CHAT_PEEK_WINDOW_SIZE : undefined,
     });
@@ -1170,9 +1175,6 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const revealOlder = useRef(false);
   const head = shown[0]?.id;
   const [windowHead, setWindowHead] = useState(head);
-  const earlier = useMemo(() => createEarlierWindow(shown, {
-    terminal, workers: rowWorkers, renders: (message) => messageVisible(message, showToolCalls, showActivities),
-  }), [shown, terminal, rowWorkers, showToolCalls, showActivities]);
   if (windowHead !== head) {
     setWindowHead(head);
     const prepended = windowHead ? shown.findIndex((message) => message.id === windowHead) : -1;
@@ -1293,7 +1295,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     }
     appliedFocus.current = focus.nonce;
     if (liveIndex >= 0) closeJump();
-    const listRenders = (index: number) => messageVisible(list[index], showToolCalls, showActivities);
+    const listRenders = (list === shown ? earlier : createWindow(list, workers)).renders;
     // a jump page fetched for this target has no window yet; a jump closing for a live target leaves the plain tail
     const switching = list !== shown;
     const current = requestedFocus.current === focus.nonce
@@ -1305,7 +1307,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     setBottomFollow(false);
     if (switching || next !== current) setTranscriptWindow({ key: transcriptKey, ...next, expanded: next.end === null });
     setFocusWindowNonce(focus.nonce);
-  }, [closeJump, endIndex, group.hasMore, group.messages, group.threadId, openJump, setBottomFollow, showActivities, showToolCalls, shown, startIndex, state.focusMessage, transcriptKey, transcriptWindow.end, preview]);
+  }, [closeJump, endIndex, group.hasMore, group.messages, group.threadId, openJump, setBottomFollow, createWindow, earlier, workers, shown, startIndex, state.focusMessage, transcriptKey, transcriptWindow.end, preview]);
   const focusPaging =
     Boolean(group.hasMore) &&
     state.focusMessage?.threadId === group.threadId &&
@@ -1349,10 +1351,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     if (!content) return;
     const observer = new ResizeObserver(() => {
       const el = scrollRef.current;
-      if (el && followRef.current) {
-        el.scrollTo({ top: el.scrollHeight });
-        previousScrollTop.current = el.scrollTop;
-      }
+      if (el && followRef.current) el.scrollTo({ top: el.scrollHeight });
+      // rows settling above the reader move the scroll too; only the reader's own move can reach the end
+      if (el) previousScrollTop.current = el.scrollTop;
       measure();
     });
     observer.observe(content);
@@ -1424,7 +1425,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const advanceLater = useForwardWindow({
     key: transcriptKey, window: transcriptWindow, shown, startIndex, endIndex, jump, scrollRef, previousScrollTop,
     setWindow: setTranscriptWindow, pauseFollow: () => setBottomFollow(false),
-    renders: (rows, index) => messageVisible(rows[index], showToolCalls, showActivities),
+    renders: (rows) => createWindow(rows, rowWorkers).renders,
   });
   const showLater = () => advanceLater(true, true);
 

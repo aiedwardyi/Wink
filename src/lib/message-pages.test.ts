@@ -3,7 +3,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { jumpWindowMessages, mergeForwardPage, useJumpWindow, useOlderMessages, useThreadMessage } from "./message-pages";
+import { createEarlierWindow, jumpWindowMessages, mergeForwardPage, useJumpWindow, useOlderMessages, useThreadMessage } from "./message-pages";
+import { tailWindowStart } from "./transcript-window";
 import type { Message } from "@/state/store";
 
 const row = (i: number): Message => ({ id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: i, role: "user", kind: "text", text: `row ${i};` });
@@ -231,5 +232,32 @@ describe("useOlderMessages", () => {
     expect(joined).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
+  });
+});
+
+describe("createEarlierWindow", () => {
+  const thread = Array.from({ length: 15_000 }, (_, i): Message => i % 25 === 0 || (i > 14_900 && i % 7 === 0)
+    ? { id: `m${i}`, at: i, role: "bot", kind: "text", text: `row ${i}` }
+    : { id: `m${i}`, at: i, role: "bot", kind: "activity", tool: { name: i % 3 ? "memory.save" : "Read", ok: true, summary: "Saved a note" } });
+  const open = (messages: Message[]) => {
+    let asked = 0;
+    const renders = (message: Message) => { asked++; return message.kind === "text" || message.tool?.name === "memory.save"; };
+    return { window: createEarlierWindow(messages, { terminal: false, renders, workers: [] }), asked: () => asked };
+  };
+
+  it("sizes a fresh tail from the newest rows alone", () => {
+    const long = open(thread), short = open(thread.slice(-5000));
+    expect(tailWindowStart(thread.length, 40, long.window.renders)).toBe(tailWindowStart(5000, 40, short.window.renders) + 10_000);
+    expect(long.asked()).toBeLessThan(5000);
+  });
+
+  it("counts the same rows from the end as over the whole chat", () => {
+    const flood = thread.map((message, i) => i > 4000 && i < 9000 ? { ...message, kind: "activity" as const, tool: { name: "memory.save", ok: true, summary: "Saved a note" } } : message);
+    for (const messages of [thread, flood]) {
+      const whole = open(messages).window, lazy = open(messages).window;
+      whole.renders(0);
+      const differ = messages.flatMap((_, i) => messages.length - 1 - i).filter((index) => lazy.renders(index) !== whole.renders(index));
+      expect(differ).toEqual([]);
+    }
   });
 });
