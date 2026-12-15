@@ -11,3 +11,14 @@
 [data-model-change] + [data-orbit-message] {
   padding-top: 0;
 }
+
+/* T3 providerTextColor (../T3-LICENSE), with darker tints on light surfaces. */
+[data-handoff-provider] {
+  --provider: var(--color-ink);
+  color: light-dark(color-mix(in srgb, var(--provider) 75%, black), var(--provider));
+}
+[data-handoff-provider="codex"] { color: light-dark(black, white); }
+[data-handoff-provider="claudeAgent"] { --provider: #d97757; }
+[data-handoff-provider="museAgent"] { --provider: #0081fb; }
+[data-handoff-provider="antigravityAgent"],
+[data-handoff-provider="geminiAgent"] { --provider: #5b87bf; }
