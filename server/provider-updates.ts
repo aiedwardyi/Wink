@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import type { ProviderUpdate } from "../shared/provider-update.ts";
 import { scrubbedEnv } from "./config.ts";
-import type { EngineInstall } from "./contracts.ts";
+import type { EngineInstall, ProviderInstance } from "./contracts.ts";
 import { augmentedPath, resetCliPath } from "./env-path.ts";
 import { clearVersionCache, cliVersion, killCliTree, resolveCli } from "./procs.ts";
 
@@ -57,6 +57,7 @@ interface Row {
 }
 
 interface Dependencies {
+  nativeMuse(cli: string): boolean;
   latest(kind: string): Promise<string | null>;
   probe(cli: string): Promise<string | null>;
   busy(kind: string, cli: string): Promise<boolean>;
@@ -73,6 +74,22 @@ export class ProviderUpdates {
 
   pending(kind: string) {
     return this.running.get(kind);
+  }
+
+  // Helpers can be selected before installation and run without a warm child.
+  guardHelpers(instance: Pick<ProviderInstance, "driverKind" | "generateText" | "reviewPermission">) {
+    const generate = instance.generateText;
+    const review = instance.reviewPermission;
+    if (generate) instance.generateText = (prompt, opts) =>
+      this.startHelper(instance.driverKind, opts?.signal, () => generate.call(instance, prompt, opts));
+    if (review) instance.reviewPermission = (prompt, signal) =>
+      this.startHelper(instance.driverKind, signal, () => review.call(instance, prompt, signal));
+  }
+
+  private async startHelper(kind: string, signal: AbortSignal | undefined, launch: () => Promise<string>) {
+    for (let update = this.pending(kind); update; update = this.pending(kind)) await update;
+    signal?.throwIfAborted();
+    return launch();
   }
 
   private release(kind: string) {
@@ -94,6 +111,7 @@ export class ProviderUpdates {
     const installed = providerVersion(row.snapshot.version);
     if (!feeds.has(kind) || !cli || (row.cli && row.cli !== cli) || row.accountOf ||
         row.snapshot.state !== "available" || !installed || !command) return null;
+    if (kind === "museAgent" && !this.deps.nativeMuse(cli)) return null;
     const latest = await this.release(kind);
     if (!latest || !newer(latest, installed)) return null;
     const offer: ProviderUpdate = { installed, latest, status: "available" };

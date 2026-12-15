@@ -52,6 +52,7 @@ const SITES = {
   "server/map-pr.ts": { launches: 1 },
   "server/mcp-bridge.ts": { launches: 2 },
   "server/procs.ts": { launches: 6 },
+  "server/provider-updates.ts": { launches: 1 },
   "server/remote-access.ts": { launches: 1 },
   "server/tailscale-setup.ts": { launches: 1 },
   "server/usage-refresh.ts": { launches: 5 },

@@ -16,6 +16,7 @@ function fixture() {
   let version = row.snapshot.version;
   const release = vi.fn();
   const deps = {
+    nativeMuse: vi.fn(() => true),
     release, hold: vi.fn(() => release), busy: vi.fn(async () => false),
     latest: vi.fn(async () => "0.10.0"), probe: vi.fn(async () => version),
     install: vi.fn(async () => { version = "codex-cli 0.10.0"; }),
@@ -49,6 +50,38 @@ it("compares numeric revisions including Muse builds and ignores unknown version
   const muse = (version: string) => f.service.check({ ...row, driverKind: "museAgent", snapshot: { state: "available", version } });
   expect(await muse("muse 1.4.28-R9.3")).toMatchObject({ status: "available" });
   for (const version of ["1.4.28-R10.2", "1.4.28-R10.11", "1.5.0", "?"]) expect(await muse(version)).toBeNull();
+});
+
+it("does not offer or install a native update for a WSL-only Muse snapshot", async () => {
+  const f = fixture();
+  f.nativeMuse.mockReturnValue(false);
+  const muse = { ...row, driverKind: "museAgent", cliDefault: "muse" };
+  expect(await f.service.check(muse)).toBeNull();
+  expect(await f.service.check(muse, true)).toBeNull();
+  expect(f.probe).not.toHaveBeenCalled();
+  expect(f.install).not.toHaveBeenCalled();
+});
+
+it("gates background notes by engine through verification, including helpers selected before the update", async () => {
+  const f = fixture();
+  const write = vi.fn(async (_prompt: string, _opts?: { signal?: AbortSignal }) => "notes");
+  const notes = { driverKind: "claudeAgent", generateText: write };
+  const other = { driverKind: "codex", generateText: vi.fn(async (_prompt: string) => "other") };
+  f.service.guardHelpers(notes);
+  f.service.guardHelpers(other);
+  const controller = new AbortController();
+  let verify!: (value: string) => void;
+  f.probe.mockResolvedValueOnce("0.9.0").mockImplementationOnce(() => new Promise(resolve => { verify = resolve; }));
+  const update = f.service.check({ ...row, driverKind: "claudeAgent", cliDefault: "claude" }, true);
+  await vi.waitFor(() => expect(f.probe).toHaveBeenCalledTimes(2));
+  const pending = notes.generateText("record", { signal: controller.signal });
+  expect(await other.generateText("record")).toBe("other");
+  expect(write).not.toHaveBeenCalled();
+  verify("0.10.0");
+  expect(await update).toMatchObject({ status: "updated" });
+  expect(await pending).toBe("notes");
+  expect(write).toHaveBeenCalledOnce();
+  expect(write).toHaveBeenCalledWith("record", { signal: controller.signal });
 });
 
 it("reads the full installed Muse build from its CLI banner", () => {

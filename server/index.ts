@@ -172,7 +172,7 @@ import { decodeInjectId } from "./drivers/local-inject.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWait } from "./summary-build.ts";
 import { createSummaryRepair, logSummaryCall } from "./summary-repair.ts";
 import { summaryInstance } from "./summary-instance.ts";
-import { resetPathCache } from "./env-path.ts";
+import { findCliCandidates, resetPathCache } from "./env-path.ts";
 import { buildNotification, type Notification } from "./notify.ts";
 import { watchAskHold } from "./ask-hold.ts";
 import { askTurnTexts, closedAskNotes, memberClosedAskNotes, watchSkippedQuestions } from "./ask-user.ts";
@@ -606,7 +606,41 @@ const threadSyncGate = createThreadSyncV2Gate(DATA_DIR);
 if (!existsSync(join(DATA_DIR, "profile-sync.json"))) {
   profileSyncSettings = saveProfileSyncSettings(DATA_DIR, profileSyncSettings);
 }
-const registry = new ProviderRegistry(BUILT_IN_DRIVERS, { cacheDir: DATA_DIR });
+const providerUpdates = new ProviderUpdates({
+  nativeMuse: (cli) => process.platform !== "win32" || findCliCandidates(cli).length > 0,
+  latest: latestRelease, probe: probeProvider, install: installProvider,
+  hold: async (engine) => {
+    const release = warmPool.barrier({ engine }, "CLI update");
+    try {
+      // Closing children stay counted until their close promises settle. Other engines can stay warm.
+      const deadline = Date.now() + 5_000;
+      while (warmPool.stats().byEngine[engine]) {
+        if (Date.now() >= deadline) throw new Error("Engine still closing");
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  },
+  busy: async (kind, cli) => {
+    // Added accounts share the executable. Include captured room turns, even
+    // when the bot's current model selection has since changed.
+    if (registry.instances().some((row) => row.driverKind === kind &&
+      (providerReload.inUse(row.instanceId) || registry.accountBusy(row.instanceId) || registry.signingOutNow(row.instanceId)))) return true;
+    if (store.bots.some((bot) => botHasActiveTurn(bot.id) && registry.get(bot.modelSelection.instanceId)?.driverKind === kind)) return true;
+    return workerEngineInUse(terminalBridgeAccess, cli);
+  },
+});
+const registry = new ProviderRegistry(BUILT_IN_DRIVERS.map(driver => ({
+  ...driver,
+  async create(input: Parameters<typeof driver.create>[0]) {
+    const instance = await driver.create(input);
+    providerUpdates.guardHelpers(instance);
+    return instance;
+  },
+})), { cacheDir: DATA_DIR });
 await startupTiming.track("registry", () => registry.load(instanceConfigs(cfg, accounts.snapshot), { deferAccountAuth: true }));
 const bundledSkills = loadBundledSkills();
 const availableSkills = () => mergeSkills(bundledSkills, loadUserSkills(join(DATA_DIR, "skills")));
@@ -3897,32 +3931,6 @@ function playbookSession(botId: string): string {
   const cursor = threadId && instanceId ? store.taskByThread(botId, threadId)?.resumeCursors[instanceId] : undefined;
   return JSON.stringify([botId, threadId, instanceId, cursor]);
 }
-const providerUpdates = new ProviderUpdates({
-  latest: latestRelease, probe: probeProvider, install: installProvider,
-  hold: async (engine) => {
-    const release = warmPool.barrier({ engine }, "CLI update");
-    try {
-      // Closing children stay counted until their close promises settle. Other engines can stay warm.
-      const deadline = Date.now() + 5_000;
-      while (warmPool.stats().byEngine[engine]) {
-        if (Date.now() >= deadline) throw new Error("Engine still closing");
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      return release;
-    } catch (error) {
-      release();
-      throw error;
-    }
-  },
-  busy: async (kind, cli) => {
-    // Added accounts share the executable. Include captured room turns, even
-    // when the bot's current model selection has since changed.
-    if (registry.instances().some((row) => row.driverKind === kind &&
-      (providerReload.inUse(row.instanceId) || registry.accountBusy(row.instanceId) || registry.signingOutNow(row.instanceId)))) return true;
-    if (store.bots.some((bot) => botHasActiveTurn(bot.id) && registry.get(bot.modelSelection.instanceId)?.driverKind === kind)) return true;
-    return workerEngineInUse(terminalBridgeAccess, cli);
-  },
-});
 const workerLaunch = createWorkerLaunch({
   pendingUpdate: (kind) => providerUpdates.pending(kind),
   resumeAccount: createResumeAccount(registry, accounts, () => instanceConfigs(cfg)), mainAccount: (of) => botAccounts.mainAccount(of),
