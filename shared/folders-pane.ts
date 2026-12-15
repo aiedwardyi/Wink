@@ -46,8 +46,6 @@ export interface CopyManifest {
   files: { path: string; size: number; modified: number }[];
 }
 
-export type FolderErrorCode = "bad path" | "outside" | "missing" | "no folder" | "not a folder" | "not a file" | "root" | "invalid" | "exists" | "same" | "inside" | "gone" | "verify" | "busy" | "bad body";
-
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *(?:\.|$)/i;
 
 /** Windows rules for one file or folder name. */

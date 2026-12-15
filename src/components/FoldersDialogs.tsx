@@ -13,7 +13,7 @@ export interface Drop { dropped: Dropped; to: string; incoming: boolean }
 export type Names = (folder: string) => readonly string[] | undefined;
 
 /** The words for a failed call; the server answers with a code. */
-export function problemOf(error: unknown): Problem {
+function problemOf(error: unknown): Problem {
   const code = error instanceof Error ? error.message : "";
   return code === "busy" ? "folders.busy" : code === "exists" ? "folders.inUse" : code === "invalid" ? "folders.invalid" : "folders.failed";
 }

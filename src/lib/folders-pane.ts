@@ -74,7 +74,7 @@ export function takeDrop(transfer: DataTransfer): (() => Promise<Dropped | null>
   };
 }
 
-export type SortKey = "name" | "modified" | "size";
+type SortKey = "name" | "modified" | "size";
 export interface Sort { key: SortKey; dir: 1 | -1 }
 
 export const byName = (a: string, b: string) => a.localeCompare(b, "ko", { numeric: true });
