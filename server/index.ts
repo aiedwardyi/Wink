@@ -13,6 +13,8 @@ import { homedir, hostname as osHostname } from "node:os";
 import { extname, join } from "node:path";
 
 import { z } from "zod";
+import { createSidebarRanks } from "./sidebar-ranks.ts";
+import { rankSchema, seedRankSchema } from "../shared/sidebar-rank.ts";
 import {
   botAvatarChoiceSchema,
   botAvatarUrlFromStoredPath,
@@ -600,6 +602,9 @@ const crashOrigin = process.env.WINK_CRASH_REPORTS?.trim() || null;
 const crashCount = crashCounter({ origin: crashOrigin, project: process.env.WINK_CRASH_PROJECT?.trim() || null, key: () => (crashOrigin ? cfg.customKeys?.[new URL(crashOrigin).host] : null) });
 let profileSyncSettings: ProfileSyncSettings = loadProfileSyncSettings(DATA_DIR);
 let createdSections = loadCreatedSections(DATA_DIR);
+const sidebarRanks = createSidebarRanks(DATA_DIR, (sectionRanks) => {
+  broadcast({ kind: "bots.sections", createdSections: createdSections.map(({ name }) => name), sectionRanks });
+});
 const board = createBoard({
   dir: join(DATA_DIR, BOARD_DIR),
   pcId: () => profileSyncSettings.deviceId,
@@ -1654,6 +1659,7 @@ const wireBot = (bot: NonNullable<ReturnType<typeof store.bot>>) => {
   return {
     ...rest,
     ...botClears(bot),
+    ...(bot.rank && { rankId: profileSyncSettings.botMap[bot.id] ?? bot.id }),
     modelSelection: botAccounts.normalizeEffort(rest.modelSelection),
     // A stopped bot is not ready until its driver lets the thread go: a
     // client that reads `busy: false` sends immediately, and a send inside
@@ -1714,8 +1720,9 @@ function syncSectionId(section: string | undefined): string | null {
 function pruneProfileSyncSectionAliases(): void {
   const live = new Set(store.bots.map((bot) => sectionKey(bot.section)).filter(Boolean));
   for (const { name } of createdSections) live.add(name);
+  for (const group of store.groups) if (group.section) live.add(group.section);
   for (const key of Object.keys(profileSyncSettings.sectionMap)) {
-    if (!live.has(key)) delete profileSyncSettings.sectionMap[key];
+    if (!live.has(key) && !sidebarRanks.ranks["section:" + key]) delete profileSyncSettings.sectionMap[key];
   }
 }
 
@@ -1810,6 +1817,7 @@ function portableSyncChanges(bot: BotRecord, folder: string): Record<string, unk
     ...(avatarAsset === undefined ? {} : { avatarAsset }),
     ...(bot.avatarCrop ? { avatarCrop: bot.avatarCrop } : {}),
     sectionId: syncSectionId(bot.section),
+    ...(bot.rank && { rank: bot.rank }),
     pinned: Boolean(bot.pinned),
     chiefOfStaff: Boolean(bot.chiefOfStaff),
     instanceId: selection.instanceId,
@@ -1837,6 +1845,7 @@ function localSectionChanges(): SyncEntityValues[] {
     if (assigned) assigned.changes.createdAt = createdAt;
     else sections.push({ entity: "section", entityId: id, changes: { name, createdAt } });
   }
+  sidebarRanks.addToSections(sections, [...store.groups.map((group) => group.section), ...Object.keys(profileSyncSettings.sectionMap)], syncSectionId);
   return sections;
 }
 
@@ -1928,7 +1937,9 @@ function publishProfileChanges(): number {
   let written = marks + rooms;
   for (const item of changed.flatMap((unsynced) => ownOpSyncChanges(publishableSyncChanges(synced, compatibleSyncChanges(synced, unsynced))))) {
     try {
-      writeSyncOperation(folder, record(item));
+      const operation = record(item);
+      if (item.changes.rank && seedRankSchema.safeParse(item.changes.rank).success) operation.recordedAt = 1;
+      writeSyncOperation(folder, operation);
     } catch (error) {
       console.warn(`bot sync: skipped ${item.entity} ${item.entityId}`, error);
       continue;
@@ -1977,6 +1988,7 @@ function applySyncedBotFields(
   if ("mascotExpression" in apply) patch.mascotExpression = apply.mascotExpression as BotRecord["mascotExpression"];
   if ("mascotStyle" in apply) patch.mascotStyle = apply.mascotStyle as BotRecord["mascotStyle"];
   if ("sectionId" in apply) patch.section = typeof apply.sectionId === "string" ? sectionNames.get(apply.sectionId) : undefined;
+  if ("rank" in apply) patch.rank = rankSchema.parse(apply.rank);
   if ("pinned" in apply) patch.pinned = apply.pinned === true;
   if ("chiefOfStaff" in apply) patch.chiefOfStaff = apply.chiefOfStaff === true;
   if ("approvePeerComms" in apply) patch.approvePeerComms = apply.approvePeerComms === true;
@@ -2142,6 +2154,7 @@ async function importProfileChanges(): Promise<void> {
       const local = store.bot(id);
       if (local?.chiefOfStaff) store.setChiefOfStaff(local.id, local.section);
     }
+    sidebarRanks.importSections(state, profileSyncSettings);
     for (const section of localSectionChanges()) {
       const remoteSection = state.sections[section.entityId];
       if (remoteSection) markImported(synced, "section", section.entityId, remoteSection, {}, section.changes);
@@ -10337,6 +10350,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         bots,
         groups,
         createdSections: sectionNames,
+        sidebarRank: 1,
+        sidebarHostId: profileSyncSettings.deviceId,
+        sectionRanks: sidebarRanks.ranks,
         computerControl: Object.fromEntries(
           store.bots.map((bot) => {
             const snapshot = computerControl.snapshot(bot.id);
@@ -10347,6 +10363,18 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         cursor,
         ...(store.botsFile === "unreadable" ? { botsUnreadable: true } : {}),
       });
+    }
+    if (method === "POST" && path === "/api/sidebar/seed") {
+      const seeded = sidebarRanks.seed(await readBody(req, 512 * 1024), store, (group, rank) =>
+        roomEdited(roomSyncHost(), { ...group, rank: undefined }, { rank }));
+      if (!seeded) return json(res, 400, { error: "Invalid sidebar ranks" });
+      scheduleProfilePublish();
+      return json(res, 200, { ok: true });
+    }
+    if (method === "PATCH" && path === "/api/bots/sections") {
+      if (!sidebarRanks.moveSection(await readBody(req, 1024))) return json(res, 400, { error: "Invalid section rank" });
+      scheduleProfilePublish();
+      return json(res, 200, { ok: true });
     }
     if (method === "POST" && path === "/api/bots/sections") {
       const body = await readBody(req, 64 * 1024);

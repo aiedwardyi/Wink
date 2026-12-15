@@ -224,6 +224,7 @@ export interface Group {
   pinnedMessageId?: string;
   /** sidebar section heading this room is filed under (shared with bots) */
   section?: string;
+  rank?: string;
   pinned?: boolean;
   /** New user-created rooms remain in setup until Save or Skip. */
   setupCompletedAt?: number | null;
@@ -398,6 +399,8 @@ export interface Bot {
   hidden?: boolean;
   /** Sidebar section this bot renders under; absent = unsectioned. */
   section?: string;
+  rank?: string;
+  rankId?: string;
   /** the one message pinned to the top of this bot's active thread */
   pinnedMessageId?: string;
   /** This sidebar section's primary coordinator. */
@@ -614,6 +617,8 @@ export interface AppState {
   /** The server's bot list file is there but did not load: an empty `bots` is not a first run. */
   botsUnreadable: boolean;
   createdSections: string[];
+  sidebarHostId?: string;
+  sectionRanks?: Record<string, string>;
   error: string | null;
   /** A passing "it worked" line; never shown over an error, and never clears one. */
   notice?: { text: string } | null;
@@ -677,11 +682,14 @@ export type Action =
       groups: Group[];
       botsUnreadable?: boolean;
       createdSections?: string[];
+      sidebarHostId?: string;
+      sectionRanks?: Record<string, string>;
       computerControl?: Record<string, { held: boolean; helpReason: string | null }>;
       queued?: AppState["pendingQueued"];
       sidebarOrder: SidebarOrder;
     }
-  | { type: "createdSections"; names: string[] }
+  | { type: "createdSections"; names: string[]; sectionRanks?: Record<string, string> }
+  | { type: "sectionRank"; id: string; rank: string }
   | { type: "olderMessages"; threadId: string; before: string; messages: Message[]; hasMore: boolean; focusNonce?: number }
   | { type: "routinesHydrated"; routines: Routine[]; runs: RoutineRun[] }
   | { type: "routinePatched"; routine: Routine }
@@ -723,7 +731,7 @@ export type Action =
   | {
       type: "patchGroup";
       groupId: string;
-      patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section" | "pinned">>;
+      patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section" | "rank" | "pinned">>;
     }
   | { type: "deleteGroup"; groupId: string }
   | { type: "switchGroupTask"; groupId: string; threadId: string }

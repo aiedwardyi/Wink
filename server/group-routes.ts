@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
+import { rankSchema } from "../shared/sidebar-rank.ts";
 
 import { askUserCardPatchSchema, choiceLabel } from "./ask-user.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
@@ -411,6 +412,11 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           else patch.section = trimmed;
         }
       }
+      if (body.rank !== undefined) {
+        const rank = rankSchema.safeParse(body.rank);
+        if (!rank.success) return json(res, 400, { error: "Invalid rank" });
+        patch.rank = rank.data;
+      }
       if (body.pinned !== undefined) {
         if (typeof body.pinned !== "boolean") return json(res, 400, { error: "pinned must be a boolean" });
         patch.pinned = body.pinned;
@@ -419,8 +425,10 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       if (leaving && Array.isArray(patch.memberIds) && !patch.memberIds.includes(leaving)) await stopMember(existing.threadId, leaving);
       if (body.cwd !== undefined) repinRoomCwd(store, existing, patch.cwd as string | undefined);
       if (existing.hosted && Array.isArray(patch.memberIds)) setPeopleOnly(existing.hosted.roomId, !patch.memberIds.length);
-      rooms?.edited(existing, patch);
+      const before = patch.rank ? { ...existing } : undefined;
+      if (!before) rooms?.edited(existing, patch);
       const group = store.patchGroup(m[1], patch);
+      if (group && before) rooms?.edited(before, patch);
       if (!group) return json(res, 404, { error: "no such room" });
       return json(res, 200, { group: publicGroupState(group) });
     },
