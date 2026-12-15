@@ -56,13 +56,16 @@ test("the native composer can send, steer, resume and manage its own queue", () 
   const send = (extra: object) => dispatch("message.dispatch", { ...message, ...extra });
   assert.ok(send({}));
   assert.ok(send({ deliveryIntent: "steer" }));
+  assert.ok(send({ context: { version: 1, records: [] } }));
+  assert.ok(send({ context: { version: 1, records: [{ contextId: "c", kind: "terminal", text: "npm test" }] } }));
   assert.ok(send({ dispatchMode: { type: "steer_active", targetRunId: first } }));
   assert.ok(send({ dispatchMode: { type: "queue_after_active" }, explicitQueue: true }));
   assert.ok(send({ manualContinuationOfRunId: first }));
   for (const extra of [{ manualContinuationOfRunId: other }, { createdBy: "agent" },
     { dispatchMode: { type: "steer_active" } }, { dispatchMode: { type: "restart_active", targetRunId: other } },
     { dispatchMode: { type: "defer_start", workspaceStrategy: { type: "root" } } },
-    { attachments: [{ id: "attachment" }] }, { text: null }, { senderThreadId: "test:a" }]) {
+    { attachments: [{ id: "attachment" }] }, { context: { version: 1, records: [{ contextId: "c", kind: "image", attachmentId: "other" }] } },
+    { context: { version: 1, records: [{ contextId: "c", kind: "thread", threadId: "test:a" }] } }, { text: null }, { senderThreadId: "test:a" }]) {
     assert.ok(!send(extra));
   }
   assert.ok(dispatch("queued-message.promote-to-steer", { queuedRunId: second, targetRunId: first }));

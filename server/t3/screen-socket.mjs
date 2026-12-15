@@ -154,7 +154,10 @@ export function screenSocket(screen, res, query, dispose) {
         await host.checking;
       }
       if (tag === "orchestration.dispatchCommand" && payload.attachments?.length && files.attached(payload.attachments)) {
-        command = JSON.stringify({ ...packet, payload: { ...payload, attachments: [] } });
+        const records = payload.context?.records?.filter(row => !["image", "file"].includes(row.kind) ||
+          !payload.attachments.some(file => file.id === row.attachmentId));
+        command = JSON.stringify({ ...packet, payload: { ...payload, attachments: [],
+          ...(records && { context: { ...payload.context, records } }) } });
       }
       if (tag === "server.getSettings" || (!permits(command, threadId, () => {}, host.providers) &&
           !approvals.permits(raw) && !files.allow(packet))) return write(deny(id));

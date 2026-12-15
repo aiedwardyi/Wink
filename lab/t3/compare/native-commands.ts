@@ -60,6 +60,15 @@ function selection(input: unknown, profiles?: InstanceInfo[]) {
   return supports([instance], instanceId, model) && (effort === undefined || effort === "medium");
 }
 
+// What the user quoted into their own message. Pictures and files stay with the caller, which knows this chat's uploads.
+const quotes = new Set(["terminal", "preview-annotation", "review-comment"]);
+
+function quoted(context: unknown) {
+  return context === undefined || (record(context) && only(context, "version", "records") && context.version === 1 &&
+    Array.isArray(context.records) && context.records.every(row => record(row) && valid(row.contextId) &&
+      typeof row.kind === "string" && quotes.has(row.kind) && row.attachmentId === undefined));
+}
+
 function command(payload: Row, threadId: string, profiles?: InstanceInfo[]) {
   const keys = (...extra: string[]) => only(payload, "type", "threadId", "commandId", ...extra);
   const prefix = "run:thread:" + encodeURIComponent(threadId) + ":ordinal:";
@@ -94,17 +103,13 @@ function command(payload: Row, threadId: string, profiles?: InstanceInfo[]) {
       return keys("runId", "beforeRunId") && run(payload.runId) &&
         (payload.beforeRunId === null || run(payload.beforeRunId));
     case "queued-run.edit": {
-      // The native editor includes an empty v1 context even for plain text.
-      const { context } = payload;
-      const plain = context === undefined || (record(context) && only(context, "version", "records") &&
-        context.version === 1 && Array.isArray(context.records) && context.records.length === 0);
-      return keys("runId", "text", "attachments", "modelSelection", "context") && plain && run(payload.runId) &&
+      return keys("runId", "text", "attachments", "modelSelection", "context") && quoted(payload.context) && run(payload.runId) &&
         typeof payload.text === "string" && (payload.attachments === undefined || noFiles) && model();
     }
     case "message.dispatch": {
       const mode = payload.dispatchMode;
       if (!keys("messageId", "text", "attachments", "modelSelection", "createdBy", "creationSource",
-        "deliveryIntent", "dispatchMode", "explicitQueue", "titleSeed", "manualContinuationOfRunId") ||
+        "deliveryIntent", "dispatchMode", "explicitQueue", "titleSeed", "manualContinuationOfRunId", "context") || !quoted(payload.context) ||
         !valid(payload.messageId) || typeof payload.text !== "string" || !noFiles || !model() || !record(mode) ||
         (payload.createdBy !== undefined && payload.createdBy !== "user") ||
         (payload.creationSource !== undefined && payload.creationSource !== "web") ||

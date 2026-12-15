@@ -236,3 +236,31 @@ test("a chat opens when another chat adds the same folder first", { timeout: 900
   const { status } = await local("/api/t3/screen?botId=one");
   assert.equal(status, 200, client.warnings.join("\n"));
 });
+
+test("a message reaches the bot with the file attached to it", { timeout: 90000 }, async t => {
+  const client = await openFixture(t);
+  const local = (await clients(t, client.app))("desktop");
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  await client.follow("one");
+  const channel = await connect(local, contract);
+  try {
+    const file = { name: "test.txt", mimeType: "text/plain", sizeBytes: 4 };
+    const upload = await channel.rpc("attachments.createUploadUrl", { type: "file", ...file });
+    const { relativeUrl, attachmentId } = upload.exit.value;
+    assert.equal((await local(contract.url.slice(0, -1) + relativeUrl, Buffer.from("file"))).status, 204);
+    // The message box lists each attachment twice: as a file and as context for the text.
+    const send = (id, text) => channel.rpc("orchestration.dispatchCommand", {
+      commandId: randomUUID(), type: "message.dispatch", messageId: randomUUID(), threadId: contract.threadId, text,
+      attachments: [{ type: "file", id, ...file }], titleSeed: text, deliveryIntent: "auto",
+      context: { version: 1, records: [{ version: 1, contextId: "file_" + randomUUID(), label: file.name, kind: "file", attachmentId: id, ...file }] },
+      modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+      dispatchMode: { type: "start_immediately" }, createdBy: "user", creationSource: "web",
+    });
+    assert.equal((await send("pending-" + randomUUID(), "other")).exit._tag, "Failure");
+    const sent = await send(attachmentId, "read it");
+    assert.equal(sent.exit._tag, "Success", JSON.stringify(sent));
+    const turn = () => client.trace().then(rows => rows.find(row => row.method === "turn/start"));
+    await client.until(turn, "the bot's turn");
+    assert.match((await turn()).text, /^read it\n\n\[Attached file "test\.txt" is saved at: /);
+  } finally { channel.close(); }
+});
