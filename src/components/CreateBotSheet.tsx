@@ -9,6 +9,7 @@ import { providerModelChoices } from "@/lib/custom-models";
 import type { ProviderKind } from "../../shared/local-models";
 import { isEmptyEngineLaunch } from "@/lib/engine-rail";
 import { BotAvatar } from "./Avatar";
+import { AccountPicker } from "./UsageAccounts";
 import { useI18n } from "@/lib/i18n";
 import { Presence } from "@/lib/use-presence";
 import { trackFeature } from "@/lib/usage-stats";
@@ -46,6 +47,7 @@ export function CreateBotSheet({
   const choiceKey = (choice: (typeof choices)[number]) => JSON.stringify([choice.selection.instanceId, choice.selection.model]);
   const providerSelection = choices.find((choice) => choiceKey(choice) === providerModel)?.selection;
   const needsChoice = !!providerKind && !providerSelection;
+  const providerLabel = providerKind === "local" ? t("model.useLocalCount", { count: choices.length }) : t("model.useConfiguredCodex");
   useEffect(() => {
     if (!providerSelection) setProviderModel("");
   }, [providerSelection]);
@@ -206,14 +208,12 @@ export function CreateBotSheet({
             {providerKind && (choices.length === 0 ? (
               <p role="alert" className="mt-4 text-[13px] text-ink-secondary">{t(providerKind === "local" ? "createBot.localUnavailable" : "createBot.providerUnavailable")}</p>
             ) : <div className="mt-4">
-              <label htmlFor="create-bot-local-model" className="mb-1.5 block text-[13px] text-ink-secondary">
-                {providerKind === "local" ? t("model.useLocalCount", { count: choices.length }) : t("model.useConfiguredCodex")}
-              </label>
-              <select id="create-bot-local-model" value={providerModel} onChange={(event) => setProviderModel(event.target.value)}
-                className="w-full rounded-xl border border-hairline/50 bg-inset px-4 py-2.5 text-[13px] text-ink">
-                <option value="">{t("model.choose")}</option>
-                {choices.map((choice) => <option key={choiceKey(choice)} value={choiceKey(choice)}>{choice.label}</option>)}
-              </select>
+              <div className="mb-1.5 text-[13px] text-ink-secondary">{providerLabel}</div>
+              <AccountPicker field label={providerLabel} viewedId={providerModel} select={setProviderModel}
+                accounts={[
+                  { id: "", name: t("model.choose") },
+                  ...choices.map((choice) => ({ id: choiceKey(choice), name: choice.label })),
+                ]} />
             </div>)}
             <div className="mt-4">
               <label htmlFor="create-bot-folder" className="mb-1.5 block text-[13px] text-ink-secondary">

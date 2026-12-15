@@ -69,16 +69,18 @@ async function chooseProviderModel(host: HTMLElement, label = "Use a local model
   expect(action).toBeDefined();
   await act(async () => action!.click());
   const select = await vi.waitFor(() => {
-    const field = host.querySelector<HTMLSelectElement>("#create-bot-local-model");
+    const field = host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] button[aria-haspopup="menu"]');
     expect(field).not.toBeNull();
+    expect(field?.getAttribute("aria-label")).toBe(label);
     return field!;
   });
   const submit = host.querySelector<HTMLButtonElement>('[aria-labelledby="create-bot-title"] button[type="submit"]')!;
   expect(submit.disabled).toBe(true);
-  await act(async () => {
-    select.value = select.options[1]!.value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-  });
+  await act(async () => select.click());
+  const menu = document.getElementById(select.getAttribute("aria-controls")!)!;
+  const options = menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
+  expect(options[0]?.getAttribute("aria-checked")).toBe("true");
+  await act(async () => options[1]!.click());
   return submit;
 }
 
@@ -266,7 +268,7 @@ describe("a sign-in the install window already opened", () => {
       if (first && lan) {
         expect(host.textContent).not.toContain("Use a local model");
         await chooseProviderModel(host, "Use a configured Codex provider");
-        expect(host.querySelector("select")?.textContent).toContain("llamacpp");
+        expect(host.querySelector('[aria-labelledby="create-bot-title"] button[aria-haspopup="menu"]')?.textContent).toContain("llamacpp");
       } else if (first) await chooseProviderModel(host);
       else await act(async () => store.dispatch!({ type: "newBot" }));
       const submit = await vi.waitFor(() => {
@@ -303,7 +305,7 @@ describe("a sign-in the install window already opened", () => {
           await act(async () => { submit.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
           expect(fetchMock.mock.calls.some(([path]) => path === "/api/bots")).toBe(false);
           await act(async () => store.dispatch!({ type: "instances", instances: [available, codex] }));
-          expect(host.querySelector<HTMLSelectElement>("#create-bot-local-model")?.value).toBe("");
+          expect(host.querySelector('[aria-labelledby="create-bot-title"] button[aria-haspopup="menu"]')?.textContent).toBe("Choose model");
           expect(submit.disabled).toBe(true);
           return;
         }
