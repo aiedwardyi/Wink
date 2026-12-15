@@ -10,7 +10,7 @@ import { chatFolder, history } from "./history.ts";
 import { createWorkers } from "./workers.mjs";
 import { promptWithReply } from "../replies.ts";
 import { createContext } from "../../lab/t3/live/context.mjs";
-import { nativeTurns } from "./screen-turns.mjs";
+import { nativeTurns, routeSelection } from "./screen-turns.mjs";
 
 export async function createChat({ root, host, engine, bot, lookup, context, pin, emit, tools, copiedHistory }) {
   const { instances } = host;
@@ -115,18 +115,13 @@ export async function createChat({ root, host, engine, bot, lookup, context, pin
       async screen() {
         current();
         const { instanceId, model, effort } = chat.snapshot().bots[0].modelSelection;
-        const scope = await runtime.resume(threadId, { instanceId: host.route({ engine: instanceId, model }), model, effort });
+        const scope = await runtime.resume(threadId, routeSelection(host, { instanceId, model, effort }));
         return { ...scope, get host() { return host; }, current, async reconnect() {
           const active = await runtime.resume(threadId);
           if (scope.t3ThreadId !== active.t3ThreadId) throw new Refusal(409, "Chat changed");
           await host.renew();
         }, async prepare(payload) {
-          const choice = payload.modelSelection;
-          if (choice) {
-            const engine = host.providers.find(row => row.instanceId === choice.instanceId)?.driverKind === "claudeAgent"
-              ? "claudeAgent" : choice.instanceId;
-            choice.instanceId = host.route({ engine, model: choice.model });
-          }
+          if (payload.modelSelection) payload.modelSelection = routeSelection(host, payload.modelSelection);
           if (!["message.dispatch", "queued-run.edit"].includes(payload.type)) return;
           const { instructions, text } = await persona({ botId, threadId, ownerId: "owner", actorId: "owner", text: payload.text });
           payload.text = (await options.prepareProvider(instructions, text)).text;

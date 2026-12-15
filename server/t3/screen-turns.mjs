@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
 
+export function routeSelection(host, choice) {
+  const account = host.providers.find(row => row.instanceId === choice.instanceId);
+  const engine = account?.driverKind === "claudeAgent" ? "claudeAgent" : choice.instanceId;
+  return { ...choice, instanceId: host.route({ engine, model: choice.model }) };
+}
+
+export const displayText = text => text.replace(/^\[wink:[a-f0-9-]{36}\]\n/, "");
+const key = row => createHash("sha256").update(JSON.stringify([row.threadId, row.messageId])).digest("hex");
+
 // The engine subscription keeps recording even when the page is asleep.
 export function nativeTurns(store, publish) {
   const runs = new Set();
@@ -9,8 +18,10 @@ export function nativeTurns(store, publish) {
   function observe(frames, projection) {
     const changed = new Set();
     function item(row) {
-      if (row.type === "user_message" && store.isNative(row.messageId)) runs.add(row.runId);
-      if (runs.has(row.runId)) changed.add(row.runId);
+      if (row.type === "user_message") {
+        if (store.isNative(row.messageId)) runs.add(row.runId);
+      } else if (row.type !== "assistant_message" || row.phase === "commentary" || row.status !== "completed") return;
+      if (runs.has(row.runId) && !store.message(key(row))) changed.add(row.runId);
     }
     for (const frame of frames) {
       if (frame.kind === "snapshot") frame.projection.turnItems.forEach(item);
@@ -26,9 +37,9 @@ export function nativeTurns(store, publish) {
         const user = row.type === "user_message";
         if (user ? !store.isNative(row.messageId) : row.type !== "assistant_message" ||
             row.phase === "commentary" || row.status !== "completed") continue;
-        const id = createHash("sha256").update(JSON.stringify([run.threadId, row.messageId])).digest("hex");
+        const id = key(row);
         if (!store.message(id)) publish({ id, role: user ? "user" : "bot", kind: "text",
-          at: Date.parse(row.createdAt) || Date.now(), text: row.text.replace(/^\[wink:[a-f0-9-]{36}\]\n/, "") });
+          at: Date.parse(row.createdAt) || Date.now(), text: displayText(row.text) });
       }
     }
   }

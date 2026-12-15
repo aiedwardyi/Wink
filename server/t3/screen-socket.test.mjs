@@ -5,6 +5,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { screenSocket } from "./screen-socket.mjs";
+import { routeSelection } from "./screen-turns.mjs";
+
+test("native picks go through the bot's account router with model options intact", () => {
+  const host = {
+    providers: [{ instanceId: "first", driverKind: "claudeAgent" }],
+    route({ engine, model }) {
+      assert.deepEqual({ engine, model }, { engine: "claudeAgent", model: "chosen" });
+      return "second";
+    },
+  };
+  const pick = { instanceId: "first", model: "chosen", options: [{ id: "effort", value: "medium" }] };
+  assert.deepEqual(routeSelection(host, pick), { ...pick, instanceId: "second" });
+});
 
 function fixture(cwd) {
   const frames = [], replies = [];

@@ -4,6 +4,7 @@ import { historyScope } from "../../lab/t3/compare/native-history.ts";
 import { json, readBody } from "../http-helpers.ts";
 import { connectScreen } from "./screen-client.mjs";
 import { screenSocket } from "./screen-socket.mjs";
+import { displayText } from "./screen-turns.mjs";
 import { z } from "zod";
 
 const screens = new WeakMap();
@@ -65,6 +66,9 @@ async function serve(screen, req, res, path, url, owner) {
   if (path === "/api/orchestration/threads/" + encodeURIComponent(threadId) + "/history") {
     const page = await history.page(new URL(path + url.search, host.origin)).catch(() => { throw missing; });
     screen.files?.remember(page.items);
+    for (const row of [...page.items.map(entry => entry.item), ...page.messages ?? []]) {
+      if (row.text) row.text = displayText(row.text);
+    }
     return json(res, 200, page);
   }
   if (!/^\/(?:assets\/[\w.-]+\.[\w]+|favicon\.ico|apple-touch-icon\.png|manifest\.webmanifest)$/.test(path)) throw missing;
