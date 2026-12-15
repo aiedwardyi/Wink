@@ -79,7 +79,7 @@ describe("this PC's bot in a joined room", () => {
     expect(deps.startTurn).toHaveBeenCalledTimes(2);
     thread.push({ id: "answer", at: 1, role: "bot", kind: "text", text: "Two cards left." });
     await turns.settled("task-1", true);
-    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Two cards left.", ask.id);
+    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Two cards left.", ask.id, false);
   });
 
   it("keeps rapid mentions in order and ignores a replay of the same entry", async () => {
@@ -182,7 +182,7 @@ describe("this PC's bot in a joined room", () => {
     expect(turns.turn(ROOM, PETE.id)).toEqual({ working: true, since: expect.any(Number) });
     thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Recovered." });
     await turns.settled("task-1", true);
-    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Recovered.", next.id);
+    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Recovered.", next.id, false);
   });
 
   it("answers its owner's @ with the room since its last turn, then posts under its room name", async () => {
@@ -200,7 +200,7 @@ describe("this PC's bot in a joined room", () => {
     expect(turns.turn(ROOM, PETE.id)).toEqual({ working: true, since: expect.any(Number) });
     thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Chart's done." });
     await turns.settled("task-1", true);
-    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Chart's done.", ask.id);
+    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Chart's done.", ask.id, false);
     expect(turns.turn(ROOM, PETE.id)).toBeUndefined();
     expect(myRoomBotThreads().has("task-1")).toBe(true);
   });
@@ -514,7 +514,7 @@ describe("this PC's bot in a joined room", () => {
     expect(turns.turn(ROOM, PETE.id)).toEqual({ working: true, since: expect.any(Number) });
     thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Chart's done." });
     await turns.settled("task-1", true);
-    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Chart's done.", ask.id);
+    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Chart's done.", ask.id, false);
   });
 
   it("does nothing for a host that never sent teammates' bots", async () => {
@@ -551,7 +551,7 @@ describe("a room bot's @ to this PC's bot", () => {
     expect(prompt).toContain('"EdBot" ("Edward"\'s bot) asked you: "@\u200BPete-Coder what works for Peter on Saturday?"');
     thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "@EdBot Peter is free after 7." });
     await turns.settled("task-1", true);
-    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "@EdBot Peter is free after 7.", ask.id);
+    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "@EdBot Peter is free after 7.", ask.id, true);
   });
 
   it("starts no turn from another bot's picture caption", async () => {
@@ -586,6 +586,32 @@ describe("a room bot's @ to this PC's bot", () => {
     turns.heard(ROOM, line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "@Pete-Two review this", now()));
     await settle();
     expect(deps.startTurn.mock.calls.map((call) => call[0])).toEqual(["local-two"]);
+  });
+
+  it("carries the starter's off switch on a teammate answer even where the next PC trusts both people", async () => {
+    const request = line({ kind: "host", id: "host", name: "Edward" }, "@Pete-Coder check the plan", now());
+    const turns = new MyRoomBotTurns(deps);
+    turns.heard(ROOM, request);
+    await settle();
+    expect(deps.startTurn.mock.calls[0]![5]).toBe(true);
+    thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "@Mini check it" });
+    await turns.settled("task-1", true);
+    expect.soft(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "@Mini check it", request.id, true);
+  });
+
+  it("honors an off switch received on a teammate reply even when both people are trusted here", async () => {
+    const request = line({ kind: "host", id: "host", name: "Edward" }, "@Mini check the plan", now());
+    setJoinedWorks(ROOM, "host", true);
+    setJoinedWorks(ROOM, "p2", true);
+    const answer = line(mini, "@Pete-Coder check it", { ...now(), replyToId: request.id, requestIds: [] });
+    expect((await start(answer))[5]).toBe(true);
+  });
+
+  it("uses the starter's permission after a verified relay, independent of the relay owner's switch", async () => {
+    const request = line({ kind: "host", id: "host", name: "Edward" }, "@Mini check the plan", now());
+    setJoinedWorks(ROOM, "host", true);
+    const answer = line(mini, "@Pete-Coder check it", { ...now(), replyToId: request.id, requestIds: [request.id] });
+    expect((await start(answer))[5]).toBe(false);
   });
 
   it("works for whoever started the request when they and the bot's owner can make bots work here", async () => {
@@ -1007,7 +1033,7 @@ describe("a room bot's @ to this PC's bot", () => {
       const { turns, ask } = await start();
       expect(turns.capturePicture("private-task")).toBeNull();
       await expect(turns.capturePicture("task-1")!(picture(), "cat.png", "A cat")).resolves.toEqual({ messageId: "e5", url: `/api/joined/rooms/${ROOM}/files/${FILE.id}/preview` });
-      expect(deps.client.botPicture).toHaveBeenCalledWith(ROOM, PETE.id, "A cat", ask.id, "cat.png", expect.any(Buffer), expect.any(AbortSignal));
+      expect(deps.client.botPicture).toHaveBeenCalledWith(ROOM, PETE.id, "A cat", ask.id, "cat.png", expect.any(Buffer), expect.any(AbortSignal), false);
     });
 
     it("shows a local picture in the room task after the room turn settles", async () => {

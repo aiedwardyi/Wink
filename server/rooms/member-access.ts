@@ -1,5 +1,5 @@
-// Whether a room line may start a writable turn: every request on its way, and
-// the owner of every bot that passed it on, may make bots work here.
+// Follow each recorded request back to its starter. A relay's own Auto or Ask
+// setting applies only to its turn.
 import { joinedEntries, joinedEntry, joinedWorks, type JoinedEntry, type JoinedState } from "./joined.ts";
 import { roomTurnRoot } from "./turn-root.ts";
 
@@ -20,7 +20,7 @@ export interface Chain<T extends ChainLine> {
   between(after: T, before: T): T[];
 }
 
-/** A read-only turn on the way hands no work. */
+/** An empty request list records a starter without permission. */
 export function chainWorks<T extends ChainLine>(line: T, chain: Chain<T>): boolean {
   const known = new Map<string, boolean>();
   const walk = (entry: T, before: number, viaHost: boolean): boolean => {
@@ -32,11 +32,14 @@ export function chainWorks<T extends ChainLine>(line: T, chain: Chain<T>): boole
   const step = (entry: T, viaHost: boolean): boolean => {
     const bot = entry.author.kind === "bot";
     const who = bot ? chain.owner(entry) : chain.person(entry);
-    if (who === null || !chain.may(who) || (viaHost && chain.hostOff(who))) return false;
-    if (!bot) return true;
+    if (who === null) return false;
+    if (!bot) return chain.may(who) && !(viaHost && chain.hostOff(who));
     if (entry.turnRootId && entry.replyToId) return false;
     const hosted = chain.hosted(entry);
-    const asked = (hosted && entry.requestIds ? entry.requestIds : [entry.turnRootId ?? entry.replyToId ?? ""]).map((id) => chain.line(id));
+    // Legacy replies without a recorded switch only vouch for the sender.
+    if (!entry.requestIds && (!chain.may(who) || (viaHost && chain.hostOff(who)))) return false;
+    if (!hosted && entry.requestIds && (entry.requestIds.length !== 1 || entry.requestIds[0] !== entry.replyToId)) return false;
+    const asked = (entry.requestIds ?? [entry.turnRootId ?? entry.replyToId ?? ""]).map((id) => chain.line(id));
     if (!asked.length || asked.some((request) => !request || request.seq >= entry.seq)) return false;
     // an older host names no requests: its answer may have taken along anyone's earlier line, and its hop may have passed another bot
     const passed = (other: T) => other.author.kind === "bot" && roomTurnRoot(other, (id) => chain.line(id)) === asked[0]!.id;

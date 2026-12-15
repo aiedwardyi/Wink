@@ -294,12 +294,6 @@ export function teammateAskTurn(roomId: string, threadId: string, botId: string)
   return teammateAsks(roomId, threadId, botId).some((ask) => !askFromHost(ask));
 }
 
-/** A teammate's bot asks as its owner and as everyone its request chain serves. */
-function chainWorksHere(ask: RoomAsk, people: readonly RoomPerson[]): boolean {
-  const entry = roomEntry(ask.roomId, ask.entryId);
-  return entry?.author.kind !== "bot" || !entry.author.owner || lineWorksHere(ask.roomId, entry, people);
-}
-
 /** A chained hop asks as every request its chain's ask took along, as the answer it follows names them; with no answer it can't tell. */
 export function hopWorks(ask: RoomAsk | null, follows: string | undefined): boolean {
   if (!ask || (ask.state !== "done" && ask.state !== "failed") || askInvalid(ask)) return false;
@@ -332,7 +326,11 @@ function askPermission(ask: RoomAsk) {
   const people = roomPeople(ask.roomId, true);
   const person = people.find(({ id }) => id === ask.asker.id);
   const level = person?.host ? "host" : person?.works ? "work" : "read-only";
-  return level === "read-only" || chainWorksHere(ask, people) ? level : "read-only";
+  const entry = roomEntry(ask.roomId, ask.entryId);
+  if (!entry) return "read-only";
+  if (entry.author.kind !== "bot" || !entry.author.owner) return level;
+  if (!lineWorksHere(ask.roomId, entry, people)) return "read-only";
+  return person?.host ? "host" : "work";
 }
 
 export const askFromHost = (ask: RoomAsk | null) => Boolean(ask && askPermission(ask) === "host");

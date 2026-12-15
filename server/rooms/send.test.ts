@@ -216,6 +216,16 @@ describe("teamBotSend", () => {
     expect(deps.dispatch).toHaveBeenCalledTimes(1);
   });
 
+  it("preserves the starter's off switch from the sending PC through a teammate reply", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, people.sora.id, true);
+    setPersonWorks(room, people.mina.id, true);
+    const request = hostedSend(group, person("mina"), "@스타줌 add the totals").entry;
+    const reply = teamBotSend(group, people.sora, star, "@Wink check the totals", request.id, undefined, [], true);
+    expect.soft(reply.requestIds).toEqual([]);
+    expect(asksWork(asks())).toBe(false);
+  });
+
   it("asks as its owner and as every person its request came from", () => {
     setPersonWorks(group.hosted.roomId, people.sora.id, true);
     const request = hostedSend(group, person("mina"), "@스타줌 add the totals").entry;
