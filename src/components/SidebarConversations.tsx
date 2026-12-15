@@ -319,7 +319,7 @@ function BotListItem({
   // the visible branch, so a version switch changes the row with the chat
   const visible = previewMessages(bot);
   const last = visible.filter(isShownMessage).at(-1);
-  const model = useBotModel(bot);
+  const model = useBotModel(bot, bot.threadId);
   const modelLabel = model?.label ?? null;
   const expandedModelLabel = model?.text ?? null;
   const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);

@@ -11,6 +11,10 @@ type Frame = { kind: string; bot?: Bot; threadId?: string; message?: Message;
   event?: RuntimeEvent; sends?: Queue; seq?: number };
 type Draft = { id?: string; sendId: string; text: string };
 
+// ACP is a shared transport. Give the picker its provider mark without
+// changing the instanceId or model slug sent back to the runtime.
+const pickerBrands = new Map([["gemini", "geminiAgent"], ["grokAgent", "grokAgent"], ["muse", "museAgent"]]);
+
 function call(path: string, data?: object, method = data ? "POST" : "GET", target?: string, signal?: AbortSignal) {
   const page = clientId();
   return request("/api/t3/" + path, { method, signal, body: data && JSON.stringify(data),
@@ -70,7 +74,8 @@ export function useT3Session(id: string, threadId: string) {
     try {
       const { instances }: { instances: InstanceInfo[] } = await call("instances");
       setInstances(instances.map(instance => ({
-        ...instance, models: { ...instance.models, nativeCatalog: true },
+        ...instance, driverKind: pickerBrands.get(instance.instanceId) ?? instance.driverKind,
+        models: { ...instance.models, nativeCatalog: true },
       })));
     } catch (e) { report(e); }
   }, []);
