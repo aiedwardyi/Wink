@@ -21,6 +21,7 @@ import type { Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { withSystemChanges } from "../turn-context.ts";
 import { CodexDriver } from "./codex.ts";
+import { accessRules } from "./turn-access.ts";
 import { retireAppServer } from "./codex-catalog.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { AGENTS_IDENTITY, AGENTS_PROXY, expectAgentsBudget, listAgentsTools } from "../testing/agents-tools.ts";
@@ -627,7 +628,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(threadStart.params.config).toMatchObject({ web_search: "live" });
   });
 
-  it("asks before workspace edits and commands in Ask mode, and leaves Auto to the user's codex config", async () => {
+  it("asks before edits in Ask, overrides the sandbox in Auto and preserves an unset policy", async () => {
     await create();
     const policyFor = async (approval?: "ask" | "auto") => {
       const dump = join(scratch, `policy-${approval ?? "none"}.json`);
@@ -641,12 +642,45 @@ describe("CodexDriver turns (fake app-server)", () => {
     const ask = await policyFor("ask");
     expect(ask.approvalPolicy).toBe("untrusted");
     expect(ask).not.toHaveProperty("sandbox");
-    for (const approval of ["auto", undefined] as const) {
-      const params = await policyFor(approval);
-      expect(params).not.toHaveProperty("approvalPolicy");
-      expect(params).not.toHaveProperty("sandbox");
-    }
+    const params = await policyFor();
+    expect(params).not.toHaveProperty("approvalPolicy");
+    expect(params).not.toHaveProperty("sandbox");
+    expect(await policyFor("auto")).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
   });
+
+  it("describes Auto, Ask and read-only using the actual Codex launch grants", async () => {
+    await create();
+    const rules = (turn: SendTurnInput["approval"], readOnly?: true) =>
+      accessRules(instance.adapter.access!({ approval: turn, readOnly }), undefined);
+    expect(rules("auto")).toContain("edit files and run commands without asking.");
+    expect(rules("ask")).toContain("once the user approves");
+    expect(rules("auto", true)).toContain("Read-only turn");
+  });
+
+  it("overrides a resumed thread's earlier settings and picks up Ask on the next dispatch", async () => {
+    await create({ mode: "resume", fullAuto: true });
+    const turn = async (approval: "auto" | "ask") => {
+      const dump = join(scratch, approval + ".json");
+      process.env.FAKE_CODEX_DUMP = dump;
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "switch", text: "go", approval, resumeCursor: "codex-thread-9" });
+      await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      return JSON.parse(readFileSync(dump, "utf8")).calls.find((call: { method: string }) => call.method === "thread/resume").params;
+    };
+    expect(await turn("auto")).toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
+    expect(await turn("ask")).toMatchObject({ approvalPolicy: "untrusted", approvalsReviewer: "user" });
+  });
+
+  it.each([["teammate", { hosted: true }], ["unattended", { attended: false }]] as const)(
+    "applies Auto on resume for a working %s turn", async (_, extra) => {
+      await create({ mode: "resume" });
+      const dump = join(scratch, "auto-resume.json");
+      process.env.FAKE_CODEX_DUMP = dump;
+      await instance.adapter.sendTurn({ threadId: "resume", text: "go", approval: "auto", resumeCursor: "codex-thread-9", ...extra });
+      await recorder.until((e) => e.type === "turn.completed");
+      const calls = JSON.parse(readFileSync(dump, "utf8")).calls;
+      expect(calls.find((call: { method: string }) => call.method === "thread/resume").params)
+        .toMatchObject({ approvalPolicy: "never", sandbox: "danger-full-access" });
+    });
 
   it.each([["ask", "user"], ["auto", undefined]] as const)("sends approvalsReviewer only for the Ask chip (%s)", async (approval, reviewer) => {
     await create();
@@ -1522,13 +1556,13 @@ describe("CodexDriver turns (fake app-server)", () => {
     await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-vm-scope");
   });
 
-  it("auto-approves commands in fullAuto without opening a request", async () => {
-    await create({ mode: "approval", fullAuto: true });
+  it.each([true, false])("auto-approves commands without opening a request (fullAuto %s)", async (fullAuto) => {
+    await create({ mode: "approval", fullAuto });
     const dump = join(scratch, "dump.json");
     process.env.FAKE_CODEX_DUMP = dump;
 
-    await instance.adapter.sendTurn({ threadId: "t-auto", text: "clean up" });
-    await recorder.until((e) => e.type === "turn.completed");
+    await instance.adapter.sendTurn({ threadId: "t-auto", text: "clean up", approval: fullAuto ? undefined : "auto" });
+    await recorder.until((e) => e.type === "turn.completed" || e.type === "request.opened");
 
     expect(recorder.events.some((e) => e.type === "request.opened")).toBe(false);
     expect(JSON.parse(readFileSync(dump, "utf8")).decision).toEqual({ decision: "approved" });

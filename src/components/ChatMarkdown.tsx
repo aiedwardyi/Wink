@@ -862,8 +862,8 @@ function ChatMarkdownComponent({
     ul({ children }: { children?: ReactNode }) {
       return <ul className={roomy ? `list-disc ${ROOMY_LIST}` : "list-disc space-y-1 pl-5"}>{children}</ul>;
     },
-    ol({ children }: { children?: ReactNode }) {
-      return <ol className={roomy ? `list-decimal ${ROOMY_LIST}` : "list-decimal space-y-1 pl-5"}>{children}</ol>;
+    ol({ children, start }: { children?: ReactNode; start?: number }) {
+      return <ol start={start} className={roomy ? `list-decimal ${ROOMY_LIST}` : "list-decimal space-y-1 pl-5"}>{children}</ol>;
     },
     h1({ children }: { children?: ReactNode }) {
       return <div className={roomy ? `${ROOMY_HEADING} text-[1.25em]` : "mt-2 text-[16px] font-semibold"}>{children}</div>;

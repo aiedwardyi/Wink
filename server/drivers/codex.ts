@@ -230,15 +230,12 @@ const appServerAlive = (server: AppServer) =>
 /** Codex tools that run commands or open files and pages anywhere on the PC (a multi_agent helper takes local_image paths). */
 export const READ_ONLY_FEATURES_OFF = ["shell_tool", "unified_exec", "code_mode", "view_image", "browser_use", "in_app_browser", "computer_use", "multi_agent", "multi_agent_v2"];
 
-// Only a Wink setting overrides; otherwise the user's own codex config decides.
-// untrusted asks before any edit or command that is not read-only.
 function codexPolicy(fullAuto: boolean, turn: AccessTurn) {
   // the sandbox stops writes; untrusted sends every escalation to Wink, which denies it on a read-only turn
   if (turn.readOnly) return { approvalPolicy: "untrusted", sandbox: "read-only" } as const;
-  return {
-    approvalPolicy: fullAuto ? "never" : turn.approval === "ask" ? "untrusted" : undefined,
-    sandbox: fullAuto ? "danger-full-access" : undefined,
-  } as const;
+  if (turn.approval === "ask") return { approvalPolicy: "untrusted", sandbox: undefined } as const;
+  if (turn.approval === "auto" || fullAuto) return { approvalPolicy: "never", sandbox: "danger-full-access" } as const;
+  return { approvalPolicy: undefined, sandbox: undefined };
 }
 
 export const CodexDriver: ProviderDriver<CodexConfig> = {
@@ -503,6 +500,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const turnId = newId();
       const trace = turn.trace ?? startTurnTrace({ engine: "codex", threadId, turnId });
       trace?.identify({ threadId, turnId, engine: "codex" });
+      const { approvalPolicy, sandbox } = codexPolicy(config.fullAuto, turn);
       const launchSpec = () => {
         const env = childEnv();
         const model = astra ? (usingPreviousAstra ? PREVIOUS_CODEX_ASTRA.id : CODEX_ASTRA.id) : turn.model;
@@ -545,13 +543,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
 
         const cwd = turn.cwd ?? homedir();
-        const { approvalPolicy, sandbox } = codexPolicy(config.fullAuto, turn);
         // Everything fixed at spawn or thread/resume; the mounts' tokens live per boot, bot and thread.
         const fingerprint = createHash("sha256")
           .update(JSON.stringify([config.cli, appServerArgs, cwd, Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1)), approvalPolicy, sandbox, model ?? "", effort ?? ""]))
           .update(astra ? JSON.stringify([astraCliRevision, cliVersion, astraAccount]) : "")
           .digest("hex");
-        return { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint, model };
+        return { env, appServerArgs, cwd, fingerprint, model };
       };
       const first = launchSpec();
       const auth = input.account ? undefined : codexTurnAuth(first.env);
@@ -578,7 +575,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const authRequired = (message: unknown) => [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && isSignOut(message);
 
       const launchAttempt = async (attempt: number, initial = false): Promise<void> => {
-        const { env, appServerArgs, cwd, approvalPolicy, sandbox, fingerprint, model } = initial ? first : launchSpec();
+        const { env, appServerArgs, cwd, fingerprint, model } = initial ? first : launchSpec();
         const warm = initial ? firstWarm : undefined;
         const endSpawn = trace?.span("spawn", warm ? "warm" : "cold", attempt);
         const server = warm ?? spawnAppServer(threadId, appServerArgs, cwd, env);
@@ -795,7 +792,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               : "shell";
         const owned = isMcpElicitation && (preAllowed.has(params.serverName) || preAllowed.has(`${params.serverName}/${mcpTool}`));
         // a read-only turn's escalations go to Wink, which denies them, whatever the instance's Auto
-        if (((config.fullAuto && !isQuestion) || owned) && !turn.readOnly) {
+        if (((approvalPolicy === "never" && !isQuestion) || owned) && !turn.readOnly) {
           return send({
             jsonrpc: "2.0",
             id: msg.id,
