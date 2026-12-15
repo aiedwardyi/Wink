@@ -37,7 +37,7 @@ export type ConnectionOptions = {
   route?: (input: Send) => string;
   usageLimit?: (engine: string, message: string) => RunEvent["usageLimit"];
   identity?: { botId: string; threadId: string };
-  prepareProvider?: (instructions: string, text: string, replyToId?: string) => Promise<{ text: string }>;
+  prepareProvider?: (instructions: string, text: string, replyToId?: string, internal?: boolean) => Promise<{ text: string }>;
   root: string;
   draftParent?: string;
   instances: ReturnType<typeof catalog>;
@@ -84,7 +84,7 @@ export function createConnection(options: ConnectionOptions) {
   const context = createContext({ loadBot, loadMemory, loadMembership });
   const pages = new Map<string, string>();
   const drafts = createDrafts({ root, parent: options.draftParent });
-  const queued = new Map<string, { page: string; clientId: string; runId: string; text: string }>();
+  const queued = new Map<string, { page: string; clientId: string; runId: string; text: string; internal?: boolean }>();
   const sends = new Map<string, { page: string; input: Send; provider: string; prepared: boolean; scope?: Scope; root?: string;
     blocked?: number }>();
   let runtime: Runtime | undefined;
@@ -119,8 +119,8 @@ export function createConnection(options: ConnectionOptions) {
   function pickedUp(sendId: string) {
     const item = queued.get(sendId);
     if (!item) return;
-    drafts.register({ sessionId, clientId: item.clientId, threadId },
-      { sendId, text: item.text, runId: draftKey(item.runId), delivery: "delivered" });
+    if (!item.internal) drafts.register({ sessionId, clientId: item.clientId, threadId },
+      { sendId, text: item.text, replyToId: sends.get(sendId)?.input.replyToId, runId: draftKey(item.runId), delivery: "delivered" });
     queued.delete(sendId);
   }
 
@@ -178,7 +178,7 @@ export function createConnection(options: ConnectionOptions) {
       const prepared = await context({ ...access, groupId: undefined, text: input.text });
       owner(send.page);
       send.prepared = true;
-      if (options.prepareProvider) return options.prepareProvider(prepared.instructions, prepared.text, send.input.replyToId);
+      if (options.prepareProvider) return options.prepareProvider(prepared.instructions, prepared.text, send.input.replyToId, send.input.internal);
       return { text: contextMessage(prepared) };
     }
 
@@ -237,15 +237,15 @@ export function createConnection(options: ConnectionOptions) {
         const { clientId } = owner(page);
         if (input.threadId !== threadId) throw new Refusal(403, "Unexpected thread");
         selectModel(instances, { instanceId: input.engine, model: input.model, effort: input.effort });
-        const provider = instances.find(row => row.instanceId === input.engine)!.driverKind;
+        const provider = instances.find(row => row?.instanceId === input.engine)!.driverKind;
         if (options.route) input = { ...input, engine: options.route(input) };
         sends.set(input.messageId, { page: page!, input, prepared: false, provider });
         const receipt = await host.send(input, page);
         if (receipt.delivery === "queued") {
           const { messageId: sendId, text } = input;
-          drafts.register({ sessionId, clientId, threadId },
+          if (!input.internal) drafts.register({ sessionId, clientId, threadId },
             { sendId, text, replyToId: input.replyToId, runId: draftKey(receipt.runId), delivery: "queued" });
-          queued.set(sendId, { page: page!, clientId, runId: receipt.runId, text });
+          queued.set(sendId, { page: page!, clientId, runId: receipt.runId, text, internal: input.internal });
         }
         return receipt;
       };
@@ -258,7 +258,7 @@ export function createConnection(options: ConnectionOptions) {
         for (const { messageId, runId } of target.pending) {
           const item = queued.get(messageId);
           if (!item || item.runId !== runId || !confirmed.has(messageId)) continue;
-          drafts.confirmCancelled({ sessionId, clientId: item.clientId, threadId },
+          if (!item.internal) drafts.confirmCancelled({ sessionId, clientId: item.clientId, threadId },
             [{ sendId: messageId, runId: draftKey(runId) }]);
           queued.delete(messageId);
           cancelled.push(messageId);

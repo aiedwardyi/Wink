@@ -1,4 +1,5 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { toggledReactions } from "../../shared/reactions.ts";
@@ -7,6 +8,27 @@ type Row = { id: string; role: string; kind: string; text?: string; stopped?: bo
   replyToId?: string; reactions?: { emoji: string; by: string }[];
   at: number; card?: { requestId?: string; dismissed?: boolean; answered?: string } };
 type Frame = { kind: string; message?: Row; event?: { type: string; delta?: string } };
+
+export function chatFolder(root: string, threadId: string) {
+  return join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
+}
+
+// A phone refresh must not boot the engine or open a session for every bot.
+export function savedPage(root: string, threadId: string, limit?: number) {
+  const file = join(chatFolder(root, threadId), "chat.sqlite");
+  if (!existsSync(file)) return;
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT id, body FROM messages ORDER BY rowid DESC LIMIT ?").all(limit === undefined ? -1 : limit + 1);
+    if (!rows.length) return;
+    const activeLeafId = String(rows[0].id);
+    const hasMore = limit !== undefined && rows.length > limit;
+    if (hasMore) rows.pop();
+    return { activeLeafId, hasMore, messages: rows.reverse().map(row => JSON.parse(String(row.body))) };
+  } finally {
+    db.close();
+  }
+}
 
 export function history(root: string) {
   const db = new DatabaseSync(join(root, "chat.sqlite"));
@@ -46,6 +68,8 @@ export function history(root: string) {
       } finally {
         if (db.isTransaction) db.exec("ROLLBACK");
       }
+    } else if (event?.type === "turn.started" && read("partial") === null) {
+      put.run("partial", '""');
     } else if (event?.type === "content.delta" && event.delta) {
       put.run("partial", JSON.stringify((read("partial") ?? "") + event.delta));
     }

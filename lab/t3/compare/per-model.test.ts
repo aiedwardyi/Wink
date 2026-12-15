@@ -4,8 +4,8 @@ import { permits } from "./native-commands.ts";
 
 test("an effort and reasoning key belong to a specific model on a shared instance", () => {
   const options = [
-    { id: "fast", label: "Fast", effortLevels: ["low"], effortOptionId: "reasoningEffort" },
-    { id: "strong", label: "Strong", effortLevels: ["high"], effortOptionId: "effort" },
+    { id: "fast", label: "Fast", effortLevels: ["low"] as const, effortOptionId: "reasoningEffort" },
+    { id: "strong", label: "Strong", effortLevels: ["high"] as const, effortOptionId: "effort" },
     { id: "plain", label: "Plain" },
   ];
   const profiles = [{ instanceId: "codex", driverKind: "codex", displayName: "Codex",
