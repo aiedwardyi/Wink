@@ -82,8 +82,10 @@ export function activeSnapshot(state, { run, attempt, items }) {
 /**
  * @param {{registry: object, resumeThread: Function, onResume?: OnResume}} resume
  * @param {ThreadScope} scope
+ * @param {boolean} [moving] The thread can hold waiting messages that change its model at any moment.
+ *   Its selection then stays unknown and the next message names its own.
  */
-export async function restore({ registry, resumeThread }, scope, tools, streams, onChange, live) {
+export async function restore({ registry, resumeThread }, scope, tools, streams, onChange, live, moving = false) {
   const { threadId, projectId, t3ThreadId } = scope;
   const { thread } = await tools.call("t3_thread_read", { threadId: t3ThreadId, limit: 1 });
   if (thread?.threadId !== t3ThreadId || thread.projectId !== projectId || thread.runtimeMode !== "approval-required" ||
@@ -95,13 +97,13 @@ export async function restore({ registry, resumeThread }, scope, tools, streams,
   const { providerInstanceId: instanceId, model, createdAt, latestRunId, runtimeMode } = thread;
   const selection = current.modelSelection;
   if (current.threadId !== t3ThreadId || current.runtimeMode !== runtimeMode || !selection ||
-      selection.instanceId !== instanceId || selection.model !== model ||
+      (!moving && (selection.instanceId !== instanceId || selection.model !== model)) ||
       (selection.options !== undefined && (!selection.options || typeof selection.options !== "object")) ||
       (Array.isArray(selection.options) && selection.options.length > 1)) {
     throw new Error("Unexpected resumed T3 selection");
   }
   const [effort] = Object.values(options(selection));
-  const expected = await select(live, { instanceId, model, effort });
+  const expected = await select(live, { instanceId: selection.instanceId, model: selection.model, effort });
   if (!sameSelection(selection, expected)) throw new Error("Unexpected resumed T3 options");
   const validate = mapping => {
     if (mapping?.threadId !== threadId || mapping.projectId !== projectId || mapping.t3ThreadId !== t3ThreadId) {
@@ -115,6 +117,7 @@ export async function restore({ registry, resumeThread }, scope, tools, streams,
       typeof result.projection.through !== "function") throw new Error("Invalid resumed T3 projection");
   // A second client can reconfigure the thread while the snapshot is in flight.
   const confirmed = await tools.call("t3_thread_configure", { threadId: t3ThreadId });
-  if (!isDeepStrictEqual(confirmed, current)) throw new Error("T3 selection changed during resume");
-  return { projection: result.projection, selection: expected };
+  const changed = !isDeepStrictEqual(confirmed, current);
+  if (changed && !moving) throw new Error("T3 selection changed during resume");
+  return { projection: result.projection, selection: changed ? undefined : expected };
 }

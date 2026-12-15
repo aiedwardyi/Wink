@@ -3,7 +3,9 @@ import { json, readBody } from "../http-helpers.ts";
 import { turnIndex } from "../turn-index.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { createChat } from "./chat.mjs";
+import { createEngine } from "./engine.mjs";
 import { startHost } from "./host.mjs";
+import { reason } from "./reason.mjs";
 import { openTools } from "./tools.mjs";
 import { phoneMessage, threadStarts } from "./starts.mjs";
 import { savedPage } from "./history.ts";
@@ -45,16 +47,13 @@ function turns(bot) {
 
 export function createApp(options) {
   const chats = new Map();
-  let host, closing, tools;
-  async function boot() {
+  let closing, tools;
+  const engine = createEngine(async contexts => {
     await options.restoreAccounts();
-    tools = await openTools(options.integrations);
-    try { return await startHost(options.root, tools.mcpServers, options.claudeAccounts); }
-    catch (error) { tools.close(); throw error; }
-  }
-  function server() {
-    return host ??= boot().catch(error => { host = undefined; throw error; });
-  }
+    // Running chats stay bound to these tools while the engine restarts.
+    tools ??= await openTools(options.integrations);
+    return startHost(options.root, tools.mcpServers, options.claudeAccounts, contexts);
+  });
   async function open(bot, existing) {
     const stream = channel();
     const starts = threadStarts(bot, options, stream);
@@ -63,7 +62,7 @@ export function createApp(options) {
     const copiedHistory = existing && options.copiedHistory
       ? id => options.copiedHistory(id).filter(row => row.id !== existing.id)
       : options.copiedHistory;
-    const chat = await createChat({ ...options, copiedHistory, bot, host: await server(), tools, emit: starts.emit });
+    const chat = await createChat({ ...options, copiedHistory, bot, host: await engine.get(), engine: engine.get, tools, emit: starts.emit });
     let commands = Promise.resolve();
     return {
       chat, stream, starts,
@@ -146,7 +145,7 @@ export function createApp(options) {
     const path = url.pathname.replace(/^\/api(?:\/t3)?\//, "");
     const query = new URLSearchParams(url.search);
     if (closing) throw new Refusal(503, "Closing");
-    if (path === "instances" && method === "GET") return json(res, 200, { instances: (await server()).instances });
+    if (path === "instances" && method === "GET") return json(res, 200, { instances: (await engine.get()).instances });
     const match = /^(bots|threads)\/([\w.-]+)(\/.*)?$/.exec(path);
     const page = headers["x-trial-page"] ?? (path === "events" ? query.get("page") : null) ?? "local";
     if (typeof page !== "string" || !/^[\w.-]{1,128}$/.test(page)) throw new Refusal(400, "Invalid page");
@@ -217,14 +216,14 @@ export function createApp(options) {
       if (error instanceof Refusal) return json(res, error.status, { error: error.message });
       if (error.status === 409) return json(res, 409, { error: error.message });
       if ([400, 413].includes(error.status)) return json(res, error.status, { error: "Invalid body" });
-      console.warn("Wink chat failed", error.name);
+      console.warn("Wink chat failed", reason(error));
       json(res, 502, { error: "Chat engine unavailable" });
     }
   }
   async function close() {
     closing = true;
     await Promise.allSettled([...chats.values()].map(async job => (await job).close()));
-    try { await (await host)?.close(); } finally { tools?.close(); }
+    try { await engine.close(); } finally { tools?.close(); }
   }
   function launch(threadId, row) {
     if (closing) return;
