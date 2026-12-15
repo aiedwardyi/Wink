@@ -55,20 +55,24 @@ export function createApp(options) {
   async function open(bot) {
     const stream = channel();
     const questions = new Map();
-    let active, answer;
+    let active;
     function emit(frame, page) {
       const event = frame.event;
       if (event?.type === "turn.started") {
-        active = event.turnId;
-        answer = "";
-        options.started(bot, active, questions.get(active)?.root);
+        active = { id: event.turnId, registryId: randomUUID(), answer: "" };
+        options.started(bot, active.registryId, questions.get(active.id)?.root);
       }
-      if (frame.kind === "message" && frame.message.role === "bot" && frame.message.kind === "text") answer = frame.message.text;
-      if (event?.type === "turn.completed" && event.turnId === active) {
-        const question = questions.get(active);
-        questions.delete(active);
-        question?.resolve({ replied: Boolean(event.ok && answer), text: event.ok && answer || "The bot did not reply." });
-        options.settled(bot, active, event.ok);
+      if (frame.kind === "queue.cancelled") {
+        for (const { sendId } of frame.sends) {
+          questions.get(sendId)?.resolve({ replied: false, text: "The queued question was cancelled." });
+        }
+      }
+      if (active && frame.kind === "message" && frame.message.role === "bot" &&
+          frame.message.kind === "text" && !frame.message.from) active.answer = frame.message.text;
+      if (active && event?.type === "turn.completed" && event.turnId === active.id) {
+        const answer = event.ok && active.answer;
+        questions.get(active.id)?.resolve({ replied: Boolean(answer), text: answer || "The bot did not reply." });
+        options.settled(bot, active.registryId, event.ok);
         active = undefined;
       }
       stream.emit(frame, page);
@@ -184,8 +188,8 @@ export function createApp(options) {
     if (closing) return;
     void chats.get(threadId)?.then(({ chat }) => chat.launch(row)).catch(() => {});
   }
-  function reply(threadId, id, name, text) {
-    if (!closing) void chats.get(threadId)?.then(({ chat }) => chat.peerReply(id, name, text)).catch(() => {});
+  function reply(threadId, id, from, text) {
+    if (!closing) void chats.get(threadId)?.then(({ chat }) => chat.peerReply(id, from, text)).catch(() => {});
   }
   return { handle, ask, reply, launch, close };
 }

@@ -481,9 +481,9 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
 
   return {
     stop, patch, retry, replay, profiles,
-    peerReply(id: string, name: string, text: string) {
+    peerReply(id: string, from: NonNullable<Message["from"]>, text: string) {
       if (!closed && text && !messages.some(row => row.id === id)) {
-        append({ id, role: "bot", kind: "text", text: "@" + name + "\n\n" + text, at: Date.now() });
+        append({ id, from, role: "bot", kind: "text", text: "@" + from.name + "\n\n" + text, at: Date.now() });
       }
     },
     launch(row: Message) {
