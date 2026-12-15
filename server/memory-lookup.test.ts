@@ -754,11 +754,11 @@ describe("send path wiring", () => {
   });
 
   it("gives rows back on every path that stops before the provider", () => {
-    const failed = section("    } catch (e) {\n      pendingInterruptThreads.bind(threadId, bot.id, epoch);", "if (currentTurnEpoch(bot.id) !== epoch) return;");
+    const failed = section("    } catch (e) {\n      pendingInterruptThreads.bind(threadId, turnKey, epoch);", "if (currentTurnEpoch(turnKey) !== epoch) return;");
     expect(failed).toContain("memoryLookup.release(bot.id, threadId)");
     const stopped = section("  // hang the HTTP request\n", "      // a rewound turn never resumes");
     expect(stopped.match(/if \(!ownsSend\(\)\) \{\s+memoryLookup\.release\(bot\.id, threadId\);/g)).toHaveLength(2);
-    expect(stopped).toMatch(/if \(currentTurnEpoch\(bot\.id\) !== epoch\) \{\s+memoryLookup\.release\(bot\.id, threadId\);/);
+    expect(stopped).toMatch(/if \(currentTurnEpoch\(turnKey\) !== epoch\) \{\s+memoryLookup\.release\(bot\.id, threadId\);/);
     expect(stopped).toContain('if (!ownsSend()) throw Object.assign(new Error("turn cancelled before dispatch")');
     expect(failed).toContain("if (turnSeeds.get(threadId) !== seed) return;");
     expect(failed.indexOf("turnSeeds.get(threadId)")).toBeLessThan(failed.indexOf("memoryLookup.release("));

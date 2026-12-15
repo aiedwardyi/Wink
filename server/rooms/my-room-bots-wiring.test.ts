@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
-import { expect, it } from "vitest";
+import ts from "typescript";
+import { expect, it, vi } from "vitest";
+import { createRoomLanes, laneKey } from "../room-lane.ts";
 
 const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const between = (from: string, to: string) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
@@ -25,4 +27,47 @@ it("lets the memory pass save from a joined room's task like any other task", ()
 
 it("routes a sent line to this PC's bots off the send path", () => {
   expect(source).toContain("onSent: (roomId, entry) => setImmediate(() => myRoomBotTurns.sent(roomId, entry)),");
+});
+
+it("gives a joined room's read-only asks the host's room lane", () => {
+  expect(source).toContain("  lane: roomLaneOpen,");
+  expect(between("function claimRoomLane(", "\n}\n")).toContain("roomLanes.claim(botId, threadId)");
+  expect(between("async function startTurn(", "\n}\n")).toContain("claimRoomLane(botId, opts.threadId)");
+  expect(between("const myRoomBotTurns: MyRoomBotTurns", "\n});\n")).toContain("laneKey(bot.id)");
+  // a lane turn's end leaves the bot's own turn working, with its live screen
+  expect(source).toContain("if (onRoomLane(bot.id, event.threadId)) queueMicrotask(drainQueuedSends);");
+  expect(source).toContain("if (screenPollers.has(bot.id) && !onRoomLane(bot.id, event.threadId)) {");
+});
+
+it.each([
+  { dispatchFailed: true, settled: false, free: true },
+  { dispatchFailed: false, settled: false, free: false },
+  { dispatchFailed: false, settled: true, free: true },
+])("wakes queued sends when a lane frees (dispatchFailed=$dispatchFailed, settled=$settled)", async ({ dispatchFailed, settled, free }) => {
+  const roomLanes = createRoomLanes();
+  expect(roomLanes.claim("bot", "room")).toBe(true);
+  const drainQueuedSends = vi.fn();
+  const deps = {
+    roomLanes, laneKey, drainQueuedSends, takeStartingHold: () => vi.fn(),
+    traceClaimedTurn: (_meta: unknown, run: () => unknown) => run(),
+    startClaimedTurn: async () => {
+      if (settled) roomLanes.settle("room");
+      return { dispatchFailed };
+    },
+  };
+  const code = between("async function startRoomLaneTurn(", "\n}\n") + "\n}";
+  const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  const start = new Function(...Object.keys(deps), js + "\nreturn startRoomLaneTurn;")(...Object.values(deps));
+  await start("bot", "hello", {}, "room");
+  expect(roomLanes.free("bot")).toBe(free);
+  expect(drainQueuedSends).toHaveBeenCalledTimes(free ? 1 : 0);
+});
+
+it("asks one helper whether a turn is the bot's room lane turn", () => {
+  expect(between("function onRoomLane(", "\n}\n")).toContain("return roomLanes.thread(botId) === threadId;");
+  // a lane turn that cannot start leaves the bot's own running turn working
+  expect(source).toContain('if (event.setup && bot && !onRoomLane(bot.id, event.threadId)) store.setActivity(bot.id, "dead");');
+  expect(source).toContain("lane: onRoomLane,");
+  const asks = source.match(/roomLanes\.thread\b/g) ?? [];
+  expect(asks.length).toBe(1);
 });

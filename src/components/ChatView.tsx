@@ -8,7 +8,6 @@ import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref } from "react";
 import {
-  AlertTriangle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -22,6 +21,7 @@ import {
   Search,
   X,
 } from "lucide-react";
+import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
 import {
   api,
   useStore,
@@ -35,7 +35,7 @@ import {
   type Message,
 } from "@/state/store";
 import { CodexAstraUpdateNotice, EngineSetup, needsCli, setupErrorAction } from "./EngineSetup";
-import { CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
+import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
 import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
 import { LinkedText } from "./LinkedText";
 import { GeminiKeyCard } from "./GeminiKey";
@@ -259,41 +259,23 @@ export function ErrorRow({
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
-    <button
-      onClick={onRetry}
-      disabled={retryDisabled}
-      className={cn(
-        "mt-1.5 flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12.5px]",
-        "border-danger/30 hover:bg-danger/10",
-        "disabled:pointer-events-none disabled:opacity-50",
-      )}
-    >
+    <button onClick={onRetry} disabled={retryDisabled} className={cn("mt-1.5", GUIDE_BUTTON)}>
       <RefreshCw size={12} /> {t("composer.retry")}
     </button>
   );
   return (
-    <div className="flex justify-start">
-      <div
-        className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink"
-      >
-        <div className="flex items-start gap-2">
-          <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" />
-          <span className="min-w-0 break-words">
-            {setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}
-          </span>
-        </div>
-        {!setupInstance && <ErrorDetails raw={shown?.raw} />}
-        {action === "cli" && setupInstance ? (
-          <>
-            <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
-            {/* a sign-in made outside Wink shows only at the next engine check */}
-            {signIn && retryButton}
-          </>
-        ) : (
-          retryButton
-        )}
-      </div>
-    </div>
+    <ChatGuide text={setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}>
+      {!setupInstance && <ErrorDetails raw={shown?.raw} />}
+      {action === "cli" && setupInstance ? (
+        <>
+          <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
+          {/* a sign-in made outside Wink shows only at the next engine check */}
+          {signIn && retryButton}
+        </>
+      ) : (
+        retryButton
+      )}
+    </ChatGuide>
   );
 }
 
@@ -869,6 +851,7 @@ const MessagesList = memo(function MessagesList({
               if (m.tool?.name === CODEX_ASTRA_UPDATE) {
                 return <CodexAstraUpdateNotice instanceId={m.tool.updateInstanceId} />;
               }
+              if (m.tool?.name === CODEX_ASTRA_FALLBACK) return <ChatGuide text={t("chat.codexAstraFallback")} />;
               if (m.tool?.name.startsWith("error:")) {
                 const accountId = m.tool.accountId;
                 return (

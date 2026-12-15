@@ -371,7 +371,7 @@ describe("startup timing", () => {
     const source = ts.createSourceFile("index.ts", text, ts.ScriptTarget.Latest, true);
     const turn = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "startTurn")!;
     const start = text.indexOf("async function startClaimedTurn(");
-    const body = ts.transpile(text.slice(text.indexOf("{\n", start) + 2, text.indexOf("  if (!opts?.limitWaitId", start)), { target: ts.ScriptTarget.ES2022 });
+    const body = ts.transpile(text.slice(text.indexOf("{\n", start) + 2, text.indexOf("  if (!lane && !opts?.limitWaitId", start)), { target: ts.ScriptTarget.ES2022 });
     const task = { threadId: "t1" };
     const startupTiming = createStartupTiming({ write: () => {} });
     let release!: () => void;
@@ -379,7 +379,7 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     const claims = new Set<string>();
     const startTurn = runInNewContext(`${ts.transpile(turn.getText(source), { target: ts.ScriptTarget.ES2022 })}
-      async function startClaimedTurn(botId, text, opts) { ${body} dispatch(botId, text, opts); } startTurn`, {
+      async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); } startTurn`, {
       startupTiming, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
       store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
@@ -403,7 +403,7 @@ describe("startup timing", () => {
     const source = ts.createSourceFile("index.ts", text, ts.ScriptTarget.Latest, true);
     const turn = source.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "startClaimedTurn") as ts.FunctionDeclaration;
     const statements = turn.body!.statements;
-    const accepted = statements.findIndex((node) => node.getText(source).startsWith("if (!opts?.limitWaitId"));
+    const accepted = statements.findIndex((node) => node.getText(source).startsWith("if (!lane && !opts?.limitWaitId"));
     const prefix = statements.slice(0, accepted).map((node) => node.getText(source)).join("\n");
     const folded = statements.find((node) => node.getText(source).startsWith("const folded ="))!.getText(source);
     const stopped = statements.find((node) => ts.isIfStatement(node) && node.expression.getText(source) === "!ownsSend()" && ts.isBlock(node.thenStatement))!.getText(source);
@@ -417,7 +417,7 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     _resetSteerQueue();
     const pending = runInNewContext(`(async () => { ${ts.transpile(`${prefix}\n${folded}\n${stopped}\ndispatch(folded);`, { target: ts.ScriptTarget.ES2022 })} })()`, {
-      botId: bot.id, bot, threadId, opts: {}, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
+      botId: bot.id, bot, threadId, opts: {}, lane: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
       instance: { adapter: { capabilities: { queueing: false } } },
       currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} },
     }) as Promise<void>;

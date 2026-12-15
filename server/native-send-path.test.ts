@@ -349,7 +349,7 @@ describe("native send path", () => {
 
   it.each([
     ["room Stop", "  if (!lane && store.bot(botId)?.busy)", "\n}"],
-    ["chat dispatch failure", '      store.setActivity(bot.id, "idle");\n      clearSendRunning(bot.id);\n      opts?.onDispatchError', "\n    } finally {"],
+    ["chat dispatch failure", '      if (!lane) {\n        store.setActivity(bot.id, "idle");\n        clearSendRunning(bot.id);\n      }\n      opts?.onDispatchError', "\n    } finally {"],
     ["room dispatch failure", "  if (store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
     ["chat preparation fails", "    turnStartClaims.delete(botId);", "\n  }\n}"],
     ["a stopped room releases the driver", "    releaseTurnStart();\n    if (lane)", "\n  }\n}"],
@@ -917,7 +917,7 @@ describe("native send path", () => {
     const claim = new Function("scope", "with (scope) { return (async () => {" + ts.transpile(beforeRoot, { target: ts.ScriptTarget.ESNext }) + "return { userMessage }; })(); }");
     const wait = vi.fn(async () => { if (reload) await delayed; });
     const sending = claim({
-      currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0,
+      currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0, lane: false, turnKey: id,
       ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, resolvedBotSelection: runSelector(scope),
       markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(),
       accountRuntime: { holdStarting: vi.fn() }, startedTurn, OFFICIAL_CODEX_PROVIDER,
