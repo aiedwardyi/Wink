@@ -78,7 +78,13 @@ export function threadProjection(threadId) {
     }
     return { run, attempt, items: records.sort((a, b) => a.ordinal - b.ordinal) };
   }
-  return { update, read, through };
+  function sent(messageId) {
+    const item = items.values().find(row => row.type === "user_message" && row.messageId === messageId);
+    const run = runs.get(item?.runId) ?? runs.values().find(row => row.userMessageId === messageId);
+    const delivery = { turn_start: "started", steer: "steered" }[item?.inputIntent] ?? "queued";
+    return run && { runId: run.id, delivery };
+  }
+  return { update, read, through, sent };
 }
 
 export function observe(state, { run, attempt, items }) {

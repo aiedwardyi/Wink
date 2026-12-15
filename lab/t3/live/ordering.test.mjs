@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmdirSync, unlinkSync } from "node:
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { setImmediate } from "node:timers/promises";
 
 import { openChat, threadId } from "../chat/chat.ts";
 import { createConnection } from "../chat/connect.ts";
@@ -35,7 +36,7 @@ async function trial(t) {
     providerInstanceId: "codex", status: "queued", activeAttemptId: null };
   const item = text => ({ id: "answer", type: "assistant_message", threadId: native, runId: run.id,
     nodeId: "root", messageId: "answer1", ordinal: 1, status: "running", text });
-  let view, subscription, publish, sequence = 0, sends = 0, closed = 0, connection;
+  let view, subscription, publish, sequence = 0, sends = 0, closed = 0, connection, down = false;
   const original = globalThis.WebSocket;
   t.after(async () => {
     try { await view?.close(); await connection?.close(); }
@@ -56,7 +57,11 @@ async function trial(t) {
   }
   globalThis.WebSocket = class {
     static OPEN = 1;
-    constructor() { subscription = this; queueMicrotask(() => this.onopen()); }
+    constructor() {
+      if (down) throw new Error("Engine unreachable");
+      subscription = this;
+      queueMicrotask(() => this.onopen());
+    }
     close() {}
     send(raw) {
       const { _tag, id, payload } = JSON.parse(raw);
@@ -104,7 +109,7 @@ async function trial(t) {
           status: interrupt ? "queued" : "cancelled" }));
         const ack = JSON.stringify({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: { sequence } } });
         if (ordering === "stream-first") publish(...frames);
-        else flushed = new Promise(resolve => setImmediate(() => { publish(...frames); resolve(); }));
+        else flushed = setImmediate().then(() => publish(...frames));
         queueMicrotask(() => socket.onmessage({ data: ack }));
       },
     };
@@ -149,7 +154,10 @@ async function trial(t) {
       return { saved: row.text, returned: result.returned.map(r => r.text) };
     },
     async disconnect() {
+      down = true;
       subscription.onclose();
+      // The reply ends once the connection could not be opened again.
+      for (let i = 0; i < 200 && !snapshot().bots[0].messages.some(row => row.text === "part"); i++) await setImmediate();
       const beforeClose = snapshot();
       await view.close();
       assert.equal(closed, 1);

@@ -55,6 +55,16 @@ function harness(t, cwd = "isolated") {
   const projectId = "project";
   const state = { closed: 0, events, changes, commands: [], createdAt: new Date(0).toISOString() };
   const inputs = name => calls.filter(call => call.name === name).map(call => call.arguments);
+  const switched = () => state.commands.map(frame => frame.payload).filter(({ type }) => type === "message.dispatch");
+  // A switched message names its model on the control socket, and its run arrives on the live one.
+  state.answer = ({ type, threadId, messageId, modelSelection }) => {
+    assert.equal(type, "message.dispatch");
+    state.selection = modelSelection;
+    return state.emit(["run.updated", { id: "run-" + messageId, threadId, userMessageId: messageId, modelSelection,
+      rootNodeId: "node-" + messageId, activeAttemptId: null, status: "starting" }],
+    ["turn-item.updated", { id: "input-" + messageId, threadId, runId: "run-" + messageId, ordinal: 0,
+      type: "user_message", messageId, inputIntent: "turn_start" }]);
+  };
   function reply(name, args) {
     const { threadId, modelSelection, runId } = args;
     switch (name) {
@@ -65,8 +75,9 @@ function harness(t, cwd = "isolated") {
       case "t3_thread_read": return { thread: { threadId, projectId, runtimeMode: "approval-required",
         createdAt: state.createdAt, latestRunId: state.run?.id ?? null, archived: false,
         providerInstanceId: state.selection.instanceId, model: state.selection.model } };
-      case "t3_thread_configure": return modelSelection ? { sequence: 3 }
-        : { threadId, runtimeMode: "approval-required", modelSelection: state.selection };
+      case "t3_thread_configure":
+        assert.equal(modelSelection, undefined, "a running reply refuses this");
+        return { threadId, runtimeMode: "approval-required", modelSelection: state.selection };
       case "t3_thread_send": return { threadId, runId: "run-" + inputs(name).length,
         messageId: "msg-" + inputs(name).length, delivery: "started" };
       case "t3_thread_interrupt": return { runId, status: "interrupt_requested" };
@@ -122,8 +133,8 @@ function harness(t, cwd = "isolated") {
               const frame = JSON.parse(raw);
               state.commands.push(frame);
               const sequence = state.answer(frame.payload);
-              this.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: frame.id,
-                exit: { _tag: "Success", value: { sequence } } }) });
+              queueMicrotask(() => this.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: frame.id,
+                exit: { _tag: "Success", value: { sequence } } }) }));
             },
             close() {},
           };
@@ -141,7 +152,7 @@ function harness(t, cwd = "isolated") {
     t.after(() => runtime.close());
     return runtime;
   }
-  return { live, open, inputs, state };
+  return { live, open, inputs, switched, state };
 }
 
 function durable(t, instanceId) {
@@ -350,14 +361,17 @@ test("only a projected approval on the initiating page and latest attempt can re
 });
 
 test("without live dependencies the guarded scripted catalog and receipts stay local", async t => {
-  const { inputs } = harness(t);
+  const { live, inputs, switched } = harness(t);
+  globalThis.scriptedControl = live.startServer("isolated", { provider, browser: undefined }).control;
+  t.after(() => { delete globalThis.scriptedControl; });
   const hook = registerHooks({
     resolve(specifier, context, next) {
       if (specifier !== "./runtime/host.mjs" || !context.parentURL.endsWith("/runtime.mjs?scripted")) {
         return next(specifier, context);
       }
       const source = `export function startServer(cwd) {
-        return { cwd, origin: "http://127.0.0.1:5090", closed: new Promise(() => {}), close() {} };
+        return { cwd, origin: "http://127.0.0.1:5090", closed: new Promise(() => {}), close() {},
+          control: globalThis.scriptedControl };
       }`;
       return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
     },
@@ -374,12 +388,12 @@ test("without live dependencies the guarded scripted catalog and receipts stay l
   assert.deepEqual(await runtime.send(input), await runtime.send(input));
   await runtime.send({ ...input, messageId: "second", engine: "acp", model: "scripted" });
   assert.deepEqual(inputs("t3_thread_launch")[0].modelSelection, { instanceId: "codex", model: "gpt-5.4" });
-  assert.deepEqual(inputs("t3_thread_configure")[0].modelSelection, { instanceId: "acp", model: "scripted" });
-  assert.equal(inputs("t3_thread_send").length, 2);
+  assert.deepEqual(switched().map(call => call.modelSelection), [{ instanceId: "acp", model: "scripted" }]);
+  assert.equal(inputs("t3_thread_send").length, 1);
 });
 
 test("native and chat launches, effort changes and provider switches all use the catalog", async t => {
-  const { open, inputs, state } = harness(t);
+  const { open, inputs, switched, state } = harness(t);
   const runtime = await open(true);
   assert.equal(runtime.inner.threadId, "native-1");
   await runtime.send(request);
@@ -394,9 +408,10 @@ test("native and chat launches, effort changes and provider switches all use the
   const high = { ...request, messageId: "next", effort: "high" };
   await assert.rejects(runtime.send({ ...high, mode: "steer" }), /steer/);
   await Promise.all([runtime.send(high), runtime.send({ ...high, messageId: "last", engine: "second" })]);
-  assert.deepEqual(inputs("t3_thread_configure"), ["local", "second"].map(instanceId =>
-    ({ threadId: route.t3ThreadId, modelSelection: select({ instanceId, model: "alpha", effort: "high" }) })));
-  assert.equal(inputs("t3_thread_send").length, 3);
+  assert.deepEqual(switched().map(({ threadId, modelSelection }) => ({ threadId, modelSelection })),
+    ["local", "second"].map(instanceId =>
+      ({ threadId: route.t3ThreadId, modelSelection: select({ instanceId, model: "alpha", effort: "high" }) })));
+  assert.equal(inputs("t3_thread_send").length, 1);
   await Promise.all([runtime.close(), runtime.close()]);
   assert.equal(state.closed, 1);
 });
@@ -572,19 +587,19 @@ test("wrong launch effort and mismatched acknowledgements fail closed", async t 
   assert.equal(inputs("t3_thread_send").length, 1);
 });
 
-test("after a lost configure reply even the old model must be configured before a send", async t => {
-  const { open, inputs, state } = harness(t);
+test("after a lost switch even the old model must be named with a send", async t => {
+  const { open, inputs, switched, state } = harness(t);
   const runtime = await open();
   await runtime.send(request);
-  state.respond = name => {
-    assert.equal(name, "t3_thread_configure");
-    throw new Error("Lost configure response");
-  };
-  await assert.rejects(runtime.send({ ...request, messageId: "switch", model: "beta" }), /Lost configure/);
-  state.respond = undefined;
+  const { answer } = state;
+  state.answer = () => { throw new Error("Lost switch response"); };
+  const switching = { ...request, messageId: "switch", model: "beta" };
+  await assert.rejects(runtime.send(switching), /Lost switch/);
+  state.answer = answer;
+  await assert.rejects(runtime.send(switching), /uncertain/);
   await runtime.send({ ...request, messageId: "original" });
-  assert.deepEqual(inputs("t3_thread_configure").map(call => call.modelSelection.model), ["beta", "alpha"]);
-  assert.equal(inputs("t3_thread_send").length, 2);
+  assert.deepEqual(switched().map(call => call.modelSelection.model), ["beta", "alpha"]);
+  assert.equal(inputs("t3_thread_send").length, 1);
 });
 
 test("an acceptance write failure leaves the run stoppable and prevents redelivery", async t => {

@@ -149,8 +149,8 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
   const version = await command(["--version"]);
   if (version !== "t3 v0.1.16") throw new Error("Unexpected T3 version " + version.slice(0, 80));
   const issue = async (...args) => {
-    const json = await command(["auth", "session", "issue", "--scope", "orchestration:read",
-      "--ttl", "1h", "--json", ...args]);
+    // T3's own default lifetime. The engine closes a live socket the moment its pass expires.
+    const json = await command(["auth", "session", "issue", "--scope", "orchestration:read", "--json", ...args]);
     try {
       const { token, sessionId } = JSON.parse(json);
       if (token && sessionId) return { token, sessionId };
@@ -158,20 +158,46 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
     throw new Error("Invalid local T3 session response");
   };
   const revoke = session => command(["auth", "session", "revoke", session.sessionId]);
-  const observer = await issue();
-  const client = await issue("--subject", "mcp-client", "--scope", "orchestration:operate")
+  let observer = await issue();
+  let client = await issue("--subject", "mcp-client", "--scope", "orchestration:operate")
     .catch(async error => { await revoke(observer); throw error; });
-  const web = browser === true
-    ? await issue("--subject", "trial-browser", "--scope", "orchestration:operate")
+  const issueWeb = () => issue("--subject", "trial-browser", "--scope", "orchestration:operate");
+  let web = browser === true
+    ? await issueWeb()
       .catch(async error => {
         try { await revoke(client); } finally { await revoke(observer); }
         throw error;
       })
     : undefined;
+  async function accepted({ token }) {
+    const response = await Promise.race([
+      fetch(origin + "/api/auth/session", {
+        headers: { authorization: "Bearer " + token }, redirect: "error", signal: AbortSignal.timeout(5000),
+      }),
+      server.closed.then(() => { throw new Error("T3 server exited"); }),
+    ]);
+    if (!response.ok) throw new Error("T3 session check HTTP " + response.status);
+    return (await response.json()).authenticated === true;
+  }
+  let renewing;
+  // Every chat that lost its connection shares one check. Only a pass the engine no longer accepts is replaced.
+  function renew() {
+    return renewing ??= (async () => {
+      if (closed) throw new Error("Trial closed");
+      if (!await accepted(observer) && !closed) observer = await issue();
+      if (!await accepted(client) && !closed) client = await issue("--subject", "mcp-client", "--scope", "orchestration:operate");
+      if (web && !await accepted(web) && !closed) web = await issueWeb();
+      if (closed) throw new Error("Trial closed");
+      return { token: client.token, readToken: observer.token };
+    })().finally(() => { renewing = undefined; });
+  }
   let controller;
+  const issueController = () => issue("--subject", "trial-stop", "--scope", "orchestration:operate");
   async function control(use) {
     if (closed) throw new Error("Trial closed");
-    controller ??= issue("--subject", "trial-stop", "--scope", "orchestration:operate");
+    const held = controller ??= issueController();
+    held.catch(() => { if (controller === held) controller = undefined; });
+    if (!await accepted(await held) && controller === held && !closed) controller = issueController();
     const grant = await controller;
     if (closed) throw new Error("Trial closed");
     return use(new WebSocket(origin.replace("http:", "ws:") + "/ws?orchestrationProtocol=2", {
@@ -221,6 +247,8 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
       if (code !== 0 && code !== 130) throw new Error("T3 did not close cleanly");
     } finally {
       clearTimeout(kill);
+      // A pass still being replaced is revoked below too.
+      await renewing?.catch(() => {});
       try {
         try {
           if (controller) await revoke(await controller);
@@ -252,7 +280,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
           throw new Error("Unexpected T3 server identity");
         }
         const addProject = path => command(["project", "add", "--base-dir", env.T3CODE_HOME, path]);
-        return { origin, token: client.token, readToken: observer.token, access, control, close, closed: server.closed, cwd,
+        return { origin, token: client.token, readToken: observer.token, access, control, renew, close, closed: server.closed, cwd,
           ...(attach && { addProject }) };
       }
       await delay(40);

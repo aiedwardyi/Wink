@@ -10,7 +10,7 @@ import { createPager } from "../../lab/t3/chat/paging.ts";
 import { history } from "./history.ts";
 import { promptWithReply } from "../replies.ts";
 
-export async function createChat({ root, host, bot, lookup, context, pin, emit, tools, copiedHistory }) {
+export async function createChat({ root, host, engine, bot, lookup, context, pin, emit, tools, copiedHistory }) {
   const { instances } = host;
   const { id: botId, threadId, cwd } = bot;
   const folder = join(root, "chats", createHash("sha256").update(threadId).digest("hex"));
@@ -34,6 +34,13 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
     }
     return { instanceId: instances[0].instanceId, model: instances[0].models.default };
   }
+  // Every chat shares the engine. After a restart it has a new address and new passes.
+  const server = () => ({ ...host, cwd, access: undefined, close: async () => {}, renew });
+  async function renew(requested) {
+    const current = engine ? await engine(requested) : host;
+    host = { ...current, ...await current.renew() };
+    return server();
+  }
   async function close() {
     try {
       if (chat) {
@@ -47,7 +54,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
   try {
     connection = createConnection({
       root, draftParent: dirname(root), identity: { botId, threadId }, instances, selection: selection(),
-      route: host.route, usageLimit: host.usageLimit,
+      route: host.route && (pick => host.route(pick)), usageLimit: host.usageLimit && ((...args) => host.usageLimit(...args)),
       session: { ownerId: "owner", actorId: "owner", sessionId: "wink" },
       clientIdForPage: page => page,
       loadBot: scope => ({ ...current(), ownerId: scope.ownerId }),
@@ -65,7 +72,7 @@ export async function createChat({ root, host, bot, lookup, context, pin, emit, 
         runtime = await openT3({ ...options, live: {
           ...live, ...binding, provider: {}, title: bot.name,
           onThread: scope => tools.bind(scope.t3ThreadId, botId, threadId),
-          startServer: async () => ({ ...host, cwd, access: undefined, close: async () => {} }),
+          startServer: async () => server(),
         } });
         try {
           await runtime.resume(threadId);

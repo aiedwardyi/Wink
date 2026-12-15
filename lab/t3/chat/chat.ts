@@ -385,7 +385,10 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     const receipt = await runtime.send({ threadId, messageId: sendId, text, mode,
       ...(replyToId && { replyToId }),
       engine: target.instanceId, model: target.model,
-      ...(target.effort !== undefined && { effort: target.effort }) }, requester);
+      ...(target.effort !== undefined && { effort: target.effort }) }, requester).catch(error => {
+      if (error instanceof Refusal || error?.refused) unacknowledged.delete(sendId);
+      throw error;
+    });
     if (!receipt || typeof receipt.runId !== "string" || !receipt.runId
       || !["started", "queued", "steered", "restarted"].includes(receipt.delivery)) {
       throw new Refusal(502, "Invalid delivery receipt");

@@ -21,7 +21,10 @@ function ordered({ accounts, main, order }) {
   return accounts.filter(row => row.ready).sort((a, b) => rank(a.id) - rank(b.id));
 }
 
-export async function startHost(root, mcpServers, claudeAccounts) {
+const contextLife = 3600000;
+
+/** `contexts` outlives one engine: a message that waited while the engine exited still needs its instructions. */
+export async function startHost(root, mcpServers, claudeAccounts, contexts = new Map()) {
   const runtime = chatRuntime();
   if (!runtime) throw new Error("Chat runtime unavailable on this platform");
   const binary = process.env.OMB_PACKAGED === "1"
@@ -51,6 +54,8 @@ export async function startHost(root, mcpServers, claudeAccounts) {
   await writeFile(join(home, "userdata/settings.json"), JSON.stringify({
     providerInstances, mcpServers, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
     defaultRuntimeMode: "approval-required", backgroundCompactionEnabled: true,
+    // After the engine exits, the chat shows the reply as ended. The engine must not resume or resend it unseen.
+    continueThreadsAfterServerUpdate: false,
   }));
   const port = await freePort();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -68,6 +73,9 @@ export async function startHost(root, mcpServers, claudeAccounts) {
     attach(child) {
       input = child.stdin;
       input.on("error", () => {});
+      for (const [id, { instructions, at }] of contexts) {
+        if (Date.now() - at < contextLife) input.write(JSON.stringify({ id, instructions }) + "\n");
+      }
       createInterface({ input: child.stdout }).on("line", line => {
         if (line.startsWith("wink:")) pending.get(line.slice(5))?.();
       });
@@ -103,6 +111,8 @@ export async function startHost(root, mcpServers, claudeAccounts) {
     }
     async function prepare(instructions, text) {
       const id = randomUUID();
+      for (const [old, { at }] of contexts) if (Date.now() - at >= contextLife) contexts.delete(old);
+      contexts.set(id, { instructions, at: Date.now() });
       try {
         await new Promise((resolve, reject) => {
           const timeout = setTimeout(() => reject(new Error("Provider context unavailable")), 5000);
