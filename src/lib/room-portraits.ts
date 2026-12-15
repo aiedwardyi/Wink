@@ -3,6 +3,7 @@ import { botAvatarUrlSchema } from "../../shared/bot-avatar";
 import { isRoomPortrait } from "../../shared/room-portrait";
 import type { Bot } from "@/state/store-types";
 import { request } from "./api-request";
+import { ConnectionError } from "./error-text";
 import { joinedRoomBase, type JoinedView } from "./team-rooms";
 
 // The original attachment and its metadata stay on the bot's own PC.
@@ -49,8 +50,9 @@ export function useRoomPortraits(rooms: JoinedView[], bots: readonly Bot[]) {
           if (portrait === listed.portrait && (bot.mascotStyle ?? undefined) === listed.mascotStyle) return;
           await request(key, { method: "POST", body: JSON.stringify({ portrait }) });
         })().catch((error: { status?: number }) => {
-          // Keep the previous picture when the file or host is unavailable; a rate limit passes, so the next room update sends it again.
-          if (error.status === 429 && jobs.current.get(key) === job) jobs.current.delete(key);
+          // Retry transport and temporary host failures on the next update. Keep rejected images cached.
+          const retry = error instanceof ConnectionError || error.status === 408 || error.status === 429 || (error.status ?? 0) >= 500;
+          if (retry && jobs.current.get(key) === job) jobs.current.delete(key);
         });
       }
     }

@@ -51,6 +51,17 @@ it("sends a bot's look again after a rate limit, and once a render otherwise", a
   expect(fetched).toHaveBeenCalledTimes(2);
 });
 
+it.each([503, 0])("retries a transient portrait failure (%i) on the next room update", async (status) => {
+  if (status) replies.push(status);
+  else fetched.mockRejectedValueOnce(new TypeError("offline"));
+  await render();
+  expect(fetched).toHaveBeenCalledTimes(1);
+  await render();
+  expect(fetched).toHaveBeenCalledTimes(2);
+  await render();
+  expect(fetched).toHaveBeenCalledTimes(2);
+});
+
 it("does not send again for a look the host refused", async () => {
   replies.push(400);
   await render();
