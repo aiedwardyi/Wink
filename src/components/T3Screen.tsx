@@ -1,10 +1,14 @@
-import { useEffect, useLayoutEffect, useState, type ComponentProps } from "react";
-import { useSkin } from "@/lib/skins";
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
+import { isArcadeSkin, useSkin } from "@/lib/skins";
 import { chatScreen, mountScreen, themeScreen } from "@/lib/t3-screen";
+import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useStore, visibleMessages } from "@/state/store";
 import type { ThreadPicker } from "../../lab/t3/chat/shell-thread";
+import { ChatScene, sceneOf } from "./ChatScene";
 import type { ChatView } from "./ChatView";
 import { ModelPickerControl } from "./ModelPicker";
+import { PromptBanner } from "./PromptBanner";
 import { T3ChatHeader, useChatWorkers } from "./T3ChatHeader";
 
 type Props = ComponentProps<typeof ChatView>;
@@ -12,20 +16,31 @@ type Props = ComponentProps<typeof ChatView>;
 export default function T3Screen(props: Props) {
   const { bot } = props;
   const { state } = useStore();
+  const skin = useSkin();
+  const scene = sceneOf(skin);
+  const sceneSend = useRef<(() => void) | null>(null);
+  const arcade = isArcadeSkin(skin);
+  const phone = useIsPhone();
   const [recent, setRecent] = useState([bot.threadId]);
   if (recent[0] !== bot.threadId) setRecent([bot.threadId, recent[0]]);
 
   // Moving an iframe in the DOM reloads it. Keep the last two in stable order at full size.
-  return <main className="grid min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] bg-app text-ink">
+  return <main data-scene={scene} className="relative isolate grid min-w-0 flex-1 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] bg-app text-ink">
+    {scene && <ChatScene scene={scene} skin={skin} working={!!bot.busy} threadId={bot.threadId} hidden={!!props.hidden} sendRef={sceneSend} />}
+    {/* Scenes measure this area to dim the art behind messages. The rows themselves live inside the frame. */}
+    {scene && <div aria-hidden data-scene-column className={`pointer-events-none absolute inset-0 ${CHAT_COLUMN_CLASS}`} />}
+    {arcade && <div data-arcade-backdrop className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+      <PromptBanner key={bot.threadId} transcriptKey={`chat:${bot.threadId}`} cell={phone ? 12 : 14} backdrop intro={null} />
+    </div>}
     {recent.toSorted().map(threadId => {
       const active = threadId === bot.threadId;
       const current = active ? bot : state.bots.find(item => item.threadId === threadId);
-      return current && <Thread key={threadId} {...props} bot={current} active={active} />;
+      return current && <Thread key={threadId} {...props} bot={current} active={active} backdrop={!!scene || arcade} />;
     })}
   </main>;
 }
 
-function Thread({ bot, active, ...props }: Props & { active: boolean }) {
+function Thread({ bot, active, backdrop, ...props }: Props & { active: boolean; backdrop: boolean }) {
   const [screen, setScreen] = useState<Awaited<ReturnType<typeof chatScreen>>>();
   const [doc, setDoc] = useState<Document>();
   const [picker, setPicker] = useState<ThreadPicker>();
@@ -62,8 +77,8 @@ function Thread({ bot, active, ...props }: Props & { active: boolean }) {
   }, [doc, screen]);
 
   useLayoutEffect(() => {
-    if (doc) themeScreen(doc);
-  }, [doc, skin]);
+    if (doc) themeScreen(doc, backdrop);
+  }, [doc, skin, backdrop]);
 
   return <>
     {active && <Header {...props} bot={bot} picker={picker} />}

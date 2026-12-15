@@ -35,10 +35,11 @@ const palette = {
   error: "danger", "error-foreground": "danger", success: "success", warning: "warning",
 };
 
-export function themeScreen(doc: Document) {
+export function themeScreen(doc: Document, backdrop = false) {
   const source = getComputedStyle(document.documentElement);
   const root = doc.documentElement;
   root.dataset.skin = document.documentElement.dataset.skin ?? "";
+  root.toggleAttribute("data-chat-backdrop", backdrop);
   root.classList.toggle("dark", source.colorScheme === "dark");
   root.style.colorScheme = source.colorScheme;
   for (const [token, color] of Object.entries(palette)) {

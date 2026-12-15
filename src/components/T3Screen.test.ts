@@ -5,7 +5,9 @@ import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import { BotChat } from "@/App";
+import { SKIN_CHANGE_EVENT } from "@/lib/skins";
 import { stayInThread, themeScreen } from "@/lib/t3-screen";
+import { sceneColumn } from "@/scenes/scene-host";
 import { StoreProvider, useStore, type Bot } from "@/state/store";
 import { watchThread, type ThreadPicker } from "../../lab/t3/chat/shell-thread";
 
@@ -26,10 +28,12 @@ it("tracks the active background across light, dark and plain themes in the same
   const original = root.dataset.skin;
   try {
     const doc = frame.contentDocument!;
-    for (const skin of ["astra", "astra-dark", "wink"]) {
+    for (const skin of ["astra", "astra-dark", "lagoon", "messenger", "wink"]) {
       root.dataset.skin = skin;
-      themeScreen(doc);
+      const backdrop = skin === "lagoon" || skin === "messenger";
+      themeScreen(doc, backdrop);
       expect(doc.documentElement.dataset.skin).toBe(skin);
+      expect(doc.documentElement.hasAttribute("data-chat-backdrop")).toBe(backdrop);
     }
   } finally {
     if (original) root.dataset.skin = original;
@@ -47,8 +51,11 @@ it.skipIf(!PLAYWRIGHT)("keeps the silk outside the scroll area and gives status 
     const css = readFileSync("src/components/T3Screen.css", "utf8");
     await page.setContent(`<style>${css}</style><div data-assistant-citation-viewport>
       <div class="messages-timeline-scroll">
-        <div data-timeline-row-kind="work"><button data-work-entry-id>Memory saved</button></div>
+        <div data-timeline-row-kind="turn-fold"><button>Worked for 1s</button></div>
+        <div data-timeline-row-kind="work"><div data-work-entry-id>Memory saved</div></div>
+        <div data-timeline-row-kind="work"><div data-work-entry-id data-v2-item-type="system_notice">Note</div></div>
         <div data-timeline-row-kind="event"><span data-v2-item-type="subagent">Helper</span></div>
+        <div data-timeline-row-kind="event"><div data-v2-item-type="approval_request">Approval</div></div>
         <div data-message-role="assistant"><div class="text-xs tabular-nums">Time<svg></svg></div></div>
       </div></div>`);
     for (const skin of ["astra", "astra-dark", "wink"]) {
@@ -56,9 +63,10 @@ it.skipIf(!PLAYWRIGHT)("keeps the silk outside the scroll area and gives status 
         document.documentElement.dataset.skin = id;
         document.documentElement.style.setProperty("--background", "#101010");
         const silk = getComputedStyle(document.querySelector("[data-assistant-citation-viewport]")!, "::before");
-        const labels = document.querySelectorAll("[data-work-entry-id], [data-v2-item-type], .tabular-nums");
+        const labels = document.querySelectorAll('button, [data-work-entry-id], [data-v2-item-type="subagent"], .tabular-nums');
         return {
           image: silk.backgroundImage, opacity: silk.opacity,
+          approval: getComputedStyle(document.querySelector('[data-v2-item-type="approval_request"]')!).textShadow,
           halo: [...labels].every(el => getComputedStyle(el).textShadow !== "none"),
           clear: [...labels].every(el => getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)"),
           icons: getComputedStyle(document.querySelector("svg")!).filter.includes("drop-shadow"),
@@ -67,7 +75,10 @@ it.skipIf(!PLAYWRIGHT)("keeps the silk outside the scroll area and gives status 
       const astra = skin !== "wink";
       expect(result.image.includes("dial-silk.jpg")).toBe(astra);
       expect(result.opacity).toBe(skin === "astra-dark" ? "0.68" : "1");
-      expect(result.clear && result.halo && result.icons).toBe(astra);
+      if (astra) expect(result.clear).toBe(true);
+      expect(result.halo).toBe(astra);
+      expect(result.icons).toBe(astra);
+      expect(result.approval).toBe("none");
     }
   } finally { await browser.close(); }
 });
@@ -90,6 +101,11 @@ it("keeps the assigned clients mounted and leaves the transcript and composer to
   vi.stubGlobal("fetch", fetch);
   const host = document.createElement("div");
   const root = createRoot(host);
+  const original = document.documentElement.dataset.skin;
+  const changeSkin = (skin: string) => act(async () => {
+    document.documentElement.dataset.skin = skin;
+    window.dispatchEvent(new Event(SKIN_CHANGE_EVENT));
+  });
   try {
     const select = (selected: Bot) => act(async () => root.render(createElement(StoreProvider, null, createElement(Chat, { selected }))));
     await select(bot);
@@ -97,6 +113,17 @@ it("keeps the assigned clients mounted and leaves the transcript and composer to
     const frame = host.querySelector("iframe");
     expect(frame?.getAttribute("src")).toBe("/api/t3/screen/one/native%3Aone/");
     expect(host.querySelector("[data-orbit-transcript], [data-orbit-composer], [role=log], textarea")).toBeNull();
+    await changeSkin("messenger");
+    expect(host.querySelector("[data-arcade-backdrop] [data-prompt-banner]")).toBeTruthy();
+    await changeSkin("snow-night");
+    expect(host.querySelector("[data-arcade-backdrop]")).toBeNull();
+    expect(host.querySelector('main[data-scene="snow"] > [data-chat-scene]')).toBeTruthy();
+    expect(sceneColumn(host.querySelector("main"))?.hasAttribute("data-scene-column")).toBe(true);
+    expect(host.querySelector("[data-orbit-transcript]")).toBeNull();
+    await changeSkin("astra");
+    expect(host.querySelector("[data-chat-scene]")).toBeNull();
+    expect(sceneColumn(host.querySelector("main"))).toBeNull();
+    expect(host.querySelector("iframe")).toBe(frame);
     await select(other);
     expect(host.querySelector("iframe:not([inert])")?.getAttribute("src")).toBe("/api/t3/screen/two/native%3Atwo/");
     await select(bot);
@@ -105,6 +132,8 @@ it("keeps the assigned clients mounted and leaves the transcript and composer to
     expect(fetch.mock.calls.some(([path]) => path.startsWith("/api/t3/bots"))).toBe(false);
   } finally {
     await act(async () => root.unmount());
+    if (original) document.documentElement.dataset.skin = original;
+    else delete document.documentElement.dataset.skin;
   }
 });
 

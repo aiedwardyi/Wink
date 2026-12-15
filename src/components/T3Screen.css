@@ -53,6 +53,14 @@ a[href^="/settings"],
   border-color: color-mix(in srgb, var(--primary) 48%, var(--muted));
 }
 
+/* Scenes and prompt art live behind the frame. Only clear the surfaces between them and the messages. */
+html[data-chat-backdrop],
+html[data-chat-backdrop] :is(
+  body, [data-slot="sidebar-inset"], [data-slot="sidebar-inset"] > .bg-background, [data-chat-canvas] > [data-workspace-area]
+) {
+  background: transparent !important;
+}
+
 /* The viewport stays put while the timeline inside it scrolls. */
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-assistant-citation-viewport] {
   isolation: isolate;
@@ -78,7 +86,8 @@ a[href^="/settings"],
 
 :is([data-skin="astra"], [data-skin="astra-dark"]) .messages-timeline-scroll :is(
   [data-timeline-row-kind|="work"], [data-timeline-row-kind="working"], [data-timeline-row-kind="thinking"],
-  [data-timeline-row-kind="event"] [data-v2-item-type], [data-timeline-row-kind="turn-fold"], [data-timeline-row-kind="assistant-meta"],
+  [data-v2-item-type="subagent"], [data-v2-item-type="system_notice"],
+  [data-timeline-row-kind="turn-fold"], [data-timeline-row-kind="turn-fold"] button, [data-timeline-row-kind="assistant-meta"],
   [data-work-entry-id], [data-message-role] .text-xs.tabular-nums
 ) {
   background-color: transparent;

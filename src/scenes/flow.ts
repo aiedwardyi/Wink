@@ -1,7 +1,7 @@
 // A one-pass shader scene on Neon Grid's motion rule: it rolls while Wink
 // works and glides to a still on reply. The shader gets uT, a clock that only
 // moves with the flow, and uFlow, how fast it moves now.
-import type { SceneApi, SceneModule } from "./scene-host";
+import { sceneColumn, type SceneApi, type SceneModule } from "./scene-host";
 
 const ROLL_CAP_MS = 30000;
 
@@ -102,7 +102,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
       gl.uniform1f(U.uT, clock);
       gl.uniform1f(U.uFlow, flow);
       // The scene dims under the transcript so timestamps and actions stay readable over it.
-      const col = main?.querySelector("[data-orbit-transcript] > div");
+      const col = sceneColumn(main);
       const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
       gl.uniform1f(U.uLaneX, lane.cx);
       gl.uniform1f(U.uLaneW, lane.w / 2 + 40);
