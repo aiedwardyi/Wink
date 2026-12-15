@@ -73,7 +73,11 @@ function observation(session) {
 
 export function workerActivity(session, hook) {
   const capture = session.workerSession;
-  if (!capture || session.exitCode !== null) return;
+  if (session.exitCode !== null) return;
+  if (!capture) {
+    if (session.botPane && session.engine === "claude") return { state: "unknown", at: session.spawnedAt, unavailable: true };
+    return;
+  }
   if (session.workerFinished) return { state: "unknown", at: session.spawnedAt };
   const activity = observation(session);
   const id = hook?.session_id ?? capture.run.nativeId;

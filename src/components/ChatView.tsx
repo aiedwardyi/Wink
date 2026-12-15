@@ -446,8 +446,11 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
   if (paneKey !== keyed.current && paneKey !== wrote.current) keyed.current = paneKey;
   const readKey = keyed.current;
   const livePanes = live?.botId === botId ? live.ids : lastLive.get(botId) ?? null;
-  const watch = runs.some(run => run.sessionId && livePanes?.has(run.sessionId) && !finishedWorker(run.state)
-    && (run.state === "starting" || lastActivities.get(botId)?.has(run.sessionId)));
+  const watch = runs.some(run => {
+    if (!run.sessionId || !livePanes?.has(run.sessionId) || finishedWorker(run.state)) return false;
+    const activity = lastActivities.get(botId)?.get(run.sessionId);
+    return activity ? !activity.unavailable : run.state === "starting";
+  });
   useEffect(() => {
     const bridge = window.ogb?.terminal;
     if (!bridge || !enabled) return;

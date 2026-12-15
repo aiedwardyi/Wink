@@ -60,6 +60,25 @@ afterEach(() => {
 });
 
 describe("useLivePanes", () => {
+  it("stops polling a starting worker once the roster confirms capture is unavailable", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const sessionId = "beefbeef-0000-4000-8000-000000000002";
+    const runs = workerRuns([{ id: "l", at: 1, role: "bot", kind: "launch", text: "Launched A | Sonnet 5.5 | low\nSession: " + sessionId }]);
+    expect(runs[0]?.state).toBe("starting");
+    const workerActivity = { state: "unknown", at: 1, unavailable: true };
+    const readBot = vi.fn(async () => ({ panes: [{ sessionId, main: false, exited: false, workerActivity }] }));
+    vi.stubGlobal("ogb", { platform: "win32", terminal: { readBot } });
+    const seen: (string[] | null)[] = [];
+    const probe = await mountProbe("file-settings", seen, runs);
+    try {
+      expect(seen.at(-1)).toEqual([sessionId]);
+      await act(async () => { vi.advanceTimersByTime(9_000); });
+      expect(readBot).toHaveBeenCalledTimes(1);
+    } finally {
+      await probe.unmount();
+    }
+  });
+
   it("renders the cached set on switch and drops panes closed while away", async () => {
     const { resolvers } = stubBridge();
     const seen: (string[] | null)[] = [];

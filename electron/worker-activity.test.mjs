@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { workerActivity, workerModelEvent } from "./worker-activity.mjs";
-import { capturedSession, captureWorkerSession } from "./worker-session.mjs";
+import { capturedSession, captureWorkerSession, createWorkerSession } from "./worker-session.mjs";
 
 const nativeId = "00000000-0000-4000-8000-000000000000";
 const folders = [];
@@ -25,6 +25,16 @@ function stream(engine) {
   };
   return { session, write };
 }
+
+it("marks Claude launches with file settings as unavailable for activity reads", () => {
+  const worker = { args: ["--settings", "settings.json"], session: { engine: "claude" } };
+  const workerSession = createWorkerSession(worker, "pane", tmpdir(), null);
+  expect(workerSession).toBeNull();
+  const session = { workerSession, botPane: true, engine: "claude", spawnedAt: 1000, exitCode: null };
+  expect(workerActivity(session)).toEqual({ state: "unknown", at: 1000, unavailable: true });
+  expect(workerActivity({ ...session, exitCode: 0 })).toBeUndefined();
+  expect(workerActivity({ ...session, botPane: false })).toBeUndefined();
+});
 
 it("accepts permission prompts only for the confirmed resumed worker", () => {
   const run = { engine: "claude", nativeId: null, cwd: tmpdir(), launchGeneration: "generation" };

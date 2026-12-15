@@ -1,6 +1,6 @@
 import type { PaneNoteStatus } from "../../shared/pane-note.ts";
 
-export type WorkerActivity = { state: "starting" | "working" | "waiting" | "helpers" | "unknown"; at: number };
+export type WorkerActivity = { state: "starting" | "working" | "waiting" | "helpers" | "unknown"; at: number; unavailable?: boolean };
 export type WorkerState = WorkerActivity["state"] | PaneNoteStatus;
 export type WorkerShownState = WorkerState | "ended";
 export const WORKER_READ_MS = 3_000;

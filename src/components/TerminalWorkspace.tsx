@@ -190,7 +190,8 @@ export function TerminalWorkspace({
     };
   }, [bot.id]);
 
-  const watchWorkers = visible && panes.some(item => !item.exited && (item.workerActivity || workers.some(run => run.sessionId === item.id && run.state === "starting"))
+  const watchWorkers = visible && panes.some(item => !item.exited && !item.workerActivity?.unavailable
+    && (item.workerActivity || workers.some(run => run.sessionId === item.id && run.state === "starting"))
     && !finishedWorker(latestPaneRun(workers, item.id)?.state ?? "unknown"));
   useEffect(() => {
     const bridge = webBridge ?? window.ogb?.terminal;
