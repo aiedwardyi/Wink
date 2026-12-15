@@ -119,4 +119,25 @@ describe("useFileDrop", () => {
     await drag("dragenter");
     expect(host.textContent).toBe("dragging");
   });
+
+  it("leaves a drop on a region that takes its own drops there, and still attaches one on the chat", async () => {
+    const onFiles = vi.fn();
+    await render(onFiles);
+    const pane = document.body.appendChild(document.createElement("aside"));
+    pane.setAttribute("data-own-drop", "");
+    const folder = pane.appendChild(document.createElement("div"));
+    await drag("dragenter", [], folder);
+    expect(host.textContent).toBe("idle");
+    const own = await drag("drop", [new File(["pdf"], "brief.pdf")], folder);
+    expect(own.defaultPrevented).toBe(true);
+    expect(onFiles).not.toHaveBeenCalled();
+    pane.remove();
+    const chat = document.body.appendChild(document.createElement("div"));
+    await drag("dragenter", [], chat);
+    expect(host.textContent).toBe("dragging");
+    const file = new File(["pdf"], "brief.pdf");
+    await drag("drop", [file], chat);
+    expect(onFiles.mock.calls[0][0]).toEqual([file]);
+    chat.remove();
+  });
 });

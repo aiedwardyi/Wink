@@ -7,6 +7,7 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 ### Added
 - Bot chats run on a new chat engine. Saved messages, model changes, queued messages and helpers carry over, and a chat recovers after a restart.
 - Fork a conversation from any message.
+- A Folders tab in the side pane: browse a bot's project folder, drop files in to copy them, and move, rename, delete or restore files.
 
 ### Changed
 - Every bot set to Auto works without stopping for approvals, and so do its helpers. Bots set to Ask still ask.

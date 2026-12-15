@@ -1,0 +1,327 @@
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { basename, dirname, join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { CopyManifest } from "../shared/folders-pane.ts";
+import { DATA_DIR } from "./config.ts";
+import { createFoldersPane, pathNames } from "./folders-pane.ts";
+
+const disk = vi.hoisted(() => ({ otherDrive: false, badCopy: false, badUpload: false, reads: [] as string[] }));
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  const bin = (path: unknown) => /[\\/]bin[\\/]/.test(String(path));
+  return {
+    ...fs,
+    rename: async (from: string, to: string) => {
+      if (disk.otherDrive && (bin(from) || bin(to))) throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      return fs.rename(from, to);
+    },
+    copyFile: async (...args: Parameters<typeof fs.copyFile>) => {
+      await fs.copyFile(...args);
+      if (disk.badCopy) await fs.writeFile(args[1], "changed");
+    },
+    utimes: async (...args: Parameters<typeof fs.utimes>) => {
+      if (disk.badUpload) await fs.writeFile(args[0], "changed");
+      return fs.utimes(...args);
+    },
+    open: async (...args: Parameters<typeof fs.open>) => {
+      if (args[1] === undefined || args[1] === "r") disk.reads.push(String(args[0]));
+      return fs.open(...args);
+    },
+    readFile: async (...args: Parameters<typeof fs.readFile>) => {
+      disk.reads.push(String(args[0]));
+      return fs.readFile(...args);
+    },
+  };
+});
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, createReadStream: (...args: Parameters<typeof fs.createReadStream>) => {
+    disk.reads.push(String(args[0]));
+    return fs.createReadStream(...args);
+  } };
+});
+
+const home = dirname(DATA_DIR);
+const root = join(home, "cases", "도담");
+const outside = join(home, "elsewhere");
+const downloads = join(home, "Downloads");
+let folder = root;
+const pane = createFoldersPane(() => folder);
+let server: Server;
+let base: string;
+
+const put = (path: string, text = path) => {
+  mkdirSync(dirname(join(root, path)), { recursive: true });
+  writeFileSync(join(root, path), text);
+};
+const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+const names = (path = "") => readdirSync(join(root, path));
+const read = (path: string) => readFileSync(join(root, path), "utf8");
+const get = async (route: string, params: Record<string, string> = {}) => {
+  const response = await fetch(`${base}/${route}?${new URLSearchParams(params)}`);
+  return { status: response.status, body: (await response.json()) as Reply };
+};
+const post = async (route: string, body: Record<string, string>) => {
+  const response = await fetch(`${base}/${route}`, { method: "POST", body: JSON.stringify(body) });
+  return { status: response.status, body: (await response.json()) as Reply };
+};
+const send = async (path: string, manifest: CopyManifest, parts: Uint8Array[]) => {
+  const head = new TextEncoder().encode(JSON.stringify(manifest));
+  const response = await fetch(`${base}/copy?${new URLSearchParams({ path, head: String(head.length) })}`, { method: "POST", body: new Blob([head, ...parts] as Uint8Array<ArrayBuffer>[]) });
+  return { status: response.status, body: (await response.json()) as Reply };
+};
+const single = (name: string, bytes: Uint8Array, modified = Date.now()): [CopyManifest, Uint8Array[]] => [{ name, dir: false, dirs: [], files: [{ path: "", size: bytes.length, modified }] }, [bytes]];
+const errors = (code: string) => ({ body: { error: code } });
+type Reply = { error?: string; id: string; path: string; pin: string | null; bin: number; more: boolean; entries: { name: string }[]; results: { path: string }[]; items: { id: string }[] };
+
+beforeAll(async () => {
+  server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    void pane.handle(req, res, "bot1", url.pathname.slice(1), url);
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+
+afterAll(() => new Promise<void>((done) => server.close(() => done())));
+
+beforeEach(() => {
+  for (const path of [join(home, "cases"), outside, downloads, join(DATA_DIR, "folders")]) rmSync(path, { recursive: true, force: true });
+  Object.assign(disk, { otherDrive: false, badCopy: false, badUpload: false, reads: [] });
+  folder = root;
+  put("3_증빙서류/입금 내역/거래 명세서.pdf");
+  put("5_작업공간/받은 자료/keep.txt", "keep");
+  put("사건 총람.xlsx");
+  mkdirSync(join(outside, "private"), { recursive: true });
+  writeFileSync(join(outside, "private", "secret.txt"), "secret");
+});
+
+describe("folders pane paths", () => {
+  it("turns away .., absolute, drive-relative, UNC and stream paths", async () => {
+    for (const path of ["..", "a/..", "a/../..", "/x", "C:/Windows", "C:x", "//server/share", "\\\\server\\share", "a\\..\\b", "a.pdf:secret", "a.pdf::$DATA", "NUL", "a//b"]) {
+      expect(() => pathNames(path), path).toThrow();
+    }
+    expect(pathNames("")).toEqual([]);
+    expect(pathNames("3_증빙서류/입금 내역")).toEqual(["3_증빙서류", "입금 내역"]);
+    for (const path of ["..", "C:/", "C:", "사건 총람.xlsx:secret"]) expect(await get("list", { path }), path).toMatchObject({ status: 400 });
+  });
+
+  it("refuses a link or junction that leads outside the bot folder", async () => {
+    symlinkSync(outside, join(root, "link"), "junction");
+    expect((await get("list")).body.entries.map((entry) => entry.name)).not.toContain("link");
+    expect(await get("list", { path: "link" })).toMatchObject({ status: 403, ...errors("outside") });
+    expect(await get("list", { path: "link/private" })).toMatchObject({ status: 403 });
+    expect(await post("move", { from: "사건 총람.xlsx", to: "link" })).toMatchObject({ status: 403 });
+    expect(await post("move", { from: "link", to: "3_증빙서류" })).toMatchObject({ status: 403 });
+    expect(await post("rename", { path: "link", name: "other" })).toMatchObject({ status: 403 });
+    expect(await post("delete", { path: "link/private/secret.txt" })).toMatchObject({ status: 403 });
+    expect(await send("link", ...single("x.pdf", new Uint8Array([1])))).toMatchObject({ status: 403 });
+    expect((await get("search", { q: "secret" })).body.results).toEqual([]);
+    expect(readFileSync(join(outside, "private", "secret.txt"), "utf8")).toBe("secret");
+  });
+
+  it("keeps git's folder and Wink's own data out of reach", async () => {
+    put(".git/config");
+    writeFileSync(join(DATA_DIR, "config.json"), "{}");
+    expect((await get("list")).body.entries.map((entry) => entry.name)).not.toContain(".git");
+    expect(await get("list", { path: ".git" })).toMatchObject({ status: 403 });
+    folder = home;
+    const listed = (await get("list")).body.entries.map((entry) => entry.name);
+    expect(listed).toContain("cases");
+    expect(listed).not.toContain(basename(DATA_DIR));
+    expect(await get("list", { path: basename(DATA_DIR) })).toMatchObject({ status: 403, ...errors("outside") });
+    expect((await get("search", { q: "config" })).body.results.map((found) => found.path)).toEqual([]);
+  });
+});
+
+describe("folders pane listing", () => {
+  it("lists one level by stat only, never reading a file", async () => {
+    const listing = await get("list");
+    expect(listing.status).toBe(200);
+    expect(listing.body.entries).toEqual(expect.arrayContaining([
+      { name: "3_증빙서류", dir: true, modified: expect.any(Number) },
+      { name: "사건 총람.xlsx", dir: false, size: Buffer.byteLength("사건 총람.xlsx"), modified: Math.floor(statSync(join(root, "사건 총람.xlsx")).mtimeMs) },
+    ]));
+    expect(listing.body.entries).toHaveLength(3);
+    expect((await get("list", { path: "3_증빙서류/입금 내역" })).body.entries.map((entry) => entry.name)).toEqual(["거래 명세서.pdf"]);
+    await get("search", { q: "명세" });
+    await get("tree");
+    expect(disk.reads.filter((path) => path.toLowerCase().includes(join("cases", "도담").toLowerCase()))).toEqual([]);
+  });
+
+  it("searches the bot folder, skipping git, node_modules and the bin, up to its cap", async () => {
+    put("node_modules/명세 모듈.js");
+    put(".git/명세.txt");
+    put("2_제출서류/명세 요약.pdf");
+    expect((await post("delete", { path: "2_제출서류/명세 요약.pdf" })).status).toBe(200);
+    const found = await get("search", { q: "명세" });
+    expect(found.body).toEqual({ results: [expect.objectContaining({ path: "3_증빙서류/입금 내역/거래 명세서.pdf", name: "거래 명세서.pdf", dir: false })], more: false });
+    for (let n = 0; n < 205; n++) put(`many/명세 ${n}.pdf`);
+    const capped = await get("search", { q: "명세" });
+    expect(capped.body.results).toHaveLength(200);
+    expect(capped.body.more).toBe(true);
+  });
+});
+
+describe("folders pane copy", () => {
+  it("copies a dropped folder with its structure, bytes and times in one step", async () => {
+    const source = join(downloads, "정산 자료");
+    mkdirSync(join(source, "원본"), { recursive: true });
+    mkdirSync(join(source, "빈 폴더"));
+    writeFileSync(join(source, "원본", "영수증.pdf"), randomBytes(3_000_000));
+    writeFileSync(join(source, "요약.xlsx"), "sheet");
+    utimesSync(join(source, "요약.xlsx"), new Date("2026-12-01T09:00:00Z"), new Date("2026-12-01T09:00:00Z"));
+    const before = ["원본/영수증.pdf", "요약.xlsx"].map((path) => hash(join(source, path)));
+    const files = ["원본/영수증.pdf", "요약.xlsx"].map((path) => ({ path, size: statSync(join(source, path)).size, modified: Math.floor(statSync(join(source, path)).mtimeMs) }));
+    const copied = await send("5_작업공간/받은 자료", { name: "정산 자료", dir: true, dirs: ["원본", "빈 폴더"], files }, files.map((file) => readFileSync(join(source, file.path))));
+    expect(copied).toEqual({ status: 201, body: { path: "5_작업공간/받은 자료/정산 자료" } });
+    for (const [index, file] of files.entries()) {
+      const copy = join(root, "5_작업공간/받은 자료/정산 자료", file.path);
+      expect(hash(copy)).toBe(before[index]);
+      expect(Math.floor(statSync(copy).mtimeMs)).toBe(file.modified);
+      expect(hash(join(source, file.path))).toBe(before[index]);
+    }
+    expect(existsSync(join(root, "5_작업공간/받은 자료/정산 자료/빈 폴더"))).toBe(true);
+    expect(names("5_작업공간/받은 자료").sort()).toEqual(["keep.txt", "정산 자료"]);
+  });
+
+  it("never copies over a name already there, in any case or Unicode form", async () => {
+    put("5_작업공간/받은 자료/Report.pdf", "old");
+    put("5_작업공간/받은 자료/한글.pdf", "old");
+    for (const name of ["report.pdf", "한글.pdf".normalize("NFD")]) {
+      expect(await send("5_작업공간/받은 자료", ...single(name, new Uint8Array([1, 2, 3])))).toMatchObject({ status: 409, ...errors("exists") });
+    }
+    expect(read("5_작업공간/받은 자료/Report.pdf")).toBe("old");
+    expect(read("5_작업공간/받은 자료/한글.pdf")).toBe("old");
+    expect(names("5_작업공간/받은 자료").sort()).toEqual(["Report.pdf", "keep.txt", "한글.pdf"]);
+  });
+
+  it("leaves nothing behind when a copy fails part way", async () => {
+    const files = [{ path: "a.pdf", size: 3, modified: Date.now() }, { path: "b.pdf", size: 3, modified: Date.now() }];
+    disk.badUpload = true;
+    expect(await send("5_작업공간/받은 자료", { name: "묶음", dir: true, dirs: [], files }, [new Uint8Array([1, 2, 3]), new Uint8Array([4, 5, 6])])).toMatchObject({ status: 503, ...errors("verify") });
+    disk.badUpload = false;
+    const head = new TextEncoder().encode(JSON.stringify({ name: "묶음", dir: true, dirs: [], files }));
+    const short = new ReadableStream({ start(controller) {
+      controller.enqueue(head);
+      controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+      controller.close();
+    } });
+    const response = await fetch(`${base}/copy?${new URLSearchParams({ path: "5_작업공간/받은 자료", head: String(head.length) })}`, { method: "POST", body: short, duplex: "half" } as RequestInit);
+    expect(response.status).toBe(400);
+    expect(names("5_작업공간/받은 자료")).toEqual(["keep.txt"]);
+    expect(read("5_작업공간/받은 자료/keep.txt")).toBe("keep");
+  });
+
+  it("turns away names Windows would refuse", async () => {
+    expect(await send("5_작업공간", ...single("CON.pdf", new Uint8Array([1])))).toMatchObject({ status: 400, ...errors("invalid") });
+    for (const path of ["../evil.pdf", "a/../../evil.pdf", "C:/evil.pdf"]) {
+      expect(await send("5_작업공간", { name: "묶음", dir: true, dirs: [], files: [{ path, size: 1, modified: 0 }] }, [new Uint8Array([1])]), path).toMatchObject({ status: 400 });
+    }
+    expect(await send("..", ...single("x.pdf", new Uint8Array([1])))).toMatchObject({ status: 400 });
+    expect(names("5_작업공간")).toEqual(["받은 자료"]);
+  });
+});
+
+describe("folders pane move", () => {
+  it("moves a file or a folder with everything in it", async () => {
+    expect(await post("move", { from: "사건 총람.xlsx", to: "5_작업공간" })).toEqual({ status: 200, body: { path: "5_작업공간/사건 총람.xlsx" } });
+    expect(await post("move", { from: "3_증빙서류/입금 내역", to: "5_작업공간/받은 자료" })).toEqual({ status: 200, body: { path: "5_작업공간/받은 자료/입금 내역" } });
+    expect(names("3_증빙서류")).toEqual([]);
+    expect(names("5_작업공간/받은 자료/입금 내역")).toEqual(["거래 명세서.pdf"]);
+    expect(await post("move", { from: "5_작업공간/사건 총람.xlsx", to: "" })).toMatchObject({ status: 200 });
+  });
+
+  it("blocks the same folder, into itself, a name already there and anywhere outside, never overwriting", async () => {
+    put("5_작업공간/받은 자료/사건 총람.XLSX", "theirs");
+    expect(await post("move", { from: "사건 총람.xlsx", to: "" })).toMatchObject({ status: 409, ...errors("same") });
+    expect(await post("move", { from: "3_증빙서류", to: "3_증빙서류" })).toMatchObject({ status: 409 });
+    expect(await post("move", { from: "3_증빙서류", to: "3_증빙서류/입금 내역" })).toMatchObject({ status: 409, ...errors("inside") });
+    expect(await post("move", { from: "사건 총람.xlsx", to: "5_작업공간/받은 자료" })).toMatchObject({ status: 409, ...errors("exists") });
+    expect(await post("move", { from: "사건 총람.xlsx", to: ".." })).toMatchObject({ status: 400 });
+    expect(await post("move", { from: "", to: "3_증빙서류" })).toMatchObject({ status: 400, ...errors("root") });
+    expect(read("5_작업공간/받은 자료/사건 총람.XLSX")).toBe("theirs");
+    expect(read("사건 총람.xlsx")).toBe("사건 총람.xlsx");
+    expect(names("3_증빙서류")).toEqual(["입금 내역"]);
+  });
+});
+
+describe("folders pane rename", () => {
+  it("renames, a case-only change included, and keeps the pin on its folder", async () => {
+    mkdirSync(join(DATA_DIR, "folders", "bot1"), { recursive: true });
+    writeFileSync(join(DATA_DIR, "folders", "bot1", "pins.json"), JSON.stringify({ incoming: "5_작업공간/받은 자료" }));
+    expect((await get("list")).body.pin).toBe("5_작업공간/받은 자료");
+    expect(await post("rename", { path: "사건 총람.xlsx", name: "사건 목록.xlsx" })).toEqual({ status: 200, body: { path: "사건 목록.xlsx" } });
+    put("a.pdf");
+    expect(await post("rename", { path: "a.pdf", name: "A.pdf" })).toEqual({ status: 200, body: { path: "A.pdf" } });
+    expect(names()).toContain("A.pdf");
+    expect(names()).not.toContain("a.pdf");
+    expect(await post("rename", { path: "5_작업공간", name: "5_작업" })).toMatchObject({ status: 200 });
+    expect((await get("list")).body.pin).toBe("5_작업/받은 자료");
+    expect(await post("move", { from: "5_작업/받은 자료", to: "3_증빙서류" })).toMatchObject({ status: 200 });
+    expect((await get("list")).body.pin).toBe("3_증빙서류/받은 자료");
+    rmSync(join(root, "3_증빙서류", "받은 자료"), { recursive: true });
+    expect((await get("list")).body.pin).toBeNull();
+  });
+
+  it("turns away invalid Windows names and names in use", async () => {
+    put("a.pdf");
+    const invalid = ["", " ", "x".repeat(256), "a<b", "a>b", "a:b", "a\"b", "a/b", "a\\b", "a|b", "a?b", "a*b", "a\u0001b", "name.", "name ", "CON", "con.pdf", "Prn.txt", "AUX", "nul.docx", "COM1", "com9.pdf", "LPT1", "lpt9.xlsx"];
+    for (const name of invalid) expect(await post("rename", { path: "a.pdf", name }), name).toMatchObject({ status: 400, ...errors("invalid") });
+    expect(await post("rename", { path: "a.pdf", name: "사건 총람.XLSX" })).toMatchObject({ status: 409, ...errors("exists") });
+    expect(await post("rename", { path: "a.pdf", name: "COM10.pdf" })).toMatchObject({ status: 200 });
+    expect(read("사건 총람.xlsx")).toBe("사건 총람.xlsx");
+  });
+});
+
+describe("folders pane recycle bin", () => {
+  it("takes only files, keeping their path and time, and restores them where they were", async () => {
+    const path = "3_증빙서류/입금 내역/거래 명세서.pdf";
+    const before = { hash: hash(join(root, path)), modified: statSync(join(root, path)).mtimeMs };
+    expect(await post("delete", { path: "3_증빙서류" })).toMatchObject({ status: 400, ...errors("not a file") });
+    const deleted = await post("delete", { path });
+    expect(deleted.status).toBe(200);
+    expect(existsSync(join(root, path))).toBe(false);
+    expect(existsSync(join(DATA_DIR, "folders", "bot1", "bin", deleted.body.id))).toBe(true);
+    expect((await get("list")).body.bin).toBe(1);
+    expect((await get("bin")).body.items).toEqual([{ id: deleted.body.id, path, size: Buffer.byteLength(path), modified: Math.floor(before.modified), deleted: expect.any(Number), gone: false }]);
+    expect(await post("restore", { id: deleted.body.id })).toEqual({ status: 200, body: { path } });
+    expect(hash(join(root, path))).toBe(before.hash);
+    expect(statSync(join(root, path)).mtimeMs).toBe(before.modified);
+    expect((await get("bin")).body.items).toEqual([]);
+  });
+
+  it("copies, checks and only then removes when the bin is on another drive", async () => {
+    const path = "사건 총람.xlsx";
+    const before = { hash: hash(join(root, path)), modified: Math.floor(statSync(join(root, path)).mtimeMs) };
+    disk.otherDrive = true;
+    disk.badCopy = true;
+    expect(await post("delete", { path })).toMatchObject({ status: 503, ...errors("verify") });
+    expect(hash(join(root, path))).toBe(before.hash);
+    expect((await get("bin")).body.items).toEqual([]);
+    disk.badCopy = false;
+    const deleted = await post("delete", { path });
+    expect(deleted.status).toBe(200);
+    expect(existsSync(join(root, path))).toBe(false);
+    expect(await post("restore", { id: deleted.body.id })).toMatchObject({ status: 200 });
+    expect(hash(join(root, path))).toBe(before.hash);
+    expect(Math.floor(statSync(join(root, path)).mtimeMs)).toBe(before.modified);
+    expect(readdirSync(join(DATA_DIR, "folders", "bot1", "bin"))).toEqual([]);
+  });
+
+  it("keeps an item in the bin while its name is taken or its folder is gone", async () => {
+    const taken = await post("delete", { path: "사건 총람.xlsx" });
+    put("사건 총람.xlsx", "new");
+    expect(await post("restore", { id: taken.body.id })).toMatchObject({ status: 409, ...errors("exists") });
+    expect(read("사건 총람.xlsx")).toBe("new");
+    const gone = await post("delete", { path: "3_증빙서류/입금 내역/거래 명세서.pdf" });
+    rmSync(join(root, "3_증빙서류"), { recursive: true });
+    expect((await get("bin")).body.items.find((item) => item.id === gone.body.id)).toMatchObject({ gone: true });
+    expect(await post("restore", { id: gone.body.id })).toMatchObject({ status: 409, ...errors("gone") });
+    expect((await get("bin")).body.items).toHaveLength(2);
+  });
+});

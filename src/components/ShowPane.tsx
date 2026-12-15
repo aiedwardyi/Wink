@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type WheelEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type CSSProperties, type WheelEvent } from "react";
 import { createPortal } from "react-dom";
 import { Download, ExternalLink, Folder, Maximize2, Minimize2, RefreshCw, Users, X } from "lucide-react";
 import type { VerifyCardData } from "../../shared/live-verify";
@@ -26,9 +26,23 @@ import { listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRow
 import "./VerifyWatch.css";
 import "./ShowPane.css";
 import "./PaneTray.css";
+import type { FoldersPane as FoldersView } from "./FoldersPane";
 
 const ShowPdf = lazy(() => import("./ShowPdf"));
 const CodePane = newChat ? lazy(() => import("./ChatRightPanel")) : lazy(() => import("./CodePane").then(module => ({ default: module.CodePane })));
+// Loaded by hand, not with lazy(): React holds a Suspense reveal until 300 ms after its fallback, most of the tab's first open.
+let foldersView: typeof FoldersView | undefined;
+function FoldersSlot(props: ComponentProps<typeof FoldersView>) {
+  const [View, setView] = useState(() => foldersView);
+  useEffect(() => {
+    if (View) return;
+    void import("./FoldersPane").then((module) => {
+      foldersView = module.FoldersPane;
+      setView(() => module.FoldersPane);
+    });
+  }, [View]);
+  return View ? <View {...props} /> : null;
+}
 // Past this a text file is a log to open in an editor, not something to read in the pane.
 const TEXT_MAX = 1_000_000;
 
@@ -43,6 +57,8 @@ interface ShowPaneProps {
   /** the Workers tab is open */
   workers?: boolean;
   timeline?: boolean;
+  /** the Folders tab is open */
+  folders?: boolean;
   /** the Terminal tab is open */
   terminal?: boolean;
   /** App's one terminal view: the Terminal tab hosts its box, and `park` takes it back */
@@ -51,6 +67,7 @@ interface ShowPaneProps {
   tools?: boolean;
   profileName?: string;
   botId?: string;
+  botName?: string;
   /** the chat's last check, which the Check tab opens */
   card?: VerifyCardData;
   source?: MediaSource;
@@ -59,7 +76,7 @@ interface ShowPaneProps {
 }
 
 /** The right slot's one pane: the chat's workers, a bot's file, the checker and the chat's media, a tab each. A phone gets it as a full-screen sheet. */
-export function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, terminal = false, shell, tools = false, profileName, botId, card, source, hidden, closing = false }: ShowPaneProps) {
+export function ShowPane({ item, watch, media = false, check = false, map = false, workers = false, timeline = false, folders = false, terminal = false, shell, tools = false, profileName, botId, botName, card, source, hidden, closing = false }: ShowPaneProps) {
   const { t } = useI18n();
   const phone = useIsPhone();
   const [maximized, setMaximized] = useState(false);
@@ -70,7 +87,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const hasWorkers = Boolean(crew && (crew.onOpenTerminal || crew.jobs || listedFor(crew).length > 0));
   // A group joined on another PC has only its Workers here; its files and media stay on the host.
   const joined = Boolean(source?.joined);
-  const tab = tools ? "tools" : terminal ? "terminal" : workers && source ? "workers" : map ? "map" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
+  const tab = tools ? "tools" : terminal ? "terminal" : workers && source ? "workers" : map ? "map" : folders ? "folders" : timeline ? "timeline" : media && source ? "media" : watch && (check || !item) ? "check" : item ? "show" : "tools";
   const checkable = Boolean(watch) || canWatch(card, phone);
   const threadId = source?.threadId ?? item?.threadId ?? watch?.threadId;
   const opened = usePaneTabs(threadId);
@@ -83,7 +100,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const peopleHere = usePeopleThread();
   const onPeople = people && peopleHere === threadId;
   // Today's rules for when a tool is there: Workers with helpers, Check with a check, Map and Timeline in a bot chat.
-  const there = (entry: PaneEntry) => joined ? entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
+  const there = (entry: PaneEntry) => joined ? entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" || entry === "folders" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
   if (activeEntry && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
   const parts = (entry: ShowItem) => entry.path.replace(/[\\/]+$/, "").split(/[\\/]/);
@@ -133,6 +150,9 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const hasTimeline = keep.includes("timeline");
   const preloadTimeline = phone && !hidden && !closing && shown.includes("timeline");
   const [said, setSaid] = useState("");
+  // Folders puts its Recycle Bin button in the head, beside Maximize.
+  const [binSlot, setBinSlot] = useState<HTMLSpanElement | null>(null);
+  const onFolders = tab === "folders" && !onPeople;
   const [paneWidth, setPaneWidth] = usePaneWidth();
   const order = views.map((view) => view.key).join("\n");
   const ref = useRef<HTMLElement>(null);
@@ -228,7 +248,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     [onPeople, threadId, crew?.rosterVersion],
   );
   const pane = (
-    <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-rail={rail || undefined} data-people={onPeople || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
+    <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={tab} data-rail={rail || undefined} data-people={onPeople || undefined} data-own-drop={(onFolders && !phone) || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
       <div className="show-pane-head">
         {rail && title && <span className="pane-rail-title"><title.icon size={16} aria-hidden /><span className="truncate">{title.name}</span></span>}
@@ -241,6 +261,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
         <span className="sr-only" aria-live="polite">{said}</span>
         <span className="verify-watch-grow" />
         <span className="show-pane-holder">
+          {onFolders && <span ref={setBinSlot} className="contents" />}
           {!phone && <button type="button" className="verify-watch-icon" onClick={() => setMaximized(!maximized)} aria-label={t(expanded ? "show.restore" : "show.maximize")} title={t(expanded ? "show.restore" : "show.maximize")}>{expanded ? <Minimize2 size={18} /> : <Maximize2 size={18} />}</button>}
           {!phone && (source?.threadId || item?.threadId || watch?.threadId) ? <ShowPaneButton threadId={(source?.threadId || item?.threadId || watch?.threadId)!} workers={crew} inPane /> : <button type="button" className="verify-watch-icon" onClick={closePane} aria-label={t("show.close")} title={t("show.close")}><X size={18} /></button>}
         </span>
@@ -255,6 +276,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
       {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
       {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !onPeople && !hidden && !closing} kept={hides("map")} /></Suspense>}
+      {keep.includes("folders") && botId && <FoldersSlot key={botId} botId={botId} botName={botName ?? ""} maximized={expanded} active={onFolders && !hidden && !closing} kept={hides("folders")} binSlot={onFolders ? binSlot : null} />}
       {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
       {onPeople && roster && <PeoplePage roster={roster} maximized={expanded} />}

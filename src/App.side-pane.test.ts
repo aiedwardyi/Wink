@@ -321,6 +321,7 @@ describe("side pane", () => {
       ["media", null, ""],
       ["check", "true", "Shows once this chat has a check"],
       ["map", null, ""],
+      ["folders", null, ""],
       ["timeline", null, ""],
       ["terminal", null, ""],
     ]);

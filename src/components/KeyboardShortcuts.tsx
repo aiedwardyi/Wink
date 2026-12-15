@@ -25,6 +25,7 @@ export function KeyboardShortcuts() {
       ["shortcuts.media", shortcutKeys("media")],
       ["shortcuts.check", shortcutKeys("check")],
       ["shortcuts.map", shortcutKeys("map")],
+      ["shortcuts.folders", shortcutKeys("folders")],
       ["shortcuts.timeline", shortcutKeys("timeline")],
       ...terminal,
       ["shortcuts.queue", shortcutKeys("queue"), [t("shortcuts.holdSend")]],
