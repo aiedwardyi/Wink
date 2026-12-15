@@ -6,7 +6,7 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // Each screen uses the shared parts in docs/ui-kit.md; a hand-rolled copy drifts from the rest of the app.
 const allowedUrl = new URL("./ui-kit.json", import.meta.url);
 const uiFile = /^src\/.+\.(?:tsx?|css)$/;
-const rules = ["motion", "back", "menu", "select", "button", "switch", "segmented", "press", "row", "link", "keys", "dispatch"];
+const rules = ["motion", "back", "menu", "select", "button", "switch", "segmented", "press", "row", "link", "keys", "dispatch", "has"];
 const tokenFiles = new Set(["src/motion.css", "src/lib/motion.ts", "src/lib/motion-character.ts", "src/lib/phone-swipe.ts"]);
 
 const fix = {
@@ -22,6 +22,7 @@ const fix = {
   keys: "take the keys from shortcutKeys() or shortcutLabel() in src/lib/shortcuts.ts, which name them Option and Cmd on a Mac",
   press: "buttons get the shared press and hover fade from src/motion.css; drop the button's own transition-* (bare transition if it also moves) and active: classes, and make a clickable element a <button> (docs/ui-kit.md#hover-and-press)",
   dispatch: "use useStoreDispatch() from src/state/store.tsx; useStore() re-renders the component on every store change",
+  has: "style the :has() element itself or give the styled child a class or attribute and name it (a custom property set on the :has() element can reach the rest); in Tailwind use has-[...]: on the element or in-[<ancestor>:has(...)]: instead of group-has- or peer-has-. A * or bare tag subject (div, svg) after :has() makes Chrome restyle every such element under it, the whole side pane, on every node added or removed",
 };
 
 const time = /(?<![\w.-])(\d*\.?\d+)(m?s)\b/g;
@@ -63,6 +64,12 @@ function utility(token) {
   return token.slice(cut).replace(/^!|!$/g, "");
 }
 
+// group-has- and peer-has- compile to :has(...) *; an arbitrary variant is read as the selector it writes.
+function wideHasClass(token) {
+  const variants = topLevel(token, (char) => char === ":").slice(0, -1);
+  return variants.some((variant) => /^(?:group|peer)-has-/.test(variant) || (variant.startsWith("[") && variant.includes(":has(") && wideHas(variant.slice(1, -1).replaceAll("_", " ").replaceAll("&", ".self"))));
+}
+
 function rawClass(token) {
   const name = utility(token);
   const arbitrary = (value) => value.startsWith("[") && rawMotion(value.slice(1, -1).replaceAll("_", " "));
@@ -74,9 +81,67 @@ function rawClass(token) {
   return false;
 }
 
+// Splits at the characters where cut() holds outside (), [] and quotes.
+function topLevel(text, cut) {
+  const out = [];
+  let depth = 0;
+  let quote = "";
+  let start = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (quote) {
+      if (char === "\\") i += 1;
+      else if (char === quote) quote = "";
+    } else if (char === '"' || char === "'") quote = char;
+    else if ("([".includes(char)) depth += 1;
+    else if (")]".includes(char)) depth -= 1;
+    else if (!depth && cut(char, text, i)) {
+      out.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  out.push(text.slice(start));
+  return out;
+}
+
+// The subject names no class, id or attribute: *, a bare tag or bare pseudo-classes match every such element below, and so do :is() lists that do.
+function anyElement(compound) {
+  const rest = compound.replace(/::?[\w-]+(?:\((?:[^()]|\([^()]*\))*\))?/g, (pseudo) => {
+    const inner = /^:(?:is|where)\((.*)\)$/s.exec(pseudo);
+    return inner && topLevel(inner[1], (char) => char === ",").every((each) => !anyElement(subjectOf(each).subject)) ? " .x " : " ";
+  });
+  return !/[.#[]/.test(rest);
+}
+
+function subjectOf(selector) {
+  const pieces = topLevel(selector.trim(), (char, text, i) => " >+~".includes(char) && !/[\\]/.test(text[i - 1] ?? ""));
+  const subject = pieces.at(-1) ?? "";
+  return { subject, before: selector.trim().slice(0, selector.trim().length - subject.length) };
+}
+
+// A * or bare tag subject after :has(), also inside the subject's :is() or :where(), as Tailwind's group-has- compiles to.
+export function wideHas(selector) {
+  const { subject, before } = subjectOf(selector);
+  if (before.includes(":has(") && anyElement(subject)) return true;
+  for (const match of subject.matchAll(/:(?:is|where|not)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)) {
+    if (topLevel(match[1], (char) => char === ",").some(wideHas)) return true;
+  }
+  return false;
+}
+
 function cssHits(file, text) {
   const plain = text.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, " "));
   const hits = [];
+  for (const match of plain.matchAll(/([^{};]+)\{/g)) {
+    const prelude = match[1].trim();
+    if (prelude.startsWith("@") || !prelude.includes(":has(")) continue;
+    let at = match.index + match[1].indexOf(prelude);
+    for (const selector of topLevel(prelude, (char) => char === ",")) {
+      const start = at + selector.length - selector.trimStart().length;
+      at += selector.length + 1;
+      if (wideHas(selector)) hits.push({ rule: "has", line: plain.slice(0, start).split("\n").length, what: `:has() rule whose subject names no class or attribute: ${selector.trim().replace(/\s+/g, " ")}`, fix: fix.has });
+    }
+  }
   for (const match of plain.matchAll(/(?<![\w-])(--[\w-]+|(?:transition|animation)(?:-duration|-delay|-timing-function)?)\s*:([^;{}]*)/g)) {
     if (!rawMotion(match[2])) continue;
     hits.push({ rule: "motion", line: plain.slice(0, match.index).split("\n").length, what: `raw ${match[1]} value`, fix: fix.motion });
@@ -189,6 +254,8 @@ function tsHits(file, text) {
     }
     if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) {
       const tokens = words(textOf(node));
+      const wide = [...tokens].find(wideHasClass);
+      if (wide) hit("has", node, `class ${wide} restyles every element under its :has()`);
       if (motion && [...tokens].some(rawClass)) hit("motion", node, "raw duration, delay or easing class");
       if (keys && !shortcutAttr(node) && keyText(node)) hit("keys", node, "hand-written shortcut keys");
       if ([...tokens].some((name) => /(?:^|[:-])active:\S/.test(name))) hit("press", node, "hand-rolled press state");
