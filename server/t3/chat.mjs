@@ -10,7 +10,7 @@ import { createWorkers } from "./workers.mjs";
 import { promptWithReply } from "../replies.ts";
 import { sameModelSelection } from "../../shared/model-selection.ts";
 
-export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, bind, pick, copiedHistory }) {
+export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, pin, emit, tools, bind = tools?.bind, pick, copiedHistory }) {
   const { id: botId, threadId } = bot;
   const folder = chatFolder(root, threadId);
   mkdirSync(folder, { recursive: true });

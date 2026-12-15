@@ -29,15 +29,16 @@ function spentRoot(left: number) {
 
 it("commits a reservation immediately after the chat accepts a start and releases it on refusal", async () => {
   const start = new Function("t3", "commit", "release", `${js(fn("startTurn").getText(source))}\nreturn startTurn;`);
-  const accepted = Promise.withResolvers<void>();
+  let accept!: () => void;
+  const accepted = new Promise<void>(resolve => { accept = resolve; });
   const committed = vi.fn();
   const released = vi.fn();
-  const run = start({ owns: () => true, start: vi.fn().mockResolvedValueOnce(accepted.promise)
+  const run = start({ owns: () => true, start: vi.fn().mockReturnValueOnce(accepted)
     .mockRejectedValueOnce(new Error("busy")) }, committed, released);
   const reservation = {};
   const result = run("bot", "wake", { reservation });
   expect(committed).not.toHaveBeenCalled();
-  accepted.resolve();
+  accept();
   await result;
   expect(committed).toHaveBeenCalledExactlyOnceWith(reservation);
   expect(released).not.toHaveBeenCalled();
