@@ -290,7 +290,7 @@ Its first codebase came from [OpenMausBot](https://github.com/milind-soni/OpenMa
 
 The cross-model picker uses [Ghostex](https://github.com/maddada/Ghostex) by Mohamad Yahia (MIT) as its design source.
 
-From version 1.0.336, one-to-one bot chats are built on [T3 Code](https://github.com/pingdotgg/t3code) by T3 Tools Inc. (MIT).
+Parts of the one-to-one chat are built on [T3 Code](https://github.com/pingdotgg/t3code) (MIT).
 
 ## License
 
