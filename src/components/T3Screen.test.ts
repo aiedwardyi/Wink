@@ -609,6 +609,7 @@ it("puts the turn rail over only the active long transcript and leaves its readi
     expect(doc.querySelector("[data-turn-rail-strip]")).toBeNull();
     await chat.render({ ...bot, id: "two", threadId: "other" });
     expect(chat.host.querySelectorAll("iframe")).toHaveLength(2);
+    await loadPage(chat.host.querySelector<HTMLIFrameElement>('[data-t3-screen="two"]')!, "other");
     expect(strip()).toBeNull();
     await chat.render({ ...bot, hasMore: true });
     expect(strip()).toBeTruthy();
@@ -1405,6 +1406,7 @@ it("keeps the assigned clients mounted and leaves the transcript and composer to
     await act(async () => vi.dynamicImportSettled());
     const frame = host.querySelector("iframe");
     expect(frame?.getAttribute("src")).toBe("/api/t3/screen/one/native%3Aone/");
+    await loadPage(frame!, "native:one");
     expect(host.querySelector("[data-orbit-transcript], [data-orbit-composer], [role=log], textarea")).toBeNull();
     await changeSkin("messenger");
     expect(host.querySelector("[data-arcade-backdrop] [data-prompt-banner]")).toBeTruthy();
@@ -1439,7 +1441,7 @@ const interrupted: Bot = { ...bot, tasks: [{ threadId: "wink", title: "Work", cr
 it.each(["late", "replaced"])("reserves recovery space in a %s composer lane and restores the old padding", async timing => {
   const chat = await renderScreen(screenResponse, interrupted);
   try {
-    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const doc = await loadPage(chat.frame()!);
     const card = [...chat.host.querySelectorAll("button")].find(el => el.textContent === "Resume")!.closest<HTMLElement>(".col-start-1")!;
     Object.defineProperty(card, "offsetHeight", { value: 64 });
     const lane = () => {
@@ -1487,6 +1489,35 @@ it("offers Resume for the interrupted task above the new chat and sends it to th
     expect(fetch.mock.calls.filter(([path]) => path === "/api/bots/one/tasks/wink/resume")).toHaveLength(1);
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+it("keeps the saved chat usable while the page request and frame load, then hands over the draft", async () => {
+  let finish!: (page: Response) => void;
+  const opening = new Promise<Response>(resolve => { finish = resolve; });
+  const messages: Message[] = [{ id: "old", at: 1, role: "bot", kind: "text", text: "Saved answer" }];
+  const chat = await renderScreen(() => opening, { ...bot, messages });
+  try {
+    const input = chat.host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]");
+    expect(chat.host.textContent).toContain("Saved answer");
+    expect(input).toBeTruthy();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Draft");
+      input!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => finish(screenResponse()));
+    expect(chat.host.querySelector("[data-orbit-composer]")).toBe(input);
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    expect(chat.host.textContent).toContain("Saved answer");
+    expect(chat.host.querySelector("[data-orbit-composer]")).toBe(input);
+    const { box } = draftBox(doc);
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    expect(box.textContent).toBe("Draft");
+    expect(chat.host.querySelector("[data-orbit-composer]")).toBeNull();
+    expect(chat.frame()!.classList.contains("invisible")).toBe(false);
+  } finally {
+    await chat.unmount();
+    localStorage.removeItem("omb-drafts");
   }
 });
 

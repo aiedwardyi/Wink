@@ -1,5 +1,4 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
-import { Loader2 } from "lucide-react";
 import { usageAccount } from "@/lib/accounts";
 import { syncChatLanguage } from "@/lib/chat-language";
 import { useChatResult } from "@/lib/chat-result";
@@ -204,36 +203,33 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (shown) placeCursor();
   }, [shown]);
 
-  // The saved chat still sends through the same engine, so a page that cannot open never leaves an empty chat.
-  if (screen === null || failed) return active && <div className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
-    {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
-    <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={!failed && needsSignIn} /></div>
-  </div>;
+  // The window already has the latest messages while the engine opens the full history.
   return <>
-    {active && <div className="col-start-1 row-start-1 min-w-0">
-      <Header {...props} bot={bot} />
-      <ChatFramePin bot={bot} doc={ready ? doc : undefined} screenThreadId={screen?.threadId} />
+    {active && !ready && <div className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
+      {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
+      <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={screen === null && needsSignIn} /></div>
     </div>}
-    {active && !props.hidden && !preview && <CallWidgetSlot className="col-start-1 row-start-5 px-3 pb-2 md:hidden" />}
-    {active && <ChatCards key={bot.threadId} bot={bot} chatDocument={ready ? doc : undefined} />}
+    {shown && <div className="col-start-1 row-start-1 min-w-0">
+      <Header {...props} bot={bot} />
+      <ChatFramePin bot={bot} doc={doc} screenThreadId={screen?.threadId} />
+    </div>}
+    {shown && !props.hidden && !preview && <CallWidgetSlot className="col-start-1 row-start-5 px-3 pb-2 md:hidden" />}
+    {shown && <ChatCards key={bot.threadId} bot={bot} chatDocument={doc} />}
     {doc && <T3StartScreen doc={doc} bot={bot} shown={shown && !props.hidden} />}
     {doc && <ChatFrameRing doc={doc} shown={shown && !props.hidden} sendRef={sceneSend}
       sent={messages.findLast(message => message.role === "user" && message.kind === "text")?.id} />}
     {shown && doc && state.config?.features?.voiceCalls && <T3Call bot={bot} doc={doc} hidden={!!props.hidden} blocked={props.focusComposerBlocked} />}
     {/* Pages kept behind this one hold their line, so switching back moves nothing. */}
     {doc && !isTerminalSkin(skin) && <ScreenUsage doc={doc}><ChatUsage bot={bot} hidden={!shown || props.hidden} /></ScreenUsage>}
-    {active && isTerminalSkin(skin) && <div className="col-start-1 row-start-4 min-w-0">
+    {shown && isTerminalSkin(skin) && <div className="col-start-1 row-start-4 min-w-0">
       <TermStatusLine bot={bot} engine={accounts[0]} hidden={props.hidden} cwd={bot.tasks?.find(task => task.threadId === bot.threadId)?.cwd} />
     </div>}
     {doc && screen && shown && <ScreenComposer doc={doc} bot={bot} url={screen.url} />}
     {doc && <EngineLogos doc={doc} engine={accounts[0]?.driverKind} />}
     {shown && !props.hidden && doc && screen && <ChatFrameMenu bot={bot} doc={doc} screenThreadId={screen.threadId} />}
     {shown && doc && screen && !props.hidden && <ScreenTurnRail doc={doc} bot={bot} threadId={screen.threadId} />}
-    {active && !ready && <div role="status" className="col-start-1 row-start-3 grid place-items-center text-ink-secondary">
-      <Loader2 size={20} className="animate-spin" />
-    </div>}
     {/* A page keeps its own frame from leaving it, so another page needs a new frame. */}
-    {screen && <iframe key={screen.url} ref={shareChatStream} aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
+    {screen && !failed && <iframe key={screen.url} ref={shareChatStream} aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
       sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
       inert={!active} aria-hidden={!active}
       className={`col-start-1 row-start-3 h-full w-full border-0 ${shown ? "" : "invisible"}`}
