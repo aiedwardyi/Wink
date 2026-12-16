@@ -28,6 +28,7 @@ type ApiResult = {
   bot?: Partial<Bot> & { id: string; name: string };
   bots?: TrashRow[];
   emptied?: number;
+  removed?: { botId: string; threadIds: string[] }[];
   devices?: [];
 };
 
@@ -84,9 +85,9 @@ vi.mock("@/state/store", async (importOriginal) => {
         return { bot: bot(restored[1]!, row?.name ?? restored[1]!, false) };
       }
       if (path === "/api/bot-trash/empty" && init?.method === "POST") {
-        const emptied = trash.length;
+        const removed = trash.map(({ id }) => ({ botId: id, threadIds: ["t-" + id] }));
         trash = [];
-        return { emptied };
+        return { emptied: removed.length, removed };
       }
       return {};
     },
@@ -507,6 +508,16 @@ describe("Recently deleted", () => {
     bots = [bot("ada", "Ada", false)];
     trash = [trashRow("atlas", "Atlas", 23), trashRow("nova", "Nova", 1)];
     const view = await renderSidebar();
+    const drafts = await import("@/lib/drafts");
+    const id = "bot:atlas:t-atlas";
+    const key = "wink.unanswered:/api/t3/screen/atlas/version:cut";
+    localStorage.setItem(key, "private command");
+    localStorage.setItem("wink.unanswered:/api/t3/screen/atlas2/version:other", "other");
+    drafts.setDraft(localStorage, "bot:atlas2:keep", "other");
+    drafts.setDraft(localStorage, "bot:atlas:older", "private older");
+    drafts.rememberReplyDraft("t-nova", "private quote");
+    drafts.returnSendsToComposer(id, "t-atlas", ["private first", "private second"].map(text => ({ text, requestText: text, attachments: [] })));
+    drafts.keepUnconfirmedSend(id, { sendId: "pending", text: "private waiting", requestText: "", threadId: "t-atlas", sending: { botId: "atlas", waiting: true } });
     try {
       await openRecentlyDeleted();
       await act(async () => buttonByText("Empty now", dialog()).click());
@@ -514,8 +525,18 @@ describe("Recently deleted", () => {
       expect(document.body.textContent).toContain("This deletes 2 bots for good, with all their chats, their memory and the files in their folders.");
       expect(document.activeElement?.textContent).toBe("Cancel");
       expect(calls.some((call) => call.path === "/api/bot-trash/empty")).toBe(false);
+      expect(drafts.failedComposerSends(id)).toHaveLength(1);
       await act(async () => buttonByText("Delete for good").click());
       expect(calls.some((call) => call.path === "/api/bot-trash/empty" && call.method === "POST")).toBe(true);
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(drafts.failedComposerSends(id)).toEqual([]);
+      expect(drafts.unconfirmedSends()).toEqual([]);
+      expect(drafts.replyDraft("t-nova")).toBeUndefined();
+      expect(drafts.storedDraft("bot:atlas2:keep")).toBe("other");
+      expect(localStorage.getItem("wink.unanswered:/api/t3/screen/atlas2/version:other")).toBe("other");
+      for (let i = 0; i < localStorage.length; i++) expect(localStorage.getItem(localStorage.key(i)!)).not.toContain("private ");
+      localStorage.removeItem("wink.unanswered:/api/t3/screen/atlas2/version:other");
+      drafts.setDraft(localStorage, "bot:atlas2:keep", "");
       await act(() => new Promise<void>((done) => setTimeout(done, PRESENCE_EXIT_MS + 60)));
       expect(document.body.textContent).not.toContain("Bots stay here for 30 days.");
     } finally {

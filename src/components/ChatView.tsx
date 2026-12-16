@@ -1,6 +1,5 @@
-import { chatErrorText } from "@/lib/error-text";
+import { ErrorRow, RoutineRow } from "./ChatNoticeRows";
 import { quickAskQuotes } from "@/lib/quick-asks";
-import { ErrorDetails } from "./ErrorDetails";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { Fold } from "./Fold";
 import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
@@ -15,17 +14,15 @@ import {
   ListTree,
   Loader2,
   Pin,
-  RefreshCw,
   Search,
   X,
 } from "lucide-react";
-import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
+import { ChatGuide } from "./ChatGuide";
 import {
   api,
   useStore,
   useStoreDispatch,
   formatTime,
-  openNotificationTarget,
   shownModelSelection,
   visibleMessages,
   type Action,
@@ -33,10 +30,9 @@ import {
   type InstanceInfo,
   type Message,
 } from "@/state/store";
-import { CodexAstraUpdateNotice, EngineSetup, engineOffline, setupErrorAction } from "./EngineSetup";
+import { CodexAstraUpdateNotice } from "./EngineSetup";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE, isCodexAstraNotice } from "../../shared/codex-astra";
-import { AccountSignInCard, SignedInCard, SignInCard } from "./SignInCard";
-import { LinkedText } from "./LinkedText";
+import { SignInCard } from "./SignInCard";
 import { GeminiKeyCard } from "./GeminiKey";
 import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
@@ -62,11 +58,9 @@ import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
 import { ImportMemoryCard, useImportOffer } from "./ImportMemoryCard";
 import { OptionCard, shouldHideOnboardingCard } from "./OptionCard";
 import { AskUserRecord } from "./AskUserRecord";
-import { FolderFix } from "./FolderFix";
 import { ApprovalCard } from "./ApprovalCard";
 import { Composer } from "./Composer";
 import { ChatPlanMeters } from "./ChatPlanMeters";
-import { UsageWaitCard } from "./UsageWaitCard";
 import { TermStatusLine } from "./TermStatusLine";
 import { ChatFindBar } from "./ChatFindBar";
 import { TurnRail } from "./TurnRail";
@@ -74,7 +68,6 @@ import { ReconnectingCue } from "./ReconnectingCue";
 import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { paneWorkers, ShowPaneButton } from "./ShowPaneButton";
-import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { NoteReport, WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
 import { KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
 import { useBotModel } from "./BotModelLine";
@@ -132,7 +125,7 @@ import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { providerDestination } from "../../shared/local-models";
 import { hasEngineAccess, needsPaidPlan } from "../../shared/model-selection";
 import { isAskUserCard, pinnedQuestion } from "@/lib/open-question";
-import { isRinging, routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
+import { routineChatOnScreen, unseenRunsInChat, wakeReplyId } from "@/lib/routine-ring";
 import { ChatReturn } from "./ChatReturn";
 import { isOpenCredentialRequest } from "../../shared/credential-request";
 import { isVoiceLine } from "../../shared/live-call";
@@ -203,96 +196,7 @@ function TaskTimeline({ messages, busy }: { messages: Message[]; busy: boolean }
   );
 }
 
-export function RoutineRow({ bot, message }: { bot: Bot; message: Message }) {
-  const { state, dispatch } = useStore();
-  const threadId = message.routineRun?.executionThreadId;
-  const localRun = state.routineRuns.find(run => run.id === message.routineRun?.runId);
-  return <RoutineRunCard message={message} ringing={Boolean(localRun && isRinging(localRun))}
-    onOpen={hasRoutineExecutionTask(bot.tasks, threadId)
-      ? () => openNotificationTarget(dispatch, { botId: bot.id, threadId }, state)
-      : undefined} />;
-}
-
-/** A failed turn: a real error block with a retry, not a truncated pill.
- *
- * A `setup` error — CLI missing, or installed but not signed in — shows what
- * to do instead of a Retry, because retrying hits the same wall every time.
- * Once the engine reports itself fixed the card flips back to Retry, which
- * (with the on-focus re-probe) happens by itself when the user returns from
- * the terminal.
- *
- * Only durable wait projections may promise an automatic continuation. */
-export function ErrorRow({
-  botName,
-  message,
-  receivedAt,
-  onRetry,
-  retryDisabled,
-  setupInstance,
-  usageProvider,
-  usageLimit,
-  usageWait,
-  signIn,
-  accountRefused,
-  bound,
-  folder,
-  botId,
-  identities,
-}: {
-  message: string;
-  receivedAt?: number;
-  botName?: string;
-  onRetry?: () => void;
-  retryDisabled?: boolean;
-  setupInstance?: InstanceInfo;
-  usageProvider?: string;
-  usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
-  usageWait?: NonNullable<Message["tool"]>["usageWait"];
-  signIn?: boolean;
-  /** message is the provider's own line about the account: shown as written. */
-  accountRefused?: boolean;
-  /** setupInstance is the account the turn failed on, not the bot's engine. */
-  bound?: boolean;
-  folder?: string;
-  botId: string;
-  identities?: readonly (string | undefined)[];
-}) {
-  const { t } = useI18n();
-  if (folder) return <FolderFix folder={folder} botId={botId} onRetry={onRetry} />;
-  const action = setupErrorAction(setupInstance, signIn);
-  if (setupInstance && (bound || !engineOffline(setupInstance))) {
-    return (
-      <div className="flex max-w-[min(42rem,100%)] justify-start" title={message}>
-        {bound ? <AccountSignInCard instance={setupInstance} onRetry={onRetry} />
-          : action === "cli"
-          ? <SignInCard instance={setupInstance} help={t("chat.signInRetryHelp")} onRetry={signIn ? onRetry : undefined} />
-          : <SignedInCard instance={setupInstance} onRetry={onRetry} />}
-      </div>
-    );
-  }
-  if (usageLimit) return <UsageWaitCard usageProvider={usageProvider} message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
-  const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
-  if (!setupInstance && !shown) return null;
-  const retryButton = onRetry && (
-    <button onClick={onRetry} disabled={retryDisabled} className={cn("mt-1.5", GUIDE_BUTTON)}>
-      <RefreshCw size={12} /> {t("composer.retry")}
-    </button>
-  );
-  return (
-    <ChatGuide text={setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}>
-      {!setupInstance && <ErrorDetails raw={shown?.raw} />}
-      {action === "cli" && setupInstance ? (
-        <>
-          <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
-          {/* a sign-in made outside Wink shows only at the next engine check */}
-          {signIn && retryButton}
-        </>
-      ) : (
-        retryButton
-      )}
-    </ChatGuide>
-  );
-}
+export { ErrorRow };
 
 /** A tool run: spinner while live, check/cross once settled. */
 export const ActivityChip = memo(function ActivityChip({ message, notices, bot, onMessageMenu }: { message: Message; notices?: LinkedApproval[]; bot?: Bot; onMessageMenu?: (menu: MessageMenuRequest) => void }) {
@@ -567,7 +471,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
 type RunItem = Extract<TranscriptItem, { kind: "run" }>;
 
 function sameRun(a: RunItem, b: RunItem): boolean {
-  if (a.id !== b.id || a.messages.length !== b.messages.length || a.messages.some((m, i) => m !== b.messages[i])) return false;
+  if (a.id !== b.id || a.elapsed !== b.elapsed || a.messages.length !== b.messages.length || a.messages.some((m, i) => m !== b.messages[i])) return false;
   if ((a.notices?.size ?? 0) !== (b.notices?.size ?? 0)) return false;
   for (const [id, list] of a.notices ?? []) if (!sameNotices(list, b.notices?.get(id))) return false;
   return true;
@@ -582,7 +486,7 @@ const ChatRun = memo(function ChatRun({ run, forceOpen, terminal, showActivities
   findCurrent: string | null;
 }) {
   return (
-    <ActivityRun messages={run.messages} forceOpen={forceOpen}>
+    <ActivityRun messages={run.messages} elapsed={run.elapsed} forceOpen={forceOpen}>
       {run.messages
         .filter((step) => shownRunStep(step, { terminal, showActivities, findId: findCurrent, notices: run.notices?.get(step.id) }))
         .map((step) => (
@@ -798,8 +702,9 @@ const MessagesList = memo(function MessagesList({
       const worker = workerAt.get(m.id);
       return worker === undefined ? m.kind === "note" : Boolean(worker);
     };
-    return groupActivityRuns(streamingMessage ? [...messages, streamingMessage] : messages, terminal, shown);
-  }, [messages, streamingMessage, terminal, showToolCalls, showActivities, transcript, workerAt]);
+    return groupActivityRuns(streamingMessage ? [...messages, streamingMessage] : messages, terminal, shown,
+      openingPage && showToolCalls ? { busy: !!bot.busy || !!streamingMessage } : undefined);
+  }, [messages, streamingMessage, terminal, showToolCalls, showActivities, transcript, workerAt, openingPage, bot.busy]);
   const listedRows = useMemo(
     () => chatTranscriptRows(listedItems, { showToolCalls, showActivities, transcript }),
     [listedItems, showToolCalls, showActivities, transcript],
@@ -1027,12 +932,13 @@ const MessagesList = memo(function MessagesList({
         const key = (slot && replyKey(slot, slots, m)) || fallbackKey;
         slots.add(key);
         return (
-          <div key={key} className="contents" data-mid={row ? m.id : undefined} data-settled={i < items.length - 1 ? "" : undefined} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
+          <div key={key} className="contents" data-mid={row ? m.id : undefined} data-saved-card={openingPage && transcriptCard(m) || undefined}
+            data-settled={i < items.length - 1 ? "" : undefined} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
             {!openingPage && newDay && <DaySeparator at={m.at} />}
             {callHere && <CallCard rows={calls.rows.get(callId) ?? [m]} live={calls.live === callId} botName={bot.name} forceOpen={(calls.rows.get(callId) ?? [m]).some((call) => call.id === focusedId || call.id === findCurrent)} />}
             {/* text: undefined, or the chip would draw this row's own text under its label */}
             {replyComm && <ActivityChip bot={bot} message={{ ...m, kind: "activity", text: undefined, comm: replyComm, tool: { name: t("chat.replyToBot", { name: replyComm.withName }) } }} />}
-            {row}
+            {openingPage && row && transcriptCard(m) ? <div data-saved-card="">{row}</div> : row}
           </div>
         );
       }).toSpliced(whatsNewAfter + 1, 0, whatsNewAfter < 0 ? null : <WhatsNewSlot key="whats-new" hidden={hidden} />)}
@@ -1420,7 +1326,9 @@ export const ChatView = memo(function ChatView({ bot, openingPage = false, hidde
   const lastMessage = canonicalMessages.at(-1);
   // Match the page's clearance above its floating composer for a final card.
   const endsWithCard = lastMessage && transcriptCard(lastMessage);
-  const endGap = endsWithCard ? (phone ? "1.875rem" : "2.5rem") : TRANSCRIPT_GAP;
+  const endGap = !endsWithCard ? TRANSCRIPT_GAP
+    : openingPage ? (phone ? "1.125rem" : "1.5rem")
+    : (phone ? "1.875rem" : "2.5rem");
   const whatsNewAnchor = useWhatsNewAnchor();
   const turn = useThreadTurn(bot.threadId, lastMessage?.id);
   // Stage transitions (Preparing -> Waiting -> Reconnecting) swap presence
@@ -1769,8 +1677,7 @@ export const ChatView = memo(function ChatView({ bot, openingPage = false, hidde
       {scene && <ChatScene scene={scene} skin={skin} working={waiting} threadId={bot.threadId} hidden={hidden} sendRef={sceneSend} />}
       {/* Call mode covers the thread while the bot is on the line */}
       {!onLiveCall && <CallOverlay bot={bot} />}
-      {/* Header */}
-      <div
+      {!openingPage && <div
         className={cn(
           // @container so the chips on the right can fold to icon bubbles
           // when the column is narrow (side panel open, small window)
@@ -1851,7 +1758,7 @@ export const ChatView = memo(function ChatView({ bot, openingPage = false, hidde
           <ShowPaneButton threadId={bot.threadId} map={paneMap} workers={paneSource} />
           </ChatPeekPart>
         </div>
-      </div>
+      </div>}
 
       {findOpen && (
         <ChatFindBar
@@ -1882,7 +1789,7 @@ export const ChatView = memo(function ChatView({ bot, openingPage = false, hidde
         }
       />
 
-      {showToolCallsEnabled(state.config) && <TaskTimeline messages={messages} busy={bot.busy ?? false} />}
+      {showToolCalls && (!openingPage || bot.busy) && <TaskTimeline messages={messages} busy={bot.busy ?? false} />}
 
       {/* Overlay chrome + composer stack in-flow so 600x480 cannot cover chat. */}
       <div data-arcade-banner={arcadeBanner || undefined} data-arcade-backdrop={arcadeBackdrop || undefined} className="relative flex min-h-0 flex-1 flex-col">
@@ -2101,6 +2008,7 @@ export const ChatView = memo(function ChatView({ bot, openingPage = false, hidde
         />
         {!terminal && <ChatUsage bot={bot} hidden={hidden || preview} />}
         <Composer
+          openingPage={openingPage}
           key={bot.threadId}
           bot={bot}
           needsConnection={planRequired ? "inactive_subscription" : offline}

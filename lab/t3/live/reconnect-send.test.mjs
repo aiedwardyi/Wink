@@ -5,6 +5,10 @@ import test, { after } from "node:test";
 import tailwindcss from "@tailwindcss/vite";
 import { chromium } from "playwright";
 import { createServer } from "vite";
+import { home } from "../../../server/testing/node-home.ts";
+import { removeTestData } from "../../../server/testing/test-home.ts";
+import { closeMessageDb } from "../../../server/message-db.ts";
+import { Store } from "../../../server/store.ts";
 import { scratch } from "../runtime/release.mjs";
 import { openFixture } from "./app-fixture.mjs";
 
@@ -24,6 +28,7 @@ const entry = `
 
   window.EventSource = class { close() {} };
   const bots = ${JSON.stringify(bots)};
+  if (window.testThread) bots[0].threadId = window.testThread;
   function Window() {
     const { state, dispatch } = useStore();
     const stop = new URLSearchParams(location.search).get("stop");
@@ -57,6 +62,8 @@ let browser, vite, current;
 after(async () => {
   await browser?.close();
   await vite?.close();
+  closeMessageDb();
+  removeTestData(home);
 });
 
 async function startServer(chat) {
@@ -107,10 +114,11 @@ async function startServer(chat) {
   return server;
 }
 
-async function setup(t, { hasTouch = false, services } = {}) {
+async function setup(t, { hasTouch = false, services, savedId } = {}) {
   await mkdir(scratch, { recursive: true });
   const chat = await openFixture(t, { services: { workspace: () => workspace, ...services } });
   const workspace = chat.bots[0].cwd;
+  if (savedId) chat.bots[0].threadId = savedId;
   const posts = [];
   const uploads = [];
   current = { chat, uploads, online: true };
@@ -118,6 +126,7 @@ async function setup(t, { hasTouch = false, services } = {}) {
   vite ??= await startServer(chat);
   const context = await browser.newContext({ hasTouch, viewport: { width: 1440, height: 860 } });
   await context.addInitScript(folder => { window.testFolder = folder; }, chat.bots[0].cwd);
+  if (savedId) await context.addInitScript(id => { window.testThread = id; }, savedId);
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
@@ -905,12 +914,48 @@ test("each header pick during the first reply starts its own answer in order", {
   assert.deepEqual(errors, []);
 });
 
-async function preparing(t) {
+test("a second Enter during photo upload cannot change the first message's model", { timeout: 120000 }, async t => {
+  const { page, chat, open } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const frame = page.frameLocator("iframe[data-t3-screen]");
+  const box = embeddedBox(page);
+  await box.waitFor({ timeout: 45000 });
+  const uploading = Promise.withResolvers(), release = Promise.withResolvers();
+  await page.route("**/send", async route => {
+    const tags = route.request().postDataJSON().data.map(raw => JSON.parse(raw).tag);
+    if (tags.includes("attachments.createUploadUrl") || tags.includes("assets.persistChatAttachments")) {
+      uploading.resolve();
+      await release.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await page.evaluate(() => window.pick("gpt-5.5"));
+    await frame.locator('form input[type="file"][multiple]').setInputFiles(waitingPhoto);
+    await frame.getByRole("button", { name: "Preview full.png" }).waitFor();
+    await box.fill("read the photo");
+    await box.press("Enter");
+    await uploading.promise;
+    await page.evaluate(() => window.pick("gpt-5.4"));
+    await box.fill("follow-up");
+    await box.press("Enter");
+  } finally { release.resolve(); }
+  await chat.until(async () => (await chat.starts()).length > 0, "photo received");
+  await chat.idle("one");
+  const starts = await chat.starts();
+  assert.equal(starts.length, 1);
+  assert.match(starts[0].text, /^read the photo[\s\S]*Attached image "full\.png"/);
+  assert.equal(starts[0].model, "gpt-5.5");
+  assert.equal(await box.textContent(), "follow-up");
+});
+
+async function preparing(t, media) {
   const started = Promise.withResolvers();
   const ready = Promise.withResolvers();
   let waiting = true;
   const release = () => { waiting = false; ready.resolve(); };
-  const fixture = await setup(t, { services: { updating() {
+  const fixture = await setup(t, { services: { media, updating() {
     if (waiting) { started.resolve(); return ready.promise; }
   } } });
   const { chat, page, open } = fixture;
@@ -1087,6 +1132,152 @@ test("a later Enter on a disconnected page waits for the cut command", { timeout
   assert.deepEqual((await chat.starts()).map(row => row.text), ["original command", "next line"]);
 });
 
+for (const where of ["first box", "second window", "first box with a refusal"]) {
+  test("a later line in the " + where + " waits for a cut command", { timeout: 120000 }, async t => {
+    const refused = where.endsWith("refusal");
+    const { chat, page, open } = await setup(t);
+    await chat.follow("one");
+    await open();
+    const first = embeddedBox(page);
+    await first.waitFor({ timeout: 60000 });
+    const peer = where === "second window" ? await page.context().newPage() : undefined;
+    if (peer) {
+      const origin = new URL(page.url()).origin;
+      await peer.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+      await peer.goto(page.url());
+      await embeddedBox(peer).waitFor({ timeout: 60000 });
+    }
+
+    const cut = Promise.withResolvers(), resume = Promise.withResolvers();
+    const interrupt = route => {
+      if (!route.request().postDataJSON().data.some(raw => JSON.parse(raw).payload?.type === "message.dispatch")) return route.continue();
+      cut.resolve();
+      return route.abort();
+    };
+    await page.route("**/send", interrupt);
+    await first.fill("A before the drop");
+    await first.press("Enter");
+    await cut.promise;
+    const next = peer ?? page;
+    const box = peer ? embeddedBox(peer) : savedBox(page);
+    if (!peer) {
+      await page.route(/\/api\/t3\/screen\?/, async route => { await resume.promise; await route.continue(); });
+      await page.unroute("**/send", interrupt);
+      if (refused) await page.route("**/send", route =>
+        route.request().postData()?.includes("A before the drop") ? route.fulfill({ status: 413 }) : route.continue());
+      await page.reload();
+    }
+    let before, behind;
+    try {
+      await box.waitFor();
+      const keys = await next.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith("wink.unanswered:")));
+      assert.equal(keys.length, 1);
+      await box.fill("B after the drop");
+      const early = Promise.withResolvers();
+      next.on("request", req => {
+        if (req.method() === "POST" && /\/(send|messages)$/.test(req.url()) && req.postData()?.includes("B after the drop")) early.resolve(false);
+      });
+      await box.press("Enter");
+      behind = await Promise.race([
+        next.waitForFunction(key => window.rows().some(row => row.sending?.behind === key), keys[0]).then(() => true),
+        early.promise,
+      ]);
+      if (!behind) {
+        await chat.until(async () => (await chat.starts()).length, "early start", 8000);
+        await chat.idle("one");
+      }
+      before = await chat.starts();
+    } finally { resume.resolve(); }
+    if (peer) {
+      await page.unroute("**/send", interrupt);
+      await page.reload();
+    }
+    const expected = refused ? ["B after the drop"] : ["A before the drop", "B after the drop"];
+    await chat.until(async () => (await chat.starts()).length >= expected.length, "ordered messages");
+    await chat.idle("one");
+    assert.deepEqual((await chat.starts()).map(row => row.text), expected);
+    assert.deepEqual(before, []);
+    assert.ok(behind);
+    await next.waitForFunction(() => !window.waiting() && !Object.keys(localStorage).some(k => k.startsWith("wink.unanswered:")));
+    // The fixture has no event stream for pickup of a queued second line.
+    const queued = await next.evaluate(() => window.rows().filter(row => row.sending.queued).map(row => row.sendId));
+    for (const id of queued) await next.evaluate(id => window.pickup(id), id);
+    await next.waitForFunction(() => !window.rows().length);
+    if (refused) {
+      await embeddedBox(next).waitFor();
+      assert.equal(await embeddedBox(next).textContent(), "A before the drop");
+    }
+  });
+}
+
+for (const outcome of ["Stop", "refusal"]) {
+  test("reopening after " + outcome + " never starts a returned picture on the next reload", { timeout: 120000 }, async t => {
+    let picture;
+    const media = { save(_meta, bytes) { picture = bytes; return '<attached-image path="C:/data/11-22.png" />'; } };
+    const { chat, page, box, started, release } = await preparing(t, media);
+    const url = page.url();
+    const caption = "bring back after " + outcome;
+    try {
+      const frame = page.frameLocator("iframe[data-t3-screen]");
+      await frame.locator('form input[type="file"][multiple]').setInputFiles(waitingPhoto);
+      await frame.getByRole("button", { name: "Preview full.png" }).waitFor();
+      await box.fill(caption);
+      await box.press("Enter");
+      await started;
+      assert.deepEqual(picture, waitingPhoto.buffer);
+      await page.close();
+      if (outcome === "Stop") {
+        const result = await chat.request("POST", "bots/one/interrupt", { threadId: "thread-one" });
+        assert.equal(result.status, 200);
+        assert.equal(result.body.stopped, true);
+      } else chat.wire.mode = "refuse";
+    } finally { release(); }
+    let context = page.context();
+    if (outcome === "refusal") {
+      // Start with only the interrupted command, without the editor's own pictures.
+      const storageState = await context.storageState();
+      for (const origin of storageState.origins) origin.localStorage = origin.localStorage.filter(row => row.name.startsWith("wink.unanswered:"));
+      context = await browser.newContext({ storageState });
+      t.after(() => context.close());
+    }
+    const back = await context.newPage();
+    await back.route("**/*", r => r.request().url().startsWith(new URL(url).origin + "/") ? r.continue() : r.abort());
+    await back.route("**/api/attachments/11-22.png", route => route.fulfill({ contentType: "image/png", body: picture }));
+    const sends = [];
+    back.on("request", req => {
+      if (req.url().endsWith("/send")) for (const raw of req.postDataJSON().data) {
+        const { payload } = JSON.parse(raw);
+        if (payload?.type === "message.dispatch") sends.push(payload);
+      }
+    });
+    const editor = embeddedBox(back);
+    const snapshots = [];
+    for (let step = 0; step < 2; step++) {
+      if (step) await back.reload();
+      else await back.goto(url);
+      await editor.waitFor({ state: "attached", timeout: 60000 });
+      await back.waitForFunction(() => {
+        const doc = document.querySelector("iframe").contentDocument;
+        return !doc.winkSending && !doc.documentElement.dataset.winkDisconnected;
+      });
+      await back.waitForTimeout(750);
+      chat.wire.mode = undefined;
+      snapshots.push(await back.evaluate(() => {
+        const doc = document.querySelector("iframe").contentDocument;
+        return {
+          text: doc.querySelector('[data-testid="composer-editor"]').textContent,
+          pictures: doc.querySelectorAll('button[aria-label="Preview full.png"]').length,
+          pending: Object.keys(localStorage).filter(key => key.startsWith("wink.unanswered:")).length,
+        };
+      }));
+    }
+    t.diagnostic(JSON.stringify(snapshots));
+    assert.deepEqual(await chat.starts(), []);
+    assert.equal(sends.length, 1);
+    for (const snapshot of snapshots) assert.deepEqual(snapshot, { text: caption, pictures: 1, pending: 0 });
+  });
+}
+
 test("Stop during preparation returns the draft once without an error", { timeout: 120000 }, async t => {
   const { chat, box, page, started, release } = await preparing(t);
   try {
@@ -1250,6 +1441,57 @@ test("a command cut in flight survives closing the disconnected page", { timeout
   assert.deepEqual(await chat.starts(), [{ text: "only in flight", model: "gpt-5.5" }]);
 });
 
+test("after an edit in another window only the undelivered command comes back", { timeout: 150000 }, async t => {
+  const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.4" }));
+  const { threadId: savedId } = store.createBot({ name: "One" }, { seedMessages: false });
+  const { page, open, chat } = await setup(t, { services: { record: { store } }, savedId });
+  await chat.follow("one");
+  await open();
+  const url = page.url();
+  const box = embeddedBox(page);
+  await box.waitFor({ timeout: 60000 });
+  let delivered;
+  const cut = Promise.withResolvers();
+  await page.route("**/send", async route => {
+    const frame = route.request().postDataJSON().data.map(raw => JSON.parse(raw)).find(row => row.payload?.type === "message.dispatch");
+    if (!frame) return route.continue();
+    if (frame.payload.text !== "Original") { cut.resolve(); return route.abort(); }
+    delivered = await page.evaluate(() => Object.entries(localStorage).find(([key]) => key.startsWith("wink.unanswered:")));
+    return route.continue();
+  });
+  await box.fill("Original");
+  await box.press("Enter");
+  await chat.until(async () => (await chat.starts()).length === 1, "first answer");
+  await chat.idle("one");
+  const original = store.activePath(savedId)[0];
+  await box.fill("cut words");
+  await box.press("Enter");
+  await cut.promise;
+  // An answer on the older version can also have lost its receipt.
+  await page.evaluate(([key, value]) => localStorage.setItem(key, value), delivered);
+  await page.close();
+  const edit = await chat.request("POST", "bots/one/messages/" + original.id + "/edit", { text: "Changed" });
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  await chat.idle("one");
+  const back = await page.context().newPage();
+  await back.route("**/*", r => r.request().url().startsWith(new URL(url).origin + "/") ? r.continue() : r.abort());
+  await back.goto(url);
+  const editor = embeddedBox(back);
+  await editor.waitFor({ timeout: 60000 });
+  await editor.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  assert.equal(await editor.textContent(), "cut words");
+  assert.deepEqual(await back.evaluate(() => Object.keys(localStorage).filter(key => key.startsWith("wink.unanswered:"))), []);
+  await editor.fill("Followup");
+  await editor.press("Enter");
+  await chat.until(async () => (await chat.starts()).length === 3, "new answer");
+  await chat.idle("one");
+  assert.equal((await chat.request("POST", "bots/one/active-branch", { messageId: original.id })).status, 200);
+  await back.reload();
+  await embeddedBox(back).waitFor({ timeout: 60000 });
+  assert.equal(await embeddedBox(back).textContent(), "");
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["Original", "Changed", "Followup"]);
+});
+
 test("changed working folder returns the original line without a turn", { timeout: 120000 }, async t => {
   const { page, open, chat, link } = await setup(t);
   await open("?stop=bot");
@@ -1267,6 +1509,35 @@ test("changed working folder returns the original line without a turn", { timeou
   await page.waitForFunction(() => !window.rows().length, null, { timeout: 45000 });
   assert.equal(await box.inputValue(), "read this folder");
   assert.deepEqual(await chat.starts(), []);
+});
+
+test("a folder change returns the whole waiting line in order across reload", { timeout: 120000 }, async t => {
+  const { page, open, chat, link, posts } = await setup(t);
+  await chat.follow("one");
+  await open("?stop=bot");
+  const box = savedBox(page);
+  await box.waitFor();
+  await link(false);
+  for (const line of ["first in this folder", "second in this folder"]) {
+    await box.fill(line);
+    await box.press("Enter");
+  }
+  await page.waitForFunction(() => window.rows().length === 2);
+  chat.bots[0].cwd = join(chat.root, "different");
+  await mkdir(chat.bots[0].cwd);
+  await link(true);
+  await page.waitForFunction(() => !window.rows().length, null, { timeout: 45000 });
+  await open();
+  await page.waitForFunction(() => document.querySelector("iframe")?.contentDocument?.querySelector('[data-testid="composer-editor"]'), null, { timeout: 60000 });
+  await page.waitForTimeout(400);
+  assert.equal(await box.isVisible() ? await box.inputValue() : await embeddedBox(page).textContent(), "first in this folder");
+  assert.equal(await page.getByText(/Not sent.*second in this folder/).count(), 1);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(await chat.starts(), []);
+  await box.press("Enter");
+  await chat.until(async () => (await chat.starts()).length === 1, "first returned message");
+  await chat.idle("one");
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["first in this folder"]);
 });
 
 test("full browser storage returns a connected send to its editor", { timeout: 120000 }, async t => {
@@ -1311,6 +1582,44 @@ test("full browser storage preserves every word past grace and reconnect", { tim
 
 const waitingPhoto = { name: "full.png", mimeType: "image/png",
   buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") };
+
+test("a refused picture fits back into its own waiting row at the storage limit", { timeout: 120000 }, async t => {
+  const { page, open, link, chat, uploads, posts } = await setup(t);
+  await open("?stop=bot");
+  const box = savedBox(page);
+  await box.waitFor();
+  await link(false);
+  const line = "keep my words " + "a".repeat(1799);
+  await box.fill(line);
+  await page.locator('input[type="file"][multiple]').first().setInputFiles(waitingPhoto);
+  await page.evaluate(() => {
+    let low = 0, high = 6 * 1024 * 1024;
+    while (high - low > 32) {
+      const n = Math.floor((low + high) / 2);
+      try { localStorage.setItem("fill", "x".repeat(n)); low = n; }
+      catch (error) { if (error.name !== "QuotaExceededError") throw error; high = n; }
+    }
+    localStorage.setItem("fill", "x".repeat(low - 6500));
+  });
+  await box.press("Enter");
+  await page.waitForFunction(() => window.rows().length === 1);
+  const id = await page.evaluate(() => window.rows()[0].sendId);
+  chat.bots[0].threadId = "different-task";
+  const result = page.waitForResponse(res => res.url().endsWith("/bots/one/messages"));
+  await link(true);
+  assert.equal((await result).status(), 400);
+  await page.waitForFunction(() => !window.rows().length);
+  await page.reload();
+  await savedBox(page).waitFor();
+  const failed = page.getByText(/Not sent.*keep my words/);
+  assert.equal(await failed.count(), 1);
+  assert.ok((await failed.textContent()).includes(line));
+  assert.ok((await failed.textContent()).includes("full.png"));
+  assert.deepEqual(await pictureBytes(page, id), [...waitingPhoto.buffer]);
+  assert.deepEqual(uploads, [waitingPhoto.buffer]);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(await chat.starts(), []);
+});
 
 test("full picture storage keeps the actual file and caption for a second Enter", { timeout: 120000 }, async t => {
   const { page, open, link, uploads } = await setup(t);
@@ -1372,6 +1681,44 @@ test("broken document upload keeps its caption with the file", { timeout: 120000
   await box.press("Enter");
   assert.deepEqual(posts, []);
   assert.ok(await page.getByText("notes.pdf", { exact: false }).first().isVisible());
+});
+
+test("two windows see the same returned lines as one is added and another dismissed", { timeout: 120000 }, async t => {
+  const { page, open, link, posts } = await setup(t);
+  await open("?stop=bot");
+  await page.route(/\/bots\/one\/(interrupt|queue\/.+)$/, r => r.fulfill({ json: { stopped: true, returned: [] } }));
+  const box = savedBox(page);
+  async function keep(text) {
+    await link(false);
+    for (const line of ["clear me", text]) {
+      await box.fill(line);
+      await box.press("Enter");
+    }
+    await page.waitForFunction(() => window.rows().length === 2);
+    await page.locator("[data-orbit-composer-stop]").click();
+    await page.waitForFunction(() => !window.rows().length);
+    await box.fill("");
+    await link(true);
+  }
+  await box.waitFor();
+  await keep("alpha");
+  const peer = await page.context().newPage();
+  const origin = new URL(page.url()).origin;
+  await peer.route("**/*", r => r.request().url().startsWith(origin + "/") ? r.continue() : r.abort());
+  await peer.goto(page.url());
+  const first = peer.getByText(/Not sent.*alpha/);
+  await first.waitFor();
+  await keep("beta");
+  await first.locator("..").getByRole("button").last().click();
+  await peer.reload();
+  await savedBox(peer).waitFor();
+  for (const tab of [page, peer]) {
+    await tab.getByText(/Not sent.*beta/).waitFor({ timeout: 3000 });
+    assert.equal(await tab.getByText(/Not sent.*alpha/).count(), 0);
+  }
+  await peer.getByText(/Not sent.*beta/).locator("..").getByRole("button").last().click();
+  await page.getByText(/Not sent.*beta/).waitFor({ state: "hidden", timeout: 3000 });
+  assert.deepEqual(posts, []);
 });
 
 for (const stop of [true, false]) test("separate returned lines after " + (stop ? "Stop" : "restart"), { timeout: 120000 }, async t => {

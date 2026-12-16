@@ -9,10 +9,13 @@
   @media (width < 48rem) { width: 76px; }
 }
 
-/* Menus can be mounted outside the chat root. */
-html[data-orbit-idle] body *,
-html[data-orbit-idle] body *::before,
-html[data-orbit-idle] body *::after {
+/* Pause the page's activity indicators and the composer's own animations.
+   A universal descendant here restyles the entire transcript on every dialog. */
+html[data-orbit-idle] body :is(
+  [class*="animate-"], [style*="animation"], .live-activity-focus, .live-activity-focus-counter,
+  .live-tool-shine, .preview-loading-progress, .sidebar-drag-boundary-label, .settings-search-target-pulse,
+  [data-orbit-rainbow] > span, [data-usage-switched], [data-usage-switched] [data-main-check]
+) {
   animation-play-state: paused !important;
 }
 

@@ -34,6 +34,25 @@ const render = (secret: Partial<NonNullable<Message["secret"]>>) =>
   })));
 
 describe("SecretRequestCard", () => {
+  it("uses Korean for built-in key prompts and keeps custom service text intact", () => {
+    const language = navigator.language;
+    Object.defineProperty(navigator, "language", { value: "ko", configurable: true });
+    try {
+      for (const [target, words] of Object.entries(CREDENTIAL_TARGETS)) {
+        const html = render({ target: target as keyof typeof CREDENTIAL_TARGETS, ...words });
+        expect(html).toContain("API 키");
+        expect(html).not.toContain(words.description);
+        expect(html).not.toContain("Paste your");
+        expect(html).not.toContain("API Key");
+      }
+      const custom = render({ target: "custom:example.org", label: "Custom API Key", description: "My note" });
+      expect(custom).toContain("Custom API Key");
+      expect(custom).toContain("My note");
+    } finally {
+      Object.defineProperty(navigator, "language", { value: language, configurable: true });
+    }
+  });
+
   it("shows the host a custom key is locked to", () => {
     const html = render({
       target: "custom:api.acme.dev",

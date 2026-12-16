@@ -1,14 +1,50 @@
 @reference "../styles.css";
+
+/* ChatFrameCards.test.ts follows the card components and their shared styles. */
+@source "./ChatFrameCards.tsx";
+@source "./T3PostedCard.tsx";
+@source "./ChatNoticeRows.tsx";
 @source "./RoutineRunCard.tsx";
 @source "./UsageWaitCard.tsx";
+@source "./PlanUsageBar.tsx";
 @source "./ChatGuide.tsx";
 @source "./ErrorDetails.tsx";
 @source "./ApprovalCard.tsx";
 @source "./AskUserRecord.tsx";
+@source "./PendingQuestion.tsx";
+@source "./ReplyQuote.tsx";
+@source "./DockCard.tsx";
+@source "./Fold.tsx";
 @source "./ConnectorCard.tsx";
 @source "./SecretRequestCard.tsx";
 @source "./ImportProviderButtons.tsx";
 @source "./SettingsPrimitives.tsx";
+@source "./AttachmentPreview.tsx";
+@source "./MediaViewer.tsx";
+@source "./MediaViewerProvider.tsx";
+@source "./image-zoom.ts";
+@source "./Avatar.tsx";
+@source "./OrbitRing.tsx";
+@source "./FolderFix.tsx";
+@source "./WorkingFolderField.tsx";
+@source "./LinkedText.tsx";
+@source "./SignInCard.tsx";
+@source "./SignInStep.tsx";
+@source "./EngineSetup.tsx";
+@source "./EngineGuide.tsx";
+@source "./ProviderIcons.tsx";
+@source "./InstallTilesFold.tsx";
+@source "./LazyView.tsx";
+@source "./InstallTiles.tsx";
+@source "./WhatsNewCard.tsx";
+@source "./ChatScene.tsx";
+@source "./mini-scene-batch.ts";
+@source "./WhatsNew.tsx";
+@source "./SkinPicker.tsx";
+@source "../state/store.tsx";
+@source "../lib/reply-style.ts";
+@source "../lib/chip-style.ts";
+@source "../lib/button-style.ts";
 
 @scope ([data-wink-card]) {
   @tailwind utilities source(none);

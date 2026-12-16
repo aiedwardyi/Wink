@@ -61,12 +61,12 @@
 }
 
 [data-message-role] .chat-markdown > * { margin-block: 0; }
-[data-message-role="assistant"] .chat-markdown > * + * { margin-top: 8px; }
+[data-message-role="assistant"] .chat-markdown > :where(:not(:first-child)) { margin-top: 8px; }
 [data-message-role] .chat-markdown :is(ul, ol) { padding-left: 20px; }
 [data-message-role] .chat-markdown li + li { margin-top: 4px; }
 [data-message-role] .chat-markdown li::marker { color: inherit; }
 html:not([data-terminal-chat]) [data-message-role="assistant"] .chat-markdown {
-  > * + * { margin-top: 14px; }
+  > :where(:not(:first-child)) { margin-top: 14px; }
   :is(p, ul, ol) { line-height: 1.65; }
   :is(ul, ol) { padding-left: 22px; }
   li + li { margin-top: 8px; }
@@ -133,24 +133,3 @@ html:not([data-terminal-chat]) [data-message-role="assistant"] .chat-markdown {
 }
 [data-chat-composer-main-surface] > [data-chat-composer-surface] { background: transparent; }
 [data-chat-composer-main-surface] [data-chat-composer-body] { padding: 8px 16px; }
-[data-chat-composer-body] .grid { font-family: inherit; }
-[data-chat-composer-body] .text-placeholder {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: inherit;
-  font-size: 15px;
-  line-height: 24px;
-  color: var(--color-ink-secondary);
-}
-[data-testid="composer-editor"] {
-  min-height: 24px;
-  font-family: inherit;
-  font-size: 15px;
-  line-height: 24px;
-  color: var(--color-ink);
-}
-
-@media (width < 48rem) {
-  [data-testid="composer-editor"], [data-chat-composer-body] .text-placeholder { font-size: 16px; }
-}

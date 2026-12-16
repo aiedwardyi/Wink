@@ -1,6 +1,6 @@
 import {
   botDraftId, confirmUnconfirmedSend, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, markDraftEdited,
-  rememberFailedComposerSend, replyDraft, restoreComposerDraft, restoredSendId, storedDraft, takeQueuedDraft,
+  rememberFailedComposerSend, replyDraft, restoreComposerDraft, restoredSendId, SENDING_PREFIX, storedDraft, takeQueuedDraft,
 } from "../../../src/lib/drafts.ts";
 import { connectedDrafts } from "./storage.ts";
 
@@ -39,9 +39,9 @@ function restore({ sendId, text }: Draft) {
     if (storedDraft(key) !== text) throw new Error("Missing restored draft");
   } else {
     const row = rememberFailedComposerSend(key, { threadId: thread, text, requestText: text, sendId: crypto.randomUUID() });
-    const rows = JSON.parse(window.localStorage.getItem("omb-failed-sends") ?? "{}")[key];
-    if (!rows?.some((saved: typeof row) => saved.id === row.id && saved.sendId === row.sendId &&
-        saved.text === text && saved.requestText === text && !saved.sending)) throw new Error("Missing unsent draft");
+    const saved = JSON.parse(window.localStorage.getItem(SENDING_PREFIX + row.id) ?? "{}");
+    if (saved.draftId !== key || saved.send?.sendId !== row.sendId || saved.send.text !== text ||
+        saved.send.requestText !== text || saved.send.sending) throw new Error("Missing unsent draft");
   }
 }
 

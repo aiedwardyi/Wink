@@ -6,6 +6,7 @@ import { request } from "@/lib/api-request";
 import { folderFilePath, projectFolder, screenRowDrop } from "@/lib/folder-row-drop";
 import { appendPastedText, attachmentImageUrl, fitsOneSend, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
 import { reconnecting } from "@/state/waiting-sends";
+import { earlierPageCommands } from "@/lib/unsent";
 import { useI18n } from "@/lib/i18n";
 import { botDraftId, discardReplyDraft, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, mentionPicks, replyDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
 import { useStore, type Bot } from "@/state/store";
@@ -60,10 +61,11 @@ export function takeTypedLine(doc: Document, bot: Bot, send?: (text: string, dra
   if (!input || input.isEmpty || hasRichDraft(doc)) return;
   const id = botDraftId(bot.id, bot.threadId);
   const text = input.getText?.({ blockSeparator: "\n" });
-  if (!text || storedDraft(id) || getDraftAttachments(localStorage, id).length) return;
+  const previous = storedDraft(id);
+  if (!text || (previous && send) || getDraftAttachments(localStorage, id).length) return;
   if (send && (!text.trim() || !fitsOneSend(text))) return;
   if (!input.commands.clearContent) return false;
-  if (send ? !send(text, id) : !setDraft(localStorage, id, text)) return false;
+  if (send ? !send(text, id) : !setDraft(localStorage, id, previous ? previous + "\n\n" + text : text)) return false;
   return input.commands.clearContent();
 }
 
@@ -152,17 +154,22 @@ function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSigna
       observer.disconnect();
       // Another window can change this draft while its pictures are read.
       if (!box.editor.isEmpty || storedDraft(id) !== typed || mentionPicks(id) ||
-        JSON.stringify(getDraftAttachments(localStorage, id)) !== JSON.stringify(saved) ||
-        doc.querySelector("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]")) return;
+        JSON.stringify(getDraftAttachments(localStorage, id)) !== JSON.stringify(saved)) return;
+
+      // Closing the sending window can leave the page's original pictures
+      // in the editor even though the caption went away on Enter.
+      const existing = [...doc.querySelectorAll<HTMLImageElement>("[data-chat-composer-expanded-image] img, [data-chat-composer-resting-images] img")];
+      const present = existing.length > 0 && existing.length === images.length && existing.every((img, i) => img.alt === images[i].name);
+      if (!present && doc.querySelector("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]")) return;
 
       const clipboardData = new view.DataTransfer();
       for (const image of images) {
         const data = pictures.get(image.id);
         if (data) clipboardData.items.add(new view.File([data], image.name, { type: image.mime }));
       }
-      const pasted = pictures.size > 0 &&
+      const pasted = present || pictures.size > 0 &&
         !box.dispatchEvent(new view.ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
-      const links = files.filter(item => !pasted || !pictures.has(item.id));
+      const links = files.filter(item => item.kind !== "image" || !present && (!pasted || !pictures.has(item.id)));
       const text = quote + unfolded(typed, pastes);
       const nodes: object[] = text ? [{ type: "text", text: links.length && !/\s$/.test(text) ? text + " " : text }] : [];
       for (const { name, path } of links) {
@@ -271,7 +278,7 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
   const { state, dispatch } = useStore();
   const offline = reconnecting(state, bot.threadId);
   const sendOffline = useEffectEvent((event: Event, composing: boolean) => {
-    const behind = doc.winkSending;
+    const behind = earlierPageCommands(bot.id, bot.threadId);
     if (!offline && !behind) {
       // Saving the pick and preparing attachments can both outlast the next pick.
       if (!composing) doc.winkSendModel = bot.pendingModelSelection ?? bot.modelSelection;

@@ -18,6 +18,18 @@ const running = (name: string): Message =>
 const text = (body: string): Message => ({ id: `m${++seq}`, at: seq, role: "bot", kind: "text", text: body });
 
 describe("groupActivityRuns", () => {
+  it("opens a finished step closed and keeps the live turn including the gap between steps", () => {
+    const question: Message = { ...text("Check the menu."), role: "user", at: 4000 };
+    const read = { ...tool("Read menu.ts"), at: 5000 };
+    const next: Message = { ...question, id: "next", at: 6000 };
+    const group = (rows: Message[], busy: boolean) => groupActivityRuns(rows, false, undefined, { busy });
+    expect(group([question, read], false)[1]).toMatchObject({ kind: "run", elapsed: 1000 });
+    expect(group([question, read], true)[1].kind).toBe("message");
+    expect(group([question, running("Read")], false)[1].kind).toBe("message");
+    expect(group([question, read, next, running("Read")], true).map(item => item.kind))
+      .toEqual(["message", "run", "message", "message"]);
+  });
+
   it("folds consecutive tool steps into one run", () => {
     const items = groupActivityRuns([tool("Edit"), tool("Bash"), tool("Edit")]);
     expect(items).toHaveLength(1);

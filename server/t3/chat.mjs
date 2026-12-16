@@ -363,6 +363,10 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         const saved = savedRows(scope.t3ThreadId, chat.snapshot().bots[0].messages);
         const questions = peerQuestions(() => runtime.accepted(scope), store.message);
         screen = { ...scope, questions, children: workers.children, cwd: current().cwd, saved, media, uploads: store.uploads, writer: page, through: native.through,
+          // A receipt on the previous version still counts, even when that
+          // prompt is no longer on the selected path after an edit.
+          received: row => !!store.message(nativeMessageId(row)) ||
+            !!store.message(nativeMessageId({ ...row, threadId: scope.t3ThreadId })),
           rows: () => record?.store.activePath(threadId) ?? chat.snapshot().bots[0].messages,
           instance: () => preferences.selection().instanceId, get host() { return getHost(); }, current, async reconnect() {
           const active = await runtime.resume(threadId);

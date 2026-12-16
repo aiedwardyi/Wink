@@ -38,11 +38,12 @@ describe("reaction rail", () => {
   });
 
   it("renders chips inside the message body", () => {
-    for (const file of ["ChatBubble.tsx", "GroupView.tsx"] as const) {
+    for (const [file, chips] of [["ChatBubble.tsx", ": reactions}"], ["GroupView.tsx", "<ReactionChips"]] as const) {
       const src = sources[file];
       const body = src.slice(src.indexOf("data-orbit-message-body"), src.indexOf("{optionChoices && ("));
-      expect(body).toContain("<ReactionChips");
+      expect(body).toContain(chips);
     }
+    expect(sources["ChatBubble.tsx"]).toMatch(/const reactions = !message\.placeholder &&\s+<ReactionChips/);
   });
 
   it("anchors chat chips to the bot's left and user's right corner", () => {

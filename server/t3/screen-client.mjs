@@ -1,5 +1,5 @@
 // Runs before the unmodified web bundle, inside the chat document only.
-export function connectScreen(route) {
+export function connectScreen(route, chatId, assets = "/api/t3/screen") {
   const base = location.pathname.slice(0, -1);
   // The router needs the thread path, but a request for it serves the outer app.
   const screen = location.pathname;
@@ -52,7 +52,7 @@ export function connectScreen(route) {
     ...link,
     set(value) {
       const target = path(value);
-      link.set.call(this, target.startsWith("/assets/") ? "/api/t3/screen" + target : value);
+      link.set.call(this, target.startsWith("/assets/") ? assets + target : value);
     },
   });
 
@@ -62,8 +62,23 @@ export function connectScreen(route) {
   // The page owns the editor snapshot, including the original files. Keep
   // that one send open until the matching receipt, across socket changes.
   const turns = new Map();
-  document.winkDelivery = (command, { gen, exit, promise, fail }) => {
+  function takeSendModel() {
+    const model = document.winkSendModel;
+    delete document.winkSendModel;
+    return model;
+  }
+  document.winkDelivery = (command, { gen, exit, promise, fail, MessageId }) => {
     if (command.label !== "environment-data:commands:thread:start-turn") throw new Error("Unexpected chat client");
+    // The composer allocates the message ID before it waits for attachments.
+    // It prepares one send at a time. Failed uploads never reach startTurn.
+    let preparing;
+    // Read make on a fresh schema because its first access locks the property.
+    const makeId = MessageId.rebuild(MessageId.ast).make;
+    Object.defineProperty(MessageId, "make", { value(...args) {
+      const id = makeId(...args);
+      if (document.winkSendModel) preparing = { id, headerSelection: takeSendModel() };
+      return id;
+    } });
     const start = command.run;
     command.run = (registry, options) => {
       const { input } = options;
@@ -71,6 +86,10 @@ export function connectScreen(route) {
       if (!id) return start(registry, options);
       return gen(function* () {
         const turn = Promise.withResolvers();
+        if (preparing?.id === id) {
+          turn.headerSelection = preparing.headerSelection;
+          preparing = undefined;
+        }
         turns.set(id, turn);
         try {
           const result = yield* exit(start(registry, { ...options, input: { ...input, resendAfterSocketLoss: false } }));
@@ -206,6 +225,18 @@ export function connectScreen(route) {
         if (document.winkSending === sent.key) delete document.winkSending;
         const turn = turns.get(sent.messageId);
         if (turn || !sent.replay || packet.exit._tag === "Success") localStorage.removeItem(sent.key);
+        else {
+          // The original editor closed. Replace the command in place with
+          // a smaller draft before another window can send it again.
+          const row = JSON.parse(localStorage.getItem(sent.key));
+          if (row?.payload?.type === "message.dispatch") {
+            const { threadId, messageId, text, attachments } = row.payload;
+            const payload = { type: "draft", threadId, messageId, text, attachments };
+            localStorage.setItem(sent.key, JSON.stringify({ at: row.at, chatId, payload }));
+            document.dispatchEvent(new Event("wink:draft"));
+          }
+        }
+        if (packet.exit._tag === "Failure") this.enqueue(JSON.stringify({ _tag: "Received", requestId: packet.requestId }));
         turn?.resolve(packet.exit);
         if (sent.replay) this.recovered();
         return !!turn || sent.replay;
@@ -224,7 +255,7 @@ export function connectScreen(route) {
           turns.get(payload.messageId)?.resolve({ _tag: "Success", value: { sequence: row.snapshotSequence } });
           continue;
         }
-        if (!localStorage.getItem(key)) continue;
+        if (JSON.parse(localStorage.getItem(key))?.payload?.type !== "message.dispatch") continue;
         const id = crypto.randomUUID();
         document.winkSending = key;
         this.pending.set(id, { key, messageId: payload.messageId, replay: true });
@@ -259,16 +290,17 @@ export function connectScreen(route) {
         const { tag, id, payload } = command;
         if (tag === "orchestration.dispatchCommand" && payload?.type === "message.dispatch") {
           const key = prefix + payload.commandId;
-          const row = { at: performance.timeOrigin + performance.now(), payload };
+          const turn = turns.get(payload.messageId);
+          const row = { at: performance.timeOrigin + performance.now(), chatId, payload };
           try {
             // The editor can repeat the original command before the page reconciles
             // it. Keep its first position and pick, even in a newly opened window.
             const previous = JSON.parse(localStorage.getItem(key) ?? "null");
             if (previous?.payload?.messageId === payload.messageId && previous?.payload?.headerSelection) {
               payload.headerSelection = previous.payload.headerSelection;
-            } else if (document.winkSendModel) {
-              payload.headerSelection = document.winkSendModel;
-              delete document.winkSendModel;
+            } else {
+              const selection = turn ? turn.headerSelection : takeSendModel();
+              if (selection) payload.headerSelection = selection;
             }
             if (payload.headerSelection) text = JSON.stringify(command);
             row.at = previous?.at ?? row.at;
@@ -283,7 +315,6 @@ export function connectScreen(route) {
             return;
           }
           document.winkSending = key;
-          const turn = turns.get(payload.messageId);
           if (turn) {
             // Acknowledge only the durable handoff. No engine sequence has
             // advanced. The editor still awaits the actual receipt above.

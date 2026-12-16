@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import { request } from "@/lib/api-request";
 import { t } from "@/lib/i18n";
 import { composeMessage, pasteImageAttachment, uploadAttachment, uploadAttachmentFile } from "@/lib/composer-attachments";
-import { confirmUnconfirmedSend, FAILED_SENDS_KEY, keepUnconfirmedSend, rememberFailedComposerSend, returnSendsToComposer, SENDING_PREFIX, takeQueuedDraft, type ReturnedSend, unconfirmedSends } from "@/lib/drafts";
+import { clearBotDrafts, returnSendsToComposer, takeQueuedDraft, type ReturnedSend } from "@/lib/drafts";
+import { confirmUnconfirmedSend, keepUnconfirmedSend, onStoredSends, rememberFailedComposerSend, unconfirmedSends, waitForPageCommands } from "@/lib/unsent";
 import { forgetPictures, pictures } from "@/lib/waiting-pictures";
 import { forgetAcceptedSend, rememberAcceptedSend } from "@/lib/send-accept";
 import type { Action, AppState } from "./store-types";
@@ -55,9 +56,8 @@ export function returnWaiting(rows: Waiting[], earlier: ReturnedSend[] = []) {
   returnSendsToComposer(rows[0].draftId, rows[0].send.threadId, [...earlier, ...rows.map(takeWaiting)]);
 }
 
-export function takeWaiting({ draftId, send, controller }: Waiting) {
+export function takeWaiting({ send, controller }: Waiting) {
   controller?.abort();
-  confirmUnconfirmedSend(draftId, send.sendId);
   takeQueuedDraft(send.sendId);
   const savedPictures = send.savedPictures && { ...send.savedPictures, key: send.savedPictures.key ?? send.sendId };
   const attachments = [...(send.sending.attachments ?? [])];
@@ -66,7 +66,7 @@ export function takeWaiting({ draftId, send, controller }: Waiting) {
     chip.localPicture = { key: savedPictures.key, index };
     attachments.push(chip);
   });
-  return { ...send, attachments, savedPictures };
+  return { ...send, waitingId: send.sendId, attachments, savedPictures };
 }
 
 // A queue receipt stops delivery, but the PC can still return that send on
@@ -136,18 +136,26 @@ export function refreshWaiting(rows: Waiting[], stored = storedWaiting()): Waiti
   return stored.map(row => rows.find(existing => existing.send.sendId === row.send.sendId) ?? row);
 }
 
+export function forgetBotDrafts(bot: { botId: string; threadIds: string[] }) {
+  clearBotDrafts(bot, forgetPictures);
+  window.dispatchEvent(new Event("wink:drafts-removed"));
+}
+
 export function useWaitingWindows(waiting: Waiting[], setWaiting: SetWaiting) {
   useEffect(() => {
-    function sync(event: StorageEvent) {
-      if (event.key && event.key !== FAILED_SENDS_KEY && !event.key.startsWith(SENDING_PREFIX)) return;
+    function sync() {
       const stored = storedWaiting();
       for (const row of waiting) {
         if (!stored.some(entry => entry.send.sendId === row.send.sendId)) row.controller?.abort();
       }
       setWaiting(rows => refreshWaiting(rows, stored));
     }
-    window.addEventListener("storage", sync);
-    return () => window.removeEventListener("storage", sync);
+    const stop = onStoredSends(sync);
+    window.addEventListener("wink:drafts-removed", sync);
+    return () => {
+      stop();
+      window.removeEventListener("wink:drafts-removed", sync);
+    };
   }, [waiting, setWaiting]);
 }
 
@@ -156,22 +164,18 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
   dispatch: Dispatch<Action>; showError: (error: unknown) => void;
 }) {
   const [retry, setRetry] = useState(false);
-  const connected = state.connected && !state.disconnectedChats?.includes(head.send.threadId);
+  const { behind, botId } = head.send.sending;
+  const gone = !!botId && !state.bots.some(bot => bot.id === botId);
+  const connected = state.connected && (gone || !state.disconnectedChats?.includes(head.send.threadId));
   useEffect(() => {
     if (!connected || !state.hydrated || head.controller) return;
     if (retry) {
       const timer = setTimeout(() => setRetry(false), 1500);
       return () => clearTimeout(timer);
     }
-    // The page removes its recovery copy on receipt or after reconciling a
-    // reconnect. Its storage event wakes this window and every other one.
-    const { behind } = head.send.sending;
-    if (behind && localStorage.getItem(behind)) {
-      const received = () => {
-        if (!localStorage.getItem(behind)) setWaiting(rows => rows.map(row => row === head ? { ...row } : row));
-      };
-      window.addEventListener("storage", received);
-      return () => window.removeEventListener("storage", received);
+    if (behind && !gone) {
+      const stop = waitForPageCommands(behind, () => setWaiting(rows => rows.map(row => row === head ? { ...row } : row)));
+      if (stop) return stop;
     }
     const { draftId } = head;
     const { signal } = head.controller = new AbortController();
@@ -186,12 +190,16 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
       }
       const { send } = head;
       if (folderChanged) {
-        returnWaiting([head]);
+        // Return this folder's messages together while we hold the chat
+        // lock. Returning one at a time would prepend each to the last.
+        returnWaiting(storedWaiting().filter(row => row.draftId === draftId &&
+          row.send.threadId === threadId && row.send.sending.folder === send.sending.folder));
+        return setWaiting(refreshWaiting);
       } else if (queued) {
         keepUnconfirmedSend(draftId, { ...send, sending: { ...send.sending, waiting: undefined, queued: true } });
-      } else {
+      } else if (!refused) {
         confirmUnconfirmedSend(draftId, sendId);
-        if (!refused && (send.savedPictures || send.sending.pictures)) forgetPictures(send.savedPictures?.key ?? sendId);
+        if (send.savedPictures || send.sending.pictures) forgetPictures(send.savedPictures?.key ?? sendId);
       }
       setWaiting(rows => rows.filter(row => row !== head));
     };
@@ -255,6 +263,6 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
       putBack();
       finish(false);
     });
-  }, [head, retry, connected, state.hydrated, dispatch, setWaiting, showError]);
+  }, [head, behind, gone, retry, connected, state.hydrated, dispatch, setWaiting, showError]);
   return null;
 }

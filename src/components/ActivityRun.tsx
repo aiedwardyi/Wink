@@ -4,7 +4,7 @@
 // force it open so a hit is not stuck behind the fold. A failure shows as a
 // quiet cross beside the summary; the row itself never goes red.
 import { Fragment, memo, useEffect, useState } from "react";
-import { Bot, ChevronDown, Check, FileText, Globe, Loader2, Pencil, Search, SquareTerminal, Wrench, X } from "lucide-react";
+import { Bot, ChevronRight, ChevronDown, Check, FileText, Globe, Loader2, Pencil, Search, SquareTerminal, Wrench, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { classifyServerNotice, describeRun, isCommsNotice, describeSearch, localizeServerLine, sameNotices, type LinkedApproval } from "@/lib/activity-runs";
 import { useI18n, type Translate } from "@/lib/i18n";
@@ -124,19 +124,32 @@ function TermStep({ name, rawVerb, summary, ok, elapsed, detail, notices }: { na
   );
 }
 
+function workDuration(ms: number, korean: boolean) {
+  if (ms < 1000) return ms + "ms";
+  const seconds = Math.round(ms / (ms < 10000 ? 100 : 1000)) / (ms < 10000 ? 10 : 1);
+  const s = seconds % 60 + (korean ? "초" : "s");
+  if (seconds < 60) return s;
+  const m = Math.floor(seconds / 60) % 60 + (korean ? "분" : "m");
+  if (seconds < 3600) return m + " " + s;
+  const h = Math.floor(seconds / 3600) + (korean ? "시간" : "h");
+  return [h, seconds % 3600 >= 60 && m, seconds % 60 && s].filter(Boolean).join(" ");
+}
+
 export function ActivityRun({
   messages,
+  elapsed,
   forceOpen = false,
   children,
 }: {
   messages: Message[];
+  elapsed?: number;
   /** landing on a step inside this run — a search hit cannot scroll to a
    * row that a fold has kept out of the DOM */
   forceOpen?: boolean;
   /** the individual chips, rendered by whichever transcript owns them */
   children: React.ReactNode;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const terminal = isTerminalToolSkin(useSkin());
   const failed = messages.some((message) => message.tool?.ok === false);
   const running = messages.some((message) => message.tool?.ok === undefined);
@@ -144,6 +157,16 @@ export function ActivityRun({
   useEffect(() => {
     if (forceOpen) setOpen(true);
   }, [forceOpen]);
+  if (elapsed !== undefined && !open && !running) {
+    return (
+      <div data-timeline-row-kind="turn-fold">
+        <button type="button" aria-expanded={false} onClick={() => setOpen(true)}>
+          <span>{t("chat.workedFor", { duration: workDuration(elapsed, locale === "ko") })}</span>
+          <ChevronRight size={14} />
+        </button>
+      </div>
+    );
+  }
   if (terminal) {
     return (
       <div className="flex flex-col">

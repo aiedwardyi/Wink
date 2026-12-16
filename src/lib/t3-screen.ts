@@ -1,3 +1,4 @@
+import { onChatLanguageChange, workHeading } from "./chat-language";
 import { chatMessageId } from "./chat-message-id";
 import { progressFolds } from "./chat-progress";
 import { messageList, screenTimeline } from "./screen-timeline";
@@ -6,10 +7,14 @@ import { chatSendFeedback } from "./chat-send-feedback";
 import { forwardChatShortcuts } from "./chat-shortcuts";
 import { shouldFocusComposerOnTranscriptClick } from "./focus-composer";
 import { request } from "./api-request";
+import { restorePageDrafts } from "./drafts";
 import { fileOpen, openFile, type FileHands } from "./open-file";
 import type { Message } from "@/state/store";
 import { decodeHref, localFilePath } from "../../shared/markdown-file-target";
+import { chatPageCss } from "../../shared/chat-page-css";
 import styles from "../components/T3Screen.css?inline";
+
+const pageStyles = chatPageCss(styles);
 
 // Changing Work Steps resizes several virtual rows in separate layout passes.
 // Hold the first visible message (or the bottom) until the list catches up.
@@ -62,7 +67,7 @@ export function setWorkSteps(doc: Document, show: boolean) {
 }
 
 /** With `recheck`, the answer waits until the bot's engine was checked again. */
-export async function chatScreen(id: string, signal: AbortSignal, recheck = false) {
+export async function chatScreen(id: string, chatId: string, signal: AbortSignal, recheck = false) {
   const response: { url: string; threadId: string } | { unavailable: true } =
     await request("/api/t3/screen?botId=" + encodeURIComponent(id) + (recheck ? "&recheck=1" : ""), { signal });
   if ("unavailable" in response) return null;
@@ -70,7 +75,15 @@ export async function chatScreen(id: string, signal: AbortSignal, recheck = fals
   if (!threadId || url !== "/api/t3/screen/" + encodeURIComponent(id) + "/" + encodeURIComponent(threadId) + "/") {
     throw new Error("Chat unavailable");
   }
+  await collectDrafts(id, chatId, { threadId, url }, signal);
   return { url, threadId };
+}
+
+export function collectDrafts(id: string, chatId: string, { threadId, url }: { threadId: string; url: string }, signal: AbortSignal) {
+  return restorePageDrafts(id, chatId, threadId, async rows => {
+    const result = await request(url + "receipts", { method: "POST", body: JSON.stringify(rows), signal });
+    if (!signal.aborted) return result.receipts;
+  });
 }
 
 /** The frame stays on its chat, so Wink opens a link: a site in the browser, a file the way every other surface does. */
@@ -264,7 +277,8 @@ function dressMessages(doc: Document, name: string, signal: AbortSignal) {
     signal.addEventListener("abort", () => changes.disconnect(), { once: true });
   }
   const fold = '[data-timeline-row-kind="turn-fold"]';
-  const selector = [fold, nativeActions, author, '[title]', '[aria-label]', 'a[href*="t3.codes" i]'].join(", ");
+  const work = '[data-v2-item-type="notification"], [data-v2-item-type="error"]';
+  const selector = [fold, work, nativeActions, author, '[title]', '[aria-label]', 'a[href*="t3.codes" i]'].join(", ");
   const progress = progressFolds(doc, signal);
   doc.addEventListener("wink:rows", () => doc.querySelectorAll(fold).forEach(progress), { signal });
   // Keep the source on the node's lifetime so renaming a bot updates cached rows too.
@@ -277,6 +291,19 @@ function dressMessages(doc: Document, name: string, signal: AbortSignal) {
     originals.set(node, { source, shown });
     return shown;
   }
+  function heading(el: Element) {
+    const kind = el.getAttribute("data-v2-item-type")!;
+    const node = el.querySelector(kind === "notification" ? "p > span" : "span.text-destructive")?.firstChild;
+    if (!node || node.nodeType !== Node.TEXT_NODE) return;
+    const text = node.nodeValue ?? "";
+    const previous = originals.get(node);
+    const source = previous?.shown === text ? previous.source : text;
+    const shown = workHeading(kind, source);
+    if (!shown || text === shown) return;
+    originals.set(node, { source, shown });
+    node.nodeValue = shown;
+  }
+  onChatLanguageChange(() => doc.querySelectorAll(work).forEach(heading), signal);
   const prepare = (el: Element) => {
     if (el.matches(fold)) return progress(el);
     if (el instanceof view.HTMLElement && el.matches(nativeActions)) {
@@ -286,6 +313,7 @@ function dressMessages(doc: Document, name: string, signal: AbortSignal) {
       return;
     }
     if (el.closest("[data-assistant-citation-source], [data-user-message-body], pre")) return;
+    if (el.matches(work)) return heading(el);
     if (el.tagName === "A") {
       const href = el.getAttribute("href");
       if (href && /(^|\.)t3\.codes$/i.test(URL.parse(href, doc.location.href)?.hostname ?? "")) el.removeAttribute("href");
@@ -436,7 +464,7 @@ export function mountScreen(frame: HTMLIFrameElement, url: string, threadId: str
   delete frame.dataset.recoveries;
   root.dataset.winkInner = "";
   const sheet = doc.createElement("style");
-  sheet.textContent = styles;
+  sheet.textContent = pageStyles;
   doc.head.append(sheet);
   return doc;
 }

@@ -226,6 +226,7 @@ function createHistory(root: string, destination?: Destination) {
       return Array.isArray(saved) ? saved.filter(Boolean).join("\n") : typeof saved === "string" ? saved : "";
     },
     uploads: { keep, known,
+      tag: (id: string) => read("file:" + id),
       /** The engine gives each file of an accepted message a new id and keeps their order. */
       sent(messageId: string, files: { id: string }[]) {
         const tags = read("native:" + messageId);

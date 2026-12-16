@@ -86,6 +86,7 @@ export function chatLook(doc: Document, source: CSSStyleDeclaration) {
     "--motion-moderate", "--motion-large", "--ease-standard", "--ease-exit"]);
   for (const [, name] of css.matchAll(/var\((--[\w-]+)/g)) tokens.add(name);
   for (const name of tokens) style.setProperty(name, source.getPropertyValue(name));
+  for (const size of ["lg", "xl"]) style.setProperty("--wink-radius-" + size, source.getPropertyValue("--radius-" + size));
   const label = doc.defaultView?.frameElement?.getAttribute("aria-label") ?? "";
   style.setProperty("--chat-speaker", JSON.stringify(label));
 }

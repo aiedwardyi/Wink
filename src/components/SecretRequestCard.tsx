@@ -2,6 +2,8 @@ import { useState } from "react";
 import { Check, ExternalLink, KeyRound, Loader2, LockKeyhole, RefreshCw, X } from "lucide-react";
 
 import {
+  CREDENTIAL_TARGETS,
+  isCredentialTargetId,
   credentialCardTarget,
   credentialResumeOutcome,
   customKeyRecord,
@@ -29,8 +31,10 @@ export function KeyForm({ target, label, placeholder, helpUrl, value, onChange, 
   onSubmit: () => void;
   className?: string;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const gemini = target === "geminiApiKey";
+  const pasteHint = locale === "ko" && isCredentialTargetId(target) &&
+    placeholder === CREDENTIAL_TARGETS[target].placeholder && placeholder.startsWith("Paste your ");
   return (
     <form onSubmit={(event) => { event.preventDefault(); onSubmit(); }} className={className}>
       {helpUrl && (
@@ -58,7 +62,7 @@ export function KeyForm({ target, label, placeholder, helpUrl, value, onChange, 
           spellCheck={false}
           value={value}
           onChange={(event) => onChange(event.target.value)}
-          placeholder={gemini ? t("secret.geminiPlaceholder") : placeholder}
+          placeholder={gemini || pasteHint ? t("secret.geminiPlaceholder") : placeholder}
           disabled={saving || locked}
           aria-label={label}
           className="min-w-0 flex-1 rounded-lg border border-hairline bg-inset px-3 py-2 text-[13px] text-ink outline-none placeholder:text-ink-secondary/60 focus:border-accent disabled:opacity-60 max-md:text-[16px]"
@@ -89,6 +93,13 @@ export function SecretRequestCard({
   const dispatch = useStoreDispatch();
   const secret = message.secret!;
   const service = secret.service;
+  // A custom service and a note supplied by the bot keep their own words.
+  const target = isCredentialTargetId(secret.target) ? secret.target : undefined;
+  const preset = target && CREDENTIAL_TARGETS[target];
+  const label = preset && secret.label === preset.label
+    ? t("secret.apiKey", { service: preset.label.replace(/ API Key$/, "") }) : secret.label;
+  const detail = target && preset && secret.description === preset.description
+    ? t(`secret.${target}`) : secret.description;
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [savedLocally, setSavedLocally] = useState(false);
@@ -106,8 +117,8 @@ export function SecretRequestCard({
     : declined
       ? t("secret.declined")
       : secret.replace
-        ? `${t("secret.replacesSaved")} ${secret.description}`
-        : secret.description;
+        ? `${t("secret.replacesSaved")} ${detail}`
+        : detail;
   const footerLabel = declined
     ? t("secret.footerDeclineFailed")
     : secret.resumed
@@ -183,7 +194,7 @@ export function SecretRequestCard({
           </div>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <span className="truncate text-[14px] font-semibold text-ink">{secret.label}</span>
+              <span className="truncate text-[14px] font-semibold text-ink">{label}</span>
               {provided && (
                 <span className="flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
                   <Check size={11} /> {t("secret.saved")}
@@ -219,7 +230,7 @@ export function SecretRequestCard({
         {open && (
           <KeyForm
             target={secret.target}
-            label={secret.label}
+            label={label}
             placeholder={secret.placeholder}
             helpUrl={secret.helpUrl}
             value={value}

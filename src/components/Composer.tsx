@@ -3,6 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Square, TerminalSquare, User, Users, X } from "lucide-react";
 import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
 import { cn } from "@/lib/cn";
+import "./OpeningComposer.css";
 import { folderFilePath, folderRowDrop, projectFolder } from "@/lib/folder-row-drop";
 import {
   botDraftId,
@@ -257,6 +258,7 @@ export function useComposerIme() {
 /** Renders the editable message composer and its pending attachments. */
 export function Composer({
   bot,
+  openingPage = false,
   group,
   room,
   members,
@@ -277,6 +279,7 @@ export function Composer({
   heldSlot,
 }: {
   bot?: Bot;
+  openingPage?: boolean;
   group?: Group;
   room?: ComposerRoom;
   members?: Bot[];
@@ -898,7 +901,7 @@ export function Composer({
     ? t("composer.roomLead", { name: room.name })
     : group
     ? groupComposerHint(group, members ?? [], t)
-    : t("composer.placeholder", { name: bot?.name ?? "" });
+    : t(openingPage ? "composer.placeholderAt" : "composer.placeholder", { name: bot?.name ?? "" });
   const tooLongNotice = t("composer.tooLongToSend");
   const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, picks) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
@@ -1297,7 +1300,7 @@ export function Composer({
   );
 
   return (
-    <div className="pointer-events-none relative px-5 pb-3">
+    <div data-opening-composer={openingPage || undefined} className="pointer-events-none relative px-5 pb-3">
       {/* No fill or hairline on this wrapper — those were the black frame
           in the pill's top corners. The dock overlays the transcript. */}
       {speechError && (

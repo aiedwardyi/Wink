@@ -3,14 +3,20 @@
 // session or after a restart — finds what you were typing still there.
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
 import type { PasteSpan } from "../../shared/paste-spans.ts";
-import { composeDraft, isAttachment, restoredAttachment, type Attachment } from "./composer-attachments.js";
+import { composeDraft, isAttachment, restoredAttachment, splitAttachedImages, type Attachment } from "./composer-attachments.js";
+import {
+  confirmUnconfirmedSend, failedComposerSends, forgetBotSends, forgetFailedComposerSend, getStore, isIdList, isSpans, onFailedSends,
+  pageRows, read, rememberFailedComposerSend, retirePageCommand, type FailedComposerSend, type FailedComposerSendInput, type SavedPictures, type Store,
+} from "./unsent.ts";
+export {
+  FAILED_SENDS_KEY, SENDING_PREFIX, confirmUnconfirmedSend, failedComposerSends, forgetFailedComposerSend,
+  keepUnconfirmedSend, rememberFailedComposerSend, unconfirmedSends, type FailedComposerSend, type SavedPictures, type UnconfirmedSend,
+} from "./unsent.ts";
 
 const KEY = "omb-drafts";
 const ATTACHMENTS_KEY = "omb-draft-attachments";
 const SEND_IDS_KEY = "omb-draft-send-ids";
 const ROOM_HOLDS_KEY = "omb-room-holds";
-export const FAILED_SENDS_KEY = "omb-failed-sends";
-export const SENDING_PREFIX = FAILED_SENDS_KEY + ":";
 const REPLY_DRAFTS_KEY = "omb-reply-drafts";
 // A task can be unmounted and mounted again while its POST is still in
 // flight. Keep the edit generation outside React so a late failure from the
@@ -25,49 +31,12 @@ const replyRestoreListeners = new Map<string, Set<() => void>>();
 type DraftRestore = { text: string; pastes?: PasteSpan[]; attachments: Attachment[] };
 type DraftRestoreListener = (draft: DraftRestore) => void;
 const restoreListeners = new Map<string, Set<DraftRestoreListener>>();
-export type SavedPictures = { names: string[]; uploaded: boolean; key?: string };
-export interface FailedComposerSend {
-  returned?: boolean;
-  savedPictures?: SavedPictures;
-  id: string;
-  sendId: string;
-  text: string;
-  requestText: string;
-  replyToId?: string;
-  threadId: string;
-  after?: boolean;
-  /** Group members picked from the @ menu for this line. */
-  mentionIds?: string[];
-  pasted?: Array<[number, number]>;
-  /** Set while the POST waits on the PC: kept, never shown, so a page lost mid-send sends it again on load. */
-  sending?: UnconfirmedSend;
-}
-/** Where an unanswered send goes and the stamps it went with, so sending it again draws it where it was. */
-export interface UnconfirmedSend {
-  behind?: string;
-  headerSelection?: import("../../server/contracts.ts").ModelSelection;
-  folder?: string | null;
-  attachments?: Attachment[];
-  waiting?: boolean;
-  queued?: boolean;
-  pictures?: boolean;
-  botId?: string;
-  groupId?: string;
-  actedAt?: number;
-  sendSeq?: number;
-  sentAfterId?: string | null;
-  waited?: boolean;
-}
-type FailedComposerSendInput = Omit<FailedComposerSend, "id">;
 export interface ComposerSendSnapshot extends FailedComposerSendInput {
   draftId: string;
   revision: number;
   attachments: Attachment[];
 }
-const failedSends = new Map<string, FailedComposerSend[]>();
-const failedSendListeners = new Map<string, Set<(sends: FailedComposerSend[]) => void>>();
 const restoredSendIds = new Map<string, string>();
-let failedSendSequence = 0;
 // Which member each @ pick meant, per draft, by where its tag sits in the text, so two members with one name stay apart.
 type MentionPick = { id: string; at: number | null };
 const mentionPickIds = new Map<string, { text?: string; picks: MentionPick[] }>();
@@ -129,22 +98,6 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
   else mentionPickIds.delete(id);
 }
 
-const isIdList = (value: unknown): value is string[] | undefined => value === undefined || (Array.isArray(value) && value.every((each) => typeof each === "string"));
-
-type Values = Record<string, unknown>;
-type Store = Pick<Storage, "getItem" | "setItem"> | undefined;
-
-// Storage is best-effort: a full quota, a locked-down origin, or a garbled
-// value must never cost a keystroke — every failure reads as "no drafts".
-function read(store: Store, key: string): Values {
-  try {
-    const raw = store?.getItem(key);
-    const parsed = raw ? JSON.parse(raw) : null;
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Values) : {};
-  } catch {
-    return {};
-  }
-}
 
 export function getDraft(store: Store, id: string): string {
   const draft = read(store, KEY)[id];
@@ -159,8 +112,6 @@ export function getDraft(store: Store, id: string): string {
   return draft.text;
 }
 
-const isSpans = (value: unknown): value is Array<[number, number]> =>
-  Array.isArray(value) && value.every(span => Array.isArray(span) && span.length === 2 && span.every(Number.isInteger));
 
 export function draftPastes(store: Store, id: string): PasteSpan[] {
   const draft = read(store, KEY)[id];
@@ -476,6 +427,21 @@ export function restoreComposerDraft(id: string, draft: DraftRestore): void {
   for (const listener of restoreListeners.get(id) ?? []) listener(draft);
 }
 
+// A send still has a durable home. Publish the replacement only when
+// both its chips and its words fit. Otherwise leave the original in place.
+function saveReturnedDraft(id: string, draft: DraftRestore): boolean {
+  const store = getStore();
+  const before = getDraftAttachments(store, id);
+  const changed = draft.attachments.length || before.length;
+  if (changed && !setDraftAttachments(store, id, draft.attachments)) return false;
+  if (!setDraft(store, id, draft.text, draft.pastes)) {
+    if (changed) setDraftAttachments(store, id, before);
+    return false;
+  }
+  for (const listener of restoreListeners.get(id) ?? []) listener(draft);
+  return true;
+}
+
 /** Saved text under `id` for a view that holds drafts for more than its mounted one. */
 export function storedDraft(id: string): string {
   return getDraft(getStore(), id);
@@ -483,6 +449,84 @@ export function storedDraft(id: string): string {
 
 export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
+}
+
+// An edit changes the engine version. A Stop or refusal turns the old
+// command into a draft even when the version has not changed.
+export async function restorePageDrafts(botId: string, chatId: string, version: string,
+  receipts: (rows: { threadId: string; messageId: string; files?: string[] }[]) =>
+    Promise<{ received: boolean; files?: (string | null)[] }[] | undefined>) {
+  const store = getStore();
+  if (!store) return;
+  const rows = pageRows(store, botId, chatId).filter(row => row.type === "draft" || row.threadId !== version);
+  if (!rows.length) return;
+  const results = await receipts(rows.map(({ threadId, messageId, attachments }) => ({
+    threadId, messageId, files: attachments?.map(file => file.id),
+  })));
+  if (!results) return;
+  const id = botDraftId(botId, chatId);
+  const attachments = getDraftAttachments(store, id);
+  const pending = [];
+  for (const [index, row] of rows.entries()) {
+    if (!store.getItem(row.key)) continue;
+    const result = results[index];
+    if (result?.received) {
+      retirePageCommand(store, row.key);
+      continue;
+    }
+    if (result?.received !== false) continue;
+    for (const [i, file] of (row.attachments ?? []).entries()) {
+      if (attachments.some(item => item.id === file.id)) continue;
+      const tag = result.files?.[i];
+      if (!tag) return;
+      const { images, files } = splitAttachedImages(tag);
+      const chip = { id: file.id, name: file.name, size: file.sizeBytes };
+      if (images[0]) attachments.push({ ...chip, kind: "image", path: images[0], mime: file.mimeType });
+      else if (files[0]) attachments.push({ ...chip, kind: "file", path: files[0].path });
+      else return;
+    }
+    pending.push(row);
+  }
+  if (!pending.length) return;
+  const text = [getDraft(store, id), ...pending.map(row => row.text)].filter(Boolean).join("\n\n");
+  const pastes = draftPastes(store, id);
+  if (!saveReturnedDraft(id, { text, attachments, pastes })) return;
+  markDraftEdited(id);
+  for (const row of pending) retirePageCommand(store, row.key);
+}
+
+// Empty now is final. Undo and Restore must leave these words alone.
+export function clearBotDrafts({ botId, threadIds }: { botId: string; threadIds: string[] }, forgetPictures: (key: string) => void) {
+  const store = getStore();
+  if (!store) return;
+  const legacy = "bot:" + botId;
+  const matches = (id: string) => id === legacy || id.startsWith(legacy + ":");
+  const ids = new Set([legacy, ...threadIds.map(thread => botDraftId(botId, thread))]);
+  forgetBotSends(botId, send => {
+    if (send.savedPictures || send.sending?.pictures) forgetPictures(send.savedPictures?.key ?? send.sendId);
+    takeQueuedDraft(send.sendId);
+  });
+  for (const key of [KEY, ATTACHMENTS_KEY, SEND_IDS_KEY]) {
+    const all = read(store, key);
+    const owned = Object.keys(all).filter(matches);
+    for (const id of owned) {
+      ids.add(id);
+      if (key === ATTACHMENTS_KEY) {
+        for (const chip of getDraftAttachments(store, id)) {
+          if (chip.kind === "upload" && chip.localPicture) forgetPictures(chip.localPicture.key);
+        }
+      }
+      delete all[id];
+    }
+    if (owned.length) store.setItem(key, JSON.stringify(all));
+  }
+  for (const id of ids) {
+    if (id !== legacy) clearReplyDraft(id.slice(legacy.length + 1));
+    draftRevisions.delete(id);
+    restoredSendIds.delete(id);
+    mentionPickIds.delete(id);
+    for (const listener of restoreListeners.get(id) ?? []) listener({ text: "", attachments: [] });
+  }
 }
 
 type QueuedDraft = DraftRestore & { replyToId?: string };
@@ -500,7 +544,7 @@ export function takeQueuedDraft(sendId: string | undefined): QueuedDraft | undef
   return draft;
 }
 
-export type ReturnedSend = DraftRestore & { pasted?: PasteSpan[]; requestText: string; replyToId?: string; mentionIds?: string[]; savedPictures?: SavedPictures };
+export type ReturnedSend = DraftRestore & { waitingId?: string; pasted?: PasteSpan[]; requestText: string; replyToId?: string; mentionIds?: string[]; savedPictures?: SavedPictures };
 
 /** Puts the first stopped send back in the composer, with its quote, ahead of what is already typed. The rest stay separate Not sent rows, so two sends never go out as one. */
 export function returnSendsToComposer(id: string, threadId: string, sends: readonly ReturnedSend[]): void {
@@ -514,18 +558,23 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   markDraftEdited(id);
   const text = [first, typed].filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n");
   setMentionPicks(id, [...(first.mentionIds ?? []), ...(mentionPicks(id) ?? [])], text);
-  restoreComposerDraft(id, {
+  const draft = {
     text,
     pastes: [...pastes, ...draftPastes(store, id).map(([a, b]): PasteSpan => [a + shift, b + shift])],
     attachments: [
       ...first.attachments,
       ...typed.attachments.map((a) => (a.kind === "paste" && a.at !== undefined ? { ...a, at: a.at + shift } : a)),
     ],
-  });
-  if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
+  };
+  if (saveReturnedDraft(id, draft)) {
+    if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
+    if (first.waitingId) confirmUnconfirmedSend(id, first.waitingId);
+  } else {
+    rest.unshift(first);
+  }
   for (const send of rest) {
     const pasted = send.pasted ?? (send.pastes && composeDraft(send.text, send.attachments, send.pastes).pasted);
-    rememberFailedComposerSend(id, { returned: true, sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds, pasted, savedPictures: send.savedPictures });
+    rememberFailedComposerSend(id, { returned: true, sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds, pasted, savedPictures: send.savedPictures }, send.waitingId);
   }
 }
 
@@ -550,132 +599,10 @@ export function subscribeToDraftRestores(id: string, listener: DraftRestoreListe
   };
 }
 
-function publishFailedSends(id: string): void {
-  const sends = failedSends.get(id) ?? [];
-  for (const listener of failedSendListeners.get(id) ?? []) listener(sends);
-}
-
-function isFailedSend(value: unknown): value is FailedComposerSend {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const send = value as Record<string, unknown>;
-  return (
-    typeof send.id === "string" &&
-    typeof send.sendId === "string" &&
-    typeof send.text === "string" &&
-    typeof send.requestText === "string" &&
-    (send.savedPictures === undefined || (!!send.savedPictures && typeof send.savedPictures === "object" &&
-      "names" in send.savedPictures && Array.isArray(send.savedPictures.names) && isIdList(send.savedPictures.names))) &&
-    typeof send.threadId === "string" &&
-    (send.replyToId === undefined || typeof send.replyToId === "string") &&
-    (send.after === undefined || typeof send.after === "boolean") &&
-    (send.pasted === undefined || isSpans(send.pasted)) &&
-    isIdList(send.mentionIds) &&
-    (send.sending === undefined || isUnconfirmedSend(send.sending))
-  );
-}
-
-function isUnconfirmedSend(value: unknown): value is UnconfirmedSend {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const send = value as Record<string, unknown>;
-  return typeof send.botId === "string" || typeof send.groupId === "string";
-}
-
-function storedSends(all: Values, id: string): FailedComposerSend[] {
-  const stored = all[id];
-  return Array.isArray(stored) ? stored.filter(isFailedSend) : [];
-}
-
-function writeSends(store: Store, all: Values, id: string, sends: FailedComposerSend[]): boolean {
-  if (!store) return false;
-  if (sends.length > 0) all[id] = sends;
-  else delete all[id];
-  try {
-    store.setItem(FAILED_SENDS_KEY, JSON.stringify(all));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function storeFailedSends(id: string, sends: FailedComposerSend[]): void {
-  const store = getStore();
-  const all = read(store, FAILED_SENDS_KEY);
-  // a send still waiting on the PC shares the slot and must outlive this write
-  writeSends(store, all, id, [...sends, ...storedSends(all, id).filter((send) => send.sending)]);
-}
-
-export function failedComposerSends(id: string): FailedComposerSend[] {
-  const live = failedSends.get(id);
-  if (live) return live;
-  const sends = storedSends(read(getStore(), FAILED_SENDS_KEY), id).filter((send) => !send.sending);
-  if (sends.length > 0) failedSends.set(id, sends);
-  return sends;
-}
-
-// A write or receipt for one message must never replace a different window's
-// send. Preserve the original position across upload and queue receipts.
-export function keepUnconfirmedSend(id: string, input: FailedComposerSendInput & { sending: UnconfirmedSend }): boolean {
-  const store = getStore();
-  if (!store) return false;
-  const key = SENDING_PREFIX + input.sendId;
-  const position = read(store, key).position ?? (performance.timeOrigin + performance.now());
-  try {
-    store.setItem(key, JSON.stringify({ draftId: id, position, send: { ...input, id: input.sendId } }));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** The PC answered, or the live page put the send back itself. */
-export function confirmUnconfirmedSend(id: string, sendId: string): void {
-  const store = getStore();
-  store?.removeItem(SENDING_PREFIX + sendId);
-  // A previous version could have left this row beside failed drafts.
-  const all = read(store, FAILED_SENDS_KEY);
-  const sends = storedSends(all, id);
-  const rest = sends.filter((send) => !(send.sending && send.sendId === sendId));
-  if (rest.length !== sends.length) writeSends(store, all, id, rest);
-}
-
-/** Every send a gone page left unanswered, with its draft. */
-export function unconfirmedSends(): { draftId: string; send: FailedComposerSend & { sending: UnconfirmedSend } }[] {
-  const store = getStore();
-  if (!store) return [];
-  const all = read(store, FAILED_SENDS_KEY);
-  const rows = new Map<string, { draftId: string; send: FailedComposerSend & { sending: UnconfirmedSend }; position: number }>();
-  for (const draftId of Object.keys(all)) {
-    for (const send of storedSends(all, draftId)) {
-      if (send.sending) rows.set(send.sendId, { draftId, send: { ...send, sending: send.sending }, position: rows.size });
-    }
-  }
-  for (let i = 0; i < store.length; i++) {
-    const key = store.key(i);
-    if (!key?.startsWith(SENDING_PREFIX)) continue;
-    const { draftId, send, position } = read(store, key);
-    if (typeof draftId === "string" && typeof position === "number" && isFailedSend(send) && send.sending) {
-      rows.set(send.sendId, { draftId, position, send: { ...send, sending: send.sending } });
-    }
-  }
-  return [...rows.values()].sort((a, b) => a.position - b.position || a.send.sendId.localeCompare(b.send.sendId))
-    .map(({ draftId, send }) => ({ draftId, send }));
-}
-
-export function rememberFailedComposerSend(
-  id: string,
-  input: FailedComposerSendInput,
-): FailedComposerSend {
-  const failed = { ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` };
-  const sends = [...failedComposerSends(id), failed];
-  failedSends.set(id, sends);
-  storeFailedSends(id, sends);
-  publishFailedSends(id);
-  return failed;
-}
 
 /** Recovers a rejected POST without ever replacing a newer draft. */
 export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored" | "outbox" {
-  if (sent.after || draftRevision(sent.draftId) !== sent.revision) {
+  const outbox = () => {
     rememberFailedComposerSend(sent.draftId, {
       sendId: sent.sendId,
       text: sent.text,
@@ -686,15 +613,16 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
       mentionIds: sent.mentionIds,
       pasted: sent.pasted,
     });
-    return "outbox";
-  }
+    return "outbox" as const;
+  };
+  if (sent.after || draftRevision(sent.draftId) !== sent.revision) return outbox();
   setMentionPicks(sent.draftId, sent.mentionIds, sent.text);
   markDraftEdited(sent.draftId);
-  restoreComposerDraft(sent.draftId, {
+  if (!saveReturnedDraft(sent.draftId, {
     text: sent.text,
     attachments: sent.attachments,
     pastes: sent.pasted && composeDraft(sent.text, sent.attachments, sent.pasted, true).pasted,
-  });
+  })) return outbox();
   // If the response vanished after server acceptance, the next Send must
   // reuse this identity instead of starting a duplicate turn.
   restoredSendIds.set(sent.draftId, sent.sendId);
@@ -702,28 +630,14 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
   return "restored";
 }
 
-export function forgetFailedComposerSend(id: string, failedId: string, forgetPictures?: (key: string) => void): void {
-  const failed = failedComposerSends(id).find(row => row.id === failedId);
-  if (failed?.savedPictures) forgetPictures?.(failed.savedPictures.key ?? failed.sendId);
-  const remaining = failedComposerSends(id).filter((failed) => failed.id !== failedId);
-  if (remaining.length > 0) failedSends.set(id, remaining);
-  else failedSends.delete(id);
-  storeFailedSends(id, remaining);
-  publishFailedSends(id);
-}
-
 /** A failed POST can still have reached the PC, so a row whose send landed in `messages` is dropped, never shown. */
 export function useFailedComposerSends(id: string, messages: readonly { role: string; sendId?: string }[] | undefined, forgetPictures?: (key: string) => void): FailedComposerSend[] {
   const [sends, setSends] = useState(() => failedComposerSends(id));
   useEffect(() => {
-    setSends(failedComposerSends(id));
-    const listeners = failedSendListeners.get(id) ?? new Set<(next: FailedComposerSend[]) => void>();
-    listeners.add(setSends);
-    failedSendListeners.set(id, listeners);
-    return () => {
-      listeners.delete(setSends);
-      if (listeners.size === 0) failedSendListeners.delete(id);
-    };
+    const sync = () => setSends(failedComposerSends(id));
+    const unsubscribe = onFailedSends(id, sync);
+    sync();
+    return unsubscribe;
   }, [id]);
   const landed = sends.length && messages?.length
     ? new Set(messages.flatMap((message) => (message.role === "user" && message.sendId ? [message.sendId] : [])))
@@ -737,16 +651,6 @@ export function useFailedComposerSends(id: string, messages: readonly { role: st
   return sends;
 }
 
-// Reaching for localStorage is itself a failure point: on an origin with
-// storage blocked the getter throws, and `typeof` doesn't shield it.
-function getStore(): Storage | undefined {
-  try {
-    return typeof localStorage === "undefined" ? undefined : localStorage;
-  } catch {
-    return undefined;
-  }
-}
-
 /** useState for the composer text, persisted under `id` (a bot or room). */
 export function useDraft(id: string, legacyId?: string): [string, (next: string, marks?: PasteSpan[]) => void, () => PasteSpan[]] {
   const store = getStore();
@@ -755,8 +659,7 @@ export function useDraft(id: string, legacyId?: string): [string, (next: string,
     if (current || !legacyId) return current;
     const legacy = getDraft(store, legacyId);
     if (!legacy) return "";
-    setDraft(store, id, legacy, draftPastes(store, legacyId));
-    setDraft(store, legacyId, "");
+    if (setDraft(store, id, legacy, draftPastes(store, legacyId))) setDraft(store, legacyId, "");
     return legacy;
   });
   const pastes = useRef<PasteSpan[] | null>(null);
@@ -802,8 +705,7 @@ export function useComposerDraft(
     if (current.length > 0 || !legacyId) return current;
     const legacy = getDraftAttachments(store, legacyId);
     if (legacy.length === 0) return [];
-    setDraftAttachments(store, id, legacy);
-    setDraftAttachments(store, legacyId, []);
+    if (setDraftAttachments(store, id, legacy)) setDraftAttachments(store, legacyId, []);
     return legacy;
   });
   useEffect(() => {

@@ -17,6 +17,7 @@ import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { termVerb } from "../shared/tool-verb.ts";
 
 import { DATA_DIR } from "./config.ts";
+import { historyRows, registerHistoryCards } from "./history-rows.ts";
 import type { Message } from "./store.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 
@@ -122,6 +123,7 @@ function open(): DatabaseSync {
       COMMIT;
     `);
   }
+  registerHistoryCards(db);
   db.function("message_changed", (threadId, id, deleted) => {
     changes.set(String(threadId), (changes.get(String(threadId)) ?? 0) + 1);
     for (const listener of changeListeners) listener(String(threadId), String(id), deleted === 1);
@@ -622,7 +624,7 @@ export function chainLegacyRows(messages: Message[], previous: string | null | u
 }
 
 // A jump while the rest of a long chat is opening can use the timeline's
-// ordered text and picture positions. Keep only the last two, without bodies.
+// branch positions. Keep only the last two chats, without message bodies.
 const historyPositions = new Map<string, { head: string; version: string; positions: Float64Array }>();
 export function rememberHistoryPositions(threadId: string, head: string, version: string, positions: Float64Array) {
   historyPositions.delete(threadId);
@@ -684,7 +686,7 @@ export function historyWindow(threadId: string, last: string, target: string, be
   const rows: { row: Message; position: number }[] = [];
   const collect = (back: boolean, count: number) => {
     const select = database.prepare(`SELECT rowid AS position, json FROM messages INDEXED BY messages_thread
-      WHERE thread_id = ? AND rowid BETWEEN ? AND ? AND kind IN ('text', 'screen')
+      WHERE thread_id = ? AND rowid BETWEEN ? AND ? AND ${historyRows}
       ORDER BY rowid ${back ? "DESC" : "ASC"}`);
     for (let i = index; count && spans[i]; i += back ? 1 : -1) {
       const span = spans[i];

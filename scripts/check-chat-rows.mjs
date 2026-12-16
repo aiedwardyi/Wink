@@ -41,15 +41,26 @@ const incoming = [
   { role: "bot", kind: "text", text: answer },
 ];
 
+const steps = [
+  { role: "user", kind: "text", text: "Check the menu." },
+  { role: "bot", kind: "activity", tool: { name: "Read menu.ts", ok: true } },
+  { role: "bot", kind: "text", text: "The menu is ready." },
+];
+
 function example(bot, messages, threadId) {
-  const rows = messages.map((row, i) => ({ ...row, id: "row" + i, parentId: i ? "row" + (i - 1) : null, at: Date.now() + i }));
+  const start = Date.now() - 10_000;
+  const rows = messages.map((row, i) => ({ ...row, id: "row" + i, parentId: i ? "row" + (i - 1) : null, at: start + i * 1000 }));
   const snapshot = { kind: "snapshot", projection: {}, snapshotSequence: 1 };
   const links = [];
   // A completed ask is a tool item on the page. Let the normal presenter turn it into a sent message.
-  const entries = rows.filter(row => row.kind === "text" || row.comm?.peer === "message");
+  const entries = rows.filter(row => row.kind === "text" || row.comm?.peer === "message" || messages === steps);
   screenHistory(threadId, entries.map(row => row.kind === "text" ? row :
     { ...row, kind: "screen", shown: true, image: "placeholder.png" })).prepend(snapshot);
-  if (bot === sender) {
+  if (messages === steps) {
+    const [start, work] = snapshot.projection.visibleTurnItems;
+    Object.assign(work.item, { runId: start.item.runId, toolName: "read_file", input: { path: "menu.ts" }, output: { content: "Open" } });
+  }
+  if (messages === outgoing) {
     const item = snapshot.projection.visibleTurnItems[1].item;
     Object.assign(item, { toolName: "mcp__agents__ask_bot", input: { bot_id: recipient.id, message: rows[1].text },
       output: [{ type: "text", text: recipient.name + " replied:\n" + rows[2].text }] });
@@ -61,46 +72,80 @@ function example(bot, messages, threadId) {
 }
 
 function measure() {
-  const doc = document;
-  const frame = doc.querySelector("iframe:not(.invisible)[data-t3-screen]");
-  const root = frame?.contentDocument || doc;
+  const frame = document.querySelector("iframe:not(.invisible)[data-t3-screen]");
+  const root = frame?.contentDocument || document;
   const origin = frame?.getBoundingClientRect() || { x: 0, y: 0 };
-  const boxes = frame ? "[data-user-message-bubble], [data-assistant-citation-source], blockquote"
+  // The whole phone pane slides as the drawer closes.
+  const left = document.querySelector("[data-phone-chat-page]")?.getBoundingClientRect().left ?? 0;
+  const boxes = [];
+  function record(kind, el, words = "", placeholder = false) {
+    if (!el) throw Error("Missing " + kind);
+    const r = el.getBoundingClientRect();
+    const css = el.ownerDocument.defaultView.getComputedStyle(el);
+    const style = placeholder ? getComputedStyle(el, "::placeholder") : css;
+    const inside = el.ownerDocument !== document;
+    const x = r.x - left + (inside ? origin.x : 0), y = r.y + (inside ? origin.y : 0);
+    const box = placeholder
+      ? [x + parseFloat(css.paddingLeft), y + parseFloat(css.paddingTop),
+          r.width - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight), parseFloat(css.lineHeight)]
+      : [x, y, r.width, r.height];
+    const paint = [style.color, style.fontSize, style.fontWeight, style.lineHeight];
+    if (kind !== "prompt") paint.push(style.backgroundColor, style.borderRadius);
+    boxes.push({ kind, words: words.trim().replace(/\s+/g, " "), paint, box: box.map(n => Math.round(n * 10) / 10) });
+  }
+  const button = document.querySelector("[data-orbit-chat-focus-fallback]");
+  const name = [...button.parentElement.querySelectorAll(".truncate")].find(el => el.offsetHeight);
+  record("name", name, name.innerText);
+  record("box", root.querySelector(frame ? "[data-chat-composer-main-surface]" : "[data-orbit-composer-frame]"));
+  const prompt = frame ? [...root.querySelectorAll(".text-placeholder")].find(el => el.offsetHeight)
+    : root.querySelector("[data-orbit-composer]");
+  record("prompt", prompt, frame ? prompt.textContent : prompt.placeholder, !frame);
+  const selector = frame ? "[data-user-message-bubble], [data-assistant-citation-source], blockquote"
     : "[data-orbit-message-content]:not(.contents), [data-assistant-citation-source], blockquote, [data-peer-body]";
-  return [...root.querySelectorAll(boxes)].map(el => {
-    const rect = el.getBoundingClientRect(), css = root.defaultView.getComputedStyle(el);
+  for (const el of root.querySelectorAll(selector)) {
     const content = el.querySelector(".chat-markdown, .chat-md") || el;
-    return { words: content.innerText.trim().replace(/\s+/g, " "), style: [css.fontSize, css.lineHeight, css.backgroundColor, css.borderRadius],
-      box: [origin.x + rect.x, origin.y + rect.y, rect.width, rect.height] };
-  });
+    record("row", el, content.innerText);
+  }
+  const work = root.querySelector('[data-timeline-row-kind="turn-fold"] button');
+  if (work) record("work", work, work.innerText);
+  return boxes;
 }
 
 const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
-try {
-  const failures = [];
-  for (const [bot, messages] of [[sender, outgoing], [recipient, incoming]]) {
-    const screen = await api("/api/t3/screen?botId=" + bot.id);
-    const data = example(bot, messages, screen.threadId);
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: "block" });
-    let resume;
-    const opening = new Promise(done => { resume = done; });
+const failures = [];
+async function compare(bot, messages, { width, locale, light, solo }) {
+  const screen = await api("/api/t3/screen?botId=" + bot.id);
+  const data = example(bot, messages, screen.threadId);
+  const phone = width === 390;
+  const page = await browser.newPage({ viewport: { width, height: phone ? 844 : 900 }, isMobile: phone, hasTouch: phone,
+    locale, colorScheme: light ? "light" : "dark", serviceWorkers: "block" });
+  let resume;
+  const opening = new Promise(done => { resume = done; });
+  try {
     await page.route("**/*", async route => {
       const target = new URL(route.request().url());
       if (target.origin !== url) return route.abort();
       const requestHeaders = { ...route.request().headers(), Authorization: headers.Authorization };
+      if (messages === steps && target.pathname === "/api/config" && route.request().method() === "GET") {
+        const json = await api("/api/config");
+        json.features = { ...json.features, showToolCalls: true };
+        return route.fulfill({ json });
+      }
       if (target.pathname === "/api/bots" && Number(target.searchParams.get("messages"))) {
         const json = await api(target.pathname + target.search);
         const subject = json.bots.find(row => row.id === bot.id);
         Object.assign(subject, { messages: data.rows, activeLeafId: data.rows.at(-1).id });
+        if (solo) json.bots = [subject];
         json.bots.sort((a, b) => Number(a === subject) - Number(b === subject));
         return route.fulfill({ json });
       }
       if (target.pathname === screen.url) await opening;
       return route.continue({ headers: requestHeaders });
     });
-    await page.addInitScript(({ path, projection, links }) => {
+    await page.addInitScript(({ path, projection, links, locale, light }) => {
       localStorage.setItem("omb-onboarding-done", "true");
-      localStorage.setItem("omb-locale", "en");
+      localStorage.setItem("omb-locale", locale);
+      localStorage.setItem("omb-skin", light ? "precision-arcade-light" : "precision-arcade");
       if (location.pathname !== path) return;
       window.MessageEvent = class extends MessageEvent {
         constructor(type, options) {
@@ -116,24 +161,45 @@ try {
           super(type, options);
         }
       };
-    }, { path: screen.url, projection: data.projection, links: data.links });
+    }, { path: screen.url, projection: data.projection, links: data.links, locale, light });
     await page.goto(url, { waitUntil: "domcontentloaded" });
-    await page.locator("aside").getByRole("button", { name: new RegExp("^" + bot.name + "\\b") }).first().click();
+    if (!solo) {
+      const option = page.locator("aside").getByRole("button", { name: new RegExp("^" + bot.name + "\\b") }).first();
+      await option.waitFor({ state: "attached" });
+      if (phone && (await option.boundingBox())?.x < 0) await page.getByRole("button", { name: /^(Open bot list|봇 목록 열기)/ }).click();
+      await option.click();
+    }
     await page.waitForSelector('[data-mid="row0"], [data-mid="row1"]', { state: "attached" });
     const saved = await page.evaluate(measure);
     resume();
     await page.waitForFunction(id => document.querySelector('iframe:not(.invisible)[data-t3-screen="' + id + '"]')
       ?.contentDocument.querySelector("[data-message-role]"), bot.id);
     const live = await page.evaluate(measure);
-    assert.ok(live.length >= (bot === sender ? 4 : 2));
-    const same = saved.length === live.length && live.every((row, i) =>
-      row.words === saved[i].words && row.style.join() === saved[i].style.join() &&
-      row.box.every((value, j) => Math.abs(value - saved[i].box[j]) <= 1));
-    if (!same) failures.push({ direction: bot.name, saved, live });
+    const label = [messages === steps ? "work" : bot.name, width, locale, light ? "light" : "dark", solo ? "solo" : "peers"].join(" ");
+    assert.ok(live.length >= (messages === outgoing ? 7 : 5), label);
+    if (messages === steps) assert.equal(live.find(row => row.kind === "work")?.words, locale === "en" ? "Worked for 1s" : "1초 동안 작업함");
+    assert.match(live[2].words, locale === "en" ? /or @ a bot/ : /@로 봇/);
+    if (live.length !== saved.length) failures.push({ label, saved, live });
+    else live.forEach((row, i) => {
+      const before = saved[i];
+      if (before.kind !== row.kind || before.words !== row.words || before.paint.join() !== row.paint.join() ||
+          row.box.some((value, j) => Math.abs(value - before.box[j]) > 1)) failures.push({ label, before, row });
+    });
+    console.log(label, failures.some(f => f.label === label) ? "FAIL" : "pass");
+  } finally {
+    resume();
     await page.close();
   }
+}
+
+try {
+  for (const width of [1440, 390]) for (const locale of ["en", "ko"]) for (const light of [false, true]) {
+    const options = { width, locale, light, solo: false };
+    await compare(sender, outgoing, options);
+    await compare(recipient, incoming, { ...options, solo: true });
+    await compare(recipient, steps, options);
+  }
   assert.deepEqual(failures, []);
-  console.log("Both bot conversations match.");
 } finally {
   await browser.close();
 }

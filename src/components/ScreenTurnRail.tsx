@@ -3,11 +3,12 @@ import { messageList, screenTimeline, watchPosition } from "@/lib/screen-timelin
 import { visibleMessages, type Bot } from "@/state/store";
 import { TurnRail } from "./TurnRail";
 
-type Props = { doc: Document; bot: Bot; threadId: string; shown?: boolean };
+type Props = { doc: Document; bot: Bot; threadId: string; shown?: boolean; hidden?: boolean };
 
-export function ScreenTurnRail({ doc, bot, threadId, shown = true }: Props) {
+export function ScreenTurnRail({ doc, bot, threadId, shown = true, hidden }: Props) {
   const [list, setList] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
+    if (hidden) return;
     // The editor can load first. An empty thread gets its list with its first reply.
     const check = () => {
       if (!list) setList(messageList(doc));
@@ -17,12 +18,12 @@ export function ScreenTurnRail({ doc, bot, threadId, shown = true }: Props) {
     observer.observe(doc.body, { childList: true, subtree: true });
     check();
     return () => observer.disconnect();
-  }, [doc, list]);
+  }, [doc, list, hidden]);
 
-  return list && <Attached list={list} bot={bot} threadId={threadId} shown={shown} />;
+  return list && <Attached list={list} bot={bot} threadId={threadId} shown={shown} hidden={hidden} />;
 }
 
-function Attached({ list, bot, threadId, shown }: Omit<Props, "doc"> & { list: HTMLDivElement }) {
+function Attached({ list, bot, threadId, shown, hidden }: Omit<Props, "doc"> & { list: HTMLDivElement }) {
   const zone = useRef<HTMLDivElement>(null);
   const scrollRef = useMemo(() => ({ current: list }), [list]);
   const page = useMemo(() => screenTimeline(list, threadId), [list, threadId]);
@@ -30,7 +31,9 @@ function Attached({ list, bot, threadId, shown }: Omit<Props, "doc"> & { list: H
   const [following, setFollowing] = useState(true);
   const [latest, setLatest] = useState(false);
   const railShown = tall || bot.hasMore;
-  useLayoutEffect(() => watchPosition(list), [list]);
+  useLayoutEffect(() => hidden ? undefined : watchPosition(list), [list, hidden]);
+  // Covering the chat hides the controls. Keep the same scrollbar width
+  // until the rail actually detaches from the active conversation.
   useLayoutEffect(() => {
     if (!railShown) return;
     list.setAttribute("data-rail-bar", "");
@@ -38,6 +41,7 @@ function Attached({ list, bot, threadId, shown }: Omit<Props, "doc"> & { list: H
   }, [list, railShown]);
 
   useLayoutEffect(() => {
+    if (hidden) return;
     const doc = list.ownerDocument;
     const el = zone.current!;
     const composer = doc.querySelector("[data-chat-composer-main-surface]");
@@ -80,8 +84,9 @@ function Attached({ list, bot, threadId, shown }: Omit<Props, "doc"> & { list: H
       list.removeEventListener("pointerdown", page.cancel);
       list.removeEventListener("touchstart", page.cancel);
     };
-  }, [list, page]);
+  }, [list, page, hidden]);
 
+  if (hidden) return null;
   return <div ref={zone} className="pointer-events-none absolute col-start-1 row-start-3">
     {shown && railShown && <TurnRail
       threadId={bot.threadId} messages={visibleMessages(bot)} scrollRef={scrollRef} page={page}

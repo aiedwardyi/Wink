@@ -5,7 +5,8 @@
 import { noteMemoryFrame, noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { forgetMemory } from "@/lib/memory-last";
 import { newChat } from "@/lib/chat-mode";
-import { DeliverWaiting, forgetQueuedCopy, keepSend, reconnecting, refreshWaiting, retryWaiting, returnWaiting, showWaiting, takeWaiting, useQueuedReceipts, useWaitingWindows, type Waiting } from "./waiting-sends";
+import { earlierPageCommands } from "@/lib/unsent";
+import { DeliverWaiting, forgetBotDrafts, forgetQueuedCopy, keepSend, reconnecting, refreshWaiting, retryWaiting, returnWaiting, showWaiting, takeWaiting, useQueuedReceipts, useWaitingWindows, type Waiting } from "./waiting-sends";
 import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale } from "@/lib/i18n";
@@ -1616,12 +1617,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const threadId = action.threadId ?? (action.type === "send"
           ? stateRef.current.bots.find(bot => bot.id === action.botId)
           : stateRef.current.groups.find(group => group.id === action.groupId))?.threadId;
-        const wait = !!action.keep.behind || reconnecting(stateRef.current, threadId) || !!action.keep.savedPictures ||
+        const behind = action.keep.behind ?? (action.type === "send" && threadId ? earlierPageCommands(action.botId, threadId) : undefined);
+        const wait = !!behind || reconnecting(stateRef.current, threadId) || !!action.keep.savedPictures ||
           refreshWaiting(waitingRef.current).some(row => row.send.threadId === threadId);
         const bot = wait && action.type === "send" ? stateRef.current.bots.find(row => row.id === action.botId) : undefined;
         const pinned = bot?.tasks?.find(task => task.threadId === threadId)?.cwd;
         const folder = bot && (pinned === undefined ? bot.cwd ?? bot.rememberedProjectCwd ?? null : pinned);
-        const keep = bot && newChat ? { ...action.keep, headerSelection: shownModelSelection(bot) } : action.keep;
+        const keep = { ...action.keep, behind, headerSelection: bot && newChat ? shownModelSelection(bot) : action.keep.headerSelection };
         if (keepSend({ ...action, keep, threadId }, wait, setWaiting, showError, folder)) return;
       }
       const botBeforeUpdate =
@@ -2509,7 +2511,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       }
       const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after, mentionIds, pasted: send.pasted });
       if (!owner) {
-        confirmUnconfirmedSend(draftId, sendId);
         putBack();
         continue;
       }
@@ -2962,6 +2963,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             rawDispatch({ type: "cancelQueued", botId: frame.botId, threadId: send.threadId, queueId: send.queueId });
           }
           queueCancelled((frame.sends ?? []).flatMap((send: { sendId?: string }) => send.sendId ? [send.sendId] : []));
+          break;
+        case "bot.emptied":
+          forgetBotDrafts(frame);
           break;
         case "bot.deleted":
           botPatchQueue.cancel(frame.botId);

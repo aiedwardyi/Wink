@@ -1,11 +1,80 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import test from "node:test";
-import { screenHistory } from "./screen-history.mjs";
+import { once } from "node:events";
+import { join } from "node:path";
+import test, { after } from "node:test";
+import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
+import { build } from "esbuild";
+
+import { home, root } from "../testing/node-home.ts";
+import { removeTestData } from "../testing/test-home.ts";
+import { serverBundleOptions } from "../../scripts/server-bundle-options.mjs";
+import { coldTimeline } from "../cold-thread.ts";
+import { closeMessageDb, messageDbFile, replaceThread, rowCursor } from "../message-db.ts";
+import { Store } from "../store.ts";
+import { history } from "./history.ts";
+import { screenHistory, visibleEntry } from "./screen-history.mjs";
+
+after(() => { closeMessageDb(); removeTestData(home); });
 
 const row = (id, text = id) => ({ id, text, at: 1, role: "bot", kind: "text" });
 const native = id => row(createHash("sha256").update(JSON.stringify(["chat", id])).digest("hex"), id);
 const entry = (id, position) => ({ position, item: { messageId: id, text: id, type: "assistant_message" } });
+
+test("a timeline jump shows the same saved cards and pictures as scrolling", async t => {
+  const threadId = "timeline";
+  const store = new Store(() => ({}));
+  const rows = Array.from({ length: 6100 }, (_, i) => ({ ...row("p" + i), parentId: i ? "p" + (i - 1) : null }));
+  rows[6000].role = "user";
+  const options = card => ({ kind: "options", card: { title: "Choice", ...card } });
+  const entries = [
+    { kind: "routine.run", routineRun: { status: "completed", routineName: "Morning" } },
+    {}, // p6002 is the text immediately after the alarm.
+    { kind: "screen", shown: true, image: "view.png" },
+    { kind: "activity", tool: { name: "limit", usageLimit: { resetsAt: null } } },
+    { kind: "activity", tool: { name: "error: Agentic Mode paused" } },
+    options({ askUser: true, answered: "Yes" }),
+    options({ requestId: "approved", tool: "schedule_routine", answered: "allow" }),
+    { kind: "connector", connector: { status: "connected" } },
+    { kind: "secret", secret: { provided: true } },
+    { kind: "routine.run", routineRun: { routineName: "Wake", wake: true } },
+    { kind: "screen", image: "private.png" },
+    { kind: "activity", tool: { name: "Reading" } },
+    options({ askUser: true }),
+    options({ requestId: "closed", tool: "schedule_routine", answered: "deny", dismissed: true }),
+    { kind: "connector", connector: { status: "connected", dismissed: true } },
+    { kind: "secret", secret: { dismissed: true } },
+    { summarized: true },
+  ];
+  entries.forEach((entry, i) => Object.assign(rows[6001 + i], entry));
+  replaceThread(threadId, rows, "p6099");
+  const chat = history(root, { store, threadId });
+  t.after(() => chat.close());
+  const recent = await chat.recover(undefined, visibleEntry);
+  const saved = screenHistory(threadId, chat.earlier(recent), recent, chat.older());
+  const frame = { kind: "snapshot", projection: {}, snapshotSequence: 1 };
+  saved.prepend(frame);
+  const page = async query => {
+    const result = await saved.page(new URLSearchParams({ cursor: frame.historyCursor, ...query }));
+    return result.items.map(({ item }) => item.messageId).filter(id => id >= "saved-p6000" && id <= "saved-p6018");
+  };
+  const scrolled = await page({});
+  assert.deepEqual(scrolled, [6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6018].map(i => "saved-p" + i));
+  const jump = async () => assert.deepEqual(await page({ throughEntryId: "saved-p6000" }), scrolled);
+  await t.test("before the timeline arrives", jump);
+  assert.ok(await coldTimeline(store, threadId, false));
+  await t.test("after the timeline arrives", jump);
+  await t.test("the bundled timeline reader includes the alarm position", async () => {
+    const outfile = join(home, "turn-index-worker.mjs");
+    await build({ ...serverBundleOptions, entryPoints: [fileURLToPath(new URL("../turn-index-worker.ts", import.meta.url))], outfile });
+    const worker = new Worker(outfile, { workerData: { file: messageDbFile(), threadId, head: "p6099", gzip: false } });
+    const [reply] = await once(worker, "message");
+    assert.ok(reply.positions.includes(rowCursor(threadId, "p6001")));
+    assert.ok(reply.positions.includes(rowCursor(threadId, "p6004")));
+    assert.ok(!reply.positions.includes(rowCursor(threadId, "p6012")));
+  });
+});
 
 test("history lets other requests run between small batches of saved rows", async () => {
   let read = 0;

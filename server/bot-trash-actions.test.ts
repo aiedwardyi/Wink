@@ -82,7 +82,7 @@ describe("bot trash actions", () => {
     actions.trash(atlas.id);
     actions.trash(nova.id);
 
-    expect(actions.emptyNow()).toBe(2);
+    expect(actions.emptyNow()).toEqual([atlas, nova].map(bot => ({ botId: bot.id, threadIds: [...new Set(threads(bot))] })));
 
     expect(actions.list()).toEqual([]);
     expect(store.trash.entries).toEqual([]);

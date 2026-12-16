@@ -7814,6 +7814,12 @@ if (recoveryOwners.length > 0) {
   );
 }
 class ServerBotTrash extends BotTrash {
+  override empty(botIds: string[], options: { tellOthers: boolean }) {
+    const removed = super.empty(botIds, options);
+    for (const chat of removed) broadcast({ kind: "bot.emptied", ...chat });
+    return removed;
+  }
+
   // stopping switches routines off, so it runs after the entry has listed the ones a Restore turns back on
   override trash(botId: string, opts?: { syncId?: string; deletedAt?: number }): TrashEntry {
     const bot = store.bot(botId);
@@ -10857,7 +10863,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         return json(res, 409, { error: error instanceof Error ? error.message : String(error) });
       }
     }
-    if (method === "POST" && path === "/api/bot-trash/empty") return json(res, 200, { emptied: botTrashActions.emptyNow() });
+    if (method === "POST" && path === "/api/bot-trash/empty") {
+      const removed = botTrashActions.emptyNow();
+      return json(res, 200, { emptied: removed.length, removed });
+    }
 
     if (method === "GET" && path === "/api/whats-new") return json(res, 200, { ...(whatsNew.pending() ?? { release: null }), themes: whatsNew.themes() });
     if (method === "POST" && path === "/api/whats-new/seen") {

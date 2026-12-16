@@ -135,7 +135,7 @@ async function renderScreen(fetchScreen: (path: string) => Response | Promise<Re
   let flush!: () => Promise<void>;
   let replacePeers!: (next: Bot[]) => Promise<void>;
   let replaceAccounts!: (next: InstanceInfo[]) => Promise<void>;
-  function Chat({ current }: { current: Bot }) {
+  function Chat({ current, hidden }: { current: Bot; hidden: boolean }) {
     const { dispatch, flushBotPatches } = useStore();
     steps = showToolCalls => act(async () => { dispatch({ type: "configStatus", config: { features: { showToolCalls } } as never }); });
     flush = () => flushBotPatches(current.id);
@@ -147,11 +147,11 @@ async function renderScreen(fetchScreen: (path: string) => Response | Promise<Re
       dispatch({ type: "hydrate", bots: [first, ...peers], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
       dispatch({ type: "instances", instances });
     }, [dispatch]);
-    return createElement(T3Screen, { bot: current });
+    return createElement(T3Screen, { bot: current, hidden });
   }
   const host = document.createElement("div");
   const root = createRoot(host);
-  const render = (current: Bot) => act(async () => root.render(createElement(StoreProvider, null, createElement(Chat, { current }))));
+  const render = (current: Bot, hidden = false) => act(async () => root.render(createElement(StoreProvider, null, createElement(Chat, { current, hidden }))));
   await render(first);
   return { host, render, patch, replacePeers, replaceAccounts, flush, steps, frame: () => host.querySelector("iframe"), unmount: () => act(async () => root.unmount()) };
 }
@@ -652,6 +652,12 @@ it("puts the turn rail over only the active long transcript and leaves its readi
     expect(list.hasAttribute("data-rail-bar")).toBe(true);
     expect(strip()!.closest("[hidden]")).toBeNull();
     expect(doc.querySelector("[data-turn-rail-strip]")).toBeNull();
+    await chat.render({ ...bot, hasMore: true }, true);
+    expect(strip()).toBeNull();
+    expect(list.hasAttribute("data-rail-bar")).toBe(true);
+    await chat.render({ ...bot, hasMore: true });
+    expect(strip()).toBeTruthy();
+    expect(list.scrollTop).toBe(175);
     await chat.render({ ...bot, id: "two", threadId: "other" });
     expect(chat.host.querySelectorAll("iframe")).toHaveLength(2);
     await loadPage(chat.host.querySelector<HTMLIFrameElement>('[data-t3-screen="two"]')!, "other");
@@ -1071,6 +1077,7 @@ it("keeps zoom-dependent engine logos off the root of the conversation", async (
     expect(doc.documentElement.style.getPropertyValue("--logo-claudeAgent")).toBe("");
     const sheet = doc.querySelector<HTMLStyleElement>("style[data-engine-logos]")!.sheet!;
     const { style } = sheet.cssRules[0] as CSSStyleRule;
+    expect((sheet.cssRules[0] as CSSStyleRule).selectorText.split(",")).not.toContain("svg");
     const logo = (kind: string) => decodeURIComponent(style.getPropertyValue("--logo-" + kind));
     expect(logo("claudeAgent").match(/<rect/g)).toHaveLength(12);
     expect(logo("grokAgent")).toContain("M9.27 15.29");
@@ -1521,6 +1528,40 @@ it.skipIf(!PLAYWRIGHT)("shows Wink's logo for each engine and leaves Auto and As
     await browser.close();
     await chat.unmount();
   }
+});
+
+it.skipIf(!PLAYWRIGHT)("keeps panel offsets and the scrollbar measurement out of message rows", async () => {
+  const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+  const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+  try {
+    const page = await browser.newPage();
+    const css = readFileSync("src/components/T3Screen.css", "utf8");
+    await page.setContent(`<style>${css}</style><div data-wink-inner>
+      <div data-chat-canvas style="--chat-lane-inset-start:256px;--chat-lane-inset-end:192px;--chat-timeline-gutter:6px">
+        <div class="messages-timeline-scroll"><div><p>Reply</p></div></div>
+      </div></div>`);
+    expect(await page.evaluate(() => {
+      const scroller = getComputedStyle(document.querySelector(".messages-timeline-scroll")!);
+      const row = getComputedStyle(document.querySelector("p")!);
+      return [scroller.getPropertyValue("--chat-timeline-gutter"), row.getPropertyValue("--chat-timeline-gutter"),
+        row.getPropertyValue("--chat-lane-inset-start"), row.getPropertyValue("--chat-lane-inset-end")];
+    })).toEqual(["6px", "0px", "0px", "0px"]);
+  } finally { await browser.close(); }
+});
+
+it.skipIf(!PLAYWRIGHT)("pauses chat animations without matching every message while a dialog is open", async () => {
+  const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+  const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+  try {
+    const page = await browser.newPage();
+    const css = readFileSync("src/components/ChatFrame.css", "utf8");
+    await page.setContent(`<style>${css}</style><p>Reply</p><span class="motion-safe:animate-spin"></span>
+      <div data-orbit-rainbow><span></span></div><div class="live-tool-shine"></div>`);
+    expect(await page.evaluate(() => {
+      document.documentElement.dataset.orbitIdle = "hidden";
+      return [...document.querySelectorAll("p, span, .live-tool-shine")].map(el => getComputedStyle(el).animationPlayState);
+    })).toEqual(["running", "paused", "paused", "paused"]);
+  } finally { await browser.close(); }
 });
 
 it.skipIf(!PLAYWRIGHT)("resizes only the visible chat when the pane opens", async () => {

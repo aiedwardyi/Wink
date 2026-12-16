@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { StoreProvider, useStore, type Bot, type ModelSelection } from "./store";
 import { readSnapshotCache } from "./snapshot-cache";
+import { storedDraft, setDraft } from "@/lib/drafts";
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
@@ -73,6 +74,18 @@ async function mount(deleted: () => Response | Promise<Response>) {
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
 describe("deleting a bot", () => {
+  it("only clears unsent words when another window deletes the bot for good", async () => {
+    await mount(() => Response.json({ ok: true }));
+    const id = "bot:b1:other-chat";
+    setDraft(localStorage, id, "private");
+    for (const kind of ["bot.deleted", "bot.emptied"]) {
+      await act(async () => FakeEventSource.last!.onmessage!({
+        data: JSON.stringify({ kind, botId: "b1", threadIds: ["t-b1", "other-chat"] }), lastEventId: "",
+      }));
+      expect(storedDraft(id)).toBe(kind === "bot.deleted" ? "private" : "");
+    }
+  });
+
   it.each(["bots", "groups"] as const)("hides %s during the request and restores on link failure", async (list) => {
     let fail!: (error: Error) => void;
     await mount(() => new Promise((_, reject) => { fail = reject; }));

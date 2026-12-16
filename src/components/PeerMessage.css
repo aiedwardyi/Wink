@@ -32,6 +32,8 @@
     word-break: break-word;
   }
 
+  .chat-markdown img { border-radius: var(--wink-radius-lg, var(--radius-lg, 8px)); }
+
   .chat-markdown > blockquote {
     border-left: 2px solid var(--color-hairline);
     padding-left: 12px;
@@ -60,6 +62,10 @@ div[data-wink-reactions] {
   padding-top: 24px;
   gap: 0;
 
+  /* Match the page's card spacing. The composer clearance already includes the last 8px. */
+  [data-saved-card] > :first-child { margin-top: .25rem; }
+  [data-saved-card][data-settled] > :first-child { margin-bottom: .5rem; }
+
   [data-orbit-message] {
     margin-top: 12px;
     animation: none;
@@ -69,9 +75,8 @@ div[data-wink-reactions] {
   [data-timeline-row-kind="sent-message"] {
     @media (width < 40rem) { margin-inline: -8px; }
 
-    .chat-markdown > div:has([data-image-caption]) { gap: 0.65rem; }
-    img { border-radius: var(--radius-lg, 8px); }
-    [data-image-caption] { max-width: 100%; padding: 0; font: inherit; color: inherit; }
+    .chat-markdown > div:has([data-image-caption]) { gap: 0.625rem; }
+    .chat-markdown [data-image-caption] { max-width: 100%; padding: 0; font: inherit; color: inherit; background: transparent; }
   }
 
   [data-orbit-message="user"] [data-wink-reactions] {
@@ -85,4 +90,24 @@ div[data-wink-reactions] {
     white-space: normal;
     > * + * { margin-top: 0; }
   }
+}
+
+[data-saved-card], [data-wink-card-row] { padding-block: .25rem .5rem !important; }
+
+[data-saved-chat] [data-timeline-row-kind="turn-fold"] {
+  padding-block: 4px 14px;
+  @media (width < 40rem) { margin-inline: -8px; }
+}
+
+[data-timeline-row-kind="turn-fold"] button[aria-expanded="false"] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 1.625;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-secondary);
+  &:hover { color: var(--color-ink); }
 }

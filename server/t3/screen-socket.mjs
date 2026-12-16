@@ -101,6 +101,7 @@ export function screenSocket(screen, res, query, dispose) {
   // engine has produced a row. The first connection owns it through Exit.
   const deliveries = screen.deliveries ??= new Map();
   const dispatches = new Map();
+  const refusals = new Map();
   // One confirmation from the page covers this many results, and the engine has to count the same way.
   const socket = host.access.rpc(ackWindow);
   socket.binaryType = "arraybuffer";
@@ -178,9 +179,10 @@ export function screenSocket(screen, res, query, dispose) {
       const key = dispatches.get(packet.requestId);
       dispatches.delete(packet.requestId);
       deliveries.get(key)?.resolve(packet.exit);
-      // The conversation records success. A refusal (including Stop)
-      // needs to reach the reconnecting editor even when no row exists.
-      if (!ended() || packet.exit._tag === "Success") deliveries.delete(key);
+      // Success is in the conversation. A write to a closing stream is
+      // not proof that the page put the refused message back.
+      if (packet.exit._tag === "Success") deliveries.delete(key);
+      else refusals.set(packet.requestId, key);
     }
     if (ended()) return;
     res.write("data:" + JSON.stringify(packet) + "\n\n");
@@ -259,6 +261,12 @@ export function screenSocket(screen, res, query, dispose) {
     if (ended()) return;
     const packet = JSON.parse(raw);
     const { _tag, tag, id, payload } = packet;
+    if (_tag === "Received") {
+      const key = refusals.get(packet.requestId);
+      if (key) deliveries.delete(key);
+      refusals.delete(packet.requestId);
+      return;
+    }
     if (_tag !== "Request") {
       if (!["Ack", "Interrupt", "Ping", "Eof"].includes(_tag)) return close();
       socket.send(JSON.stringify(packet));
@@ -294,7 +302,7 @@ export function screenSocket(screen, res, query, dispose) {
           if (prior) {
             const exit = await prior.promise;
             if (exit) {
-              if (!ended()) deliveries.delete(key);
+              if (exit._tag === "Failure") refusals.set(id, key);
               write({ _tag: "Exit", requestId: id, exit });
               return answered();
             }

@@ -676,7 +676,7 @@ type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
-  behind?: string;
+  behind?: import("@/lib/unsent").UnconfirmedSend["behind"];
   headerSelection?: ModelSelection;
   savedPictures?: import("@/lib/drafts").SavedPictures;
   signal?: AbortSignal;

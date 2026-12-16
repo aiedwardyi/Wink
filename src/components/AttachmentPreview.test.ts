@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { applyLocale } from "@/lib/i18n";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { AttachmentPreviewDialog, ShownImage } from "./AttachmentPreview";
 
@@ -351,4 +352,15 @@ describe("AttachmentPreviewDialog viewer image", () => {
       host.remove();
     }
   });
+});
+
+it("names the picture in Korean while keeping the original file name", async () => {
+  applyLocale("ko");
+  const { host, root } = await renderShownImage("/a/b/abc-123.png");
+  try {
+    expect(host.querySelector("button")?.getAttribute("aria-label")).toBe("abc-123.png 이미지 열기");
+  } finally {
+    await act(async () => root.unmount());
+    applyLocale("en");
+  }
 });

@@ -15,6 +15,7 @@ const waiting = "omb-failed-sends:";
 const waitingTab = "wink-t3-lab-unsent:";
 const liveKey = "wink-t3-lab-connected";
 const liveKeys = new Set([...draftKeys.keys(), "omb-draft-send-ids"]);
+const retainedLive = (key: string) => liveKeys.has(key) || key.startsWith(waiting);
 type Receipt = { id: string; sendId: string };
 
 function liveDrafts() {
@@ -31,11 +32,12 @@ function liveDrafts() {
     if (!Array.isArray(record.receipts) || !record.receipts.every((row: Receipt) =>
         typeof row?.id === "string" && typeof row.sendId === "string")) throw new Error("Invalid trial receipts");
     receipts = record.receipts;
-    for (const key of liveKeys) {
-      if (!(key in record)) continue;
+    for (const key of Object.keys(record).filter(retainedLive)) {
       const entries = JSON.parse(record[key]);
       if (!entries || typeof entries !== "object" || Array.isArray(entries)) throw new Error("Invalid trial drafts");
-      if (key === "omb-failed-sends") {
+      if (key.startsWith(waiting)) {
+        delete entries.send.sending;
+      } else if (key === "omb-failed-sends") {
         // The normal store re-posts unanswered sends on mount. Keep these for manual Retry.
         for (const list of Object.values(entries) as { sending?: unknown }[][]) {
           for (const row of list) delete row.sending;
@@ -51,7 +53,7 @@ function liveDrafts() {
 
   function save() {
     if (restoring) return;
-    const draft = Object.fromEntries([...liveKeys].map(key => [key, values.get(key)]));
+    const draft = Object.fromEntries([...values].filter(([key]) => retainedLive(key)));
     const next = JSON.stringify({ ...draft, receipts });
     if (!tab || tab.getItem(liveKey) !== saved) throw new Error("Trial drafts changed");
     tab.setItem(liveKey, next);
@@ -113,13 +115,13 @@ for (const name of ["localStorage", "sessionStorage"]) {
       const tabKey = retained(key);
       if (!live && tabKey) tab?.setItem(tabKey, String(value));
       values.set(key, String(value));
-      if (live && liveKeys.has(key)) live.save();
+      if (live && retainedLive(key)) live.save();
     },
     removeItem: (key) => {
       const tabKey = retained(key);
       if (!live && tabKey) tab?.removeItem(tabKey);
       values.delete(key);
-      if (live && liveKeys.has(key)) live.save();
+      if (live && retainedLive(key)) live.save();
     },
   };
   Object.defineProperty(window, name, { value: storage });

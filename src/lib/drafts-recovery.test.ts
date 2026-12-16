@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment happy-dom
+import { afterEach, describe, expect, it } from "vitest";
 
 import {
   clearReplyDraft,
@@ -19,22 +20,14 @@ import {
   setDraftAttachments,
   getRoomHolds,
   setRoomHolds,
-} from "../src/lib/drafts.ts";
-import { fileAttachment, pasteAttachment } from "../src/lib/composer-attachments.ts";
+} from "./drafts.ts";
+import { fileAttachment, pasteAttachment } from "./composer-attachments.ts";
 
-function memoryStore() {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key: string) => values.get(key) ?? null,
-    setItem: (key: string, value: string) => void values.set(key, value),
-  };
-}
-
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => localStorage.clear());
 
 describe("composer drafts", () => {
   it("keeps text and attachments isolated per bot or room", () => {
-    const store = memoryStore();
+    const store = localStorage;
     const paste = pasteAttachment("bot paste");
     const file = fileAttachment("notes.txt", "/tmp/notes.txt", 12);
     setDraft(store, "bot:one", "hello");
@@ -48,7 +41,7 @@ describe("composer drafts", () => {
   });
 
   it("clears empty entries and ignores malformed stored attachments", () => {
-    const store = memoryStore();
+    const store = localStorage;
     setDraft(store, "bot:one", "hello");
     setDraft(store, "bot:one", "");
     store.setItem(
@@ -61,8 +54,7 @@ describe("composer drafts", () => {
   });
 
   it("restores a rejected send into its task draft", () => {
-    const store = memoryStore();
-    vi.stubGlobal("localStorage", store);
+    const store = localStorage;
     const draftId = "bot:restore:thread-a";
     const attachment = fileAttachment("notes.txt", "/tmp/notes.txt", 12);
     const revision = draftRevision(draftId);
@@ -86,8 +78,6 @@ describe("composer drafts", () => {
   });
 
   it("hands a restored sendId to only the next send so a busy Enter burst cannot 409 later lines", () => {
-    const store = memoryStore();
-    vi.stubGlobal("localStorage", store);
     const draftId = "bot:oneshot:thread-a";
     expect(
       recoverFailedComposerSend({
@@ -106,8 +96,7 @@ describe("composer drafts", () => {
   });
 
   it("keeps a failed send in the outbox when a newer draft exists", () => {
-    const store = memoryStore();
-    vi.stubGlobal("localStorage", store);
+    const store = localStorage;
     const draftId = "group:preserve:thread-b";
     const revision = draftRevision(draftId);
     markDraftEdited(draftId);
@@ -152,8 +141,6 @@ describe("composer drafts", () => {
   });
 
   it("preserves the original send separately after a reply-only edit", () => {
-    const store = memoryStore();
-    vi.stubGlobal("localStorage", store);
     const draftId = "bot:reply-edit:thread-c";
     const threadId = "thread-c";
     const revision = draftRevision(draftId);
@@ -196,7 +183,7 @@ describe("composer drafts", () => {
   });
 
   it("persists every room hold so unmount can restore ADV-QUEUE-0..n not only the last line", () => {
-    const store = memoryStore();
+    const store = localStorage;
     const draftId = "group:room:thread-hold";
     const holds = Array.from({ length: 8 }, (_, index) => ({
       text: `ADV-QUEUE-${index}`,

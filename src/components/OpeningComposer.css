@@ -1,0 +1,50 @@
+[data-opening-composer] { padding-bottom: 20px; }
+
+[data-chat-composer-body] .grid { font-family: inherit; }
+[data-chat-composer-body] .text-placeholder,
+[data-opening-composer] textarea::placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--color-ink-secondary);
+}
+[data-testid="composer-editor"] {
+  min-height: 24px;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 24px;
+  color: var(--color-ink);
+}
+
+@media (width < 48rem) {
+  [data-testid="composer-editor"], [data-chat-composer-body] .text-placeholder,
+  [data-opening-composer] textarea::placeholder { font-size: 16px; }
+}
+
+@media (width < 40rem) {
+  [data-opening-composer] { padding-bottom: 16px; }
+
+  /* The resting prompt leaves space for the send button. The editor still
+     receives the first tap and grows normally when typing begins. */
+  [data-opening-composer] textarea:placeholder-shown:not(:focus) {
+    width: calc(100% - 40px);
+    padding: 10px 0 2px;
+    height: 32px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  [data-chat-composer-transition-prompt].text-placeholder,
+  [data-opening-composer] textarea:placeholder-shown:not(:focus),
+  [data-opening-composer] textarea:placeholder-shown:not(:focus)::placeholder {
+    font-size: 14px;
+    line-height: 20px;
+    color: var(--color-ink-secondary);
+  }
+
+  [data-opening-composer] button:has(> .lucide-paperclip) { translate: 0 4px; }
+}

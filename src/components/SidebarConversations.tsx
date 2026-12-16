@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Crown, Loader2, Pin, Trash2, Users, X } from "lucide-react";
 import { roomConversationPreview } from "@/lib/conversation-preview";
+import { forgetBotDrafts } from "@/state/waiting-sends";
 import { api, terminalAttentionForBot, useStore, useStoreDispatch, formatTime, previewMessages, type Bot, type Group, type TerminalAttention } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -817,7 +818,8 @@ function RecentlyDeletedPanel({
     setEmptying(true);
     setError("");
     try {
-      await api("/api/bot-trash/empty", { method: "POST" });
+      const { removed } = await api("/api/bot-trash/empty", { method: "POST" });
+      for (const bot of removed ?? []) forgetBotDrafts(bot);
       onChanged();
       onClose();
     } catch (cause) {

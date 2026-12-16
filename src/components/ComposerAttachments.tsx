@@ -148,7 +148,7 @@ export function ComposerAttachments({
                   type="button"
                   onClick={() => { trackScreen("attachment-preview"); setPreview(previewImage(a.path)); }}
                   className={thumbBox(row)}
-                  aria-label={`Preview ${a.name}`}
+                  aria-label={t("viewer.preview", { name: a.name })}
                 >
                   {media && !attachmentImageUrl(a.path) ? <MediaThumb blob={media} name={a.name} /> : <img src={attachmentImageUrl(a.path) ?? undefined} alt={a.name} loading="lazy" className="size-full object-cover" />}
                 </button>
@@ -202,11 +202,12 @@ function FileBody({ name, small = false }: { name: string; small?: boolean }) {
 const thumbBox = (small: boolean) => cn(PICTURE, "relative overflow-hidden", small ? SMALL_PICTURE : "size-[76px] rounded-xl");
 
 function LocalPictureChip({ name, blob, onRemove, onPreview, small = false }: { name: string; blob: File; onRemove: () => void; onPreview: (image: PreviewImage) => void; small?: boolean }) {
+  const { t } = useI18n();
   const url = useMemo(() => URL.createObjectURL(blob), [blob]);
   useEffect(() => () => URL.revokeObjectURL(url), [url]);
   return (
     <Chip kind="IMAGE" title={name} onRemove={onRemove} small={small} compact="thumb">
-      <button type="button" onClick={() => onPreview({ src: url, name })} className={thumbBox(small)} aria-label={`Preview ${name}`}>
+      <button type="button" onClick={() => onPreview({ src: url, name })} className={thumbBox(small)} aria-label={t("viewer.preview", { name })}>
         <img src={url} alt={name} className="size-full object-cover" />
       </button>
     </Chip>

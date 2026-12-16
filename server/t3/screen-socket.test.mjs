@@ -410,6 +410,26 @@ test("reopening after Stop receives the refusal instead of starting the same com
   assert.equal(f.replies.at(-1).exit.cause[0]._tag, "Interrupt");
 });
 
+test("a Stop receipt stays final when the stream closes before its acknowledgment", async () => {
+  let attempts = 0;
+  const f = fixture(tmpdir(), { prepare() {
+    if (++attempts === 1) throw Object.assign(new Refusal(409, "Stopped"), { stopped: true });
+  } });
+  const payload = { threadId: "native", commandId: "c", type: "message.dispatch", messageId: "m", text: "one", attachments: [] };
+  await f.request("orchestration.dispatchCommand", payload);
+  f.res.emit("close");
+  for (const id of ["2", "3"]) {
+    const next = screenSocket(f.screen, f.res, "?orchestrationProtocol=2", () => {});
+    await next.receive([JSON.stringify({ _tag: "Request", id, tag: "orchestration.dispatchCommand", payload, headers: [] })]);
+    assert.equal(attempts, 1);
+    assert.equal(f.replies.at(-1).exit.cause[0]._tag, "Interrupt");
+    if (id === "3") await next.receive([JSON.stringify({ _tag: "Received", requestId: id })]);
+    next.close();
+  }
+  assert.equal(f.screen.deliveries.size, 0);
+  assert.deepEqual(f.frames, []);
+});
+
 test("a refusal says why", async () => {
   const { request, frames, replies } = fixture(tmpdir(), { prepare() { throw new Refusal(409, "Pick another model"); } });
   await request("orchestration.dispatchCommand", { threadId: "native", commandId: "cmd", type: "message.dispatch", messageId: "m", text: "hi", attachments: [] });

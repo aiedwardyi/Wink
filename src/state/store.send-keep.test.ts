@@ -115,6 +115,63 @@ const sends = [
   },
 ] as const;
 
+function saveCommand(commandId: string, chatId = bot.threadId, botId = bot.id, type = "message.dispatch") {
+  const key = "wink.unanswered:/api/t3/screen/" + botId + "/version:" + commandId;
+  const payload = { type, commandId, threadId: "version", messageId: "m-" + commandId, text: commandId };
+  localStorage.setItem(key, JSON.stringify({ at: Date.now(), chatId, payload }));
+  return key;
+}
+
+it("waits for this chat's earlier commands, then releases the line even when a Stop leaves a draft", async () => {
+  const live = await page(receipt(bot.threadId));
+  await live.act(async () => live.store().dispatch({ type: "connected", value: true }));
+  saveCommand("other", "other-task");
+  saveCommand("another", bot.threadId, "b11");
+  saveCommand("old", bot.threadId, bot.id, "draft");
+  const first = saveCommand("first");
+  const second = saveCommand("second");
+  await live.act(async () => live.store().dispatch(sends[0].action));
+  expect(live.posts).toEqual([]);
+  await live.act(async () => {
+    localStorage.removeItem(second);
+    window.dispatchEvent(new StorageEvent("storage", { key: second }));
+  });
+  expect(live.posts).toEqual([]);
+  await live.act(async () => {
+    saveCommand("first", bot.threadId, bot.id, "draft");
+    window.dispatchEvent(new StorageEvent("storage", { key: first }));
+  });
+  await vi.waitFor(() => expect(live.posts.map(p => p.body.text)).toEqual(["hello"]));
+  expect(localStorage.getItem(first)).toContain("draft");
+});
+
+it("releases the line when this window recovers the earlier command from an edited version", async () => {
+  const live = await page(receipt(bot.threadId));
+  await live.act(async () => live.store().dispatch({ type: "connected", value: true }));
+  const key = saveCommand("earlier");
+  await live.act(async () => live.store().dispatch(sends[0].action));
+  expect(live.posts).toEqual([]);
+  expect(waiting()[0].send.sending.behind).toBe(key);
+  const drafts = await import("@/lib/drafts");
+  await live.act(() => drafts.restorePageDrafts(bot.id, bot.threadId, "edited", async () => [{ received: false }]));
+  await vi.waitFor(() => expect(live.posts.map(p => p.body.text)).toEqual(["hello"]));
+  expect(drafts.storedDraft(sends[0].action.keep.draftId)).toBe("earlier");
+});
+
+it("returns a waiting line when the bot is gone even if its command key remains", async () => {
+  const live = await page(never);
+  const key = saveCommand("earlier");
+  await live.act(async () => live.store().dispatch({ type: "connected", value: true }));
+  await live.act(async () => live.store().dispatch(sends[0].action));
+  expect(waiting()[0].send.sending.behind).toBe(key);
+  const back = await page(never, { bots: [] });
+  await back.act(async () => back.store().dispatch({ type: "connected", value: true }));
+  await vi.waitFor(() => expect(waiting()).toEqual([]));
+  expect(back.posts).toEqual([]);
+  const { failedComposerSends } = await import("@/lib/drafts");
+  expect(failedComposerSends(sends[0].action.keep.draftId)).toMatchObject([{ text: "hello" }]);
+});
+
 for (const send of sends) {
   it(`waits for the link and the earlier ${send.name} receipt across a reload`, async () => {
     const offline = await page(never);

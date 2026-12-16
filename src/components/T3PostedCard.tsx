@@ -2,7 +2,7 @@ import { useStore, type Bot, type Message } from "@/state/store";
 import { ApprovalCard } from "./ApprovalCard";
 import { AskUserRecord } from "./AskUserRecord";
 import { ShownImage } from "./AttachmentPreview";
-import { ErrorRow, RoutineRow } from "./ChatView";
+import { ErrorRow, RoutineRow } from "./ChatNoticeRows";
 import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 

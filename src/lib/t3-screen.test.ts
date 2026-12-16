@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
+import { syncChatLanguage } from "./chat-language";
 import * as files from "./open-file";
 import { setWorkSteps, stayInThread } from "./t3-screen";
 
@@ -396,4 +397,26 @@ it("keeps following the end as hidden rows regain height", () => {
   frames.mock.calls.at(-1)![0](0);
   expect(list.scrollTop).toBe(height);
   cleanup?.();
+});
+
+it("translates work headings on arrival and language change without touching the conversation", async () => {
+  syncChatLanguage("ko");
+  const { doc, stop } = conversation();
+  try {
+    doc.body.insertAdjacentHTML("beforeend", `
+      <div data-v2-item-type="notification"><p><span>Resumed thread</span></p></div>
+      <div data-v2-item-type="error"><span class="text-destructive">Provider error</span><pre>Provider error</pre></div>
+      <div data-user-message-body><span>Resumed thread</span></div>`);
+    const text = (kind: string) => doc.querySelector(`[data-v2-item-type="${kind}"] span`)?.textContent;
+    await vi.waitFor(() => expect(text("notification")).toBe("대화 재개"));
+    expect(text("error")).toBe("엔진 오류");
+    expect(doc.querySelector('[data-v2-item-type="error"] pre')?.textContent).toBe("Provider error");
+    expect(doc.querySelector("[data-user-message-body]")?.textContent).toBe("Resumed thread");
+    syncChatLanguage("en");
+    expect(text("notification")).toBe("Resumed conversation");
+    expect(text("error")).toBe("Engine error");
+  } finally {
+    stop();
+    syncChatLanguage("en");
+  }
 });

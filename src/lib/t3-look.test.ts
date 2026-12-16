@@ -64,6 +64,8 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
       return doc.querySelector("style[data-card-styles]")?.textContent;
     });
     expect(cardStyles).toContain(".bg-inset");
+    expect(cardStyles).toContain("attr(data-choice-number)");
+    expect(cardStyles).toContain(".focus-visible\\:ring-2");
     expect(cardStyles).not.toContain("@property");
     expect(cardStyles).not.toContain(".grid-rows-");
     const failures = await page.evaluate((skins: { id: string; terminal: boolean }[]) => {
@@ -79,8 +81,24 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
         return .2126 * r + .7152 * g + .0722 * b + .05;
       }
       const errors: string[] = [];
+      const sample = document.createElement("div");
+      sample.innerHTML = '<div data-wink-card><div class="flex flex-col rounded-xl bg-control"><div class="mt-1.5 rounded-lg border-t bg-panel"></div></div></div>';
+      document.body.append(sample);
+      const timeline = doc.createElement("div");
+      timeline.className = "messages-timeline-scroll";
+      // The empty frame has no base stylesheet to supply the page's default border style.
+      timeline.style.setProperty("--tw-border-style", "solid");
+      timeline.innerHTML = sample.innerHTML;
+      doc.body.append(timeline);
       for (const { id, terminal } of skins) {
         switchSkin(id);
+        for (const selector of ["[data-wink-card] > div", "[data-wink-card] > div > div"]) {
+          const saved = getComputedStyle(sample.querySelector(selector)!);
+          const card = getComputedStyle(timeline.querySelector(selector)!);
+          for (const prop of ["flex-direction", "margin-top", "background-color", "border-radius", "border-top-width", "font-size"]) {
+            if (card.getPropertyValue(prop) !== saved.getPropertyValue(prop)) errors.push(id + " card " + selector + " " + prop);
+          }
+        }
         // The embedded page clears its root font overrides on startup.
         doc.documentElement.style.removeProperty("--font-sans");
         doc.documentElement.style.removeProperty("--font-mono");

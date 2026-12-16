@@ -9,8 +9,13 @@ test("only assets from the embedded page's own site are rewritten", () => {
   const page = { location: new URL("http://localhost/chat/"), history: { replaceState() {} },
     URL, EventTarget, document: { documentElement: { dataset: {} } }, window: { fetch() {} }, Element, HTMLAnchorElement, XMLHttpRequest: class {},
     HTMLImageElement: class { set src(value) {} }, HTMLMediaElement: class { set src(value) {} },
-    HTMLLinkElement: class { set href(value) {} } };
+    HTMLLinkElement: class { set href(value) { this.value = value; } } };
   runInNewContext("(" + connectScreen + ")('/native')", page);
+  const sheet = new page.HTMLLinkElement();
+  sheet.href = "/assets/chat.css";
+  assert.equal(sheet.value, "/api/t3/screen/assets/chat.css");
+  sheet.href = "/assets/chat.js";
+  assert.equal(sheet.value, "/api/t3/screen/assets/chat.js");
   const a = new HTMLAnchorElement();
   for (const href of ["https://example.org/api/assets/file", "https://example.org/?q=/api/assets/a", "http://[/api/assets/b"]) {
     a.setAttribute("href", href);

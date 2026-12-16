@@ -2,15 +2,17 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 
 import { prepareJson } from "./compression.ts";
+import { historyRows, registerHistoryCards } from "./history-rows.ts";
 import { readTurns, turnIndex, type PromptRange, type StoredText, type TimelineRead } from "./turn-index.ts";
 
-// Only prompts need their text. Keep replies and pictures for the first
-// mark and the neighboring rows of a jump while history is still opening.
+// Only prompts need their text. Keep card positions here so a jump never
+// has to read thousands of ordinary tool events on the server.
 function readText(db: DatabaseSync, range: PromptRange): StoredText[] {
+  registerHistoryCards(db);
   // SAFETY: The projection returns the rowid and text message fields, with no body on replies.
   return db.prepare(`SELECT rowid AS position, id, at, role, kind, CASE WHEN role = 'user' AND kind = 'text' THEN text END AS text
     FROM messages INDEXED BY messages_thread
-    WHERE thread_id = ? AND rowid BETWEEN ? AND ? AND kind IN ('text', 'screen')`)
+    WHERE thread_id = ? AND rowid BETWEEN ? AND ? AND ${historyRows}`)
     .all(range.threadId, range.from, range.through) as Omit<StoredText, "summarized">[];
 }
 
@@ -54,8 +56,8 @@ async function timeline(db: DatabaseSync, read: TimelineRead) {
   const first = Number(db.prepare("SELECT min(rowid) AS pos FROM messages WHERE thread_id = ?").get(threadId)?.pos);
   const last = Number(db.prepare("SELECT max(rowid) AS pos FROM messages WHERE thread_id = ?").get(threadId)?.pos);
   // Keep a single reader for short ranges. On the longest chats, overlap the
-  // parent walk with up to three disjoint reads on independent connections.
-  const count = Math.min(3, Math.ceil((last - first + 1) / 100_000));
+  // parent walk with up to five disjoint reads on independent connections.
+  const count = Math.min(5, Math.ceil((last - first + 1) / 100_000));
   const size = Math.ceil((last - first + 1) / count);
   const pages = Array.from({ length: count }, (_, i) => {
     const from = first + i * size;

@@ -17,7 +17,7 @@ import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { helperLinks } from "@/lib/helper-links";
 import type { PreviewImage } from "@/lib/media-viewer";
-import { chatScreen, mountScreen, screenReactions, setWorkSteps, stayInThread, themeScreen } from "@/lib/t3-screen";
+import { chatScreen, collectDrafts, mountScreen, screenReactions, setWorkSteps, stayInThread, themeScreen } from "@/lib/t3-screen";
 import { useDevicePixelRatio } from "@/lib/use-device-pixel-ratio";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useStore, visibleMessages } from "@/state/store";
@@ -167,12 +167,12 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     const controller = asking.current = new AbortController();
     const { signal } = controller;
     refreshing.current = true;
-    chatScreen(bot.id, signal).then(
+    chatScreen(bot.id, bot.threadId, signal).then(
       value => { if (!signal.aborted) showPage(value); },
       () => { if (!signal.aborted) showPage(undefined); },
     );
     return () => controller.abort();
-  }, [bot.id, bot.cwd, selection.instanceId, selection.model, connection, retry]);
+  }, [bot.id, bot.threadId, bot.cwd, selection.instanceId, selection.model, connection, retry]);
   // A program can start too slowly for the engine's first check, or sign in after it. The saved chat shows
   // while its engine is checked again, each time the chat is opened.
   const unopened = active && screen === null;
@@ -180,14 +180,14 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (!unopened) return;
     const controller = new AbortController();
     const { signal } = controller;
-    chatScreen(bot.id, signal, true).then(value => {
+    chatScreen(bot.id, bot.threadId, signal, true).then(value => {
       if (!value || signal.aborted) return;
       // The older request can still say there is no page.
       asking.current?.abort();
       showPage(value);
     }, () => {});
     return () => controller.abort();
-  }, [unopened, bot.id, bot.cwd, selection.instanceId, selection.model, connection, retry]);
+  }, [unopened, bot.id, bot.threadId, bot.cwd, selection.instanceId, selection.model, connection, retry]);
 
   useLayoutEffect(() => {
     if (doc && active) return helperLinks(doc, bot.threadId, bot.messages, bot.workerHistory);
@@ -211,8 +211,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   useLayoutEffect(() => {
     if (!doc || ready) return;
     const current = saved.current;
-    // Before the page's own header mounts, size its list below the existing
-    // header. Otherwise the last card is measured one header too low.
+    // Account for any banner between the shared header and the saved list
+    // when measuring the last card.
     const slot = pageSlot.current;
     const list = current?.querySelector("[data-orbit-transcript]");
     if (lastCard && slot && current && list) {
@@ -325,6 +325,18 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   const draftId = botDraftId(bot.id, bot.threadId);
   const [restores, setRestores] = useState(0);
   useLayoutEffect(() => subscribeToDraftRestores(draftId, () => setRestores(n => n + 1)), [draftId]);
+  useLayoutEffect(() => {
+    if (!doc || !screen) return;
+    const controller = new AbortController();
+    const collect = () => void collectDrafts(bot.id, bot.threadId, screen, controller.signal)
+      .catch(() => { /* The draft is already saved. Read its files on the next connection. */ });
+    doc.addEventListener("wink:draft", collect);
+    collect();
+    return () => {
+      controller.abort();
+      doc.removeEventListener("wink:draft", collect);
+    };
+  }, [doc, screen, bot.id, bot.threadId, state.connected]);
   const failedSends = useFailedComposerSends(draftId, bot.messages, forgetPictures);
   const unfinished = useSyncExternalStore(watchFiles, () => getDraftAttachments(localStorage, draftId).some(a => a.kind === "upload"));
   const shown = active && ready && !(expired && moved) && !waiting && !unfinished && !failedSends.some(send => send.returned || send.savedPictures);
@@ -360,15 +372,17 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (shown) placeCursor();
   }, [shown]);
 
+  const openingPage = active && !shown && !failed && screen !== null;
   // The window already has the latest messages while the engine opens the full history.
   return <>
-    {active && !shown && <div ref={saved} className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
-      {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
-      <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} openingPage={!failed && screen !== null} needsConnection={!offline && screen === null && needsSignIn} /></div>
-    </div>}
-    {shown && <div className="col-start-1 row-start-1 min-w-0">
+    {(openingPage || shown) && <div className="col-start-1 row-start-1 min-w-0">
       <Header {...props} bot={bot} />
-      <ChatFramePin bot={bot} doc={doc} screenThreadId={screen?.threadId} />
+      {shown && <ChatFramePin bot={bot} doc={doc} screenThreadId={screen?.threadId} />}
+    </div>}
+    {active && !shown && <div ref={saved}
+      className={`col-start-1 flex min-h-0 min-w-0 flex-col ${openingPage ? "row-start-2 row-span-2" : "row-start-1 row-span-3"}`}>
+      {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
+      <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} openingPage={openingPage} needsConnection={!offline && screen === null && needsSignIn} /></div>
     </div>}
     {shown && !props.hidden && !preview && <CallWidgetSlot className="col-start-1 row-start-5 px-3 pb-2 md:hidden" />}
     {doc && screen && <ChatFrameCards bot={bot} doc={doc} threadId={screen.threadId} />}
@@ -388,8 +402,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     {shown && doc && <EngineLogos doc={doc} engine={accounts[0]?.driverKind} />}
     {shown && !props.hidden && doc && screen && <ChatFrameMenu bot={bot} doc={doc} screenThreadId={screen.threadId} />}
     {/* Let the page measure the rail width before revealing a final card. */}
-    {(shown || (active && !ready && lastCard)) && doc && screen && !props.hidden &&
-      <ScreenTurnRail doc={doc} bot={bot} threadId={screen.threadId} shown={shown} />}
+    {(shown || (active && !ready && lastCard)) && doc && screen &&
+      <ScreenTurnRail doc={doc} bot={bot} threadId={screen.threadId} shown={shown} hidden={props.hidden} />}
     {/* Only a wrapper can skip resizing a parked frame without losing its scroll position. */}
     {screen && !failed && <div ref={pageSlot} className="col-start-1 row-start-3 min-h-0 min-w-0"
       style={{ contentVisibility: ready && !active ? "hidden" : undefined, pointerEvents: shown ? undefined : "none" }}>
@@ -420,8 +434,8 @@ function EngineLogos({ doc, engine }: { doc: Document; engine?: string }) {
     if (!sheet) {
       sheet = doc.createElement("style");
       sheet.dataset.engineLogos = "";
-      sheet.textContent = `svg, [data-provider-accent-color], span:has(> [data-slot="acp-icon-fallback"]),
-        [data-timeline-row-kind="working"] {}`;
+      sheet.textContent = `svg:has(> path[d^="m50.228 170.321"]), [data-provider-accent-color],
+        span:has(> [data-slot="acp-icon-fallback"]), [data-timeline-row-kind="working"] {}`;
       doc.head.append(sheet);
     }
     const { style } = sheet.sheet!.cssRules[0] as CSSStyleRule;

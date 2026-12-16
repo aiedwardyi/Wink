@@ -16,6 +16,7 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
+import { useI18n } from "@/lib/i18n";
 import { avatarRound, subscribeAvatarRound } from "@/lib/avatar-keep";
 import { DEFAULT_MAUS_COLOR, type MausColor, type MausMotion, type MausState } from "@/lib/mascot";
 import { mascotLayerMarkup, mascotSvgMarkup, scopeMascotSvgIds } from "@/lib/mascot-art";
@@ -191,6 +192,8 @@ export function botFace(bot: BotAvatarProps["bot"]): string | undefined {
  * so an old/corrupt profile can never leave a broken-image icon in the app.
  */
 export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotProps }: BotAvatarProps) {
+  const { t } = useI18n();
+  const alt = label ?? (bot.name ? t("bot.avatarNamed", { name: bot.name }) : t("bot.avatarFallback"));
   const profile = isRoomPortrait(bot.portrait) ? { ...botAvatarProfile(bot), avatarUrl: bot.portrait, avatarCrop: "rounded" as const } : botAvatarProfile(bot);
   const [imageFailed, setImageFailed] = useState(false);
   const [presetFailed, setPresetFailed] = useState(false);
@@ -227,7 +230,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
       <img
         key={logoMount}
         src={botAvatarAssetPath(icon)}
-        alt={label ?? (bot.name ? `${bot.name} avatar` : "Bot avatar")}
+        alt={alt}
         width={size}
         height={size}
         draggable={false}
@@ -246,7 +249,7 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
     face = (
       <img
         src={profile.avatarUrl}
-        alt={label ?? (bot.name ? `${bot.name} avatar` : "Bot avatar")}
+        alt={alt}
         width={size}
         height={size}
         draggable={false}

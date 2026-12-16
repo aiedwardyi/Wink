@@ -1,8 +1,10 @@
+import { chatPageCss } from "../../shared/chat-page-css.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { checkSession, threadUrl } from "../../lab/t3/inner/mount.ts";
 import { historyScope } from "../../lab/t3/compare/native-history.ts";
 import { json, readBody } from "../http-helpers.ts";
 import { connectScreen } from "./screen-client.mjs";
+import { chatAsset } from "./screen-language.mjs";
 import { offered } from "./screen-commands.mjs";
 import { screenSocket } from "./screen-socket.mjs";
 import { mentionFiles } from "./screen-composer.mjs";
@@ -11,6 +13,7 @@ import { engineAsk, fillTalk, presentHistory, talkHoles } from "./screen-talk.mj
 import { z } from "zod";
 
 const screens = new WeakMap();
+const assets = "/api/t3/screen/assets/words1";
 // Pictures added to a message that still waits come inside the command itself.
 const limits = { "/ws": 1e4, "/send": 1e8 };
 const connect = z.object({ id: z.string().uuid(), data: z.string().max(4096) });
@@ -74,6 +77,15 @@ async function serve(screen, req, res, path, url, owner) {
     await channels.get(key).receive(screen.saved?.requests(data) ?? data);
     return json(res, 200, {});
   }
+  if (req.method === "POST" && path === "/receipts" && screen.received) {
+    const rows = z.array(z.object({
+      threadId: z.string(), messageId: z.string(), files: z.array(z.string()).max(100).optional(),
+    })).safeParse(await readBody(req, 1e5));
+    if (!rows.success) throw missing;
+    return json(res, 200, { receipts: rows.data.map(row => ({
+      received: screen.received(row), files: row.files?.map(id => screen.uploads.tag(id)),
+    })) });
+  }
   if (req.method !== "GET") throw missing;
   if (path === "/calls") return json(res, 200, screen.saved?.calls(url.searchParams.get("before")) ?? []);
   if (path === "/mention-files") {
@@ -88,16 +100,18 @@ async function serve(screen, req, res, path, url, owner) {
     const html = await (await get(host, route)).text();
     const share = owner === "desktop" ? "if(frameElement?.chatFetch)window.fetch=frameElement.chatFetch(window.fetch.bind(window));" : "";
     // Use the same pinned command registry as the thread's model picker.
-    const script = "<script>" + share + "(" + connectScreen.toString() + ")(" + JSON.stringify(route) + ")</script>" +
+    // The address has to match the page's own, or the browser loads a second copy.
+    const args = JSON.stringify([route, screen.current().threadId, assets]).replaceAll("<", "\\u003c");
+    const script = "<script>" + share + "(" + connectScreen.toString() + ")(..." + args + ")</script>" +
       `<script type="module">
-        import { XS as commands } from "/api/t3/screen/assets/collapsible-W_gtMjcM.js";
-        import { rL as gen, qI as exit, _L as promise, JI as fail } from "/api/t3/screen/assets/diffRendering-C4CKImKg.js";
-        document.winkDelivery(commands.startTurn, { gen, exit, promise, fail });
+        import { XS as commands } from "${assets}/assets/collapsible-W_gtMjcM.js";
+        import { rL as gen, qI as exit, _L as promise, JI as fail, vF as MessageId } from "${assets}/assets/diffRendering-C4CKImKg.js";
+        document.winkDelivery(commands.startTurn, { gen, exit, promise, fail, MessageId });
       </script>`;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer",
       "content-security-policy": "default-src 'self'; frame-ancestors 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; form-action 'none'" });
     return res.end(html.replaceAll(/(src|href)="\//g, (match, key, index) =>
-      key + '="' + (html.startsWith("assets/", index + match.length) ? "/api/t3/screen/" : url.pathname))
+      key + '="' + (html.startsWith("assets/", index + match.length) ? assets + "/" : url.pathname))
       .replace("<head>", () => "<head>" + script));
   }
   if (path === "/.well-known/t3/environment") return json(res, 200, await environment(host));
@@ -133,7 +147,7 @@ async function serveAsset(host, res, path) {
   if (!type || type.startsWith("text/html")) throw new Refusal(404, "Unknown chat resource");
   const bytes = Buffer.from(await asset.arrayBuffer());
   res.writeHead(200, { "content-type": type, "cache-control": "private, max-age=31536000, immutable" });
-  return res.end(type.startsWith("text/css") ? bytes.toString().replaceAll("/assets/", "/api/t3/screen/assets/") : bytes);
+  return res.end(type.startsWith("text/css") ? chatPageCss(bytes.toString()).replaceAll("/assets/", "/api/t3/screen/assets/") : chatAsset(path, bytes));
 }
 
 function helperScreen(parent, segment) {
@@ -168,7 +182,9 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
   }
   // Only the native bundle has shared URLs. Attachments and project files
   // always pass through the thread's own scope below.
-  const bundle = /^\/api\/t3\/screen(\/assets\/[\w.-]+\.[\w]+)$/.exec(url.pathname);
+  // The page's words and styles are rewritten on the way out. A new path keeps the immutable copies of an older release out.
+  const prefix = url.pathname.startsWith(assets + "/") ? assets : "/api/t3/screen";
+  const bundle = url.pathname.startsWith(prefix) && /^(\/assets\/[\w.-]+\.[\w]+)$/.exec(url.pathname.slice(prefix.length));
   if (bundle && req.method === "GET") {
     const host = currentHost?.();
     if (!host) throw new Refusal(404, "Chat resource unavailable");

@@ -34,7 +34,7 @@ export function sameNotices(a: LinkedApproval[] | undefined, b: LinkedApproval[]
 
 export type TranscriptItem =
   | { kind: "message"; message: Message; notices?: LinkedApproval[] }
-  | { kind: "run"; id: string; messages: Message[]; notices?: Map<string, LinkedApproval[]> }
+  | { kind: "run"; id: string; messages: Message[]; elapsed?: number; notices?: Map<string, LinkedApproval[]> }
   | { kind: "memory"; id: string; messages: Message[] };
 
 /** Default-off hides named tool pills, success or fail: the bot usually
@@ -374,7 +374,12 @@ const SEARCH_TOOLS = new Set(["Read", "Grep", "Glob"]);
 
 /** `terminal` folds only Read/Grep/Glob stretches, even a single read, the
  * way Claude Code does. Rows `shown` calls hidden do not break a run of saves; they follow the fold. */
-export function groupActivityRuns(messages: Message[], terminal = false, shown: (message: Message) => boolean = () => true): TranscriptItem[] {
+export function groupActivityRuns(
+  messages: Message[], terminal = false, shown: (message: Message) => boolean = () => true,
+  opening?: { busy: boolean },
+): TranscriptItem[] {
+  const live = opening?.busy ? messages.findLast(row => row.role === "user") : undefined;
+  let question: Message | undefined;
   const linked = linkApprovals(messages);
   const items: TranscriptItem[] = [];
   let run: Message[] = [];
@@ -397,10 +402,15 @@ export function groupActivityRuns(messages: Message[], terminal = false, shown: 
   };
   const flush = () => {
     const notices = noticesFor(run, linked.byStep);
-    // one step on its own is cheaper to read than a fold that hides it
-    if (run.length > (terminal ? 0 : 1)) {
-      const id = `run:${run[0].id}`;
-      emit(notices ? { kind: "run", id, messages: run, notices } : { kind: "run", id, messages: run }, shown(run[0]));
+    // A completed turn has one closed line even for a single step. Keep
+    // the live row until the turn itself ends, including between steps.
+    const closed = opening && question && question !== live && run.length &&
+      run.every(row => row.tool?.ok !== undefined && !row.tool.usageLimit);
+    if (closed || run.length > (terminal ? 0 : 1)) {
+      const group: TranscriptItem = { kind: "run", id: `run:${run[0].id}`, messages: run };
+      if (notices) group.notices = notices;
+      if (closed && question) group.elapsed = Math.max(1, run[run.length - 1].at - question.at);
+      emit(group, shown(run[0]));
     } else for (const message of run) emit(messageItem(message, linked.byStep.get(message.id)), shown(message));
     run = [];
   };
@@ -412,6 +422,7 @@ export function groupActivityRuns(messages: Message[], terminal = false, shown: 
       continue;
     }
     flush();
+    if (opening && message.role === "user") question = message;
     if (isMemorySave(message) && shown(message)) {
       if (saves[0] && startsNewStretch(saves[0], message)) flushSaves();
       saves.push(message);
