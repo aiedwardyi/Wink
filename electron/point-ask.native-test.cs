@@ -38,6 +38,7 @@ partial class PickerTest {
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32")] static extern int GetWindowThreadProcessId(IntPtr window, out int pid);
     [DllImport("user32")] static extern bool GetWindowRect(IntPtr window, out Edges rect);
+    [DllImport("user32")] static extern IntPtr GetWindow(IntPtr window, int relation);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr window, IntPtr after, string type, string title);
     [DllImport("user32")] static extern bool EnumWindows(Visit check, IntPtr data);
     delegate bool Visit(IntPtr window, IntPtr data);
@@ -50,7 +51,7 @@ partial class PickerTest {
     static readonly string executable = Assembly.GetExecutingAssembly().Location;
     static readonly int pid = Process.GetCurrentProcess().Id;
     static Point location;
-    static bool excluded;
+    static bool excluded, fronted;
     static int width;
 
     static void Check(bool ok, string message) {
@@ -94,6 +95,11 @@ partial class PickerTest {
             return found == IntPtr.Zero;
         }, IntPtr.Zero);
         return found;
+    }
+
+    static bool Below(IntPtr window, IntPtr other) {
+        while (other != IntPtr.Zero && other != window) other = GetWindow(other, 2);
+        return other != IntPtr.Zero;
     }
 
     static void Until(Func<bool> done, string message) {
@@ -198,6 +204,7 @@ partial class PickerTest {
             return;
         }
         Check(!global::Trigger.Excluded(location.X, location.Y), "Missing target");
+        if (fronted) Until(() => global::Trigger.Card != IntPtr.Zero, "No box before the click");
         long released = Stopwatch.GetTimestamp();
         global::Trigger.Click(location.X, location.Y);
         global::Trigger.Line(released.ToString());
@@ -208,10 +215,10 @@ partial class PickerTest {
         public readonly AnonymousPipeServerStream output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
         public readonly Process process;
 
-        public Picker(Point? point, bool trace = false, string accent = "#0e82f7", bool exclude = false, bool mark = false) {
+        public Picker(Point? point, bool trace = false, string accent = "#0e82f7", bool exclude = false, bool mark = false, Form card = null) {
             string file = point.HasValue ? executable : Path.Combine(directory, "point-ask.exe");
             string args = pid.ToString();
-            if (point.HasValue) args += " " + desktop + (exclude ? " exclude " : mark ? " mark " : " trigger ") + point.Value.X + " " + point.Value.Y;
+            if (point.HasValue) args += " " + desktop + (exclude ? " exclude " : mark ? " mark " : card != null ? " front " : " trigger ") + point.Value.X + " " + point.Value.Y;
             process = Start(file, args, new Startup {
                 flags = 0x101, input = input.ClientSafePipeHandle.DangerousGetHandle(),
                 output = output.ClientSafePipeHandle.DangerousGetHandle()
@@ -224,7 +231,14 @@ partial class PickerTest {
                 Check(line == "{\"type\":\"ready\"}", "No ready line");
                 if (trace) Console.WriteLine(line);
                 if (!point.HasValue) Check(Window(process, r => true) == IntPtr.Zero, "Visible before click");
+                if (card != null) Front(card);
             } catch { Dispose(); throw; }
+        }
+
+        public void Front(Form card) {
+            string handle = card.Handle.ToString();
+            Write(new { type = "front", window = handle });
+            Check(Line("empty input") == "empty" && Line("focus") == handle, "Wrong focus target");
         }
 
         public void Write(object value) {
@@ -281,14 +295,14 @@ partial class PickerTest {
     }
 
     static Bitmap Pick(Rectangle target, string name, string text, bool trace = false, string accent = "#0e82f7",
-        bool slow = false, List<double> times = null) {
+        bool slow = false, List<double> times = null, Form card = null, bool early = false) {
         var point = new Point(target.X + target.Width / 2, target.Y + target.Height / 2);
         if (slow) {
             requested.Reset();
             release.Reset();
             armed.Set();
         }
-        using (var picker = new Picker(point, trace, accent)) {
+        using (var picker = new Picker(point, trace, accent, card: early ? card : null)) {
             string line;
             Rectangle initial = Rectangle.Empty;
             try {
@@ -329,11 +343,6 @@ partial class PickerTest {
             for (int i = 1; i < photo.bytes.Length; i++)
                 using (var context = Decode(reader.ReadBytes(photo.bytes[i])))
                     Check(context.Width <= 1280 && context.Height <= 1280, "Context too large");
-            if (trace) using (var card = new Form()) {
-                string handle = card.Handle.ToString();
-                picker.Write(new { type = "front", window = handle });
-                Check(picker.Line("empty input") == "empty" && picker.Line("focus") == handle, "Wrong focus target");
-            }
             IntPtr layer = IntPtr.Zero;
             Until(() => {
                 layer = Window(picker.process, r => r != initial && r.Contains(target) && r.Width < target.Width + 500 &&
@@ -341,6 +350,14 @@ partial class PickerTest {
                 return layer != IntPtr.Zero;
             }, "Missing highlight for " + target);
             Check((GetWindowLong(layer, -20) & 0x80020) == 0x80020, "Highlight intercepts clicks");
+            if (card != null) {
+                if (!early) {
+                    Check(!Below(layer, card.Handle), "Highlight was never over the box");
+                    picker.Front(card);
+                }
+                Until(() => Below(layer, card.Handle), "Highlight covers the box shown " + (early ? "before" : "after") + " it");
+                Check((GetWindowLong(layer, -20) & 8) != 0, "Highlight fell behind other windows");
+            }
             picker.Write(new { type = "clear" });
             picker.Disconnect();
             picker.Exit();
@@ -391,6 +408,12 @@ partial class PickerTest {
                     return;
                 }
                 Pick(blocked, "Stale", "Stale", slow: true).Dispose();
+                using (var card = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+                    Bounds = new Rectangle(origin.X + 60, origin.Y + 440, 300, 60), TopMost = true }) {
+                    card.Show();
+                    foreach (bool early in new[] { true, false })
+                        Pick(new Rectangle(origin.X + 60, origin.Y + 70, 200, 40), "Operating profit", "Operating profit", card: card, early: early).Dispose();
+                }
                 using (var image = Pick(new Rectangle(origin.X + 60, origin.Y + 70, 200, 40), "Operating profit", "Operating profit", true)) {
                     Check(image.Width == Math.Min(width, 1920) && image.GetPixel(500, 120).G > 200,
                         "Cover in picture or wrong size");
@@ -540,6 +563,7 @@ partial class PickerTest {
         try {
             if (args.Length == 5) {
                 excluded = args[2] == "exclude";
+                fronted = args[2] == "front";
                 marking = args[2] == "mark";
                 desktop = args[1];
                 VerifyDesktop();

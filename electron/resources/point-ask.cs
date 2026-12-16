@@ -36,6 +36,7 @@ static partial class Trigger {
     [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr window, int flag);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
     [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, [Out] char[] name, int length);
+    [DllImport("user32")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, int flags);
     struct MouseInput { public XY point; public uint data, flags, time; public IntPtr extra; }
     struct Input { public uint type; public MouseInput mouse; }
 #if POINT_TEST
@@ -59,12 +60,12 @@ static partial class Trigger {
     static readonly IntPtr marker = new IntPtr(Gesture.Replay);
     static Gesture gesture;
     static uint parent, pid;
-    static IntPtr window, previous, card;
+    static IntPtr window, previous;
     static uint previousOwner;
     static long released;
     static volatile string settings;
     internal static readonly Stream Output = Console.OpenStandardOutput();
-    internal static volatile IntPtr Outline;
+    internal static volatile IntPtr Outline, Card;
     internal const int Clear = 0x8003;
 
     static bool Matches(char[] name, string value, int length) {
@@ -184,7 +185,9 @@ static partial class Trigger {
             line.Length - FrontCommand.Length - 2), out id)) return;
         var handle = new IntPtr(id);
         if (GetWindowThreadProcessId(handle, out owner) == 0 || owner != parent) return;
-        card = handle;
+        Card = handle;
+        // Posted, so a mark that is just coming up on top still ends up right below the box.
+        if (Outline != IntPtr.Zero) SetWindowPos(Outline, handle, 0, 0, 0, 0, 0x4013);
         Focus(handle);
     }
 
@@ -205,7 +208,7 @@ static partial class Trigger {
             if (restore) {
                 uint owner;
                 GetWindowThreadProcessId(previous, out owner);
-                if (ShouldRestore(card, GetForegroundWindow(), previousOwner, owner)) Focus(previous);
+                if (ShouldRestore(Card, GetForegroundWindow(), previousOwner, owner)) Focus(previous);
                 using (var ack = Console.OpenStandardError()) ack.WriteByte(1);
             }
             if (restore || line == "{\"type\":\"clear\"}") {
@@ -527,7 +530,8 @@ static partial class PointAsk {
                 var size = bounds.Size;
                 int blend = 0x01000000 | alpha << 16;
                 UpdateLayeredWindow(Handle, IntPtr.Zero, ref point, ref size, dc, ref origin, 0, ref blend, 2);
-                if (!IsWindowVisible(Handle)) SetWindowPos(Handle, new IntPtr(-1), 0, 0, 0, 0, 0x53);
+                // The question box often opens first and stays in front.
+                if (!IsWindowVisible(Handle)) SetWindowPos(Handle, Trigger.Card != IntPtr.Zero ? Trigger.Card : new IntPtr(-1), 0, 0, 0, 0, 0x53);
             } finally {
                 SelectObject(dc, old);
                 DeleteDC(dc);
