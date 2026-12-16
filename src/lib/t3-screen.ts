@@ -1,4 +1,5 @@
 import { chatMessageId } from "./chat-message-id";
+import { progressFolds } from "./chat-progress";
 import { messageList, screenTimeline } from "./screen-timeline";
 import { chatLook } from "./t3-look";
 import { chatSendFeedback } from "./chat-send-feedback";
@@ -262,7 +263,10 @@ function dressMessages(doc: Document, name: string, signal: AbortSignal) {
     changes.observe(doc.head, { childList: true, subtree: true, characterData: true });
     signal.addEventListener("abort", () => changes.disconnect(), { once: true });
   }
-  const selector = [nativeActions, author, '[title]', '[aria-label]', 'a[href*="t3.codes" i]'].join(", ");
+  const fold = '[data-timeline-row-kind="turn-fold"]';
+  const selector = [fold, nativeActions, author, '[title]', '[aria-label]', 'a[href*="t3.codes" i]'].join(", ");
+  const progress = progressFolds(doc, signal);
+  doc.addEventListener("wink:rows", () => doc.querySelectorAll(fold).forEach(progress), { signal });
   // Keep the source on the node's lifetime so renaming a bot updates cached rows too.
   function label(node: Node, text: string) {
     const previous = originals.get(node);
@@ -274,6 +278,7 @@ function dressMessages(doc: Document, name: string, signal: AbortSignal) {
     return shown;
   }
   const prepare = (el: Element) => {
+    if (el.matches(fold)) return progress(el);
     if (el instanceof view.HTMLElement && el.matches(nativeActions)) {
       el.inert = true;
       el.hidden = true;
@@ -312,7 +317,7 @@ function dressMessages(doc: Document, name: string, signal: AbortSignal) {
       }
     }
   });
-  observer.observe(doc.body, { childList: true, subtree: true, attributeFilter: ["title", "aria-label", "href"] });
+  observer.observe(doc.body, { childList: true, subtree: true, attributeFilter: ["title", "aria-label", "href", "data-timeline-row-id"] });
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
 }
 

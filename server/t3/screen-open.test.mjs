@@ -507,3 +507,15 @@ test("the registry holds the routed account, not just the selected engine", asyn
   end();
   assert.deepEqual(active, []);
 });
+
+test("a send keeps the header choice through an unfinished save and a later pick", async t => {
+  const { bot, screen } = await openScreen(t);
+  const headerSelection = { instanceId: "antigravity", model: "gemini-4-neon-high" };
+  const payload = { type: "message.dispatch", messageId: "one", text: "hi", headerSelection };
+  bot.pendingModelSelection = { instanceId: "codex", model: "gpt-5.5" };
+  await screen.prepare(payload);
+  assert.deepEqual(payload.modelSelection, { instanceId: "gemini", model: "gemini-4-neon" });
+  assert.ok(!("headerSelection" in payload));
+  assert.equal(bot.pendingModelSelection.model, "gpt-5.5");
+  await assert.rejects(screen.prepare({ ...payload, messageId: "two", headerSelection: { instanceId: "private", model: "hidden" } }), { status: 409 });
+});

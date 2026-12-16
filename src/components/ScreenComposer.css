@@ -13,7 +13,9 @@
 }
 
 [data-chat-composer-footer] [data-wink-attach] { translate: 4px; }
-[data-wink-attach]:hover { background: var(--accent); color: var(--foreground); }
+@media (hover: hover) {
+  [data-wink-attach]:hover { background: var(--accent); color: var(--foreground); }
+}
 [data-chat-composer-resting-controls] > [data-wink-attach] { translate: -4px 4px; }
 
 /* Keep the compact prompt and previews in place while Send sits beside the paperclip. */
@@ -36,8 +38,9 @@ button[data-chat-composer-transition-actions] {
   display: none !important;
 }
 
-/* The page's Remove button covers the middle of a small picture on a phone. In the corner it leaves the middle to the tap. */
+/* Keep the corner X and its extra touch area clear of the picture's center. */
 [data-chat-composer-expanded-image] > span:last-child { top: 0; right: 0; }
+[data-chat-composer-expanded-image] > span:last-child > button::after { pointer-events: none; }
 
 [data-wink-mentions]:not(:empty) {
   max-height: min(20rem, 40vh);

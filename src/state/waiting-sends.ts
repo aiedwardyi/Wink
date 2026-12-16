@@ -2,14 +2,13 @@ import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from
 import { request } from "@/lib/api-request";
 import { t } from "@/lib/i18n";
 import { composeMessage, pasteImageAttachment, uploadAttachment, uploadAttachmentFile } from "@/lib/composer-attachments";
-import { confirmUnconfirmedSend, FAILED_SENDS_KEY, keepUnconfirmedSend, rememberFailedComposerSend, returnSendsToComposer, takeQueuedDraft, type ReturnedSend, unconfirmedSends } from "@/lib/drafts";
-import { holdReload } from "@/lib/reload-hold";
+import { confirmUnconfirmedSend, FAILED_SENDS_KEY, keepUnconfirmedSend, rememberFailedComposerSend, returnSendsToComposer, SENDING_PREFIX, takeQueuedDraft, type ReturnedSend, unconfirmedSends } from "@/lib/drafts";
 import { forgetPictures, pictures } from "@/lib/waiting-pictures";
 import { forgetAcceptedSend, rememberAcceptedSend } from "@/lib/send-accept";
 import type { Action, AppState } from "./store-types";
 
 type Send = Extract<Action, { type: "send" | "sendGroup" }>;
-export type Waiting = ReturnType<typeof unconfirmedSends>[number] & { saving?: Promise<void>; controller?: AbortController };
+export type Waiting = ReturnType<typeof unconfirmedSends>[number] & { controller?: AbortController };
 
 export function reconnecting(state: AppState) {
   return !state.connected && (state.hasConnected || (!state.hydrated && !!state.selectedId));
@@ -22,18 +21,18 @@ export function retryWaiting(error: unknown): boolean {
 }
 
 // Persist before the composer clears. Return true if delivery must stop here.
-export function keepSend(action: Send, waiting: boolean, add: SetWaiting, showError: (error: unknown) => void) {
+export function keepSend(action: Send, waiting: boolean, add: SetWaiting, showError: (error: unknown) => void, folder?: string | null) {
   const { keep, sendId, threadId, actedAt, sendSeq, sentAfterId, replyToId } = action;
   if (!keep || !sendId || !threadId) return false;
-  const { draftId, text, pasted } = keep;
+  const { draftId, text, pasted, savedPictures } = keep;
   const bot = action.type === "send";
-  const savedPictures = keep.savedPictures ?? (keep.pictures && { names: keep.pictures.map(p => p.file.name), uploaded: false });
   const send = {
     savedPictures,
     id: sendId, sendId, text, pasted, threadId, replyToId, requestText: action.text,
     after: bot ? action.after : undefined, mentionIds: bot ? undefined : action.mentionIds,
     sending: {
-      waiting: waiting || undefined, actedAt, sendSeq, sentAfterId, pictures: savedPictures && !savedPictures.uploaded,
+      behind: keep.behind, headerSelection: keep.headerSelection,
+      waiting: waiting || undefined, folder, actedAt, sendSeq, sentAfterId, pictures: savedPictures && !savedPictures.uploaded,
       attachments: waiting ? keep.attachments?.filter(a => a.kind !== "upload") : undefined,
       ...(bot ? { botId: action.botId } : { groupId: action.groupId, waited: action.waited }),
     },
@@ -44,12 +43,7 @@ export function keepSend(action: Send, waiting: boolean, add: SetWaiting, showEr
     return true;
   }
   if (!waiting) return false;
-  const saving = keep.pictures && holdReload(pictures(sendId, keep.pictures).then(() => {
-    for (const chip of keep.attachments ?? []) {
-      if (chip.kind === "upload" && chip.localPicture) forgetPictures(chip.localPicture.key);
-    }
-  }));
-  add(rows => [...rows, { draftId, send, saving }]);
+  add(rows => [...rows, { draftId, send }]);
   return true;
 }
 
@@ -144,7 +138,7 @@ export function refreshWaiting(rows: Waiting[], stored = storedWaiting()): Waiti
 export function useWaitingWindows(waiting: Waiting[], setWaiting: SetWaiting) {
   useEffect(() => {
     function sync(event: StorageEvent) {
-      if (event.key && event.key !== FAILED_SENDS_KEY) return;
+      if (event.key && event.key !== FAILED_SENDS_KEY && !event.key.startsWith(SENDING_PREFIX)) return;
       const stored = storedWaiting();
       for (const row of waiting) {
         if (!stored.some(entry => entry.send.sendId === row.send.sendId)) row.controller?.abort();
@@ -167,19 +161,31 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
       const timer = setTimeout(() => setRetry(false), 1500);
       return () => clearTimeout(timer);
     }
-    const { draftId, saving } = head;
+    // The page removes its recovery copy on receipt or after reconciling a
+    // reconnect. Its storage event wakes this window and every other one.
+    const { behind } = head.send.sending;
+    if (behind && localStorage.getItem(behind)) {
+      const received = () => {
+        if (!localStorage.getItem(behind)) setWaiting(rows => rows.map(row => row === head ? { ...row } : row));
+      };
+      window.addEventListener("storage", received);
+      return () => window.removeEventListener("storage", received);
+    }
+    const { draftId } = head;
     const { signal } = head.controller = new AbortController();
     const { sendId, threadId } = head.send;
     const first = () => storedWaiting().find(row => row.send.threadId === threadId)?.send;
     let refused = false;
-    const finish = (again: boolean, queued = false) => {
+    const finish = (again: boolean, queued = false, folderChanged = false) => {
       if (signal.aborted) return;
       if (again) {
         head.controller = undefined;
         return setRetry(true);
       }
       const { send } = head;
-      if (queued) {
+      if (folderChanged) {
+        returnWaiting([head]);
+      } else if (queued) {
         keepUnconfirmedSend(draftId, { ...send, sending: { ...send.sending, waiting: undefined, queued: true } });
       } else {
         confirmUnconfirmedSend(draftId, sendId);
@@ -210,7 +216,6 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
       if (owner.messages.some(m => m.sendId === sendId)) return finish(false);
       if (state.pendingQueued[threadId]?.some(m => m.sendId === sendId)) return finish(false, true);
       if (sending.pictures) {
-        await saving;
         const saved = await pictures(send.savedPictures?.key ?? sendId);
         if (signal.aborted) return;
         if (!saved.length) throw new Error(t("composer.uploadFailed"));
@@ -229,10 +234,10 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
       }
       await new Promise<void>(resolve => {
         signal.addEventListener("abort", () => resolve(), { once: true });
-        const onPosted = (again: boolean, queued?: boolean) => { finish(again, queued); resolve(); };
+        const onPosted = (again: boolean, queued?: boolean, changed?: boolean) => { finish(again, queued, changed); resolve(); };
         const common = {
           text: send.requestText, sendId, threadId, replyToId, actedAt, sendSeq, sentAfterId,
-          keep: { draftId, text, pasted, signal, onPosted }, onError: putBack,
+          keep: { draftId, text, pasted, signal, onPosted, folder: sending.folder, headerSelection: sending.headerSelection }, onError: putBack,
         };
         if (botId) dispatch({ type: "send", botId, ...common, after: true });
         else dispatch({ type: "sendGroup", groupId: groupId!, ...common, mentionIds: send.mentionIds, waited: sending.waited });

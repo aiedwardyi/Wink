@@ -9,6 +9,7 @@ import { closeMessageDb } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
 import { Store, type Message } from "./store.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
+import { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import { removeTestData } from "./testing/test-home.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
 
@@ -87,8 +88,13 @@ describe("older pages of an unloaded chat", () => {
 });
 
 describe("turn index of an unloaded chat", () => {
-  async function turnsOf(store: Store, threadId: string) {
-    const route = createThreadRoutes({ dataDir: DATA_DIR, store, threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn() } as unknown as Parameters<typeof createThreadRoutes>[0]);
+  async function turnsOf(store: Store, threadId: string, prepareHistory?: (id: string) => Promise<void>) {
+    type Deps = Parameters<typeof createThreadRoutes>[0];
+    const deps: Pick<Deps, "store" | "prepareHistory" | "threadSyncGate" | "pullSyncedThread" | "dataDir"> = {
+      dataDir: DATA_DIR, store, prepareHistory, threadSyncGate: createThreadSyncV2Gate(DATA_DIR, "0"), pullSyncedThread: vi.fn(),
+    };
+    // SAFETY: This fixture calls only the turns route, with sync disabled.
+    const route = createThreadRoutes(deps as Deps);
     let body = "";
     const res = { writeHead: () => {}, end: (text: string) => { body = text; } } as unknown as ServerResponse;
     const answered = route.turns(res, ["", threadId] as RegExpMatchArray);
@@ -96,6 +102,17 @@ describe("turn index of an unloaded chat", () => {
     await answered;
     return { loadedAtOnce, turns: JSON.parse(body) };
   }
+
+  it("shares a path that finishes loading during the first hover", async () => {
+    const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const { threadId } = store.createBot({ name: "Open" }, { seedMessages: false });
+    const cold = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+    const { turns } = await turnsOf(cold, threadId, async id => {
+      cold.holdPath(id, () => [{ id: "first", at: 3000, kind: "text", role: "user", text: "Already read" }]);
+    });
+    expect(turns.ids).toEqual(["first"]);
+    expect(cold.loaded(threadId)).toBe(false);
+  });
 
   it("loads the chat without holding other requests", async () => {
     const writer = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));

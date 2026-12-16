@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test, { after } from "node:test";
+import { home, root } from "../testing/node-home.ts";
+import { removeTestData } from "../testing/test-home.ts";
 
-const root = process.env.OMB_DATA_DIR = mkdtempSync(join(tmpdir(), "edit-chat-"));
 const { createApp } = await import("./app.mjs");
 const { Refusal } = await import("../../lab/t3/chat/chat.ts");
 const { createChat } = await import("./chat.mjs");
@@ -17,7 +17,7 @@ const { catalog } = await import("../../lab/t3/live/models.mjs");
 const { Store } = await import("../store.ts");
 const { threadProjection } = await import("../../lab/t3/runtime/projection.mjs");
 const { closeMessageDb, insertMessage, setActiveLeaf, withMessageTransaction } = await import("../message-db.ts");
-after(() => { closeMessageDb(); rmSync(root, { recursive: true, force: true }); });
+after(() => { closeMessageDb(); removeTestData(home); });
 
 function fixture(t, instanceId, engine, driver, configure) {
   const instances = catalog([{ driver, instanceId: engine, enabled: true, installed: true, status: "ready",

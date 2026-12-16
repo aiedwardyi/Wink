@@ -3,7 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 
 declare global {
   interface Document {
-    winkRows?: Map<string, { id?: string; peer?: boolean; reply?: string; stopped?: true; versions?: string[] }>;
+    winkRows?: Map<string, { id?: string; peer?: boolean; reply?: string; stopped?: true; versions?: string[]; progress?: true }>;
   }
 }
 

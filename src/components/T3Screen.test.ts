@@ -11,7 +11,7 @@ import { SKIN_CHANGE_EVENT } from "@/lib/skins";
 import { rainbowBoxMode, saveRainbowBox } from "@/lib/rainbow-box";
 import * as scenes from "@/scenes/scene-host";
 import { dropUpload, queueUpload } from "@/lib/big-upload";
-import { discardReplyDraft, failedComposerSends, forgetFailedComposerSend, replyDraft, storedDraft } from "@/lib/drafts";
+import { discardReplyDraft, failedComposerSends, forgetFailedComposerSend, replyDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
 import { catalogs } from "@/lib/i18n-catalog";
 import { IMPORT_OFFER } from "@/lib/import-links";
 import { stayInThread, themeScreen } from "@/lib/t3-screen";
@@ -700,10 +700,18 @@ it("types just the live answer and shows it all when switched to Paragraphs", as
     });
     await act(async () => { await vi.waitFor(() => expect(highlights.size).toBe(0), { timeout: 2000 }); });
     const body = doc.querySelector('[data-message-id="new"] [data-assistant-citation-source]')!;
-    body.insertBefore(doc.createTextNode("\n"), body.lastChild);
-    body.append("last ".repeat(20));
-    await Promise.resolve();
-    expect(highlights.get("wink-typing")?.range.toString().length).toBeLessThanOrEqual(101);
+    // Wrapping existing paragraphs must leave the whole last word visible.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now());
+    try {
+      body.insertBefore(doc.createTextNode("\n\n"), body.lastChild);
+      body.append("last ".repeat(20));
+      await Promise.resolve();
+      expect.soft(highlights.get("wink-typing")?.range.toString()).toBe("last ".repeat(20));
+      // A reconnect can replace the element without changing the message.
+      body.replaceWith(body.cloneNode(true));
+      await Promise.resolve();
+      expect(highlights.get("wink-typing")?.range.toString()).toBe("last ".repeat(20));
+    } finally { clock.mockRestore(); }
     await style("paragraphs");
     expect(highlights.size).toBe(0);
   } finally {
@@ -2021,10 +2029,10 @@ it.each([
 
 it.each(["", "Newer draft"])("brings a message typed while signed out, with its attachments, along after signing in to a box with %j", async current => {
   const id = "bot:one:wink";
-  const picture = { kind: "image", id: "a", path: "C:\\home\\attachments\\shot-1.png", name: "shot.png", size: 2, mime: "image/png" };
+  const picture = { kind: "image", id: "a", path: "C:\\home\\attachments\\shot-1.png", name: "shot.png", size: 2, mime: "image/png" } as const;
   const lost = { ...picture, id: "b", path: "C:\\home\\attachments\\gone-1.png", name: "gone.png" };
-  const paste = { kind: "paste", id: "c", text: "line one\nline two\n", size: 18, lines: 2, at: 6 };
-  const file = { kind: "file", id: "d", path: "C:\\Work files\\plan (1).md", name: "plan (1).md", size: 4 };
+  const paste = { kind: "paste", id: "c", text: "line one\nline two\n", size: 18, lines: 2, at: 6 } as const;
+  const file = { kind: "file", id: "d", path: "C:\\Work files\\plan (1).md", name: "plan (1).md", size: 4 } as const;
   const upload = { kind: "upload", id: "e", name: "film.mp4", size: 9, type: "video/mp4", lastModified: 1, sent: 0, state: "repick" };
   const texts = { [id]: "Check this", "bot:one:other": "elsewhere" };
   const attached = { [id]: [picture, lost, paste, file, upload] };
@@ -2051,13 +2059,17 @@ it.each(["", "Newer draft"])("brings a message typed while signed out, with its 
     const doc = await loadPage(chat.frame()!, "native", true, false);
     const { box, pasted, insertContentAt } = draftBox(doc, current);
     await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
-    await act(() => lastPicture);
-
     const stored = (key: string) => JSON.parse(localStorage.getItem(key)!);
+    expect(insertContentAt).not.toHaveBeenCalled();
+    expect([stored("omb-drafts"), stored("omb-draft-attachments")]).toEqual([texts, attached]);
+    // A file needing reselection holds the whole draft until explicitly removed.
+    const ready = [picture, lost, paste, file];
+    await act(async () => { setDraftAttachments(localStorage, id, ready); });
+    await act(() => lastPicture);
     if (current) {
       expect(box.textContent).toBe(current);
       expect(pasted).toEqual([]);
-      expect([stored("omb-drafts"), stored("omb-draft-attachments")]).toEqual([texts, attached]);
+      expect([stored("omb-drafts"), stored("omb-draft-attachments")]).toEqual([texts, { [id]: ready }]);
       return;
     }
     const chip = (path: string, source: string) => [{ type: "composer-mention", attrs: { path, source } }, { type: "text", text: " " }];
@@ -2067,8 +2079,7 @@ it.each(["", "Newer draft"])("brings a message typed while signed out, with its 
       ...chip(file.path, "[plan (1).md](C:%5CWork%20files%5Cplan%20%281%29.md)"),
     ]]]);
     expect(pasted.map(({ name, type }) => [name, type])).toEqual([["shot.png", "image/png"]]);
-    // The unfinished upload has nothing to show yet, so it stays where it can still finish.
-    expect([stored("omb-drafts"), stored("omb-draft-attachments")]).toEqual([{ "bot:one:other": "elsewhere" }, { [id]: [upload] }]);
+    expect([stored("omb-drafts"), stored("omb-draft-attachments")]).toEqual([{ "bot:one:other": "elsewhere" }, {}]);
   } finally {
     await chat.unmount();
     localStorage.removeItem("omb-drafts");

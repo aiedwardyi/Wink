@@ -19,9 +19,9 @@ function shared({ instanceId, model, effort, ...rest }) {
 }
 
 export function chatPreferences(instances, current, store, pick) {
-  function selection() {
+  function selection(header) {
     const bot = current();
-    const saved = bot.pendingModelSelection ?? store.selection() ?? bot.modelSelection;
+    const saved = header ?? bot.pendingModelSelection ?? store.selection() ?? bot.modelSelection;
     const requested = native(saved);
     const profile = instances().find(p => p.instanceId === requested.instanceId);
     const option = profile?.models.options.find(row => row.id === requested.model);

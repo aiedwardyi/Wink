@@ -6,7 +6,7 @@ import { cardLayout, dayNumbers, fitWords, lensOut, lowerBound, railFrame, railP
 
 export interface TurnRailHooks {
   /** A virtual transcript knows the current turn even when its first row is off screen. */
-  page?: { current(): string | undefined; messageId(id: string): string };
+  page?: { current(): string | undefined; messageId(id: string): string; preview?(): Turns };
   /** The chat's index, caught up with the live list; null when it cannot load. */
   turns(): Promise<Turns | null>;
   /** Folds turns the live list gained into `turns`; true when it grew. */
@@ -866,6 +866,13 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
       }
     }
     load();
+    if (!turns && loading) {
+      const ready = hooks.page?.preview?.();
+      if (ready?.ids.length) {
+        apply(ready);
+        return true;
+      }
+    }
     return false;
   }
   // A stale index stays on screen until the fresh one lands.
@@ -877,6 +884,7 @@ export function createTurnRail(host: HTMLElement, scroller: HTMLElement, hooks: 
       if (forThread !== thread) return;
       loading = false;
       if (!next) {
+        if (turns) turns.stale = true;
         failedAt = performance.now();
         return;
       }

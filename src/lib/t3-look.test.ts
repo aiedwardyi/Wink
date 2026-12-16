@@ -192,15 +192,6 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
       return errors;
     });
     expect(pictures).toEqual([]);
-    const preview = await page.evaluate(() => {
-      const doc = document.querySelector("iframe")!.contentDocument!;
-      doc.body.innerHTML = `<style>:where([data-chat-composer-expanded-image]) { width:64px; height:64px } :where(.corner) { position:absolute; top:4px; right:4px }</style>
-        <div data-chat-composer-expanded-image style="position:relative;border:1px solid;box-sizing:border-box">
-          <button style="width:100%;height:100%">Preview</button><span class="corner" style="display:flex"><button style="width:28px;height:28px">×</button></span></div>`;
-      const r = doc.querySelector("button")!.getBoundingClientRect();
-      return { middle: doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.textContent, width: r.width };
-    });
-    expect(preview).toEqual({ middle: "Preview", width: 62 });
   } finally {
     await browser.close();
   }

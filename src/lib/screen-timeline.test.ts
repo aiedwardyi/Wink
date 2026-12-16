@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { screenTimeline } from "./screen-timeline";
+import { screenTimeline, watchPosition } from "./screen-timeline";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -66,6 +66,77 @@ it("reads the mounted turn in a gap between rows while the page still reports th
   current.remove();
   show(ids, false, 1);
   expect(timeline.current()).toBe("here");
+});
+
+it("holds the highlighted words inside a long paste and releases them on a new query", () => {
+  const { list } = page(["saved-paste"]);
+  Object.defineProperty(list, "clientHeight", { value: 820 });
+  list.scrollTop = 2400;
+  const row = list.appendChild(document.createElement("div"));
+  row.dataset.messageId = "saved-paste";
+  row.textContent = "search here";
+  row.getBoundingClientRect = () => new DOMRect(0, 151 - list.scrollTop, 600, 4000);
+  const range = document.createRange();
+  range.selectNodeContents(row);
+  range.setStart(row.firstChild!, 0);
+  let offset = 2997;
+  range.getBoundingClientRect = () => new DOMRect(0, offset - list.scrollTop, 40, 16);
+  const active = new Set<Range>();
+  const win = document.defaultView!;
+  const css = win.CSS;
+  const original = Object.getOwnPropertyDescriptor(win, "CSS");
+  Object.defineProperty(win, "CSS", { configurable: true, value: css });
+  Object.defineProperty(css, "highlights", { configurable: true, value: new Map([["t3-thread-find-active", active]]) });
+  const bar = document.body.appendChild(document.createElement("input"));
+  bar.dataset.threadFindBar = "";
+  const stop = watchPosition(list);
+  try {
+    bar.dispatchEvent(new Event("input", { bubbles: true }));
+    active.add(range);
+    list.dispatchEvent(new Event("scroll"));
+    offset += 356;
+    list.dispatchEvent(new Event("scroll"));
+    expect(range.getBoundingClientRect().top).toBe(597);
+    bar.dispatchEvent(new Event("input", { bubbles: true }));
+    list.dispatchEvent(new Event("scroll"));
+    list.scrollTop = 800;
+    list.dispatchEvent(new Event("scroll"));
+    expect(list.scrollTop).toBe(800);
+  } finally {
+    stop();
+    Reflect.deleteProperty(css, "highlights");
+    if (original) Object.defineProperty(win, "CSS", original);
+    else Reflect.deleteProperty(win, "CSS");
+  }
+});
+
+it("keeps a selected message through measurement and recycling until the reader scrolls", () => {
+  const { list, timeline, show, select } = page(["saved-first", "saved-next"]);
+  const stop = watchPosition(list);
+  try {
+    let top = 24;
+    const row = list.appendChild(document.createElement("div"));
+    row.dataset.messageId = "saved-first";
+    row.getBoundingClientRect = () => new DOMRect(0, top - list.scrollTop, 200, 40);
+    timeline.jump("first");
+    top += 320;
+    list.dispatchEvent(new Event("scroll"));
+    expect(list.scrollTop).toBe(320);
+    row.remove();
+    show(["saved-older", "saved-first", "saved-next"]);
+    list.dispatchEvent(new Event("scroll"));
+    expect(select).toHaveBeenLastCalledWith({ rowIndex: 3 });
+    list.append(row);
+    top += 800;
+    list.dispatchEvent(new Event("scroll"));
+    expect(list.scrollTop).toBe(1120);
+    list.dispatchEvent(new Event("wheel"));
+    list.scrollTop += 81;
+    list.dispatchEvent(new Event("scroll"));
+    expect(list.scrollTop).toBe(1201);
+  } finally {
+    stop();
+  }
 });
 
 it("corrects the old page anchor when a jump loads earlier turns", async () => {

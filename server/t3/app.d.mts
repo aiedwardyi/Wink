@@ -13,6 +13,7 @@ type ChatBot = { id: string; threadId: string; name: string; cwd: string; modelS
 export function prepareHost(root: string): (servers: object, accounts: () => ReturnType<typeof claudeAccounts>, contexts: Map<string, object>, options: object) => Promise<object>;
 export function createApp(options: {
   prepared?: ReturnType<typeof prepareHost>;
+  workspace?: (id: string) => string;
   root: string;
   record?: ChatRecord;
   writers?: Map<string, string>;
@@ -53,6 +54,7 @@ export function createApp(options: {
   launch: (threadId: string, row: object) => void;
   handle: (req: IncomingMessage, res: ServerResponse, url: URL, owner?: string) => Promise<void>;
   messageLookup: (method: string, url: URL) => boolean;
+  prepareHistory: (threadId: string) => Promise<void>;
   page: (threadId: string, limit?: number) => Promise<{ messages: Message[]; activeLeafId: string | null; hasMore: boolean } | undefined>;
   react: (threadId: string, messageId: string, emoji: string, by: string) => Promise<Message | null | undefined>;
   close: () => Promise<void>;

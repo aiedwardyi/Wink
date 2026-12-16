@@ -1,5 +1,5 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { messageList, screenTimeline } from "@/lib/screen-timeline";
+import { messageList, screenTimeline, watchPosition } from "@/lib/screen-timeline";
 import { visibleMessages, type Bot } from "@/state/store";
 import { TurnRail } from "./TurnRail";
 
@@ -30,6 +30,7 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
   const [following, setFollowing] = useState(true);
   const [latest, setLatest] = useState(false);
   const railShown = tall || bot.hasMore;
+  useLayoutEffect(() => watchPosition(list), [list]);
   useLayoutEffect(() => {
     if (!railShown) return;
     list.setAttribute("data-rail-bar", "");

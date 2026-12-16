@@ -56,6 +56,21 @@ export function connectScreen(route) {
     },
   });
 
+  // The composer releases its draft when it dispatches, before the PC has
+  // accepted the command. Keep the original identities across a closed window.
+  const prefix = "wink.unanswered:" + base + ":";
+  function unanswered() {
+    const rows = [];
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith(prefix)) continue;
+        const row = JSON.parse(localStorage.getItem(key));
+        if (row?.payload?.type === "message.dispatch" && key === prefix + row.payload.commandId) rows.push(row);
+      }
+    } catch { /* Storage may be unavailable in this profile. */ }
+    return rows.sort((a, b) => a.at - b.at);
+  }
+
   // The phone and device transports carry streaming HTTP. Keep T3's WebSocket on the host.
   class ChatSocket extends EventTarget {
     static CONNECTING = 0;
@@ -68,6 +83,8 @@ export function connectScreen(route) {
     controller = new AbortController();
     id = crypto.randomUUID();
     queue = [];
+    pending = new Map();
+    recover = [];
     constructor(input) {
       super();
       const url = new URL(input);
@@ -109,6 +126,7 @@ export function connectScreen(route) {
           const line = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
           if (line === ":open") {
+            this.recover = unanswered();
             this.readyState = 1;
             this.fire(new Event("open"));
           } else if (line === ":rewind") {
@@ -121,22 +139,94 @@ export function connectScreen(route) {
             for (const [key, value] of JSON.parse(line.slice(6))) rows.set(key, value);
             document.dispatchEvent(new Event("wink:rows"));
           } else if (line.startsWith("data:")) {
+            if ((this.pending.size || this.recover.length) && this.receipt(JSON.parse(line.slice(5)))) continue;
             this.fire(new MessageEvent("message", { data: line.slice(5) }));
           }
         }
       }
     }
+    receipt(packet) {
+      if (packet._tag === "Exit") {
+        const sent = this.pending.get(packet.requestId);
+        if (!sent) return false;
+        this.pending.delete(packet.requestId);
+        if (document.winkSending === sent.key) delete document.winkSending;
+        // A live editor handles its own refusals. An interrupted replay has
+        // no editor to return to, so keep it until its receipt arrives.
+        if (!sent.replay || packet.exit._tag === "Success") localStorage.removeItem(sent.key);
+        return sent.replay;
+      }
+      if (!this.recover.length || packet._tag !== "Chunk") return false;
+      const snapshot = packet.values.find(row => row?.kind === "snapshot" && row.projection)?.projection;
+      if (!snapshot) return false;
+      for (const { payload } of this.recover.splice(0)) {
+        const key = prefix + payload.commandId;
+        if (snapshot.thread.id !== payload.threadId || !localStorage.getItem(key)) continue;
+        if (snapshot.messages?.some(row => row.id === payload.messageId) ||
+            snapshot.runs?.some(run => run.userMessageId === payload.messageId)) {
+          localStorage.removeItem(key);
+          if (document.winkSending === key) delete document.winkSending;
+          continue;
+        }
+        const id = crypto.randomUUID();
+        document.winkSending = key;
+        this.pending.set(id, { key, replay: true });
+        this.enqueue(JSON.stringify({ _tag: "Request", id, tag: "orchestration.dispatchCommand", headers: [], payload }));
+      }
+      return false;
+    }
     send(frame) {
       if (this.readyState !== 1) throw new Error("Chat disconnected");
-      const text = frame instanceof ArrayBuffer || ArrayBuffer.isView(frame) ? new TextDecoder().decode(frame) : String(frame);
-      // Only a send from this page should take the reader to the live end.
-      if (text.includes('"message.dispatch"') && document.winkLatest) {
-        const command = JSON.parse(text);
-        if (command.tag === "orchestration.dispatchCommand" && command.payload?.type === "message.dispatch") {
-          document.dispatchEvent(new Event("wink:jump"));
-          document.winkLatest();
+      let text = frame instanceof ArrayBuffer || ArrayBuffer.isView(frame) ? new TextDecoder().decode(frame) : String(frame);
+      // An incremental subscription may contain no messages at all. Ask for
+      // the actual thread before deciding whether the PC missed this send.
+      if (this.recover.length && text.includes('"orchestration.subscribeThread"')) {
+        const packet = JSON.parse(text);
+        if (packet.tag === "orchestration.subscribeThread") {
+          delete packet.payload.afterSequence;
+          return this.enqueue(JSON.stringify(packet));
         }
       }
+      if (text.includes('"message.dispatch"')) {
+        const command = JSON.parse(text);
+        const { tag, id, payload } = command;
+        if (tag === "orchestration.dispatchCommand" && payload?.type === "message.dispatch") {
+          const key = prefix + payload.commandId;
+          try {
+            // The editor can repeat the original command before the page reconciles
+            // it. Keep its first position and pick, even in a newly opened window.
+            const previous = JSON.parse(localStorage.getItem(key) ?? "null");
+            if (previous?.payload?.messageId === payload.messageId && previous?.payload?.headerSelection) {
+              payload.headerSelection = previous.payload.headerSelection;
+            } else if (document.winkSendModel) {
+              payload.headerSelection = document.winkSendModel;
+              delete document.winkSendModel;
+            }
+            if (payload.headerSelection) text = JSON.stringify(command);
+            const at = previous?.at ?? performance.timeOrigin + performance.now();
+            localStorage.setItem(key, JSON.stringify({ at, payload }));
+          } catch {
+            // A thrown storage error leaves the editor empty. A refused
+            // request gives the editor its entire draft back.
+            const defect = document.documentElement.dataset.winkRequestError ?? "Chat disconnected";
+            const exit = { _tag: "Failure", cause: [{ _tag: "Die", defect }] };
+            const data = JSON.stringify({ _tag: "Exit", requestId: id, exit });
+            queueMicrotask(() => this.fire(new MessageEvent("message", { data })));
+            return;
+          }
+          document.winkSending = key;
+          this.pending.set(id, { key, replay: false });
+          // Only a send from this page should take the reader to the live end.
+          if (document.winkLatest) {
+            document.dispatchEvent(new Event("wink:jump"));
+            document.winkLatest();
+          }
+          this.recover = this.recover.filter(row => row.payload.commandId !== payload.commandId);
+        }
+      }
+      this.enqueue(text);
+    }
+    enqueue(text) {
       this.queue.push(text);
       this.bufferedAmount += text.length;
       if (!this.sending) this.flush().catch(() => this.close());

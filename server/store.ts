@@ -1596,9 +1596,13 @@ export class Store {
     return this.threads.has(threadId);
   }
 
+  heldPath(threadId: string) {
+    return this.heldPaths.get(threadId)?.();
+  }
+
   /** Stable projection of replace-on-write rows from the root to the active leaf. */
   activePath(threadId: string): Message[] {
-    const held = this.heldPaths.get(threadId)?.();
+    const held = this.heldPath(threadId);
     if (held) return held;
     const t = this.thread(threadId);
     if (t.path && t.path.leafId === t.activeLeafId) return t.path.rows;

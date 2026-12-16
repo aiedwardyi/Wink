@@ -77,6 +77,21 @@ export function peerLink(rows, bot, name, message, answer, at) {
 
 export function linkScreen(screen, links) {
   screen.links = links;
+  // Only a summary that has another message to show belongs in the chat
+  // when work steps are off. Updates for the same message can arrive many times.
+  const notes = new Map();
+  screen.observeReply = ({ runId, messageId, phase, status, delivery }) => {
+    if (!runId || !messageId || delivery === "async" || status === "cancelled") return;
+    const key = "turn-fold:" + runId;
+    if (links.has(key)) return;
+    const first = notes.get(runId);
+    if (first && first !== messageId) {
+      notes.delete(runId);
+      screen.link(key, { progress: true });
+    } else if (phase === "commentary" && status === "completed") {
+      notes.set(runId, messageId);
+    }
+  };
   screen.link = (key, value) => {
     if (!key) return;
     const old = screen.links.get(key);

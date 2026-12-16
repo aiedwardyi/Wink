@@ -84,12 +84,21 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
     const queued = thread?.run(queuedRunId);
     if (queued?.status === "queued" && active.has(thread.run(targetRunId)?.status)) promoted.set(queued.userMessageId, targetRunId);
   }
-  function steerTarget({ type, deliveryIntent, dispatchMode }) {
-    if (type !== "message.dispatch") return;
-    const id = deliveryIntent === "steer" ? running
-      : dispatchMode?.type === "steer_active" ? dispatchMode.targetRunId : undefined;
+  function steerTarget(payload, host, choice) {
+    const { type, deliveryIntent, dispatchMode } = payload;
+    if (type !== "message.dispatch" || (deliveryIntent !== "steer" && dispatchMode?.type !== "steer_active")) return;
+    const id = deliveryIntent === "steer" ? running : dispatchMode.targetRunId;
     const run = id && thread?.run(id);
-    if (active.has(run?.status)) return run;
+    function matches(selection) {
+      if (selection?.model !== choice.model) return false;
+      return selection.instanceId === choice.instanceId ||
+        host.providers.find(row => row.instanceId === selection.instanceId)?.driverKind === choice.instanceId;
+    }
+    // Picking the original model again must not jump over a switch already in line.
+    if (active.has(run?.status) && matches(run.modelSelection) &&
+        ![...queued.keys()].some(key => !matches(thread.run(key)?.modelSelection))) return run;
+    delete payload.deliveryIntent;
+    payload.dispatchMode = { type: "queue_after_active" };
   }
   function ownerInput(runId) {
     const run = thread?.run(runId);

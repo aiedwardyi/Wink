@@ -85,7 +85,7 @@ span:has(> [data-slot="acp-icon-fallback"]) {
    unit so it can replace its estimate, without painting a gap or a divider. */
 html[data-hide-work-steps] :is(
   [data-timeline-row-kind|="work"], [data-timeline-row-kind="thinking"],
-  [data-timeline-row-kind="turn-fold"], [data-timeline-row-kind="attempt-fold"]
+  [data-timeline-row-kind="turn-fold"]:not([data-progress-messages]), [data-timeline-row-kind="attempt-fold"]
 ):not(:has(
   [data-v2-item-type="error"], [data-v2-item-type="approval_request"],
   [data-v2-item-type="user_input_request"], [data-v2-item-type="notification"],

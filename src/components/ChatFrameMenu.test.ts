@@ -9,7 +9,7 @@ import { StoreProvider, useStore, type Bot, type Message } from "@/state/store";
 import { createHash } from "node:crypto";
 import { frameTransform, toHostPoint } from "./select-handles";
 import T3Screen from "./T3Screen";
-import { QUICK_REACTIONS, contextClickKind, clampPoint } from "./MessageMenu";
+import { HOLD_MS, QUICK_REACTIONS, contextClickKind, clampPoint } from "./MessageMenu";
 
 vi.hoisted(() => { document.documentElement.dataset.winkChat = "new"; });
 afterAll(() => { delete document.documentElement.dataset.winkChat; });
@@ -766,6 +766,40 @@ describe("Acceptance 2: SelectionMenu on selected text and native menu preserved
 });
 
 describe("Acceptance 3: phone long press, ContextMenu key, and Shift+F10", () => {
+  it("keeps the phone menu open when leaving the composer shortens the chat, then closes on a real scroll", async () => {
+    stubTouchScreen();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { doc } = await mountFrame({ frameRect: { width: 390, height: 844 } });
+    const list = doc.querySelector<HTMLElement>(".messages-timeline-scroll")!;
+    const editor = doc.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+    const text = list.querySelector('[data-message-id="saved-b1"] p')!;
+    const win = doc.defaultView!;
+    let height = 1042;
+    Object.defineProperties(list, {
+      clientHeight: { value: 648 },
+      scrollHeight: { get: () => height },
+    });
+    list.scrollTop = 394;
+    editor.focus();
+    const hold = new win.Event("touchstart", { bubbles: true, cancelable: true });
+    Object.defineProperty(hold, "touches", { value: [{ clientX: 100, clientY: 120 }] });
+    text.dispatchEvent(hold);
+    await act(async () => { vi.advanceTimersByTime(HOLD_MS); });
+    expect(menu()).not.toBeNull();
+
+    // Focus moves to the menu. The browser clamps the chat to its shorter range.
+    height -= 4;
+    list.scrollTop -= 4;
+    await act(async () => { list.dispatchEvent(new win.Event("scroll")); });
+    expect(menu()).not.toBeNull();
+    text.dispatchEvent(new win.Event("touchend", { bubbles: true, cancelable: true }));
+
+    // The same distance away from the bottom is a scroll by the reader.
+    list.scrollTop -= 4;
+    await act(async () => { list.dispatchEvent(new win.Event("scroll")); });
+    expect(menu()).toBeNull();
+  });
+
   it("opens MessageMenu with Select text on a phone hold and selects the held word inside the frame", async () => {
     const writeText = stubClipboard();
     stubTouchScreen(true);

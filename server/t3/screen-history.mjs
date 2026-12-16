@@ -202,7 +202,14 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
   // The page merges a detached window by ordinal and keeps an explicit gap to the live end.
   function around(id, left, right, sequence, detached) {
     let rows, positions, more;
-    if (window) {
+    // The completed walk already reached the oldest mark on this branch.
+    // Keep its saved ordinals without walking the branch boundaries again.
+    if (right > 0 && !older && positionOf && past.at(-1)?.id === id) {
+      rows = past.slice(-right).reverse();
+      if (rows.length < right) rows.push(...earlier.slice(0, right - rows.length));
+      positions = rows.map(row => positionOf(row.id) - 1);
+      more = false;
+    } else if (window) {
       const page = window(earlier.at(-1).id, id, left, right);
       if (!page) return;
       rows = page.rows.map(entry => entry.row);

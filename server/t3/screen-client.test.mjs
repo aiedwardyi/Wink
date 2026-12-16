@@ -25,10 +25,15 @@ test("only assets from the embedded page's own site are rewritten", () => {
 test("a renewed chat asks for its thread again without closing its connection", async () => {
   const lines = new TransformStream(), writer = lines.writable.getWriter();
   const document = Object.assign(new EventTarget(), { documentElement: { dataset: {} } });
+  const localStorage = {
+    setItem(key, value) { this[key] = value; },
+    getItem(key) { return this[key]; },
+    removeItem(key) { delete this[key]; },
+  };
   let response = new Response(lines.readable);
   const window = Object.assign(new EventTarget(), { fetch: async () => response });
   const page = { location: new URL("http://localhost/chat/"), history: { replaceState() {} }, URL, Event, EventTarget, MessageEvent, CloseEvent,
-    AbortController, TextDecoder, TextDecoderStream, crypto, document, window, Element: class { setAttribute() {} }, XMLHttpRequest: class {},
+    performance, localStorage, AbortController, TextDecoder, TextDecoderStream, crypto, document, window, Element: class { setAttribute() {} }, XMLHttpRequest: class {},
     HTMLAnchorElement: class { set href(value) {} }, HTMLImageElement: class { set src(value) {} },
     HTMLMediaElement: class { set src(value) {} }, HTMLLinkElement: class { set href(value) {} } };
   runInNewContext("(" + connectScreen + ")('/native')", page);
@@ -47,11 +52,20 @@ test("a renewed chat asks for its thread again without closing its connection", 
   assert.equal(reloads, 1);
   let returns = 0;
   document.winkLatest = () => returns++;
-  const dispatch = type => socket.send(JSON.stringify({ tag: "orchestration.dispatchCommand", payload: { type } }));
+  document.winkSendModel = { instanceId: "codex", model: "gpt-5.4" };
+  const dispatch = type => socket.send(JSON.stringify({ tag: "orchestration.dispatchCommand", id: "receipt", payload: { type, commandId: "first" } }));
   dispatch("run.interrupt");
   assert.equal(returns, 0);
   dispatch("message.dispatch");
   assert.equal(returns, 1);
+  const key = document.winkSending;
+  assert.deepEqual(JSON.parse(localStorage.getItem(key)).payload.headerSelection, { instanceId: "codex", model: "gpt-5.4" });
+  assert.equal(document.winkSendModel, undefined);
+  const accepted = { _tag: "Exit", requestId: "receipt", exit: { _tag: "Success" } };
+  await writer.write(new TextEncoder().encode("data:" + JSON.stringify(accepted) + "\n\n"));
+  await new Promise(setImmediate);
+  assert.equal(document.winkSending, undefined);
+  assert.equal(localStorage.getItem(key), undefined);
   socket.close();
 
   // A window offline during the switch finds the previous thread gone on reconnect.

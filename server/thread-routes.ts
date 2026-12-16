@@ -25,6 +25,7 @@ type ThreadRouteDeps = {
   cfg: AppConfig;
   threadSyncGate: ReturnType<typeof createThreadSyncV2Gate>;
   store: Store;
+  prepareHistory?: (threadId: string) => Promise<void>;
   instanceForBot?: (bot: BotRecord, threadId?: string) => ProviderInstance | null;
   pullSyncedThread: (threadId: string) => void | Promise<void>;
   dataDir: string;
@@ -108,8 +109,13 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (!store.botByThread(threadId)) return json(res, 404, { error: "no such conversation" });
       if (threadSyncGate.enabled) await pullSyncedThread(threadId);
       else pullSyncedThread(threadId);
-      // the rail asks as the phone scrolls up; a whole-chat read here held every other request, the older page too
-      if (!store.loaded(threadId)) await coldLoad(store, threadId);
+      // Share the open chat's background read before starting a second read of every row.
+      if (!store.loaded(threadId)) {
+        await deps.prepareHistory?.(threadId);
+        const path = store.heldPath(threadId);
+        if (path) return json(res, 200, turnIndex(path));
+        await coldLoad(store, threadId);
+      }
       return json(res, 200, turnIndex(store.activePath(threadId)));
     },
     media: async (res: ServerResponse, m: RegExpMatchArray, url: URL) => {

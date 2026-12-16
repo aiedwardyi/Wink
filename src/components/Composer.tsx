@@ -984,7 +984,9 @@ export function Composer({
     forgetFailedComposerSend(draftId, failed.id);
     messageSent();
   };
-  const send = (requestedAfter = false) => {
+  const savingPicture = useRef<string | null>(null);
+  const send = async (requestedAfter = false) => {
+    if (savingPicture.current) return;
     // a turn waiting on an approval takes the line after it, not mid-decision
     const after = requestedAfter || Boolean(approval);
     const action = composerBusySendAction({
@@ -1008,17 +1010,17 @@ export function Composer({
         return;
       }
     }
-    const { text: t, pasted } = composeDraft(liveText, attachments, currentPastes());
-    if (!t && !pictures.length) return;
+    const { text: message, pasted } = composeDraft(liveText, attachments, currentPastes());
+    if (!message && !pictures.length) return;
     if (needsConnection) {
       if (needsConnection === true) showNotice("This account is unavailable or draining. Sign in again in Settings > Connections");
       return;
     }
-    if (!fitsOneSend(t, pasted)) {
+    if (!fitsOneSend(message, pasted)) {
       showNotice(tooLongNotice);
       return;
     }
-    const roomTooLong = group?.hosted ? roomTextProblem(unwrapPastes(t.replace(LOCAL_TAG, ""))) : null;
+    const roomTooLong = group?.hosted ? roomTextProblem(unwrapPastes(message.replace(LOCAL_TAG, ""))) : null;
     if (roomTooLong) {
       showRoomProblem(roomTooLong);
       return;
@@ -1030,7 +1032,7 @@ export function Composer({
       revision: draftRevision(draftId),
       sendId: restoredSendId(draftId) ?? crypto.randomUUID(),
       text: liveText,
-      requestText: t,
+      requestText: message,
       attachments: [...attachments],
       reply: replyTo ?? null,
       replyToId: replyTo?.id,
@@ -1041,7 +1043,7 @@ export function Composer({
     const clearSent = () => {
       takeRestoredSendId(draftId);
       setMentionPicks(draftId, undefined);
-      if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
+      if (group && mentionsAnyone(message, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
       // Clear synchronously after persistence, before a second Enter in this tick.
       if (inputRef.current) inputRef.current.value = "";
       setAttachmentNotice(null);
@@ -1052,19 +1054,37 @@ export function Composer({
       messageSent();
     };
     if (action === "enqueue" && group && !reconnecting(state) && !pictures.length) {
-      const pending = { text: t, replyToId: replyTo?.id, at: Date.now(), draft: sentDraft };
+      const pending = { text: message, replyToId: replyTo?.id, at: Date.now(), draft: sentDraft };
       commitQueued([...queuedRef.current, pending]);
       clearSent();
       return;
     }
     let saved = true;
-    const keep = { draftId, text: liveText, pasted: sentDraft.pasted, attachments, pictures: pictures.length ? pictures : undefined,
+    // Never publish a send to another window until its files can be read.
+    const savedPictures = pictures.length ? { names: pictures.map(p => p.file.name), uploaded: false } : undefined;
+    if (savedPictures) {
+      const { sendId } = sentDraft;
+      savingPicture.current = sendId;
+      try {
+        await holdReload(readPictures(sendId, pictures));
+        if (savingPicture.current !== sendId || draftRevision(draftId) !== sentDraft.revision) {
+          forgetPictures(sendId);
+          return;
+        }
+      } catch {
+        dispatch({ type: "error", message: t("composer.uploadFailed") });
+        return;
+      } finally {
+        if (savingPicture.current === sendId) savingPicture.current = null;
+      }
+    }
+    const keep = { draftId, text: liveText, pasted: sentDraft.pasted, attachments, savedPictures,
       onStorageFailure: () => { saved = false; } };
     if (group) {
       dispatch({
         type: "sendGroup",
         groupId: group.id,
-        text: t,
+        text: message,
         sendId: sentDraft.sendId,
         replyToId: replyTo?.id,
         threadId,
@@ -1076,7 +1096,7 @@ export function Composer({
       dispatch({
         type: "send",
         botId: bot.id,
-        text: t,
+        text: message,
         sendId: sentDraft.sendId,
         replyToId: replyTo?.id,
         threadId,
@@ -1085,8 +1105,14 @@ export function Composer({
         onError: () => restoreDraft(sentDraft),
       });
     }
-    if (!saved) return;
+    if (!saved) {
+      if (savedPictures) forgetPictures(sentDraft.sendId);
+      return;
+    }
     if (bot && !group) rememberQueuedDraft(sentDraft.sendId, { text: liveText, pastes: currentPastes(), attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
+    for (const chip of attachments) {
+      if (chip.kind === "upload" && chip.localPicture) forgetPictures(chip.localPicture.key);
+    }
     for (const picture of pictures) dropUpload(picture.id);
     clearSent();
   };
@@ -1242,6 +1268,7 @@ export function Composer({
       onClick={(e) => {
         // Stop mounts where Send was: the second click of a double tap on Send lands here.
         if (e.detail > 1) return;
+        savingPicture.current = null;
         if (room?.onStop) room.onStop();
         else if (group) stopRoom(group.id);
         else if (bot && !stopping) {

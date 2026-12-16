@@ -428,7 +428,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   async function dispatch(body: Body, requester?: string, fork?: Message, display?: {
     typed?: boolean; hidden?: boolean; text?: string; from?: Message["from"]; comm?: Message["comm"]; call?: Message["call"];
   }) {
-    only(body, ["threadId", "sendId", "text", "pasted", "replyToId", "deliver", "actedAt", "sendSeq", "sentAfterId", "locale"]);
+    only(body, ["threadId", "sendId", "text", "pasted", "replyToId", "deliver", "actedAt", "sendSeq", "sentAfterId", "locale", "headerSelection"]);
     const { sendId, text, deliver } = body;
     if (body.threadId !== threadId || !validId(sendId) || typeof text !== "string" || !text.trim()
       || (deliver !== undefined && deliver !== "after")) throw new Refusal(400, "Unsupported send");
@@ -445,7 +445,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       throw new Refusal(404, "the message being replied to is no longer available");
     }
     const catalog = available();
-    const target = selection(choice(), catalog);
+    const target = selection(body.headerSelection ?? choice(), catalog);
     const profile = catalog.find(item => item.instanceId === target.instanceId)!;
     const current = currentTurn();
     const mode = current && !deliver ? "steer" : "queue";

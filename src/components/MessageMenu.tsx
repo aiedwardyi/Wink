@@ -375,8 +375,18 @@ function useMenuDismiss(ref: React.RefObject<HTMLDivElement | null>, opener: HTM
     // a scroll moves the message without moving the pointer, so the menu
     // would point at the wrong row
     const transcript = doc === document ? opener.closest("[data-orbit-transcript]") : doc;
+    // Moving focus from the phone composer to the menu shortens the chat.
+    // The browser clamps scrollTop to the new end even with the finger still.
+    const list = doc !== document && isTouchPrimary() ? opener.closest<HTMLElement>(".messages-timeline-scroll") : null;
+    let previousTop = list?.scrollTop ?? 0;
     const onScroll = (event: Event) => {
       if (isBottomFollowScroll(event)) return;
+      if (list && event.target === list) {
+        const end = list.scrollHeight - list.clientHeight;
+        const clamped = previousTop > end && Math.abs(list.scrollTop - end) < 1;
+        previousTop = list.scrollTop;
+        if (clamped) return;
+      }
       const inMenu = Boolean(document.activeElement && ref.current?.contains(document.activeElement));
       onClose();
       if (inMenu) focusOpener(opener);

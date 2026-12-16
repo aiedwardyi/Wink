@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { Bot, Group, Message } from "./store";
 import { retryWaiting } from "./waiting-sends";
+import { unconfirmedSends as waiting } from "@/lib/drafts";
 
 it("keeps connection failures and temporary HTTP failures in line", () => {
   expect(retryWaiting(new TypeError("offline"))).toBe(true);
@@ -98,10 +99,6 @@ async function page(answer: (post: Post) => Promise<Response>, conversations: { 
 
 const never = () => new Promise<Response>(() => {});
 const receipt = (threadId: string) => async () => Response.json({ ok: true, threadId, message: sentRow(threadId) });
-const waiting = () => {
-  const all = JSON.parse(localStorage.getItem("omb-failed-sends") ?? "{}") as Record<string, { sending?: unknown }[]>;
-  return Object.values(all).flat().filter((send) => send.sending);
-};
 
 const sends = [
   {

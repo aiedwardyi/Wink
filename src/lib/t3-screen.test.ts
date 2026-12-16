@@ -30,6 +30,49 @@ function conversation() {
   return { frame, doc, editor, click, stop };
 }
 
+it("shows a fold for earlier messages with work steps off and leaves tool-only folds hidden", async () => {
+  const { doc, stop } = conversation();
+  try {
+    setWorkSteps(doc, false);
+    doc.winkRows = new Map([["turn-fold:reply", { progress: true }]]);
+    const list = doc.querySelector(".messages-timeline-scroll")!;
+    const fold = (id: string) => `<div data-timeline-row-kind="turn-fold" data-timeline-row-id="turn-fold:${id}">
+      <button aria-expanded="false">Worked for 6s</button></div>`;
+    list.innerHTML = fold("tools") + fold("reply");
+    await vi.waitFor(() => expect(list.lastElementChild?.hasAttribute("data-progress-messages")).toBe(true));
+    expect(list.firstElementChild?.hasAttribute("data-progress-messages")).toBe(false);
+    list.lastElementChild?.setAttribute("data-timeline-row-id", "turn-fold:another");
+    await vi.waitFor(() => expect(list.lastElementChild?.hasAttribute("data-progress-messages")).toBe(false));
+    doc.winkRows.set("turn-fold:another", { progress: true });
+    doc.dispatchEvent(new Event("wink:rows"));
+    expect(list.lastElementChild?.hasAttribute("data-progress-messages")).toBe(true);
+    expect(list.querySelector("button")?.textContent).toBe("Worked for 6s");
+  } finally { stop(); }
+});
+
+it("keeps a selected passage in an earlier message when the answer finishes", async () => {
+  const { doc, stop } = conversation();
+  try {
+    const list = doc.querySelector(".messages-timeline-scroll")!;
+    const note = '<div data-message-role="assistant" data-message-id="note"><p>Read these words</p></div>';
+    list.innerHTML = '<div data-timeline-row-kind="working"></div>' + note;
+    doc.winkRows = new Map([["turn-fold:run", { progress: true }]]);
+    const words = list.querySelector("p")!.firstChild!;
+    const selection = doc.getSelection()!;
+    selection.setBaseAndExtent(words, 5, words, 10);
+    doc.dispatchEvent(new Event("selectionchange"));
+    list.innerHTML = '<div data-timeline-row-kind="turn-fold" data-timeline-row-id="turn-fold:run">' +
+      '<button aria-expanded="false">Worked for 3s</button></div>';
+    selection.removeAllRanges();
+    list.querySelector("button")!.onclick = () => {
+      list.querySelector("button")!.setAttribute("aria-expanded", "true");
+      list.insertAdjacentHTML("beforeend", note);
+    };
+    await vi.waitFor(() => expect(selection.toString()).toBe("these"));
+    expect(list.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
+  } finally { stop(); }
+});
+
 it("uses the bot name for the document title even after a page update", async () => {
   const { doc, stop } = conversation();
   stop();

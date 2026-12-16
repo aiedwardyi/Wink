@@ -138,7 +138,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         };
         pin(bot);
         const host = getHost();
-        const { instanceId, model } = preferences.selection();
+        const { instanceId, model } = send?.choice ?? preferences.selection();
         const driver = host.providers.find(row => row.instanceId === instanceId)?.driverKind ?? instanceId;
         const session = JSON.stringify([bot.cwd, instanceId, model]);
         const task = tasks && send?.id ? renew => {
@@ -328,15 +328,16 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         const { messages: _, ...bot } = chat.snapshot().bots[0];
         emit({ kind: "bot", bot: decorate(bot) });
       },
-      async recheck() {
+      async recheck(header) {
         await engine?.();
-        await ensureListed(getHost(), preferences.selection().instanceId);
+        await ensureListed(getHost(), preferences.selection(header).instanceId);
       },
       // A message that cannot go out says why in the same words as the chat's own page.
-      checkChoice() {
-        const choice = preferences.selection();
+      checkChoice(header) {
+        const choice = preferences.selection(header);
         const engine = preferences.instances().find(row => row.instanceId === choice.instanceId);
         if (!engine?.models.options.some(row => row.id === choice.model)) botSelection(getHost(), choice);
+        return choice;
       },
       async screen() {
         await beforeSend();
@@ -382,10 +383,18 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           if (!message && !payload.modelSelection) return;
           if (runtime.closed) await screen.reconnect();
           const host = getHost();
-          const target = native.steerTarget(payload);
+          // The header may already show a new choice while its save is in flight.
+          // The embedded editor's own model can still belong to the previous answer.
+          const header = payload.type === "message.dispatch" ? payload.headerSelection : undefined;
+          delete payload.headerSelection;
+          const choice = preferences.selection(header);
+          const target = native.steerTarget(payload, host, choice);
           const steer = target?.modelSelection;
-          await (steer ? ensureCatalog(host) : ensureListed(host, preferences.selection().instanceId));
-          payload.modelSelection = steer ?? botSelection(host, preferences.selection());
+          await (steer ? ensureCatalog(host) : ensureListed(host, choice.instanceId));
+          if (header && !steer && !host.instances.some(row => row.instanceId === choice.instanceId)) {
+            throw new Refusal(409, "This engine isn't connected. Open Settings > Connections.");
+          }
+          payload.modelSelection = steer ?? botSelection(host, choice);
           if (!message) return;
           const { text, picks } = readMentionPicks(plainMentions(payload.text));
           payload.text = text;
@@ -415,7 +424,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           }
           const { instructions } = host.prepareTurn ? {}
             : await persona({ botId, threadId, ownerId: "owner", actorId: "owner", text: payload.text });
-          payload.text = (await options.prepareProvider(instructions, payload.text, undefined, false, { id, messageId, steer, steerRun: target?.id, tagged, freshContext: payload.freshContext })).text;
+          payload.text = (await options.prepareProvider(instructions, payload.text, undefined, false, { id, messageId, choice, steer, steerRun: target?.id, tagged, freshContext: payload.freshContext })).text;
           return { replay };
         } };
         linkScreen(screen, saved.links(native.items(), runtime.accepted(scope)));

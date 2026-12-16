@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test, { after } from "node:test";
+import { home } from "../testing/node-home.ts";
+import { removeTestData } from "../testing/test-home.ts";
 
-const root = process.env.OMB_DATA_DIR = mkdtempSync(join(tmpdir(), "screen-chat-"));
 const { openFixture } = await import("../../lab/t3/live/app-fixture.mjs");
 const { PhoneAccess } = await import("../phone-access.ts");
 const { PHONE_COOKIE } = await import("../phone-auth.ts");
@@ -22,7 +21,7 @@ const { createWorkerTurns } = await import("../worker-turn.ts");
 const { chatLifecycle } = await import("./lifecycle.ts");
 const { Store } = await import("../store.ts");
 const { closeMessageDb } = await import("../message-db.ts");
-after(() => { closeMessageDb(); rmSync(root, { recursive: true, force: true }); });
+after(() => { closeMessageDb(); removeTestData(home); });
 
 async function clients(t, app) {
   const r = await rig();

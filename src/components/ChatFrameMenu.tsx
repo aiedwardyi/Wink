@@ -1,7 +1,7 @@
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { chatMessageId } from "@/lib/chat-message-id";
-import { messageList, screenTimeline } from "@/lib/screen-timeline";
+import { keepMessage, messageList, screenTimeline } from "@/lib/screen-timeline";
 import { ChatFrameActions, ROW, rowMessage, replyAction, copyMessage, visibleText } from "./ChatFrameActions";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, useStoreDispatch, visibleMessages, type Bot, type Message } from "@/state/store";
@@ -39,8 +39,10 @@ export function ChatFramePin({ bot, doc, screenThreadId }: { bot: Bot; doc?: Doc
     const row = [...doc.querySelectorAll<HTMLElement>(ROW)].find(({ dataset }) =>
       dataset.messageId === id || chatMessageId(screenThreadId, dataset.messageId!, doc) === id);
     const list = messageList(doc);
-    if (row) row.scrollIntoView({ block: "center" });
-    else if (list) {
+    if (row) {
+      row.scrollIntoView({ block: "center" });
+      keepMessage(row);
+    } else if (list) {
       pending.current = screenTimeline(list, screenThreadId);
       pending.current.jump(id);
     }

@@ -2,7 +2,7 @@ import { useLayoutEffect } from "react";
 import { useStore } from "@/state/store";
 import { chatMessageId } from "./chat-message-id";
 import { RESULT_HIGHLIGHT_MS } from "./motion-character";
-import { messageList, screenTimeline } from "./screen-timeline";
+import { keepMessage, messageList, screenTimeline } from "./screen-timeline";
 
 export function focusChatResult(doc: Document, id: string, landed: () => void) {
   doc.dispatchEvent(new Event("wink:jump"));
@@ -18,6 +18,7 @@ export function focusChatResult(doc: Document, id: string, landed: () => void) {
   }
 
   function cancel() {
+    if (stopped) return;
     stopped = true;
     clearTimeout(timeout);
     input.abort();
@@ -35,6 +36,7 @@ export function focusChatResult(doc: Document, id: string, landed: () => void) {
     if (!row.isConnected || row.dataset.messageId !== message) return;
     cancel();
     row.scrollIntoView({ block: "center" });
+    keepMessage(row);
     if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       row.animate?.([{ outline: "2px solid var(--primary)" }, { outline: "2px solid transparent" }], RESULT_HIGHLIGHT_MS);
     }

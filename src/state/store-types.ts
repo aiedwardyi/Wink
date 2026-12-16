@@ -676,11 +676,13 @@ type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
+  behind?: string;
+  headerSelection?: ModelSelection;
   savedPictures?: import("@/lib/drafts").SavedPictures;
   signal?: AbortSignal;
   attachments?: import("@/lib/composer-attachments").Attachment[];
-  pictures?: { file: File; inline: boolean }[];
-  onPosted?: (retry: boolean, queued?: boolean) => void;
+  folder?: string | null;
+  onPosted?: (retry: boolean, queued?: boolean, folderChanged?: boolean) => void;
   onStorageFailure?: () => void;
   pasted?: Array<[number, number]>;
   draftId: string;

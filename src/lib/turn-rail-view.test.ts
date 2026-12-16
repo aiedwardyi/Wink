@@ -339,6 +339,9 @@ describe("touch", () => {
     let fetches = 0;
     let land!: () => void;
     const rail = createTurnRail(host, scroller, {
+      page: { current: () => "m9", messageId: id => id, preview: () => ({
+        ...turns, ids: ["m8", "m9"], at: times.slice(-2), words: turns.words.slice(-2), media: [0, 0], first: null,
+      }) },
       turns: () => {
         fetches++;
         return new Promise<Turns>((resolve) => { land = () => resolve(turns); });
@@ -363,6 +366,7 @@ describe("touch", () => {
 
     scroller.dispatchEvent(new Event("scroll"));
     expect(fetches).toBe(1);
+    expect(strip.getAttribute("aria-valuemax")).toBe("2");
     land();
     await vi.waitFor(() => expect(strip.getAttribute("aria-valuemax")).toBe("10"));
 

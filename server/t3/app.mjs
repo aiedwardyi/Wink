@@ -179,6 +179,10 @@ export function createApp(options, services = { openTools, startHost }) {
     const match = /^\/api\/threads\/([\w-]+)\/(messages|respond)$/.exec(url.pathname);
     return Boolean(match && method === (match[2] === "messages" ? "GET" : "POST") && options.lookup(match[1], true));
   }
+  async function prepareHistory(threadId) {
+    const session = await chats.get(threadId);
+    await session?.chat.expand();
+  }
   async function page(threadId, limit) {
     const session = await chats.get(threadId);
     if (session?.chat.paged?.()) return;
@@ -220,16 +224,25 @@ export function createApp(options, services = { openTools, startHost }) {
     if (takenBack.has(press)) return writeOrReturn(bot, chat, undefined, press, returned);
     return run(async () => {
       await server();
-      await chat.recheck?.();
-      chat.checkChoice?.();
+      await chat.recheck?.(body.headerSelection);
+      const choice = chat.checkChoice?.(body.headerSelection);
       await chat.beforeSend?.(source?.userMessage?.id);
       if (closing || target(bot.id, source)?.threadId !== bot.threadId) throw new Refusal(409, "Chat changed");
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
-      const { cardId, answered, ...input } = body;
+      const { cardId, answered, waitingFolder, headerSelection, ...input } = body;
+      if (headerSelection) input.headerSelection = choice;
       const finish = cardId === undefined ? undefined : options.answerCard(bot.threadId, cardId, answered);
-      const work = () => stoppedSends.has(bot.threadId, input.sendId) && !chat.knows(input.sendId)
-        ? { cancelled: true, unsent: true, threadId: bot.threadId }
-        : sending.run({ source, text: input.text }, () => starts.send(chat, input, page, source, resolve, call));
+      const work = () => {
+        // A folder can change without changing the task, even during an update.
+        if (!chat.knows(input.sendId)) {
+          const changed = waitingFolder !== undefined &&
+            (waitingFolder ?? options.workspace?.(bot.id)) !== options.lookup(bot.id)?.cwd;
+          if (changed || stoppedSends.has(bot.threadId, input.sendId)) {
+            return { cancelled: true, unsent: true, threadId: bot.threadId, ...(changed && { folderChanged: true }) };
+          }
+        }
+        return sending.run({ source, choice, text: input.text }, () => starts.send(chat, input, page, source, resolve, call));
+      };
       // A repeat of a message the chat already has starts nothing, so it waits for no update.
       const receipt = await (chat.knows(input.sendId) ? work() : writeOrReturn(bot, chat, work, press, returned));
       if (!receipt.cancelled) finish?.();
@@ -332,7 +345,7 @@ export function createApp(options, services = { openTools, startHost }) {
     const held = waiting(threadId);
     const returned = stopping && (body.threadId ?? threadId) === threadId && stopWaiting(threadId);
     if (!thread && method === "POST" && action === "/messages") {
-      const input = legacy ? phoneMessage(body, threadId) : body;
+      const input = legacy ? { ...phoneMessage(body, threadId), waitingFolder: body.waitingFolder, headerSelection: body.headerSelection } : body;
       const tag = legacy && parseCallTag(body.call);
       const call = tag && (tag.ask || tag.order ? tag : body.call.sameBot === true ? { id: tag.id, sameBot: true } : undefined);
       const receipt = await dispatch(bot, input, { page, call, phone: legacy && !headers["x-trial-page"] });
@@ -421,7 +434,7 @@ export function createApp(options, services = { openTools, startHost }) {
     if (bot) void getChat(bot, { id }).then(({ chat }) => chat.peerReply(id, from, text))
       .catch(error => console.warn("Could not show peer reply", error.name));
   }
-  return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, page, close, writer,
+  return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, prepareHistory, page, close, writer,
     warm, card, refresh: id => tools?.refresh(id),
     refreshRights(id) {
       if (closing) return;

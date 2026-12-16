@@ -131,7 +131,7 @@ export function threadStarts(bot, options, stream) {
   async function send(chat, body, page, source, resolve, call) {
     const sendId = body.sendId;
     const selection = chat.snapshot().bots[0];
-    const model = selection.pendingModelSelection ?? selection.modelSelection;
+    const model = body.headerSelection ?? selection.pendingModelSelection ?? selection.modelSelection;
     const input = options.prepare?.(bot, source ?? {}, model, body.text);
     if (!source) {
       let receipt;

@@ -51,8 +51,8 @@ async function typed(t, start = true, tasks, driver = "claudeAgent", stats) {
   hooks.screenJoined = chat => joins.push(chat);
   const starts = threadStarts(bot, hooks, { emit() {} });
   const projection = threadProjection("native");
-  const instances = catalog([{ instanceId: "claudeAgent", driver, enabled: true, installed: true,
-    status: "ready", auth: { status: "authenticated" }, models: [{ slug: "sonnet", name: "Sonnet", isCustom: false, capabilities: null }] }]);
+  const instances = catalog(["claudeAgent", "second"].map(instanceId => ({ instanceId, driver, enabled: true, installed: true,
+    status: "ready", auth: { status: "authenticated" }, models: [{ slug: "sonnet", name: "Sonnet", isCustom: false, capabilities: null }] })));
   const resetsAt = Date.now() + 5 * 60 * 60 * 1000;
   const host = { instances, providers: instances, prepareTurn: (_, text) => ({ text }),
     usageLimit(account, message) {
@@ -336,7 +336,7 @@ for (const [driver, recorded, paths] of [
 
 test("only a steer keeps the running reply's account, model and effort", async t => {
   const { screen, update } = await typed(t);
-  const selection = { instanceId: "second", model: "opus", options: [{ id: "effort", value: "high" }] };
+  const selection = { instanceId: "second", model: "sonnet", options: [{ id: "effort", value: "high" }] };
   update("run.updated", { ...run, modelSelection: selection });
   async function send(deliveryIntent, dispatchMode = { type: "start_immediately" }) {
     const payload = { type: "message.dispatch", messageId: "more", text: "More", deliveryIntent, dispatchMode, modelSelection: run.modelSelection };
@@ -588,4 +588,34 @@ test("a typed page message and its reply count once across duplicate commands an
   const counts = await events();
   assert.deepEqual(counts.filter(row => row.e === "turn").map(row => [row.c, row.stop]), [["desktop", "done"]]);
   assert.deepEqual(counts.filter(row => row.e === "send").map(row => [row.c, row.input]), [["desktop", "typed"]]);
+});
+
+test("a switch cannot be steered into the previous answer", async t => {
+  const { screen, update, joins } = await typed(t);
+  const modelSelection = { instanceId: "second", model: "opus" };
+  update("run.updated", { ...run, modelSelection });
+  for (const dispatchMode of [{ type: "steer_active", targetRunId: run.id }, { type: "start_immediately" }]) {
+    const payload = { type: "message.dispatch", text: "More", messageId: dispatchMode.type, dispatchMode,
+      ...(dispatchMode.type === "start_immediately" && { deliveryIntent: "steer" }) };
+    await screen.prepare(payload);
+    assert.deepEqual(payload.modelSelection, run.modelSelection);
+    assert.equal(payload.deliveryIntent, undefined);
+    assert.deepEqual(payload.dispatchMode, { type: "queue_after_active" });
+  }
+  assert.equal(joins.length, 0);
+});
+
+test("an ordinary waiting message still allows a steer but a waiting switch keeps its place", async t => {
+  const { prepare, screen, update } = await typed(t);
+  await prepare("later", "Another", { dispatchMode: { type: "queue_after_active" } });
+  const queued = { ...run, id: "queued", userMessageId: "later", startedAt: null, status: "queued" };
+  update("run.created", queued);
+  async function send(messageId) {
+    const payload = { type: "message.dispatch", text: "More", messageId, deliveryIntent: "steer", dispatchMode: { type: "start_immediately" } };
+    await screen.prepare(payload);
+    return payload;
+  }
+  assert.equal((await send("same")).deliveryIntent, "steer");
+  update("run.updated", { ...queued, modelSelection: { ...run.modelSelection, model: "opus" } });
+  assert.deepEqual((await send("after")).dispatchMode, { type: "queue_after_active" });
 });

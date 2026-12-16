@@ -6,12 +6,18 @@ import { request } from "@/lib/api-request";
 import { screenRowDrop } from "@/lib/folder-row-drop";
 import { appendPastedText, attachmentImageUrl, fitsOneSend, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
 import { reconnecting } from "@/state/waiting-sends";
-import { onUploadJobs, uploadJobs } from "@/lib/big-upload";
 import { useI18n } from "@/lib/i18n";
-import { botDraftId, discardReplyDraft, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, mentionPicks, replyDraft, restoreComposerDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
+import { botDraftId, discardReplyDraft, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, mentionPicks, replyDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
 import { useStore, type Bot } from "@/state/store";
 import { BotAvatar } from "./Avatar";
 import { quoteText } from "./ChatFrameActions";
+
+declare global {
+  interface Document {
+    winkSendModel?: Bot["modelSelection"];
+    winkSending?: string;
+  }
+}
 
 const editor = '[data-testid="composer-editor"]';
 const submit = '[data-chat-composer-form] button[type="submit"], button[data-chat-composer-transition-actions]';
@@ -49,8 +55,9 @@ export function takeTypedLine(doc: Document, bot: Bot, send?: (text: string, dra
   const text = input.getText?.({ blockSeparator: "\n" });
   if (!text || storedDraft(id) || getDraftAttachments(localStorage, id).length) return;
   if (send && (!text.trim() || !fitsOneSend(text))) return;
-  if (!input.commands.clearContent || (send && !send(text, id))) return;
-  if (input.commands.clearContent() && !send) restoreComposerDraft(id, { text, attachments: [] });
+  if (!input.commands.clearContent) return false;
+  if (send ? !send(text, id) : !setDraft(localStorage, id, text)) return false;
+  return input.commands.clearContent();
 }
 
 /** The first line of the message an unsent reply belongs to, as a quote above the reply. */
@@ -66,7 +73,7 @@ function previousDraft(bot: Bot) {
   const id = botDraftId(bot.id, threadId);
   const typed = storedDraft(id);
   if (getDraftAttachments(localStorage, id).length) return;
-  const unsent = failedComposerSends(id).filter(send => !send.savedPictures && send.threadId === threadId && !arrived(bot, send.sendId));
+  const unsent = failedComposerSends(id).filter(send => !send.returned && !send.savedPictures && send.threadId === threadId && !arrived(bot, send.sendId));
   const text = [...unsent.map(send => send.text), arrived(bot, restoredSendId(id)) ? "" : replyQuote(bot) + typed]
     .filter(part => part.trim()).join("\n\n");
   if (!text) return;
@@ -111,26 +118,14 @@ async function readPictures(items: ImageAttachment[], signal: AbortSignal) {
 function previousAttachments(doc: Document, bot: Bot) {
   const id = botDraftId(bot.id, bot.threadId);
   const controller = new AbortController();
-  // A file that is still uploading goes along with its words, so both wait until it is saved.
-  const uploading = () => getDraftAttachments(localStorage, id).some(item => {
-    const phase = item.kind === "upload" && uploadJobs().get(item.id)?.phase;
-    return phase && phase !== "failed" && phase !== "done";
-  });
-  if (uploading()) {
-    const stop = onUploadJobs(() => {
-      if (uploading()) return;
-      stop();
-      moveAttachments(doc, id, bot, controller.signal);
-    });
-    controller.signal.addEventListener("abort", stop);
-  } else moveAttachments(doc, id, bot, controller.signal);
+  moveAttachments(doc, id, bot, controller.signal);
   return () => controller.abort();
 }
 
 function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSignal) {
   const typed = storedDraft(id);
   const saved = getDraftAttachments(localStorage, id);
-  if (!saved.length || mentionPicks(id) || arrived(bot, restoredSendId(id))) return;
+  if (!saved.length || saved.some(item => item.kind === "upload") || mentionPicks(id) || arrived(bot, restoredSendId(id))) return;
 
   const quote = replyQuote(bot);
   const pastes = saved.filter(item => item.kind === "paste");
@@ -171,9 +166,7 @@ function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSigna
       if (nodes.length && !box.editor.commands.insertContentAt({ from: 1, to: 1 }, nodes)) return;
       setDraft(localStorage, id, "");
       discardReplyDraft(id, bot.threadId);
-      // An unfinished upload cannot move yet. It stays where it can still finish.
-      const moved = new Set([...pastes, ...files].map(item => item.id));
-      setDraftAttachments(localStorage, id, saved.filter(item => !moved.has(item.id)));
+      setDraftAttachments(localStorage, id, []);
     }
   });
 }
@@ -261,30 +254,39 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
   const { t } = useI18n();
   const hint = t("composer.placeholderAt", { name: bot.name });
   const attach = t("composer.attach");
+  const requestError = t("errors.request");
+  useLayoutEffect(() => {
+    doc.documentElement.dataset.winkRequestError = requestError;
+  }, [doc, requestError]);
   const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<Menu>();
 
   const { state, dispatch } = useStore();
   const offline = reconnecting(state);
   const sendOffline = useEffectEvent((event: Event, composing: boolean) => {
-    if (!offline) return;
+    const behind = doc.winkSending;
+    if (!offline && !behind) {
+      // Saving the pick and preparing attachments can both outlast the next pick.
+      if (!composing) doc.winkSendModel = bot.pendingModelSelection ?? bot.modelSelection;
+      return;
+    }
     event.stopImmediatePropagation();
     if (composing) return;
     event.preventDefault();
     takeTypedLine(doc, bot, (text, draftId) => {
       let saved = true;
-      dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, keep: { draftId, text, onStorageFailure: () => { saved = false; } } });
+      dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, keep: { draftId, text, behind, onStorageFailure: () => { saved = false; } } });
       return saved;
     });
   });
   useLayoutEffect(() => controls(doc, sendOffline), [doc]);
-  // The page can disable Send when its own stream closes. During the grace
-  // period the window takes the click, even if that stream is already down.
+  // When the previous send or the link is holding the editor, the next
+  // click belongs to the waiting line. Leave Stop and the empty box alone.
   useLayoutEffect(() => {
-    if (!offline) return;
     const form = doc.querySelector("[data-chat-composer-form]");
     if (!form) return;
     function check() {
+      if (!offline && !doc.winkSending) return;
       const button = doc.querySelector<HTMLButtonElement>(submit);
       if (!button?.disabled || !doc.querySelector(editor)?.textContent?.trim()) return;
       button.disabled = false;

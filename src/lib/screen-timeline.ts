@@ -1,6 +1,8 @@
+import { turnMedia, turnWords } from "../../shared/turn-index";
 import { chatMessageId } from "./chat-message-id";
+import type { Turns } from "./turn-index";
 
-type Row = { kind: string; message?: { id: string } };
+type Row = { kind: string; message?: { id: string; role: string; text: string; createdAt: string } };
 const targetOffset = 24;
 type History = {
   hasMoreHistory: boolean;
@@ -43,6 +45,105 @@ function controls(list: HTMLElement) {
 }
 
 export const messageList = (doc: Document) => doc.querySelector<HTMLDivElement>(".messages-timeline-scroll");
+
+// Keep the selected message in place as rows change height or get recycled.
+type Position = { id: string; top: number; rows?: Row[]; match?: number };
+const positions = new WeakMap<HTMLElement, Position>();
+
+export function keepMessage(row: HTMLElement) {
+  const list = row.closest<HTMLElement>(".messages-timeline-scroll");
+  const id = row.dataset.messageId;
+  if (list && id) positions.set(list, { id, top: row.getBoundingClientRect().top - list.getBoundingClientRect().top });
+}
+
+function selectRow(view: Window, select: (item: { rowIndex: number }) => void, rowIndex: number) {
+  // Skip the animation through every intervening screen.
+  const media = view.matchMedia;
+  view.matchMedia = query => media.call(view, query === "(prefers-reduced-motion: reduce)" ? "all" : query);
+  try {
+    select({ rowIndex });
+  } finally {
+    view.matchMedia = media;
+  }
+}
+
+const activeHit = (doc: Document) => doc.defaultView?.CSS.highlights?.get("t3-thread-find-active")?.values().next().value;
+
+function maintainPosition(list: HTMLElement, finding = false) {
+  const doc = list.ownerDocument;
+  const view = doc.defaultView;
+  const position = positions.get(list);
+  if (!view || doc.documentElement.inert || (!position && !finding)) return;
+  const origin = list.getBoundingClientRect().top;
+  // In a long paste the hit can be several screens below the message's top.
+  if (finding || position?.match != null) {
+    const range = activeHit(doc);
+    const row = range?.startContainer.parentElement?.closest<HTMLElement>("[data-message-id]");
+    if (range instanceof view.Range && row?.dataset.messageId && list.contains(row)) {
+      const match = range.getBoundingClientRect().top - origin;
+      const top = row.getBoundingClientRect().top - origin;
+      if (!position && match >= Math.min(96, list.scrollTop) && match < list.clientHeight) {
+        positions.set(list, { id: row.dataset.messageId, top, match, rows: controls(list)?.rows });
+        return;
+      }
+      if (position?.id === row.dataset.messageId && position.match != null) position.top = top + position.match - match;
+    }
+  }
+  if (!position) return;
+  const row = list.querySelector(`[data-message-id="${CSS.escape(position.id)}"]`);
+  if (row) {
+    const delta = row.getBoundingClientRect().top - origin - position.top;
+    if (Math.abs(delta) >= 1) list.scrollTop += delta;
+    return;
+  }
+  const page = controls(list);
+  if (!page || page.rows === position.rows) return;
+  position.rows = page.rows;
+  const index = page.rows.findIndex(row => row.message?.id === position.id);
+  if (index >= 0) selectRow(view, page.select, index);
+}
+
+export function watchPosition(list: HTMLElement) {
+  const doc = list.ownerDocument;
+  const input = new AbortController();
+  let finding = false;
+  let previous: AbstractRange | undefined;
+  function release(event: Event) {
+    positions.delete(list);
+    const view = doc.defaultView!;
+    finding = event.target instanceof view.Element && !!event.target.closest("[data-thread-find-bar]") &&
+      !(event instanceof view.KeyboardEvent && event.key === "Escape");
+    previous = finding ? activeHit(doc) : undefined;
+  }
+  for (const type of ["input", "wink:jump", "pointerdown", "wheel", "touchstart", "keydown"]) {
+    doc.addEventListener(type, release, { capture: true, passive: true, signal: input.signal });
+  }
+  function update() {
+    if (doc.documentElement.inert) {
+      positions.delete(list);
+      finding = false;
+      previous = undefined;
+      return;
+    }
+    // Find can leave the old highlight painted until the next query returns.
+    if (previous && previous === activeHit(doc)) return;
+    previous = undefined;
+    maintainPosition(list, finding);
+    if (positions.has(list)) finding = false;
+  }
+  const resize = new ResizeObserver(update);
+  if (list.firstElementChild) resize.observe(list.firstElementChild);
+  const changes = new MutationObserver(update);
+  changes.observe(list, { subtree: true, childList: true, attributeFilter: ["data-message-id"] });
+  changes.observe(doc.documentElement, { attributeFilter: ["inert"] });
+  list.addEventListener("scroll", update, { passive: true, signal: input.signal });
+  return () => {
+    positions.delete(list);
+    changes.disconnect();
+    resize.disconnect();
+    input.abort();
+  };
+}
 
 export function screenTimeline(list: HTMLElement, threadId: string) {
   const ids = new Map<string, string>();
@@ -97,7 +198,10 @@ export function screenTimeline(list: HTMLElement, threadId: string) {
   }
 
   let frame = 0;
-  const cancel = () => cancelAnimationFrame(frame);
+  function cancel() {
+    cancelAnimationFrame(frame);
+    positions.delete(list);
+  }
   function jump(id: string) {
     cancel();
     const until = performance.now() + 2500;
@@ -117,16 +221,9 @@ export function screenTimeline(list: HTMLElement, threadId: string) {
           frame = requestAnimationFrame(seek);
           return;
         }
-        // The minimap checks this synchronously before scrollToIndex. A rail
-        // jump should skip the animation through every intervening screen.
-        const media = view.matchMedia;
-        view.matchMedia = query => media.call(view, query === "(prefers-reduced-motion: reduce)" ? "all" : query);
-        try {
-          select({ rowIndex: index });
-        } finally {
-          view.matchMedia = media;
-        }
-        if (requested) align(rows[index]!.message!.id);
+        selectRow(view, select, index);
+        positions.set(list, { id: rows[index]!.message!.id, top: targetOffset, rows });
+        maintainPosition(list);
         return;
       }
       if (!history || (!history.hasMoreHistory && !history.gaps?.length) || history.error || performance.now() >= until) return;
@@ -141,25 +238,6 @@ export function screenTimeline(list: HTMLElement, threadId: string) {
       frame = requestAnimationFrame(seek);
     }
     seek();
-  }
-  // The virtual list estimates new row heights until the target is painted.
-  function align(target: string) {
-    const selector = `[data-message-id="${CSS.escape(target)}"]`;
-    let stable = 0;
-    let attempts = 0;
-    function check() {
-      if (list.ownerDocument.documentElement.inert) return;
-      const row = list.querySelector(selector);
-      if (row) {
-        const y = row.getBoundingClientRect().top - list.getBoundingClientRect().top;
-        if (y < 0 || y > 2 * targetOffset) {
-          list.scrollTop += y - targetOffset;
-          stable = 0;
-        } else if (++stable === 6) return;
-      }
-      if (++attempts < 20) frame = requestAnimationFrame(check);
-    }
-    frame = requestAnimationFrame(check);
   }
   function latest() {
     cancel();
@@ -186,6 +264,18 @@ export function screenTimeline(list: HTMLElement, threadId: string) {
     const id = item && page.rows[item.rowIndex]?.message?.id;
     return id && messageId(id);
   }
+  // The mounted page has recent prompts even when the live list ends in tool rows.
+  function preview(): Turns {
+    const result: Turns = { ids: [], at: [], words: [], media: [], first: null, version: 0, seen: { count: 0 }, stale: false };
+    for (const { message } of controls(list)?.rows ?? []) {
+      if (message?.role !== "user") continue;
+      result.ids.push(messageId(message.id));
+      result.at.push(Date.parse(message.createdAt));
+      result.words.push(turnWords(message.text ?? ""));
+      result.media.push(turnMedia(message.text ?? ""));
+    }
+    return result;
+  }
   list.ownerDocument.winkLatest = latest;
-  return { jump, latest, current, messageId, cancel };
+  return { jump, latest, current, messageId, cancel, preview };
 }

@@ -7,6 +7,7 @@ export function chatTyping(doc: Document) {
   const { CSS, Highlight } = view;
   const range = doc.createRange();
   let body: Element | null = null;
+  let messageId: string | undefined;
   let text = "";
   let ramps: StreamRamp[] = [];
   let frame = 0;
@@ -40,15 +41,22 @@ export function chatTyping(doc: Document) {
     const reply = [...doc.querySelectorAll('[data-message-role="assistant"] [data-assistant-citation-source]')].at(-1);
     if (!reply || !(working.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
     const value = reply.textContent ?? "";
-    if (body === reply && text === value) return;
+    const id = reply.closest<HTMLElement>("[data-message-id]")?.dataset.messageId;
+    if (body === reply && messageId === id && text === value) return;
     const now = performance.now();
-    if (body !== reply || !value.startsWith(text)) {
-      // Final Markdown can insert line breaks between paragraphs already on screen.
-      const keep = body === reply ? revealStream(text, ramps, now).shown.length : 0;
-      body = reply;
+    const same = id ? id === messageId : body === reply;
+    if (!same || !value.startsWith(text)) {
+      // The finished Markdown can add paragraph breaks inside text already read.
+      const visible = same ? revealStream(text, ramps, now).shown : "";
+      let keep = visible.replaceAll("\n", "").length;
+      for (let i = 0; i < keep && i < value.length; i++) {
+        if (value[i] === "\n") keep++;
+      }
       ramps = [];
       text = value.slice(0, keep);
     }
+    body = reply;
+    messageId = id;
     const shown = revealStream(text, ramps, now).shown.length;
     ramps = rampStream(ramps, value.length - text.length, value.length - shown, shown, now);
     text = value;

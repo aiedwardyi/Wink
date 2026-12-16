@@ -196,6 +196,7 @@ function showQuestion(row, screen) {
 function presentItem(item, screen) {
   if (!item || typeof item !== "object") return false;
   if (item.type === "user_message") showQuestion(item, screen);
+  if (item.type === "assistant_message") screen?.observeReply?.(item);
   if (item.type === "assistant_message" && typeof item.text === "string") {
     item.text = openPictures(item.text, cwdOf(screen));
   }

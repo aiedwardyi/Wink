@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { IMAGE_MAX_BYTES } from "../attachments.ts";
 import { peerQuestions } from "./peer-questions.mjs";
-import { peerLink } from "./screen-rows.mjs";
+import { linkScreen, peerLink } from "./screen-rows.mjs";
 import { screenFiles } from "./screen-files.mjs";
 import { screenSocket } from "./screen-socket.mjs";
 import { engineAsk, fillTalk, openPictures, presentHistory, presentPacket } from "./screen-talk.mjs";
@@ -34,6 +34,32 @@ function ask(overrides = {}) {
     ...overrides,
   };
 }
+
+test("only a reply with earlier messages keeps its fold when work steps are hidden", () => {
+  const note = { type: "assistant_message", messageId: "one", phase: "commentary", text: "Opening the file.",
+    runId: "first", status: "completed", rootNodeId: "root" };
+  const answer = { ...note, messageId: "two", phase: "final_answer", text: "Done." };
+  const tool = { type: "command_execution", runId: "first", status: "completed" };
+  for (const [items, progress] of [
+    [[note, tool, answer], true],
+    [[tool, answer], false],
+    [[note, note, tool], false],
+    [[{ ...note, delivery: "async" }, answer], false],
+    [[{ ...note, status: "cancelled" }, answer], false],
+    [[{ ...note, runId: "other" }, answer], false],
+  ]) {
+    const page = {};
+    linkScreen(page, new Map());
+    for (const payload of items) {
+      presentPacket({ values: [{ kind: "event", event: { type: "turn-item.updated", payload } }] }, page);
+    }
+    assert.equal(page.links.has("turn-fold:first"), progress);
+    const history = {};
+    linkScreen(history, new Map());
+    presentHistory({ items: items.map(item => ({ item })) }, history);
+    assert.equal(history.links.has("turn-fold:first"), progress);
+  }
+});
 
 function sent(packet) {
   const value = packet.values?.[0] ?? packet.exit?.value;

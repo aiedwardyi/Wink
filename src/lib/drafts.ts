@@ -10,6 +10,7 @@ const ATTACHMENTS_KEY = "omb-draft-attachments";
 const SEND_IDS_KEY = "omb-draft-send-ids";
 const ROOM_HOLDS_KEY = "omb-room-holds";
 export const FAILED_SENDS_KEY = "omb-failed-sends";
+export const SENDING_PREFIX = FAILED_SENDS_KEY + ":";
 const REPLY_DRAFTS_KEY = "omb-reply-drafts";
 // A task can be unmounted and mounted again while its POST is still in
 // flight. Keep the edit generation outside React so a late failure from the
@@ -26,6 +27,7 @@ type DraftRestoreListener = (draft: DraftRestore) => void;
 const restoreListeners = new Map<string, Set<DraftRestoreListener>>();
 export type SavedPictures = { names: string[]; uploaded: boolean; key?: string };
 export interface FailedComposerSend {
+  returned?: boolean;
   savedPictures?: SavedPictures;
   id: string;
   sendId: string;
@@ -42,6 +44,9 @@ export interface FailedComposerSend {
 }
 /** Where an unanswered send goes and the stamps it went with, so sending it again draws it where it was. */
 export interface UnconfirmedSend {
+  behind?: string;
+  headerSelection?: import("../../server/contracts.ts").ModelSelection;
+  folder?: string | null;
   attachments?: Attachment[];
   waiting?: boolean;
   queued?: boolean;
@@ -164,22 +169,30 @@ export function draftPastes(store: Store, id: string): PasteSpan[] {
   return typeof text === "string" && isSpans(draft.pasted) ? draft.pasted.filter(([a, b]) => a >= 0 && a < b && b <= text.length) : [];
 }
 
-export function setDraft(store: Store, id: string, text: string, pasted: PasteSpan[] = []): void {
+export function setDraft(store: Store, id: string, text: string, pasted: PasteSpan[] = []): boolean {
+  if (!store) return false;
   const drafts = read(store, KEY);
   const mentionIds = mentionPicks(id);
   // an emptied composer drops its entry rather than storing "" forever
   if (text) drafts[id] = pasted.length ? { text, mentionIds, pasted } : mentionIds ? { text, mentionIds } : text;
   else delete drafts[id];
   try {
-    store?.setItem(KEY, JSON.stringify(drafts));
+    store.setItem(KEY, JSON.stringify(drafts));
+    return true;
   } catch {
-    /* quota / private mode — the draft just doesn't outlive the mount */
+    return false;
   }
 }
 
 export function getDraftAttachments(store: Store, id: string): Attachment[] {
   const attachments = read(store, ATTACHMENTS_KEY)[id];
   return Array.isArray(attachments) ? attachments.filter(isAttachment).map(restoredAttachment) : [];
+}
+
+const attachmentListeners = new Set<() => void>();
+export function onDraftAttachments(listener: () => void) {
+  attachmentListeners.add(listener);
+  return () => attachmentListeners.delete(listener);
 }
 
 /** False when storage refused the write, so the chips would not outlive a restart. */
@@ -189,6 +202,7 @@ export function setDraftAttachments(store: Store, id: string, attachments: Attac
   else delete drafts[id];
   try {
     store?.setItem(ATTACHMENTS_KEY, JSON.stringify(drafts));
+    queueMicrotask(() => attachmentListeners.forEach(listener => listener()));
     return true;
   } catch {
     /* quota / private mode — attachments remain in component state */
@@ -511,7 +525,7 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
   for (const send of rest) {
     const pasted = send.pasted ?? (send.pastes && composeDraft(send.text, send.attachments, send.pastes).pasted);
-    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds, pasted, savedPictures: send.savedPictures });
+    rememberFailedComposerSend(id, { returned: true, sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds, pasted, savedPictures: send.savedPictures });
   }
 }
 
@@ -598,21 +612,26 @@ export function failedComposerSends(id: string): FailedComposerSend[] {
   return sends;
 }
 
-/** Holds a send from its POST until the PC answers. The page's own error handling covers a live page;
- * this copy is for a page the phone throws away first. */
+// A write or receipt for one message must never replace a different window's
+// send. Preserve the original position across upload and queue receipts.
 export function keepUnconfirmedSend(id: string, input: FailedComposerSendInput & { sending: UnconfirmedSend }): boolean {
   const store = getStore();
-  const all = read(store, FAILED_SENDS_KEY);
-  const sends = storedSends(all, id);
-  const existing = sends.find(send => send.sending && send.sendId === input.sendId);
-  if (existing) Object.assign(existing, input);
-  else sends.push({ ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` });
-  return writeSends(store, all, id, sends);
+  if (!store) return false;
+  const key = SENDING_PREFIX + input.sendId;
+  const position = read(store, key).position ?? (performance.timeOrigin + performance.now());
+  try {
+    store.setItem(key, JSON.stringify({ draftId: id, position, send: { ...input, id: input.sendId } }));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** The PC answered, or the live page put the send back itself. */
 export function confirmUnconfirmedSend(id: string, sendId: string): void {
   const store = getStore();
+  store?.removeItem(SENDING_PREFIX + sendId);
+  // A previous version could have left this row beside failed drafts.
   const all = read(store, FAILED_SENDS_KEY);
   const sends = storedSends(all, id);
   const rest = sends.filter((send) => !(send.sending && send.sendId === sendId));
@@ -621,10 +640,25 @@ export function confirmUnconfirmedSend(id: string, sendId: string): void {
 
 /** Every send a gone page left unanswered, with its draft. */
 export function unconfirmedSends(): { draftId: string; send: FailedComposerSend & { sending: UnconfirmedSend } }[] {
-  const all = read(getStore(), FAILED_SENDS_KEY);
-  return Object.keys(all).flatMap((draftId) =>
-    storedSends(all, draftId).flatMap((send) => (send.sending ? [{ draftId, send: { ...send, sending: send.sending } }] : [])),
-  );
+  const store = getStore();
+  if (!store) return [];
+  const all = read(store, FAILED_SENDS_KEY);
+  const rows = new Map<string, { draftId: string; send: FailedComposerSend & { sending: UnconfirmedSend }; position: number }>();
+  for (const draftId of Object.keys(all)) {
+    for (const send of storedSends(all, draftId)) {
+      if (send.sending) rows.set(send.sendId, { draftId, send: { ...send, sending: send.sending }, position: rows.size });
+    }
+  }
+  for (let i = 0; i < store.length; i++) {
+    const key = store.key(i);
+    if (!key?.startsWith(SENDING_PREFIX)) continue;
+    const { draftId, send, position } = read(store, key);
+    if (typeof draftId === "string" && typeof position === "number" && isFailedSend(send) && send.sending) {
+      rows.set(send.sendId, { draftId, position, send: { ...send, sending: send.sending } });
+    }
+  }
+  return [...rows.values()].sort((a, b) => a.position - b.position || a.send.sendId.localeCompare(b.send.sendId))
+    .map(({ draftId, send }) => ({ draftId, send }));
 }
 
 export function rememberFailedComposerSend(
@@ -705,7 +739,7 @@ export function useFailedComposerSends(id: string, messages: readonly { role: st
 
 // Reaching for localStorage is itself a failure point: on an origin with
 // storage blocked the getter throws, and `typeof` doesn't shield it.
-function getStore(): Store {
+function getStore(): Storage | undefined {
   try {
     return typeof localStorage === "undefined" ? undefined : localStorage;
   } catch {

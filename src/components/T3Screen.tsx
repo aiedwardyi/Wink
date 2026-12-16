@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentProps } from "react";
 import { usageAccount } from "@/lib/accounts";
 import { request } from "@/lib/api-request";
 import { BOTTOM_FOLLOW_THRESHOLD } from "@/lib/bottom-follow";
@@ -32,7 +32,8 @@ import { ChatAgenticMode, ChatUsage, ChatView } from "./ChatView";
 import { reconnecting } from "@/state/waiting-sends";
 import { forgetPictures } from "@/lib/waiting-pictures";
 import { useReconnectGrace } from "./ReconnectingCue";
-import { botDraftId, getDraftAttachments, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
+import { botDraftId, getDraftAttachments, onDraftAttachments, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
+import { onUploadJobs } from "@/lib/big-upload";
 import { ChatUnavailable } from "./HelperChat";
 import { T3StartScreen } from "./T3StartScreen";
 import { hasRichDraft, ScreenComposer, takeTypedLine } from "./ScreenComposer";
@@ -79,6 +80,12 @@ export default function T3Screen(props: Props) {
       return current && <Thread key={threadId} {...props} bot={current} active={active} backdrop={!!scene || arcade || silk} loaded={loaded} sceneSend={sceneSend} />;
     })}
   </main>;
+}
+
+function watchFiles(notify: () => void) {
+  const stopJobs = onUploadJobs(notify);
+  const stopDrafts = onDraftAttachments(notify);
+  return () => { stopJobs(); stopDrafts(); };
 }
 
 function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & {
@@ -237,23 +244,25 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
 
   const offline = reconnecting(state);
   const expired = useReconnectGrace(offline) && !(doc && hasRichDraft(doc));
+  // Hand off before mounting the saved box. If storage is full the page
+  // remains the only copy, so leave it editable through reconnect.
+  const [moved, setMoved] = useState(false);
+  useLayoutEffect(() => {
+    setMoved(doc && expired && active ? takeTypedLine(doc, bot) !== false : false);
+  }, [doc, expired, active, bot.id, bot.threadId]);
   const waiting = state.acceptedSends[bot.threadId]?.some(send => send.waiting);
-  // The embedded editor cannot retry a refused upload from the local outbox.
+  // Only the saved composer can retry a file or keep returned lines separate.
   const draftId = botDraftId(bot.id, bot.threadId);
   const [restores, setRestores] = useState(0);
   useLayoutEffect(() => subscribeToDraftRestores(draftId, () => setRestores(n => n + 1)), [draftId]);
   const failedSends = useFailedComposerSends(draftId, bot.messages, forgetPictures);
-  const returnedPicture = useMemo(() => getDraftAttachments(localStorage, draftId).some(a => a.kind === "upload" && a.localPicture),
-    [draftId, waiting, failedSends, restores]);
-  const shown = active && ready && !expired && !waiting && !returnedPicture && !failedSends.some(send => send.savedPictures);
+  const unfinished = useSyncExternalStore(watchFiles, () => getDraftAttachments(localStorage, draftId).some(a => a.kind === "upload"));
+  const shown = active && ready && !(expired && moved) && !waiting && !unfinished && !failedSends.some(send => send.returned || send.savedPictures);
   useEffect(() => {
     if (!shown || !bot.hasMore) return;
     void request(`/api/t3/bots/${bot.id}/prewarm?history=${encodeURIComponent(bot.threadId)}`, { method: "POST" }).catch(() => {});
   }, [shown, bot.hasMore, bot.id, bot.threadId]);
   const wasOffline = useRef(offline);
-  useEffect(() => {
-    if (doc && expired && active) takeTypedLine(doc, bot);
-  }, [doc, expired, active, bot.id, bot.threadId]);
   useEffect(() => {
     if (wasOffline.current && state.connected && (!screen || failed)) setRetry(n => n + 1);
     wasOffline.current = offline;

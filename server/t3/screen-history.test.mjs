@@ -7,6 +7,24 @@ const row = (id, text = id) => ({ id, text, at: 1, role: "bot", kind: "text" });
 const native = id => row(createHash("sha256").update(JSON.stringify(["chat", id])).digest("hex"), id);
 const entry = (id, position) => ({ position, item: { messageId: id, text: id, type: "assistant_message" } });
 
+test("the oldest mark uses the completed history read with its original ordinals", async () => {
+  const past = Array.from({ length: 90 }, (_, i) => row("old" + i));
+  const recent = Array.from({ length: 64 }, (_, i) => row("new" + i));
+  const older = Object.assign(past.toReversed().values(), {
+    end: 1540, position: id => +id.slice(3) * 10 + (id.startsWith("new") ? 901 : 1),
+    window() { assert.fail("reopened a completed history"); },
+  });
+  const history = screenHistory("chat", recent, recent, older);
+  const frame = { kind: "snapshot", projection: {}, snapshotSequence: 1 };
+  history.prepend(frame);
+  await history.warm();
+  const first = await history.page(new URLSearchParams({ cursor: frame.historyCursor, throughEntryId: "saved-old0" }));
+  assert.equal(first.items.length, 44);
+  assert.equal(first.items[0].item.messageId, "saved-old0");
+  assert.equal(first.items.at(-1).position, 430);
+  assert.equal(first.hasMoreHistory, false);
+});
+
 test("a distant jump reads one bounded window and can continue on both sides without crossing the gap", async () => {
   const all = Array.from({ length: 50_000 }, (_, n) => row("word" + n));
   const history = screenHistory("chat", all);

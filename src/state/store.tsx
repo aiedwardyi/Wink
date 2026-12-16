@@ -1611,9 +1611,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const threadId = action.threadId ?? (action.type === "send"
           ? stateRef.current.bots.find(bot => bot.id === action.botId)
           : stateRef.current.groups.find(group => group.id === action.groupId))?.threadId;
-        const wait = reconnecting(stateRef.current) || !!action.keep.pictures || !!action.keep.savedPictures ||
+        const wait = !!action.keep.behind || reconnecting(stateRef.current) || !!action.keep.savedPictures ||
           refreshWaiting(waitingRef.current).some(row => row.send.threadId === threadId);
-        if (keepSend({ ...action, threadId }, wait, setWaiting, showError)) return;
+        const bot = wait && action.type === "send" ? stateRef.current.bots.find(row => row.id === action.botId) : undefined;
+        const pinned = bot?.tasks?.find(task => task.threadId === threadId)?.cwd;
+        const folder = bot && (pinned === undefined ? bot.cwd ?? bot.rememberedProjectCwd ?? null : pinned);
+        const keep = bot && newChat ? { ...action.keep, headerSelection: shownModelSelection(bot) } : action.keep;
+        if (keepSend({ ...action, keep, threadId }, wait, setWaiting, showError, folder)) return;
       }
       const botBeforeUpdate =
         action.type === "updateBot"
@@ -1733,6 +1737,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           postingBotSends.current.set(sendId, pending);
           let retainDraft = false;
           let queued = false;
+          let folderChanged = false;
           const putBack = () => returnSendsToComposer(botDraftId(action.botId, threadId!), threadId!, [
             { ...(takeQueuedDraft(sendId) ?? { text: action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
           ]);
@@ -1750,6 +1755,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               signal: keep?.signal,
               body: JSON.stringify({
                 text: action.text,
+                waitingFolder: keep?.folder,
+                headerSelection: keep?.headerSelection,
                 call: newChat && action.callId ? { id: action.callId, sameBot: true } : undefined,
                 replyToId: action.replyToId,
                 threadId,
@@ -1774,6 +1781,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               if (body?.message && typeof body.threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
+              } else if (body?.folderChanged && keep?.onPosted) {
+                folderChanged = true;
               } else if (body?.unsent) {
                 // It was stopped before it started, here or in another window. Only this one still has its words.
                 if (typeof threadId === "string" && (keep || pending.stop)) putBack();
@@ -1856,7 +1865,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               action.onError?.();
             })
             .finally(() => {
-              if (keep?.onPosted) keep.onPosted(retry, queued);
+              if (keep?.onPosted) keep.onPosted(retry, queued, folderChanged);
               else if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
               if (postingBotSends.current.get(sendId) !== pending) return;
               postingBotSends.current.delete(sendId);

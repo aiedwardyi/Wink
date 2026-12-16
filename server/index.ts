@@ -9639,6 +9639,7 @@ function syncedPicture(name: string) {
 const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   chatRuntime() && process.env.WINK_T3 !== "0" ? (await import("./t3/app.mjs")).createApp({
   prepared: preparedChat,
+  workspace: ensureWorkspace,
   root: DATA_DIR,
   media: { save: saveUpload, picture: syncedPicture },
   record: {
@@ -9800,6 +9801,7 @@ const botChatRoutes = createBotChatRoutes({
 });
 const threadRoutes = createThreadRoutes({
   previewReaction: t3?.react,
+  prepareHistory: t3?.prepareHistory,
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
   cfg,
   threadSyncGate,
