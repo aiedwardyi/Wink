@@ -58,3 +58,13 @@ it("answers a bot's web_read through the real gate with the page, not 401", asyn
   const result = await webRead({ url: "https://example.com/" }, api, async () => ({}));
   expect(JSON.parse(result.text)).toMatchObject({ status: "ok", route: "fetch", text: "Example Domain" });
 });
+
+it("hands the connected apps and computer tools the bot's own token, which cannot open an app route", () => {
+  const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const handed = [...index.matchAll(/^\s+(?:commsToken|token|OMB_COMMS_TOKEN): (.+),$/gm)].map((m) => m[1]).filter((value) => /comms/i.test(value!));
+  expect(handed).toEqual(Array(4).fill("commsCallers.token(botId, threadId)"));
+  const connector = readFileSync(new URL("./connector-proxy.ts", import.meta.url), "utf8");
+  for (const [path] of connector.matchAll(/\/api\/internal\/[\w/-]+/g)) expect(botRoute(path, "b1"), path).toBe(true);
+  for (const path of ["/api/internal/connectors/mcp", "/api/internal/computer-control"]) expect(botRoute(path, "b1"), path).toBe(true);
+  for (const path of ["/api/bots/b1/map/raw", "/api/bots/b2/map/raw", "/api/bots/b1/messages"]) expect(botRoute(path, "b1"), path).toBe(false);
+});

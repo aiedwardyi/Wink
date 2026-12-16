@@ -10,6 +10,7 @@ import Markdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Extension } from "mdast-util-from-markdown";
 import { Check, Copy, PanelRight } from "lucide-react";
+import { OpeningMarkdown, FileBadge, highlightPageCode, MarkdownTable, PageCode } from "./OpeningMarkdown";
 import { LinkedFolderLink } from "./LinkedFolderLink";
 import { FileMenu, type FileMenuAt } from "./MediaMenu";
 import { ImportProviderButtons } from "./ImportProviderButtons";
@@ -259,24 +260,27 @@ const MarkdownBlock = memo(function MarkdownBlock({ text, components }: { text: 
 
 function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: string; importOffer?: boolean }) {
   const streaming = useContext(StreamingContext);
-  const [html, setHtml] = useState<string | null>(() => (streaming ? null : highlightCache.get(highlightKey(code, lang)) ?? null));
+  const opening = useContext(OpeningMarkdown) && !importOffer;
+  const theme = opening && getComputedStyle(document.documentElement).colorScheme === "light" ? "light" : "dark";
+  const key = highlightKey(code, opening ? theme + ":" + lang : lang);
+  const [html, setHtml] = useState<string | null>(() => (streaming ? null : highlightCache.get(key) ?? null));
   const highlighted = useMemo(() => ({ __html: html ?? "" }), [html]);
   const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    const key = highlightKey(code, lang);
     const cached = highlightCache.get(key);
     if (cached) return setHtml(cached);
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const highlight = () => {
-      import("shiki")
+      const result = opening ? highlightPageCode(code, lang, theme) : import("shiki")
         .then((shiki) =>
           shiki.codeToHtml(code, {
             lang: lang || "text",
             theme: "github-dark-default",
           }),
-        )
+        );
+      result
         .then((out) => {
           if (highlightCache.size >= CACHE_MAX) {
             const first = highlightCache.keys().next().value;
@@ -303,13 +307,14 @@ function CodeBlock({ code, lang, importOffer = false }: { code: string; lang: st
       alive = false;
       if (timer !== undefined) clearTimeout(timer);
     };
-  }, [code, lang, streaming]);
+  }, [code, lang, streaming, opening, key, theme]);
 
   const copy = () => {
     void navigator.clipboard?.writeText(code);
     setCopied(true);
     setTimeout(() => setCopied(false), 1200);
   };
+  if (opening) return <PageCode code={code} lang={lang} html={highlighted} copy={copy} copied={copied} />;
   const tall = code.split("\n").length > TALL_CODE_LINES;
 
   return (
@@ -392,6 +397,7 @@ const FILE_LINK_MESSAGES = new Map<string, MessageKey>([
 // modifier click. The shell decides whether to open or only reveal the file.
 function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, pictureSrc, children }: { filePath: string; base?: string; threadId?: string; card?: boolean; inline?: boolean; pictured?: boolean; pictureSrc?: string; children?: ReactNode }) {
   const { t } = useI18n();
+  const opening = useContext(OpeningMarkdown);
   const [reason, setReason] = useState("");
   const [onPc, setOnPc] = useState("");
   const [menuAt, setMenuAt] = useState<FileMenuAt | null>(null);
@@ -459,7 +465,7 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, pic
 
   return (
     <>
-      {playing ? <InlineAudio src={playing} autoPlay /> : card && threadId && !inline ? <ShowCard threadId={threadId} path={filePath} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(threadId, hands)} /> : <button
+      {playing ? <InlineAudio src={playing} autoPlay /> : card && threadId && !inline && !opening ? <ShowCard threadId={threadId} path={filePath} pictureSrc={pictureSrc} bare={pictured} onOpen={(hands) => void tap(threadId, hands)} /> : <button
         ref={ref}
         type="button"
         onClick={(event) => {
@@ -468,10 +474,9 @@ function DesktopFileLink({ filePath, base, threadId, card, inline, pictured, pic
         }}
         onContextMenu={menu}
         title={filePath}
-        data-file-link
-        className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent"
+        data-file-link className={opening ? "chat-markdown-file-link" : "break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent"}
       >
-        {children}
+        {opening && <FileBadge path={filePath} />}{children}
       </button>}
       <FileMenu at={menuAt} path={filePath} base={base} src={pictureSrc} onOpen={() => void open()} onError={setReason} onClose={() => setMenuAt(null)} />
       {onPc
@@ -495,6 +500,7 @@ function PhoneFile({
   children?: ReactNode;
 }) {
   const { t } = useI18n();
+  const opening = useContext(OpeningMarkdown);
   const viewer = useMediaViewer();
   const src = linkedFileSrc(threadId, filePath);
   const open = fileOpen(filePath);
@@ -566,8 +572,8 @@ function PhoneFile({
   if (phase !== "local") {
     return (
       <>
-        <button type="button" onClick={() => setAsked(true)} title={filePath} className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
-          {children}
+        <button type="button" onClick={() => setAsked(true)} title={filePath} data-file-link className={opening ? "chat-markdown-file-link" : "break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent"}>
+          {opening && <FileBadge path={filePath} />}{children}
         </button>
         {asked && <span className="ml-1.5 text-[12px] text-ink-secondary">{t(phase === "offline" ? "chat.fileLink.pcOffline" : phase === "missing" ? "chat.fileLink.missing" : "chat.fileLink.checking")}</span>}
       </>
@@ -578,10 +584,10 @@ function PhoneFile({
   }
   if (open === "audio") return <InlineAudio src={src} />;
   if (open === "video") return <PhoneVideo src={src} />;
-  if (!inline && (showKind(filePath) || cardFile(filePath))) return <ShowCard threadId={threadId} path={filePath} bare={pictured} />;
+  if (!opening && !inline && (showKind(filePath) || cardFile(filePath))) return <ShowCard threadId={threadId} path={filePath} bare={pictured} />;
   return (
-    <button type="button" onClick={(event) => { const opener = event.currentTarget; openFile({ threadId, path: filePath }, { view: viewer ? (media) => viewer.open(media, opener) : undefined }); }} title={filePath} data-file-link className="break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent">
-      {children}
+    <button type="button" onClick={(event) => { const opener = event.currentTarget; openFile({ threadId, path: filePath }, { view: viewer ? (media) => viewer.open(media, opener) : undefined }); }} title={filePath} data-file-link className={opening ? "chat-markdown-file-link" : "break-words text-left text-accent underline decoration-accent/40 hover:decoration-accent"}>
+      {opening && <FileBadge path={filePath} />}{children}
     </button>
   );
 }
@@ -838,13 +844,7 @@ function ChatMarkdownComponent({
         </a>
       );
     },
-    table({ children }: { children?: ReactNode }) {
-      return (
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-[13.5px]">{children}</table>
-        </div>
-      );
-    },
+    table: MarkdownTable,
     th({ children }: { children?: ReactNode }) {
       return (
         <th className="border-b border-hairline/40 px-2 py-1.5 text-left font-semibold">{children}</th>

@@ -26,7 +26,7 @@ function headerBlock(source: string, startMarker: string, endMarker: string): st
   return source.slice(start, end);
 }
 
-const chatHeader = headerBlock(chatView, "{/* Header */}", "{findOpen &&");
+const chatHeader = headerBlock(chatView, "{!openingPage && <div", "{findOpen &&");
 
 describe("QA 17 one Bot-details header entry", () => {
   it("does not render usage or working-folder chips in the ChatView header", () => {

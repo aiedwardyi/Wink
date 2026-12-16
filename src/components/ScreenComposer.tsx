@@ -41,6 +41,7 @@ export type Editor = HTMLElement & {
     };
     commands: {
       clearContent?(): boolean;
+      setTextSelection?(range: { from: number; to: number }): boolean;
       deleteRange(range: { from: number; to: number }): boolean;
       insertContentAt(range: { from: number; to: number }, nodes: object[]): boolean;
     };
@@ -280,8 +281,9 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
   const sendOffline = useEffectEvent((event: Event, composing: boolean) => {
     const behind = earlierPageCommands(bot.id, bot.threadId);
     if (!offline && !behind) {
-      // Saving the pick and preparing attachments can both outlast the next pick.
-      if (!composing) doc.winkSendModel = bot.pendingModelSelection ?? bot.modelSelection;
+      // Saving the pick and preparing attachments can both outlast the next pick. The page also
+      // sends on an Enter that just ended a syllable, so no press may leave an older pick behind.
+      doc.winkSendModel = bot.pendingModelSelection ?? bot.modelSelection;
       return;
     }
     event.stopImmediatePropagation();

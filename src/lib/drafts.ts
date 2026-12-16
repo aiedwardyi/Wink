@@ -655,7 +655,7 @@ export function useFailedComposerSends(id: string, messages: readonly { role: st
 export function useDraft(id: string, legacyId?: string): [string, (next: string, marks?: PasteSpan[]) => void, () => PasteSpan[]] {
   const store = getStore();
   const [text, setText] = useState(() => {
-    const current = getDraft(store, id);
+    const current = getDraft(store, id) || takePageDraft(store, id);
     if (current || !legacyId) return current;
     const legacy = getDraft(store, legacyId);
     if (!legacy) return "";
@@ -669,6 +669,7 @@ export function useDraft(id: string, legacyId?: string): [string, (next: string,
       pastes.current = marks ?? [];
       setText(next);
       setDraft(store, id, next, pastes.current);
+      if (!next) cleared.forEach(notify => notify(id));
     },
     [store, id],
   );
@@ -684,6 +685,49 @@ export function useDraft(id: string, legacyId?: string): [string, (next: string,
     return unsubscribe;
   }, [id, store]);
   return [text, set, currentPastes];
+}
+
+const cleared = new Set<(id: string) => void>();
+
+export function onDraftCleared(id: string, ready: () => void) {
+  const notify = (key: string) => { if (key === id) ready(); };
+  cleared.add(notify);
+  return () => cleared.delete(notify);
+}
+
+const openPages = new Set<string>();
+const pageDrafts = "t3code:composer-drafts:v1";
+const pageKey = (id: string) => "wink:page-draft:" + id;
+
+/** Remember only the address of this chat's autosave. */
+export function linkPageDraft(id: string, doc: Document, threadId: string) {
+  const key = doc.location.pathname.split("/")[1] + ":" + threadId;
+  try {
+    localStorage.setItem(pageKey(id), key);
+  } catch { /* The page can still open without storage. */ }
+  openPages.add(id);
+  return () => { openPages.delete(id); };
+}
+
+// The first box can take plain text. Leave chips and their captions together on the page.
+function takePageDraft(store: Store, id: string) {
+  // During a reconnect the live editor can be ahead of its autosave.
+  if (!store || !id.startsWith("bot:") || openPages.has(id)) return "";
+  try {
+    const key = store.getItem(pageKey(id));
+    if (!key) return "";
+    const saved = JSON.parse(store.getItem(pageDrafts) ?? "null");
+    const draft = saved?.version === 9 && saved.state?.draftsByThreadKey?.[key];
+    const text = draft?.prompt;
+    if (typeof text !== "string" || !text || text.includes("](") ||
+        Object.entries(draft).some(([k, v]) => k !== "prompt" && !(Array.isArray(v) && !v.length)) ||
+        getDraftAttachments(store, id).length || !setDraft(store, id, text)) return "";
+    delete saved.state.draftsByThreadKey[key];
+    store.setItem(pageDrafts, JSON.stringify(saved));
+    return text;
+  } catch {
+    return getDraft(store, id);
+  }
 }
 
 /** A conversation's complete composer draft. Attachment storage is separate

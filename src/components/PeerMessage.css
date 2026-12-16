@@ -32,7 +32,12 @@
     word-break: break-word;
   }
 
-  .chat-markdown img { border-radius: var(--wink-radius-lg, var(--radius-lg, 8px)); }
+  .chat-markdown:has(img) { max-width: 30rem; }
+  .chat-markdown img {
+    border-radius: var(--wink-radius-lg, var(--radius-lg, 8px));
+    max-width: min(100%, 30rem) !important;
+    max-height: 30rem !important;
+  }
 
   .chat-markdown > blockquote {
     border-left: 2px solid var(--color-hairline);
@@ -76,7 +81,15 @@ div[data-wink-reactions] {
     @media (width < 40rem) { margin-inline: -8px; }
 
     .chat-markdown > div:has([data-image-caption]) { gap: 0.625rem; }
-    .chat-markdown [data-image-caption] { max-width: 100%; padding: 0; font: inherit; color: inherit; background: transparent; }
+    .chat-markdown [data-image-caption] {
+      background: transparent;
+      width: 100%;
+      max-width: 100%;
+      padding: 0;
+      font: inherit;
+      color: inherit;
+    }
+    .chat-markdown button:has(> img) { max-height: 30rem !important; max-width: 100% !important; }
   }
 
   [data-orbit-message="user"] [data-wink-reactions] {
@@ -109,5 +122,5 @@ div[data-wink-reactions] {
   line-height: 1.625;
   font-variant-numeric: tabular-nums;
   color: var(--color-ink-secondary);
-  &:hover { color: var(--color-ink); }
+  @media (hover: hover) { &:hover { color: var(--color-ink); } }
 }

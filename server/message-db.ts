@@ -289,23 +289,32 @@ export function threadPageBeforeOn(handle: DatabaseSync, threadId: string, befor
   return { messages: rows.reverse().map(rowToMessage), options: [], activeLeafId: null };
 }
 
+/** An odd row must not hide the chat around it: one without a time borrows it from the row before, and what followed an unusable row follows the row before that. */
+function usableRows(all: Message[]): Message[] {
+  const usable = (row: Message) => typeof row?.id === "string" && typeof row.role === "string" && typeof row.kind === "string" &&
+    (row.text == null || typeof row.text === "string");
+  const lost = new Set(all.filter((row) => !usable(row)).map((row) => row?.id));
+  let at = 0;
+  let last: string | null = null;
+  return all.filter(usable).map((row) => {
+    const time = Number(row.at ?? NaN);
+    if (Number.isFinite(time)) at = time;
+    const parentId = row.parentId && lost.has(row.parentId) ? last : row.parentId;
+    last = row.id;
+    return redactToolMessage({ ...row, at, ...(parentId === undefined ? {} : { parentId }) });
+  });
+}
+
 function importLegacy(threadId: string, legacyFile: string, mode: "read" | "append"): ThreadRows {
   let messages: Message[];
   let activeLeafId: string | null = null;
   try {
     const raw: Message[] | ThreadRows = JSON.parse(readFileSync(legacyFile, "utf8"));
-    if (Array.isArray(raw)) messages = raw; // pre-branching flat file
-    else {
-      if (!Array.isArray(raw?.messages)) throw new Error("Invalid chat history.");
-      messages = raw.messages;
-      activeLeafId = raw.activeLeafId ?? null;
-    }
-    if (activeLeafId !== null && typeof activeLeafId !== "string") throw new Error("Invalid chat history.");
-    messages = messages.map((row) => {
-      if (typeof row?.id !== "string" || !Number.isFinite(row.at) || typeof row.role !== "string" ||
-          typeof row.kind !== "string" || (row.text != null && typeof row.text !== "string")) throw new Error("Invalid chat history.");
-      return redactToolMessage(row);
-    });
+    const rows = Array.isArray(raw) ? raw : raw?.messages; // a pre-branching file is a flat list
+    if (!Array.isArray(rows)) throw new Error("Invalid chat history.");
+    messages = usableRows(rows);
+    if (rows.length && !messages.length) throw new Error("Invalid chat history.");
+    if (!Array.isArray(raw) && messages.some((row) => row.id === raw.activeLeafId)) activeLeafId = raw.activeLeafId;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (mode === "append" && (code === "EBUSY" || code === "EPERM" || code === "EACCES")) {

@@ -1742,6 +1742,42 @@ it("keeps the saved chat usable while the page request and frame load, then hand
   }
 });
 
+it("gives a page its 30 seconds only while the window is shown", async () => {
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  const chat = await renderScreen();
+  try {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const frame = chat.frame()!;
+    await loadPage(frame, "native", true, false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(90_000); });
+    expect(chat.frame()).toBe(frame);
+    hidden.mockReturnValue(false);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(29_999); });
+    expect(chat.frame()).toBe(frame);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(chat.frame()).toBeNull();
+  } finally {
+    hidden.mockRestore();
+    await chat.unmount();
+  }
+});
+
+it("remembers the model on screen for an Enter that just ended a syllable", async () => {
+  const chat = await renderScreen();
+  try {
+    const doc = await loadPage(chat.frame()!);
+    const editor = doc.querySelector("textarea")!;
+    const enter = () => act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    await enter();
+    const picked = { instanceId: "codex", model: "gpt-5.4" };
+    await chat.render({ ...bot, modelSelection: picked });
+    for (const type of ["compositionstart", "compositionend"]) editor.dispatchEvent(new Event(type, { bubbles: true }));
+    await enter();
+    expect(doc.winkSendModel).toEqual(picked);
+  } finally { await chat.unmount(); }
+});
+
 it("keeps the saved rows visible while the page measures a transparent timeline", async () => {
   const chat = await renderScreen(undefined, { ...bot, messages: [{ id: "earlier", role: "bot", kind: "text", at: 1, text: "Here" }] });
   try {

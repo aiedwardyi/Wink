@@ -113,8 +113,8 @@ export class GithubReader {
     const login = actor.parse((await this.page("user")).body).login.toLowerCase();
     const isSelf = (user?: z.infer<typeof actor> | null) => user?.login.toLowerCase() === login;
     const privateRepo = z.object({ private: z.boolean() }).parse((await this.page(base)).body).private;
-    const allowed = (row: z.infer<typeof author>) => row.user && !isSelf(row.user) &&
-      (privateRepo || writers.has(row.author_association ?? ""));
+    const trusted = (row: z.infer<typeof author>) => isSelf(row.user) || (row.user && (privateRepo || writers.has(row.author_association ?? "")));
+    const allowed = (row: z.infer<typeof author>) => !isSelf(row.user) && trusted(row);
     const pulls = await this.list(base + "/pulls?state=all&sort=updated&direction=desc", pull, undefined,
       pr => Date.parse(pr.updated_at) < since);
     const byNumber = new Map(pulls.map(pr => [pr.number, pr]));
@@ -134,7 +134,9 @@ export class GithubReader {
       const add = (event: Watch["event"], id: string, at: number, extra: Record<string, unknown> = {}) => {
         if (!(at > since)) return;
         const data = JSON.stringify({
-          event, url: `https://github.com/${repo}/pull/${number}`, title: pr.title.slice(0, 500), ...extra,
+          event, url: `https://github.com/${repo}/pull/${number}`,
+          // A trusted person can comment on an outsider's pull request.
+          title: trusted(pr) ? pr.title.slice(0, 500) : undefined, ...extra,
         });
         result.push({ event, id: repo + "/" + number + "/" + id, at, data: redactSecretsInText(data) });
       };

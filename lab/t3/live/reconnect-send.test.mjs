@@ -143,6 +143,121 @@ async function setup(t, { hasTouch = false, services, savedId } = {}) {
   return { page, chat, posts, uploads, errors, link, open: (query = "") => page.goto(origin + "/check" + query) };
 }
 
+async function holdPage(page) {
+  const gate = Promise.withResolvers();
+  await page.route("**/api/t3/screen?*", async route => {
+    await gate.promise;
+    await route.continue();
+  });
+  return gate.resolve;
+}
+
+test("opening a chat keeps editing its saved draft and sends the visible line once", { timeout: 120000 }, async t => {
+  const { chat, page, open, errors } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const editor = page.frameLocator("iframe[data-t3-screen]").getByTestId("composer-editor");
+  await editor.waitFor({ timeout: 45000 });
+  await editor.fill("existing page draft");
+  await page.waitForFunction(() => localStorage.getItem("t3code:composer-drafts:v1")?.includes("existing page draft"));
+  const release = await holdPage(page);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const box = page.locator("[data-orbit-composer]");
+  const first = await box.inputValue();
+  await box.fill("my new draft");
+  release();
+  await editor.waitFor({ timeout: 45000 });
+  const visible = await editor.textContent();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector("iframe")?.contentDocument?.querySelector('[data-message-role="user"]'));
+  await chat.until(async () => (await chat.starts()).length, "sent");
+  await chat.idle("one");
+  const sent = (await chat.starts()).map(row => row.text);
+  await page.reload();
+  await editor.waitFor({ timeout: 45000 });
+  assert.deepEqual({ first, visible, sent, after: await editor.textContent(), errors },
+    { first: "existing page draft", visible: "my new draft", sent: ["my new draft"], after: "", errors: [] });
+});
+
+test("opening a chat leaves a picture with its caption until the new line is sent", { timeout: 120000 }, async t => {
+  const { chat, page, open, errors } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const frame = page.frameLocator("iframe[data-t3-screen]");
+  const editor = frame.getByTestId("composer-editor");
+  await editor.waitFor({ timeout: 45000 });
+  await editor.fill("earlier caption");
+  await editor.evaluate(box => {
+    const clipboardData = new DataTransfer();
+    clipboardData.items.add(new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0))], "photo.png", { type: "image/png" }));
+    box.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  });
+  const picture = frame.locator("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]").first();
+  await picture.waitFor();
+  await page.waitForFunction(() => localStorage.getItem("t3code:composer-drafts:v1")?.includes("photo.png"));
+  const release = await holdPage(page);
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const box = page.locator("[data-orbit-composer]");
+  assert.equal(await box.inputValue(), "");
+  await box.fill("new line");
+  release();
+  await picture.waitFor({ state: "attached", timeout: 45000 });
+  assert.equal(await box.inputValue(), "new line");
+  await page.keyboard.press("Enter");
+  await picture.waitFor();
+  await chat.until(async () => (await chat.starts()).length, "new line");
+  await chat.idle("one");
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["new line"]);
+  assert.match(await editor.textContent(), /^earlier caption.*photo\.png/);
+  assert.deepEqual(errors, []);
+});
+
+test("opening a chat keeps both selection directions and a caret in the middle", { timeout: 120000 }, async t => {
+  const { page, open } = await setup(t, { hasTouch: true });
+  const editor = page.frameLocator("iframe[data-t3-screen]").getByTestId("composer-editor");
+  const box = page.locator("[data-orbit-composer]");
+  for (const [direction, start, end, expected] of [
+    ["backward", 7, 13, "please save these drafts"],
+    ["forward", 7, 13, "please save these drafts"],
+    ["none", 7, 7, "please savedelete these drafts"],
+  ]) {
+    await page.setViewportSize(direction === "forward" ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+    const release = await holdPage(page);
+    await open();
+    await box.fill("please delete these drafts");
+    await box.evaluate((input, range) => input.setSelectionRange(...range), [start, end, direction]);
+    release();
+    await editor.waitFor({ timeout: 45000 });
+    const range = await editor.evaluate(box => {
+      const { anchor, head } = box.editor.state.selection;
+      return [anchor, head];
+    });
+    await page.keyboard.insertText("save");
+    assert.equal(await editor.textContent(), expected);
+    assert.deepEqual(range, direction === "backward" ? [end + 1, start + 1] : [start + 1, end + 1]);
+  }
+});
+
+test("opening a chat lets the keyboard finish a Korean syllable before changing editors", { timeout: 120000 }, async t => {
+  const { page, open, errors } = await setup(t);
+  const session = await page.context().newCDPSession(page);
+  const release = await holdPage(page);
+  await open();
+  const editor = page.frameLocator("iframe[data-t3-screen]").getByTestId("composer-editor");
+  const box = page.locator("[data-orbit-composer]");
+  await box.fill("한");
+  await session.send("Input.imeSetComposition", { text: "그", selectionStart: 1, selectionEnd: 1 });
+  release();
+  await editor.waitFor({ state: "attached", timeout: 45000 });
+  assert.equal(await box.inputValue(), "한그");
+  await session.send("Input.imeSetComposition", { text: "글", selectionStart: 1, selectionEnd: 1 });
+  await session.send("Input.insertText", { text: "글" });
+  await editor.waitFor();
+  await page.keyboard.insertText("!");
+  assert.equal(await editor.textContent(), "한글!");
+  assert.deepEqual(errors, []);
+});
+
 test("brief link loss keeps the page steady unless the person sends", { timeout: 120000 }, async t => {
   const { chat, page, open, posts, errors, link } = await setup(t);
   await chat.follow("one");

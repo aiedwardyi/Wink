@@ -4,13 +4,30 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 
 ## [1.0.340] - 2026-12-16
 
+### Added
+- Drag a file from Folders into the message box. On a phone, tap Add to chat.
+- Edit and save files in the Code tab. Wink asks before an unsaved change is lost.
+- Press Alt+` on Windows, pick a spot in any window and ask the open bot about it.
+- A bot can start by itself when a pull request opens or changes.
+- Activity also shows the days before you installed Wink.
+
 ### Changed
+- Every message gets its own answer. Messages sent while a bot works wait in line, each with the model you picked for it.
+- Chats open on the latest messages right away, and the timeline jumps to any message in a very long chat.
+- Alarm results and limits are part of the conversation and no longer cover it.
+- After you edit a message, the chat goes on from there and the bot keeps its memory.
 - Agentic Mode says in the chat when it needs an answer or a sign-in from you, with a badge and an alert, and goes on by itself afterwards. A reply that failed gets another try.
 
 ### Fixed
+- A message or picture goes out once, in order, and is not lost when the connection drops or the window closes. One that cannot go out comes back to you.
 - Sending in a very long chat no longer stops the whole app for a moment.
+- Opening a side pane, zooming and opening a dialog are faster in long chats.
+- Finished text stays on the screen while a bot goes on writing.
 - The first Enter sends right after an answer, and when you come back to the window. The message could stay in the box with "Not connected".
 - A chat opens when its AI app starts slowly, and when you sign in to another one while Wink is open. It could stay closed until a restart, and one slow app kept every chat waiting.
+- Messages between bots keep one look while the chat opens.
+- Mac: AI apps install inside Wink.
+- Korean wording in chats.
 
 ## [1.0.339] - 2026-12-16
 

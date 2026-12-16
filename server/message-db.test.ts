@@ -144,6 +144,16 @@ describe("message-db", () => {
     expect(imported.activeLeafId).toBeNull(); // Store derives the tail
   });
 
+  it("keeps an old chat whole around its odd rows", () => {
+    const rows = [msg("a", "one", { at: 1, parentId: null }), { ...msg("b", "two", { parentId: "a" }), at: "1700000000000" },
+      { id: "odd", at: 3, parentId: "b", text: {} }, { ...msg("c", "three", { parentId: "odd" }), at: undefined }, null];
+    writeFileSync(legacy("odd"), JSON.stringify({ activeLeafId: "c", messages: rows }));
+    const { messages, activeLeafId } = readThread("odd", legacy("odd"));
+    expect(messages.map(({ id, at, parentId }) => [id, at, parentId])).toEqual([["a", 1, null], ["b", 1_700_000_000_000, "a"], ["c", 1_700_000_000_000, "b"]]);
+    expect(activeLeafId).toBe("c");
+    expect(existsSync(`${legacy("odd")}.imported`)).toBe(true);
+  });
+
   it("migrates known legacy transcripts at Store startup so search sees unopened tasks", () => {
     const initial = new Store(selection);
     const bot = initial.createBot({}, { seedMessages: false });

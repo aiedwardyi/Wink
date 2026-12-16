@@ -34,11 +34,11 @@ import { ChatAgenticMode, ChatUsage, ChatView } from "./ChatView";
 import { reconnecting } from "@/state/waiting-sends";
 import { forgetPictures } from "@/lib/waiting-pictures";
 import { useReconnectGrace } from "./ReconnectingCue";
-import { botDraftId, getDraftAttachments, onDraftAttachments, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
+import { botDraftId, draftRevision, getDraftAttachments, linkPageDraft, onDraftAttachments, onDraftCleared, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
 import { onUploadJobs } from "@/lib/big-upload";
 import { ChatUnavailable } from "./HelperChat";
 import { T3StartScreen } from "./T3StartScreen";
-import { hasRichDraft, ScreenComposer, takeTypedLine } from "./ScreenComposer";
+import { hasRichDraft, ScreenComposer, takeTypedLine, type Editor } from "./ScreenComposer";
 import { MediaViewer } from "./MediaViewer";
 import { ModelPicker } from "./ModelPicker";
 import { PromptBanner } from "./PromptBanner";
@@ -100,10 +100,16 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   if (!active && video) setVideo(undefined);
   const [ready, setReady] = useState(false);
   const saved = useRef<HTMLDivElement>(null);
-  const resumeTyping = useRef(false);
+  const draftId = botDraftId(bot.id, bot.threadId);
+  const openingRevision = useRef(draftRevision(draftId));
+  const resumeTyping = useRef<{ from: number; to: number } | null>(null);
+  const [composing, setComposing] = useState(false);
   const pageSlot = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  useLayoutEffect(() => {
+    if (doc && screen) return linkPageDraft(draftId, doc, screen.threadId);
+  }, [draftId, doc, screen]);
   useLayoutEffect(() => {
     if (!doc) return;
     const reload = () => setRetry(n => n + 1);
@@ -209,7 +215,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [doc, screen, messages]);
 
   useLayoutEffect(() => {
-    if (!doc || ready) return;
+    if (!doc || ready || composing) return;
     const current = saved.current;
     // Account for any banner between the shared header and the saved list
     // when measuring the last card.
@@ -221,12 +227,18 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     const observer = new MutationObserver(check);
     let layout = 0;
     let measured = false;
-    // A valid shell can fire load even when the entry module failed.
-    const timeout = window.setTimeout(() => {
-      if (check()) return;
-      setDoc(undefined);
-      setFailed(true);
-    }, 30_000);
+    let stopWaiting: (() => void) | undefined;
+    // A valid shell can fire load even when the entry module failed. A hidden
+    // window paints no rows, so the page gets its 30 seconds once it is shown.
+    let timeout = 0;
+    function giveTime() {
+      window.clearTimeout(timeout);
+      if (!document.hidden) timeout = window.setTimeout(() => {
+        if (check()) return;
+        setDoc(undefined);
+        setFailed(true);
+      }, 30_000);
+    }
     function check() {
       // The editor can arrive before the last receipt. Let the page measure
       // the card at the end of the list before replacing the saved conversation.
@@ -256,7 +268,10 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
         }
       }
       // A message can paint before the editor. Keep the focused box until its replacement exists.
-      const typing = !!saved.current?.querySelector("[data-orbit-composer]:focus");
+      const input = current?.querySelector<HTMLTextAreaElement>("[data-orbit-composer]");
+      const typing = input?.matches(":focus") ?? false;
+      const editing = typing || draftRevision(draftId) !== openingRevision.current;
+      const box = doc?.querySelector<Editor>('[data-testid="composer-editor"]');
       const row = doc?.querySelector<HTMLElement>('[data-message-role], [data-timeline-row-kind="sent-message"]');
       const alert = doc?.querySelector('[role="alert"]');
       // The editor can mount while the transcript is still loading.
@@ -264,6 +279,14 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
           doc?.querySelector('[data-workspace-area="conversation"], .messages-timeline-scroll') &&
           !doc.querySelector('[data-slot="empty"]')) return false;
       if (doc && row && !alert) {
+        // The page reserves space with an invisible code block or a picture
+        // status until its renderer replaces it. Keep the actual content visible.
+        if (current && doc.defaultView) {
+          for (const pending of doc.querySelectorAll('.chat-markdown-codeblock pre[aria-hidden="true"], .chat-markdown [role="status"][data-markdown-copy^="!["]')) {
+            const box = pending.getBoundingClientRect();
+            if (box.bottom > 0 && box.top < doc.defaultView.innerHeight) return false;
+          }
+        }
         preparePeers(doc);
         // The timeline measures its rows at zero opacity before it paints them.
         for (let parent: HTMLElement | null = row; parent; parent = parent.parentElement) {
@@ -272,7 +295,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
           return false;
         }
       }
-      if (alert || doc?.querySelector('[data-testid="composer-editor"]') || (!typing && row)) {
+      if (alert || box || (!editing && row)) {
         window.clearTimeout(timeout);
         observer.disconnect();
         // Let the reader finish in the saved transcript. The new timeline
@@ -288,7 +311,18 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
           const list = current.querySelector<HTMLElement>("[data-orbit-transcript]");
           if (list && list.scrollHeight - list.scrollTop - list.clientHeight >= BOTTOM_FOLLOW_THRESHOLD) return true;
         }
-        resumeTyping.current = typing;
+        // An occupied page keeps its own draft. Finish this line in the box that owns it.
+        if (input?.value && doc && box?.editor && (hasRichDraft(doc) || (editing && !box.editor.isEmpty))) {
+          stopWaiting ??= onDraftCleared(draftId, check);
+          return true;
+        }
+        if (typing && input) {
+          // The first text position is one past the opening paragraph.
+          const start = input.selectionStart + 1;
+          const end = input.selectionEnd + 1;
+          resumeTyping.current = input.selectionDirection === "backward"
+            ? { from: end, to: start } : { from: start, to: end };
+        }
         setReady(true);
         return true;
       }
@@ -297,16 +331,20 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     observer.observe(doc.body, { subtree: true, childList: true });
     current?.addEventListener("scroll", check, true);
     if (current) document.addEventListener("selectionchange", check);
+    document.addEventListener("visibilitychange", giveTime);
+    giveTime();
     check();
     return () => {
       if (slot) slot.style.removeProperty("margin-top");
+      stopWaiting?.();
       cancelAnimationFrame(layout);
       current?.removeEventListener("scroll", check, true);
       document.removeEventListener("selectionchange", check);
+      document.removeEventListener("visibilitychange", giveTime);
       window.clearTimeout(timeout);
       observer.disconnect();
     };
-  }, [active, doc, ready, lastCard]);
+  }, [active, doc, ready, lastCard, draftId, composing]);
 
   useEffect(() => {
     if (ready || failed || screen === null) loaded(bot.threadId);
@@ -322,7 +360,6 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [doc, expired, active, bot.id, bot.threadId]);
   const waiting = state.acceptedSends[bot.threadId]?.some(send => send.waiting);
   // Only the saved composer can retry a file or keep returned lines separate.
-  const draftId = botDraftId(bot.id, bot.threadId);
   const [restores, setRestores] = useState(0);
   useLayoutEffect(() => subscribeToDraftRestores(draftId, () => setRestores(n => n + 1)), [draftId]);
   useLayoutEffect(() => {
@@ -353,10 +390,22 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (!doc) return;
     doc.documentElement.inert = !shown;
     if (!shown || !resumeTyping.current) return;
-    resumeTyping.current = false;
+    const range = resumeTyping.current;
+    resumeTyping.current = null;
     if (props.hidden || props.focusComposerBlocked) return;
     doc.querySelector<HTMLButtonElement>("button[data-chat-composer-transition-prompt]")?.click();
-    doc.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.focus({ preventScroll: true });
+    const box = doc.querySelector<Editor>('[data-testid="composer-editor"]');
+    if (!box) return;
+    box.focus({ preventScroll: true });
+    const select = () => box.editor?.commands.setTextSelection?.(range);
+    if (doc.activeElement === box) {
+      select();
+      return;
+    }
+    // The phone expands the box first and moves the caret to the end on focus.
+    const expanded = () => queueMicrotask(() => { if (doc.activeElement === box) select(); });
+    box.addEventListener("focus", expanded, { once: true });
+    return () => box.removeEventListener("focus", expanded);
   }, [doc, shown, props.hidden, props.focusComposerBlocked]);
 
   const style = useReplyStyle();
@@ -380,6 +429,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
       {shown && <ChatFramePin bot={bot} doc={doc} screenThreadId={screen?.threadId} />}
     </div>}
     {active && !shown && <div ref={saved}
+      onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)} onBlur={() => setComposing(false)}
       className={`col-start-1 flex min-h-0 min-w-0 flex-col ${openingPage ? "row-start-2 row-span-2" : "row-start-1 row-span-3"}`}>
       {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
       <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} openingPage={openingPage} needsConnection={!offline && screen === null && needsSignIn} /></div>

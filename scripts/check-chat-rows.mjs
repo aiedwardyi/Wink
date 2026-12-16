@@ -47,14 +47,23 @@ const steps = [
   { role: "bot", kind: "text", text: "The menu is ready." },
 ];
 
+const reply = text => [{ role: "user", kind: "text", text: "Show the menu." }, { role: "bot", kind: "text", text }];
+const rich = {
+  code: reply('Here it is.\n\n```ts\nconst menu = ["Pancakes", "Waffles"]\n```'),
+  table: reply("| Day | Opens |\n| --- | --- |\n| Weekdays | 9 am |\n| Saturday | 10 am |"),
+  file: reply("Open [menu.ts](C:/sample/menu.ts) to edit the menu."),
+  picture: [reply("")[0], { kind: "screen", role: "bot", image: "menu.png", shown: true, text: "The breakfast menu" }, reply("Here it is.")[1]],
+};
+const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAAAwUlEQVR42u3cMQ0AMAgAQbR0qgx8YKH+19ZDN8glr4BbgVg7NbgwAsACLMACLMACLMCABViABViABViAAQuwAAuwAAuwAAswYHUHrnM1OMCABViABViABViAAQuwAAuwAAuwAAMWYAEWYAEWYAEWYMBqD2z33+mKAAuwAAuwAAswYAEWYAEWYAEWYMACLMACLMACLMACDFiA5eO7nK4IsAALMGABFmABFmABFmDAAizAAizAAizAAgxYgAVYgAVYnz2gdkg5DMIO4AAAAABJRU5ErkJggg==", "base64");
+
 function example(bot, messages, threadId) {
   const start = Date.now() - 10_000;
   const rows = messages.map((row, i) => ({ ...row, id: "row" + i, parentId: i ? "row" + (i - 1) : null, at: start + i * 1000 }));
   const snapshot = { kind: "snapshot", projection: {}, snapshotSequence: 1 };
   const links = [];
   // A completed ask is a tool item on the page. Let the normal presenter turn it into a sent message.
-  const entries = rows.filter(row => row.kind === "text" || row.comm?.peer === "message" || messages === steps);
-  screenHistory(threadId, entries.map(row => row.kind === "text" ? row :
+  const entries = rows.filter(row => row.kind === "text" || row.kind === "screen" || row.comm?.peer === "message" || messages === steps);
+  screenHistory(threadId, entries.map(row => row.kind !== "activity" ? row :
     { ...row, kind: "screen", shown: true, image: "placeholder.png" })).prepend(snapshot);
   if (messages === steps) {
     const [start, work] = snapshot.projection.visibleTurnItems;
@@ -108,6 +117,20 @@ function measure() {
   }
   const work = root.querySelector('[data-timeline-row-kind="turn-fold"] button');
   if (work) record("work", work, work.innerText);
+  const list = root.querySelector(frame ? ".messages-timeline-scroll" : "[data-orbit-transcript]");
+  const parts = [
+    ["code", "pre"], ["badge", ".chat-markdown-codeblock-header [data-pierre-icon]"],
+    ["wrap", ".chat-markdown-codeblock-header [aria-pressed]"], ["copy", ".chat-markdown-codeblock-header button:last-child"],
+    ["table", "table"], ["copy table", "[data-table-copy], .chat-markdown [data-slot=menu-trigger]"],
+    ["file", "[data-file-link], a[data-spoken-file]"], ["icon", "[data-file-link] svg, a[data-spoken-file] svg"],
+    ["picture", '[data-timeline-row-kind="sent-message"] img'],
+    ["caption", '[data-image-caption], [data-timeline-row-kind="sent-message"] p:has(img) + p'],
+  ];
+  for (const [kind, target] of parts) {
+    const el = list?.querySelector(target);
+    if (el && root.defaultView.getComputedStyle(el).visibility !== "hidden") record(kind, el, el.innerText || el.dataset.pierreIcon || "");
+  }
+  for (const token of list?.querySelectorAll("pre.diffs .line > span") ?? []) record("syntax", token, token.textContent);
   return boxes;
 }
 
@@ -126,6 +149,7 @@ async function compare(bot, messages, { width, locale, light, solo }) {
       const target = new URL(route.request().url());
       if (target.origin !== url) return route.abort();
       const requestHeaders = { ...route.request().headers(), Authorization: headers.Authorization };
+      if (target.pathname.endsWith("/menu.png")) return route.fulfill({ contentType: "image/png", body: picture });
       if (messages === steps && target.pathname === "/api/config" && route.request().method() === "GET") {
         const json = await api("/api/config");
         json.features = { ...json.features, showToolCalls: true };
@@ -170,13 +194,19 @@ async function compare(bot, messages, { width, locale, light, solo }) {
       await option.click();
     }
     await page.waitForSelector('[data-mid="row0"], [data-mid="row1"]', { state: "attached" });
+    if (messages === rich.code) {
+      assert.match((await page.evaluate(measure)).find(row => row.kind === "code")?.words ?? "", /const menu/);
+      await page.waitForSelector("[data-saved-chat] pre.diffs .line > span");
+    }
     const saved = await page.evaluate(measure);
     resume();
     await page.waitForFunction(id => document.querySelector('iframe:not(.invisible)[data-t3-screen="' + id + '"]')
       ?.contentDocument.querySelector("[data-message-role]"), bot.id);
     const live = await page.evaluate(measure);
-    const label = [messages === steps ? "work" : bot.name, width, locale, light ? "light" : "dark", solo ? "solo" : "peers"].join(" ");
+    const exampleName = Object.keys(rich).find(key => rich[key] === messages);
+    const label = [exampleName ?? (messages === steps ? "work" : bot.name), width, locale, light ? "light" : "dark", solo ? "solo" : "peers"].join(" ");
     assert.ok(live.length >= (messages === outgoing ? 7 : 5), label);
+    if (exampleName && !live.some(row => row.kind === exampleName)) failures.push({ label, missing: exampleName });
     if (messages === steps) assert.equal(live.find(row => row.kind === "work")?.words, locale === "en" ? "Worked for 1s" : "1초 동안 작업함");
     assert.match(live[2].words, locale === "en" ? /or @ a bot/ : /@로 봇/);
     if (live.length !== saved.length) failures.push({ label, saved, live });
@@ -198,8 +228,10 @@ try {
     await compare(sender, outgoing, options);
     await compare(recipient, incoming, { ...options, solo: true });
     await compare(recipient, steps, options);
+    if (locale === "en") for (const rows of Object.values(rich)) await compare(recipient, rows, options);
   }
-  assert.deepEqual(failures, []);
+  for (const fail of failures) console.log(JSON.stringify(fail));
+  assert.equal(failures.length, 0);
 } finally {
   await browser.close();
 }

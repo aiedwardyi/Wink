@@ -947,6 +947,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const botId = url.searchParams.get("botId") ?? "";
       const bot = store.bot(botId);
       if (!bot) return json(res, 404, { error: "no such bot" });
+      const source = deps.resolveCommsCaller?.(req.headers.authorization);
+      if (source && source.botId !== botId) return json(res, 403, { error: "this computer belongs to another bot" });
       if (method === "GET") {
         const snapshot = computerControl.snapshot(botId);
         return json(res, 200, { held: snapshot.held, helpOpen: snapshot.helpReason !== null });
@@ -977,7 +979,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         ? [...new Set<string>(body.slugs.map((slug: unknown) => String(slug).toLowerCase()).filter((slug: string) => CONNECTOR_SLUG.test(slug)))]
         : [];
       const owner = connectorThread(botId, threadId);
-      if (!owner) return json(res, 403, { error: "conversation does not belong to this bot" });
+      if (!owner || tokenMismatch(deps.resolveCommsCaller?.(req.headers.authorization), botId, threadId)) return json(res, 403, { error: "conversation does not belong to this bot" });
       if (!/^[\w-]{8,100}$/.test(resumeKey)) return json(res, 400, { error: "invalid resume key" });
       if (!slugs.length || slugs.length > 12) return json(res, 400, { error: "one to twelve valid apps are required" });
       if (!composio.configured(cfg) || owner.bot.composio === false) {

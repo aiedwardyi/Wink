@@ -54,6 +54,7 @@ import { useNoReply } from "@/lib/no-reply";
 import { useNoReplySwitch } from "@/lib/no-reply-switch";
 import { hydrationTurnThread, turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import { useLiveReply, useThreadTurn } from "@/lib/thread-stream";
+import { OpeningMarkdown } from "./OpeningMarkdown";
 import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
 import { ImportMemoryCard, useImportOffer } from "./ImportMemoryCard";
 import { OptionCard, shouldHideOnboardingCard } from "./OptionCard";
@@ -773,7 +774,7 @@ const MessagesList = memo(function MessagesList({
   const dockTarget = dock ? items.findLast((item, i) => rows[i].visible && item.kind === "message" && item.message.role === "bot" && item.message.kind === "text" && !isVoiceLine(item.message)) : undefined;
   const slots = new Set<string>();
   return (
-    <>
+    <OpeningMarkdown.Provider value={openingPage}>
       <ChatStart bot={bot} transcript={transcript} emptyIntroRef={emptyIntroRef} />
       {items.map((item, i) => {
         const { visible, newDay } = rows[i];
@@ -942,7 +943,7 @@ const MessagesList = memo(function MessagesList({
           </div>
         );
       }).toSpliced(whatsNewAfter + 1, 0, whatsNewAfter < 0 ? null : <WhatsNewSlot key="whats-new" hidden={hidden} />)}
-    </>
+    </OpeningMarkdown.Provider>
   );
 });
 

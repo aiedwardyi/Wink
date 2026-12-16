@@ -892,7 +892,7 @@ function terminalIntegration(botId: string, threadId: string) {
 function connectedAppsIntegration(botId: string, threadId: string) {
   return composio.mcpIntegration(cfg, {
     harnessUrl: `http://127.0.0.1:${PORT}`,
-    commsToken: COMMS_TOKEN,
+    commsToken: commsCallers.token(botId, threadId),
     botId,
     threadId,
   });
@@ -907,10 +907,10 @@ const computerControl = new ComputerControl((botId, snapshot) => {
 });
 
 /** The loopback endpoint a bot's computer proxy polls before acting. */
-function controlIntegration(botId: string) {
+function controlIntegration(botId: string, threadId: string) {
   return {
     url: `http://127.0.0.1:${PORT}/api/internal/computer-control?botId=${encodeURIComponent(botId)}`,
-    token: COMMS_TOKEN,
+    token: commsCallers.token(botId, threadId),
   };
 }
 
@@ -7067,7 +7067,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         } else if (localVm.runtime) {
           integrations.localComputer = containerComputerMcp(
             localVm.runtime,
-            controlIntegration(bot.id),
+            controlIntegration(bot.id, threadId),
             localVmTarget,
           );
           computerKind = "vm";
@@ -7102,7 +7102,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           if (remote?.ready && remote.sshAlias) {
             const targetCfg = { ...cfg, vps: { sshAlias: remote.sshAlias } };
             const vpsMcp = vps.vpsComputerMcp(targetCfg, bot.id, remote.container_id ?? undefined);
-            const vpsControl = controlIntegration(bot.id);
+            const vpsControl = controlIntegration(bot.id, threadId);
             integrations.localComputer = {
               ...vpsMcp,
               env: { ...vpsMcp.env, OMB_CONTROL_URL: vpsControl.url, OMB_CONTROL_TOKEN: vpsControl.token },
@@ -7152,7 +7152,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
               kind: "box",
               boxId: b.id,
               token: cfg.box!.token!,
-              control: controlIntegration(bot.id),
+              control: controlIntegration(bot.id, threadId),
             };
             computerKind = "box";
           }

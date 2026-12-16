@@ -39,12 +39,6 @@
   display: none;
 }
 
-/* The image's percentage limit is ignored when the bubble measures its content.
-   Apply the same cap to the picture and its caption together. */
-[data-timeline-row-kind="sent-message"] .chat-markdown:has(> p:first-child > img:only-child) {
-  max-width: 30rem;
-}
-
 [data-message-role] > div > .tabular-nums {
   position: absolute;
   bottom: 0;
@@ -75,27 +69,14 @@ html:not([data-terminal-chat]) [data-message-role="assistant"] .chat-markdown {
 
 [data-message-role] .chat-markdown a { color: var(--color-accent-text); }
 [data-message-role="user"] .chat-markdown a { color: inherit; }
-[data-message-role] .chat-markdown table { width: 100%; font-size: 13.5px; border-collapse: collapse; }
-[data-message-role] .chat-markdown :is(td, th) { padding: 6px 8px; text-align: left; }
 .chat-markdown blockquote {
   padding-left: 12px;
   color: var(--color-ink-secondary);
   border-left: 2px solid var(--color-hairline);
 }
-.chat-markdown :is(pre, code) { font: 13px/1.625 var(--font-mono); }
-/* The highlighter's dim punctuation loses contrast on dark code backgrounds. */
-.dark .chat-markdown pre.diffs .line > span[style*="#636363" i] {
-  color: var(--color-ink-secondary) !important;
-}
 .chat-markdown :not(pre) > code {
   padding: 1px 4px;
   border: 0;
-  background: var(--color-inset);
-  color: var(--color-ink);
-}
-.chat-markdown .chat-markdown-codeblock {
-  border: 1px solid color-mix(in srgb, var(--color-hairline) 40%, transparent);
-  border-radius: var(--radius-lg, 8px);
   background: var(--color-inset);
   color: var(--color-ink);
 }
