@@ -10,10 +10,22 @@ OpenMausBot was relicensed from the MIT License to the Apache License,
 Version 2.0, with the consent of all contributors whose copyright was
 incorporated before the transition.
 
-Worker state precedence adapted from T3 Code v0.1.16
-apps/server/src/mcp/OrchestratorMcpService.ts
-Provider update flow adapted from T3 Code v0.1.16
+T3 Code
 https://github.com/pingdotgg/t3code/tree/v0.1.16
+
+From version 1.0.336, the Windows and Apple silicon builds of Wink include
+T3 Code v0.1.16, which runs the one-to-one bot chats. The code that connects
+it to Wink is in server/t3 and lab/t3.
+
+These parts of Wink are adapted from T3 Code:
+- engine contracts, registry, event bus and drivers, in server/contracts.ts,
+  server/harness and server/drivers
+- worker state precedence, from apps/server/src/mcp/OrchestratorMcpService.ts
+- the provider update flow, in server/provider-updates.ts
+- the code and file panes, in src/components/ChatRightPanel.tsx,
+  FileExplorerPane.tsx and StyledDiffCodeView.tsx
+- the Meta icon, in src/components/ProviderIcons.tsx
+- the star prompt, in src/lib/star-prompt.ts
 
 MIT License
 
