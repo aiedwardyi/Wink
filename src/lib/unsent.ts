@@ -260,8 +260,17 @@ export function earlierPageCommands(botId: string, chatId: string) {
 
 const receipts = new Set<() => void>();
 
-export function retirePageCommand(store: Storage, key: string) {
-  store.removeItem(key);
+export function retirePageCommand(store: Storage, key: string, keepDraft = false) {
+  if (keepDraft) {
+    // The editor may have no room for a second entry. Shrink the command
+    // in its own slot so it can be recovered but cannot run or block a send.
+    const row = pageDraft.safeParse(read(store, key)).data;
+    if (row?.payload.type !== "message.dispatch") return;
+    const { threadId, messageId, text, attachments } = row.payload;
+    const payload = { type: "draft", threadId, messageId, text, attachments };
+    try { store.setItem(key, JSON.stringify({ at: row.at, chatId: row.chatId, payload })); }
+    catch { return; } // Even overwriting is blocked. Keep the original.
+  } else store.removeItem(key);
   // A version change reconciled here produces no storage event in this window.
   for (const notify of receipts) notify();
 }

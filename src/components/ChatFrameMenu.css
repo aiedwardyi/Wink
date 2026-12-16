@@ -29,23 +29,6 @@
 [data-message-versions] button { cursor: pointer; padding: 2px; }
 [data-message-versions] button:disabled { cursor: default; opacity: 0.3; }
 
-[data-wink-reactions] button {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border-radius: 9999px;
-  border: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
-  background: var(--muted);
-  color: var(--foreground);
-  padding: 4px 8px;
-  cursor: pointer;
-}
-
-[data-wink-reactions] button[class*="border-accent"] {
-  border-color: color-mix(in srgb, var(--primary) 50%, transparent);
-  background: color-mix(in srgb, var(--primary) 15%, var(--card));
-}
-
 /* The frame has its own utility sheet. Use the same dimensions and palette as the chat. */
 [data-message-hover-actions] {
   position: absolute;

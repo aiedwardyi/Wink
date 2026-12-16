@@ -17,7 +17,7 @@ import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { helperLinks } from "@/lib/helper-links";
 import type { PreviewImage } from "@/lib/media-viewer";
-import { chatScreen, collectDrafts, mountScreen, screenReactions, setWorkSteps, stayInThread, themeScreen } from "@/lib/t3-screen";
+import { chatScreen, collectDrafts, mountScreen, setWorkSteps, stayInThread, themeScreen } from "@/lib/t3-screen";
 import { useDevicePixelRatio } from "@/lib/use-device-pixel-ratio";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useStore, visibleMessages } from "@/state/store";
@@ -210,9 +210,6 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   const messages = visibleMessages(bot);
   const last = messages.at(-1);
   const lastCard = last && transcriptCard(last) ? last.id : undefined;
-  useLayoutEffect(() => {
-    if (doc && screen) return screenReactions(doc, screen.threadId, messages);
-  }, [doc, screen, messages]);
 
   useLayoutEffect(() => {
     if (!doc || ready || composing) return;

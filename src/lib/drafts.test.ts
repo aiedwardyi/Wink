@@ -54,6 +54,66 @@ it("checks only older versions of this chat and keeps the command if draft stora
   expect(localStorage.getItem(other)).not.toBeNull();
 });
 
+it("keeps missing files available to pick again and finishes the other receipts", async () => {
+  const drafts = await page();
+  const { earlierPageCommands, waitForPageCommands } = await import("./unsent");
+  const id = "bot:b:t1";
+  const keys = ["lost", "received", "valid"].map((text, i) => {
+    const key = "wink.unanswered:/api/t3/screen/b/earlier:" + text;
+    const attachments = (i === 0 ? ["missing", "broken"] : [text]).map(id => ({
+      id, name: id + ".png", sizeBytes: 42, mimeType: "image/png",
+    }));
+    const payload = { type: "message.dispatch", threadId: "earlier", messageId: text, commandId: text, text, attachments };
+    localStorage.setItem(key, JSON.stringify({ chatId: "t1", at: i, payload }));
+    return key;
+  });
+  const resume = vi.fn();
+  const stop = waitForPageCommands(keys, resume);
+  const collect = () => drafts.restorePageDrafts("b", "t1", "current", async () => [
+    { received: false, files: [null, "no usable file tag"] },
+    { received: true },
+    { received: false, files: ['<attached-image path="C:/data/good.png" />'] },
+  ]);
+  try { await collect(); } finally { stop?.(); }
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(earlierPageCommands("b", "t1")).toBeUndefined();
+  expect(keys.map(key => localStorage.getItem(key))).toEqual([null, null, null]);
+  await collect();
+  const again = await page();
+  expect(again.storedDraft(id)).toBe("lost\n\nvalid");
+  expect(again.getDraftAttachments(localStorage, id)).toMatchObject([
+    { id: "missing", name: "missing.png", size: 42, kind: "upload", state: "repick" },
+    { id: "broken", name: "broken.png", size: 42, kind: "upload", state: "repick" },
+    { id: "valid", kind: "image", path: "C:/data/good.png" },
+  ]);
+});
+
+it("releases the next message even when the recovered draft only fits in its original slot", async () => {
+  const drafts = await page();
+  const { waitForPageCommands } = await import("./unsent");
+  const key = "wink.unanswered:/api/t3/screen/b/old:c";
+  const payload = { type: "message.dispatch", commandId: "c", threadId: "old", messageId: "m", text: "words" };
+  const store = localStorage;
+  store.setItem(key, JSON.stringify({ chatId: "t1", at: 1, payload }));
+  vi.stubGlobal("localStorage", {
+    getItem: store.getItem.bind(store), removeItem: store.removeItem.bind(store),
+    key: store.key.bind(store), length: store.length,
+    setItem(k: string, value: string) {
+      if (value.length > (store.getItem(k)?.length ?? 0)) throw new Error("full");
+      store.setItem(k, value);
+    },
+  });
+  const resume = vi.fn();
+  const stop = waitForPageCommands(key, resume);
+  const collect = () => drafts.restorePageDrafts("b", "t1", "current", async () => [{ received: false }]);
+  try { await collect(); } finally { stop?.(); vi.unstubAllGlobals(); }
+  expect(resume).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(store.getItem(key)!).payload).toMatchObject({ type: "draft", text: "words" });
+  await collect();
+  expect(drafts.storedDraft("bot:b:t1")).toBe("words");
+  expect(store.getItem(key)).toBeNull();
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();

@@ -9,6 +9,7 @@ import { home } from "../../../server/testing/node-home.ts";
 import { removeTestData } from "../../../server/testing/test-home.ts";
 import { closeMessageDb } from "../../../server/message-db.ts";
 import { Store } from "../../../server/store.ts";
+import { chatFolder, history } from "../../../server/t3/history.ts";
 import { scratch } from "../runtime/release.mjs";
 import { openFixture } from "./app-fixture.mjs";
 
@@ -1247,6 +1248,48 @@ test("a later Enter on a disconnected page waits for the cut command", { timeout
   assert.deepEqual((await chat.starts()).map(row => row.text), ["original command", "next line"]);
 });
 
+for (const locks of [true, false]) test("an already open window takes over the cut command when the sender closes" +
+  (locks ? "" : " without browser locks"), { timeout: 90000 }, async t => {
+  const { chat, page, open } = await setup(t);
+  await chat.follow("one");
+  if (!locks) await page.context().addInitScript(() => Object.defineProperty(navigator, "locks", { value: undefined }));
+  await open();
+  const first = embeddedBox(page);
+  await first.waitFor({ timeout: 60000 });
+  const peer = await page.context().newPage();
+  const origin = new URL(page.url()).origin;
+  await peer.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
+  await peer.goto(page.url());
+  await embeddedBox(peer).waitFor({ timeout: 60000 });
+  const cut = Promise.withResolvers();
+  const attempts = [];
+  await page.route("**/send", route => {
+    const command = route.request().postDataJSON().data.map(raw => JSON.parse(raw)).find(row => row.payload?.type === "message.dispatch");
+    if (!command) return route.continue();
+    cut.resolve(command.payload);
+    return route.abort();
+  });
+  peer.on("request", req => {
+    if (req.url().endsWith("/send")) for (const raw of req.postDataJSON().data) {
+      const { payload } = JSON.parse(raw);
+      if (payload?.type === "message.dispatch") attempts.push(payload);
+    }
+  });
+  await first.fill("A from the closed window");
+  await first.press("Enter");
+  const original = await cut.promise;
+  await first.fill("B next");
+  await first.press("Enter");
+  await peer.waitForFunction(() => window.rows().some(row => row.text === "B next" && row.sending.behind));
+  assert.deepEqual(attempts, []);
+  await page.close();
+  await chat.until(async () => (await chat.starts()).length >= 2, "both messages without reloading", 10000);
+  await chat.idle("one");
+  assert.deepEqual(attempts, [original]);
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["A from the closed window", "B next"]);
+  await peer.waitForFunction(() => !window.waiting() && !Object.keys(localStorage).some(key => key.startsWith("wink.unanswered:")));
+});
+
 for (const where of ["first box", "second window", "first box with a refusal"]) {
   test("a later line in the " + where + " waits for a cut command", { timeout: 120000 }, async t => {
     const refused = where.endsWith("refusal");
@@ -1325,13 +1368,57 @@ for (const where of ["first box", "second window", "first box with a refusal"]) 
   });
 }
 
-for (const outcome of ["Stop", "refusal"]) {
+test("a missing picture returns for a new pick without holding the next message", { timeout: 90000 }, async t => {
+  const { chat, page, open, posts } = await setup(t);
+  await chat.follow("one");
+  const resume = Promise.withResolvers();
+  await page.route(/\/api\/t3\/screen\?/, async route => { await resume.promise; await route.continue(); });
+  await open();
+  const box = savedBox(page);
+  const key = "wink.unanswered:/api/t3/screen/one/previous:cut";
+  const checked = page.waitForResponse(res => res.url().endsWith("/receipts"));
+  try {
+    await box.waitFor();
+    await page.evaluate(key => {
+      const payload = {
+        type: "message.dispatch", threadId: "previous", commandId: "cut", messageId: "original", text: "missing photo caption",
+        attachments: [{ id: "old-picture", name: "missing.png", sizeBytes: 42, mimeType: "image/png" }],
+      };
+      localStorage.setItem(key, JSON.stringify({ at: Date.now(), chatId: "thread-one", payload }));
+    }, key);
+    await box.fill("the next line");
+    await box.press("Enter");
+    await page.waitForFunction(key => window.rows().some(row => row.sending.behind === key), key);
+  } finally { resume.resolve(); }
+  assert.deepEqual((await (await checked).json()).receipts, [{ received: false, files: [null] }]);
+  await page.waitForFunction(key => !localStorage.getItem(key) && !window.waiting(), key, { timeout: 10000 });
+  await chat.until(async () => (await chat.starts()).length, "the next message", 10000);
+  await chat.idle("one");
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await page.getByRole("button", { name: "Pick the file again to resume" }).waitFor();
+    assert.equal(await box.inputValue(), "missing photo caption");
+    assert.equal(await page.getByText("missing.png", { exact: true }).count(), 1);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), key), null);
+    await box.press("Enter");
+    assert.equal(await box.inputValue(), "missing photo caption");
+  }
+  assert.deepEqual(posts.map(p => p.text), ["the next line"]);
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["the next line"]);
+});
+
+for (const outcome of ["Stop", "Stop and restart", "refusal"]) {
   test("reopening after " + outcome + " never starts a returned picture on the next reload", { timeout: 120000 }, async t => {
     let picture;
     const media = { save(_meta, bytes) { picture = bytes; return '<attached-image path="C:/data/11-22.png" />'; } };
     const { chat, page, box, started, release } = await preparing(t, media);
     const url = page.url();
     const caption = "bring back after " + outcome;
+    let key;
+    const savedStop = () => {
+      const store = history(chatFolder(join(chat.root, "data"), "thread-one"));
+      try { return store.stopped.has(key); } finally { store.close(); }
+    };
     try {
       const frame = page.frameLocator("iframe[data-t3-screen]");
       await frame.locator('form input[type="file"][multiple]').setInputFiles(waitingPhoto);
@@ -1340,13 +1427,24 @@ for (const outcome of ["Stop", "refusal"]) {
       await box.press("Enter");
       await started;
       assert.deepEqual(picture, waitingPhoto.buffer);
+      key = await page.evaluate(() => {
+        const raw = Object.entries(localStorage).find(([name]) => name.startsWith("wink.unanswered:"))[1];
+        const { commandId, messageId } = JSON.parse(raw).payload;
+        return JSON.stringify([commandId, messageId]);
+      });
       await page.close();
-      if (outcome === "Stop") {
+      if (outcome !== "refusal") {
         const result = await chat.request("POST", "bots/one/interrupt", { threadId: "thread-one" });
         assert.equal(result.status, 200);
         assert.equal(result.body.stopped, true);
+        assert.equal(savedStop(), true);
       } else chat.wire.mode = "refuse";
     } finally { release(); }
+    if (outcome === "Stop and restart") {
+      assert.deepEqual(await chat.starts(), []);
+      await chat.restart();
+      await chat.follow("one");
+    }
     let context = page.context();
     if (outcome === "refusal") {
       // Start with only the interrupted command, without the editor's own pictures.
@@ -1389,6 +1487,7 @@ for (const outcome of ["Stop", "refusal"]) {
     t.diagnostic(JSON.stringify(snapshots));
     assert.deepEqual(await chat.starts(), []);
     assert.equal(sends.length, 1);
+    assert.equal(savedStop(), false);
     for (const snapshot of snapshots) assert.deepEqual(snapshot, { text: caption, pictures: 1, pending: 0 });
   });
 }

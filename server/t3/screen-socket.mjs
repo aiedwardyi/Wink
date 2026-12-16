@@ -15,6 +15,10 @@ function deny(requestId, reason = "Outside chat") {
   return { _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [{ _tag: "Die", defect: reason }] } };
 }
 
+function interrupted(requestId) {
+  return { _tag: "Exit", requestId, exit: { _tag: "Failure", cause: [{ _tag: "Interrupt", fiberId: 0 }] } };
+}
+
 // The page only lists an engine its settings name. They carry the engine and nothing else about the account.
 function instances(providers = []) {
   return Object.fromEntries(providers.map(({ instanceId, driver }) => [instanceId, { driver, enabled: true }]));
@@ -263,7 +267,10 @@ export function screenSocket(screen, res, query, dispose) {
     const { _tag, tag, id, payload } = packet;
     if (_tag === "Received") {
       const key = refusals.get(packet.requestId);
-      if (key) deliveries.delete(key);
+      if (key) {
+        screen.stopped?.delete(key);
+        deliveries.delete(key);
+      }
       refusals.delete(packet.requestId);
       return;
     }
@@ -291,13 +298,18 @@ export function screenSocket(screen, res, query, dispose) {
       if (tag === "orchestration.dispatchCommand") {
         commands++;
         command = true;
+        const key = payload.type === "message.dispatch" && JSON.stringify([payload.commandId, payload.messageId]);
+        if (key && screen.stopped?.has(key)) {
+          refusals.set(id, key);
+          write(interrupted(id));
+          return answered();
+        }
         const answers = Object.values(payload.attachmentsByQuestionId ?? {});
         if (!files.attached([payload.attachments ?? [], ...answers].flat())) {
           throw new Refusal(409, "This file is not in this chat. Attach it again.");
         }
         if (payload.type === "message.dispatch") {
           Object.assign(payload, { createdBy: "user", creationSource: "web" });
-          const key = JSON.stringify([payload.commandId, payload.messageId]);
           const prior = deliveries.get(key);
           if (prior) {
             const exit = await prior.promise;
@@ -317,7 +329,7 @@ export function screenSocket(screen, res, query, dispose) {
           }
           if (!closed && !signal?.aborted) return prepare?.(payload, res.req?.headers);
         };
-        if (screen.writer && payload.type === "message.dispatch") cancel = await screen.writer.dispatch(payload, work);
+        if (screen.writer && key) cancel = await screen.writer.dispatch(payload, work, () => screen.stopped?.add(key));
         else if (screen.writer && ["queue.resume", "queued-run.start", "prepared-run.retry"].includes(payload.type)) {
           cancel = await screen.writer.resume(work, screen.through);
         } else if (screen.writer && payload.type === "queued-run.edit") await screen.writer.run(work);
@@ -331,7 +343,7 @@ export function screenSocket(screen, res, query, dispose) {
           commandType: payload.type, message: error.message, cause: { _tag: "OrchestratorCommandRejectedError" } };
         write({ _tag: "Exit", requestId: id, exit: { _tag: "Failure", cause: [{ _tag: "Fail", error: failure }] } });
       // The person stopped it themselves, so the page gets the message back without an error.
-      } else if (error.stopped) write({ _tag: "Exit", requestId: id, exit: { _tag: "Failure", cause: [{ _tag: "Interrupt", fiberId: 0 }] } });
+      } else if (error.stopped) write(interrupted(id));
       else write(deny(id, error instanceof Refusal ? error.message : undefined));
       return command && answered();
     }

@@ -6,36 +6,38 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection, upda
   const preparing = new Map();
   const native = new Set();
   const waits = new Map();
-  async function waitFor(threadId, work) {
+  async function waitFor(threadId, work, recordStop) {
     const controller = new AbortController();
     const stopped = Promise.withResolvers();
-    waits.set(threadId, () => {
+    waits.set(threadId, requested => {
       const reason = Object.assign(new Refusal(409, "Stopped"), { stopped: true });
       controller.abort(reason);
       stopped.reject(reason);
+      // Stop answers synchronously. A shutdown alone is not a user cancellation.
+      if (requested) recordStop?.();
     });
     try { return await Promise.race([work(controller.signal), stopped.promise]); }
     finally { waits.delete(threadId); }
   }
   // An engine cannot start while its update replaces it. The model picked for the next message decides which one that is.
-  async function updated(threadId, chat) {
+  async function updated(threadId, chat, recordStop) {
     for (;;) {
       const { pendingModelSelection, modelSelection } = chat.snapshot().bots[0];
       const update = updating((pendingModelSelection ?? modelSelection).instanceId);
       if (!update) return;
-      await waitFor(threadId, () => update.catch(() => {}));
+      await waitFor(threadId, () => update.catch(() => {}), recordStop);
     }
   }
   // Stop takes back the message still preparing, or every one when the app closes.
   function stop(threadId) {
     const held = threadId === undefined ? [...waits.values()] : [waits.get(threadId)].filter(Boolean);
-    for (const reject of held) reject();
+    for (const reject of held) reject(threadId !== undefined);
     return held.length > 0;
   }
   function idle({ id, threadId }) {
     if (!native.has(threadId) && !preparing.has(id) && writers.get(id) === threadId) writers.delete(id);
   }
-  async function write(bot, chat, work) {
+  async function write(bot, chat, work, recordStop) {
     const { id, threadId } = bot;
     const held = writers.get(id);
     if (held ? held !== threadId : occupied?.(id, threadId)) {
@@ -44,7 +46,7 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection, upda
     writers.set(id, threadId);
     preparing.set(id, (preparing.get(id) ?? 0) + 1);
     try {
-      if (updating) await updated(threadId, chat);
+      if (updating) await updated(threadId, chat, recordStop);
       return await work();
     } finally {
       const count = preparing.get(id) - 1;
@@ -102,16 +104,16 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection, upda
           return cancel;
         }));
       },
-      dispatch(payload, work) {
+      dispatch(payload, work, recordStop) {
         return run(() => write(bot, chat(), async () => {
           prepare?.(bot, {}, chat().snapshot().bots[0].modelSelection, payload.text);
-          const prepared = await waitFor(threadId, work);
+          const prepared = await waitFor(threadId, work, recordStop);
           const key = payload.messageId;
           if (!key || prepared?.replay || held.has(key)) return;
           claim(key, payload.modelSelection.instanceId, false);
           const pending = held.get(key);
           return () => { if (!pending.confirmed && held.get(key) === pending) release(key); };
-        }));
+        }, recordStop));
       },
     };
   }

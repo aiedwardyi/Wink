@@ -477,22 +477,22 @@ export async function restorePageDrafts(botId: string, chatId: string, version: 
     if (result?.received !== false) continue;
     for (const [i, file] of (row.attachments ?? []).entries()) {
       if (attachments.some(item => item.id === file.id)) continue;
-      const tag = result.files?.[i];
-      if (!tag) return;
-      const { images, files } = splitAttachedImages(tag);
+      const { images, files } = splitAttachedImages(result.files?.[i] ?? "");
       const chip = { id: file.id, name: file.name, size: file.sizeBytes };
       if (images[0]) attachments.push({ ...chip, kind: "image", path: images[0], mime: file.mimeType });
-      else if (files[0]) attachments.push({ ...chip, kind: "file", path: files[0].path });
-      else return;
+      else if (files[0]?.path) attachments.push({ ...chip, kind: "file", path: files[0].path });
+      // The saved editor can ask for this file again and keeps Send disabled
+      // until it is replaced or removed. Other messages can still go through.
+      else attachments.push({ ...chip, kind: "upload", state: "repick", type: file.mimeType, lastModified: 0, sent: 0 });
     }
     pending.push(row);
   }
   if (!pending.length) return;
   const text = [getDraft(store, id), ...pending.map(row => row.text)].filter(Boolean).join("\n\n");
   const pastes = draftPastes(store, id);
-  if (!saveReturnedDraft(id, { text, attachments, pastes })) return;
-  markDraftEdited(id);
-  for (const row of pending) retirePageCommand(store, row.key);
+  const saved = saveReturnedDraft(id, { text, attachments, pastes });
+  if (saved) markDraftEdited(id);
+  for (const row of pending) retirePageCommand(store, row.key, !saved);
 }
 
 // Empty now is final. Undo and Restore must leave these words alone.

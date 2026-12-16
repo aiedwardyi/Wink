@@ -221,6 +221,12 @@ function createHistory(root: string, destination?: Destination) {
       put.run("native:" + id, JSON.stringify(files?.map(file => read("file:" + file.id) ?? "") ?? true));
     },
     isNative: (id: string) => Boolean(read("native:" + id)),
+    // Only the command and message IDs survive a missed Stop receipt.
+    stopped: {
+      add(key: string) { put.run("stopped:" + key, "true"); },
+      has: (key: string) => read("stopped:" + key) === true,
+      delete(key: string) { db.prepare("DELETE FROM state WHERE key = ?").run("stopped:" + key); },
+    },
     attached(id: string) {
       const saved = read("native:" + id);
       return Array.isArray(saved) ? saved.filter(Boolean).join("\n") : typeof saved === "string" ? saved : "";

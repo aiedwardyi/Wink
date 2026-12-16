@@ -62,6 +62,18 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
   // The page owns the editor snapshot, including the original files. Keep
   // that one send open until the matching receipt, across socket changes.
   const turns = new Map();
+  const locks = window.navigator?.locks;
+  // A dropped socket still has a live editor. Hold the command until its
+  // receipt or the loss of that document, whichever comes first.
+  if (!locks) window.addEventListener?.("pagehide", () => {
+    for (const { sent } of turns.values()) if (sent) {
+      const key = prefix + sent.payload.commandId;
+      const row = JSON.parse(localStorage.getItem(key));
+      if (!row?.live) continue;
+      delete row.live;
+      localStorage.setItem(key, JSON.stringify(row));
+    }
+  });
   function takeSendModel() {
     const model = document.winkSendModel;
     delete document.winkSendModel;
@@ -156,6 +168,28 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
       this.dispatchEvent(event);
       this["on" + event.type]?.(event);
     }
+    takeOver({ key, newValue }) {
+      if (!key?.startsWith(prefix) || !newValue || this !== active ||
+          this.recover.some(row => prefix + row.payload.commandId === key)) return;
+      const signal = this.controller.signal;
+      const claim = () => {
+        if (signal.aborted || this !== active || [...this.pending.values()].some(sent => sent.key === key)) return;
+        const row = JSON.parse(localStorage.getItem(key));
+        if (!row || row.live || row.chatId !== chatId || row.payload?.type !== "message.dispatch" ||
+            key !== prefix + row.payload.commandId) return;
+        return this.replay(key, row.payload);
+      };
+      if (!locks) return claim();
+      void locks.request(key, { signal }, claim).catch(() => { /* This connection closed. */ });
+    }
+    replay(key, payload) {
+      const id = crypto.randomUUID();
+      const done = Promise.withResolvers();
+      document.winkSending = key;
+      this.pending.set(id, { key, messageId: payload.messageId, replay: true, done });
+      this.enqueue(JSON.stringify({ _tag: "Request", id, tag: "orchestration.dispatchCommand", headers: [], payload }));
+      return done.promise;
+    }
     async post(action, data) {
       const response = await request(base + "/" + action, {
         method: "POST", headers: { "content-type": "application/json", accept: action === "ws" ? "text/event-stream" : "application/json" },
@@ -194,6 +228,7 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
           const line = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
           if (line === ":open") {
+            window.addEventListener("storage", event => this.takeOver(event), { signal: this.controller.signal });
             this.recover = unanswered();
             active = this;
             // The saved composer may already have the next line. Keep it
@@ -222,6 +257,7 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
         const sent = this.pending.get(packet.requestId);
         if (!sent) return false;
         this.pending.delete(packet.requestId);
+        sent.done?.resolve();
         if (document.winkSending === sent.key) delete document.winkSending;
         const turn = turns.get(sent.messageId);
         if (turn || !sent.replay || packet.exit._tag === "Success") localStorage.removeItem(sent.key);
@@ -256,10 +292,7 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
           continue;
         }
         if (JSON.parse(localStorage.getItem(key))?.payload?.type !== "message.dispatch") continue;
-        const id = crypto.randomUUID();
-        document.winkSending = key;
-        this.pending.set(id, { key, messageId: payload.messageId, replay: true });
-        this.enqueue(JSON.stringify({ _tag: "Request", id, tag: "orchestration.dispatchCommand", headers: [], payload }));
+        this.replay(key, payload);
       }
       this.recovered();
       return false;
@@ -304,6 +337,8 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
             }
             if (payload.headerSelection) text = JSON.stringify(command);
             row.at = previous?.at ?? row.at;
+            if (turn && !locks) row.live = true;
+            if (turn && locks) void locks.request(key, () => turn.sent && turn.promise);
             localStorage.setItem(key, JSON.stringify(row));
           } catch {
             // A thrown storage error leaves the editor empty. A refused
@@ -353,6 +388,7 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
       this.readyState = 3;
       if (active === this) connected(false);
       this.controller.abort();
+      for (const sent of this.pending.values()) sent.done?.resolve();
       this.fire(new CloseEvent("close", { code, reason, wasClean: code === 1000 }));
     }
   }

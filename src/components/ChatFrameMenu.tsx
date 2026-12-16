@@ -56,10 +56,9 @@ export function ChatFramePin({ bot, doc, screenThreadId }: { bot: Bot; doc?: Doc
 type Slot = { container: HTMLElement; message: Message };
 
 // The page only mounts rows near the viewport. Keep chips attached to those bubbles.
-// Marks on the user's messages already have their own display in the page.
-function useReplyChips(doc: Document, thread: string, messages: Map<string, Message>) {
+function useReactionChips(doc: Document, thread: string, messages: Map<string, Message>) {
   const [slots, setSlots] = useState<Slot[]>([]);
-  const marked = [...messages].filter(([, m]) => (m.role === "bot" || m.from || m.comm?.peer) && m.reactions?.length);
+  const marked = [...messages].filter(([, m]) => m.reactions?.length);
   const read = useEffectEvent(() => new Map(marked));
   // A streaming reply changes the messages with every word, the marks stay the same.
   const key = JSON.stringify(marked.map(([id, m]) => [id, m.reactions]));
@@ -86,7 +85,7 @@ function useReplyChips(doc: Document, thread: string, messages: Map<string, Mess
         const message = marks.get(doc.winkRows?.get(key)?.id ?? ids.get(key)!);
         if (!message) continue;
         const anchor = row.hasAttribute("data-wink-peer") ? row.querySelector("p") :
-          row.querySelector("[data-thread-find-text], [data-assistant-citation-source], [data-user-message-body]");
+          row.querySelector("[data-user-message-bubble], [data-thread-find-text], [data-assistant-citation-source]");
         if (!anchor) continue;
         const container = doc.createElement("div");
         container.dataset.winkReactions = key;
@@ -154,7 +153,7 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
     for (const m of Object.values(older ?? {})) all.set(m.id, m);
     return all;
   }, [bot.messages, older]);
-  const slots = useReplyChips(doc, screenThreadId, messages);
+  const slots = useReactionChips(doc, screenThreadId, messages);
 
   const open = useEffectEvent((opener: HTMLElement, x: number, y: number, selection?: string) => {
     if (!opener.hasAttribute("tabindex")) opener.tabIndex = -1;
@@ -253,7 +252,7 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
     <FrameVersions doc={doc} bot={bot} screenThreadId={screenThreadId} />
     <ChatFrameActions doc={doc} bot={bot} screenThreadId={screenThreadId} messages={messages} />
     {slots.map(({ container, message }) => createPortal(
-      <ReactionChips threadId={bot.threadId} message={message} members={[bot]} corner="left" />,
+      <ReactionChips threadId={bot.threadId} message={message} members={[bot]} corner={message.role === "user" ? "right" : "left"} />,
       container, message.id,
     ))}
     {renderMenu()}

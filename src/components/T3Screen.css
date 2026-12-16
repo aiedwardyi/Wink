@@ -193,20 +193,6 @@ svg[viewBox^="15.5309 37 94."] > path {
   visibility: hidden;
 }
 
-/* The reaction hangs on the bubble's lower edge. Themes draw on the bubble itself, so it belongs to the wrapper. */
-[data-wink-inner] [data-message-role="user"] > div:first-of-type::after {
-  position: absolute;
-  right: 8px;
-  bottom: calc(2rem - 14px);
-  z-index: 1;
-  pointer-events: none;
-  border: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
-  border-radius: 999px;
-  background: var(--muted);
-  padding: 4px 8px;
-  font: 17px/1 "Segoe UI Emoji", "Apple Color Emoji", sans-serif;
-}
-
 /* The same backdrop sits behind the empty chat, the timeline and the composer. */
 html[data-chat-backdrop],
 html[data-chat-backdrop] :is(

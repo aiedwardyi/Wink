@@ -48,6 +48,9 @@ const steps = [
 ];
 
 const reply = text => [{ role: "user", kind: "text", text: "Show the menu." }, { role: "bot", kind: "text", text }];
+const reactions = reply("Ready.").map((row, i) => ({ ...row,
+  reactions: i ? [{ emoji: "🎉", by: "user" }] : [{ emoji: "👀", by: recipient.id }],
+}));
 const rich = {
   code: reply('Here it is.\n\n```ts\nconst menu = ["Pancakes", "Waffles"]\n```'),
   table: reply("| Day | Opens |\n| --- | --- |\n| Weekdays | 9 am |\n| Saturday | 10 am |"),
@@ -131,6 +134,11 @@ function measure() {
     if (el && root.defaultView.getComputedStyle(el).visibility !== "hidden") record(kind, el, el.innerText || el.dataset.pierreIcon || "");
   }
   for (const token of list?.querySelectorAll("pre.diffs .line > span") ?? []) record("syntax", token, token.textContent);
+  for (const chip of list?.querySelectorAll("[data-wink-reactions] [data-message-reactions] button") ?? []) {
+    const art = chip.querySelector("img[data-emoji]");
+    record("reaction", chip, art?.getAttribute("src") ?? "");
+    if (art) record("art", art, art.dataset.emoji);
+  }
   return boxes;
 }
 
@@ -203,7 +211,8 @@ async function compare(bot, messages, { width, locale, light, solo }) {
     await page.waitForFunction(id => document.querySelector('iframe:not(.invisible)[data-t3-screen="' + id + '"]')
       ?.contentDocument.querySelector("[data-message-role]"), bot.id);
     const live = await page.evaluate(measure);
-    const exampleName = Object.keys(rich).find(key => rich[key] === messages);
+    if (messages === reactions) assert.deepEqual(saved.filter(item => item.kind === "art").map(item => item.words), ["👀", "🎉"]);
+    const exampleName = messages === reactions ? "reaction" : Object.keys(rich).find(key => rich[key] === messages);
     const label = [exampleName ?? (messages === steps ? "work" : bot.name), width, locale, light ? "light" : "dark", solo ? "solo" : "peers"].join(" ");
     assert.ok(live.length >= (messages === outgoing ? 7 : 5), label);
     if (exampleName && !live.some(row => row.kind === exampleName)) failures.push({ label, missing: exampleName });
@@ -228,6 +237,7 @@ try {
     await compare(sender, outgoing, options);
     await compare(recipient, incoming, { ...options, solo: true });
     await compare(recipient, steps, options);
+    if (locale === "en") await compare(recipient, reactions, options);
     if (locale === "en") for (const rows of Object.values(rich)) await compare(recipient, rows, options);
   }
   for (const fail of failures) console.log(JSON.stringify(fail));

@@ -63,6 +63,33 @@ div[data-wink-reactions] {
   gap: 4px;
 }
 
+:is([data-orbit-message="user"], [data-message-role="user"]) [data-wink-reactions] {
+  position: absolute;
+  right: 8px;
+  bottom: calc(2rem - 14px);
+  margin: 0;
+}
+
+[data-wink-reactions] button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--color-hairline) 40%, transparent);
+  background: var(--color-panel, var(--muted));
+  color: var(--color-ink);
+  padding: 4px 8px;
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  &:hover { background: var(--color-control, var(--secondary)); }
+}
+
+[data-wink-reactions] button[class*="border-accent"] {
+  border-color: color-mix(in srgb, var(--color-accent, var(--primary)) 50%, transparent);
+  background: color-mix(in srgb, var(--color-accent, var(--primary)) 15%, transparent);
+}
+
 [data-saved-chat] {
   padding-top: 24px;
   gap: 0;
@@ -90,13 +117,6 @@ div[data-wink-reactions] {
       color: inherit;
     }
     .chat-markdown button:has(> img) { max-height: 30rem !important; max-width: 100% !important; }
-  }
-
-  [data-orbit-message="user"] [data-wink-reactions] {
-    position: absolute;
-    right: 8px;
-    bottom: calc(2rem - 14px);
-    margin: 0;
   }
 
   [data-orbit-message="user"] .chat-md {

@@ -743,31 +743,25 @@ it("types just the live answer and shows it all when switched to Paragraphs", as
   }
 });
 
-it("maps native and saved reaction IDs without editing the page's recycled messages", async () => {
+it("uses the same reaction art for native and saved messages as rows are recycled", async () => {
   const id = createHash("sha256").update(JSON.stringify(["native", "typed"])).digest("hex");
   const user: Message = { id, role: "user", at: 1, kind: "text", text: "Good news", reactions: [{ by: bot.id, emoji: "👍" }] };
   const saved: Message = { ...user, id: "older", reactions: [{ by: bot.id, emoji: "🎉" }] };
   const chat = await renderScreen(screenResponse, { ...bot, messages: [user, saved] });
   try {
     const doc = await loadPage(chat.frame()!);
-    const rules = () => doc.head.querySelector("style[data-wink-reactions]")?.textContent;
-    const html = '<div data-message-role="user" data-message-id="typed"><div data-user-message-bubble>Good news</div></div>' +
-      '<div data-message-role="user" data-message-id="saved-older"><div data-user-message-bubble>Good news</div></div>';
+    const row = (key: string) => `<div data-message-role="user" data-message-id="${key}"><div><div data-user-message-bubble>Good news</div></div></div>`;
     const list = doc.body.appendChild(doc.createElement("section"));
-    list.innerHTML = html;
-    const original = list.innerHTML;
-    // Circuit draws its line on the bubble's own pseudo-element.
-    await vi.waitFor(() => expect(rules()).toContain('[data-message-id="typed"] > div:first-of-type::after'));
-    expect(rules()).toContain('[data-message-id="saved-older"]');
-    expect(rules()).toContain("👍");
-    expect(rules()).toContain("🎉");
-    expect(list.innerHTML).toBe(original);
-    list.innerHTML = html;
+    const art = () => [...list.querySelectorAll<HTMLElement>("[data-wink-reactions] img")].map(el => el.dataset.emoji);
+    list.innerHTML = row("typed") + row("saved-older");
+    await vi.waitFor(() => expect(art()).toEqual(["👍", "🎉"]));
+    expect(list.querySelector("[data-user-message-bubble] img")).toBeNull();
+    list.innerHTML = row("saved-older") + row("typed");
+    await vi.waitFor(() => expect(art()).toEqual(["🎉", "👍"]));
     await chat.render({ ...bot, messages: [{ ...user, reactions: undefined }, saved] });
-    await vi.waitFor(() => expect(rules()).not.toContain("👍"));
-    expect(rules()).toContain("🎉");
+    await vi.waitFor(() => expect(art()).toEqual(["🎉"]));
     await chat.render({ ...bot, messages: [{ ...user, reactions: undefined }] });
-    expect(doc.head.querySelector("style[data-wink-reactions]")).toBeNull();
+    expect(list.querySelector("[data-wink-reactions]")).toBeNull();
   } finally { await chat.unmount(); }
 });
 

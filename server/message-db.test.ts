@@ -12,6 +12,7 @@ import {
   closeMessageDb,
   deleteThread,
   firstSecretOnPath,
+  headForAppend,
   insertMessage,
   messageDatabase,
   notesBack,
@@ -152,6 +153,28 @@ describe("message-db", () => {
     expect(messages.map(({ id, at, parentId }) => [id, at, parentId])).toEqual([["a", 1, null], ["b", 1_700_000_000_000, "a"], ["c", 1_700_000_000_000, "b"]]);
     expect(activeLeafId).toBe("c");
     expect(existsSync(`${legacy("odd")}.imported`)).toBe(true);
+  });
+
+  it.each([["recorded", {}], ["tool", { detail: { input: 5 } }]])("keeps an old chat and its words around a damaged %s", (field, value) => {
+    const rows = [msg("root", "one", { parentId: null }), { ...msg("odd", "two", { parentId: "root" }), [field]: value }, msg("tail", "three", { parentId: "odd" })];
+    writeFileSync(legacy(field), JSON.stringify({ activeLeafId: "tail", messages: rows }));
+    expect(headForAppend(field, legacy(field))).toBe("tail");
+    const { messages, activeLeafId } = readThread(field, legacy(field));
+    expect(messages.map(({ id, text, parentId }) => [id, text, parentId])).toEqual([["root", "one", null], ["odd", "two", "root"], ["tail", "three", "odd"]]);
+    expect(activeLeafId).toBe("tail");
+  });
+
+  it("stays on the chosen branch of an old chat when the edited message is damaged", () => {
+    const read = (name: string, text: unknown, activeLeafId: string) => {
+      const rows = [msg("root", "one", { parentId: null }), msg("old", "two", { parentId: "root" }), msg("old-answer", "three", { parentId: "old" }),
+        { ...msg("edited", "", { parentId: "root" }), text }, msg("answer", "five", { parentId: "edited" })];
+      writeFileSync(legacy(name), JSON.stringify({ activeLeafId, messages: rows }));
+      const thread = readThread(name, legacy(name));
+      return { leaf: thread.activeLeafId, edited: thread.messages.find((m) => m.id === "edited")?.text, parent: thread.messages.at(-1)!.parentId };
+    };
+    expect(read("number", 123, "answer")).toEqual({ leaf: "answer", edited: "123", parent: "edited" });
+    expect(read("damaged", {}, "answer")).toEqual({ leaf: "answer", edited: undefined, parent: "root" });
+    expect(read("damaged-leaf", {}, "edited")).toEqual({ leaf: "root", edited: undefined, parent: "root" });
   });
 
   it("migrates known legacy transcripts at Store startup so search sees unopened tasks", () => {

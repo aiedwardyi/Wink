@@ -1,5 +1,4 @@
 import { onChatLanguageChange, workHeading } from "./chat-language";
-import { chatMessageId } from "./chat-message-id";
 import { progressFolds } from "./chat-progress";
 import { messageList, screenTimeline } from "./screen-timeline";
 import { chatLook } from "./t3-look";
@@ -9,7 +8,6 @@ import { shouldFocusComposerOnTranscriptClick } from "./focus-composer";
 import { request } from "./api-request";
 import { restorePageDrafts } from "./drafts";
 import { fileOpen, openFile, type FileHands } from "./open-file";
-import type { Message } from "@/state/store";
 import { decodeHref, localFilePath } from "../../shared/markdown-file-target";
 import { chatPageCss } from "../../shared/chat-page-css";
 import styles from "../components/T3Screen.css?inline";
@@ -412,40 +410,6 @@ export function themeScreen(doc: Document, backdrop = false) {
   doc.body.style.setProperty("--font-sans", font);
   doc.body.style.setProperty("--font-mono", source.getPropertyValue("--font-mono"));
   root.style.setProperty("--wink-call-font", font);
-}
-
-export function screenReactions(doc: Document, threadId: string, messages: Message[]) {
-  const marks = new Map<string, string>();
-  for (const row of messages) {
-    if (row.role !== "user" || !row.reactions?.length) continue;
-    const emojis = new Set(row.reactions.filter(mark => mark.by !== "user").map(mark => mark.emoji));
-    if (emojis.size) marks.set(row.id, [...emojis].join(" "));
-  }
-  if (!marks.size) return;
-  const sheet = doc.createElement("style");
-  sheet.dataset.winkReactions = "";
-  doc.head.append(sheet);
-  const seen = new Set<string>();
-  const rules = new Map<string, string>();
-  const observer = new MutationObserver(scan);
-  function render(id: string, key: string) {
-    const emoji = marks.get(key);
-    if (!emoji || !sheet.isConnected) return;
-    rules.set(key, `[data-message-id="${CSS.escape(id)}"] > div:first-of-type::after { content: ${JSON.stringify(emoji)}; }`);
-    sheet.textContent = [...rules.values()].join("\n");
-    if (rules.size === marks.size) observer.disconnect();
-  }
-  function scan() {
-    for (const row of doc.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-id]')) {
-      const id = row.dataset.messageId!;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      render(id, marks.has(id) ? id : chatMessageId(threadId, id, doc));
-    }
-  }
-  observer.observe(doc.body, { childList: true, subtree: true, attributeFilter: ["data-message-id"] });
-  scan();
-  return () => { observer.disconnect(); sheet.remove(); };
 }
 
 /** Only the chat entry point stamps the bot and thread. An app shell can have the same path and root. */

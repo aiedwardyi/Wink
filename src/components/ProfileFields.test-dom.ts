@@ -22,6 +22,8 @@ setGlobal("document", happy.document);
 setGlobal("navigator", happy.navigator);
 setGlobal("location", happy.location);
 setGlobal("HTMLElement", happy.HTMLElement);
+// Component packages register their tags on load wherever HTMLElement exists.
+setGlobal("customElements", happy.customElements);
 setGlobal("HTMLInputElement", happy.HTMLInputElement);
 setGlobal("HTMLButtonElement", happy.HTMLButtonElement);
 setGlobal("Element", happy.Element);

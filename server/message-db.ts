@@ -289,32 +289,40 @@ export function threadPageBeforeOn(handle: DatabaseSync, threadId: string, befor
   return { messages: rows.reverse().map(rowToMessage), options: [], activeLeafId: null };
 }
 
-/** An odd row must not hide the chat around it: one without a time borrows it from the row before, and what followed an unusable row follows the row before that. */
-function usableRows(all: Message[]): Message[] {
+/** An odd row must not hide the chat around it: one without a time borrows it from the row before, damaged extras go and its words stay, and what hung on an unusable row hangs on that row's own parent. */
+function usableRows(rows: Message[], leaf?: string | null): ThreadRows {
   const usable = (row: Message) => typeof row?.id === "string" && typeof row.role === "string" && typeof row.kind === "string" &&
-    (row.text == null || typeof row.text === "string");
-  const lost = new Set(all.filter((row) => !usable(row)).map((row) => row?.id));
+    (row.text == null || typeof row.text === "string" || typeof row.text === "number");
+  const lost = new Map<string | null | undefined, string | null | undefined>(rows.filter((row) => !usable(row)).map((row) => [row?.id, row?.parentId]));
+  const survivor = (id: string | null | undefined) => {
+    for (let left = lost.size; left && id && lost.has(id); left--) id = lost.get(id);
+    return id && lost.has(id) ? undefined : id;
+  };
+  const redacted = ({ tool, recorded, ...words }: Message): Message => {
+    try {
+      return redactToolMessage({ ...words, ...(tool && { tool }), ...(recorded && { recorded }) });
+    } catch {
+      return words;
+    }
+  };
   let at = 0;
   let last: string | null = null;
-  return all.filter(usable).map((row) => {
+  const messages = rows.filter(usable).map((row) => {
     const time = Number(row.at ?? NaN);
     if (Number.isFinite(time)) at = time;
-    const parentId = row.parentId && lost.has(row.parentId) ? last : row.parentId;
+    let parentId = survivor(row.parentId);
+    if (parentId === undefined && row.parentId) parentId = last; // the lost row names no parent either
     last = row.id;
-    return redactToolMessage({ ...row, at, ...(parentId === undefined ? {} : { parentId }) });
+    return redacted({ ...row, at, ...(row.text != null && { text: String(row.text) }), ...(parentId === undefined ? {} : { parentId }) });
   });
+  const head = survivor(leaf);
+  return { messages, activeLeafId: head && messages.some((row) => row.id === head) ? head : null };
 }
 
 function importLegacy(threadId: string, legacyFile: string, mode: "read" | "append"): ThreadRows {
-  let messages: Message[];
-  let activeLeafId: string | null = null;
+  let raw: Message[] | ThreadRows | null;
   try {
-    const raw: Message[] | ThreadRows = JSON.parse(readFileSync(legacyFile, "utf8"));
-    const rows = Array.isArray(raw) ? raw : raw?.messages; // a pre-branching file is a flat list
-    if (!Array.isArray(rows)) throw new Error("Invalid chat history.");
-    messages = usableRows(rows);
-    if (rows.length && !messages.length) throw new Error("Invalid chat history.");
-    if (!Array.isArray(raw) && messages.some((row) => row.id === raw.activeLeafId)) activeLeafId = raw.activeLeafId;
+    raw = JSON.parse(readFileSync(legacyFile, "utf8"));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (mode === "append" && (code === "EBUSY" || code === "EPERM" || code === "EACCES")) {
@@ -322,6 +330,10 @@ function importLegacy(threadId: string, legacyFile: string, mode: "read" | "appe
     }
     return { messages: [], activeLeafId: null };
   }
+  const rows = Array.isArray(raw) ? raw : raw?.messages; // a pre-branching file is a flat list
+  if (!Array.isArray(rows)) return { messages: [], activeLeafId: null };
+  const { messages, activeLeafId } = usableRows(rows, Array.isArray(raw) ? null : raw?.activeLeafId);
+  if (rows.length && !messages.length) return { messages, activeLeafId }; // nothing to bring over, so the file stays where it is
   const insert = db().prepare(
     "INSERT OR REPLACE INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
