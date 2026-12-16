@@ -10,9 +10,9 @@ OpenMausBot was relicensed from the MIT License to the Apache License,
 Version 2.0, with the consent of all contributors whose copyright was
 incorporated before the transition.
 
-Worker state precedence adapted from T3 Code v0.1.16
-apps/server/src/mcp/OrchestratorMcpService.ts
-Provider update flow adapted from T3 Code v0.1.16
+The one-to-one chat includes T3 Code v0.1.16. Also adapted from it: the engine
+contracts and drivers, worker state precedence, the provider update flow, the
+code and file panes, the Meta icon and the star prompt.
 https://github.com/pingdotgg/t3code/tree/v0.1.16
 
 MIT License
