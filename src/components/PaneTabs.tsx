@@ -13,8 +13,8 @@ import { shortcutLabel } from "@/lib/shortcuts";
 import { useBackLayer } from "@/lib/use-back-layer";
 
 export const FILE_ICON = { image: ImageIcon, pdf: FileText, page: Globe, text: FileText, folder: Folder };
-export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: CodeXml, timeline: History, terminal: TerminalSquare };
-export const TOOL_LABEL = { workers: "show.workers", media: "show.media", check: "show.check", map: "show.map", timeline: "show.timeline", terminal: "terminal.title" } as const;
+export const TOOL_ICON: Record<PaneTool, LucideIcon> = { workers: Bot, media: Images, check: MonitorCheck, map: CodeXml, folders: Folder, timeline: History, terminal: TerminalSquare };
+export const TOOL_LABEL = { workers: "show.workers", media: "show.media", check: "show.check", map: "show.map", folders: "show.folders", timeline: "show.timeline", terminal: "terminal.title" } as const;
 const ROW = "flex w-full items-center gap-3 px-3.5 py-2 text-left text-[14px] text-ink";
 const LIFT_SHADOW = "0 8px 24px rgb(0 0 0 / .35)";
 

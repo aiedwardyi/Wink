@@ -36,9 +36,11 @@ export function createPaneRuns(file) {
       return false;
     }
   };
-  const mark = (id, state) => {
+  const mark = (id, state, doneReported = false) => {
     const run = runs.get(id);
-    if (!run || prior.has(id) || run.state === state) return;
+    if (!run || prior.has(id) || (run.state === state && !!run.doneReported === doneReported)) return;
+    if (doneReported) run.doneReported = true;
+    else delete run.doneReported;
     run.state = state;
     if (run.session) run.session.lifecycle = state;
     if (run.helperSession) run.helperSession.lifecycle = state;
@@ -155,7 +157,8 @@ export function createPaneRuns(file) {
       outbox.shift();
       save();
     },
-    reported: (id) => mark(id, "reported"),
+    reported: (id, done) => mark(id, "reported", done),
+    resumed: (id) => mark(id, "running"),
     blocked(id, question) {
       const run = runs.get(id);
       if (!run || prior.has(id) || run.blocked === question) return;

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, Hash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -29,7 +29,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 vi.resetModules();
 const { BACKUP_MAX_BYTES, DATA_DIR, backupSettings } = await import("./config.ts");
-const { appendMessage, closeMessageDb, withMessageTransaction } = await import("./message-db.ts");
+const { appendMessage, closeMessageDb, updateMessage, withMessageTransaction } = await import("./message-db.ts");
 const {
   BACKUP_FILE_LIMIT, backupBytes, backupFailure, keptBackups, latestBackup, listBackups,
   readBackupBot, readBackupThread, runBackupWorker, startBackups, writeBackup,
@@ -151,6 +151,39 @@ describe("writeBackup", () => {
     expect(first).toBeGreaterThan(1024 ** 2);
     expect(second?.addedBytes).toBeLessThan(1024 ** 2);
     expect(backupBytes(listBackups(dir)) - first).toBeLessThan(1024 ** 2);
+  });
+
+  it("hashes a long chat in parts and keeps its exact JSON lines", async () => {
+    const rows = Array.from({ length: 80 }, (_, i) => msg(String(i), "한글 🌱\n".repeat(4096)));
+    withMessageTransaction(() => {
+      for (const row of rows) appendMessage("long", row);
+    });
+    const dir = join(temp(), "Wink Backups");
+    const update = vi.spyOn(Hash.prototype, "update");
+    try {
+      await writeBackup(options(dir));
+      expect(Math.max(...update.mock.calls.map(([part]) => Buffer.byteLength(part)))).toBeLessThan(1024 ** 2);
+    } finally {
+      update.mockRestore();
+    }
+    const { path } = listBackups(dir)[0]!;
+    const chat = readBackupThread(path, "long")!;
+    expect(chat.messages).toEqual(rows);
+    const header = { threadId: "long", activeLeafId: rows.at(-1)!.id };
+    const text = [header, ...rows].map((row) => JSON.stringify(row) + "\n").join("");
+    const index = JSON.parse(readFileSync(join(path, "chats", "index.json"), "utf8"));
+    expect(index.long).toMatchObject({ rows: rows.length, sha: createHash("sha256").update(text).digest("hex") });
+  });
+
+  it("backs up an edit even when the row count and head stay the same", async () => {
+    const dir = join(temp(), "Wink Backups");
+    const now = Date.now();
+    appendMessage("chat", msg("a", "first"));
+    appendMessage("chat", msg("b", "last"));
+    await writeBackup(options(dir, now - HOUR));
+    updateMessage("chat", msg("a", "edited"));
+    await writeBackup(options(dir, now));
+    expect(listBackups(dir).map(({ path }) => readBackupThread(path, "chat")?.messages[0]?.text)).toEqual(["edited", "first"]);
   });
 
   it("does not count attachments Wink still holds", async () => {

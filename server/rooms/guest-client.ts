@@ -65,7 +65,6 @@ const REPLY_BYTES = 32 * 1024 * 1024;
 const FRAME_BYTES = 256 * 1024;
 const SEND_TRIES = 2;
 const VIEW_ENTRIES = 200;
-const MAX_VIEW_ENTRIES = 10_000;
 const UPLOAD_MS = 10 * 60_000;
 /** About 1 Mbps, the slowest uplink an upload may average before it is cut. */
 const UPLOAD_BYTES_PER_MS = 125;
@@ -272,8 +271,9 @@ export class GuestClient {
     const room = joinedRoom(roomId);
     if (!room) return null;
     const notice = room.state?.notice && joinedEntry(roomId, room.state.notice.entryId);
-    const entries = joinedEntries(roomId, Math.min(Math.max(1, Math.trunc(limit) || VIEW_ENTRIES), MAX_VIEW_ENTRIES));
-    return { ...this.view(room), entries, hasMore: entries.length < MAX_VIEW_ENTRIES && (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
+    const count = Math.trunc(limit) || VIEW_ENTRIES;
+    const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? Math.max(1, count) : VIEW_ENTRIES);
+    return { ...this.view(room), entries, hasMore: (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
   }
 
   /** Local rows first; else the host's page before `before`. False when nothing older can be had. */

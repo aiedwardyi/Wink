@@ -919,9 +919,10 @@ describe("EnginesSettings friends Connections list", () => {
     host.innerHTML = renderToStaticMarkup(createElement(I18nProvider, null, createElement(EnginesSettings)));
     const head = (name: string) => [...host.querySelectorAll("[data-engine-head]")].find((row) => row.textContent!.startsWith(name))!;
     const ink = (name: string) => head(name).querySelector("[data-brand-mark]")?.getAttribute("style") ?? "";
-    expect(ink("Codex")).toContain("--color-ink:#3594ff");
+    expect(ink("Codex")).toBe("");
+    expect(head("Codex").querySelector("svg")!.getAttribute("class")).toContain("fill-[var(--color-ink)]");
     expect(ink("Grok")).toContain("--color-ink:#8b929c");
-    expect(ink("Meta Muse")).toContain("--color-ink:#43ce8b");
+    expect(ink("Meta Muse")).toContain("--color-ink:#0081fb");
     expect(head("Claude").querySelector("svg")!.getAttribute("class")).toContain("fill-[#d97757]");
     expect(head("Gemini (Antigravity)").innerHTML).toContain("linearGradient");
   });

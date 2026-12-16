@@ -4,6 +4,7 @@ import { ErrorDetails } from "./ErrorDetails";
 import { AppErrorBanner } from "./AppErrorBanner";
 import { Fold } from "./Fold";
 import { VerifyCard, VerifyWatchIcon } from "./VerifyCard";
+import { useModelDividers } from "./ModelDividers";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type Ref } from "react";
@@ -656,6 +657,7 @@ const MessagesList = memo(function MessagesList({
   const shownRows = useChatPeekRows();
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, bot.threadId);
   const replyKey = useReplyKeys(streamingMessage && replySlot(bot.threadId, streamingMessage, transcript));
+  const modelDivider = useModelDividers(transcript, state.instances);
   const { workerAt, open, toggle } = useWorkerRows(workers, messages);
   // Fold finished tool chips into runs, so a stretch of them cannot bury
   // what the bot actually said. Hidden unless Settings → Tool calls is on.
@@ -924,6 +926,7 @@ const MessagesList = memo(function MessagesList({
         return (
           <div key={key} className="contents" data-mid={row ? m.id : undefined} data-settled={i < items.length - 1 ? "" : undefined} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
             {newDay && <DaySeparator at={m.at} />}
+            {m.role === "user" && modelDivider(m.id)}
             {callHere && <CallCard rows={calls.rows.get(callId) ?? [m]} live={calls.live === callId} botName={bot.name} forceOpen={(calls.rows.get(callId) ?? [m]).some((call) => call.id === focusedId || call.id === findCurrent)} />}
             {/* text: undefined, or the chip would draw this row's own text under its label */}
             {replyComm && <ActivityChip bot={bot} message={{ ...m, kind: "activity", text: undefined, comm: replyComm, tool: { name: t("chat.replyToBot", { name: replyComm.withName }) } }} />}

@@ -46,7 +46,7 @@ const QUESTION = "what port is in the server config?";
 const ANSWER: QuickResult = { route: "answer", text: "Port 8787.", usage: { input: 100, output: 10, cachedInput: 90 }, ms: 5 };
 
 const REPORT_Q = "the build is broken on windows, it crashes at start. did you change the config?";
-const SEEN = /^\[Wink note, automated, not from the person\. Write no separate acknowledgement for the message below/;
+const SEEN = /^\[Wink note, automated, not from the person\. The person is waiting on the message below\. Answer it now in one short line/;
 
 // lets the turn's fake work run out after release: the file's one wait
 const releaseAndSettle = async (release: () => void, ready?: () => void) => {
@@ -249,7 +249,7 @@ describe("quick route", () => {
     const prompts = h.steer.mock.calls.map((call) => call[1]);
     expect(prompts.join("\n")).not.toMatch(/You already sent the person|No fast reply reached/);
     expect(prompts.filter((prompt) => SEEN.test(prompt))).toHaveLength(1);
-    expect(prompts[0]).toMatch(/answer it in your reply\.\]/);
+    expect(prompts[0]).toMatch(/In your final reply say only what is new\.\]/);
   });
 
   it("tells the bot a real fast answer covers the question", async () => {

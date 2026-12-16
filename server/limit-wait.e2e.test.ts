@@ -20,7 +20,7 @@ const cli = (file: string) => fileURLToPath(new URL("./testing/" + file, import.
 const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : "";
 const until = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 35_000, interval: 100 });
 const botSchema = z.object({ id: z.string(), threadId: z.string(), modelSelection: z.object({ instanceId: z.string(), mode: z.string().optional() }) });
-const messageSchema = z.object({ role: z.string(), text: z.string().optional(), tool: z.object({ usageWait: z.object({ state: z.string() }).optional() }).optional() });
+const messageSchema = z.object({ turnModel: z.object({ instanceId: z.string() }).optional(), role: z.string(), text: z.string().optional(), tool: z.object({ usageWait: z.object({ state: z.string() }).optional() }).optional() });
 let home: string;
 let child: ChildProcess | undefined;
 async function stop() {
@@ -162,7 +162,7 @@ it.each([false, true])("Auto continues a partial Claude reply once on Codex Main
   expect(h.turns()[0]).toContain(marker);
   expect(h.turns()[0]).toContain("Work saved so far.");
   expect(h.turns()[0]).toContain("The previous turn was interrupted");
-  expect((await h.rows()).filter(row => row.role === "user")).toHaveLength(1);
+  expect((await h.rows()).filter(row => row.role === "user")).toMatchObject([{ turnModel: { instanceId: "deskCodex" } }]);
   expect((await h.current()).modelSelection.mode).toBe("automatic");
 }, 60_000);
 

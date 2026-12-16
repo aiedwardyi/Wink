@@ -7,6 +7,7 @@ import { ensureDirs } from "./config.ts";
 import { paneNotesForTurn, paneNoteText } from "./context-compaction.ts";
 import type { ProviderAdapter, ProviderInstance } from "./contracts.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
+import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting } from "./pane-wake.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { composeUserTurnPrompt, userTurnReactionKeys } from "./replies.ts";
 import { Store } from "./store.ts";
@@ -72,6 +73,50 @@ describe("steerUntilTaken", () => {
 });
 
 describe("NoteSteerer", () => {
+  it.each([
+    "DONE Review branch=local sha=abcd dirty=no", "FAIL Review branch=local sha=abcd dirty=no",
+    "BLOCKED Review branch=local sha=abcd dirty=no", "FINISHED: command ended without a report.",
+    "EXITED: pane shell ended with code 1", "WAITING: this worker is stuck on an on-screen prompt",
+    "PERMISSION: Review the request in the worker.", "STALLED: no screen change for 2 min and no report.",
+    "Turn ended",
+  ])("delivers one event after a busy turn even when another note arrives (%s)", async event => {
+    vi.useFakeTimers();
+    try {
+      const { bot, store, state, steer, arrive, nextPrefix, note } = harness({
+        wake: () => scheduler.noteArrived(bot.id, bot.threadId),
+      });
+      const delivered: string[][] = [];
+      const scheduler = new PaneWakeScheduler({
+        enabled: () => true, busy: () => state.busy,
+        hasNotes: () => paneNoteWaiting(store, bot.id, bot.threadId),
+        wake() {
+          delivered.push(nextPrefix());
+          store.markPaneNotesDelivered(bot.id, bot.threadId, store.activePath(bot.threadId).at(-1)!.id);
+        },
+      });
+      store.appendMessage(bot.threadId, { role: "bot", kind: "note", workerSessionId: "abc00001-pane",
+        text: "[pane abc00001] " + event, workerPermission: event.startsWith("PERMISSION:") ? "open" : undefined,
+        queuedReport: event === "Turn ended" ? { sentAt: Date.now(), turnEnded: true } : undefined });
+      await arrive("abc00001-pane");
+      note("[pane abc00002] Another update");
+      await arrive("abc00002-pane");
+      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+      expect.soft(steer).not.toHaveBeenCalled();
+      expect(delivered).toEqual([]);
+      state.busy = false;
+      state.live = undefined;
+      scheduler.settled();
+      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+      scheduler.settled();
+      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+      expect(delivered).toHaveLength(1);
+      expect(delivered.flat().filter(line => line.includes(event))).toHaveLength(1);
+      expect(nextPrefix()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hands a note to the wake while a teammate's turn waits on the thread, leaving the watermark", async () => {
     const { store, bot, state, steer, wake, note, delivered, nextPrefix, arrive } = harness();
     const earlier = note("[pane worker01] DONE: earlier");

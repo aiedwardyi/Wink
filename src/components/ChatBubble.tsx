@@ -4,6 +4,7 @@ import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Penc
 import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
 import { ChatMarkdown } from "./ChatMarkdown";
+import { MessageSurface } from "./MessageSurface";
 import { LinkedText } from "./LinkedText";
 import { ReplyQuote } from "./ReplyQuote";
 import { AttachedImageGallery } from "./AttachmentPreview";
@@ -457,17 +458,7 @@ const Bubble = memo(function Bubble({
           </div>
         )}
         {!choicesOnly && (
-        <div
-          data-orbit-message-content
-          className={cn(
-            "w-fit max-w-full rounded-2xl text-[15px] leading-relaxed break-words",
-            user && webhookView
-              ? "overflow-hidden border border-accent/25 bg-card text-ink shadow-[0_10px_30px_rgba(0,0,0,0.18)]"
-              : user
-                ? "bg-bubble-user px-4 py-2.5 whitespace-pre-wrap text-ink"
-                : "bg-card px-4 py-2.5 text-ink",
-          )}
-        >
+        <MessageSurface user={user} webhook={Boolean(webhookView)}>
           {quoted && (
             <div className="mb-2">
               <ReplyQuote
@@ -518,7 +509,7 @@ const Bubble = memo(function Bubble({
               {message.stopped && <div className="mt-1 text-[11px] text-ink-secondary/70">{t("chat.stoppedReply")}</div>}
             </MessageBoundary>
           ) : null}
-        </div>
+        </MessageSurface>
         )}
         {dock && dockShown && <DockedPresence {...dock} className="absolute bottom-0 left-0 min-h-[26px]" />}
         {!user && !streaming && !dock?.live && (

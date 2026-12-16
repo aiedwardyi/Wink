@@ -136,10 +136,10 @@ async function delta(text: string) {
 }
 
 describe("launch rows while streaming", () => {
-  it.each(["question", "remark", "receipt-first question"])("keeps the live reply through a fast %s reply", async (kind) => {
+  it.each(["question", "remark", "receipt-first question", "receipt-first remark"])("keeps the live reply through a fast %s reply", async (kind) => {
     vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1; }));
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
-    const question = kind !== "remark";
+    const question = kind.endsWith("question");
     await mountOriginStore([{ id: "u1", at: 1, role: "user", kind: "text", text: "Start a long task" }], true);
     await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
     await delta("Opening ");
@@ -148,7 +148,7 @@ describe("launch rows while streaming", () => {
       id: "u2", parentId: "u1", at: 2, role: "user", kind: "text", text: question ? "How long?" : "Thanks", sendId: "s2",
       ...(question ? { quick: { state: "asked" } } : { steered: true }),
     };
-    if (kind === "receipt-first question") {
+    if (kind.startsWith("receipt-first")) {
       const previousFetch = fetch;
       vi.stubGlobal("fetch", vi.fn(async (...args: Parameters<typeof fetch>) => args[0] === "/api/bots/b1/messages"
         ? Response.json({ threadId: "t1", message: followUp })
@@ -169,6 +169,23 @@ describe("launch rows while streaming", () => {
       id: "reply", parentId: "quick", at: 4, role: "bot", kind: "text", text: "Opening more",
     } });
     expect(stream.streaming.t1).toBeUndefined();
+  });
+
+  it("keeps both shown and pending reply text when a tool starts", async () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn((callback: FrameRequestCallback) => { frame = callback; return 1; }));
+    vi.stubGlobal("cancelAnimationFrame", vi.fn());
+    await mountOriginStore([{ id: "u1", at: 1, role: "user", kind: "text", text: "Start a long task" }], true);
+    await vi.waitFor(() => expect(store.state.hydrated).toBe(true));
+    await delta("Opening ");
+    await emit({ kind: "runtime", event: { type: "content.delta", threadId: "t1", streamKind: "assistant_text", delta: "the " } });
+    const pending = frame!;
+    await emit({ kind: "message", threadId: "t1", message: {
+      id: "tool", parentId: "u1", at: 2, role: "bot", kind: "activity", tool: { name: "Read" },
+    } });
+    expect.soft(buffersForTurn(stream, "t1", "tool").streaming).toBe("Opening ");
+    await act(async () => pending(0));
+    await delta("file");
+    expect(buffersForTurn(stream, "t1", "tool").streaming).toBe("Opening the file");
   });
 
   it("keeps the live reply on screen while worker notes land under it", async () => {

@@ -442,6 +442,22 @@ describe("loading a chat off the server thread", () => {
     expect([reason(store), reason(read)]).toEqual(["new peer note", "new peer note"]);
   });
 
+  it("keeps forks and repeated tool labels intact across pages", async () => {
+    const { threadId } = fresh().createBot({});
+    const rows = Array.from({ length: 1026 }, (_, i): Message => ({
+      id: String(i), at: i, role: "bot", kind: "activity",
+      parentId: i === 0 ? null : i === 1025 ? "4" : String(i - 1),
+      tool: { name: "Read", spoken: "reading", summary: `line ${i % 3}`, detail: { input: "notes.txt" } },
+    }));
+    applySyncedRows(threadId, rows);
+    const store = fresh();
+    await coldLoad(store, threadId);
+    expect(store.loaded(threadId)).toBe(true);
+    const read = fresh();
+    expect(store.messagesFor(threadId)).toEqual(read.messagesFor(threadId));
+    expect(store.activePath(threadId)).toEqual(read.activePath(threadId));
+  });
+
   it("keeps each moved row's newest copy when the pages it moved to are read again", async () => {
     const bot = fresh().createBot({}, { seedMessages: false });
     applySyncedRows(bot.threadId, Array.from({ length: 1024 }, (_, n): Message => ({ id: `pad-${n}`, at: n, role: "user", kind: "text", text: "filler" })));

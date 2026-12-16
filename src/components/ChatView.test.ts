@@ -1140,6 +1140,40 @@ describe("ChatView transcript window", () => {
   const button = (host: HTMLElement, label: string) =>
     Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
 
+  it.each(["failed", "stopped", "partial", "legacy"])("shows model changes on sends, edits and restored versions after a %s turn", async gap => {
+    const { host, render, unmount } = await mount();
+    const first = { instanceId: "codex", model: "First", effort: "low" } as const;
+    const second = { ...first, instanceId: "claudeAgent", model: "Second" };
+    const messages: Message[] = [{ ...userMsg("one", "one"), parentId: null, turnModel: first }];
+    const send = (id: string, turnModel?: Message["turnModel"], parentId = messages.at(-1)?.id) =>
+      messages.push({ ...userMsg(id, id), parentId, turnModel });
+    const dividers = async (activeLeafId = messages.at(-1)?.id) => {
+      await render({ ...botB, messages: [...messages], activeLeafId });
+      return Array.from(host.querySelectorAll("[data-model-change]"), row => [
+        row.closest("[data-mid]")?.getAttribute("data-mid"), row.getAttribute("aria-label"), row.querySelectorAll("svg").length,
+      ]);
+    };
+    try {
+      send(gap, gap === "partial" ? first : undefined);
+      if (gap === "failed") messages.push({ ...tool(1), parentId: gap, tool: { name: "error", ok: false } });
+      if (gap === "partial" || gap === "legacy") messages.push({
+        id: "reply", parentId: gap, role: "bot", kind: "text", text: "Working", at: 2, stopped: gap === "partial" || undefined,
+      });
+      send("two", second);
+      const handoff = gap === "legacy" ? [] : [["two", "Context handoff from First to Second", 4]];
+      expect(await dividers()).toEqual(handoff);
+      send("three", { ...second, effort: "high" });
+      send("same", { ...second, effort: "high" });
+      const changes = [...handoff, ["three", "Low → High", 0]];
+      expect(await dividers()).toEqual(changes);
+      send("edit", { ...first, model: "Other" }, "one");
+      expect(await dividers()).toEqual([["edit", "First → Other", 0]]);
+      expect(await dividers("same")).toEqual(changes);
+    } finally {
+      await unmount();
+    }
+  });
+
   it("reaches past a tail of hidden tool rows to the last text", async () => {
     const { host, render, unmount } = await mount();
     const messages = [

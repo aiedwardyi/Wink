@@ -132,7 +132,8 @@ describe("SyncPanel Google states", () => {
     ["joining", google("joining", { progress: { done: 2, total: 9 } }), "Syncing 2 of 9", [], ["Sign Out"]],
     ["syncing", google("syncing", { progress: { done: 4, total: 9 } }), "Syncing 4 of 9", [], ["Sign Out"]],
     ["syncing without progress", google("syncing"), "Syncing…", [], ["Sign Out"]],
-    ["up-to-date", google("up-to-date"), "Up to date · edward@example.com", [], ["Sign Out"]],
+    ["up-to-date", google("up-to-date", { boundEmail: "edward@example.com" }), "Up to date", [], ["Sign Out"]],
+    ["different sync email", google("up-to-date", { boundEmail: "work@example.com" }), "Up to date · work@example.com", [], ["Sign Out"]],
     ["offline", google("offline"), "Offline. Changes sync when you're back online.", [], ["Sign Out"]],
     ["drive-full", google("drive-full"), "Google Drive is full.", [], ["Sign Out"]],
     ["drive-full during a Move", google("drive-full", { move: true }), "Google Drive is full.", [], ["Sign Out"]],
@@ -169,7 +170,7 @@ describe("SyncPanel Google states", () => {
     expect(host.querySelector("p")).toBeNull();
     expect(host.innerHTML).not.toMatch(/refresh/i);
     expect(host.textContent).not.toMatch(/Shared bot setup|Sync chats|only syncs chats/);
-    expect(host.textContent).toBe("edward@example.comSign OutSyncSynced across your PCs.Up to date · edward@example.com");
+    expect(host.textContent).toBe("edward@example.comSign OutSyncSynced across your PCs.Up to date");
   });
 
   it("reads Korean", async () => {
@@ -177,7 +178,7 @@ describe("SyncPanel Google states", () => {
     ogbStub();
     routes.set(GOOGLE, () => google("up-to-date"));
     const host = await mount();
-    expect(line(host)).toBe("최신 상태 · edward@example.com");
+    expect(line(host)).toBe("최신 상태");
     expect(buttons(host)).toEqual([]);
     expect(rowButtons(host)).toEqual(["로그아웃"]);
   });
@@ -199,7 +200,7 @@ describe("SyncPanel Google states", () => {
     expect(line(host)).toBe("Syncing 1 of 4");
     body = google("up-to-date");
     await act(async () => vi.advanceTimersByTimeAsync(5000));
-    expect(line(host)).toBe("Up to date · edward@example.com");
+    expect(line(host)).toBe("Up to date");
     await act(async () => root?.unmount());
     root = null;
     const reads = calls.filter((call) => call === GOOGLE).length;
@@ -216,7 +217,7 @@ describe("SyncPanel Google states", () => {
       throw new Error("Failed to fetch");
     });
     await act(async () => vi.advanceTimersByTimeAsync(5000));
-    expect(line(host)).toBe("Up to date · edward@example.com");
+    expect(line(host)).toBe("Up to date");
   });
 });
 

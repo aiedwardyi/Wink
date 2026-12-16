@@ -57,6 +57,11 @@ export class BotAccounts {
     return this.routedAccount(selection.instanceId) ?? selection.instanceId;
   }
 
+  /** A message names the engine: an account id means nothing on another PC, and a new Main is no model switch. */
+  messageModel(selection: ModelSelection): ModelSelection {
+    return { ...selection, instanceId: this.accounts.get(selection.instanceId)?.of ?? selection.instanceId };
+  }
+
   normalizeEffort(selection: ModelSelection): ModelSelection {
     const kind = this.registry.get(this.catalogInstanceId(selection))?.driverKind;
     const effort = currentModelEffort(kind, selection.effort);

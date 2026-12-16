@@ -181,6 +181,7 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
   let main: Action | undefined;
   const quiets: Action[] = [];
   const account: Action[] = [];
+  const desktop = Boolean(window.ogb);
   let ready = false;
 
   if (signingIn && google) {
@@ -223,7 +224,10 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
         : t("settings.sync.syncingNoProgress");
       account.push(signOutAction);
     } else if (google.state === "up-to-date") {
-      line = t("settings.sync.upToDateAs", { email });
+      const syncEmail = google.boundEmail || email;
+      line = !syncEmail || (desktop && syncEmail === email)
+        ? t("settings.sync.upToDate")
+        : t("settings.sync.upToDateAs", { email: syncEmail });
       account.push(signOutAction);
     } else if (google.state === "offline") {
       line = t("settings.sync.offline");
@@ -248,7 +252,6 @@ export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email
 
   const shown = notice || (ready ? line : loadError);
   const off = !signingIn && (folderView ? folder?.configured === false : state === "signed-out");
-  const desktop = Boolean(window.ogb);
   const row = ready && desktop && (account.length > 0 || accountError) ? (
     <AccountRow email={google?.email ?? ""} actions={account} error={accountError} busy={busy} className="mb-4" />
   ) : null;

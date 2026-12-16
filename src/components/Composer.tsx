@@ -3,6 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Phone, Square, TerminalSquare, User, Users, X } from "lucide-react";
 import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { folderFilePath, folderRowDrop, projectFolder } from "@/lib/folder-row-drop";
 import {
   botDraftId,
   claimRoomHolds,
@@ -34,6 +35,7 @@ import { BotAvatar, RoomBotAvatar } from "./Avatar";
 import { BotModelLine } from "./BotModelLine";
 import { CallGear } from "./CallSettings";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
+import { FileDropOverlay } from "./FileDropOverlay";
 import {
   appendPastedText,
   attachmentBasename,
@@ -565,8 +567,19 @@ export function Composer({
   // commits, which used to make Enter insert a newline instead of send.
   const composingRef = useRef(false);
   const botId = bot?.id;
-  const taskFolder = bot?.tasks?.find((task) => task.threadId === threadId)?.cwd;
-  const folder = taskFolder === undefined ? bot?.cwd ?? bot?.rememberedProjectCwd : taskFolder;
+  const folder = projectFolder(bot, threadId);
+  const [overChat, setOverChat] = useState(false);
+  useEffect(() => {
+    const main = inputRef.current?.closest("main");
+    if (!main || !botId || group || locked || preview) return;
+    return folderRowDrop(main, botId, setOverChat, ({ path, entry }) => {
+      const file = folderFilePath(folder, path);
+      if (!attachmentsRef.current.some(item => item.kind === "file" && item.path === file)) {
+        addAttachments([fileAttachment(entry.name, file, entry.size ?? 0)]);
+      }
+      return true;
+    });
+  }, [botId, group, locked, preview, folder, addAttachments]);
   const selection = bot?.modelSelection;
   const prewarmKey = JSON.stringify([botId, threadId, selection?.instanceId, selection?.model, selection?.effort, folder]);
   const prepared = useRef<string | null>(null);
@@ -1391,6 +1404,7 @@ export function Composer({
           )}
         </DockCard>
         <div inert={locked}>
+        {overChat && <div className="pointer-events-none"><FileDropOverlay label={t("composer.dropToAttach")} /></div>}
         <ComposerAttachments
           disabled={locked}
           items={shownAttachments}

@@ -79,6 +79,34 @@ async function mount(bot: Bot, render?: () => ReturnType<typeof createElement> |
 }
 
 describe("setModel", () => {
+  it("orders rapid picks and sends even when a save is still in flight", async () => {
+    const patch = await mount(botOf(true));
+    let save!: (result: Response) => void;
+    let finish!: () => void;
+    const held = new Promise<void>(resolve => { finish = resolve; });
+    patch.mockImplementationOnce(() => new Promise(resolve => { save = resolve; }));
+    const sent: string[] = [];
+    const before = fetch;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (!url.endsWith("/messages")) return before(url, init);
+      const { text } = JSON.parse(String(init?.body));
+      sent.push(text);
+      if (sent.length === 1) await held;
+      return Response.json({ ok: true, queued: true, queueId: text, threadId: "t-b1", waited: true });
+    });
+    await act(async () => {
+      for (const selection of [next, running]) {
+        store.dispatch({ type: "setModel", botId: "b1", selection });
+        store.dispatch({ type: "send", botId: "b1", text: "For " + selection.model });
+      }
+    });
+    expect(sent).toEqual([]);
+    await act(async () => save(Response.json({ bot: botOf(true, next) })));
+    expect(sent).toEqual(["For " + next.model, "For " + running.model]);
+    await act(async () => finish());
+    expect(store.state.pendingQueued["t-b1"]?.map(row => row.text)).toEqual(sent);
+  });
+
   it("acknowledges a switch pick only after its PATCH returns", async () => {
     const patch = await mount(botOf(true));
     let applied!: (response: Response) => void;

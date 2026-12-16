@@ -1,0 +1,233 @@
+// @vitest-environment happy-dom
+import { act, createElement, Fragment } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FolderEntry } from "../../shared/folders-pane";
+import { useFileDrop } from "@/lib/use-file-drop";
+import { folderRowDrop } from "@/lib/folder-row-drop";
+import { applyLocale } from "@/lib/i18n";
+import { PHONE_QUERY } from "@/lib/phone-swipe";
+import * as pane from "@/lib/verify-watch";
+import { FoldersPane } from "./FoldersPane";
+
+const DAY = Date.UTC(2026, 11, 1);
+const entry = (name: string, dir: boolean, size = 1000): FolderEntry => dir ? { name, dir, modified: DAY } : { name, dir, size, modified: DAY };
+const TOP = [entry("10_기타", true), entry("사건 총람.xlsx", false, 48_000), entry("2_제출서류", true), entry("요약.xlsx", false), entry("Brief.pdf", false, 286_000), entry("1_원본 자료", true)];
+const INSIDE: Record<string, FolderEntry[]> = { "": TOP, "2_제출서류": [entry("BRIEF.pdf", false)] };
+
+let host: HTMLDivElement;
+let slot: HTMLSpanElement;
+let root: Root;
+let pin: string | null;
+let posts: { route: string; body: unknown }[];
+
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  pin = "5_작업공간/받은 자료";
+  posts = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const route = decodeURIComponent(url.slice(url.indexOf("/folders/") + "/folders/".length));
+    const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    if (route.startsWith("list?path=")) return reply({ entries: INSIDE[route.slice("list?path=".length)] ?? [], more: false, pin, bin: 2 });
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) : init?.body;
+    posts.push({ route, body });
+    if (route.startsWith("copy?")) return reply({ path: "1_원본 자료/brief.pdf" }, 201);
+    if (route === "rename") return reply({ from: body.path, path: body.name });
+    if (route === "delete") return reply({ id: "bin-1" });
+    return reply({ error: "missing" }, 404);
+  }));
+  host = document.body.appendChild(document.createElement("div"));
+  slot = document.body.appendChild(document.createElement("span"));
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  slot.remove();
+  vi.unstubAllGlobals();
+});
+
+const flush = () => act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+const frame = () => act(async () => { await new Promise((done) => requestAnimationFrame(() => done(null))); });
+
+async function show(chat = vi.fn()) {
+  function Chat() {
+    return createElement("p", { className: "chat" }, useFileDrop(chat) ? "dragging" : "idle");
+  }
+  const pane = createElement(FoldersPane, { botId: "b1", botName: "도담", active: true, binSlot: slot });
+  await act(async () => root.render(createElement(Fragment, null, createElement(Chat), createElement("aside", { "data-own-drop": "", className: "show-pane" }, pane))));
+  await flush();
+  return chat;
+}
+
+const paths = () => [...host.querySelectorAll<HTMLElement>(".folders-entry")].map((row) => row.dataset.path);
+function row(path: string) {
+  const found = [...host.querySelectorAll<HTMLElement>(".folders-entry")].find((entry) => entry.dataset.path === path);
+  if (!found) throw new Error(`no row ${path}`);
+  return found;
+}
+const part = <T extends Element>(scope: ParentNode, selector: string) => {
+  const found = scope.querySelector<T>(selector);
+  if (!found) throw new Error(`no ${selector}`);
+  return found;
+};
+function button(text: string) {
+  const found = [...document.querySelectorAll("button")].find((entry) => entry.textContent?.trim() === text);
+  if (!found) throw new Error(`no button ${text}`);
+  return found;
+}
+const click = (target: Element) => act(async () => { target.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+const key = (target: Element, name: string, composing = false) => act(async () => {
+  const event = new KeyboardEvent("keydown", { key: name, bubbles: true, cancelable: true });
+  Object.defineProperty(event, "isComposing", { value: composing });
+  target.dispatchEvent(event);
+});
+const type = (input: HTMLInputElement, value: string) => act(async () => {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+});
+async function dropFile(target: Element, file: File) {
+  const items = [{ kind: "file", getAsFile: () => file, webkitGetAsEntry: () => ({ isFile: true, isDirectory: false, name: file.name, file: (done: (file: File) => void) => done(file) }) }];
+  const event = new Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [file], items, dropEffect: "none" } });
+  await act(async () => { target.dispatchEvent(event); });
+  await flush();
+  return event;
+}
+
+describe("Folders tab", () => {
+  it.each([["en", "Add to chat"], ["ko", "채팅에 추가"]] as const)("adds only files through this chat's drop handler on phones (%s)", async (locale, label) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === PHONE_QUERY }));
+    applyLocale(locale);
+    const close = vi.spyOn(pane, "closePane");
+    const accept = vi.fn(() => true);
+    const other = vi.fn(() => true);
+    const discard = folderRowDrop(host, "other", vi.fn(), other);
+    const stop = folderRowDrop(host, "b1", vi.fn(), accept);
+    try {
+      await show();
+      expect(host.querySelectorAll(".folders-add")).toHaveLength(3);
+      expect(row("2_제출서류").querySelector(".folders-add")).toBeNull();
+      await click(part(row("2_제출서류"), ".folders-expander"));
+      await flush();
+      const add = part<HTMLButtonElement>(row("2_제출서류/BRIEF.pdf"), ".folders-add");
+      expect(add.title).toBe(label);
+      expect(add.getAttribute("aria-label")).toContain("BRIEF.pdf");
+      expect(add.nextElementSibling?.matches(".folders-more")).toBe(true);
+      accept.mockReturnValueOnce(false);
+      await click(add);
+      expect(close).not.toHaveBeenCalled();
+      expect(part(host, ".folders-notice").textContent).toBeTruthy();
+      await click(add);
+      expect(accept).toHaveBeenCalledWith(expect.objectContaining({ path: "2_제출서류/BRIEF.pdf" }));
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(other).not.toHaveBeenCalled();
+      expect(posts).toEqual([]);
+
+      stop();
+      await click(part(row("요약.xlsx"), ".folders-add"));
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(other).not.toHaveBeenCalled();
+      expect(part(host, ".folders-notice").textContent).toBeTruthy();
+    } finally {
+      stop();
+      discard();
+      close.mockRestore();
+      applyLocale("en");
+    }
+  });
+
+  it("keeps drag and the original options button on desktop", async () => {
+    await show();
+    expect(host.querySelector(".folders-add")).toBeNull();
+    expect(part(row("Brief.pdf"), ".folders-name").getAttribute("draggable")).toBe("true");
+    expect(row("Brief.pdf").querySelectorAll(".folders-more")).toHaveLength(1);
+  });
+
+  it("lists folders first in number order, sorts by column, and shows the pin, the row menu and the Recycle Bin count", async () => {
+    await show();
+    expect(paths().slice(0, 3)).toEqual(["1_원본 자료", "2_제출서류", "10_기타"]);
+    expect(paths()).toHaveLength(6);
+    await click(button("Name"));
+    expect(paths().slice(0, 3)).toEqual(["10_기타", "2_제출서류", "1_원본 자료"]);
+    expect(part(host, ".folders-incoming").textContent).toContain("Incoming Documents");
+    expect(part(host, ".folders-status").textContent).toContain("6 items");
+    expect(part(slot, ".folders-bin").textContent).toBe("Recycle Bin2");
+    await click(part(row("2_제출서류"), ".folders-more"));
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Move to…", "RenameF2"]);
+    await click(part(row("Brief.pdf"), ".folders-more"));
+    expect([...document.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent)).toEqual(["Move to…", "RenameF2", "DeleteDel"]);
+    await act(async () => root.render(null));
+    pin = null;
+    await show();
+    expect(host.querySelector(".folders-pins")).toBeNull();
+  });
+
+  it("copies an OS drop on a folder row after the confirm sheet, never into the chat, and stops a name already there", async () => {
+    const chat = await show();
+    const file = new File(["%PDF-1.7 brief"], "brief.pdf", { lastModified: DAY });
+    const enter = new Event("dragenter", { bubbles: true, cancelable: true });
+    Object.defineProperty(enter, "dataTransfer", { value: { types: ["Files"], files: [] } });
+    await act(async () => { row("1_원본 자료").dispatchEvent(enter); });
+    expect(part(host, ".chat").textContent).toBe("idle");
+    expect(part(host, ".show-pane").hasAttribute("data-file-drag")).toBe(true);
+    const drop = await dropFile(row("1_원본 자료"), file);
+    expect(drop.defaultPrevented).toBe(true);
+    expect(part(host, ".show-pane").hasAttribute("data-file-drag")).toBe(false);
+    expect(document.body.textContent).toContain("Copy to 1_원본 자료?");
+    expect(document.body.textContent).toContain("The original stays where it is. Nothing goes to chat or AI search.");
+    await click(button("Copy here"));
+    await flush();
+    const head = Number(/&head=(\d+)$/.exec(posts[0].route)?.[1]);
+    expect(posts[0].route).toBe(`copy?path=1_원본 자료&head=${head}`);
+    expect(posts[0].body instanceof Blob && posts[0].body.size).toBe(head + file.size);
+    expect(part(host, ".folders-status").textContent).toBe("Copied도담 › 1_원본 자료");
+    await click(part(host, '[aria-label="Back"]'));
+    await flush();
+    await click(part(row("2_제출서류"), ".folders-expander"));
+    await flush();
+    await dropFile(row("2_제출서류"), file);
+    expect(document.body.textContent).toContain("Already in this folder");
+    expect(button("Copy here").disabled).toBe(true);
+    await click(button("Close"));
+    expect(posts).toHaveLength(1);
+    expect(chat).not.toHaveBeenCalled();
+  });
+
+  it("renames with F2, leaves Enter to the IME while it composes, and sends only files to the Recycle Bin with Del", async () => {
+    await show();
+    await key(part(row("사건 총람.xlsx"), ".folders-name"), "F2");
+    await frame();
+    const input = part<HTMLInputElement>(document, ".folders-newbox input");
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("사건 총람");
+    expect(part(document, ".folders-ext").textContent).toBe(".xlsx");
+    await type(input, "사건:총람");
+    expect(document.body.textContent).toContain("Enter a valid Windows name.");
+    await type(input, "요약");
+    expect(document.body.textContent).toContain("That name is already in use here. Choose another name or folder.");
+    await type(input, "사건 요약");
+    await key(input, "Enter", true);
+    expect(posts).toEqual([]);
+    await key(input, "Enter");
+    await flush();
+    expect(posts).toEqual([{ route: "rename", body: { path: "사건 총람.xlsx", name: "사건 요약.xlsx" } }]);
+    expect(part(host, ".folders-status").textContent).toContain("Renamed");
+
+    await key(part(row("Brief.pdf"), ".folders-name"), "F2");
+    await type(part<HTMLInputElement>(document, ".folders-newbox input"), "brief");
+    expect(document.querySelector(".folders-warning")).toBeNull();
+    expect(button("Rename").disabled).toBe(false);
+    await click(button("Cancel"));
+
+    await key(part(row("2_제출서류"), ".folders-name"), "Delete");
+    expect(document.body.textContent).not.toContain("Move to Recycle Bin?");
+    await key(part(row("요약.xlsx"), ".folders-name"), "Delete");
+    expect(document.body.textContent).toContain("Move to Recycle Bin?");
+    await click(button("Delete"));
+    await flush();
+    expect(posts.at(-1)).toEqual({ route: "delete", body: { path: "요약.xlsx" } });
+    expect(part(host, ".folders-status").textContent).toContain("Moved to Recycle Bin");
+  });
+});

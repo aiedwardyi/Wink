@@ -4,14 +4,15 @@
 // backup, attachments hard links to Wink's own copy, so a quiet day costs nothing.
 import { createHash } from "node:crypto";
 import {
-  copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync,
+  copyFileSync, createWriteStream, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync,
   type Stats,
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
-import { gunzipSync, gzipSync } from "node:zlib";
+import { createGzip, gunzipSync } from "node:zlib";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { backupSettings } from "./config.ts";
@@ -231,6 +232,36 @@ export async function writeBackup(options: BackupOptions): Promise<BackupSummary
   return summary;
 }
 
+// Joining a whole chat can hold the rows, a two-byte string and its UTF-8 copy at once.
+async function exportChat(source: ReturnType<typeof openThreadExport>, threadId: string, path?: string) {
+  const hash = createHash("sha256");
+  let rows = 0;
+  function* chunks() {
+    let text = JSON.stringify({ threadId, activeLeafId: source.activeLeafId(threadId) }) + "\n";
+    for (const row of source.rows(threadId)) {
+      text += row.json + "\n";
+      rows++;
+      if (text.length >= 64 * 1024) {
+        yield Buffer.from(text);
+        text = "";
+      }
+    }
+    if (text) yield Buffer.from(text);
+  }
+  if (!path) {
+    for (const chunk of chunks()) hash.update(chunk);
+    return { sha: hash.digest("hex"), rows, addedBytes: 0 };
+  }
+  const out = createWriteStream(path);
+  await pipeline(chunks(), async function* (parts) {
+    for await (const chunk of parts) {
+      hash.update(chunk);
+      yield chunk;
+    }
+  }, createGzip(), out);
+  return { sha: hash.digest("hex"), rows, addedBytes: out.bytesWritten };
+}
+
 async function fill(target: string, previous: string | null, { dataDir, now, pauseMs }: { dataDir: string; now: number; pauseMs: number }): Promise<BackupSummary> {
   const summary: BackupSummary = {
     at: now, chats: 0, rows: 0, bots: 0, rooms: 0, routines: 0, memoryFiles: 0, files: 0, attachments: 0, skipped: 0, bytes: 0, addedBytes: 0,
@@ -300,32 +331,31 @@ async function fill(target: string, previous: string | null, { dataDir, now, pau
     const chats = join(target, "chats");
     mkdirSync(chats);
     const before = previous ? readChatIndex(previous) : {};
-    const index: ChatIndex = {};
+    const index: ChatIndex = Object.create(null);
     const source = openThreadExport(database);
     try {
-      for (const threadId of source.threadIds()) {
-        const lines = [JSON.stringify({ threadId, activeLeafId: source.activeLeafId(threadId) })];
-        for (const row of source.rows(threadId)) lines.push(row.json);
-        const text = `${lines.join("\n")}\n`;
-        const sha = createHash("sha256").update(text).digest("hex");
+      for (const { id: threadId, rows } of source.threads()) {
         const file = `${createHash("sha256").update(threadId).digest("hex").slice(0, 24)}.jsonl.gz`;
-        let linked = false;
-        if (previous && before[threadId]?.sha === sha) {
-          try {
-            linkSync(join(previous, "chats", before[threadId].file), join(chats, file));
-            linked = true;
-          } catch {
-            /* write it again */
+        const prior = before[threadId];
+        // A growing chat goes straight to gzip. Only a possible match needs a hash first.
+        if (previous && prior?.rows === rows) {
+          const check = await exportChat(source, threadId);
+          if (check.sha === prior.sha) {
+            try {
+              linkSync(join(previous, "chats", prior.file), join(chats, file));
+              index[threadId] = { file, sha: check.sha, rows: check.rows };
+            } catch {
+              /* write it again */
+            }
           }
         }
-        if (!linked) {
-          const packed = gzipSync(text);
-          writeFileSync(join(chats, file), packed);
-          summary.addedBytes += packed.length;
+        if (!index[threadId]) {
+          const chat = await exportChat(source, threadId, join(chats, file));
+          summary.addedBytes += chat.addedBytes;
+          index[threadId] = { file, sha: chat.sha, rows: chat.rows };
         }
-        index[threadId] = { file, sha, rows: lines.length - 1 };
         summary.chats++;
-        summary.rows += lines.length - 1;
+        summary.rows += index[threadId].rows;
         await sleep(pauseMs);
       }
     } finally {

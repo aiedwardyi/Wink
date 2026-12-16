@@ -4,7 +4,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
-import { askStates, isOpenRequest } from "../../shared/open-question.ts";
+import { askStates, isAskUserCard, isOpenRequest } from "../../shared/open-question.ts";
+import { optionRows } from "../message-db.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
 import { toolStep } from "../../shared/tool-step.ts";
 import { RateLimiter, rateKey } from "../phone-auth.ts";
@@ -164,9 +165,13 @@ function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: strin
   const roomId = group.hosted.roomId;
   const last = door!.status.get(roomId)?.speaking;
   const busy = group.busyBotId && group.memberIds.includes(group.busyBotId) ? group.busyBotId : undefined;
-  const messages = door!.deps.store.messagesFor(group.threadId);
+  const cards = optionRows(group.threadId);
+  // Only a question that could still be waiting needs the text that answered it.
+  const questions = cards.some((row) => isAskUserCard(row) && !row.card?.answered && !row.card?.dismissed);
+  const messages = busy || questions ? door!.deps.store.messagesFor(group.threadId) : [];
   const speaking = busy ? { id: busy, since: last?.id === busy ? last.since : Date.now(), ...busyTurn(group, busy, messages) } : undefined;
-  const open = [...askStates(messages)].flatMap(([card, ask]) => (ask.state === "waiting" ? [card] : [])).concat(messages.filter(isOpenRequest));
+  const pending = questions ? [...askStates(messages)].flatMap(([card, ask]) => (ask.state === "waiting" ? [card] : [])) : [];
+  const open = pending.concat(cards.filter(isOpenRequest));
   const waiting = [...new Set(open.flatMap((message) => (message.from && group.memberIds.includes(message.from.botId) ? [message.from.botId] : [])))];
   return { working: [...(speaking ? [speaking] : []), ...teamBotsWorking(roomId)], online: onlinePeople(roomId), ...(waiting.length ? { waiting } : {}) };
 }
@@ -182,7 +187,7 @@ function busyTurn(group: HostedGroup, busy: string, messages: readonly Message[]
   return { ...(asker ? { asker } : {}), ...(step ? { step } : {}) };
 }
 
-function pushRoomStatus(roomId: string): void {
+export function pushRoomStatus(roomId: string): void {
   const group = door && doorGroup(roomId);
   if (!group) return;
   const status = roomStatus(group);

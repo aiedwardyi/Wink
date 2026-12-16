@@ -191,7 +191,7 @@
 
 /* Rows are display:contents wrappers, so their children carry the containment.
    The newest row remembers its size too, or settling it drops to 80px for a frame and clamps the scroll. */
-[data-orbit-transcript] :is([data-settled], [data-mid], [data-run]) > * {
+[data-orbit-transcript] :is([data-settled], [data-mid], [data-run], [data-room-row]) > * {
   contain-intrinsic-block-size: auto 80px;
 }
 

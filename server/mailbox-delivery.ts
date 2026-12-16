@@ -1,6 +1,7 @@
 import type { IncomingMessage } from "node:http";
 import { mailboxNoteText, mailboxPostSchema, mailboxRecipient, mailboxScope, permissionGrant, readMailboxBody, splitReportPath } from "./mailbox.ts";
 import { MAILBOX_RECEIPT_WINDOW_MS, type createMailboxReceipts } from "./mailbox-receipts.ts";
+import { parsePaneNote } from "../shared/pane-note.ts";
 import { supersededReport } from "./worker-permissions.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import type { MailboxIdentity } from "./mailbox.ts";
@@ -37,7 +38,9 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     const headers = { ...req.headers, authorization: Array.isArray(proof) ? undefined : proof };
     if (!input.messageId || input.sentAt === undefined || input.permission || input.kind ||
       !mailboxScope(headers, deps.secret, permissionGrant(input.messageId, `turn-end:${input.sentAt}`, input.text)).ok) {
-      return { status: 403, body: { error: "invalid host event" } };
+      // A previous host may supply only the pane grant. Its output is
+      // still a note, without the ability to settle a permission request.
+      input.turnEnded = undefined;
     }
   }
   if (input.permission) {
@@ -82,7 +85,7 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
     }
     // Closing a permission wait updates the same row without a second wake or ping.
     if (input.permission) row.workerPermission = input.permission;
-    if (input.permission === "closed") row.quiet = true;
+    if (input.permission === "closed" || (!kind && !input.permission && parsePaneNote(note).alert?.kind === "kept")) row.quiet = true;
     const message = deps.store.appendMessage(source.threadId, row);
     accepted = !row.quiet;
     return { ok: true, id: message.id };

@@ -845,16 +845,22 @@ describe("trusted worker accounts", () => {
     const noop = () => {};
     const event = { type: "turn.started", threadId: "thread", turnId: "continued", providerInstanceId: f.third.id, provider: "claudeAgent", eventId: "start", createdAt: new Date().toISOString() } as const;
     const wordlessReply = createWordlessReplies(() => []);
+    const bot = { id: "bot", autoApprove: true };
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+      bases: () => f.bases, available: f.available, usage: async () => ({}), botAuto: id => id === bot.id && bot.autoApprove });
     runInNewContext(ts.transpile(statement, { target: ts.ScriptTarget.ES2022 }), {
       event, foldContinuationStart, wordlessReply,
-      store: { botByThread: () => ({ id: "bot" }), bot: () => ({ autoApprove: true }), setActivity: noop }, turnStartClaims: new Set(),
+      store: { botByThread: () => bot, bot: () => bot, setActivity: noop }, turnStartClaims: new Set(),
       registry: { get: (id: string) => id === f.third.id ? live : null }, providerReload: { started: (_thread: string, id: string) => id === f.third.id ? live : null },
       workerTurns: f.turns, turnRegistry: { start: noop }, rootForStart: () => null, dispatchedThreads: new Map(), liveTurnIdByThread: new Map(),
       turnDispatchedAt: new Map(), tickTurnClock: () => 1, turnStartedAtMs: new Map(), watchdog: { watch: noop },
       paneNoteTurnThreads: new Set(), disownedTurnIds: new Set(), onRoomLane: () => false,
     });
-    expect(await f.prepare(f.input)).toMatchObject({ kind: "managed", account: { id: f.third.id, generation: f.third.generation },
+    expect(await prepare(f.input)).toMatchObject({ kind: "managed", account: { id: f.third.id, generation: f.third.generation },
       args: expect.arrayContaining(["approval_policy='never'", "sandbox_mode='danger-full-access'"]) });
+    bot.autoApprove = false;
+    expect(await prepare(f.input)).toMatchObject({ account: { id: f.third.id },
+      args: expect.arrayContaining(["approval_policy='on-request'", "approvals_reviewer='user'"]) });
     wordlessReply(event);
     expect(wordlessReply({ ...event, type: "content.delta", streamKind: "assistant_text", delta: "." })).toBeUndefined();
     expect(wordlessReply({ ...event, type: "item.completed", itemType: "assistant_text", text: "." })).toBeUndefined();

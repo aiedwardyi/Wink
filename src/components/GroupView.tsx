@@ -369,11 +369,12 @@ export const Transcript = memo(function Transcript({
           ? item.message.kind === "activity" && itemMatchesFind(item, findCurrent)
           : itemMatchesFind(item, findCurrent);
         if (!visible && !found) return null;
+        const settled = i < items.length - 1 ? "" : undefined;
         if (item.kind !== "message") {
           const first = item.messages[0];
           const forceOpen = found || item.messages.some((step) => step.id === focusedId);
           return (
-            <div key={item.id} className="contents" data-run={item.id} {...logLine(skin === "logfile", first.at, item.messages)}>
+            <div key={item.id} className="contents" data-run={item.id} data-settled={settled} {...logLine(skin === "logfile", first.at, item.messages)}>
               {newDay && <DaySeparator at={first.at} />}
               {joinsAt.at.get(i)?.map((join) => <RoomJoinLine key={join.personId} name={join.name} />)}
               {first.from && cluster && (
@@ -633,7 +634,7 @@ export const Transcript = memo(function Transcript({
           ) : null;
         if (!row) return null;
         return (
-          <div key={key} className="contents" data-mid={m.id} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
+          <div key={key} className="contents" data-mid={m.id} data-settled={settled} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
             {newDay && <DaySeparator at={m.at} />}
             {joinsAt.at.get(i)?.map((join) => <RoomJoinLine key={join.personId} name={join.name} />)}
             {!user && m.from && cluster && (

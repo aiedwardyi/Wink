@@ -128,6 +128,8 @@ export interface Message {
   stopped?: true;
   /** The new-bot offer reply that carries the Import Memory prompt. */
   importOffer?: true;
+  /** The model used for this user message. */
+  turnModel?: ModelSelection;
   call?: import("../../shared/live-call").CallTag;
   /** Client-only accepted send; replaced by the canonical transcript row. */
   placeholder?: true;
@@ -735,6 +737,7 @@ export type Action =
       sendSeq?: number;
       sentAfterId?: string | null;
       keep?: KeptSend;
+      onAccepted?: () => void;
       onError?: () => void;
       /** The send will never run though nothing threw: Stop took it back (stopped), or its turn could not start. */
       onRejected?: (stopped: boolean) => void;

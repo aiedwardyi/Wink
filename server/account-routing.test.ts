@@ -282,6 +282,16 @@ describe("engine default account routing", () => {
     expect(f.controller.bots?.instance(f.bot)?.instanceId).toBe(f.added[2].id);
   });
 
+  it("names the same engine on messages answered before and after Main changes", async () => {
+    const f = await fixture();
+    for (const account of [f.added[0], f.added[2]]) {
+      expect((await f.useDefault(account.id)).status).toBe(200);
+      const answeredBy = f.resolve();
+      expect(answeredBy.instanceId).toBe(account.id);
+      expect(f.controller.bots!.messageModel(answeredBy)).toEqual({ ...answeredBy, instanceId: "claude" });
+    }
+  });
+
   it("restores the default after restart without pending account state", async () => {
     const f = await fixture();
     expect((await f.useDefault(f.added[2].id)).status).toBe(200);

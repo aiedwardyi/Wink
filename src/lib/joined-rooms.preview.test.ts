@@ -3,7 +3,7 @@ import { act, createElement, type RefObject } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatPreviewContext } from "./chat-preview";
-import { forgetJoinedRoom, noteJoinedRoom, useJoinedRoom, type JoinedRoomDetail } from "./joined-rooms";
+import { forgetJoinedRoom, noteJoinedFrame, noteJoinedRoom, useJoinedRoom, type JoinedRoomDetail } from "./joined-rooms";
 import type { JoinedEntry, JoinedView } from "./team-rooms";
 import { openLiveEvents } from "./live-events";
 
@@ -98,6 +98,22 @@ describe("joined room preview cache", () => {
     expect(requests.at(-1)).toBe("/api/joined/rooms/room-a?limit=400");
     expect(detail?.entries[0].seq).toBe(0);
     expect(beforeOlder.current).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores late reads across switches and a reconnect that changes membership", async () => {
+    const pending: Array<(response: Response) => void> = [];
+    vi.stubGlobal("fetch", () => new Promise<Response>((resolve) => pending.push(resolve)));
+    await render("room-a", false, "a");
+    await render("room-b", false, "b");
+    await act(async () => noteJoinedFrame(null));
+    expect(pending).toHaveLength(3);
+    const removed = { ...summary("room-b"), status: "removed", entries: [] };
+    await act(async () => pending[2](Response.json({ room: removed })));
+    await act(async () => pending[1](Response.json({ room: { ...summary("room-b"), entries: entries(2) } })));
+    await act(async () => pending[0](Response.json({ room: answer })));
+    expect(detail).toEqual(removed);
+    await render("room-b", true, "preview");
+    expect(detail).toMatchObject(removed);
   });
 
   it("drops a forgotten room's retained tail", async () => {

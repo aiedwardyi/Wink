@@ -216,6 +216,35 @@ async function record(bot: Bot) {
   }, senderToken());
 }
 
+it.each([claude, others[2]!])("keeps each model switch with the message it answered during a burst ending on $instanceId", async last => {
+  const bot = await create(codex);
+  const previous = ticket();
+  await post(bot, "messages", { text: previous });
+  await idle(bot, ack(previous, codex));
+  await pick(bot, claude);
+  const before = receipts().length;
+  const [first, second, third] = [ticket(), ticket(), ticket()];
+  const { message } = await post(bot, "messages", { text: first + " hold:" + first });
+  try {
+    await stream.until(f => f.message?.id === message.id);
+    const live = stream.frames.find(f => f.message?.id === message.id)?.message;
+    for (const row of [message, live]) expect(row?.turnModel).toEqual({ instanceId: claude.instanceId, model: claude.model, effort: claude.effort });
+    await pick(bot, codex);
+    expect(await post(bot, "messages", { text: second })).toMatchObject({ queued: true, waited: true });
+    await pick(bot, last);
+    expect(await post(bot, "messages", { text: third })).toMatchObject({ queued: true, waited: true });
+  } finally {
+    gate(first);
+  }
+  const state = await idle(bot, ack(third, last));
+  const wire = receipts().slice(before);
+  expect(wire.map(r => r.reply)).toEqual([ack(first, claude), ack(second, codex), ack(third, last)]);
+  const users = state.messages.filter(m => m.role === "user");
+  expect(users).toMatchObject([codex, claude, codex, last].map(({ instanceId, model }) => ({ turnModel: { instanceId, model } })));
+  for (const row of state.messages.filter(m => m.role === "bot")) expect(row).not.toHaveProperty("turnModel");
+  expect(wire.every(r => !r.prompt.includes("turnModel"))).toBe(true);
+});
+
 it("delivers every queued request once across streamed text, tools and effort changes", async () => {
   let random = seed;
   const draw = (n: number) => {
@@ -322,6 +351,7 @@ it("Stop returns the queue in order, cancels the partial reply and leaves the ne
   }
   const state = await read(bot);
   expect(state.messages.filter(m => m.role === "user").map(m => m.text)).toEqual([source.text, ...queue]);
+  expect(state.messages.filter(m => m.role === "user")).toMatchObject([claude, codex, codex].map(({ model }) => ({ turnModel: { model } })));
   expect(state.messages.filter(m => m.stopped).map(m => m.text)).toEqual(["working"]);
   expect(replies(state)).toEqual(queue.map(text => ack(text, codex)));
   // Windows taskkill is asynchronous. Opening the gate after Stop can
@@ -383,7 +413,9 @@ it("switches back to the running model on a silent turn after an earlier Stop", 
   expect({ stopped: stop.stopped, busy: (await read(bot)).busy }).toEqual({ stopped: true, busy: false });
   gate(tag);
   expect((await editForSwitch(bot, message, claude)).status).toBe(202);
-  expect(replies(await idle(bot, ack(tag, claude)))).toEqual([ack(tag, claude)]);
+  const edited = await idle(bot, ack(tag, claude));
+  expect(replies(edited)).toEqual([ack(tag, claude)]);
+  expect(edited.messages.filter(m => m.role === "user").at(-1)).toMatchObject({ turnModel: { model: claude.model } });
 });
 
 async function switchWithJob() {

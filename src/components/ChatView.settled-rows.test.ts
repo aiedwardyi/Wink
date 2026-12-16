@@ -21,6 +21,6 @@ describe("settled transcript rows", () => {
     const sized = declaring("contain-intrinsic-block-size");
     expect(sized).toHaveLength(1);
     expect(sized[0]!.body).toMatch(/contain-intrinsic-block-size:\s*auto\s/);
-    for (const row of ["[data-mid]", "[data-run]", "[data-settled]"]) expect(sized[0]!.selector).toContain(row);
+    for (const row of ["[data-mid]", "[data-run]", "[data-room-row]", "[data-settled]"]) expect(sized[0]!.selector).toContain(row);
   });
 });

@@ -329,7 +329,7 @@ import {
 import { stallErrorActivity } from "./room-error-attribution.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
 import { foldContinuationStart, joinRunningTurn, routeContinuations, type ContinuationUsage } from "./continuation-turn.ts";
-import { switchHeld } from "./pending-model.ts";
+import { applyPendingModel, switchHeld } from "./pending-model.ts";
 import { botClears, groupClears } from "./wire-clears.ts";
 import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
 import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./turn-reply.ts";
@@ -340,7 +340,8 @@ import { storageResponse } from "./storage.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
 import { createTerminalLive } from "./terminal-live.ts";
-import { createWorkerMap, MAP_ROUTES } from "./map-pane.ts";
+import { botFolder, createWorkerMap, MAP_ROUTES } from "./map-pane.ts";
+import { createFoldersPane, FOLDERS_ROUTES } from "./folders-pane.ts";
 import { terminalResumeResponse } from "./terminal-resume.ts";
 import { traceTerminalRead } from "./terminal-read-log.ts";
 import { deferMailboxAuto, mailboxSecretFor } from "./mailbox.ts";
@@ -3464,7 +3465,7 @@ const liveTurnIdByThread = new Map<string, string>();
 const settledTurnIdByThread = new Map<string, string>();
 // Thread → what its running 1:1 turn certifies on completion: the summary id
 // (null: none) it was dispatched with, for the session it resumed or started.
-const turnSeeds = new TurnSeeds<ResumeSeed & { astra: boolean }>();
+const turnSeeds = new TurnSeeds<ResumeSeed & { astra: boolean; userMessageId?: string }>();
 const paneDeliveries = new PaneDeliveries(store);
 // Thread → the system text its running 1:1 turn leaves its session holding.
 const systemSeeds = new TurnSeeds<{ instanceId: string; cursor: unknown; system: string }>();
@@ -4236,10 +4237,7 @@ bus.subscribe((event: RuntimeEvent) => {
     lane: onRoomLane,
     adopt: (botId, threadId, turnId) => {
       const instance = event.providerInstanceId ? providerReload.started(threadId, event.providerInstanceId) : null;
-      if (instance) {
-        const auto = () => store.bot(botId)?.autoApprove === true;
-        workerTurns.capture(botId, threadId, instance, { approval: auto() ? "auto" : "ask" }, auto);
-      }
+      if (instance) workerTurns.capture(botId, threadId, instance);
       turnRegistry.start(turnId, { botId, threadId, owner: "user", depth: 0, rootId: rootForStart(threadId, { kind: "inherit-thread" }) });
       store.setActivity(botId, "working", threadId);
       dispatchedThreads.set(botId, threadId);
@@ -4611,7 +4609,13 @@ bus.subscribe((event: RuntimeEvent) => {
           if (seed.cursor !== event.sessionId && seed.fallbackCompactionId !== undefined) seed.compactionId = seed.fallbackCompactionId;
           seed.cursor = event.sessionId;
           // Astra announces the attempt that showed work, even if it later stops.
-          if (seed.astra && event.model) store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, event.model);
+          if (seed.astra && event.model) {
+            const row = seed.userMessageId && store.row(event.threadId, seed.userMessageId);
+            if (row && row.turnModel && row.turnModel.model !== event.model) {
+              store.patchRow(event.threadId, row.id, { turnModel: { ...row.turnModel, model: event.model } });
+            }
+            store.markTaskDispatched(bot.id, event.threadId, seed.instanceId, event.model);
+          }
         }
         const systemSeed = systemSeeds.get(event.threadId);
         if (systemSeed?.instanceId === event.providerInstanceId) {
@@ -5578,7 +5582,7 @@ const paneWake = new PaneWakeScheduler({
   },
   wake: (botId, threadId, admission) => {
     const credit = admission.reservation ? { commsRoot: admission.rootId, reservation: admission.reservation } : {};
-    startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store.activePath(threadId)), ...credit }).then(() => undefined).catch((err) => {
+    return startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store.activePath(threadId)), ...credit }).then(() => undefined).catch((err) => {
       if (isBusyRejection(err)) paneWake.noteArrived(botId, threadId);
       else {
         console.warn("pane wake failed:", err instanceof Error ? err.message : String(err));
@@ -5650,6 +5654,7 @@ function drainQueuedSends() {
     }
     return startQueuedTurn(() => startTurn(botId, prompt, {
       threadId,
+      queuedModel: userMessage?.turnModel,
       userMessage: userMessage ?? undefined,
       excludeMessageIds: excludeIds,
       onDispatchError: rerunIfIdle,
@@ -5778,6 +5783,8 @@ async function finalScreenFrame(botId: string): Promise<Frame | null> {
 
 // ── turn dispatch (upstream ProviderCommandReactor, miniature) ──────────
 type StartTurnOptions = {
+  queuedModel?: ModelSelection;
+  userMessageId?: string;
   limitWaitId?: string;
   commsDepth?: number;
   commsRoot?: string | null;
@@ -6040,12 +6047,18 @@ async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
     if (opts?.reservation) release(opts.reservation);
     throw busyRejection("the bot is already working - interrupt it first");
   }
+  const bot = store.bot(botId);
   try {
+    const selection = opts?.queuedModel;
+    if (bot && !bot.busy && selection && !sameModelSelection(selection, bot.modelSelection)) {
+      store.patchBot(botId, { modelSelection: selection, pendingModelSelection: bot.pendingModelSelection ?? bot.modelSelection });
+    }
     return await traceClaimedTurn(() => ({ botId, threadId: opts?.threadId, sendId: opts?.sendId ?? opts?.userMessage?.sendId }), () => startClaimedTurn(botId, text, opts));
   } finally {
     if (opts?.reservation && !dispatchingReservations.has(opts.reservation)) release(opts.reservation);
     takeStartingHold(botId)();
     turnStartClaims.delete(botId);
+    if (bot && applyPendingModel(bot)) store.patchBot(botId, { modelSelection: bot.modelSelection });
     // Preparation can fail before a provider turn exists, so no
     // turn.completed event will arrive to wake the next queued send.
     queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, () => {
@@ -6222,6 +6235,12 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
 
   // an edit hands us its already-branched user message; a plain send appends
   let userMessage = opts?.userMessage;
+  const turnModel = botAccounts.messageModel({ instanceId, model, effort });
+  const existing = userMessage ?? (opts?.userMessageId && store.row(threadId, opts.userMessageId));
+  if (existing && existing.role === "user" && (!existing.turnModel || !sameModelSelection(existing.turnModel, turnModel))) {
+    const updated = store.patchRow(threadId, existing.id, { turnModel });
+    if (userMessage && updated) userMessage = updated;
+  }
   if (!userMessage) {
     userMessage = opts?.cardContinuation
       ? { id: `card-${randomUUID()}`, at: Date.now(), role: "user", kind: "text", text }
@@ -6229,6 +6248,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           role: "user",
           kind: "text",
           text: opts?.transcriptText ?? text,
+          turnModel: turnStartedByUser(opts) ? turnModel : undefined,
           replyToId: opts?.replyTo?.id,
           sendId: opts?.sendId,
           call: opts?.call,
@@ -6836,7 +6856,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   else routineTurnThreads.delete(threadId);
   if (opts?.paneNoteWake === true && folded.length === 0) paneNoteTurnThreads.add(threadId);
   else paneNoteTurnThreads.delete(threadId);
+  const userMessageId = turnStartedByUser(opts) ? userMessage.id : opts?.userMessageId;
   const seed = turnSeeds.set(threadId, {
+    userMessageId,
     compactionId: turnSeedCompactionId({
       replayed: replaysTranscript,
       instanceId,
@@ -7363,7 +7385,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             throw Object.assign(new Error("routine cancelled before dispatch"), { cancelled: true });
           }
         } else if (!lane && !routineTurnThreads.has(threadId) && (instance.driverKind === "claudeAgent" || instance.driverKind === "codex")) {
-          limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, { unattended: opts?.unattended, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake });
+          limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, { userMessageId, unattended: opts?.unattended, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake });
         }
         pendingInterruptThreads.started(threadId, turnKey, epoch);
         let overhead = 0;
@@ -8040,7 +8062,12 @@ startupTiming.mark("boot.rooms");
 // comms bus: passed into the visibility helpers in comms-visibility.ts so
 // they can mirror messages + chips without re-deriving SSE plumbing. Same
 // shape every comms entry point uses (ask_bot, delegate_bot).
-const commsBus: CommsBus = { senderBusy: botHasActiveTurn, store, broadcast, deviceId: profileSyncSettings.deviceId, wakeSender: (botId, threadId) => paneWake.noteArrived(botId, threadId), replyUnwoken: (botId, detail) => teamSnags?.record({ event: "reply-unwoken", key: botId, bot: botId, detail }) };
+const commsBus: CommsBus = {
+  senderBusy: botHasActiveTurn, store, broadcast, deviceId: profileSyncSettings.deviceId,
+  beforePeer: (botId, threadId, resume) => paneWake.beforePeer(botId, threadId, resume),
+  wakeSender: (botId, threadId) => paneWake.noteArrived(botId, threadId),
+  replyUnwoken: (botId, detail) => teamSnags?.record({ event: "reply-unwoken", key: botId, bot: botId, detail }),
+};
 
 // approval bus: peer-approval.ts only needs to push cards and broadcast
 // them — its pending map lives in the module so the two respond endpoints
@@ -9494,6 +9521,7 @@ const verifyAuto = createVerifyAuto({
   app: { skipPorts: [PORT] },
 });
 const botRoutes = createBotRoutes({
+  preparing: id => turnStartClaims.has(id),
   accountBots: botAccounts,
   cancelUsageWait: (botId) => limitWaits.cancel(botId),
   cfg,
@@ -9618,6 +9646,8 @@ const threadRoutes = createThreadRoutes({
 const terminalLive = createTerminalLive({ access: () => terminalBridgeAccess, botCaller: (header) => Boolean(commsCallers.resolve(header)) });
 const workerMap = createWorkerMap(store, () => terminalBridgeAccess);
 const MAP_ROUTE = new RegExp(`^/api/bots/([\\w-]+)/map/(${MAP_ROUTES.join("|")})$`);
+const foldersPane = createFoldersPane((botId) => botFolder(store, botId));
+const FOLDERS_ROUTE = new RegExp(`^/api/bots/([\\w-]+)/folders/(${FOLDERS_ROUTES.join("|")})$`);
 startupTiming.mark("boot.handler");
 const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
   /** scratch for route matches, shared by every `path.match` below */
@@ -10574,6 +10604,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (m) {
       if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
       return await workerMap.handle(req, res, m[1], m[2], url);
+    }
+    m = path.match(FOLDERS_ROUTE);
+    if (m) {
+      if (!store.bot(m[1])) return json(res, 404, { error: "no such bot" });
+      return await foldersPane.handle(req, res, m[1], m[2], url);
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/terminal-cwd$/);
     if (m && method === "GET") {

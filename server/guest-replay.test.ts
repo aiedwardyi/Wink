@@ -226,6 +226,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     const prompt = who === "guest" ? `"Mina" asked you: ${inertMentions(typed)}` : `"Peter" asked you: ${typed}`;
     const { opts, userMessage } = joinedRow({
       store, bot, threadId, text: prompt, typed, readOnly: who === "guest", guest: who === "guest", randomUUID,
+      instanceId, model, effort: undefined, botAccounts: { messageModel: (choice: unknown) => choice }, turnStartedByUser: turns.turnStartedByUser,
       joinedRoomThreads: new Set(), joinedGuestThreads: new Set(), startTurn: (_botId: string, _text: string, startOpts: unknown) => startOpts,
     });
     const task = store.taskByThread(bot.id, threadId)!;

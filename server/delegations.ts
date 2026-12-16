@@ -412,6 +412,7 @@ function pumpReady(bus: CommsBus, approvalBus: ApprovalBus, runTarget: Parameter
       patchDelegationChip(bus, item.id, { name: `Delegation to @${target.name} waiting - they're busy` });
       continue;
     }
+    if (bus.beforePeer?.(target.id, target.threadId, () => pumpReady(bus, approvalBus, runTarget))) continue;
     dispatchingTargets.add(target.id);
     updateReceipt(item.id, { state: "dispatching", status: "running", target: { botId: target.id, threadId: target.threadId } });
     void processOne(bus, from, threadId, item, runTarget).catch((error) => failQueued(bus, threadId, item, failedLine(error))).finally(() => {

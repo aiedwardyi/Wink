@@ -12,6 +12,7 @@ import type { ModelSelection } from "./contracts.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { applyPendingModel } from "./pending-model.ts";
 import { startedTurn } from "./send-receipt.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { continueQueuedDrainIfIdle } from "./steer-queue.ts";
@@ -56,6 +57,7 @@ const selectionDeps = {
     resolve: (bot: { modelSelection: ModelSelection }) => bot.modelSelection,
     catalogInstanceId: (choice: ModelSelection) => choice.instanceId,
     normalizeEffort: (choice: ModelSelection) => choice,
+    messageModel: (choice: ModelSelection) => choice,
     automaticRoute: async (choice: ModelSelection) => choice,
   },
   hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
@@ -367,7 +369,7 @@ describe("native send path", () => {
       summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(),
       store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: noop, setActivity: idle },
       turnStartClaims: { delete: idle }, releaseTurnStart: idle, botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
-      lane: false, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
+      applyPendingModel, lane: false, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
       opts: {}, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
     });
     await Promise.resolve();
@@ -920,7 +922,7 @@ describe("native send path", () => {
       currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0, lane: false, turnKey: id,
       ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, resolvedBotSelection: runSelector(scope),
       markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(),
-      accountRuntime: { holdStarting: vi.fn() }, startedTurn, OFFICIAL_CODEX_PROVIDER,
+      accountRuntime: { holdStarting: vi.fn() }, startedTurn, turnStartedByUser: () => true, OFFICIAL_CODEX_PROVIDER,
     });
     await vi.advanceTimersByTimeAsync(0);
     expect(scope.describeInstances).toHaveBeenCalledOnce();

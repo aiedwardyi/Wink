@@ -29,6 +29,7 @@ import { timelinePicks } from "./timeline-picks.ts";
 import { isMemoryTopicName, listMemoryTopics, MEMORY_FILE_MAX_BYTES, readMemoryFile, readMemoryTopic, saveMemoryFile, workspaceDir } from "./workspace.ts";
 
 type BotRouteDeps = {
+  preparing?: (botId: string) => boolean;
   cancelUsageWait?: (botId: string) => void;
   cfg: AppConfig;
   registry: ProviderRegistry;
@@ -475,7 +476,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       // After the awaits above, so the pick sees the bot's busy state now.
       if (normalizedSelection && existingBot) {
         if (!sameModelSelection(existingBot.pendingModelSelection ?? existingBot.modelSelection, normalizedSelection)) deps.cancelUsageWait?.(existingBot.id);
-        Object.assign(patch, modelPickPatch(existingBot, normalizedSelection));
+        Object.assign(patch, modelPickPatch({ modelSelection: existingBot.modelSelection, busy: existingBot.busy || deps.preparing?.(existingBot.id) }, normalizedSelection));
         // Switching back clears the pending pick. Keep the fresh selection
         // object so beginStop can distinguish this Switch from an earlier Stop.
         if (body.holdForSwitch === true && existingBot.pendingModelSelection && !patch.pendingModelSelection) {

@@ -12,6 +12,7 @@ import { SendSequencer } from "./send-idempotency.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, isSendCancelled, markSendCancelled } from "./steer-queue.ts";
 import { Store } from "./store.ts";
+import { turnStartedByUser } from "./turn-context.ts";
 import { deferred } from "./testing/fragile.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -68,7 +69,8 @@ function openChat(id: string, threadId: string) {
   const turn = create({
     store, task, threadId, bot: store.bot(id), turnEpochByBot: new Map(),
     startedTurn, isSendCancelled, roomTaskThreads: () => new Set(),
-    instance: { models: { options: [] } }, model: "test", contextWindowFor, modelContextWindow: 8192,
+    instance: { models: { options: [] } }, instanceId: "codex", model: "test", effort: undefined, contextWindowFor, modelContextWindow: 8192,
+    botAccounts: { messageModel: identity }, turnStartedByUser,
     plans, planPaneDelivery, get messagesBeforeSummary() { return store.activePath(threadId); },
     coldLoad: () => { entered.resolve(); return gate.promise; },
   });

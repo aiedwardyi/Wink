@@ -426,6 +426,34 @@ test("permission events before adoption and during replay drain when mail return
   assert.equal(f.read()[0].session.permissions.outbox.length, 0);
 });
 
+for (const lost of ["open", "close"]) test(`a missing permission ${lost} cannot hide a stalled worker`, async t => {
+  let at = Date.now();
+  const notes = [];
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const f = await permissionFixture(t, { now: () => at, stallCheckMs: 5, notePane: async (_, scope, text) => {
+    if (lost === "open" && text.startsWith("PERMISSION:")) throw Error("offline");
+    notes.push(text);
+  } });
+  // One check at the new time, then the notes it posts.
+  const tick = async ms => { at += ms; t.mock.timers.tick(5); await new Promise(resolve => setImmediate(resolve)); };
+  const screen = text => f.children[0].data("\x1b[2J\x1b[H" + text + "\r\n");
+  f.children[0].data(f.children[0].writes[0] + "\r\n");
+  screen("• Working (1s • esc to interrupt)");
+  await tick(0);
+  screen("Allow this command? (y/n)");
+  await tick(0);
+  await f.send(f.ask);
+  if (lost === "close") {
+    await tick(121000);
+    assert.equal(notes.length, 1);
+    assert.match(notes[0], /^PERMISSION:/);
+    screen("Which branch should I use?");
+    await tick(30000);
+  }
+  for (let i = 0; i < 6; i++) await tick(61000);
+  assert.equal(notes.filter(text => text.startsWith("STALLED:")).length, 1);
+});
+
 test("permission delivery exhaustion preserves the original receipt for adoption", async t => {
   let attempts = 0, at = Date.now();
   const f = await permissionFixture(t, { now: () => at, stallCheckMs: 5, notePane: async () => { attempts++; at += 60000; throw Error("offline"); } });

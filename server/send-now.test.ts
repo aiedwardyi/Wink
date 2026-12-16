@@ -23,7 +23,7 @@ import { serverClockCap, serverSendClock } from "./send-clock.ts";
 // a Windows checkout has CRLF, and the end marker spans two lines
 const source = readFileSync(new URL("./bot-chat-routes.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const send = source.indexOf("    send: async (");
-const start = source.indexOf("      const body = await readBody(req);", send);
+const start = source.indexOf("\n", send) + 1;
 const tail = "        return json(res, 202, receipt);\n      });";
 const end = source.indexOf(tail, start) + tail.length;
 const busyStart = source.indexOf("  const deliverBusy = async (");
@@ -64,7 +64,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     botHasActiveTurn: () => false, registry: new Map([["fake", { adapter: { capabilities: { queueing }, steer, interruptTurn } }]]),
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, cfg: {},
-    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ANSWER_IN_REPLY: "[answer]", takeLine: vi.fn(), withoutTaker: (message: unknown) => message, queuePressure: undefined,
+    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ANSWER_NOW: "[answer]", takeLine: vi.fn(), withoutTaker: (message: unknown) => message, queuePressure: undefined,
     userTurnReactionKeys: () => [], hasPeerWatch, beginOwnerSteer: undefined, clearUnattended: noop,
     resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined,
     ...extra,
@@ -80,6 +80,19 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
 }
 
 describe("queued send through the message POST", () => {
+  it("keeps the model at send time when a pick arrives during preparation", async () => {
+    let release!: () => void;
+    const wait = new Promise<void>(resolve => { release = resolve; });
+    const h = harness(undefined, true, { threadSyncGate: { enabled: true }, syncHold: { until: () => undefined }, pullSyncedThread: () => wait });
+    h.bot.busy = false;
+    const queuedModel = h.bot.modelSelection;
+    const send = h.post({ text: "first" });
+    await Promise.resolve();
+    h.bot.modelSelection = { ...queuedModel, model: "later" };
+    release();
+    await send;
+    expect(h.startTurn.mock.calls[0]?.[2]).toMatchObject({ queuedModel });
+  });
   it("persists a plain send's insertion point through its queue and drain", async () => {
     const h = harness(vi.fn(async () => false));
     const sendId = "send-now-anchor-00000";

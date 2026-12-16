@@ -427,10 +427,9 @@ describe.each(["host", "joined"] as const)("Team room message menu on %s", (side
   it("jumps to a loaded original and Escape closes the menu but keeps the quote", async () => {
     await openRoom();
     const original = $("[data-mid=original]")!;
-    const scrollIntoView = vi.fn();
-    Object.assign(original, { scrollIntoView });
     await click($('[data-mid=quoted] button[title="Jump to original message"]'));
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" });
+    expect(original.parentElement!.hasAttribute("data-landing")).toBe(true);
+    expect(document.activeElement).toBe(original);
     await menu();
     await click($("[data-menu-reply]"));
     await menu("own");
@@ -1095,10 +1094,8 @@ describe("Group Workers tab", () => {
   const shown = (rows: HTMLElement[]) => rows.map((row) => [row.querySelector("span span")!.textContent, row.querySelector("[data-job-meta]")!.textContent!.replace(/ · \d+(m \d+)?s$/, ""), row.querySelector("[data-worker-state]")!.textContent]);
 
   async function jumpsTo(row: HTMLElement, id: string) {
-    const seen = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     await click(row);
-    expect((seen.mock.contexts as HTMLElement[]).map((el) => el.dataset.mid)).toContain(id);
-    seen.mockRestore();
+    expect($(`[data-mid="${id}"]`)!.parentElement!.hasAttribute("data-landing")).toBe(true);
   }
 
   describe("lists the workers on now, like a 1:1 chat", () => {

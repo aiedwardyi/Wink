@@ -11,6 +11,7 @@ import net from "node:net";
 import v8 from "node:v8";
 import vm from "node:vm";
 import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
+import { createPaneRuns } from "./pane-runs.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
@@ -3074,6 +3075,47 @@ test("FINISHED accepts split markers but ignores prompt text and foreign markers
   assert.equal(f.notes.length, 1);
 });
 
+for (const engine of ["codex", "claude", "grok", "agy", "muse"]) {
+  test(`a ${engine} helper ending cleanly without a report wakes each owner once`, async t => {
+    const f = stallFixture();
+    t.after(() => f.host.dispose());
+    for (const bot of ["bot-1", "bot-2"]) {
+      await f.host.openForBot(bot, { label: "CHECK", command: engine + " go" });
+      f.children.at(-1).exit({ exitCode: 0 });
+      await f.advance(180_000);
+      assert.equal(f.notes.filter(note => note.scope.bot === bot).length, 1);
+    }
+  });
+}
+
+for (const status of ["DONE", "FAIL"]) test(`a ${status} report survives an idle-to-busy repaint and delayed hook`, async t => {
+  const f = stallFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "CHECK", command: "codex go" });
+  f.host.attendBot("bot-1", pane.sessionId, "report", status + " CHECK branch=x sha=y dirty=no");
+  await f.advance(60_000);
+  f.children[0].data("\x1b[2J\x1b[H• Working (61s • esc to interrupt)\r\n");
+  await f.settle();
+  f.children[0].data("\x1b[2J\x1b[HFinished\r\n");
+  f.host.attendBot("bot-1", pane.sessionId, "auto", "Finished", { messageId: randomUUID(), sentAt: Date.now() });
+  await f.advance(90_000);
+  await f.advance(180_000);
+  assert.deepEqual(f.notes.map(note => note.text), []);
+});
+
+test("a delivered Codex completion stays finished after restart", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-finished-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "runs.json");
+  const f = stallFixture({ paneRuns: createPaneRuns(file) });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "CHECK", command: "codex go" });
+  f.host.attendBot("bot-1", pane.sessionId, "auto", "Finished", { messageId: randomUUID(), sentAt: Date.now() });
+  await f.advance(90_000);
+  assert.equal(f.notes.length, 1);
+  assert.equal(createPaneRuns(file).restarted().size, 0);
+});
+
 test("turn-end watcher preserves the original mailbox identity", async (t) => {
   const identity = { messageId: "123e4567-e89b-12d3-a456-426614174000", sentAt: Date.now(), queued: true };
   const posts = [];
@@ -3176,6 +3218,29 @@ test("a worker busy again after its report stalls after two idle minutes", async
   assert.match(f.notes[0].text, /^STALLED: no screen change for 2 min and no report\./);
   assert.match(f.notes[0].text, /Which branch should I use\?$/);
   assert.deepEqual(f.children[0].writes, ["codex go\r"]);
+});
+
+for (const sender of ["bot", "person"]) test(`a busy repaint after DONE stays quiet until new work from the ${sender}`, async t => {
+  const f = stallFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  const repaint = text => f.children[0].data("\x1b[2J\x1b[H" + text + "\r\n");
+  repaint("• Working (1s • esc to interrupt)");
+  await f.settle();
+  f.host.attendBot("bot-1", pane.sessionId, "report", "DONE CHECK branch=work sha=123 dirty=0\nPlain: Checked.");
+  await f.advance(60_000);
+  repaint("• Working (61s • esc to interrupt)");
+  repaint("Done");
+  await f.settle();
+  await f.advance(14 * 60_000);
+  assert.deepEqual(f.notes, []);
+  if (sender === "bot") await f.host.sendBot("bot-1", { ...pane, text: "next task\r" });
+  else f.host.write(f.event, pane.sessionId, "next task\r");
+  repaint("Which branch should I use?");
+  await f.settle();
+  await f.advance(121_000);
+  assert.equal(f.notes.length, 1);
+  assert.match(f.notes[0].text, /^STALLED: /);
 });
 
 test("a worker idle after its final report stays quiet", async (t) => {
@@ -4142,6 +4207,48 @@ test("a stall receipt leaves the watcher armed and a plain note stops its repeat
   f.host.attendBot("bot-1", pane.sessionId);
   await f.advance(240 * 60_000);
   assert.equal(f.notes.length, 2);
+});
+
+for (const event of ["EXITED", "FINISHED"]) test(`${event} wakes once if the mailbox stores it but loses the reply`, async t => {
+  const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
+  const receipts = createMailboxReceipts(Promise.resolve([]));
+  const arrivals = [];
+  let attempts = 0;
+  const f = stallFixture({ shellIntegration: event === "FINISHED", async notePane(mail, scope, text, fetch, identity) {
+    await receipts.accept(scope, identity?.messageId, async () => {
+      arrivals.push(text);
+      return { ok: true };
+    });
+    if (++attempts === 1) throw Error("reply lost");
+  } });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  if (event === "FINISHED") f.children[0].data(finishedMark(pane, 1));
+  else f.children[0].exit({ exitCode: 1 });
+  await f.settle();
+  await f.advance(61000);
+  assert.equal(attempts, 2);
+  assert.equal(arrivals.length, 1);
+  assert.ok(arrivals[0].startsWith(event));
+});
+
+test("one stuck screen wakes once across repeated stall checks until the screen changes", async t => {
+  const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
+  const receipts = createMailboxReceipts(Promise.resolve([]));
+  const arrivals = [];
+  const f = stallFixture({ notePane: (mail, scope, text, fetch, identity) =>
+    receipts.accept(scope, identity?.messageId, async () => {
+      arrivals.push(text);
+      return { ok: true };
+    }) });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  for (const line of ["Which branch?", "Which monitor?"]) {
+    f.children[0].data("\x1b[2J\x1b[H" + line + "\r\n");
+    await f.settle();
+    for (const minutes of [3, 31, 61]) await f.advance(minutes * 60_000);
+    assert.equal(arrivals.filter(text => text.includes(line)).length, 1);
+  }
 });
 
 test("STALLED reminders wait 30 minutes and then 60 minutes", async (t) => {
@@ -6093,8 +6200,9 @@ const handoffPane = async (t) => {
   t.after(() => f.host.dispose());
   const { sessionId } = await f.host.openForBot("bot-1", { label: "HANDOFF" });
   await f.host.write(f.event, sessionId, "pnpm dev:desktop\r");
+  // Not detached: a launcher without a console opens a window on the desktop for every program it starts.
   const start = (args, env = {}) => {
-    const child = spawn(process.execPath, args, { cwd: dir, env: { ...process.env, ...env, ORBIT_PANE: sessionId }, detached: true, stdio: "ignore", windowsHide: true });
+    const child = spawn(process.execPath, args, { cwd: dir, env: { ...process.env, ...env, ORBIT_PANE: sessionId }, stdio: "ignore", windowsHide: true });
     started.push(child.pid);
     child.unref();
     return child.pid;

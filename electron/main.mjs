@@ -1,4 +1,6 @@
-import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
+import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
+import { installPointAsk } from "./point-ask.mjs";
+import { createPointCard } from "./point-card.mjs";
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import { randomUUID } from "node:crypto";
@@ -1659,6 +1661,9 @@ function createWindow() {
   });
   mainWindow = win;
   retargetUpdater(win);
+  if (process.platform === "win32" && !verifyProbe) {
+    installPointAsk(win, ipcMain, globalShortcut, event => trustedTerminalSender(event, win.webContents, rendererOrigin()), createPointCard);
+  }
   holdBrandTitle(win, BRAND);
   brandTaskbar(win, BRAND, { appId: windowsAppUserModelId({ packaged: app.isPackaged }), packaged: app.isPackaged });
   win.webContents.session.webRequest.onBeforeSendHeaders({ urls: ["*://*/*"] }, (details, callback) => {

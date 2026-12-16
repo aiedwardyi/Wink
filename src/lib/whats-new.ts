@@ -416,6 +416,7 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
   "1.0.341": { tile: "none", reason: "Helper and chat fixes; no feature tile this release." },
+  "1.0.342": { tile: "none", reason: "Chat, helper and speed fixes; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

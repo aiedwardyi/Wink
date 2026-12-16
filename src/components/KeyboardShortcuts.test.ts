@@ -11,6 +11,21 @@ describe("KeyboardShortcuts", () => {
   afterEach(() => {
     persistPreference("en");
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["en", "Point at the screen and ask"],
+    ["ko", "화면을 가리켜 질문하기"],
+  ] as const)("lists the global window shortcut only on Windows in %s", (locale, label) => {
+    persistPreference(locale);
+    const render = () => renderToStaticMarkup(createElement(I18nProvider, null, createElement(KeyboardShortcuts)));
+    vi.stubGlobal("ogb", { platform: "win32" });
+    const html = render();
+    expect(html).toContain(label);
+    expect(html).toContain('aria-label="Alt + `"');
+    vi.stubGlobal("ogb", { platform: "darwin" });
+    expect(render()).not.toContain(label);
   });
 
   it.each([

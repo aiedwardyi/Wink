@@ -296,8 +296,7 @@ export function readTriedSkins(): SkinId[] {
  * paint (main.tsx) and again on every change from the picker — a stamped
  * attribute rather than a class so it can never collide with Tailwind.
  */
-export function applySkin(id: SkinId, via?: "hotkey"): void {
-  trackSetting("skin", document.documentElement.dataset.skin, id, via, KEY);
+export function stampSkin(id: SkinId): void {
   document.documentElement.dataset.skin = id;
   const kind = TOOL_SKIN_IDS.has(id) ? "tool" : HUD_SKIN_IDS.has(id) ? "mono-hud" : "";
   const extra = document.head.querySelector<HTMLElement>("style[data-skin-extra]");
@@ -308,6 +307,11 @@ export function applySkin(id: SkinId, via?: "hotkey"): void {
     style.textContent = kind === "tool" ? toolSkinsCss : monoHudCss;
     document.head.append(style);
   }
+}
+
+export function applySkin(id: SkinId, via?: "hotkey"): void {
+  trackSetting("skin", document.documentElement.dataset.skin, id, via, KEY);
+  stampSkin(id);
   // A phone paints its status bar from this tag, not from the page.
   const bar = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   const app = bar && getComputedStyle(document.documentElement).getPropertyValue("--color-app").trim();

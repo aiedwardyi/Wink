@@ -101,6 +101,7 @@ import {
   type TurnStreamState,
 } from "@/lib/turn-stage";
 import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
+import { needsPointFlush } from "@/lib/point-stream";
 import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
@@ -922,7 +923,8 @@ export function reducer(state: AppState, action: Action): AppState {
         ...state,
         pendingQueued: {
           ...state.pendingQueued,
-          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, at: action.at, sendId: action.sendId, replyToId: action.replyToId, reason: action.reason, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }],
+          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, at: action.at, sendId: action.sendId, replyToId: action.replyToId, reason: action.reason, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }]
+            .sort((a, b) => a.sendSeq && b.sendSeq ? a.sendSeq - b.sendSeq : 0),
         },
       };
     }
@@ -1324,8 +1326,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // only the edited fields: a task switch can land before a failed edit rolls back
   const groupPatchFallback = useRef(new Map<string, Extract<Action, { type: "patchGroup" }>["patch"]>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
-  // per bot: the newest pick, picks still saving, the newest pick that failed and the newest selection the server took
-  const modelPicks = useRef(new Map<string, { latest: number; saving: number; failed?: number; taken?: { generation: number; selection: ModelSelection } }>());
+  const modelPicks = useRef(new Map<string, { saving?: Promise<void>; taken?: ModelSelection }>());
   const refreshGeneration = useRef(0);
   const instancesVersion = useRef(0);
   const taskSwitchGeneration = useRef(0);
@@ -1398,7 +1399,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { ...prev, reasoning };
     });
   };
-  // Launch rows and worker notes are display-only: the in-flight reply follows them to the new tail.
+  // A row that doesn't settle the reply moves both visible and pending text to the new tail.
   const retargetStream = (threadId: string, fromTail: string, toTail: string) => {
     const pending = deltaBuffer.current.get(threadId);
     if (pending?.tail === fromTail) pending.tail = toTail;
@@ -1428,6 +1429,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   const appendStreamRow = (threadId: string, message: Message, workerPermissions?: Message[]) => {
     const carriesStream = workerEvent(message) || message.quick?.state === "answer" ||
+      (message.kind === "activity" && message.tool?.ok === undefined) ||
       (message.role === "user" && (message.steered || message.quick?.state === "asked"));
     const fromTail = carriesStream ? lastMessageIdFor(threadId) : undefined;
     rawDispatch({ type: "messageAdded", threadId, message, workerPermissions });
@@ -1729,7 +1731,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const settledThread =
               typeof body?.threadId === "string" ? body.threadId : threadId;
             if (body?.message && typeof body.threadId === "string") {
-              if (body.message.quick?.state === "asked" && lastMessageIdFor(body.threadId) === (body.message.parentId ?? "")) {
+              if ((body.message.steered || body.message.quick?.state === "asked") && lastMessageIdFor(body.threadId) === (body.message.parentId ?? "")) {
                 appendStreamRow(body.threadId, body.message);
               } else {
                 rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
@@ -1755,15 +1757,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 sentAfterId: body.sentAfterId !== undefined ? body.sentAfterId : action.sentAfterId,
                 replyToId: action.replyToId,
                 reason: body.reason === "sync" ? "sync" : undefined,
-                waited: action.after || undefined,
+                waited: action.after || body.waited || undefined,
               });
               if (body.reason === "sync") rawDispatch({ type: "sendRejected", botId: action.botId, threadId: body.threadId, sendId });
             }
             if (typeof settledThread === "string") {
               rawDispatch({ type: "sendSettled", threadId: settledThread, sendId, queued: body?.queued === true });
             }
+            action.onAccepted?.();
           };
-          const sending = post()
+          const saving = modelPicks.current.get(action.botId)?.saving;
+          const sending = (saving ? saving.then(post) : post())
             .then(settle)
             .catch(async (error) => {
               const accepted =
@@ -1773,6 +1777,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 if (action.queueId) rawDispatch({ type: "consumePendingQueued", threadId, queueId: action.queueId });
                 rawDispatch({ type: "messageAdded", threadId, message: accepted });
                 rawDispatch({ type: "sendSettled", threadId, sendId });
+                action.onAccepted?.();
                 return;
               }
               // A queued send stays off the transcript until drain; the same
@@ -2194,34 +2199,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "setModel": {
           const saved = stateRef.current.bots.find((bot) => bot.id === action.botId);
-          const picks = modelPicks.current.get(action.botId) ?? { latest: 0, saving: 0 };
+          const picks = modelPicks.current.get(action.botId) ?? { taken: saved && shownModelSelection(saved) };
           modelPicks.current.set(action.botId, picks);
-          const generation = ++picks.latest;
-          // the chip already shows earlier picks still saving, so it is the rollback only while none is out
-          if (saved && !picks.saving) picks.taken = { generation: generation - 1, selection: saved.pendingModelSelection ?? saved.modelSelection };
-          picks.saving++;
-          const showTaken = () => {
-            if (picks.taken) rawDispatch({ type: "setModel", botId: action.botId, selection: picks.taken.selection });
-          };
-          api(`/api/bots/${action.botId}`, {
+          const save = () => api(`/api/bots/${action.botId}`, {
             method: "PATCH",
             body: JSON.stringify({ modelSelection: action.selection, ...(action.holdForSwitch ? { holdForSwitch: true } : {}) }),
-          }).then((body) => {
-            if (body?.bot && generation > (picks.taken?.generation ?? 0)) {
-              picks.taken = { generation, selection: body.bot.pendingModelSelection ?? body.bot.modelSelection };
-              // the newest pick already failed back, so this one is what the server holds
-              if (picks.failed === picks.latest) showTaken();
-            }
+          });
+          const saving = (picks.saving ? picks.saving.then(save) : save()).then(body => {
+            if (body.bot) picks.taken = shownModelSelection(body.bot);
             action.onApplied?.(body.bot);
-          }).catch((error) => {
-            // a newer pick owns the chip now
-            if (picks.latest === generation) {
-              picks.failed = generation;
-              showTaken();
-            }
+          }).catch(error => {
+            if (picks.saving === saving && picks.taken) rawDispatch({ type: "setModel", botId: action.botId, selection: picks.taken });
             if (action.onFailure) action.onFailure();
             else showError(error);
-          }).finally(() => { picks.saving--; });
+          }).finally(() => {
+            if (picks.saving === saving) modelPicks.current.delete(action.botId);
+          });
+          picks.saving = saving;
           break;
         }
         case "interrupt": {
@@ -2796,7 +2790,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   : undefined;
               }
               buf.set(event.threadId, next);
-              scheduleDeltaFlush();
+              if (needsPointFlush(event.threadId)) flushDeltas();
+              else scheduleDeltaFlush();
             }
           } else if (event.type === "turn.completed") {
             if (!isCurrentTurnCompletion(liveTurns.current, event.threadId, event.turnId)) break;

@@ -1081,6 +1081,15 @@ describe("model index provider marks", () => {
     expect(host.querySelector('circle[style*="--mi-other"]')).not.toBeNull();
   });
 
+  it("keeps the picker colors on the chart and unselected provider chips", async () => {
+    for (const [provider, color] of [["meta", "#0081fb"], ["xai", "#8b929c"]] as const) {
+      await act(async () => root.render(createElement("svg", null, createElement(PhoneBadge, { provider, r: 8 }))));
+      expect.soft(host.querySelector("g")!.style.getPropertyValue("--color-ink")).toBe(color);
+      await act(async () => root.render(createElement(ProviderChips, { providers: [provider], value: null, onChange: () => undefined, t })));
+      expect.soft(host.querySelector("svg")!.parentElement!.style.getPropertyValue("--color-ink")).toBe(color);
+    }
+  });
+
   it("contrasts ink marks with pressed chip backgrounds", async () => {
     for (const provider of ["openai", "xai", "meta"] as const) {
       await act(async () => root.render(createElement(ProviderChips, { providers: [provider], value: provider, onChange: () => undefined, t })));

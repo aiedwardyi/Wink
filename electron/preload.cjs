@@ -18,6 +18,16 @@ ipcRenderer.on("package:install", (_event, url) => {
 contextBridge.exposeInMainWorld("ogb", {
   /** Host platform ("darwin" | "win32" | "linux") — for platform-aware UI. */
   platform: process.platform,
+  pointTarget: target => ipcRenderer.send("point:target", target),
+  pointReply: (session, update) => ipcRenderer.send("point:reply", session, update),
+  onPointAsk(listen) {
+    const receive = (_event, request) => listen(request);
+    ipcRenderer.on("point:ask", receive);
+    return () => {
+      ipcRenderer.removeListener("point:ask", receive);
+      ipcRenderer.send("point:target", null);
+    };
+  },
   systemVersion: process.platform === "darwin" ? process.getSystemVersion() : undefined,
   terminal: {
     appearance: () => invoke("terminal:appearance"),

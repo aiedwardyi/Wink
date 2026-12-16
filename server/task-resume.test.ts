@@ -8,6 +8,7 @@ import * as recovery from "./task-recovery-flush.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
 import { rootForStart } from "./comms-root.ts";
 import { watchPeerTurn } from "./peer-takeover.ts";
+import { applyPendingModel } from "./pending-model.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, cancelPeerUserReplies, drainPeerUserReplies, settlePeerUserReplies } from "./peer-user-reply.ts";
 import { cancelQuickAsks } from "./quick-ask.ts";
 import {
@@ -146,6 +147,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   let rejectBusy = options.rejectBusy ?? false;
   const startTurn = load("startTurn", {
     store,
+    applyPendingModel,
     traceClaimedTurn,
     tryClaimTurnStart: (botId: string, threadId: string) => {
       if (claims.has(botId)) return false;

@@ -124,7 +124,7 @@ posixOnly("mid-turn steering e2e", () => {
         "user:first",
         "bot:hello from fake claude",
         "user:and also this",
-        expect.stringMatching(/^bot:reply to: first \+ steered: \[Wink note: [^\]]+\]\n\n\[Wink note, automated, not from the person\. Write no separate acknowledgement for the message below[^\]]+\]\n\nand also this$/),
+        expect.stringMatching(/^bot:reply to: first \+ steered: \[Wink note: [^\]]+\]\n\n\[Wink note, automated, not from the person\. The person is waiting on the message below\. Answer it now in one short line[^\]]+\]\n\nand also this$/),
       ]);
       const steered = bot.messages.find((m: any) => m.text === "and also this");
       expect(steered.steered).toBe(true);
@@ -145,7 +145,7 @@ posixOnly("mid-turn steering e2e", () => {
     const replies = async () => (await getBot(created.id)).messages.filter((m: any) => m.role === "bot" && m.kind === "text" && m.text.startsWith("reply to:"));
     await waitFor(async () => (await getBot(created.id)).busy === false, "the first turn to settle");
     const [finished, ...rest] = await replies();
-    expect(finished.text).toMatch(/Write no separate acknowledgement for the message below/);
+    expect(finished.text).toMatch(/The person is waiting on the message below\. Answer it now in one short line/);
     expect(finished.text).not.toMatch(/No fast reply reached/);
     expect(rest).toEqual([]);
     const sent = (await getBot(created.id)).messages.filter((m: any) => m.text === "switched to the new branch");

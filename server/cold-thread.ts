@@ -355,7 +355,24 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
     // a row's index to the index of its later copy, or to itself once deleted
     const gone = new Map<number, number>();
     let chars = 0;
+    // Separately parsed rows repeat their parent's id and the same tool labels thousands of times.
+    const labels = new Map<string, string>();
+    const shared = (text: string) => {
+      const saved = labels.get(text);
+      if (saved !== undefined) return saved;
+      labels.set(text, text);
+      return text;
+    };
     const take = (message: Message) => {
+      const previous = messages[messages.length - 1];
+      if (previous && message.parentId === previous.id) message.parentId = previous.id;
+      const tool = message.tool;
+      if (tool) {
+        if (tool.name) tool.name = shared(tool.name);
+        if (tool.spoken) tool.spoken = shared(tool.spoken);
+        if (tool.summary) tool.summary = shared(tool.summary);
+        if (tool.detail?.input) tool.detail.input = shared(tool.detail.input);
+      }
       const index = messages.push(message) - 1;
       const was = at.get(message.id);
       if (was !== undefined) gone.set(was, index);
@@ -391,6 +408,7 @@ async function loadPages(store: Pick<Store, "loaded">, threadId: string): Promis
         next = ask(page.at(-1)!.cursor);
         const length = messages.length;
         const before = chars;
+        labels.clear();
         for (const row of page) {
           take(rowToMessage(row));
           chars += row.json.length;

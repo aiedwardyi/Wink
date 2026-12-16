@@ -1,0 +1,204 @@
+html[data-point],
+html[data-point] body,
+html[data-point] #root {
+  background: transparent !important;
+}
+
+[data-point] #root {
+  display: flex;
+  padding: 12px 20px 24px;
+  align-items: start;
+  justify-content: start;
+}
+
+[data-point][data-above] #root {
+  align-items: end;
+  padding-block: 24px 12px;
+}
+
+[data-point][data-right] #root {
+  justify-content: end;
+}
+
+[data-point] main {
+  display: flex;
+  flex-direction: column;
+  width: min(320px, 100%);
+  max-height: 100%;
+  overflow: clip;
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--color-panel) 70%, var(--color-control));
+  color: var(--color-ink);
+  box-shadow: 0 1px 3px #0002, 0 7px 19px #0002, inset 0 0 0 1px color-mix(in srgb, var(--color-hairline) 65%, transparent);
+}
+
+[data-point] main[data-expanded] {
+  width: 100%;
+  height: min(384px, 100%);
+  padding: 10px;
+  gap: 8px;
+  border-radius: calc(var(--radius-xl) + 12px);
+  background: var(--color-panel);
+}
+
+[data-point] header {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 12px;
+  padding-inline: 4px;
+  flex: none;
+}
+
+.point-name,
+[data-point] header button,
+.point-entry button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: var(--color-control);
+  border-radius: 100px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-hairline) 52%, transparent);
+}
+
+.point-name {
+  max-width: 100%;
+  justify-self: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 550;
+  padding: 6px 13px 6px 8px;
+}
+
+[data-point] header button,
+.point-entry button {
+  width: 32px;
+  height: 32px;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+[data-point] header button:last-child {
+  justify-self: end;
+}
+
+@media (hover: hover) {
+  [data-point] button:enabled:hover {
+    filter: brightness(1.08);
+  }
+}
+
+[data-point] button:enabled:active {
+  transform: scale(.94);
+}
+
+.point-history {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 6px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-scrollbar) transparent;
+  overflow-anchor: none;
+}
+
+.point-icon {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  flex: none;
+}
+
+.point-entry {
+  display: grid;
+  grid-template-areas: "face text send";
+  grid-template-columns: 28px minmax(0, 1fr) 32px;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 12px;
+  flex: none;
+}
+
+[data-expanded] .point-entry {
+  background: var(--color-control);
+  border-radius: 26px;
+  box-shadow: inset 0 0 0 1px var(--color-hairline);
+}
+
+.point-entry[data-tall] {
+  grid-template-areas: "text text text" "face . send";
+  padding-top: 13px;
+}
+
+.point-face {
+  grid-area: face;
+  display: flex;
+}
+
+.point-entry textarea {
+  grid-area: text;
+  min-width: 0;
+  field-sizing: content;
+  min-height: 23px;
+  max-height: min(138px, 30vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  resize: none;
+  background: transparent;
+  line-height: 23px;
+  font-size: 15px;
+  caret-color: var(--color-accent);
+  outline: none;
+  word-break: normal;
+}
+
+.point-entry[data-tall] textarea {
+  padding-inline: 4px;
+}
+
+[data-point] main:not([data-expanded]) textarea {
+  font-size: 16.5px;
+}
+
+.point-entry textarea:placeholder-shown {
+  text-overflow: ellipsis;
+}
+
+.point-entry textarea::placeholder {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--color-ink-secondary);
+}
+
+.point-entry button {
+  grid-area: send;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  box-shadow: none;
+}
+
+.point-entry button:disabled {
+  background: color-mix(in srgb, var(--color-ink-secondary) 18%, transparent);
+  color: var(--color-ink-secondary);
+}
+
+.point-handoff,
+[data-point] [role="alert"] {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 4px 12px;
+}
+
+[data-point] [role="alert"] {
+  color: var(--color-danger);
+  padding: 0 12px 10px;
+  white-space: normal;
+}
+
+[data-point][data-shape="boxy"] :is(main, .point-entry, .point-name) {
+  border-radius: 6px;
+}

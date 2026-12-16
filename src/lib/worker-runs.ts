@@ -128,7 +128,7 @@ export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<st
   const panes = paneRuns(runs, livePanes, listed);
   for (const [sessionId, shown] of panes) {
     const run = shown.run.sessionId ? shown.run : { ...shown.run, sessionId };
-    const state = ended?.has(sessionId) ? "ended" : shown.state;
+    const state = ended?.has(sessionId) && shown.state !== "done" && shown.state !== "failed" ? "ended" : shown.state;
     listed.push(run === shown.run && state === shown.state ? shown : { run, state });
   }
   const claimed = new Set(panes.keys());
@@ -199,16 +199,16 @@ const SCREEN_ALERTS = new Set(["stalled", "limit", "waiting"]);
 // The stall watcher stamps a change on its next check, so the prompt behind a WAITING note can land just after the note.
 const NOTE_SETTLE_MS = 30_000;
 
-/** Live pane and note time of a failed run or a run waiting on one of those alerts. */
+/** Live pane and note time of a run waiting on a screen alert. */
 function screenWait(run: WorkerRun, livePanes: Set<string>, lookup: ReturnType<typeof panePrefixes>): { sessionId: string; at: number } | null {
   if (run.permission) return null;
   const last = run.notes.findLast(({ note }) => !note.permission && noteState(note) !== null);
-  if (!last || (run.state !== "failed" && (run.state !== "waiting" || !last.note.alert || !SCREEN_ALERTS.has(last.note.alert.kind)))) return null;
+  if (run.state !== "waiting" || !last?.note.alert || !SCREEN_ALERTS.has(last.note.alert.kind)) return null;
   const sessionId = listedSessionId(run, livePanes, lookup);
   return sessionId ? { sessionId, at: last.at } : null;
 }
 
-/** A live run still waits on a failure or alert its pane has not moved past, so fresh change times can still flip it. */
+/** Screen movement can clear a temporary alert. Only new work can clear a final report. */
 export function waitingOnScreen(runs: readonly WorkerRun[], livePanes: Set<string> | null, changedAt?: ReadonlyMap<string, number>): boolean {
   if (!livePanes) return false;
   const lookup = panePrefixes(livePanes);
@@ -216,12 +216,12 @@ export function waitingOnScreen(runs: readonly WorkerRun[], livePanes: Set<strin
 }
 
 export function shownState(run: WorkerRun, livePanes: Set<string> | null, changedAt?: ReadonlyMap<string, number>, lookup?: ReturnType<typeof panePrefixes>): WorkerShownState {
-  if (!livePanes || run.state === "done") return run.state;
+  if (!livePanes || run.state === "done" || run.state === "failed") return run.state;
   lookup ??= panePrefixes(livePanes);
   const live = run.sessionId ? livePanes.has(run.sessionId) : !run.pane8 || lookup(run.pane8) !== undefined;
   const wait = screenWait(run, livePanes, lookup);
   if (wait && (changedAt?.get(wait.sessionId) ?? 0) > wait.at + NOTE_SETTLE_MS) return "working";
-  return live || run.state === "failed" ? run.state : "ended";
+  return live ? run.state : "ended";
 }
 
 export function shownWorkers(runs: readonly WorkerRun[], livePanes: Set<string> | null, changedAt?: ReadonlyMap<string, number>) {
@@ -264,7 +264,7 @@ export function parseWorkerLaunch(message: Pick<WorkerMessage, "text" | "at">) {
   return { label, sessionId, pane8: sessionId?.slice(0, 8) ?? null, folder: field("Working folder"), resumedAt, submitted: Number.isSafeInteger(parsed) };
 }
 
-type WorkerEvent = { at: number; index: number; state: WorkerState; launch?: boolean; resume?: boolean; permission?: PaneNote["permission"] };
+type WorkerEvent = { at: number; index: number; state: WorkerState; launch?: boolean; resume?: boolean; report?: boolean; permission?: PaneNote["permission"] };
 const newestEvent = (a: WorkerEvent, b: WorkerEvent) => b.at > a.at || (b.at === a.at && b.index > a.index) ? b : a;
 
 type Launch = ReturnType<typeof parseWorkerLaunch>;
@@ -614,8 +614,8 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     const state = note.permission ? "working" : noteState(note);
     if (!state) return;
     // Closing a wait defaults to working only when the run has no report.
-    events.get(run)!.push({ at, index, state, permission: note.permission });
-    if (note.permission) return;
+    events.get(run)!.push({ at, index, state, permission: note.permission, report: !!note.status });
+    if (note.permission || !note.status) return;
     const newest = paneNotes.get(pane);
     if (!newest || at > newest.at || (at === newest.at && index > newest.index)) paneNotes.set(pane, { at, index });
   });
@@ -633,7 +633,10 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     // A fast pane's final report can land before its launch note.
     const reported = run.notes.some(({ note }) => note.status && !note.permission);
     const updates = reported ? current.filter((event) => !event.launch && !event.permission) : current;
-    run.state = updates.reduce(newestEvent).state;
+    // A delayed screen alert cannot undo a final report. An actual resume can.
+    const lastTask = updates.filter(event => event.resume || event.report);
+    const task = lastTask.length ? lastTask.reduce(newestEvent) : undefined;
+    run.state = task?.state === "done" || task?.state === "failed" ? task.state : updates.reduce(newestEvent).state;
     if (run.permission) run.state = "waiting";
   }
   return [...runs.values()];

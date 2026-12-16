@@ -1,6 +1,32 @@
 // The narrow bridge the Electron preload exposes. Absent in the browser.
 
 declare global {
+  type PointTarget = {
+    botId: string;
+    threadId: string;
+    name: string;
+    title: string;
+    placeholder: string;
+    untitled: string;
+    accent: string;
+    face: string;
+    profile: Pick<import("@/state/store-types").Bot, "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop">;
+    locale: import("@/lib/i18n").LocaleId;
+    skin: import("@/lib/skins").SkinId;
+    geometry: string;
+    font: string;
+    photo?: string;
+  };
+  type PointRequest =
+    | { type: "close"; session: string }
+    | { type: "failed" }
+    | { type: "open"; session: string; botId: string; threadId: string }
+    | { type: "send"; session: string; botId: string; threadId: string; sendId: string; question: string; spot?: { title: string; text: string }; image?: Uint8Array };
+  type PointRow = { id: string; text: string; question?: boolean; streaming?: boolean; whole?: number };
+  type PointChat = { type: "chat"; rows: PointRow[]; working?: string; needs?: "approval" | "choice" };
+  type PointReceipt = { type: "accepted" | "sendError"; sendId: string };
+  type PointUpdate = PointChat | PointReceipt | { type: "captureError" } | { type: "icon"; icon: string };
+
   type DesktopCapabilities = {
     host: {
       platform: "darwin" | "linux" | "win32" | "other";
@@ -75,8 +101,19 @@ declare global {
   }
 
   interface Window {
+    point: {
+      ready: (init: (target: PointTarget) => void) => void;
+      watch: (listen: (update: PointUpdate) => void) => () => void;
+      submit: (text: string) => void;
+      open: () => void;
+      close: () => void;
+      size: (rect: { x: number; y: number; width: number; height: number }) => void;
+    };
     ogb?: {
       platform: NodeJS.Platform;
+      onPointAsk?(listen: (request: PointRequest) => void): () => void;
+      pointTarget?(target: PointTarget | null): void;
+      pointReply?(session: string, update: PointChat | PointReceipt): void;
       systemVersion?: string;
       terminal?: {
         readBot?(botId: string, options: { panesOnly: true }): Promise<Pick<TerminalBotSnapshot, "botId" | "state" | "capturedAt" | "panes">>;

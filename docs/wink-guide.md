@@ -47,6 +47,7 @@
 
 - The Show and media button in chat, group and room headers opens it. Desktop docks it on the right; phone opens it full screen. Esc closes it.
 - Show: pages, PDFs and pictures a bot showed. Media: the chat's pictures and files by month, with Photos and Files tabs. Check appears only while Wink checks a page or document the bot made.
+- Folders: the files in the bot's project folder. Drag a file onto the chat to put it in the message box; on a phone tap Add to chat. Nothing is sent until Send.
 
 ## Bot details and to-do list
 
@@ -93,6 +94,7 @@ See Settings > Shortcuts on desktop. On a Mac, Alt is Option and Ctrl is Cmd.
 - Alt+U: Quick Usage first when available, then all Usage.
 - Alt+I: Toggle Model Index. Alt+Shift+I: Cycle Model Index Tab.
 - Alt+M: Open Model Picker.
-- Alt+W: Toggle Workers.
+- Alt+W: Toggle Workers. Alt+F: Toggle Folders.
+- Alt+`: Point at the screen and ask, on Windows, also while Wink is in the background. Click any window, type the question beside it and press Enter. The bot open in Wink gets a picture of that window and answers there and in its chat. Esc closes it.
 - Ctrl+`: Toggle Terminal.
 - Ctrl+Enter: Queue Message (sends after the running turn).

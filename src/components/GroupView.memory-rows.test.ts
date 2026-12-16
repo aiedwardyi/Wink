@@ -66,6 +66,16 @@ describe("GroupView memory rows", () => {
   const fold = () => folds()[0]!;
   const notes = () => [...host.querySelectorAll("[data-mid]")].filter((row) => row.textContent?.startsWith("Memory updated:")).map((row) => row.textContent);
 
+  it("lets pane resizes skip offscreen messages and runs while keeping the newest row live", async () => {
+    const messages = [say("m1", "ada", 1), ...saves];
+    await mount(messages);
+    expect(host.querySelector('[data-mid="m1"]')!.hasAttribute("data-settled")).toBe(true);
+    expect(host.querySelector("[data-run]")!.hasAttribute("data-settled")).toBe(false);
+    await render([...messages, say("m2", "bo", 9)]);
+    expect(host.querySelector("[data-run]")!.hasAttribute("data-settled")).toBe(true);
+    expect(host.querySelector('[data-mid="m2"]')!.hasAttribute("data-settled")).toBe(false);
+  });
+
   it("folds a run of saves into one row that names the count", async () => {
     await mount([say("m1", "ada", 1), ...saves, say("m2", "ada", 9)]);
     expect(labels()).toEqual(["Memory updated · 3 notes"]);

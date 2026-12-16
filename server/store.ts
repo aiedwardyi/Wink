@@ -236,6 +236,8 @@ export interface Message {
   importOffer?: true;
   /** Bot replies: the engine driver kind that wrote it; older rows have none. */
   engine?: string;
+  /** The model used for this user message. */
+  turnModel?: ModelSelection;
   call?: import("../shared/live-call.ts").CallTag;
   /** screen messages: a frame of the bot's computer (base64 image) */
   png?: string;
@@ -1647,7 +1649,9 @@ export class Store {
 
   /** Hide the first-run quiz on this thread, if it is still open. */
   dismissOnboardingCard(threadId: string): Message | null {
-    const rows = this.threads.has(threadId) ? this.thread(threadId).messages : mdb.optionRows(threadId);
+    // A hosted room can receive many user lines while loaded. Look for a quiz
+    // through the same options index as a cold chat instead of walking the log.
+    const rows = this.threads.has(threadId) && !this.groupByThread(threadId)?.hosted ? this.thread(threadId).messages : mdb.optionRows(threadId);
     const card = rows.find(
       (message) =>
         message.kind === "options" && message.card && !message.card.requestId && !message.card.askUser && !message.card.dismissed,

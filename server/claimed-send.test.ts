@@ -16,6 +16,7 @@ import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-c
 import { ProviderRegistry } from "./harness/registry.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { applyPendingModel } from "./pending-model.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, continueQueuedDrainIfIdle, isSendCancelled, markSendCancelled, queueMark } from "./steer-queue.ts";
@@ -99,7 +100,7 @@ async function fixture(selection: ModelSelection) {
   let epoch = 0;
   const turn = setup({
     ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
-    sameModelSelection, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
+    sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), signInWarm: { observe },
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
@@ -276,6 +277,21 @@ it.each([["sendId", false], ["queueId", false], ["sendId", true], ["queueId", tr
     expect(f.store.messagesFor(f.threadId)).toEqual([message]);
   } finally {
     probe.resolve();
+    await f.dispose();
+  }
+});
+
+it("answers an earlier message late on the model the bot is on now", async () => {
+  const f = await fixture(alternate);
+  const message = f.store.appendMessage(f.threadId, {
+    role: "user", kind: "text", text: "Continue", turnModel: { instanceId: "codex", model: "gpt-6.3-astra", effort: "high" },
+  });
+  const patch = vi.spyOn(f.store, "patchBot");
+  try {
+    expect((await f.drain(message)).cancelled).toBeUndefined();
+    expect(patch.mock.calls.filter(([, change]) => change.modelSelection)).toEqual([]);
+    expect(f.store.messagesFor(f.threadId)[0]?.turnModel).toEqual({ instanceId: "claude", model: "claude-opus-5-5", effort: "medium" });
+  } finally {
     await f.dispose();
   }
 });

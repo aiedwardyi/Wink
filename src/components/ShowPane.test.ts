@@ -7,7 +7,7 @@ import type { VerifyCardData } from "../../shared/live-verify";
 import { applyLocale, translate } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { closeShow, closeTab, onTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
+import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
 import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
@@ -459,7 +459,7 @@ it("shares one pane with the checker, and Bot Details still takes the spot", asy
   await act(async () => root.render(createElement(Slot)));
   expect(seen.at(-1)).toEqual([false, false]);
   const app = readFileSync("src/App.tsx", "utf8");
-  expect(app).toContain("const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, toolsThread, terminalThread];");
+  expect(app).toContain("const paneThreads = [watch?.threadId, show?.threadId, media, mapping, crewThread, timelineThread, foldersThread, toolsThread, terminalThread];");
   expect(app).toContain('...(paneThreads.some(Boolean) ? ["show" as const] : [])');
 });
 
@@ -1561,6 +1561,19 @@ it("keeps the demo on yesterday and today when opened just after midnight", asyn
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps just one folder pane behind Media after opening Timeline on a phone", async () => {
+  phoneMotion();
+  await act(async () => { showTimeline("t1"); showFolders("t1"); });
+  const props = { source, botId: "b-tabs", hidden: false };
+  await render({ ...props, folders: true });
+  await until(() => !!document.querySelector(".folders-pane"));
+  const folder = document.querySelector(".folders-pane");
+  await act(async () => showMedia("t1"));
+  await render({ ...props, media: true });
+  expect(document.querySelectorAll(".folders-pane")).toHaveLength(1);
+  expect(folder?.hasAttribute("data-kept")).toBe(true);
 });
 
 it("starts loading a saved Timeline tab while another phone tab is open", async () => {

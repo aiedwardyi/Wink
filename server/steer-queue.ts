@@ -9,9 +9,10 @@ import { z } from "zod";
 import type { CallTag } from "../shared/live-call.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
-import { newId } from "./contracts.ts";
+import { EFFORT_LEVELS, newId, type ModelSelection } from "./contracts.ts";
 import { parseJson } from "./schema.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
+import { switchHeld } from "./pending-model.ts";
 import { syncHold } from "./sync-hold.ts";
 
 /** The slice of Store this module needs — narrow so tests can fake it. */
@@ -31,6 +32,7 @@ interface SteerItem {
   replyToId?: string;
   sendId?: string;
   after?: boolean;
+  selection?: ModelSelection;
   syncUntil?: number;
   call?: CallTag;
   answersCard?: string;
@@ -93,6 +95,7 @@ const savedQueueSchema = z.array(z.object({
     replyToId: z.string().optional(),
     sendId: z.string().optional(),
     after: z.boolean().optional(),
+    selection: z.object({ instanceId: z.string(), model: z.string(), effort: z.enum(EFFORT_LEVELS).optional(), mode: z.enum(["automatic", "pinned"]).optional() }).optional(),
     syncUntil: z.number().finite().nonnegative().optional(),
     call: z.object({ id: z.string(), voice: z.literal(true).optional(), order: z.literal(true).optional(), ask: z.literal(true).optional() }).optional(),
     answersCard: z.string().optional(),
@@ -247,12 +250,18 @@ function entryFor(botId: string, threadId: string): QueueEntry {
   return entry;
 }
 
+/** Switching back to the running model must not overtake an earlier switch. */
+export function hasQueuedSwitch(bot: BotRecord, threadId: string, pendingModelSelection: ModelSelection): boolean {
+  return switchHeld({ modelSelection: bot.modelSelection, pendingModelSelection }) ||
+    !!queues.get(entryKey(bot.id, threadId))?.items.some(item => !isRoomItem(item) && item.after && item.selection && !isSendCancelled(item.sendId));
+}
+
 /** Hold a mid-turn send off the transcript until drain. */
 export function queueSteeredMessage(
   botId: string,
   threadId: string,
   text: string,
-  options: { prompt?: string; replyToId?: string; sendId?: string; after?: boolean; syncUntil?: number; call?: CallTag; answersCard?: string; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null } = {},
+  options: Partial<Omit<SteerItem, "messageId" | "seq" | "text" | "kind">> = {},
 ): QueuedSteer {
   if (options.sendId && cancelledSendIds.has(options.sendId)) {
     return { id: options.sendId, skipped: true, cancelled: true };
@@ -262,20 +271,12 @@ export function queueSteeredMessage(
   const previous = queues.get(key);
   const entry = entryFor(botId, threadId);
   const item: SteerItem = {
+    ...options,
     messageId: id,
     seq: (queueSeq += 1),
     text,
     prompt: options.prompt ?? text,
-    replyToId: options.replyToId,
-    sendId: options.sendId,
-    after: options.after,
-    syncUntil: options.syncUntil,
-    call: options.call,
-    answersCard: options.answersCard,
-    actedAt: options.actedAt,
     waited: Boolean(options.waited || options.after),
-    sendSeq: options.sendSeq,
-    sentAfterId: options.sentAfterId,
   };
   queues.set(key, { ...entry, items: [...entry.items, item] });
   try {
@@ -419,10 +420,11 @@ export function drainSteeredMessages(
       const ask = store.messagesFor(entry.threadId).find((message) => showsQueued(message, item.messageId));
       let appended: Message;
       try {
-        appended = (ask && store.patchMessage(entry.threadId, ask.id, { quick: undefined, queued: undefined })) || store.appendMessage(entry.threadId, {
+        appended = (ask && store.patchMessage(entry.threadId, ask.id, { quick: undefined, queued: undefined, turnModel: item.selection })) || store.appendMessage(entry.threadId, {
           role: "user",
           kind: "text",
           text: item.text,
+          turnModel: item.selection,
           replyToId: item.replyToId,
           sendId: item.sendId,
           queueId: item.messageId,

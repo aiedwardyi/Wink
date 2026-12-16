@@ -8,6 +8,7 @@ export function KeyboardShortcuts() {
   const { t } = useI18n();
   const terminal: Array<[MessageKey, ...string[][]]> = !window.ogb || window.ogb.terminal ? [["shortcuts.terminal", shortcutKeys("terminal")]] : [];
   const workerPane: Array<[MessageKey, ...string[][]]> = terminal.length ? [["shortcuts.workerPane", shortcutKeys("workerPane")]] : [];
+  const point: Array<[MessageKey, ...string[][]]> = window.ogb?.platform === "win32" ? [["shortcuts.pointAsk", shortcutKeys("pointAsk")]] : [];
   const groups: Array<{ title: MessageKey; rows: Array<[MessageKey, ...string[][]]> }> = [
     { title: "shortcuts.navigation", rows: [
       ["shortcuts.palette", shortcutKeys("palette")],
@@ -25,8 +26,10 @@ export function KeyboardShortcuts() {
       ["shortcuts.media", shortcutKeys("media")],
       ["shortcuts.check", shortcutKeys("check")],
       ["shortcuts.map", shortcutKeys("map")],
+      ["shortcuts.folders", shortcutKeys("folders")],
       ["shortcuts.timeline", shortcutKeys("timeline")],
       ...terminal,
+      ...point,
       ["shortcuts.queue", shortcutKeys("queue"), [t("shortcuts.holdSend")]],
     ] },
   ];

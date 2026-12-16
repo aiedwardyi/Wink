@@ -13,8 +13,10 @@ export const SHORTCUTS = {
   media: ["Alt", "P"],
   check: ["Alt", "K"],
   map: ["Alt", "C"],
+  folders: ["Alt", "F"],
   timeline: ["Alt", "L"],
   terminal: ["Mod", "`"],
+  pointAsk: ["Alt", "`"],
   palette: ["Mod", "K"],
   queue: ["Mod", "Enter"],
 } as const;

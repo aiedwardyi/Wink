@@ -103,7 +103,7 @@ describe("useLivePanes", () => {
 
   it.each([
     ["desktop", "STALLED"], ["desktop", "FAIL"], ["phone", "STALLED"], ["phone", "FAIL"],
-  ] as const)("reads panes only on the %s beat until a %s pane moves on", async (path, status) => {
+  ] as const)("reads panes only on the %s beat after a %s, until the pane moves on or the report is final", async (path, status) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const reads: Array<(snapshot: Snapshot & { panes: { changedAt: number }[] }) => void> = [];
     const readBot = vi.fn(() => new Promise((resolve) => { reads.push(resolve); }));
@@ -128,14 +128,18 @@ describe("useLivePanes", () => {
     const probe = await mountProbe(botId, [], runs);
     try {
       await reply(0, 1_000);
-      await reply(1, 1_000);
-      await act(async () => { vi.advanceTimersByTime(15_000); });
-      await reply(2, 300_000);
+      if (status === "STALLED") {
+        await reply(1, 1_000);
+        await act(async () => { vi.advanceTimersByTime(15_000); });
+        await reply(2, 300_000);
+      }
       const settled = reads.length;
       await act(async () => { vi.advanceTimersByTime(60_000); await sleep(10); });
       expect(reads).toHaveLength(settled);
-      if (path === "desktop") expect(readBot).toHaveBeenNthCalledWith(3, botId, { panesOnly: true });
-      else expect(fetch).toHaveBeenNthCalledWith(3, `/api/bots/${botId}/terminal?panes=1`, expect.anything());
+      const last = status === "STALLED" ? 3 : 1;
+      if (status === "FAIL") expect(settled).toBe(last);
+      if (path === "desktop") expect(readBot).toHaveBeenNthCalledWith(last, botId, { panesOnly: true });
+      else expect(fetch).toHaveBeenNthCalledWith(last, `/api/bots/${botId}/terminal?panes=1`, expect.anything());
     } finally {
       await probe.unmount();
     }

@@ -33,6 +33,56 @@ describe("PaneWakeScheduler", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("delivers stored DONE before five queued peer turns for each bot", async () => {
+    const store = new Store(() => ({ instanceId: "codex", model: "fixture" }));
+    for (const bot of [store.createBot(), store.createBot()]) {
+      const thread = bot.threadId;
+      const row = store.appendMessage(thread, { role: "bot", kind: "note", text: "[pane abc00001] DONE Checks branch=x sha=y dirty=no" });
+      const order: string[] = [];
+      let busy = true;
+      const scheduler = new PaneWakeScheduler({
+        enabled: () => true, busy: () => busy, hasNotes: () => paneNoteWaiting(store, bot.id, thread),
+        async wake() {
+          await Promise.resolve();
+          order.push("DONE");
+          store.markPaneNotesDelivered(bot.id, thread, row.id);
+        },
+      });
+      scheduler.noteArrived(bot.id, thread);
+      busy = false;
+      scheduler.settled();
+      const drain = () => {
+        if (scheduler.beforePeer?.(bot.id, thread, drain)) return;
+        for (let i = 0; i < 5; i++) order.push("peer");
+      };
+      drain();
+      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS * 2);
+      expect(order).toEqual(["DONE", "peer", "peer", "peer", "peer", "peer"]);
+    }
+  });
+
+  it.each(["paused", "disabled", "delivered", "held", "closed", "denied"])("releases a queued peer when a wake is %s", async reason => {
+    const { state, scheduler, closed, wake } = harness({}, () => reason === "denied" ? null : PANE_ONLY);
+    scheduler.noteArrived("bot", "thread", "pane");
+    state.enabled = reason !== "disabled";
+    state.hasNotes = reason !== "delivered";
+    state.paused = reason === "paused";
+    state.busy = reason === "held";
+    if (reason === "closed") closed.add("pane");
+    const peer = vi.fn();
+    const drain = () => { if (!scheduler.beforePeer("bot", "thread", drain)) peer(); };
+    drain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peer).toHaveBeenCalledTimes(1);
+    expect(wake).not.toHaveBeenCalled();
+    if (reason === "held") {
+      state.busy = false;
+      scheduler.settled();
+      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+      expect(wake).toHaveBeenCalledOnce();
+    }
+  });
+
   it("holds pending and later notes after an explicit pause without delivering them", async () => {
     const { state, wake, scheduler } = harness({ busy: true });
     scheduler.noteArrived("teacher", "t1");

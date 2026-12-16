@@ -7,7 +7,7 @@ import { modelEffortLabel } from "@/lib/model-chip";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { useI18n } from "@/lib/i18n";
-import { ProviderMark } from "./ProviderIcons";
+import { ProviderBrandMark } from "./ProviderIcons";
 import { engineChecking, needsCli, needsSignIn } from "./EngineSetup";
 import type { ModelDialHandle } from "./ModelDial";
 import { shortcutKeys } from "@/lib/shortcuts";
@@ -278,7 +278,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
         <h2 className="chart-title">{t("model.choose")}</h2>
         <span className="chart-now" data-chart-now>
           <i>{t("model.chart.now")}</i>
-          {now.line && <span className="chart-mk"><ProviderMark driverKind={now.line.row.instance.driverKind} size={14} /></span>}
+          {now.line && <span className="chart-mk"><ProviderBrandMark driverKind={now.line.row.instance.driverKind} size={14} /></span>}
           <span>{nowText}</span>
         </span>
       </header>
@@ -299,7 +299,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
                 aria-label={locked(row) ? `${row.label}, ${t("model.signInRequired")}` : undefined}
                 onClick={() => goLab(j)}
               >
-                <span className="chart-mk"><ProviderMark driverKind={row.instance.driverKind} size={28} /></span>
+                <span className="chart-mk"><ProviderBrandMark driverKind={row.instance.driverKind} size={28} /></span>
                 <span className="chart-lab-name">{row.label}</span>
                 {locked(row) && <Lock size={10} className="chart-lock" aria-hidden />}
               </button>
@@ -349,7 +349,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
       <div ref={stageRef} className="chart-stage">
         <div className="chart-readout">
           <div className="chart-who">
-            <div className="chart-rlab">{line && <span className="chart-mk"><ProviderMark driverKind={line.row.instance.driverKind} size={16} /></span>}<span>{line?.row.label}</span></div>
+            <div className="chart-rlab">{line && <span className="chart-mk"><ProviderBrandMark driverKind={line.row.instance.driverKind} size={16} /></span>}<span>{line?.row.label}</span></div>
             <div className="chart-rname"><span>{line ? line.name + (line.tag ? ` ${line.tag}` : "") : draft.model}</span>{effortText && <span className="chart-tag">{effortText}</span>}</div>
           </div>
           <p className="chart-delta" aria-live="polite">{delta}</p>

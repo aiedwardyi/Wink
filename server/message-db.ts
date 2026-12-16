@@ -166,7 +166,7 @@ export function openThreadExport(file: string) {
   const rows = database.prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid");
   const leaf = database.prepare("SELECT active_leaf_id AS id FROM thread_state WHERE thread_id = ?");
   return {
-    threadIds: () => (database.prepare("SELECT DISTINCT thread_id AS id FROM messages").all() as Array<{ id: string }>).map((row) => row.id),
+    threads: () => database.prepare("SELECT thread_id AS id, count(*) AS rows FROM messages GROUP BY thread_id").all() as Array<{ id: string; rows: number }>,
     rows: (threadId: string) => rows.iterate(threadId) as Iterable<{ json: string }>,
     activeLeafId: (threadId: string) => (leaf.get(threadId) as { id: string | null } | undefined)?.id ?? null,
     close: () => database.close(),

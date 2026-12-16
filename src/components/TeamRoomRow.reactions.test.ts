@@ -128,10 +128,8 @@ describe("room notice", () => {
     root = createRoot(host);
     await render({ notice: { set: () => {}, entryId: "e1", canUnpin: true } });
     expect(chevron().getAttribute("aria-expanded")).toBe("true");
-    const scroll = vi.fn();
-    row("e1").scrollIntoView = scroll;
     await act(async () => banner().querySelector<HTMLButtonElement>("[data-room-notice-jump]")!.click());
-    expect(scroll).toHaveBeenCalled();
+    expect(row("e1").parentElement!.hasAttribute("data-landing")).toBe(true);
   });
 
   it("shows nothing without a notice and a label when its line isn't loaded", async () => {

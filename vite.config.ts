@@ -11,6 +11,7 @@ if (process.platform === "win32" && process.env.VITEST) createRequire(import.met
 export default defineConfig({
   plugins: [react(), tailwindcss(), pdfjsData()],
   build: {
+    rollupOptions: { input: ["index.html", "point.html"] },
     // Electron 43 ships Chromium 140; skip legacy transforms and the
     // modulepreload polyfill the packaged window does not need.
     target: "chrome140",

@@ -6,7 +6,7 @@ import type { Translate } from "@/lib/i18n";
 import { chartProvider, effortRank, fitLogTicks, formatCost, linearTicks, logTicks, type ChartProvider, type ModelIndexPoint } from "@/lib/model-index";
 import { chipEffortLabel, chipEffortShortLabel } from "@/lib/model-chip";
 import { alignLabel, BADGE, effortRadius, effortSegments, nearestEffort, spreadEfforts, type ChartSelection, type PhoneModel, type Segment, type Spot } from "./ModelIndexPlot";
-import { ProviderMark } from "./ProviderIcons";
+import { brandInk, ProviderMark } from "./ProviderIcons";
 import { edgeFade } from "./Segmented";
 
 export const PROVIDER_NAME = {
@@ -66,7 +66,7 @@ export function bestValue(rows: readonly PhoneModel[]): string | undefined {
 function Avatar({ provider, size, pressed }: { provider: ChartProvider; size: number; pressed?: boolean }) {
   const radius = size > 20 ? "rounded-lg" : "rounded-[4px]";
   return provider !== "other" ? (
-    <span className={cn("flex shrink-0 items-center justify-center", radius)} style={{ width: size, height: size, ...(pressed && { "--color-ink": "var(--color-panel)" }) } as CSSProperties}>
+    <span className={cn("flex shrink-0 items-center justify-center", radius)} style={{ width: size, height: size, ...(pressed ? { "--color-ink": "var(--color-panel)" } : brandInk(DRIVER[provider])) } as CSSProperties}>
       <ProviderMark driverKind={DRIVER[provider]} size={size * 0.75} />
     </span>
   ) : (
@@ -79,7 +79,7 @@ export function PhoneBadge({ provider, r }: { provider: ChartProvider; r: number
   return provider === "other" ? (
     <circle r={r} style={{ fill: color(provider) }} />
   ) : (
-    <g transform={`translate(${-size / 2} ${-size / 2})`}>
+    <g transform={`translate(${-size / 2} ${-size / 2})`} style={brandInk(DRIVER[provider])}>
       <ProviderMark driverKind={DRIVER[provider]} size={size} />
     </g>
   );

@@ -25,6 +25,7 @@ export interface MediaMessage {
   text?: string;
   image?: string;
   pictures?: Record<string, string>;
+  roomPictures?: PreviewImage[];
 }
 
 export function previewImage(path: string): PreviewImage | null {
@@ -86,6 +87,7 @@ export function mediaList(messages: readonly MediaMessage[], rendered: readonly 
         visit(tree, true);
       }
     }
+    message.roomPictures?.forEach(add);
     rendered.filter((image) => image.messageId === message.id).forEach(add);
   }
   return result;

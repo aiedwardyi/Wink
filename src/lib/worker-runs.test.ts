@@ -23,6 +23,27 @@ const report = (status: string, nick: string, body = "") => `${status} ${nick} b
 const STALLED = "STALLED: no screen change for 2 min and no report. terminal_read its pane.";
 const LIMIT = "LIMIT: Codex hit its usage limit (resets 5:49 AM). Its work so far stays in C:\\repo. Send \"continue\" after the reset, or move the job to another engine.";
 
+it.each([["DONE", "done"], ["FAIL", "failed"], [null, "ended"]] as const)("settles once through redraw, exit and reload (%s)", (status, final) => {
+  const label = "Check | Astra | high";
+  const rows = [launch("launch", 1, label)];
+  const read = (exited: boolean, cold = false) => {
+    const runs = cold ? workerRuns([], workerProjection(rows)) : workerRuns(rows);
+    const chip = rosterChip(runs, [{ sessionId: PANE, label, exited, changedAt: 90_000 }]);
+    return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes).map(row => row.state);
+  };
+  expect(read(false)).toEqual(["working"]);
+  if (status) rows.push({ ...note("report", 2, report(status, "Check"), label), workerSessionId: PANE });
+  expect.soft(read(!status)).toEqual([final]);
+  if (status) rows.push({ ...note("late", 3, STALLED, label), workerSessionId: PANE });
+  expect.soft(read(!status)).toEqual([final]);
+  expect.soft(read(true)).toEqual([final]);
+  expect.soft(read(true, true)).toEqual([final]);
+  if (status) {
+    rows.push(resume("resume", 4, label));
+    expect(read(false)).toEqual(["working"]);
+  }
+});
+
 describe("Codex permission waits", () => {
   const label = "Check | Astra | high";
   const request = "PERMISSION: Review the request in the worker. Leave any required approval to the user. Never send keys to approve.";
@@ -619,10 +640,10 @@ describe("shownState", () => {
     expect(listed([launch("l1", 1_000, label), note("n1", 200_000, report("DONE", "A"), label)], 300_000)).toEqual(["done"]);
   });
 
-  it("lists a failed run working once its live pane's screen moves on", () => {
+  it("keeps a failed run failed when its pane redraws", () => {
     const failed = note("n1", 200_000, report("FAIL", "A"), label);
     for (const messages of [[failed], [launch("l1", 1_000, label), failed]]) {
-      expect(listed(messages, 300_000)).toEqual(["working"]);
+      expect(listed(messages, 300_000)).toEqual(["failed"]);
     }
   });
 
@@ -724,7 +745,7 @@ describe("listedRuns", () => {
 
   it("lists ended panes last as ended, placeholders included", () => {
     const listed = listedRuns(runs(), new Set(["aaaaaaaa-1", "cccccccc-1", "eeeeeeee-1"]), new Map([["eeeeeeee-1", "CI-WAIT | script"]]), new Set(["cccccccc-1", "eeeeeeee-1"]));
-    expect(listed.map((shown) => [shown.run.nick, shown.state])).toEqual([["WORK", "working"], ["COPY", "ended"], ["CI-WAIT", "ended"]]);
+    expect(listed.map((shown) => [shown.run.nick, shown.state])).toEqual([["WORK", "working"], ["COPY", "done"], ["CI-WAIT", "ended"]]);
     expect(listed[2].run.provider).toBe("script");
   });
 

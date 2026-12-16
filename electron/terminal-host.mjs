@@ -834,6 +834,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
   };
   // An infinite retryAt holds the next try while this one is in flight.
   const postNote = (session, note, text, settle) => {
+    // Keep one receipt when the server stores the event but the reply is lost.
+    note.identity ??= { messageId: randomUUID() };
     note.tries += 1;
     note.retryAt = Infinity;
     const scope = { pane: session.id, bot: session.botId, teacher: session.teacher };
@@ -868,6 +870,12 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (session.autoNote !== auto) return;
     session.autoNote = null;
     session.autoDelivered = delivered;
+    if (delivered && auto.identity?.turnEnded) {
+      session.reportAt = now();
+      session.doneReported = true;
+      if (session.runningCommand) session.runningCommand.reported = true;
+      paneRuns?.reported(session.id, true);
+    }
   });
   const sendPermission = (session) => {
     const next = session.permissions?.outbox[0];
@@ -893,7 +901,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     note.send = () => {
       note.inFlight = true;
       postNote(session, note, text, delivered => {
-        if (delivered) paneRuns.permissionSent(session.id, next.messageId);
+        if (delivered) {
+          paneRuns.permissionSent(session.id, next.messageId);
+          if (next.waiting) session.noteAt = now();
+        }
         note.inFlight = false;
         note.retryAt = Infinity;
         if (delivered || session.permissions?.outbox[0]?.messageId !== next.messageId) {
@@ -957,9 +968,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
           session.contextCompactPending = true;
         } catch {}
       }
-      if (waiting) continue;
+      // The hook can be lost or remain open. Keep watching for a stall
+      // without ever typing into a pending approval.
       const text = session.screen.text();
-      const context = paneContext(text, session.engine);
+      const context = waiting ? null : paneContext(text, session.engine);
       // The compact hook can run before Claude clears its old low-context footer.
       if (session.contextCompactPending && (!context || !contextOver(context))) {
         session.contextCompactPending = false;
@@ -1003,6 +1015,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         const signature = limitKey ?? stallSignature(text);
         if (signature !== session.stallText && !session.idleCompacting) {
           session.stallText = signature;
+          session.stallReceipt = null;
           session.stallChangedAt = at;
           session.stallScreenAt = at;
           session.stallFired = false;
@@ -1023,8 +1036,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
           });
         }
       }
-      if (!limit && nudgeApiBlip(session, text, at, AGENT_BUSY_RE.test(text), (data) => typeIntoPane(session, data))) continue;
-      const capacity = session.engine === "codex" && codexCapacity(session.screen.snapshot({ maxScrollbackChars: 0 }));
+      if (!waiting && !limit && nudgeApiBlip(session, text, at, AGENT_BUSY_RE.test(text), (data) => typeIntoPane(session, data))) continue;
+      const capacity = !waiting && session.engine === "codex" && codexCapacity(session.screen.snapshot({ maxScrollbackChars: 0 }));
       const held = !limit && (!session.agentSeen || session.engine === "claude" && agentJobsRunning(text, true));
       const threshold = capacity ? CODEX_CAPACITY_WAIT_MS : !held ? stallMs : session.agentSeen && !AGENTS_RUNNING_RE.test(text) ? WAIT_HOLD_MS : JOBS_HOLD_MS;
       if (session.stallFired && (limit || capacity || AGENT_BUSY_RE.test(text) || session.stallPosts > STALL_REPEATS || at <= session.stallRepeatAt)) continue;
@@ -1058,7 +1071,11 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         session.stallNotes.push(now());
         if (session.stallPosts > STALL_REPEATS) session.stallSnagAt = now() + SNAG_AFTER_MS;
       };
-      void Promise.resolve().then(() => notePane(session.mail, scope, stallNoteText(text, elapsed, session.cwd, session.engine, session.cols))).then(delivered).catch(() => {
+      // If the permission post lost its reply, share its mailbox receipt.
+      // Retries and later checks of the same stuck screen are one event.
+      const receipt = session.stallReceipt ??= waiting && session.permissionNote?.permission === "open"
+        ? session.permissionNote.identity : { messageId: randomUUID() };
+      void Promise.resolve().then(() => notePane(session.mail, scope, stallNoteText(text, elapsed, session.cwd, session.engine, session.cols), undefined, receipt)).then(delivered).catch(() => {
         // The mailbox can store the note and send its receipt even when the response is lost.
         if (session.stallReceiptAt >= sentAt) return delivered();
         if (limitKey) session.limitsNoted.delete(limitKey);
@@ -1282,7 +1299,11 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       session.exitCode = exitCode;
       session.exitedAt = now();
       paneCleanup?.exited?.(session);
-      if (session.botPane && session.mail && exitCode !== 0 && !(session.reportAt && session.reportAt >= session.stallArmedAt)) session.exitNote = { text: exitNoteText(session.screen.text(), exitCode), tries: 0, retryAt: 0 };
+      if (session.botPane && session.mail && (exitCode !== 0 || session.worker) && !session.autoNote && !session.finished.length
+        && !(session.reportAt && session.reportAt >= session.stallArmedAt)) {
+        const text = exitCode === 0 ? finishedNoteText(session.screen.text()) : exitNoteText(session.screen.text(), exitCode);
+        session.exitNote = { text, tries: 0, retryAt: 0 };
+      }
     }
     if (session.autoNote || session.finished.length || session.exitNote) exitNotes.add(session);
     clearActivityTimer(session);
@@ -1403,9 +1424,10 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
           // Claude compacts an idle pane on its own before its prompt cache expires; that is not the worker moving.
           if (session.engine !== "claude" || !CLAUDE_COMPACTING_RE.test(session.screen.text())) session.idleCompacting = false;
           else if (!session.agentBusy) session.idleCompacting = true;
-          const resumed = !session.idleCompacting && session.worker && session.reportAt >= session.stallArmedAt && now() > session.reportAt
+          // A final spinner or repaint after DONE is still the same task.
+          const resumed = !session.doneReported && !session.idleCompacting && session.worker && session.reportAt >= session.stallArmedAt && now() > session.reportAt
             && (!session.agentBusy || now() - session.reportAt >= REPORT_WRAP_MS);
-          if (!session.agentBusy || resumed) {
+          if (!session.doneReported && (!session.agentBusy || resumed)) {
             session.autoDelivered = false;
             session.autoReported = false;
           }
@@ -1646,7 +1668,9 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       session.attentionReported = false;
       session.activityCooldownUntil = 0;
       session.stallArmedAt = now();
+      session.stallReceipt = null;
       session.stallChangedAt = session.stallArmedAt;
+      session.doneReported = false;
       session.idleCompacting = false;
       const engineText = launch ?? submitted;
       const launched = session.botPane ? WORKER_CLI_RE.exec(engineText) : null;
@@ -1805,6 +1829,11 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
     if (echo) session.pendingInputEcho = `${session.pendingInputEcho}${echo}`.slice(-INPUT_ECHO_LIMIT);
     // A shell can emit a bell more than once; arm the next command after Enter.
     if (submit) {
+      if (session.doneReported) {
+        session.doneReported = false;
+        session.stallArmedAt = session.stallChangedAt = now();
+        if (session.worker) paneRuns?.resumed?.(session.id);
+      }
       session.typed = true;
       session.autoNote = null;
       session.autoDelivered = false;
@@ -2109,13 +2138,14 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
       const session = botSessions(botId).find((candidate) => candidate.id === sessionId);
       if (session && kind === "report") {
         session.reportAt = now();
+        session.doneReported = /^\s*(?:DONE|FAIL)\b/.test(text ?? "");
         session.reportLost = null;
         if (session.reportSignal) { try { fs.unlinkSync(session.reportSignal); } catch {} }
         if (session.runningCommand) session.runningCommand.reported = true;
         // BLOCKED waits on the teacher, so the run is still live for a restart to bring back.
         const blocked = /^\s*BLOCKED\b\s*([\s\S]*)/.exec(text ?? "");
         if (blocked) paneRuns?.blocked(session.id, blocked[1].trim().slice(0, 2000) || "your last report");
-        else paneRuns?.reported(session.id);
+        else paneRuns?.reported(session.id, session.doneReported);
         session.finished = [];
         session.autoNote = null;
         session.autoReported = true;
@@ -2307,6 +2337,8 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
         // The listed mark is older than the replay, so it only stands in when the replay had none.
         const running = session.exitCode === null && (!session.marked && pane.mark?.value.startsWith(`${run.id};`) ? pane.mark.kind === "C" : session.shellExecuting);
         const reported = run.state === "reported";
+        session.doneReported = reported && run.doneReported !== false;
+        session.autoReported = reported;
         Object.assign(session, { adopting: false, workerReady: true, exitReported: session.exitCode !== null, resizedAt: -Infinity, reportAt: reported ? at : 0, stallArmedAt: at, stallChangedAt: at, engine: run.engine ?? null, agentSeen: true, claudeTrustAnswered: true, shellExecuting: running, workerFinished: !running, typed: true });
         // The prompt before a kept command may be past the ring, so its end counts whatever history id it shows.
         if (running) Object.assign(session, { runningCommand: { hash: null, reported }, historyId: session.historyId ?? "" });

@@ -705,7 +705,7 @@ describe("WorkerChip", () => {
     }
   });
 
-  it("lists an exited pane last as ended and still opens it", async () => {
+  it("keeps an exited pane Done after its report, lists it last and still opens it", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     const onOpen = vi.fn();
     const { host, chip, unmount } = await mount([shown("DONE", "done", "done-1", 1), shown("WORK", "working", "work-1", 2)], {
@@ -716,8 +716,8 @@ describe("WorkerChip", () => {
     try {
       await act(async () => chip()!.click());
       const rows = [...host.querySelectorAll("[data-worker-list] li")];
-      expect(rows.map((li) => li.querySelector("[data-worker-state]")?.getAttribute("data-worker-state"))).toEqual(["working", "ended", "ended"]);
-      expect(rows[1].textContent).toBe("DONEOpus 5.5 · HighEnded");
+      expect(rows.map((li) => li.querySelector("[data-worker-state]")?.getAttribute("data-worker-state"))).toEqual(["working", "done", "ended"]);
+      expect(rows[1].textContent).toBe("DONEOpus 5.5 · HighDone");
       expect(rows[2].textContent).toBe("gone-1Ended");
       await act(async () => rows[1].querySelector("button")!.click());
       expect(onOpen).toHaveBeenCalledWith("done-1");

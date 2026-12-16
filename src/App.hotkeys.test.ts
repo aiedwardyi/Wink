@@ -328,7 +328,8 @@ describe("worker list shortcut", () => {
   const rule = (file: string, selector: string) => { const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), file), "utf8"); return css.slice(css.indexOf(`${selector} {`)).match(/--dock: (clamp\(.*?\));/)?.[1] ?? ""; };
   const dock = (expr: string, box: number, saved?: number) => {
     const css = expr.replace(/var\(--pane-width, ([^()]+|\w+\([^()]*\))\)/, saved === undefined ? "$1" : `${saved}px`).replace(/(\d+)(px|%|cqi)/g, (_, n: string, unit: string) => unit === "px" ? n : String((Number(n) * box) / 100));
-    return Math.round(new Function("clamp", "max", "min", `return ${css}`)((lo: number, px: number, hi: number) => Math.max(lo, Math.min(px, hi)), Math.max, Math.min));
+    const snap = (_: string, px: number, step: number) => Math.floor(px / step) * step;
+    return Math.round(new Function("clamp", "max", "min", "round", "down", `return ${css}`)((lo: number, px: number, hi: number) => Math.max(lo, Math.min(px, hi)), Math.max, Math.min, snap, "down"));
   };
 
   it("keeps the side pane's dock max on the chat's minimum, as its edge does", () => {
