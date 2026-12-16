@@ -1521,6 +1521,32 @@ it("keeps the saved chat usable while the page request and frame load, then hand
   }
 });
 
+it.each([true, false])("continues typing in the phone editor only when the saved box had focus (%s)", async typing => {
+  const chat = await renderScreen();
+  document.body.append(chat.host);
+  try {
+    const input = chat.host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")!;
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    if (typing) await act(async () => input.focus());
+    expect(document.activeElement === input).toBe(typing);
+    const root = doc.getElementById("root")!;
+    await act(async () => { root.appendChild(doc.createElement("div")).dataset.messageRole = "assistant"; });
+    if (typing) expect(document.activeElement).toBe(input);
+    const expand = doc.createElement("button");
+    expand.dataset.chatComposerTransitionPrompt = "true";
+    const open = vi.fn();
+    expand.onclick = open;
+    const { box } = draftBox(doc);
+    box.tabIndex = 0;
+    await act(async () => { root.append(expand, box); });
+    expect(open).toHaveBeenCalledTimes(typing ? 1 : 0);
+    expect(doc.activeElement === box).toBe(typing);
+  } finally {
+    await chat.unmount();
+    chat.host.remove();
+  }
+});
+
 it.each(["engine", "page"])("shows the saved chat and its message box when the %s cannot open", async failure => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("EventSource", undefined);
@@ -1746,6 +1772,7 @@ function draftBox(doc: Document, text = "") {
 
 const leftover = { id: "f", sendId: "lost", text: "Never went out", requestText: "Never went out", threadId: "wink" };
 it.each([
+  { name: "a quote before typing", keys: { "omb-reply-drafts": { wink: "asked" } }, box: "> Which one, A or B?\n\n" },
   { name: "a reply with its quote", keys: { "omb-drafts": { "bot:one:wink": "Do that one" }, "omb-reply-drafts": { wink: "asked" } },
     box: "> Which one, A or B?\n\nDo that one" },
   { name: "a reply with a long paste", keys: { "omb-drafts": { "bot:one:wink": "Do that one" }, "omb-reply-drafts": { wink: "asked" },

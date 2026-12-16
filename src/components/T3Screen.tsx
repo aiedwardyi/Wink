@@ -76,6 +76,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   const preview = useChatPreview();
   const [doc, setDoc] = useState<Document>();
   const [ready, setReady] = useState(false);
+  const saved = useRef<HTMLDivElement>(null);
+  const resumeTyping = useRef(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const skin = useSkin();
@@ -170,7 +172,10 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
       setFailed(true);
     }, 30_000);
     function check() {
-      if (doc?.querySelector('[data-testid="composer-editor"], [data-message-role], [role="alert"]')) {
+      // A message can paint before the editor. Keep the focused box until its replacement exists.
+      const typing = !!saved.current?.querySelector("[data-orbit-composer]:focus");
+      if (doc?.querySelector('[data-testid="composer-editor"], [role="alert"]') || (!typing && doc?.querySelector("[data-message-role]"))) {
+        resumeTyping.current = typing;
         window.clearTimeout(timeout);
         observer.disconnect();
         setReady(true);
@@ -192,8 +197,14 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
 
   const shown = active && ready;
   useLayoutEffect(() => {
-    if (doc) doc.documentElement.inert = !shown;
-  }, [doc, shown]);
+    if (!doc) return;
+    doc.documentElement.inert = !shown;
+    if (!shown || !resumeTyping.current) return;
+    resumeTyping.current = false;
+    if (props.hidden || props.focusComposerBlocked) return;
+    doc.querySelector<HTMLButtonElement>("button[data-chat-composer-transition-prompt]")?.click();
+    doc.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.focus({ preventScroll: true });
+  }, [doc, shown, props.hidden, props.focusComposerBlocked]);
 
   useChatResult(shown ? doc : undefined, bot.threadId);
   const placeCursor = useEffectEvent(() => {
@@ -205,7 +216,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
 
   // The window already has the latest messages while the engine opens the full history.
   return <>
-    {active && !ready && <div className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
+    {active && !ready && <div ref={saved} className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
       {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
       <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={screen === null && needsSignIn} /></div>
     </div>}

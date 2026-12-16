@@ -44,7 +44,7 @@ function previousDraft(bot: Bot) {
   const typed = storedDraft(id);
   if (getDraftAttachments(localStorage, id).length) return;
   const unsent = failedComposerSends(id).filter(send => send.threadId === threadId && !arrived(bot, send.sendId));
-  const text = [...unsent.map(send => send.text), typed && !arrived(bot, restoredSendId(id)) ? replyQuote(bot) + typed : ""]
+  const text = [...unsent.map(send => send.text), arrived(bot, restoredSendId(id)) ? "" : replyQuote(bot) + typed]
     .filter(part => part.trim()).join("\n\n");
   if (!text) return;
 
