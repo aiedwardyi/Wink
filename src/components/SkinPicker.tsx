@@ -7,6 +7,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKINS, SKIN_CHANGE_EVENT, applySkin, readSkin, readTriedSkins, type SkinId } from "@/lib/skins";
+import astraDarkTall from "@/assets/astra-dark-tall.webp";
+import astraTall from "@/assets/astra-tall.webp";
 import { useI18n } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
 import { reducedMotion } from "@/lib/phone-swipe";
@@ -27,7 +29,8 @@ const FEATURED_SKIN_IDS: readonly SkinId[] = [
   "astra", "precision-arcade-light", "atelier", "ledger",
 ];
 
-const STILLS = import.meta.glob<string>(["../scenes/tiles/*-tall.{jpg,png}", "../assets/astra-tall.webp", "../assets/astra-dark-tall.webp"], { query: "?no-inline", import: "default", eager: true });
+const WAVE_STILLS: Partial<Record<SkinId, string>> = { astra: astraTall, "astra-dark": astraDarkTall };
+const STILLS = import.meta.glob<string>("../scenes/tiles/*-tall.{jpg,png}", { query: "?no-inline", import: "default", eager: true });
 
 /** An animated theme's own scene, looping while its tile is visible; a still tile under reduced motion. */
 function MiniScene({ scene }: { scene: SceneId }) {
@@ -58,7 +61,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
     fit.observe(el.parentElement!);
     // A phone's still is the scene's own first canvas, drawn as a canvas in the scene's layer: an image there lands on other subpixels.
     let still: HTMLCanvasElement | undefined;
-    const url = window.matchMedia?.("(orientation: portrait)").matches ? (STILLS[`../assets/${tile.dataset.skin}-tall.webp`] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.jpg`] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.png`]) : undefined;
+    const url = window.matchMedia?.("(orientation: portrait)").matches ? (WAVE_STILLS[tile.dataset.skin as SkinId] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.jpg`] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.png`]) : undefined;
     if (url) {
       const image = new Image();
       image.src = url;
