@@ -99,9 +99,9 @@ describe("memory pass", () => {
   let pass: MemoryPass;
   const passes: MemoryPass[] = [];
 
-  const start = () => {
+  const start = (load?: (threadId: string) => Promise<void>) => {
     const enabled = (botId: string) => memoryNotesEnabled({ features: { memoryNotes: on } }, { memoryNotes: botSwitch.get(botId) });
-    const created = createMemoryPass({ store, dataDir, generate: () => generator, enabled, busy: (botId) => busy.has(botId) });
+    const created = createMemoryPass({ store, dataDir, generate: () => generator, enabled, busy: (botId) => busy.has(botId), load });
     passes.push(created);
     return created;
   };
@@ -553,6 +553,35 @@ describe("memory pass", () => {
     expect(generate).not.toHaveBeenCalled();
     busy.delete("bot-t1");
     await settle("t1", 3 * MINUTE);
+    expect(generate).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads the chat only once it can take notes, and looks again after the load", async () => {
+    let meanwhile = () => {};
+    const load = vi.fn(async (_threadId: string) => meanwhile());
+    const read = vi.spyOn(store, "messagesFor");
+    pass.dispose();
+    pass = start(load);
+    say("t1", "i'm 38");
+    generator = null;
+    await settle("t1", 3 * MINUTE);
+    expect(load).not.toHaveBeenCalled();
+
+    generator = generate;
+    meanwhile = () => busy.add("bot-t1");
+    await settle("t1", 3 * MINUTE);
+    expect(load).toHaveBeenCalledExactlyOnceWith("t1");
+    expect(read).not.toHaveBeenCalled();
+
+    busy.clear();
+    meanwhile = () => expect(read).not.toHaveBeenCalled();
+    await settle("t1", 3 * MINUTE);
+    expect(generate).toHaveBeenCalledTimes(1);
+
+    say("t1", "i like tea");
+    meanwhile = () => switchTo(false);
+    await settle("t1", 3 * MINUTE);
+    expect(load).toHaveBeenCalledTimes(3);
     expect(generate).toHaveBeenCalledTimes(1);
   });
 

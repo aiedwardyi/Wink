@@ -836,6 +836,8 @@ export class Store {
   private foundOnDisk = new Map<string, string | null>();
   /** Threads a driver still owns after Stop marked its bot idle; the cache keeps them. */
   private heldThreads: () => Iterable<string> = () => [];
+  /** Open chats that keep their path themselves. */
+  private readonly heldPaths = new Map<string, () => Message[] | undefined>();
   /** Crash marks a start could not write because the record would not read; each is written at that thread's next read. */
   private crashMarks = new Map<string, { botId: string; turnsAtWrite: number }>();
   private failedTaskReads = new FailedTaskReads();
@@ -1044,7 +1046,8 @@ export class Store {
       this.writeTaskPacket({ ...existing, botId, flushReason: "crash" });
       return;
     }
-    const instruction = lastUserInstruction(this.messagesFor(threadId));
+    const asked = this.findLast(threadId, (message) => lastUserInstruction([message]) !== null);
+    const instruction = asked ? lastUserInstruction([asked]) : null;
     const seeded = packetAfterInterruption(null, "crash", {
       now: Date.now(),
       turnsAtWrite,
@@ -1159,6 +1162,8 @@ export class Store {
       // A downgrade must never be able to resume a cursor older than the new head.
       this.saveBots();
     }
+    const cached = this.threads.peek(threadId);
+    const known = new Set(cached ? rows.flatMap(({ id }) => mdb.rowCursor(threadId, id) === undefined ? [] : [id]) : []);
     const mutations: SyncMutation[] = rows.map(value => ({ kind: "row", value }));
     if (head !== undefined) mutations.push({ kind: "head", value: head });
     this.beforeWrite(threadId);
@@ -1166,8 +1171,21 @@ export class Store {
       mdb.applySyncedRows(threadId, rows, head, db);
       commit(db);
     }));
-    this.threads.delete(threadId);
     this.foundOnDisk.delete(threadId);
+    if (!cached) return;
+    // A row or a head without a place gets one as the chat is read from the file.
+    if (head === null || rows.some(row => row.parentId === undefined)) {
+      this.threads.delete(threadId);
+      return;
+    }
+    // Dropping a loaded chat here made its next reader load every row again, seconds for a long one.
+    for (const row of rows) {
+      const at = known.has(row.id) ? cached.messages.findLastIndex(({ id }) => id === row.id) : -1;
+      if (at < 0) this.threads.push(threadId, redactToolMessage(row));
+      else this.threads.put(threadId, at, redactToolMessage(row));
+      known.add(row.id);
+    }
+    if (head !== undefined) cached.activeLeafId = head;
   }
 
   private persistTask(task: TaskRecord | GroupTaskRecord): void {
@@ -1440,7 +1458,7 @@ export class Store {
 
   /** Toggle an emoji reaction on a message ("user" or a member botId). */
   toggleReaction(threadId: string, messageId: string, emoji: string, by: string): Message | null {
-    const existing = this.messagesFor(threadId).find((m) => m.id === messageId);
+    const existing = this.row(threadId, messageId);
     if (!existing) return null;
     return this.patchMessage(threadId, messageId, { reactions: toggledReactions(existing.reactions, emoji, by) });
   }
@@ -1521,6 +1539,14 @@ export class Store {
     this.threads.trim();
   }
 
+  /** An open chat that keeps its path up to date answers for it: no reader loads the chat a second time or walks all its rows again. */
+  holdPath(threadId: string, path: () => Message[] | undefined): () => void {
+    this.heldPaths.set(threadId, path);
+    return () => {
+      if (this.heldPaths.get(threadId) === path) this.heldPaths.delete(threadId);
+    };
+  }
+
   messagesFor(threadId: string): Message[] {
     // SAFETY: callers read the transcript; rows change only through the thread cache.
     return this.thread(threadId).messages as Message[];
@@ -1550,6 +1576,8 @@ export class Store {
 
   /** Stable projection of replace-on-write rows from the root to the active leaf. */
   activePath(threadId: string): Message[] {
+    const held = this.heldPaths.get(threadId)?.();
+    if (held) return held;
     const t = this.thread(threadId);
     if (t.path && t.path.leafId === t.activeLeafId) return t.path.rows;
     const leaf = t.messages.at(-1);
@@ -1567,12 +1595,13 @@ export class Store {
 
   /** Which of `ids` lie on the active path; a thread not loaded walks its stored path, never reading every row. `head`, from findHead when the find began, is the head a load then would have held. */
   onActivePath(threadId: string, ids: readonly string[], head?: string | null): Set<string> {
-    if (!this.threads.has(threadId)) {
+    const held = this.heldPaths.get(threadId)?.();
+    if (!held && !this.threads.has(threadId)) {
       this.readOnDisk(threadId, head);
       return mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
     }
-    const path = new Set(this.activePath(threadId).map((m) => m.id));
-    return new Set(ids.filter((id) => path.has(id)));
+    const wanted = new Set(ids);
+    return new Set((held ?? this.activePath(threadId)).filter((m) => wanted.has(m.id)).map((m) => m.id));
   }
 
   /** The rows around `messageId` read from disk for a chat not loaded, which a jump once loaded; null when it is loaded or no stored row has that id. */
@@ -1801,6 +1830,7 @@ export class Store {
   }
 
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): Message | null {
+    if (!this.threads.has(threadId) && mdb.lastCursor(threadId)) return this.patchRow(threadId, messageId, patch);
     const t = this.thread(threadId);
     const idx = t.messages.findIndex((m) => m.id === messageId);
     if (idx === -1) return null;

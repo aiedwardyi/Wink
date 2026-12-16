@@ -98,6 +98,8 @@ export interface MemoryPassDeps {
   /** The bot's Auto notes switch, read live. */
   enabled(botId: string): boolean;
   busy(botId: string, threadId: string): boolean;
+  /** Reads the chat into the store without holding the server for it. */
+  load?(threadId: string): Promise<void>;
   isRoomTask?(threadId: string): boolean;
   dataDir: string;
   /** This PC; pending ids restored from another PC stay that PC's work while this copy syncs chats with it. */
@@ -1161,6 +1163,9 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     }
     const generate = deps.generate(botId);
     if (!generate) return;
+    await deps.load?.(sourceThread(threadId));
+    if (signal.aborted || !deps.enabled(botId)) return;
+    if (busy(botId, threadId)) return arm(botId, threadId);
     const messages = deps.store.messagesFor(sourceThread(threadId));
     const rows = pendingRows(messages, ids);
     // a reply whose pass ran before the bot closed its card: filed under the card now, its notes already taken

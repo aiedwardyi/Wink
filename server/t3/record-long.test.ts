@@ -135,8 +135,8 @@ it("leaves the omitted row out without forgetting the rest", async () => {
   expect(clientMessage.mock.calls.length).toBeLessThan(5);
 });
 
-/** Every kind of change a chat can see, in a repeatable random order. */
-function changer(threadId: string, count: number, usual = 0) {
+/** Every kind of change a chat can see, in a repeatable random order. Moving a row can make it its own ancestor. */
+function changer(threadId: string, count: number, usual = 0, moves = true) {
   let seed = 1216, made = 0;
   const random = (below: number) => { seed = seed * 48271 % 2147483647; return seed % below; };
   const ids = Array.from({ length: count }, (_, i) => "r" + i);
@@ -151,10 +151,10 @@ function changer(threadId: string, count: number, usual = 0) {
     else if (kind === 13) { db.appendMessage(threadId, text(id, pick())); ids.push(id); }
     else if (kind === 14) db.setActiveLeaf(threadId, pick());
     else if (kind === 15) { const row = db.readMessage(threadId, pick()); if (row) db.insertMessage(threadId, { ...row, text: "stored again " + made }); }
-    else if (kind === 16) { const row = db.readMessage(threadId, pick()); if (row) db.updateMessage(threadId, { ...row, parentId: pick() }); }
+    else if (kind === 16 && moves) { const row = db.readMessage(threadId, pick()); if (row) db.updateMessage(threadId, { ...row, parentId: pick() }); }
     else if (kind === 17) { db.insertMessage(threadId, text(id)); db.setActiveLeaf(threadId, id); ids.push(id); }
     else if (kind === 18) { const gone = pick(); db.messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, gone); missing.push(gone); }
-    else if (missing.length) db.insertMessage(threadId, text(missing.pop()!, pick()));
+    else if (missing.length && moves) db.insertMessage(threadId, text(missing.pop()!, pick()));
   }
   /** Keeps the chat long enough to be read by its changes. */
   const grow = (rows: number) => db.withMessageTransaction(() => {
@@ -201,6 +201,125 @@ it("equals a full read when anything changes while it reads", async () => {
   }
   expect(once).toBeGreaterThan(20);
   expect(again).toBeGreaterThan(5);
+});
+
+const stored = (threadId: string) => [...db.activePathBack(threadId) ?? []].reverse();
+const inMemory = (store: Store, threadId: string) => store.loaded(threadId);
+
+it("answers the server's other readers from its own copy, without loading the chat a second time", async () => {
+  const { store, threadId, record, close } = longChat(400);
+  await record.readPath();
+  const { change, grow } = changer(threadId, 400, 4, false);
+  for (let step = 0; step < 200; step++) {
+    if (step) change();
+    let rows = store.activePath(threadId);
+    expect(rows, "step " + step).toEqual(stored(threadId));
+    if (rows.length < 100) {
+      // Back on a short branch, the store answers until the chat is long again.
+      grow(200);
+      await record.readPath();
+      rows = store.activePath(threadId);
+      expect(rows, "step " + step).toEqual(stored(threadId));
+    }
+    expect(store.activePath(threadId)).toBe(rows);
+    const ids = ["r0", "r5", "r399", rows.at(-1)!.id];
+    expect(store.onActivePath(threadId, ids)).toEqual(new Set(ids.filter(id => rows.some(row => row.id === id))));
+  }
+  expect(inMemory(store, threadId)).toBe(false);
+  expect(await record.refresh()).toEqual(whole(threadId));
+  // It stays the quicker answer once something else has loaded the chat.
+  const kept = store.activePath(threadId);
+  store.messagesFor(threadId);
+  expect(inMemory(store, threadId)).toBe(true);
+  expect(store.activePath(threadId)).toBe(kept);
+  store.appendMessage(threadId, { role: "bot", kind: "text", text: "after the load" });
+  expect(store.activePath(threadId)).toEqual(stored(threadId));
+  expect(store.activePath(threadId)[0]).toBe(kept[0]);
+  close();
+  expect(store.activePath(threadId)).toEqual(stored(threadId));
+  expect(inMemory(store, threadId)).toBe(true);
+});
+
+it("hands the server what the page never gets to see", async () => {
+  const { store, threadId, record, clientMessage } = longChat(200);
+  clientMessage.mockImplementation(({ ...row }: Message) => {
+    delete row.takenBy;
+    delete row.mailbox;
+    return redactBotAuthored(row);
+  });
+  const card = { title: "Run it?", subtitle: "", options: [], requestId: "old" };
+  store.patchMessage(threadId, "r7", { takenBy: "bot", mailbox: { key: "letter" } });
+  store.patchMessage(threadId, "r8", { kind: "options", card });
+  const shown = await record.readPath();
+  expect(shown[7]).not.toHaveProperty("takenBy");
+  expect(shown[8].card?.dismissed).toBe(true);
+  expect(store.activePath(threadId)).toEqual(stored(threadId));
+  expect(store.activePath(threadId)[7]).toMatchObject({ takenBy: "bot", mailbox: { key: "letter" } });
+  expect(store.activePath(threadId)[8].card).toEqual(card);
+  store.patchMessage(threadId, "r9", { takenBy: "bot" });
+  expect(store.activePath(threadId)[9].takenBy).toBe("bot");
+  expect(inMemory(store, threadId)).toBe(false);
+});
+
+it("reads inside a write that is taken back without keeping what it saw", async () => {
+  const { store, threadId, record } = longChat(200);
+  await record.readPath();
+  const before = store.activePath(threadId);
+  expect(() => db.withMessageTransaction(() => {
+    expect(store.activePath(threadId)).toBe(before);
+    db.appendMessage(threadId, text("draft", "r199"));
+    expect(store.activePath(threadId).at(-1)?.id).toBe("draft");
+    throw new Error("taken back");
+  })).toThrow("taken back");
+  expect(store.activePath(threadId)).toEqual(before);
+  expect(inMemory(store, threadId)).toBe(false);
+});
+
+it("keeps a loaded chat loaded and current while the chat records", () => {
+  const { store, threadId } = longChat(60);
+  store.activePath(threadId);
+  const record = (row: Message, head?: string | null) => store.recordChat(threadId, [row], head, () => {});
+  const same = (loaded: boolean) => {
+    expect(inMemory(store, threadId)).toBe(loaded);
+    const rows = store.messagesFor(threadId), path = store.activePath(threadId), head = store.activeLeaf(threadId);
+    const fresh = new Store(() => ({ instanceId: "codex", model: "test" }));
+    expect(rows).toEqual(fresh.messagesFor(threadId));
+    expect(path).toEqual(fresh.activePath(threadId));
+    expect(head).toBe(fresh.activeLeaf(threadId));
+  };
+  record(text("a", "r59"), "a");
+  same(true);
+  record({ ...text("r20", "r19"), text: "edited" });
+  same(true);
+  record(text("b", "r30"), "b");
+  same(true);
+  record({ ...text("b", "r30"), summarized: true }, "r30");
+  same(true);
+  // A row or a head without a place is read again from the file.
+  record(text("c"), "c");
+  same(false);
+  record({ ...text("c", "b"), text: "again" }, null);
+  same(false);
+});
+
+it("changes one row of a chat that is not loaded without loading it", () => {
+  const { store, threadId } = longChat(40);
+  expect(store.patchMessage(threadId, "r5", { text: "edited" })?.text).toBe("edited");
+  expect(store.toggleReaction(threadId, "r6", "👍", "user")?.reactions).toEqual([{ emoji: "👍", by: "user" }]);
+  expect(store.patchMessage(threadId, "gone", { text: "edited" })).toBeNull();
+  expect(store.toggleReaction(threadId, "gone", "👍", "user")).toBeNull();
+  expect(db.readMessage(threadId, "r5")?.text).toBe("edited");
+  expect(inMemory(store, threadId)).toBe(false);
+});
+
+it("marks a chat the app stopped in without loading it", () => {
+  const { store, threadId } = longChat(40);
+  db.appendMessage(threadId, { ...text("ask", "r39"), role: "user", text: "Sort the apples" });
+  store.setActivity(store.botByThread(threadId)!.id, "working", threadId);
+  store.flushSaves();
+  const reopened = new Store(() => ({ instanceId: "codex", model: "test" }));
+  expect(reopened.taskPacket(threadId)).toMatchObject({ instructionId: "ask" });
+  expect(inMemory(reopened, threadId)).toBe(false);
 });
 
 it("stops listening when the chat closes", () => {

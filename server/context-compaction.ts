@@ -468,14 +468,19 @@ function wakeNoteText(message: Message): string {
  * A wake turn persists no user message, so `deliveredId` marks the newest note one already carried.
  * A steered line joined a running turn without notes, so it delivers none. */
 export function paneNotesSinceLastUserTurn(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): string[] {
-  return pendingPaneNotes(messages, excludeIds, deliveredId, wakeOnly, pendingIds).map((note) => note.text);
+  return pendingPaneNotes(backwards(messages), excludeIds, deliveredId, wakeOnly, pendingIds).map((note) => note.text);
+}
+
+/** Whether a note waits to wake this chat's bot. Takes the path newest first, so a long chat is not loaded to look. */
+export function wakeNotesPending(newestFirst: Iterable<Message>, deliveredId?: string, pendingIds?: string[]): boolean {
+  return pendingPaneNotes(newestFirst, new Set(), deliveredId, true, pendingIds).length > 0;
 }
 
 interface PendingPaneNote { id: string; text: string; mail?: boolean; permission?: boolean }
 
-function pendingPaneNotes(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): PendingPaneNote[] {
+function pendingPaneNotes(newestFirst: Iterable<Message>, excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): PendingPaneNote[] {
   const notes: PendingPaneNote[] = [];
-  for (const message of paneNoteWindow(backwards(messages), deliveredId, pendingIds, excludeIds)) {
+  for (const message of paneNoteWindow(newestFirst, deliveredId, pendingIds, excludeIds)) {
     if (message.verify || !(wakeOnly ? isWakeNote(message) : isContextNote(message)) || !message.text?.trim()) continue;
     notes.push({
       id: message.id, text: wakeNoteText(message),
@@ -659,7 +664,7 @@ export function paneNotesForTurn(
   contextWindow?: number,
   pendingIds?: string[],
 ): PaneNoteBatch {
-  const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(messages, excludeIds, deliveredId, false, pendingIds);
+  const pending = replaysTranscript && !inlineReplay ? [] : pendingPaneNotes(backwards(messages), excludeIds, deliveredId, false, pendingIds);
   const budget = contextWindow ? contextBudget(contextWindow) : 0;
   const waitIds = preparePermissions(messages, pending, deliveredId);
   const cap = budget ? budget - Math.floor(budget * SUMMARY_BUDGET_SHARE) : Infinity;

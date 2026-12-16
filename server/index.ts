@@ -181,7 +181,7 @@ import { enableWorkerAccounts, liveWorkerRuns, workerEngineInUse, workerLaunchRe
 import { ComputerControl } from "./computer-control.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { handoffContext, handoffRecord, handoffReferences, handoffReply, packHandoff } from "./switch-context.ts";
-import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, type SummaryGrace } from "./context-compaction.ts";
+import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, wakeNotesPending, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
 import { exhaustedWindow } from "./drivers/rate-limits.ts";
@@ -3301,7 +3301,7 @@ function settlePendingToolMessages(threadId: string, turnId?: string): void {
   for (const [key, pending] of toolMessageByItem) {
     if (!key.startsWith(prefix)) continue;
     if (turnId && pending.turnId && pending.turnId !== turnId) continue;
-    const message = store.messagesFor(threadId).find((candidate) => candidate.id === pending.messageId);
+    const message = store.row(threadId, pending.messageId);
     if (message?.tool && message.tool.ok === undefined) {
       store.patchMessage(threadId, pending.messageId, { tool: { ...message.tool, ok: false } });
     }
@@ -3661,6 +3661,7 @@ const memoryPass = createMemoryPass({
   generate: noteHelper,
   enabled: memoryJobEnabled,
   busy: (botId, threadId) => botHasActiveTurn(botId, threadId),
+  load: (threadId) => coldLoad(store, threadId),
   isRoomTask: (threadId) => roomTaskThreads().has(threadId),
   host: deviceMachine,
 });
@@ -4225,7 +4226,7 @@ async function reviewPermissionCard(args: {
 
   // The human can answer while review is running. Their click wins before
   // the provider receives anything and before the audit log claims approval.
-  const card = store.messagesFor(args.threadId).find((message) => message.id === args.messageId)?.card;
+  const card = store.row(args.threadId, args.messageId)?.card;
   if (!card || card.answered) return false;
   let outcome: RequestOutcome = "unavailable";
   try {
@@ -5620,7 +5621,7 @@ bus.subscribe((event: RuntimeEvent) => {
 function paneNotesPending(threadId: string): boolean {
   const bot = store.botByThread(threadId);
   const task = bot && store.taskByThread(bot.id, threadId);
-  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), task?.paneNotesDeliveredId ?? undefined, true, task?.paneNotesPendingIds).length > 0;
+  return hasUnreadReplyWake(store, threadId) || wakeNotesPending(store.activePathBack(threadId), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds);
 }
 
 startupTiming.mark("boot.panes");
@@ -5637,12 +5638,12 @@ const paneWake = new PaneWakeScheduler({
   },
   // The note stays undelivered for the next user turn; the marker only keeps a restart from waking for it.
   skipped: (botId, threadId) => {
-    const newest = store.activePath(threadId).findLast(isWakeNote);
+    const newest = store.findLastOnPath(threadId, isWakeNote);
     if (newest) store.markPaneNotesSkipped(botId, threadId, newest.id);
   },
   wake: (botId, threadId, admission) => {
     const credit = admission.reservation ? { commsRoot: admission.rootId, reservation: admission.reservation } : {};
-    startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store.activePath(threadId)), ...credit }).then(() => undefined).catch((err) => {
+    startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store, threadId), ...credit }).then(() => undefined).catch((err) => {
       if (isBusyRejection(err)) paneWake.noteArrived(botId, threadId);
       else {
         console.warn("pane wake failed:", err instanceof Error ? err.message : String(err));
@@ -8815,7 +8816,7 @@ function queueOwedRoomTurns(groupId: string, threadId: string, resumedId: string
     const askerId = line.askedBy ?? (line.answersCard ? store.row(threadId, line.answersCard)?.from?.botId : undefined);
     const asker = members.find((member) => !member.hidden && member.id === askerId);
     if (line.answersCard) return asker ? [asker] : [];
-    const replyTo = line.replyToId ? store.messagesFor(threadId).find((message) => message.id === line.replyToId) : undefined;
+    const replyTo = line.replyToId ? store.row(threadId, line.replyToId) : undefined;
     return groupResponders(group, line.text ?? "", members, asker ? { kind: "member", botId: asker.id } : group.defaultResponder, replyTo, line.mentionIds);
   };
   const owed = () => owedRoomResponders(store.messagesFor(threadId), instructionId, respondersFor, resumedId);
@@ -9014,7 +9015,7 @@ function routineProposalPersistence(botId: string, threadId: string) {
 
 function connectorMessage(botId: string, threadId: string, messageId: string) {
   if (!connectorThread(botId, threadId)) return null;
-  const message = store.messagesFor(threadId).find((candidate) => candidate.id === messageId);
+  const message = store.row(threadId, messageId);
   return message?.kind === "connector" && message.connector ? message : null;
 }
 

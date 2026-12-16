@@ -229,12 +229,12 @@ function lineAuthor(line: GroupLine, owner: string, people: People): string {
 }
 
 /** A group line as this PC holds it: the group's name, who wrote it and who it replied to; null when either is not here. */
-function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms: RoomReads, groupId: string, messageId: string, owner: string) {
+function readGroupLine(store: Pick<Store, "group" | "messagesFor" | "row">, rooms: RoomReads, groupId: string, messageId: string, owner: string) {
   const group = store.group(groupId);
   const source = !group ? rooms.joined(groupId) : group.dm ? null : {
     name: group.name,
     people: group.hosted ? rooms.people(group.hosted.roomId) : [],
-    line: (id: string): GroupLine | undefined => store.messagesFor(group.threadId).find((row) => row.id === id),
+    line: (id: string): GroupLine | undefined => store.row(group.threadId, id),
   };
   const line = source?.line(messageId);
   if (!source || !line?.text?.trim() || (line.kind && line.kind !== "text")) return null;
@@ -253,7 +253,7 @@ function readGroupLine(store: Pick<Store, "group" | "messagesFor">, rooms: RoomR
 export async function notesHomeRoute(
   req: IncomingMessage,
   res: ServerResponse,
-  deps: { store: Pick<Store, "bots" | "tasks" | "createTask" | "appendMessage" | "group" | "messagesFor">; rooms: RoomReads; owner: () => string; working: (bot: BotRecord) => string | null },
+  deps: { store: Pick<Store, "bots" | "tasks" | "createTask" | "appendMessage" | "group" | "messagesFor" | "row">; rooms: RoomReads; owner: () => string; working: (bot: BotRecord) => string | null },
 ): Promise<void> {
   const body = await readBody(req);
   const groupId = typeof body?.groupId === "string" ? body.groupId : "";

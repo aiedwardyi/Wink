@@ -78,7 +78,7 @@ it("lists every startTurn caller with its RootStart kind", () => {
     { call: "botId, prompt", kind: "inherit-thread", marker: "...options" },
     { call: "row.botId, prompt", kind: "inherit-thread", marker: "limitWaitId: row.id" },
     { call: "toBotId, text", kind: "inherit", marker: "commsRoot: root ?? null" },
-    { call: "botId, PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store.activePath(threadId)), ...credit" },
+    { call: "botId, PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store, threadId), ...credit" },
     { call: "botId, prompt", kind: "human", marker: "userMessage: userMessage ?? undefined" },
     { call: "bot.id, TASK_RESUME_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
     { call: "botId, prompt", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: runId }' },
@@ -152,7 +152,7 @@ it("lets a credited reply wake inherit the reply's root instead of minting its o
   const wake = nodes(ts.isPropertyAssignment).find((node) => node.name.getText(source) === "wake" && node.initializer.getText(source).includes("PANE_WAKE_PROMPT"))!;
   const script = ts.transpileModule(`return (${wake.initializer.getText(source)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const startTurn = vi.fn(async (..._args: unknown[]) => {});
-  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [] });
+  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { findLastOnPath: () => undefined });
   dispatch("bot", threadId, { rootId, reservation: { id: "credit", rootId, kind: "wake" } });
   dispatch("bot", threadId, { rootId: null, reservation: null });
   const [credited, uncredited] = startTurn.mock.calls.map((call) => call[2]);

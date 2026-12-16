@@ -153,7 +153,7 @@ export function quickAnswersTaken(store: Pick<Store, "row" | "patchRow">, event:
 }
 
 export interface QuickDeps {
-  store: Pick<Store, "bot" | "activePath" | "messagesFor" | "loaded" | "appendMessage" | "patchMessage" | "patchRow">;
+  store: Pick<Store, "bot" | "activePath" | "messagesFor" | "row" | "loaded" | "appendMessage" | "patchMessage" | "patchRow">;
   instance(bot: BotRecord, threadId: string): ProviderInstance | null | undefined;
   ask: QuickAsk;
   userName: string;
@@ -442,7 +442,7 @@ async function land(store: QuickDeps["store"], instance: ProviderInstance | null
   if (!current.busy || current.threadId !== threadId || (current.activeThreadId ?? threadId) !== threadId) return;
   const note = `${NOTE_HEAD} ${[...covered, ask].map((row) => `Q: ${row.text?.trim()}`).join(" ")} A: ${text}`;
   await steerUntilTaken(instance?.adapter, threadId, note, () => {
-    const row = store.messagesFor(threadId).find((message) => message.id === answer.id);
+    const row = store.row(threadId, answer.id);
     if (row?.quick) store.patchMessage(threadId, answer.id, { quick: { ...row.quick, noted: true } });
   })?.catch(() => false);
 }

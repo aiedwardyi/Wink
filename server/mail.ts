@@ -23,7 +23,7 @@ export function recentDelegations(store: Pick<Store, "botByThread" | "messagesFo
   }));
 }
 
-type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "messagesFor" | "patchMessage" | "row" | "patchRow">;
+type MailStore = Pick<Store, "bot" | "botByThread" | "taskByThread" | "groupByThread" | "activePath" | "activePathBack" | "messagesFor" | "patchMessage" | "row" | "patchRow">;
 export interface MailPart { id: string; text: string; upto: number; part?: number }
 const replyWakeKeys = new Set<string>();
 

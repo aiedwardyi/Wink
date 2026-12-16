@@ -380,7 +380,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     patchCard: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
-      const existing = store.messagesFor(bot.threadId).find((msg) => msg.id === m![2]);
+      const existing = store.row(bot.threadId, m[2]);
       if (!existing?.card) return json(res, 404, { error: "no such card" });
       const body = await readBody(req);
       const settled = body.answered !== undefined && settledAsk(store.activePath(bot.threadId), existing.id);
@@ -608,7 +608,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           return json(res, 409, { error: "the switch was cancelled" });
         }
       }
-      const source = store.messagesFor(bot.threadId).find((msg) => msg.id === messageId);
+      const source = store.row(bot.threadId, messageId);
       if (!source || source.role !== "user" || source.kind !== "text") {
         return json(res, 404, { error: "only user messages can be edited" });
       }
@@ -634,7 +634,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (!bot) return json(res, 404, { error: "no such bot" });
       if (bot.busy) return json(res, 409, { error: "the bot is working - stop it before switching versions" });
       const body = await readBody(req);
-      if (!store.messagesFor(bot.threadId).some((message) => message.id === String(body.messageId ?? ""))) return json(res, 404, { error: "no such message" });
+      if (!store.row(bot.threadId, String(body.messageId ?? ""))) return json(res, 404, { error: "no such message" });
       cancelUsageWait?.(bot.id);
       const leaf = store.setActiveLeaf(bot.threadId, String(body.messageId ?? ""));
       if (!leaf) return json(res, 404, { error: "no such message" });

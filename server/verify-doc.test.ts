@@ -50,7 +50,7 @@ const store = {
     messages[index] = { ...messages[index]!, ...patch };
     return messages[index]!;
   },
-  messagesFor: () => messages,
+  row: (_threadId: string, id: string) => messages.find((message) => message.id === id),
 };
 
 afterEach(() => { doc.dispose(); temps.remove(); });

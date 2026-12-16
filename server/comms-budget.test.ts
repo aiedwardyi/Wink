@@ -341,7 +341,7 @@ describe("wake admission", () => {
     replyRow("task-spent", rootId);
     store.appendMessage(from.threadId, { role: "bot", kind: "note", text: "Worker finished", origin: "local-device" });
     expect(admitPaneWake(store, from.id, from.threadId)).toEqual({ rootId: null, reservation: null });
-    const fired = roots.rootForStart(from.threadId, paneWakeStart(store.activePath(from.threadId)))!;
+    const fired = roots.rootForStart(from.threadId, paneWakeStart(store, from.threadId))!;
     expect(fired).not.toBe(rootId);
     expect(left(fired)).toBe(24);
     expect(left(rootId)).toBe(0);
@@ -417,7 +417,7 @@ describe("scheduled fires", () => {
       admit: (botId, threadId) => admitPaneWake(store, botId, threadId),
       wake: (_bot, threadId, admission) => {
         expect(admission.reservation).toBeNull();
-        wakes.push(roots.rootForStart(threadId, paneWakeStart(store.activePath(threadId))));
+        wakes.push(roots.rootForStart(threadId, paneWakeStart(store, threadId)));
       } });
     const note = async (text?: string) => {
       if (text) store.appendMessage(from.threadId, { role: "bot", kind: "note", text });
@@ -463,7 +463,7 @@ describe("scheduled fires", () => {
       replyRow(`task-${index}`, asked);
       store.appendMessage(from.threadId, { role: "bot", kind: "note", text: `[pane worker01] DONE: ${index}` });
       expect(admitPaneWake(store, from.id, from.threadId)).toEqual({ rootId: null, reservation: null });
-      fired.push(roots.rootForStart(from.threadId, paneWakeStart(store.activePath(from.threadId)))!);
+      fired.push(roots.rootForStart(from.threadId, paneWakeStart(store, from.threadId))!);
       startTurn(`note-${index}`, fired[index]!);
       fresh.push(left(fired[index]!));
       await spendTurn(fired[index]!);

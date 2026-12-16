@@ -11,7 +11,7 @@ export function chatCards(store: Store, approvalBus: ApprovalBus, routine: Routi
   return {
     respondCard(res: ServerResponse, threadId: string, requestId: string, behavior: string) {
       const bot = store.botByThread(threadId);
-      const row = store.messagesFor(threadId).find(item => item.card?.requestId === requestId);
+      const row = store.findLast(threadId, item => item.card?.requestId === requestId);
       const card = row?.card;
       if (!card || !serviceRequest(card)) return;
       if (!bot || card.answered || card.dismissed || !["allow", "deny"].includes(behavior)) throw unavailable();

@@ -107,7 +107,7 @@ it("hands the wake's own admission to startTurn and re-arms a busy wake", async 
   expect(compact(property("admit").initializer.getText(source))).toBe("(botId, threadId) => admitPaneWake(store, botId, threadId, commsBus.replyUnwoken)");
   const startTurn = vi.fn(async (..._args: unknown[]) => undefined);
   const noteArrived = vi.fn();
-  const store = { activePath: () => [{ id: "note-1", role: "bot", kind: "note", text: "done" }] };
+  const store = { findLastOnPath: () => ({ id: "note-1" }) };
   const wake = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWake", "isBusyRejection", "console", "teamSnags", "paneWakeStart", "store",
     `return ${js(property("wake").initializer.getText(source))}`)(startTurn, "wake prompt", { noteArrived }, (error: { busy?: boolean }) => error.busy === true, console, undefined, paneWakeStart, store);
   const rootStart = { kind: "scheduled", fireKey: "pane:note-1" };

@@ -65,7 +65,7 @@ export function patchDelegationChip(
   const chip = itemId ? delegationChips.get(itemId) ?? (saved ? { threadId: receipt!.sourceThreadId, messageId: saved.id } : undefined) : undefined;
   if (!itemId || !chip) return false;
   const patch: Partial<Message> = { tool };
-  const previous = bus.store.messagesFor(chip.threadId).find((row) => row.id === chip.messageId)?.comm;
+  const previous = bus.store.row(chip.threadId, chip.messageId)?.comm;
   if (comm || previous) patch.comm = { ...previous!, ...comm, ...(receipt ? { taskId: receipt.id, state: receipt.state, mailKey: previous?.mailKey } : {}) };
   if (text) patch.text = text;
   if (!bus.store.patchMessage(chip.threadId, chip.messageId, patch)) return false;

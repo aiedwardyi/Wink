@@ -98,7 +98,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (cold) return json(res, 200, { messages: cold.messages.map(slimMessage), hasMore: cold.hasMore });
       // An unknown cursor must not silently answer with the newest page -
       // the client would paginate in a circle and never reach the top.
-      if (before && !store.messagesFor(threadId).some((msg) => msg.id === before)) {
+      if (before && !store.row(threadId, before)) {
         return json(res, 404, { error: "no such message" });
       }
       return json(res, 200, messagePage(threadId, (limit ?? DEFAULT_PAGE) * pages, before));
@@ -131,7 +131,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (!store.botByThread(m[1]) && !group) {
         return json(res, 404, { error: "no such conversation" });
       }
-      const message = store.messagesFor(m[1]).find((msg) => msg.id === m![2]);
+      const message = store.row(m[1], m[2]);
       if (message?.kind === "screen" && message.roomFiles) {
         const file = message.roomFiles.find((each) => !each.deleted && each.type.startsWith("image/"));
         if (file && group?.hosted && await serveRoomFile(req, res, group.hosted.roomId, file.id, true)) return;

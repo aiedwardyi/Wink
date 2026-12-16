@@ -282,7 +282,7 @@ describe("worker notes while a bot answers a bot", () => {
       "  const collected = peer ? peerReplies.start(threadId) : undefined;\n  return waitForPeerReply({",
       "sourceBotId: peer.sender.id, ask: true, reply: collected! });",
       "    if (!reply.taskId) {\n      peerTurnSource.delete(threadId);\n      collected?.release();\n    }",
-      "  return hasUnreadReplyWake(store, threadId) || paneNotesSinceLastUserTurn(store.activePath(threadId), new Set(), task?.paneNotesDeliveredId ?? undefined, true, task?.paneNotesPendingIds).length > 0;",
+      "  return hasUnreadReplyWake(store, threadId) || wakeNotesPending(store.activePathBack(threadId), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds);",
     ]) expect(index, line).toContain(line);
     expect(index).not.toContain("lastReply.get(targetThreadId)");
   });

@@ -245,7 +245,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       next.turnsAtWrite = task?.usage?.turns ?? next.turnsAtWrite;
       const saved = persistTaskPacket(next, {}, asks?.trimmed);
       // the record stays on this PC; a 1:1 row syncs to the owner's other PCs, a room row would reach guests
-      const row = saved && artifacts.length && !conversation.group ? recordedArtifactsPatch(store.messagesFor(body.fromThreadId), artifacts) : null;
+      const row = saved && artifacts.length && !conversation.group ? recordedArtifactsPatch(store.pathTail(body.fromThreadId, 200), artifacts) : null;
       if (row) store.patchMessage(body.fromThreadId, row.id, { recorded: row.recorded });
       if (saved && body.blockers !== undefined) {
         deps.botCalls?.blockers(bot, body.fromThreadId, current.blockers, saved.blockers);
@@ -461,7 +461,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }).finally(() => openAsks.delete(taskId));
       // the peer's real reply reaches the channel and this thread when its turn ends
       if (reply.taskId) {
-        const chip = store.messagesFor(fromThreadId).find((row) => row.id === sourceChipId);
+        const chip = sourceChipId ? store.row(fromThreadId, sourceChipId) : undefined;
         if (chip?.comm) store.patchMessage(fromThreadId, chip.id, { comm: { ...chip.comm, taskId: reply.taskId } });
         return json(res, 200, { botName: currentTarget.name, text: reply.text, taskId: reply.taskId, shown: false });
       }

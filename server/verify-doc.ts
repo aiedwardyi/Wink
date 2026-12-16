@@ -30,7 +30,7 @@ const PROJECT = ["package.json", "pyproject.toml", "Cargo.toml", "go.mod", ".git
 
 export interface DocStart { botId: string; threadId: string; roots: string[]; paths: string[]; scanned?: string[]; humanId?: string }
 export interface VerifyDocDeps {
-  store: Pick<Store, "bot" | "conversationForBot" | "appendMessage" | "patchMessage" | "messagesFor">;
+  store: Pick<Store, "bot" | "conversationForBot" | "appendMessage" | "patchMessage" | "row">;
   instanceFor: (botId: string, threadId: string) => Pick<ProviderInstance, "generateText"> | null | undefined;
   /** the bot has a turn going */
   busy: (botId: string, threadId: string) => boolean;
@@ -86,7 +86,7 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
     clearTimeout(fx.timer);
     fx.fixing = false;
     fx.timer = fx.token = undefined;
-    const stored = fx.messageId ? store.messagesFor(threadId).find(message => message.id === fx.messageId)?.verify : undefined;
+    const stored = fx.messageId ? store.row(threadId, fx.messageId)?.verify : undefined;
     if (stored?.doc?.fixing) {
       const card: VerifyCardData = { ...stored, doc: { ...stored.doc, fixing: undefined } };
       store.patchMessage(threadId, fx.messageId!, { text: verifyCardText(card), verify: card });
@@ -314,7 +314,7 @@ export function createVerifyDoc(deps: VerifyDocDeps) {
     if (listed.length) hand(threadId, fx!);
     run.recording.finish({ status, ms: ms(), issues: [], notChecked: pages });
     run.saved = run.recording.save(VERIFY_REPLAYS_DIR, threadId, run.messageId!).then(kept => {
-      const stored = store.messagesFor(threadId).find(message => message.id === run.messageId);
+      const stored = store.row(threadId, run.messageId!);
       if (stored?.verify?.runId === runId) store.patchMessage(threadId, run.messageId!, { verify: { ...stored.verify, replay: kept.get(`${threadId}/${run.messageId}`) ?? [] } });
     }).catch(() => {}).finally(() => { runs.delete(runId); });
   }

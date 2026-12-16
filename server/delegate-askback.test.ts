@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getOrCreateChannel, type CommsBus } from "./comms-visibility.ts";
 import { _resetCommsRoots, commit, reserve, ROOT_TURNS, rootForStart } from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
-import { paneNotesForTurn, paneNotesSinceLastUserTurn, prepareModelContext, withoutTurnNotes } from "./context-compaction.ts";
+import { paneNotesForTurn, paneNotesSinceLastUserTurn, prepareModelContext, wakeNotesPending, withoutTurnNotes } from "./context-compaction.ts";
 import { _resetPending, acceptPeerTask, drainDelegations, finishDelegatedTurn, queueDelegation, type DelegatedTurn } from "./delegations.ts";
 import { asksSender } from "./delegate-askback.ts";
 import * as mail from "./mail.ts";
@@ -80,7 +80,7 @@ describe("delegated ask-back", () => {
     const admit = source.match(/new PaneWakeScheduler\(\{[\s\S]+?\n  admit: (.+),\n/)![1];
     const pending = source.match(/\nfunction paneNotesPending\([\s\S]+?\n}\n/)![0];
     const javascript = ts.transpileModule(`${pending}\nconst enabled = ${enabled};\nconst admit = ${admit};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-    const scope = { ...paneWake, ...mail, paneNotesSinceLastUserTurn, store, commsBus: bus };
+    const scope = { ...paneWake, ...mail, wakeNotesPending, store, commsBus: bus };
     const prod = new Function(...Object.keys(scope), `${javascript}\nreturn { enabled, admit, paneNotesPending };`)(...Object.values(scope));
     scheduler = new PaneWakeScheduler({
       enabled: prod.enabled,

@@ -50,14 +50,14 @@ export function* backwards(rows: readonly Message[]) {
 }
 
 /** A pane-note wake's own root, keyed to the newest note so a retry of the same burst reuses it. */
-export function paneWakeStart(messages: Message[]): Extract<RootStart, { kind: "scheduled" }> {
-  return { kind: "scheduled", fireKey: `pane:${messages.findLast(isWakeNote)?.id ?? randomUUID()}` };
+export function paneWakeStart(store: Pick<Store, "findLastOnPath">, threadId: string): Extract<RootStart, { kind: "scheduled" }> {
+  return { kind: "scheduled", fireKey: `pane:${store.findLastOnPath(threadId, isWakeNote)?.id ?? randomUUID()}` };
 }
 
-export function paneNoteWaiting(store: Pick<Store, "bot" | "taskByThread" | "activePath">, botId: string, threadId: string): boolean {
+export function paneNoteWaiting(store: Pick<Store, "bot" | "taskByThread" | "activePathBack">, botId: string, threadId: string): boolean {
   const sharing = store.bot(botId)?.shareTerminalWithChat !== false;
   const task = store.taskByThread(botId, threadId);
-  for (const message of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds)) {
+  for (const message of paneNoteWindow(store.activePathBack(threadId), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds)) {
     if (message.kind === "note" && (sharing || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
@@ -68,7 +68,7 @@ export function paneWakeEnabled(store: Store, botId: string, threadId: string): 
   if (!bot) return false;
   if (bot.shareTerminalWithChat !== false) return true;
   const task = store.taskByThread(botId, threadId);
-  for (const message of paneNoteWindow(backwards(store.activePath(threadId)), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds, undefined, task?.paneNotesSkippedId)) {
+  for (const message of paneNoteWindow(store.activePathBack(threadId), task?.paneNotesDeliveredId ?? undefined, task?.paneNotesPendingIds, undefined, task?.paneNotesSkippedId)) {
     if ((message.kind === "activity" || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
