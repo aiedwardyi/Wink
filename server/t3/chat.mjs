@@ -207,7 +207,9 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       const runId = pageRows.get(frame.message);
       store.record(frame);
       emit(frame, page, runId);
-      if (screen && frame.message && transcriptCard(frame.message)) showHistory(chat.snapshot().bots[0].messages);
+      if (screen && !screen.stale && frame.message && transcriptCard(frame.message) && !screen.saved.updateCard(frame.message)) {
+        showHistory(chat.snapshot().bots[0].messages);
+      }
     }, { ...chatOptions, protectOutput: true, takeHistory: true, editPrompts: true, onTurnMessage, rewind,
       queueHeld: native.queueHeld, resumed: runtime.resumed });
     // A pane can report before its chat reopens after a restart.

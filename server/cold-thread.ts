@@ -3,8 +3,9 @@ import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 
 import { offscreenLimit } from "./chat-tail.ts";
+import { readTurns, type TimelineReply } from "./turn-index.ts";
 import type { TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadVersion, type FindPlace, type RecallHit, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import { messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rememberHistoryPositions, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadVersion, type FindPlace, type RecallHit, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars } from "./thread-cache.ts";
@@ -115,6 +116,29 @@ function readsOf(threadId: string, version: string): ColdReads {
 async function committed(): Promise<void> {
   const ended = messageTransactionEnd();
   if (ended) await ended;
+}
+
+// The full read also prepares every reply and tool for Send, Edit and Find.
+// The timeline can answer from the saved branch while that read continues.
+const timelines = new Map<string, Promise<TimelineReply>>();
+export async function coldTimeline(store: Store, threadId: string, gzip: boolean) {
+  await committed();
+  if (store.loaded(threadId) || !threadOver(threadId, WARM_ROW_CAP)) return;
+  const branch = store.storedBranch(threadId);
+  if (!branch) return;
+  const version = threadVersion(threadId, true);
+  const key = JSON.stringify([threadId, branch.head, version, gzip]);
+  let read = timelines.get(key);
+  if (!read) {
+    read = readTurns({ file: messageDbFile(), threadId, ...branch, gzip }).finally(() => timelines.delete(key));
+    timelines.set(key, read);
+  }
+  const result = await read;
+  // An edit or a switch of versions during the read belongs to the live chat.
+  if (!store.loaded(threadId) && version && version === threadVersion(threadId, true) && store.storedBranch(threadId)?.head === branch.head) {
+    rememberHistoryPositions(threadId, branch.head, version, result.positions);
+    return result.body;
+  }
 }
 
 export async function coldOpenCredentialCards() {

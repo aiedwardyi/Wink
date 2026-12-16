@@ -462,7 +462,8 @@ describe("WorkerPage", () => {
     await act(async () => root.unmount());
     const css = readFileSync("src/components/PaneTray.css", "utf8");
     // Each row is its li's only child, so its own last:border-b-0 would hide every hairline.
-    expect(css).toContain(".show-workers > ul > li:has(+ li) > * { border-bottom-width: 1px; }");
+    expect(css).toContain(".show-workers > ul > li:has(+ li) { --row-line: 1px; }");
+    expect(css).toContain(".show-workers > ul > li > * { border-bottom-width: var(--row-line, 0px); }");
     expect(css).not.toContain("show-workers-slot");
   });
 

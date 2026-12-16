@@ -64,6 +64,19 @@ it("reads a long chat in pages, not one query per row", async () => {
   expect(reads.reduce((sum, spy) => sum + spy.mock.calls.length, 0)).toBeLessThan(30);
 });
 
+it("bounds each disk read while the timeline shares the server with older messages", async () => {
+  const { threadId, record } = longChat(3_000);
+  await record.readPath(undefined, undefined, () => true);
+  const older = record.older()!;
+  // SAFETY: every prepared statement shares the StatementSync prototype.
+  const statement = Object.getPrototypeOf(db.messageDatabase().prepare("SELECT 1"));
+  const reads = vi.spyOn(statement, "all");
+  for (let i = 0; i < 1000; i++) older.next();
+  const sizes = reads.mock.calls.filter(args => args[0] === threadId).map(args => Number(args[2]));
+  expect(sizes.length).toBeGreaterThan(0);
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(32);
+});
+
 it("jumps to a saved row without reading the skipped text or a discarded branch", async () => {
   const { store, threadId, record, clientMessage } = longChat(20_001);
   db.insertMessage(threadId, text("edited", "r19000"));

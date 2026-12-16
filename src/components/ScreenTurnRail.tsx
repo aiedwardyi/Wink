@@ -3,9 +3,9 @@ import { messageList, screenTimeline, watchPosition } from "@/lib/screen-timelin
 import { visibleMessages, type Bot } from "@/state/store";
 import { TurnRail } from "./TurnRail";
 
-type Props = { doc: Document; bot: Bot; threadId: string };
+type Props = { doc: Document; bot: Bot; threadId: string; shown?: boolean };
 
-export function ScreenTurnRail({ doc, bot, threadId }: Props) {
+export function ScreenTurnRail({ doc, bot, threadId, shown = true }: Props) {
   const [list, setList] = useState<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     // The editor can load first. An empty thread gets its list with its first reply.
@@ -19,10 +19,10 @@ export function ScreenTurnRail({ doc, bot, threadId }: Props) {
     return () => observer.disconnect();
   }, [doc, list]);
 
-  return list && <Attached list={list} bot={bot} threadId={threadId} />;
+  return list && <Attached list={list} bot={bot} threadId={threadId} shown={shown} />;
 }
 
-function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivElement }) {
+function Attached({ list, bot, threadId, shown }: Omit<Props, "doc"> & { list: HTMLDivElement }) {
   const zone = useRef<HTMLDivElement>(null);
   const scrollRef = useMemo(() => ({ current: list }), [list]);
   const page = useMemo(() => screenTimeline(list, threadId), [list, threadId]);
@@ -83,7 +83,7 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
   }, [list, page]);
 
   return <div ref={zone} className="pointer-events-none absolute col-start-1 row-start-3">
-    {railShown && <TurnRail
+    {shown && railShown && <TurnRail
       threadId={bot.threadId} messages={visibleMessages(bot)} scrollRef={scrollRef} page={page}
       following={following} enabled latestShown={latest}
       onJump={id => { list.ownerDocument.dispatchEvent(new Event("wink:jump")); page.jump(id); }}

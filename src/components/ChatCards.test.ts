@@ -94,6 +94,7 @@ it("keeps the limit in the chat without the account name and only retries the la
   expect(host.querySelector("[data-chat-cards]")).toBeNull();
   expect(chat.textContent).toContain("session limit");
   expect(chat.textContent).not.toContain("plan-owner");
+  expect(chat.ownerDocument.querySelectorAll("style[data-card-styles]")).toHaveLength(1);
   const click = (selector: string) => act(() => chat.querySelector<HTMLButtonElement>(selector)!.click());
   click("[data-all-usage]");
   expect(dispatch).toHaveBeenLastCalledWith({ type: "toggleAppSettings", open: true, section: "usage" });

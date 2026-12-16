@@ -4,9 +4,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { turnWords } from "../shared/turn-index.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ModelSelection } from "./contracts.ts";
-import { closeMessageDb } from "./message-db.ts";
+import { closeMessageDb, insertMessage, messageDatabase, messageDbFile } from "./message-db.ts";
 import { Store, type Message } from "./store.ts";
-import { turnIndex } from "./turn-index.ts";
+import { readTurns, turnIndex } from "./turn-index.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
 const selection = (): ModelSelection => ({ instanceId: "claude", model: "claude-sonnet-5" });
@@ -38,6 +38,22 @@ describe("turn index", () => {
     expect(index.ids).toEqual([asked.id, peer.id, edited.id]);
     expect(index.words).toEqual(["Fix the build", "Please review the fix", "Ship it tomorrow"]);
     expect(index.first).toBe(hello.id);
+  });
+
+  it("joins disjoint ranges in parent order across gaps, interleaved chats and synced roots", async () => {
+    const threadId = "timeline";
+    const rows = ["start", "root", "child", "parent"].map((id, i): Message => ({ id, at: 1000 * i, ...user(id) }));
+    rows[2].parentId = "parent";
+    rows[3].parentId = "root";
+    insertMessage(threadId, rows[0]);
+    insertMessage("other", { ...rows[1], id: "another" });
+    for (const row of rows.slice(1)) insertMessage(threadId, row);
+    // A sparse range also exercises the parallel reader without a large fixture.
+    messageDatabase().prepare("UPDATE messages SET rowid = 300000 WHERE thread_id = ? AND id = 'parent'").run(threadId);
+    const read = { file: messageDbFile(), threadId, head: "child", gzip: false };
+    const path = [rows[0], rows[1], rows[3], rows[2]];
+    expect((await readTurns(read)).body).toEqual({ plain: JSON.stringify(turnIndex(path)) });
+    expect((await readTurns({ ...read, roots: new Set(["root"]) })).body).toEqual({ plain: JSON.stringify(turnIndex(path.slice(1))) });
   });
 
   it("sends times as whole seconds, then the gap since the turn before", () => {

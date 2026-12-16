@@ -79,6 +79,20 @@ function sendEncoded(
   res.end(encode(encoding));
 }
 
+export type PreparedJson = { plain: string } | { gzip: Uint8Array };
+
+/** Run both string encoding and compression on the reader for large replies. */
+export function prepareJson(data: string, gzip: boolean): PreparedJson {
+  return gzip && Buffer.byteLength(data) > JSON_COMPRESS_MIN_BYTES
+    ? { gzip: compress(data, "gzip", JSON_GZIP_LEVEL) } : { plain: data };
+}
+
+export function sendPreparedJson(res: ServerResponse, status: number, payload: PreparedJson) {
+  if ("plain" in payload) return sendJson(res, status, payload.plain);
+  res.writeHead(status, { "content-type": "application/json", "content-encoding": "gzip", vary: withVaryAcceptEncoding(res.getHeader("vary")) });
+  res.end(payload.gzip);
+}
+
 export function sendJson(res: ServerResponse, status: number, data: string): void {
   const headers = { "content-type": "application/json" };
   if (Buffer.byteLength(data) <= JSON_COMPRESS_MIN_BYTES) {

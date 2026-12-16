@@ -526,7 +526,7 @@ export function activePathBack(threadId: string, kept?: string | null, roots?: R
 const PATH_PAGE = 256;
 
 /** activePathBack on another handle: boot-reads.ts walks chat tails on its worker's own connection. */
-export function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null, roots?: ReadonlySet<string>): Iterable<Message> | null {
+export function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null, roots?: ReadonlySet<string>, pageSize = PATH_PAGE): Iterable<Message> | null {
   const leaf = storedHeadOn(database, threadId, kept);
   if (leaf === undefined) return null;
   if (leaf === null) return [];
@@ -546,7 +546,7 @@ export function activePathBackOn(database: DatabaseSync, threadId: string, kept?
         // SAFETY: This projection selects SQLite's rowid, the message id and its stored JSON.
         page = new Map((before.all(threadId, position, size) as Stored[]).map((item) => [item.id, item]));
         found = page.get(id);
-        size = found ? Math.min(size * 2, PATH_PAGE) : 1;
+        size = found ? Math.min(size * 2, pageSize) : 1;
       }
       found ??= row.get(threadId, id) as Stored | undefined;
       if (!found) return;
@@ -621,6 +621,15 @@ export function chainLegacyRows(messages: Message[], previous: string | null | u
   }
 }
 
+// A jump while the rest of a long chat is opening can use the timeline's
+// ordered text and picture positions. Keep only the last two, without bodies.
+const historyPositions = new Map<string, { head: string; version: string; positions: Float64Array }>();
+export function rememberHistoryPositions(threadId: string, head: string, version: string, positions: Float64Array) {
+  historyPositions.delete(threadId);
+  historyPositions.set(threadId, { head, version, positions });
+  for (const id of historyPositions.keys()) if (historyPositions.size > 2) historyPositions.delete(id);
+}
+
 /** A window on one saved branch. The step index marks every break in storage order,
  * so even a far jump skips the intervening messages and does not cross a fork. */
 export function historyWindow(threadId: string, last: string, target: string, before: number, after: number,
@@ -629,6 +638,31 @@ export function historyWindow(threadId: string, last: string, target: string, be
   const at = rowCursor(threadId, target);
   let end = rowCursor(threadId, last);
   if (at === undefined || end === undefined) return;
+  const cached = historyPositions.get(threadId);
+  if (cached && cached.version === threadVersion(threadId, true) && cached.head === storedHead(threadId, cached.head)) {
+    const { positions } = cached;
+    const stop = positions.indexOf(end);
+    if (stop >= 0) {
+      const targetIndex = positions.indexOf(at);
+      if (targetIndex < 0 || targetIndex > stop) return;
+      const rows: { row: Message; position: number }[] = [];
+      const read = database.prepare("SELECT json FROM messages WHERE rowid = ? AND thread_id = ?");
+      function add(position: number) {
+        // SAFETY: This projection selects the stored message JSON by rowid.
+        const stored = read.get(position, threadId) as { json: string } | undefined;
+        if (!stored) return;
+        const row = rowToMessage(stored);
+        if (visible(row)) rows.push({ row, position: position - 1 });
+      }
+      for (let i = targetIndex - 1; i >= 0 && rows.length <= before; i--) add(positions[i]);
+      const more = rows.length > before;
+      if (more) rows.pop();
+      rows.reverse();
+      const limit = rows.length + after;
+      for (let i = targetIndex; i <= stop && rows.length < limit; i++) add(positions[i]);
+      return { rows, more };
+    }
+  }
   const boundary = database.prepare(`
     SELECT s.position, json_extract(m.json, '$.parentId') AS parent
     FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id

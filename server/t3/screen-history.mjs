@@ -154,6 +154,7 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
   // branch. Clocks on two PCs need not agree. Keep the original prefix paged.
   const saved = new Set(rows.map(row => row.id));
   const earlier = [], searchable = [];
+  const cards = new Map();
   const before = new Map(), after = new Map();
   let anchor, tail = [], indexed = 0;
   // Local turns append to this path until a sync selects a new one.
@@ -195,7 +196,7 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
       const { done, value } = older.next();
       if (done) { older = undefined; break; }
       if (visibleEntry(value)) { past.push(value); saved.add(value.id); }
-      if (i % 128 === 0) await yieldToServer();
+      if (i % 32 === 0) await yieldToServer();
     }
   }
   let warming;
@@ -249,7 +250,10 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
       // Give the page a measurable message with its own id and ordinal. The
       // app draws the card in this row, including on previously unloaded pages.
       const card = row.kind !== "text";
-      if (card) linkCard?.(row);
+      if (card) {
+        if (!cards.has(row.id)) cards.set(row.id, row);
+        linkCard?.(cards.get(row.id));
+      }
       const common = { threadId, runId, nodeId: null, ...(card ? { text: "\u200b", attachments: [] } : savedBody(row)), updatedAt: at };
       const by = user ? { createdBy: "user", creationSource: "web" } : { createdBy: "agent", creationSource: "provider" };
       messages.push({ ...common, ...by, id, createdAt: at, streaming: false, role: user ? "user" : "assistant" });
@@ -325,6 +329,13 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
   }
   return {
     warm,
+    // Changing a receipt's status needs no new snapshot or history cursors.
+    updateCard(row) {
+      if (!cards.has(row.id)) return false;
+      cards.set(row.id, row);
+      linkCard?.(row);
+      return true;
+    },
     stop() { older = undefined; },
     links: (items, receipts) => savedLinks(threadId, path, saved, items, receipts),
     calls(before) {

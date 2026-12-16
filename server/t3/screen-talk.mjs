@@ -2,8 +2,8 @@ import { resolve } from "node:path";
 import { visibleText } from "../../shared/chat-text.ts";
 import { peerLink } from "./screen-rows.mjs";
 import { resolveBotId } from "../delegations.ts";
+import { peerMessage, peerName, sentText } from "../../shared/peer-message.ts";
 
-const SEND_MAX = 4000;
 const SEND_TOOL = "mcp__t3-code__send_to_user";
 const HIDDEN = "wink_hidden";
 const PICTURE_NAME = /^[A-Za-z0-9-]+\.(?:png|jpg|jpeg|gif|webp)$/;
@@ -17,7 +17,7 @@ export function pictureMarkdown(name, caption) {
   const words = typeof caption === "string" ? visibleText(caption).trim() : "";
   const alt = words.replace(/[\[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "image";
   const image = `![${alt}](/api/attachments/${name})`;
-  return clip(words ? `${image}\n\n${words}` : image);
+  return sentText(words ? `${image}\n\n${words}` : image);
 }
 
 function rosterOf(screen) {
@@ -40,11 +40,6 @@ function selfOf(screen) {
 function cwdOf(screen) {
   const cwd = selfOf(screen).cwd;
   return typeof cwd === "string" && cwd ? cwd : undefined;
-}
-
-function cleanName(name) {
-  const cleaned = String(name ?? "").replace(/[\r\n*]/g, "").trim();
-  return cleaned.slice(0, 80) || "Bot";
 }
 
 function argsOf(item) {
@@ -91,18 +86,16 @@ function replySplit(text) {
   return /^([\s\S]{0,80}?) replied:\n([\s\S]*)$/.exec(plain(text));
 }
 
-const quote = text => text.split("\n").map(line => "> " + line).join("\n");
-
 function askedBot(id, screen, text) {
   const key = id == null ? "" : String(id).trim();
   const bots = rosterOf(screen);
   if (key && bots.length) {
     try {
       const found = resolveBotId(key, bots, selfOf(screen));
-      if (found?.bot?.name) return { id: found.bot.id, name: cleanName(found.bot.name) };
+      if (found?.bot?.name) return { id: found.bot.id, name: peerName(found.bot.name) };
     } catch { /* the reply names the bot */ }
   }
-  return { id: key, name: cleanName(replySplit(text)?.[1] || "Bot") };
+  return { id: key, name: peerName(replySplit(text)?.[1] || "Bot") };
 }
 
 function toolLeaf(item) {
@@ -127,14 +120,8 @@ function finished(item) {
   return item.status === "completed" || item.status === "failed" || item.status === "error";
 }
 
-// The page drops a longer message. The other bot's own chat has the rest.
-function clip(text) {
-  const value = String(text ?? "").trim();
-  return value.length <= SEND_MAX ? value : value.slice(0, SEND_MAX - 1) + "…";
-}
-
 function assignSent(item, text) {
-  const sentMessage = clip(visibleText(text));
+  const sentMessage = sentText(text);
   if (!sentMessage) return false;
   item.type = "dynamic_tool";
   item.toolName = SEND_TOOL;
@@ -152,11 +139,9 @@ function speak(item, screen, kind) {
   // An ask that reached no bot stays a tool row. A task id means the answer comes later.
   if (text && !reply && !/\bTask id: /.test(text)) return false;
   const { id, name } = askedBot(input.bot_id, screen, text);
-  let sent = `**@${name}** ${message}`;
-  const answer = kind === "ask" && reply?.[2].trim();
-  if (answer) sent += "\n\n" + quote(answer);
+  const answer = kind === "ask" ? reply?.[2].trim() : undefined;
   screen?.link?.(item.id, peerLink(screen.rows(), id, name, message, answer, Date.parse(item.startedAt)));
-  return assignSent(item, sent);
+  return assignSent(item, peerMessage(name, message, answer).markdown);
 }
 
 function showPicture(item) {

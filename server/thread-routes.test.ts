@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BotTrash } from "./bot-trash.ts";
 import { DATA_DIR } from "./config.ts";
-import { closeMessageDb } from "./message-db.ts";
+import { closeMessageDb, historyWindow, messageDatabase, replaceThread, setActiveLeaf } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
 import { Store, type Message } from "./store.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
@@ -102,6 +102,42 @@ describe("turn index of an unloaded chat", () => {
     await answered;
     return { loadedAtOnce, turns: JSON.parse(body) };
   }
+
+  it("reads every prompt on the selected branch without waiting for the full conversation", async () => {
+    const selection = () => ({ instanceId: "claude", model: "claude-sonnet-5" });
+    const { threadId } = new Store(selection).createBot({ name: "Timeline" }, { seedMessages: false });
+    const steps: Message[] = Array.from({ length: 6000 }, (_, i) => ({
+      id: "step" + i, role: "bot", kind: "activity", at: 4000 + i, parentId: i ? "step" + (i - 1) : "base",
+    }));
+    replaceThread(threadId, [
+      { id: "hidden", at: 1, role: "bot", kind: "text", summarized: true, text: "Summary" },
+      { id: "hello", at: 1000, role: "bot", kind: "text", text: "Hello" },
+      { id: "base", at: 2900, role: "user", kind: "text", text: "Base" },
+      ...steps,
+      { id: "old", at: 12000, role: "user", kind: "text", parentId: "step5999", text: "Old" },
+      { id: "later", at: 13000, role: "user", kind: "text", parentId: "old", text: "Later" },
+      { id: "edit", at: 15000, role: "user", kind: "text", parentId: "step5999", text: 'Edit <attached-image path="a" />' },
+      { id: "other", at: 16000, role: "user", kind: "text", parentId: null, text: "Other" },
+    ], "edit");
+    const store = new Store(selection);
+    const prepare = vi.fn(async () => {});
+    const read = () => turnsOf(store, threadId, prepare).then(result => result.turns);
+    expect(await read()).toEqual({ ids: ["base", "edit"], first: "hello", words: ["Base", "Edit"], media: [0, 2], at: [2, 13] });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(store.loaded(threadId)).toBe(false);
+    const prepareSql = vi.spyOn(messageDatabase(), "prepare");
+    const jump = (last: string, id: string) => historyWindow(threadId, last, id, 1, 2, row => !row.summarized);
+    expect(jump("edit", "base")?.rows.map(item => item.row.id)).toEqual(["hello", "base", "edit"]);
+    expect(jump("edit", "later")).toBeUndefined();
+    expect(prepareSql.mock.calls.some(([sql]) => sql.includes("worker_steps"))).toBe(false);
+    prepareSql.mockRestore();
+    setActiveLeaf(threadId, "later");
+    expect(jump("later", "old")?.rows.map(item => item.row.id)).toEqual(["base", "old", "later"]);
+    expect(await read()).toEqual({ ids: ["base", "old", "later"], first: "hello", words: ["Base", "Old", "Later"], media: [0, 0, 0], at: [2, 10, 1] });
+    setActiveLeaf(threadId, "other");
+    expect(await read()).toMatchObject({ ids: ["other"], first: "other" });
+    expect(store.loaded(threadId)).toBe(false);
+  });
 
   it("shares a path that finishes loading during the first hover", async () => {
     const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));

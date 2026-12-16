@@ -1701,6 +1701,23 @@ it("keeps the saved chat usable while the page request and frame load, then hand
   }
 });
 
+it("keeps the saved rows visible while the page measures a transparent timeline", async () => {
+  const chat = await renderScreen(undefined, { ...bot, messages: [{ id: "earlier", role: "bot", kind: "text", at: 1, text: "Here" }] });
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const list = doc.createElement("div");
+    list.style.opacity = "0";
+    list.innerHTML = '<div data-message-role="assistant">Here</div>';
+    const { box } = draftBox(doc);
+    await act(async () => { doc.getElementById("root")!.replaceChildren(list, box); });
+    expect(chat.host.querySelector("[data-orbit-transcript]")).toBeTruthy();
+    expect(chat.frame()!.classList.contains("invisible")).toBe(true);
+    await act(async () => { list.style.opacity = "1"; });
+    expect(chat.host.querySelector("[data-orbit-transcript]")).toBeNull();
+    expect(chat.frame()!.classList.contains("invisible")).toBe(false);
+  } finally { await chat.unmount(); }
+});
+
 it("keeps the saved conversation under an open menu and while reading older messages", async () => {
   const chat = await renderScreen(undefined, { ...bot, messages: [{ id: "earlier", role: "bot", kind: "text", at: 1, text: "Here" }] });
   document.body.append(chat.host);

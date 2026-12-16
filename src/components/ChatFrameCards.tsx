@@ -2,29 +2,12 @@ import { useLayoutEffect, useMemo, useState } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { chatMessageId } from "@/lib/chat-message-id";
 import { importOfferFence, importOfferId } from "@/lib/import-links";
-import { ImportProviderButtons } from "./ImportProviderButtons";
 import { visibleMessages, type Bot, type Message } from "@/state/store";
+import { ImportProviderButtons } from "./ImportProviderButtons";
+import { cardStyles } from "@/lib/t3-look";
 import { T3PostedCard } from "./T3PostedCard";
 
 type Slot = { container: HTMLElement; card: Message };
-
-// The page has its own utility classes. Scope the app's to the cards alone.
-function cardStyles(doc: Document) {
-  if (doc.querySelector("style[data-card-styles]")) return;
-  const sheet = doc.createElement("style");
-  sheet.dataset.cardStyles = "";
-  let css = "";
-  for (const app of document.styleSheets) {
-    if (app.href && new URL(app.href).origin !== location.origin) continue;
-    for (const rule of app.cssRules) {
-      if (typeof CSSLayerBlockRule !== "undefined" && rule instanceof CSSLayerBlockRule && rule.name === "utilities") {
-        for (const style of rule.cssRules) css += style.cssText;
-      }
-    }
-  }
-  sheet.textContent = `@scope ([data-wink-card]) { ${css} }`;
-  doc.head.append(sheet);
-}
 
 // Keep the page's own row and measurement. It can recycle the same element
 // for a different message or bring a card back from an older page.

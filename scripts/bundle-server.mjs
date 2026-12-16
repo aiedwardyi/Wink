@@ -46,6 +46,7 @@ const ENTRY_POINTS = [
   "boot-reads-worker.ts",
   "history-worker.ts",
   "cold-thread-worker.ts",
+  "turn-index-worker.ts",
   "web-read-pdf-worker.ts",
   "computer-proxy.ts",
   "container-mcp.ts",

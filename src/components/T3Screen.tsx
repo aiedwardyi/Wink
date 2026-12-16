@@ -27,6 +27,7 @@ import { ChatCards } from "./ChatCards";
 import { ChatFrameCards } from "./ChatFrameCards";
 import { ChatFrameCalls } from "./ChatFrameCalls";
 import { ChatFrameMenu, ChatFramePin } from "./ChatFrameMenu";
+import { preparePeers } from "./ChatFramePeers";
 import { ChatFrameRing } from "./ChatFrameRing";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { ChatAgenticMode, ChatUsage, ChatView } from "./ChatView";
@@ -100,6 +101,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   const [ready, setReady] = useState(false);
   const saved = useRef<HTMLDivElement>(null);
   const resumeTyping = useRef(false);
+  const pageSlot = useRef<HTMLDivElement>(null);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   useLayoutEffect(() => {
@@ -209,6 +211,13 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   useLayoutEffect(() => {
     if (!doc || ready) return;
     const current = saved.current;
+    // Before the page's own header mounts, size its list below the existing
+    // header. Otherwise the last card is measured one header too low.
+    const slot = pageSlot.current;
+    const list = current?.querySelector("[data-orbit-transcript]");
+    if (lastCard && slot && current && list) {
+      slot.style.marginTop = list.getBoundingClientRect().top - current.getBoundingClientRect().top + "px";
+    }
     const observer = new MutationObserver(check);
     let layout = 0;
     let measured = false;
@@ -225,16 +234,45 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
         const card = doc.querySelector<HTMLElement>(`[data-wink-card="saved-${CSS.escape(lastCard)}"] > *`);
         if (!card && (!doc.querySelector("[data-message-id]") || doc.winkRows?.has("saved-" + lastCard))) return false;
         if (card?.offsetHeight && !measured) {
-          if (!layout) layout = requestAnimationFrame(() => {
-            measured = true;
-            check();
-          });
+          if (!layout) {
+            let height = 0;
+            const measure = () => {
+              const timeline = doc?.querySelector(".messages-timeline-scroll");
+              // The list replaces its height estimates and can restore its
+              // old scroll offset in a separate layout.
+              if (timeline?.clientHeight && (height !== timeline.scrollHeight ||
+                  timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop > 1)) {
+                height = timeline.scrollHeight;
+                timeline.scrollTop = height;
+                layout = requestAnimationFrame(measure);
+                return;
+              }
+              measured = true;
+              check();
+            };
+            layout = requestAnimationFrame(measure);
+          }
           return true;
         }
       }
       // A message can paint before the editor. Keep the focused box until its replacement exists.
       const typing = !!saved.current?.querySelector("[data-orbit-composer]:focus");
-      if (doc?.querySelector('[data-testid="composer-editor"], [role="alert"]') || (!typing && doc?.querySelector("[data-message-role]"))) {
+      const row = doc?.querySelector<HTMLElement>('[data-message-role], [data-timeline-row-kind="sent-message"]');
+      const alert = doc?.querySelector('[role="alert"]');
+      // The editor can mount while the transcript is still loading.
+      if (!row && !alert && current?.querySelector("[data-saved-chat] [data-orbit-message-content]") &&
+          doc?.querySelector('[data-workspace-area="conversation"], .messages-timeline-scroll') &&
+          !doc.querySelector('[data-slot="empty"]')) return false;
+      if (doc && row && !alert) {
+        preparePeers(doc);
+        // The timeline measures its rows at zero opacity before it paints them.
+        for (let parent: HTMLElement | null = row; parent; parent = parent.parentElement) {
+          if (parent.style.opacity !== "0") continue;
+          observer.observe(parent, { attributes: true, attributeFilter: ["style"] });
+          return false;
+        }
+      }
+      if (alert || doc?.querySelector('[data-testid="composer-editor"]') || (!typing && row)) {
         window.clearTimeout(timeout);
         observer.disconnect();
         // Let the reader finish in the saved transcript. The new timeline
@@ -261,6 +299,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (current) document.addEventListener("selectionchange", check);
     check();
     return () => {
+      if (slot) slot.style.removeProperty("margin-top");
       cancelAnimationFrame(layout);
       current?.removeEventListener("scroll", check, true);
       document.removeEventListener("selectionchange", check);
@@ -325,7 +364,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   return <>
     {active && !shown && <div ref={saved} className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
       {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
-      <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={!offline && screen === null && needsSignIn} /></div>
+      <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} openingPage={!failed && screen !== null} needsConnection={!offline && screen === null && needsSignIn} /></div>
     </div>}
     {shown && <div className="col-start-1 row-start-1 min-w-0">
       <Header {...props} bot={bot} />
@@ -348,9 +387,11 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     {doc && screen && shown && <ScreenComposer key={restores} doc={doc} bot={bot} url={screen.url} />}
     {shown && doc && <EngineLogos doc={doc} engine={accounts[0]?.driverKind} />}
     {shown && !props.hidden && doc && screen && <ChatFrameMenu bot={bot} doc={doc} screenThreadId={screen.threadId} />}
-    {shown && doc && screen && !props.hidden && <ScreenTurnRail doc={doc} bot={bot} threadId={screen.threadId} />}
+    {/* Let the page measure the rail width before revealing a final card. */}
+    {(shown || (active && !ready && lastCard)) && doc && screen && !props.hidden &&
+      <ScreenTurnRail doc={doc} bot={bot} threadId={screen.threadId} shown={shown} />}
     {/* Only a wrapper can skip resizing a parked frame without losing its scroll position. */}
-    {screen && !failed && <div className="col-start-1 row-start-3 min-h-0 min-w-0"
+    {screen && !failed && <div ref={pageSlot} className="col-start-1 row-start-3 min-h-0 min-w-0"
       style={{ contentVisibility: ready && !active ? "hidden" : undefined, pointerEvents: shown ? undefined : "none" }}>
       <iframe key={screen.url} ref={shareChatStream} aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
         sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"

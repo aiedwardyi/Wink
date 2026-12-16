@@ -317,6 +317,9 @@ it("adds a new receipt to the open conversation and settles it in place on a sec
     expect(show()).toEqual(["saved-alarm"]);
     const changed = { ...alarm, routineRun: { ...alarm.routineRun, status: "completed" } };
     chat.card(changed);
+    // A change to an existing card must leave the reader and older cursors in place.
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(link.mock.lastCall?.[0]).toMatchObject([["saved-alarm", { card: changed }]]);
     expect(show()).toEqual(["saved-alarm"]);
     expect(link.mock.lastCall?.[0]).toMatchObject([["saved-alarm", { card: changed }]]);
     const request = { id: "choice", at: 11, role: "bot", kind: "options",

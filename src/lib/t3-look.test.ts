@@ -20,9 +20,11 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
         import { themeScreen } from "/src/lib/t3-screen";
         import frame from "/src/components/T3Screen.css?inline";
         import menu from "/src/components/ChatFrameMenu.css?inline";
+        import { cardStyles } from "/src/lib/t3-look";
         document.head.appendChild(document.createElement("style")).textContent = css;
         const doc = document.querySelector("iframe").contentDocument;
         doc.head.appendChild(doc.createElement("style")).textContent = frame + menu;
+        cardStyles(doc);
         window.switchSkin = id => { applySkin(id); themeScreen(doc); };
       ` : null,
     }],
@@ -57,6 +59,13 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
     const output = [result].flat()[0];
     if (!("output" in output)) throw Error("Expected a single browser bundle");
     await page.addScriptTag({ content: output.output.find(item => item.type === "chunk")!.code });
+    const cardStyles = await page.evaluate(() => {
+      const doc = document.querySelector("iframe")!.contentDocument!;
+      return doc.querySelector("style[data-card-styles]")?.textContent;
+    });
+    expect(cardStyles).toContain(".bg-inset");
+    expect(cardStyles).not.toContain("@property");
+    expect(cardStyles).not.toContain(".grid-rows-");
     const failures = await page.evaluate((skins: { id: string; terminal: boolean }[]) => {
       const doc = document.querySelector("iframe")!.contentDocument!;
       const context = document.createElement("canvas").getContext("2d")!;

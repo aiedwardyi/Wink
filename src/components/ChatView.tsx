@@ -103,7 +103,7 @@ import { importOfferId } from "@/lib/import-links";
 import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { MemoryCleanSave } from "./MemoryTidyLine";
 import { MemorySaveRun } from "./MemorySaveChip";
-import { PeerMessageBody, commLabel } from "./PeerMessage";
+import { PeerMessageBody, SentItem, SentMessage, commLabel, savedExchanges } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
@@ -111,6 +111,7 @@ import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, i
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { transcriptCard } from "../../shared/chat-cards";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
 import {
   TRANSCRIPT_TAIL_SIZE,
@@ -721,6 +722,7 @@ export function ChatSignIn({ bot, offline, retry }: { bot: Bot; offline?: boolea
 
 const MessagesList = memo(function MessagesList({
   bot,
+  openingPage,
   messages,
   transcript,
   editingId,
@@ -746,6 +748,7 @@ const MessagesList = memo(function MessagesList({
   emptyIntroRef,
 }: {
   bot: Bot;
+  openingPage: boolean;
   messages: Message[];
   /** Active-branch messages, including ones outside the mounted window. */
   transcript: Message[];
@@ -814,8 +817,10 @@ const MessagesList = memo(function MessagesList({
   }, [whatsNewAnchor, messages, items]);
   // answers whose ask is not the text row right above them quote it
   const quickAsks = useMemo(() => quickAskQuotes(transcript), [transcript]);
+  const exchanges = useMemo(() => openingPage ? savedExchanges(messages) : undefined, [openingPage, messages]);
   const { replies: peerReplies, pending: pendingPeerReply } = useMemo(() => {
     const replies = new Map<string, NonNullable<Message["comm"]>>();
+    if (openingPage) return { replies, pending: undefined };
     let comm: Message["comm"];
     for (const message of transcript) {
       if (message.role === "user") comm = message.from ? message.comm : undefined;
@@ -826,7 +831,7 @@ const MessagesList = memo(function MessagesList({
       }
     }
     return { replies, pending: comm };
-  }, [transcript]);
+  }, [transcript, openingPage]);
   const streamedPeerReply = streamingMessage?.text?.trim() ? pendingPeerReply : undefined;
   const { pictured, tailPictures } = useMemo(() => picturedReplies(transcript), [transcript]);
   // the first user text after each bot reply, for its option chips
@@ -876,7 +881,7 @@ const MessagesList = memo(function MessagesList({
           const forceOpen = found || item.messages.some((step) => step.id === focusedId);
           return (
             <div key={item.id} className="contents" data-run={item.id} data-settled={i < items.length - 1 ? "" : undefined} {...logLine(skin === "logfile", first.at, item.messages)}>
-              {newDay && <DaySeparator at={first.at} />}
+              {!openingPage && newDay && <DaySeparator at={first.at} />}
               {item.kind === "memory" ? (
                 <MemorySaveRun messages={item.messages} forceOpen={forceOpen}>
                   {item.messages.map((step) => (
@@ -901,7 +906,7 @@ const MessagesList = memo(function MessagesList({
         const callId = m.call?.id;
         const callHere = callId && callAt.get(callId) === m.id;
         const streaming = m === streamingMessage;
-        const replyComm = stampedReplyComm(m) ?? (streaming ? streamedPeerReply : peerReplies.get(m.id));
+        const replyComm = openingPage ? undefined : stampedReplyComm(m) ?? (streaming ? streamedPeerReply : peerReplies.get(m.id));
         const row = isVoiceLine(m) ? null : (() => {
           switch (m.kind) {
             case "compaction":
@@ -933,6 +938,12 @@ const MessagesList = memo(function MessagesList({
             case "routine.run":
               return <RoutineRow bot={bot} message={m} />;
             case "activity": {
+              if (exchanges) {
+                if (exchanges.joined.has(m) || m.comm?.peer === "from") return null;
+                if (m.comm?.peer === "message" && m.text?.trim()) {
+                  return <SentMessage threadId={bot.threadId} message={m} reply={exchanges.replies.get(m)} onMessageMenu={onMessageMenu} />;
+                }
+              }
               // a failed turn is an error, not a tool run — render it as one.
               // bot⇄bot comm chips stay because they link to another conversation.
               // plain tool runs stay out unless Settings → Tool calls is on.
@@ -965,7 +976,10 @@ const MessagesList = memo(function MessagesList({
               return <ActivityChip bot={bot} message={m} notices={item.notices} onMessageMenu={onMessageMenu} />;
             }
             case "screen":
-              if (m.image) return <ShownImage name={m.image} caption={m.text} />;
+              if (m.image) {
+                const image = <ShownImage name={m.image} caption={m.text} />;
+                return openingPage && m.shown ? <SentItem message={m}>{image}</SentItem> : image;
+              }
               if (m.png) return <ScreenFrame src={`data:${m.mime ?? "image/png"};base64,${m.png}`} caption={m.text} />;
               return m.hasImage ? <ScreenFrame src={screenImageUrl(bot.threadId, m.id)} caption={m.text} /> : null;
             case "note":
@@ -988,6 +1002,7 @@ const MessagesList = memo(function MessagesList({
                   isLastBotText={m.id === lastBotTextId}
                   streaming={streaming}
                   pictured={streaming ? tailPictures.has(m.from?.botId ?? "") : pictured.has(m.id)}
+                  openingPage={openingPage}
                   peerReply={Boolean(replyComm)}
                   importOffer={m.id === importOffer}
                   dock={dockTarget === item && dock?.slot === replySlot(bot.threadId, m, transcript) ? dock : undefined}
@@ -1013,7 +1028,7 @@ const MessagesList = memo(function MessagesList({
         slots.add(key);
         return (
           <div key={key} className="contents" data-mid={row ? m.id : undefined} data-settled={i < items.length - 1 ? "" : undefined} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
-            {newDay && <DaySeparator at={m.at} />}
+            {!openingPage && newDay && <DaySeparator at={m.at} />}
             {callHere && <CallCard rows={calls.rows.get(callId) ?? [m]} live={calls.live === callId} botName={bot.name} forceOpen={(calls.rows.get(callId) ?? [m]).some((call) => call.id === focusedId || call.id === findCurrent)} />}
             {/* text: undefined, or the chip would draw this row's own text under its label */}
             {replyComm && <ActivityChip bot={bot} message={{ ...m, kind: "activity", text: undefined, comm: replyComm, tool: { name: t("chat.replyToBot", { name: replyComm.withName }) } }} />}
@@ -1078,7 +1093,7 @@ export function PinnedBanner({
   );
 }
 
-export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane, needsConnection: offline }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void; needsConnection?: boolean }) {
+export const ChatView = memo(function ChatView({ bot, openingPage = false, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane, needsConnection: offline }: { bot: Bot; openingPage?: boolean; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void; needsConnection?: boolean }) {
   const preview = useChatPreview();
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
@@ -1403,6 +1418,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
 
   // Stream buffers belong to the canonical tail, never an optimistic send.
   const lastMessage = canonicalMessages.at(-1);
+  // Match the page's clearance above its floating composer for a final card.
+  const endsWithCard = lastMessage && transcriptCard(lastMessage);
+  const endGap = endsWithCard ? (phone ? "1.875rem" : "2.5rem") : TRANSCRIPT_GAP;
   const whatsNewAnchor = useWhatsNewAnchor();
   const turn = useThreadTurn(bot.threadId, lastMessage?.id);
   // Stage transitions (Preparing -> Waiting -> Reconnecting) swap presence
@@ -1875,10 +1893,13 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       <div
         ref={scrollRef}
         data-orbit-transcript
-        data-compact-transcript={compactWindow && transcriptWindow.size !== undefined && !transcriptWindow.expanded || undefined}
+        data-compact-transcript={!transcriptWindow.expanded && (compactWindow && transcriptWindow.size !== undefined ||
+          openingPage && !bot.hasMore && !hiddenCount) || undefined}
         data-rail-bar={railShown || undefined}
         className="isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
-        style={{ overflowAnchor: follow ? "none" : "auto" }}
+        style={{ overflowAnchor: follow ? "none" : "auto",
+          scrollbarGutter: endsWithCard && !phone ? "stable both-edges" : undefined,
+          paddingLeft: endsWithCard && !phone && railShown ? "0.5rem" : undefined }}
         onWheel={(e) => followWheel(e.deltaY)}
         onTouchStart={(e) => {
           holdFollowForTouch(e.currentTarget, e.nativeEvent, pinBottom);
@@ -1929,9 +1950,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
       >
         <div
           ref={contentRef}
+          data-saved-chat={openingPage || undefined}
           className={cn("flex w-full flex-col gap-3 px-5", CHAT_COLUMN_CLASS)}
           // staged rows land oldest first and the window grows once they settle, so painting them sooner shows the peek away from its bottom
-          style={{ paddingBottom: TRANSCRIPT_GAP, visibility: peekSettled ? undefined : "hidden" }}
+          style={{ paddingBottom: endGap, visibility: peekSettled ? undefined : "hidden" }}
           role="log"
           aria-live="polite"
           aria-label={t("chat.conversationAria", { name: bot.name })}
@@ -1947,6 +1969,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             </div>
           )}
           <MessagesList
+            openingPage={openingPage}
             key={`${transcriptKey}:${jump.messages ? `jump:${jump.messages.at(-1)?.id}` : "live"}`}
             bot={bot}
             messages={listed}

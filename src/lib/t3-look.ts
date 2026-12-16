@@ -1,4 +1,22 @@
 import { isTerminalSkin, type SkinId } from "./skins";
+import cardUtilities from "../components/ChatFrameCards.css?inline";
+
+let cardRules: string | undefined;
+
+// Keep the scoped utilities only. Registering the generated global properties
+// again makes the browser recalculate styles throughout the conversation.
+export function cardStyles(doc: Document) {
+  if (doc.head.querySelector("style[data-card-styles]")) return;
+  if (cardRules === undefined) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(cardUtilities);
+    cardRules = Array.from(sheet.cssRules).find(rule => rule.cssText.startsWith("@scope"))?.cssText ?? "";
+  }
+  const style = doc.createElement("style");
+  style.dataset.cardStyles = "";
+  style.textContent = cardRules;
+  doc.head.append(style);
+}
 
 // The timeline recycles rows. Translate selectors once per app sheet so a
 // streamed word or a newly visible message needs no DOM work from Wink.

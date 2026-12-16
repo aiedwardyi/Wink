@@ -1658,6 +1658,12 @@ export class Store {
     return mdb.storedHead(threadId, this.foundOnDisk.get(threadId)?.head);
   }
 
+  /** The head and flat roots a reader on another connection must follow. */
+  storedBranch(threadId: string) {
+    const head = this.diskHead(threadId);
+    if (head) return { head, roots: this.foundOnDisk.get(threadId)?.roots };
+  }
+
   /** activePath newest first, read lazily from disk when the thread is not loaded. */
   activePathBack(threadId: string): Iterable<Message> {
     const branch = this.foundOnDisk.get(threadId);

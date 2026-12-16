@@ -367,6 +367,7 @@ const Bubble = memo(function Bubble({
   streaming = false,
   pictured = false,
   peerReply = false,
+  openingPage = false,
   importOffer = false,
   dock,
   sendsNext = false,
@@ -390,6 +391,7 @@ const Bubble = memo(function Bubble({
   pictured?: boolean;
   /** the bot's answer to another bot's message */
   peerReply?: boolean;
+  openingPage?: boolean;
   /** the new-bot offer reply, proven by its thread: its prompt box gets provider buttons */
   importOffer?: boolean;
   dock?: ReplyDock;
@@ -437,6 +439,8 @@ const Bubble = memo(function Bubble({
 
   const markdown = <ChatMarkdown savedPictures={message.pictures} text={markdownText} streaming={streaming} whole={message.streamWhole} baseDir={botFolder} threadId={threadId} pictured={pictured} importOffer={importOffer} reply />;
   const hasReactions = !message.placeholder && Boolean(message.reactions?.length);
+  const reactions = !message.placeholder &&
+    <ReactionChips threadId={threadId} message={message} members={members} corner={user ? "right" : "left"} />;
 
   const menuTarget =
     message.kind === "text" && (!message.placeholder || user)
@@ -454,7 +458,7 @@ const Bubble = memo(function Bubble({
   const menuProps = messageMenuProps(menuTarget, onMessageMenu);
 
   // a teammate's message lands as a user row; it reads as theirs, like the asker side's
-  if (user && message.from) {
+  if (user && message.from && !openingPage) {
     return (
       <div data-orbit-message="peer" className="group flex w-full flex-col items-start outline-none focus-visible:outline-2 focus-visible:outline-accent" tabIndex={0} {...menuProps}>
         <div className="orbit-message-speaker hidden">{message.from.name}</div>
@@ -488,7 +492,7 @@ const Bubble = memo(function Bubble({
         style={dock?.wrap && !hasReactions ? { paddingBottom: "2.5rem" } : undefined}
       >
         {!user && <div className="orbit-message-speaker hidden">{botName}</div>}
-        {user && (
+        {user && !message.from && (
           <MessageActions threadId={threadId} message={message} user text={visibleText}
             onEdit={message.kind === "text" && !webhookView && !busy && !message.placeholder ? () => onStartEdit(message.id) : undefined}
             onReply={message.placeholder ? undefined : () => onReply(message)} />
@@ -531,7 +535,9 @@ const Bubble = memo(function Bubble({
               )}
               <div className={cn(collapsible && USER_FOLD_CLASS)}>
                 {callMark}
-                <LinkedText text={visibleText} />
+                {openingPage && message.from
+                  ? <ChatMarkdown text={visibleText} threadId={threadId} localLinks={false} />
+                  : <LinkedText text={visibleText} />}
               </div>
               {attachedImages && <FileAttachmentRows files={attachedImages.files} threadId={threadId} className={cn(visibleText && "mt-2")} />}
               {message.steered && (
@@ -556,14 +562,7 @@ const Bubble = memo(function Bubble({
             onRegenerate={isLastBotText && !busy ? onRegenerate : undefined}
             onReply={quick ? undefined : () => onReply(message)} />
         )}
-        {!message.placeholder && (
-          <ReactionChips
-            threadId={threadId}
-            message={message}
-            members={members}
-            corner={user ? "right" : "left"}
-          />
-        )}
+        {openingPage && hasReactions ? <div data-wink-reactions="">{reactions}</div> : reactions}
       </div>
       {optionChoices && (
         <ChatOptionChips

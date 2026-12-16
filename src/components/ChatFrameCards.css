@@ -1,0 +1,15 @@
+@reference "../styles.css";
+@source "./RoutineRunCard.tsx";
+@source "./UsageWaitCard.tsx";
+@source "./ChatGuide.tsx";
+@source "./ErrorDetails.tsx";
+@source "./ApprovalCard.tsx";
+@source "./AskUserRecord.tsx";
+@source "./ConnectorCard.tsx";
+@source "./SecretRequestCard.tsx";
+@source "./ImportProviderButtons.tsx";
+@source "./SettingsPrimitives.tsx";
+
+@scope ([data-wink-card]) {
+  @tailwind utilities source(none);
+}

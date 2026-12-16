@@ -266,7 +266,9 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
       let read = known && readChanges(known, start.database);
       if (!read) {
         read = pending?.read ?? { path: [], rows: [] };
-        const source = pending?.source ?? (messages.activePathBack(threadId) ?? [])[Symbol.iterator]();
+        // The saved history walk shares the server with live requests. On a cold
+        // disk, fetching 256 tool rows in one call could stall it for 100 ms.
+        const source = pending?.source ?? (messages.activePathBackOn(legacy, threadId, undefined, undefined, 32) ?? [])[Symbol.iterator]();
         // Keep every local turn and its neighboring imports in branch order.
         // Only the saved prefix before the first local turn can be paged.
         const local = visible && localIds(db);

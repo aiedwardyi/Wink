@@ -1,5 +1,6 @@
 @import "../../lab/t3/inner/wink.css" layer(wink);
 @import "./T3Screen.look.css";
+@import "./PeerMessage.css";
 @import "./RainbowRing.css";
 @import "./ChatFrame.css";
 @import "./ScreenComposer.css";
@@ -23,6 +24,14 @@ html, html body, html.dark body {
   font-family: var(--font-sans);
 }
 
+/* The saved view uses a 12px gap between cards. A card has no speaker or clock. */
+[data-wink-card-row] { padding-block: .25rem .5rem !important; }
+@media (width < 48rem) {
+  [data-wink-card-row] { margin-inline: .5rem !important; }
+}
+@media (width >= 64rem) and (hover: hover) {
+  [data-rail-bar] .messages-timeline-row-frame:has([data-wink-card-row]) { padding-inline-end: 2.5rem; }
+}
 [data-wink-card-row] > :not([data-wink-card]) { display: none !important; }
 [data-wink-card] {
   --color-app: var(--background);

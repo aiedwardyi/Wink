@@ -7,6 +7,18 @@ const row = (id, text = id) => ({ id, text, at: 1, role: "bot", kind: "text" });
 const native = id => row(createHash("sha256").update(JSON.stringify(["chat", id])).digest("hex"), id);
 const entry = (id, position) => ({ position, item: { messageId: id, text: id, type: "assistant_message" } });
 
+test("history lets other requests run between small batches of saved rows", async () => {
+  let read = 0;
+  function* older() {
+    while (read < 500) yield row(String(++read));
+  }
+  const history = screenHistory("chat", [row("latest")], undefined, older());
+  const done = history.warm();
+  assert.ok(read > 0 && read <= 32);
+  await done;
+  assert.equal(read, 500);
+});
+
 test("the oldest mark uses the completed history read with its original ordinals", async () => {
   const past = Array.from({ length: 90 }, (_, i) => row("old" + i));
   const recent = Array.from({ length: 64 }, (_, i) => row("new" + i));

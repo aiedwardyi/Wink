@@ -39,20 +39,6 @@
   display: none;
 }
 
-:where([data-user-message-bubble], [data-assistant-citation-source]) {
-  width: fit-content;
-  max-width: 100%;
-  padding: 10px 16px;
-  border: 0;
-  border-radius: 1rem;
-  background: var(--color-card);
-  color: var(--color-ink);
-  font-size: 15px;
-  line-height: 1.625;
-}
-
-:where([data-user-message-bubble]) { background: var(--color-bubble-user); }
-
 /* The image's percentage limit is ignored when the bubble measures its content.
    Apply the same cap to the picture and its caption together. */
 [data-timeline-row-kind="sent-message"] .chat-markdown:has(> p:first-child > img:only-child) {

@@ -107,8 +107,9 @@
 .show-workers-title > h2 { flex: none; font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
 .show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
 .show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
-/* Check for the next row here. A last-child selector followed by > * makes opening an overlay restyle the entire chat. */
-.show-workers > ul > li:has(+ li) > * { border-bottom-width: 1px; }
+/* A row with another one after it passes the line down. A last-child selector followed by > * makes opening an overlay restyle the entire chat. */
+.show-workers > ul > li:has(+ li) { --row-line: 1px; }
+.show-workers > ul > li > * { border-bottom-width: var(--row-line, 0px); }
 .show-workers > ul > li > button:focus-visible { outline-offset: -2px; }
 
 /* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */

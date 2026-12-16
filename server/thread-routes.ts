@@ -8,7 +8,8 @@ import { EVENTS_DIR, NATIVE_DIR, type AppConfig } from "./config.ts";
 import { paneNoteText } from "./context-compaction.ts";
 import type { ProviderInstance, RequestOutcome } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { coldLoad, coldPageBefore, coldPath, findInChat } from "./cold-thread.ts";
+import { coldLoad, coldPageBefore, coldPath, coldTimeline, findInChat } from "./cold-thread.ts";
+import { acceptedEncoding, sendPreparedJson } from "./compression.ts";
 import { createMediaIndex } from "./media-index.ts";
 import { searchHaystack, searchMessages, searchSnippet, type SearchHit } from "./message-db.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
@@ -109,7 +110,9 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (!store.botByThread(threadId)) return json(res, 404, { error: "no such conversation" });
       if (threadSyncGate.enabled) await pullSyncedThread(threadId);
       else pullSyncedThread(threadId);
-      // Share the open chat's background read before starting a second read of every row.
+      const timeline = await coldTimeline(store, threadId, acceptedEncoding(res.req?.headers["accept-encoding"], ["gzip"]) === "gzip");
+      if (timeline) return sendPreparedJson(res, 200, timeline);
+      // A short chat may already have its path ready.
       if (!store.loaded(threadId)) {
         await deps.prepareHistory?.(threadId);
         const path = store.heldPath(threadId);

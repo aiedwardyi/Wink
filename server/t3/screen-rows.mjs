@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { answerText } from "../../lab/t3/runtime/projection.mjs";
+import { peerReply } from "../../shared/peer-message.ts";
 import { redactSecretsInText } from "../redact.ts";
 
 const answer = row => row.type === "assistant_message" && row.phase !== "commentary" && row.delivery !== "async" &&
@@ -61,17 +62,8 @@ export function peerLink(rows, bot, name, message, answer, at) {
   }
   const link = { id: question?.id, peer: true, reply: undefined };
   if (!question || !answer) return link;
-  const { taskId } = question.comm;
-  if (taskId) {
-    const replies = exchanges.filter(row => row.comm.peer === "reply" && row.comm.taskId === taskId && row.text?.trim() === answer.trim());
-    if (replies.length === 1) link.reply = replies[0].id;
-  } else {
-    // Without task ids only an isolated question and reply can be paired safely.
-    const index = exchanges.indexOf(question);
-    const reply = exchanges[index + 1];
-    if (exchanges[index - 1]?.comm.peer !== "message" && reply?.comm.peer === "reply" && !reply.comm.taskId &&
-        exchanges[index + 2]?.comm.peer !== "reply" && reply.text?.trim() === answer.trim()) link.reply = reply.id;
-  }
+  const reply = peerReply(exchanges, question, answer);
+  if (reply?.text?.trim() === answer.trim()) link.reply = reply.id;
   return link;
 }
 
