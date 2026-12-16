@@ -185,8 +185,10 @@ export function openPictures(text, cwd) {
 }
 
 function showQuestion(row, screen) {
-  if (/^\[wink:[a-f0-9-]{36}\]\n$/.test(row.text)) {
-    row.text = screen?.questions?.read(row.messageId ?? row.id, row.text) ?? row.text;
+  if (/^\[wink:[a-f0-9-]{36}\]\n?$/.test(row.text)) {
+    // The incoming agent message can lose the marker's trailing newline.
+    const marker = row.text.trimEnd() + "\n";
+    row.text = screen?.questions?.read(row.messageId ?? row.id, marker) ?? row.text;
   }
 }
 

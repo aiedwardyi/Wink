@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { json, readBody } from "../http-helpers.ts";
+import { StoppedSends } from "../send-idempotency.ts";
 import { turnIndex } from "../turn-index.ts";
 import { isWakeNote } from "../pane-wake.ts";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
@@ -85,6 +86,7 @@ export function createApp(options, services = { openTools, startHost }) {
   // A message taken back while it waited for its engine's update never starts, also when its sender missed the answer and asks again.
   // The sender gets it back like a cancelled one. A new press of Send on the same words is a new message.
   const takenBack = new Set();
+  const stoppedSends = new StoppedSends();
   const pressOf = ({ threadId }, { sendId, actedAt, sendSeq }) => JSON.stringify([threadId, sendId, actedAt, sendSeq]);
   async function writeOrReturn(bot, chat, work, press, returned) {
     if (!takenBack.has(press)) {
@@ -112,6 +114,9 @@ export function createApp(options, services = { openTools, startHost }) {
     }
     return services.startHost(options.root, tools.mcpServers, options.claudeAccounts, contexts, hostOptions);
   });
+  function warm() {
+    void engine.get().catch(error => console.warn("Chat startup failed", reason(error)));
+  }
   async function server() {
     const current = engine.current();
     const running = await engine.get();
@@ -128,7 +133,7 @@ export function createApp(options, services = { openTools, startHost }) {
     }
     return running;
   }
-  async function open(bot, existing) {
+  async function open(bot, existing, screenOnly) {
     const stream = channel();
     let commands = Promise.resolve();
     function run(job) {
@@ -145,7 +150,7 @@ export function createApp(options, services = { openTools, startHost }) {
     const copiedHistory = existing && options.copiedHistory
       ? id => options.copiedHistory(id).filter(row => row.id !== existing.id)
       : options.copiedHistory;
-    const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current, sending, page,
+    const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current, sending, page, screenOnly,
       omit: existing?.id, imported: stream.emit, bind: (...args) => tools.bind(...args), rights: starts.rights, screenJoined: starts.joined,
       emit(frame, page, runId) {
         if ((frame.kind === "bot" && !frame.bot.busy) ||
@@ -163,10 +168,12 @@ export function createApp(options, services = { openTools, startHost }) {
       },
     };
   }
-  function getChat(bot, existing) {
+  async function getChat(bot, existing, screenOnly = false) {
     const { threadId } = bot;
-    if (!chats.has(threadId)) chats.set(threadId, open(bot, existing).catch(error => { chats.delete(threadId); throw error; }));
-    return chats.get(threadId);
+    if (!chats.has(threadId)) chats.set(threadId, open(bot, existing, screenOnly).catch(error => { chats.delete(threadId); throw error; }));
+    const session = await chats.get(threadId);
+    if (!screenOnly && session.chat.paged?.()) await session.run(() => session.chat.expand(existing?.id));
+    return session;
   }
   function messageLookup(method, url) {
     const match = /^\/api\/threads\/([\w-]+)\/(messages|respond)$/.exec(url.pathname);
@@ -174,6 +181,7 @@ export function createApp(options, services = { openTools, startHost }) {
   }
   async function page(threadId, limit) {
     const session = await chats.get(threadId);
+    if (session?.chat.paged?.()) return;
     if (!session) return options.record ? undefined : savedPage(options.root, threadId, limit);
     const { messages, activeLeafId } = session.chat.snapshot().bots[0];
     const start = Math.max(0, messages.length - (limit ?? messages.length));
@@ -219,7 +227,9 @@ export function createApp(options, services = { openTools, startHost }) {
       if (phone && chat.snapshot().bots[0].busy) body.deliver = "after";
       const { cardId, answered, ...input } = body;
       const finish = cardId === undefined ? undefined : options.answerCard(bot.threadId, cardId, answered);
-      const work = () => sending.run({ source, text: input.text }, () => starts.send(chat, input, page, source, resolve, call));
+      const work = () => stoppedSends.has(bot.threadId, input.sendId) && !chat.knows(input.sendId)
+        ? { cancelled: true, unsent: true, threadId: bot.threadId }
+        : sending.run({ source, text: input.text }, () => starts.send(chat, input, page, source, resolve, call));
       // A repeat of a message the chat already has starts nothing, so it waits for no update.
       const receipt = await (chat.knows(input.sendId) ? work() : writeOrReturn(bot, chat, work, press, returned));
       if (!receipt.cancelled) finish?.();
@@ -253,7 +263,7 @@ export function createApp(options, services = { openTools, startHost }) {
     const query = new URLSearchParams(url.search);
     if (closing) throw new Refusal(503, "Closing");
     if (path === "screen" || path.startsWith("screen/")) {
-      return screenRoute(req, res, url, owner, options.lookup, getChat, engine.current,
+      return screenRoute(req, res, url, owner, options.lookup, bot => getChat(bot, undefined, true), engine.current,
         bot => signedOutSelection((bot.pendingModelSelection ?? bot.modelSelection).instanceId, options),
         () => options.record?.store?.bots ?? []);
     }
@@ -273,8 +283,17 @@ export function createApp(options, services = { openTools, startHost }) {
     const stopping = !thread && match?.[3] === "/interrupt" && writer(id);
     const bot = stopping ? options.lookup(stopping, true) : id && options.lookup(id, thread);
     if (!bot) throw new Refusal(404, "Chat not found");
+    if (method === "POST" && !thread && match?.[3] === "/prewarm") {
+      warm();
+      if (query.get("history") === bot.threadId) {
+        void chats.get(bot.threadId)?.then(({ chat }) => chat.expand())
+          .catch(error => console.warn("Chat history unavailable", reason(error)));
+      }
+      return json(res, 200, { ok: true, prepared: true });
+    }
     const { threadId } = bot;
-    const { chat, stream, run, starts } = await getChat(bot);
+    const reading = method === "GET" && thread && match[3] === "/messages";
+    const { chat, stream, run, starts } = await getChat(bot, undefined, reading);
     const current = () => stopping ? writer(id) : options.lookup(id, thread)?.threadId;
     if (closing || current() !== threadId) throw new Refusal(409, "Chat changed");
     const action = match?.[3] ?? "";
@@ -286,8 +305,16 @@ export function createApp(options, services = { openTools, startHost }) {
         query.delete("botId");
         return json(res, 200, { ...state, bots: [chat.pager.botPage(current, query.size ? query : undefined)], cursor: stream.cursor() });
       }
-      if (thread && action === "/messages") {
-        const result = chat.pager.messages(current.messages, query);
+      if (reading) {
+        // Scrolling the saved transcript while the page opens usually asks
+        // for rows we already have. Only go further for a missing window.
+        const cursor = query.get("before") ?? query.get("around");
+        const known = !chat.paged?.() || !cursor || current.messages.some(row => row.id === cursor);
+        let result = known && chat.pager.messages(current.messages, query);
+        if (!result || (!result.hasMore && chat.paged?.())) {
+          await run(() => chat.expand());
+          result = chat.pager.messages(chat.snapshot(page).bots[0].messages, query);
+        }
         if (options.clientMessage) result.messages = result.messages.map(options.clientMessage);
         return json(res, 200, result);
       }
@@ -299,6 +326,9 @@ export function createApp(options, services = { openTools, startHost }) {
     const body = await readBody(req, 512000);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Refusal(400, "Expected JSON");
     const legacy = !url.pathname.startsWith("/api/t3/");
+    const cancel = !thread && method === "DELETE" && /^\/queue\/([\w.-]+)$/.exec(action);
+    // Remember the ID before waiting behind the send in the chat's write queue.
+    if (cancel && !chat.knows(cancel[1])) stoppedSends.add(threadId, cancel[1]);
     const held = waiting(threadId);
     const returned = stopping && (body.threadId ?? threadId) === threadId && stopWaiting(threadId);
     if (!thread && method === "POST" && action === "/messages") {
@@ -333,13 +363,19 @@ export function createApp(options, services = { openTools, startHost }) {
           const target = headers["x-trial-message"] ?? (legacy && chat.snapshot().bots[0].trialMessage);
           return chat.stop(target, body, false, page);
         }
+        if (method === "POST" && action === "/active-branch") {
+          await chat.beforeSend?.();
+          return chat.switchBranch(body.messageId);
+        }
         const edit = /^\/messages\/([\w.-]+)\/edit$/.exec(action);
         if (method === "POST" && edit) {
           await chat.beforeSend?.();
           return writeOrReturn(bot, chat, () => chat.retry(edit[1], body, page));
         }
-        const cancel = /^\/queue\/([\w.-]+)$/.exec(action);
-        if (method === "DELETE" && cancel) return chat.stop(cancel[1], body, true, page);
+        if (cancel) {
+          if (!chat.knows(cancel[1])) return { cancelled: true };
+          return chat.stop(cancel[1], body, true, page);
+        }
       }
       throw new Refusal(404, "Unknown chat route");
     });
@@ -386,10 +422,7 @@ export function createApp(options, services = { openTools, startHost }) {
       .catch(error => console.warn("Could not show peer reply", error.name));
   }
   return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, page, close, writer,
-    warm() {
-      void engine.get().catch(error => console.warn("Chat startup failed", reason(error)));
-    },
-    card, refresh: id => tools?.refresh(id),
+    warm, card, refresh: id => tools?.refresh(id),
     refreshRights(id) {
       if (closing) return;
       void chats.get(writer(id) ?? options.lookup(id)?.threadId)?.then(({ chat }) => chat.refreshRights())

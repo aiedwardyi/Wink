@@ -698,6 +698,12 @@ it("types just the live answer and shows it all when switched to Paragraphs", as
       const tail = highlights.get("wink-typing")?.range;
       expect(tail?.startContainer.parentElement?.closest("[data-message-id]")?.getAttribute("data-message-id")).toBe("new");
     });
+    await act(async () => { await vi.waitFor(() => expect(highlights.size).toBe(0), { timeout: 2000 }); });
+    const body = doc.querySelector('[data-message-id="new"] [data-assistant-citation-source]')!;
+    body.insertBefore(doc.createTextNode("\n"), body.lastChild);
+    body.append("last ".repeat(20));
+    await Promise.resolve();
+    expect(highlights.get("wink-typing")?.range.toString().length).toBeLessThanOrEqual(101);
     await style("paragraphs");
     expect(highlights.size).toBe(0);
   } finally {
@@ -1639,6 +1645,33 @@ it("keeps the saved chat usable while the page request and frame load, then hand
   }
 });
 
+it("keeps the saved conversation under an open menu and while reading older messages", async () => {
+  const chat = await renderScreen(undefined, { ...bot, messages: [{ id: "earlier", role: "bot", kind: "text", at: 1, text: "Here" }] });
+  document.body.append(chat.host);
+  const menu = document.body.appendChild(document.createElement("div"));
+  menu.dataset.messageMenu = "";
+  try {
+    const transcript = chat.host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    await loadPage(chat.frame()!, "native");
+    expect(chat.host.contains(transcript)).toBe(true);
+    Object.defineProperties(transcript, { scrollHeight: { value: 900 }, clientHeight: { value: 400 } });
+    transcript.scrollTop = 75;
+    await act(async () => menu.remove());
+    expect(chat.host.contains(transcript)).toBe(true);
+    expect(transcript.scrollTop).toBe(75);
+    await act(async () => {
+      transcript.scrollTop = 500;
+      transcript.dispatchEvent(new Event("scroll"));
+    });
+    expect(chat.host.contains(transcript)).toBe(false);
+    expect(chat.frame()!.classList.contains("invisible")).toBe(false);
+  } finally {
+    menu.remove();
+    await chat.unmount();
+    chat.host.remove();
+  }
+});
+
 it.each([true, false])("continues typing in the phone editor only when the saved box had focus (%s)", async typing => {
   const chat = await renderScreen();
   document.body.append(chat.host);
@@ -1878,6 +1911,32 @@ it.each(["", "Newer draft"])("opens an old unsent draft once with %j in the new 
     await act(async () => { box.textContent = ""; });
     expect(insertContentAt).toHaveBeenCalledTimes(current ? 0 : 1);
     expect(JSON.parse(localStorage.getItem("omb-drafts")!)).toEqual(current ? original : other);
+  } finally {
+    await chat.unmount();
+    localStorage.removeItem("omb-drafts");
+  }
+});
+
+it("moves the half-typed line into the replacement box after a rewind", async () => {
+  let thread = "native";
+  const chat = await renderScreen(() => Response.json({ url: "/api/t3/screen/one/" + thread + "/", threadId: thread }));
+  try {
+    const doc = await loadPage(chat.frame()!, thread, true, false);
+    const text = "Still typing\nthis part";
+    const { box } = draftBox(doc, text);
+    Object.assign(box, { editor: { isEmpty: false, getText: () => box.textContent,
+      commands: { clearContent: () => { box.textContent = ""; return true; } } } });
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    const first = chat.frame();
+    thread = "edited";
+    await act(async () => { doc.dispatchEvent(new Event("wink:rewind")); });
+    expect(chat.frame()).not.toBe(first);
+    const next = await loadPage(chat.frame()!, thread, true, false);
+    const replacement = draftBox(next);
+    await act(async () => { next.getElementById("root")!.replaceChildren(replacement.box); });
+    expect(replacement.box.textContent).toBe(text);
+    expect(replacement.insertContentAt).toHaveBeenCalledOnce();
+    expect(storedDraft("bot:one:wink")).toBe("");
   } finally {
     await chat.unmount();
     localStorage.removeItem("omb-drafts");
@@ -2194,4 +2253,22 @@ it("forks a saved reply from the page and offers merge only in its child", async
       body: JSON.stringify({ threadId: "wink", action: "merge" }),
     }));
   } finally { await chat.unmount(); }
+});
+
+it("starts loading the rest of a long chat only when its page is usable", async () => {
+  const chat = await renderScreen(screenResponse, { ...bot, hasMore: true });
+  const sent = vi.spyOn(globalThis, "fetch");
+  const starts = () => sent.mock.calls.filter(([url]) => String(url).includes("/prewarm?history="));
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    expect(starts()).toHaveLength(0);
+    await timeline(doc, composer);
+    expect(starts()).toHaveLength(1);
+    expect(starts()[0][0]).toBe(`/api/t3/bots/one/prewarm?history=${encodeURIComponent(bot.threadId)}`);
+    await timeline(doc, emptyTimeline);
+    expect(starts()).toHaveLength(1);
+  } finally {
+    sent.mockRestore();
+    await chat.unmount();
+  }
 });

@@ -108,6 +108,14 @@ function handedOut(rows: Message[]) {
   return rows;
 }
 
+// A rewind or folder change starts a new engine thread. Older local rows are
+// saved history too, including siblings outside the selected branch.
+export function localIds(db: DatabaseSync) {
+  const rows = db.prepare(`SELECT id FROM messages WHERE rowid > COALESCE(
+    (SELECT json_extract(body, '$.before') FROM state WHERE key = 'binding'), 0)`).all();
+  return new Set(rows.map(row => row.id));
+}
+
 const pageSize = 128;
 const nearby = 5_000;
 function prepareReceipts() {
@@ -125,6 +133,12 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
   // Chat sync commits its own tables all day. None of that is a new row here.
   const version = () => messages.threadVersion(threadId, true) + "/" + messages.storedHead(threadId);
   let loaded: string | undefined;
+  type Visible = (row: Message) => boolean;
+  type Window = {
+    visible: Visible; source: Iterator<Message>; offset: number;
+    read: Pick<PathRead, "path" | "rows">; start: ReturnType<typeof now>; version: string;
+  };
+  let prefix: Window | undefined;
 
   // Only this process writes rows, and it hears of each edit. A read keeps the
   // count it began at, so two reads can overlap.
@@ -158,7 +172,9 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
   }
   // The server's other readers take the path from here. Loading a long chat a
   // second time held the whole app for seconds, on every message.
+  let preview: Message[] | undefined;
   const release = store.holdPath(threadId, () => {
+    if (preview) return preview;
     const head = messages.storedHead(threadId);
     if (!last || !head) return;
     const start = now();
@@ -237,35 +253,56 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
   // both sync readers. Walk its indexed path without cloning the entire chat
   // or holding a read transaction while another request runs.
   type Apply = (rows: Message[]) => Promise<void> | false;
-  function readPath(omit?: string): Promise<Message[]>;
-  function readPath(omit: string | undefined, apply: Apply | undefined): Promise<Message[] | undefined>;
-  async function readPath(omit?: string, apply?: Apply) {
+  function readPath(omit?: string, apply?: undefined, visible?: Visible): Promise<Message[]>;
+  function readPath(omit: string | undefined, apply: Apply | undefined, visible?: Visible): Promise<Message[] | undefined>;
+  async function readPath(omit?: string, apply?: Apply, visible?: Visible) {
+    let resume = visible ? undefined : prefix;
     for (let known = last; ;) {
-      const before = version();
-      const start = now();
+      const pending = resume;
+      resume = undefined;
+      const before = pending?.version ?? version();
+      const start = pending?.start ?? now();
+      let older: typeof prefix;
       let read = known && readChanges(known, start.database);
       if (!read) {
-        read = { path: [], rows: [] };
-        for (const row of messages.activePathBack(threadId) ?? []) {
+        read = pending?.read ?? { path: [], rows: [] };
+        const source = pending?.source ?? (messages.activePathBack(threadId) ?? [])[Symbol.iterator]();
+        // Keep every local turn and its neighboring imports in branch order.
+        // Only the saved prefix before the first local turn can be paged.
+        const local = visible && localIds(db);
+        let shown = 0;
+        for (let step = source.next(); !step.done; step = source.next()) {
+          const row = step.value;
           add(read, row);
+          if (local?.size) local.delete(row.id);
+          else if (visible?.(read.path.at(-1)!) && ++shown === pageSize && row.parentId) {
+            // The largest rowid bounds the ordinal before we know the number of visible entries.
+            older = { visible, source, read, offset: read.path.length, start, version: before };
+            break;
+          }
           if (read.path.length % pageSize === 0) await yieldToServer();
         }
-        read.path.reverse();
-        read.rows.reverse();
+        // Outstanding page cursors still count back from the newest entry.
+        if (older || pending) read = { path: read.path.toReversed(), rows: read.rows.toReversed() };
+        else {
+          read.path.reverse();
+          read.rows.reverse();
+        }
         if (version() !== before) {
           // A long read can outlast every pause between two new rows. Add those
           // to it instead of starting over.
-          known = reusable(read, start);
+          known = older ? undefined : reusable(read, start);
           continue;
         }
       }
       const { path } = read;
-      last = reusable(read, start);
+      last = older ? undefined : reusable(read, start);
       if (last) Object.freeze(last.rows);
       // The chat adds to the rows it receives.
       const rows = omit ? path.filter(row => row.id !== omit) : last ? path.slice() : path;
       const applied = apply?.(rows);
       if (applied === false) return;
+      prefix = older;
       loaded = before;
       if (applied) await applied;
       return rows;
@@ -308,8 +345,45 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
   async function refresh(omit?: string, apply?: Apply) {
     drain();
     if (loaded === version()) return;
-    return readPath(omit, apply);
+    return readPath(omit, apply, prefix?.visible);
   }
 
-  return { drain, repair, readPath, refresh, close() { release(); unwatch(); } };
+  // Every page and the full read continue the same walk, even when a user
+  // scrolls while the rest of the path is loading.
+  function* before({ source, read, offset }: Window) {
+    for (let index = offset; ; index++) {
+      if (index === read.path.length) {
+        const step = source.next();
+        if (step.done) return;
+        add(read, step.value);
+      }
+      yield read.path[index];
+    }
+  }
+  // The parent index gives the version arrows for one prompt without loading
+  // other branches or reading the bodies of older messages.
+  const siblings = legacy.prepare(`SELECT id FROM messages WHERE thread_id = ?
+    AND json_extract(json, '$.parentId') IS ? AND role = 'user' AND kind = 'text'
+    AND (json_type(json, '$.parentId') IS NOT NULL
+      OR rowid = (SELECT min(rowid) FROM messages WHERE thread_id = ?)) ORDER BY rowid`);
+  function versions(row: Message) {
+    if (row.parentId === undefined) return;
+    const ids = siblings.all(threadId, row.parentId, threadId).map(item => item.id);
+    if (ids.length > 1 && ids.includes(row.id)) return ids;
+  }
+  function older() {
+    if (!prefix) return;
+    const { visible } = prefix;
+    return Object.assign(before(prefix), {
+      end: prefix.start.cursor,
+      position: (id: string) => messages.rowCursor(threadId, id),
+      window(last: string, target: string, left: number, right: number) {
+        const page = messages.historyWindow(threadId, last, target, left, right, visible);
+        if (page) for (const item of page.rows) item.row = transcriptRow(clientMessage(item.row));
+        return page;
+      },
+    });
+  }
+  return { drain, repair, readPath, refresh, older, versions, paged: () => !!prefix,
+    preview(rows?: Message[]) { preview = rows; }, close() { release(); unwatch(); } };
 }

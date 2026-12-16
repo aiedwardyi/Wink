@@ -25,7 +25,8 @@ test("only assets from the embedded page's own site are rewritten", () => {
 test("a renewed chat asks for its thread again without closing its connection", async () => {
   const lines = new TransformStream(), writer = lines.writable.getWriter();
   const document = Object.assign(new EventTarget(), { documentElement: { dataset: {} } });
-  const window = Object.assign(new EventTarget(), { fetch: async () => new Response(lines.readable) });
+  let response = new Response(lines.readable);
+  const window = Object.assign(new EventTarget(), { fetch: async () => response });
   const page = { location: new URL("http://localhost/chat/"), history: { replaceState() {} }, URL, Event, EventTarget, MessageEvent, CloseEvent,
     AbortController, TextDecoder, TextDecoderStream, crypto, document, window, Element: class { setAttribute() {} }, XMLHttpRequest: class {},
     HTMLAnchorElement: class { set href(value) {} }, HTMLImageElement: class { set src(value) {} },
@@ -39,5 +40,25 @@ test("a renewed chat asks for its thread again without closing its connection", 
   while (events.length < 3) await new Promise(setImmediate);
   assert.deepEqual(events, ["open", "asks again", "hello"]);
   assert.equal(socket.readyState, 1);
+  let reloads = 0;
+  document.addEventListener("wink:rewind", () => reloads++);
+  await writer.write(new TextEncoder().encode(":rewind\n\n"));
+  await new Promise(setImmediate);
+  assert.equal(reloads, 1);
+  let returns = 0;
+  document.winkLatest = () => returns++;
+  const dispatch = type => socket.send(JSON.stringify({ tag: "orchestration.dispatchCommand", payload: { type } }));
+  dispatch("run.interrupt");
+  assert.equal(returns, 0);
+  dispatch("message.dispatch");
+  assert.equal(returns, 1);
   socket.close();
+
+  // A window offline during the switch finds the previous thread gone on reconnect.
+  for (const status of [403, 409]) {
+    response = new Response(null, { status });
+    const reconnect = new window.WebSocket("ws://localhost/ws");
+    await new Promise(resolve => reconnect.addEventListener("close", resolve, { once: true }));
+  }
+  assert.equal(reloads, 3);
 });

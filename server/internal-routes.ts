@@ -377,7 +377,13 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!connectorThread(from.id, fromThreadId)) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
-      if (!snapshot || !turnRegistry.get(snapshot.turnId)) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
+      const active = snapshot && turnRegistry.get(snapshot.turnId);
+      if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
+      const instruction = active.roomMentionChain?.instructionId;
+      const room = instruction && !reader ? store.groupByThread(fromThreadId) : undefined;
+      const turnLineId = room && !room.dm && !room.hosted && room.memberIds.includes(toBotId) ? instruction : undefined;
+      const answer = turnLineId && store.groupAnswer(fromThreadId, turnLineId, toBotId);
+      if (answer) return json(res, 200, { botName: target.name, text: answer.text, replied: true, shown: true });
       // The asker holds its turn open for the answer this chat is writing. A question back would wait for itself.
       for (const wait of openAsks.values()) {
         if (wait.askerId === target.id && wait.threadId === fromThreadId && turnRegistry.get(wait.turnId)) {
@@ -405,7 +411,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           release(reservation);
           return json(res, 200, { busy: true });
         }
-        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined }, ROOT_TURNS, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, id: taskId, reservation });
+        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined }, ROOT_TURNS, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, turnLineId, id: taskId, reservation });
         if (!queued.id) return refuse(200, "no such bot");
         if (deps.runDelegatedTurn) drainWaitingOn(commsBus, approvalBus, deps.runDelegatedTurn);
         return json(res, 200, { botName: currentTarget.name, taskId: queued.id, shown: false, text: `@${currentTarget.name} is working on it. Task id: ${queued.id}. Collect the reply with wait_delegation; do not ask again.` });
@@ -447,7 +453,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const channel = getOrCreateChannel(store, currentFrom, currentTarget);
       const sourceChipId = mirrorExchange(commsBus, currentFrom, currentTarget, message, channel, fromThreadId);
       const prefixed = peerMessagePrompt(currentFrom, message, "ask");
-      acceptPeerTask(currentFrom, currentTarget, fromThreadId, "ask", "dispatching", taskId, snapshot.rootId ?? undefined, snapshot.turnId);
+      acceptPeerTask(currentFrom, currentTarget, fromThreadId, "ask", "dispatching", taskId, snapshot.rootId ?? undefined, { turnId: snapshot.turnId, turnLineId });
       openAsks.set(taskId, { askerId: fromBotId, turnId: snapshot.turnId, threadId: currentTarget.threadId });
       const reply = await askBotAndWait(toBotId, prefixed, depth, fromBotId, {
         sender: currentFrom,

@@ -8269,7 +8269,9 @@ async function runGroupMemberTurn(
   // A lane's queued full turn continues the same request even when the lane already posted an answer.
   const entryId = cardContinuation && !hands ? undefined : askId ? askById(askId)?.entryId : instructionId ? store.row(threadId, instructionId)?.roomEntryId : undefined;
   const turnRootId = group.hosted && entryId ? hostedTurnRoot(group.hosted.roomId, entryId) : undefined;
-  if (!hands && group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId)) {
+  const peerAnswered = !hop && !cardContinuation && !group.hosted && !group.dm && instructionId &&
+    store.groupAnswer(threadId, instructionId, botId)?.comm?.peer === "reply";
+  if (!hands && (peerAnswered || (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId)))) {
     if (authority) moveAsk(authority, "queued", "done");
     // a skipped turn may hold the drain's only wakeup for this bot
     queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, drainQueuedSends, botHasActiveTurn));
@@ -9908,7 +9910,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     const branch = t3 && method === "POST" && /^\/api\/bots\/([\w-]+)\/branches$/.exec(path);
     if (branch) return await chatBranch(req, res, branch[1], DATA_DIR, store, notOwnerChats);
     if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
-        (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
+        (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|active-branch|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
           (path.endsWith("/interrupt") ? t3.writer(path.split("/")[3]!) : t3.owns(path.split("/")[3]!))))) {
       const owner = relay ? phone?.id
         : bootToken(req.headers.authorization) ? "desktop" : undefined;

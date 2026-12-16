@@ -8,11 +8,21 @@ import { useStore } from "@/state/store";
 const GRACE_MS = 2_000;
 const ASLEEP_RECHECK_MS = 10_000;
 
+export function useReconnectGrace(waiting: boolean) {
+  const [elapsed, setElapsed] = useState(false);
+  useEffect(() => {
+    if (!waiting) return setElapsed(false);
+    const timer = window.setTimeout(() => setElapsed(true), GRACE_MS);
+    return () => clearTimeout(timer);
+  }, [waiting]);
+  return waiting && elapsed;
+}
+
 export function ReconnectingCue() {
   const { t, locale } = useI18n();
   const { state } = useStore();
   const waiting = !state.connected;
-  const [shown, setShown] = useState(false);
+  const shown = useReconnectGrace(waiting);
   const [stale, setStale] = useState(false);
   const [asleep, setAsleep] = useState<{ since?: number } | null>(null);
   useEffect(() => {
@@ -32,12 +42,10 @@ export function ReconnectingCue() {
     return () => { alive = false; window.clearInterval(id); };
   }, [stale]);
   useEffect(() => {
-    setShown(false);
     setStale(false);
     if (!waiting) return;
-    const id = window.setTimeout(() => setShown(true), GRACE_MS);
     const stuck = window.setTimeout(() => setStale(true), 10_000);
-    return () => { window.clearTimeout(id); window.clearTimeout(stuck); };
+    return () => clearTimeout(stuck);
   }, [waiting]);
   if (!shown) return null;
   if (!state.hasConnected && !stale) return <div role="status" className="mb-2 px-5 text-center text-[13px] text-ink-secondary">{t("activity.updating")}</div>;

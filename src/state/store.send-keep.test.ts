@@ -4,6 +4,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 
 import type { Bot, Group, Message } from "./store";
+import { retryWaiting } from "./waiting-sends";
+
+it("keeps connection failures and temporary HTTP failures in line", () => {
+  expect(retryWaiting(new TypeError("offline"))).toBe(true);
+  for (const status of [408, 425, 429, 500, 502, 503, 504, 599]) expect(retryWaiting({ status })).toBe(true);
+  for (const status of [400, 403, 409, 413, 422]) expect(retryWaiting({ status })).toBe(false);
+});
 
 const bot = {
   id: "b1",

@@ -5,6 +5,7 @@ import { messageList, screenTimeline } from "@/lib/screen-timeline";
 import { ChatFrameActions, ROW, rowMessage, replyAction, copyMessage, visibleText } from "./ChatFrameActions";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, useStoreDispatch, visibleMessages, type Bot, type Message } from "@/state/store";
+import { MessageVersions } from "./ChatBubble";
 import { PinnedBanner } from "./ChatView";
 import {
   MessageMenu, SelectionMenu, contextClickKind, endSelectMode, keepsNativeMenu,
@@ -27,7 +28,7 @@ export function ChatFramePin({ bot, doc, screenThreadId }: { bot: Bot; doc?: Doc
       pending.current?.cancel();
       pending.current = null;
     }
-    for (const type of ["wink:jump", "wheel", "pointerdown", "keydown"]) {
+    for (const type of ["wink:jump", "wheel", "touchstart", "pointerdown", "keydown"]) {
       doc.addEventListener(type, cancel, { capture: true, signal: input.signal });
     }
     return () => { input.abort(); cancel(); };
@@ -104,6 +105,40 @@ function useReplyChips(doc: Document, thread: string, messages: Map<string, Mess
     };
   }, [doc, thread, key]);
   return slots;
+}
+
+function FrameVersions({ doc, bot, screenThreadId }: Props) {
+  type Version = { body: HTMLElement; ids: string[]; index: number };
+  const [slots, setSlots] = useState<Version[]>([]);
+  useLayoutEffect(() => {
+    let current: Version[] = [];
+    const observer = new MutationObserver(sync);
+    function sync() {
+      const next: Version[] = [];
+      for (const row of doc.querySelectorAll<HTMLElement>('[data-message-role="user"][data-message-id]')) {
+        const key = row.dataset.messageId!;
+        const id = chatMessageId(screenThreadId, key, doc);
+        const ids = doc.winkRows?.get("saved-" + id)?.versions;
+        const body = ids && row.querySelector<HTMLElement>(":scope > div:first-of-type");
+        if (body && ids) next.push({ body, ids, index: ids.indexOf(id) });
+      }
+      if (current.length !== next.length || next.some(({ body, ids }, i) => body !== current[i]?.body || ids !== current[i]?.ids)) {
+        setSlots(current = next);
+      }
+    }
+    function links() {
+      if (!doc.winkRows || ![...doc.winkRows.values()].some(link => link.versions)) return;
+      observer.observe(doc.body, { childList: true, subtree: true, attributeFilter: ["data-message-id"] });
+      sync();
+    }
+    links();
+    doc.addEventListener("wink:rows", links);
+    return () => { doc.removeEventListener("wink:rows", links); observer.disconnect(); };
+  }, [doc, screenThreadId]);
+  return slots.map(({ body, ids, index }) => createPortal(
+    <MessageVersions botId={bot.id} busy={!!bot.busy} versionCount={ids.length} versionIndex={index}
+      prevVersionId={ids[index - 1]} nextVersionId={ids[index + 1]} />, body, ids[index],
+  ));
 }
 
 export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
@@ -212,6 +247,7 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
   }
 
   return <>
+    <FrameVersions doc={doc} bot={bot} screenThreadId={screenThreadId} />
     <ChatFrameActions doc={doc} bot={bot} screenThreadId={screenThreadId} messages={messages} />
     {slots.map(({ container, message }) => createPortal(
       <ReactionChips threadId={bot.threadId} message={message} members={[bot]} corner="left" />,

@@ -123,8 +123,14 @@ export function screenSocket(screen, res, query, dispose) {
     if (screen.writer) cancelRefresh = screen.writer.afterReply(renew);
     else renew();
   }
+  let replacing = false;
+  function rewind() {
+    replacing = true;
+    if (!commands && connected && !ended()) res.write(":rewind\n\n");
+  }
   function answered() {
     commands--;
+    if (replacing) return rewind();
     if (stale) refresh();
   }
   const ended = () => closed || res.destroyed || res.writableEnded;
@@ -287,7 +293,7 @@ export function screenSocket(screen, res, query, dispose) {
     }
     scope.request(packet);
     const search = tag === "orchestration.searchThread" || tag === "orchestration.searchThreadStream";
-    pending.set(id, { tag, cancel, find: search && screen.saved?.find(payload) });
+    pending.set(id, { tag, cancel, find: search && await screen.saved?.find(payload) });
     if (tag === "attachments.createUploadUrl" || tag === "assets.persistChatAttachments") uploads.set(id, payload);
     if (!closed) socket.send(JSON.stringify(packet));
   }
@@ -298,5 +304,5 @@ export function screenSocket(screen, res, query, dispose) {
       console.warn("Chat page request failed", error.name);
       close();
     }
-  }, refresh, close, link };
+  }, refresh, close, link, rewind };
 }

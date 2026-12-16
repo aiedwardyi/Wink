@@ -40,6 +40,25 @@ it("warms each screen in its own idle slot in a window without the desktop bridg
   expect(loads.every((load) => load.mock.calls.length === 1)).toBe(true);
 });
 
+it("leaves a short or expired idle slot and pending input alone, then resumes the same load", () => {
+  const slots: IdleRequestCallback[] = [];
+  vi.stubGlobal("requestIdleCallback", (run: IdleRequestCallback) => slots.push(run));
+  const input = vi.fn(() => true);
+  vi.stubGlobal("navigator", { scheduling: { isInputPending: input } });
+  const load = vi.fn(async () => {});
+  const stop = warmViews([load], [], []);
+  const slot = (ms: number, didTimeout = false) => slots.shift()!({ timeRemaining: () => ms, didTimeout });
+  slot(35);
+  expect(load).not.toHaveBeenCalled();
+  input.mockReturnValue(false);
+  slot(1);
+  slot(0, true);
+  expect(load).not.toHaveBeenCalled();
+  slot(35);
+  expect(load).toHaveBeenCalledOnce();
+  stop();
+});
+
 it("stops before the next slot once cancelled", () => {
   const slots: (() => void)[] = [];
   vi.stubGlobal("requestIdleCallback", (run: () => void) => { slots.push(run); return 42; });

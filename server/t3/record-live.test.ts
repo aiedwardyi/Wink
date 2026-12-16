@@ -324,6 +324,38 @@ it("keeps a page connected while its native reply is running", async () => {
   } finally { await chat.close(); }
 });
 
+it("shares a background read with Find and a page send without replaying old messages", async () => {
+  const { createChat } = await vi.importActual<any>("./chat.mjs");
+  const { store, bot } = fixture();
+  const { threadId } = bot;
+  for (let i = 0; i < 300; i++) store.appendMessage(threadId, { role: "bot", kind: "text", text: "saved " + i });
+  const host = { ...await services.startHost(), openT3: async (options: Parameters<typeof openT3>[0]) =>
+    ({ ...await openT3(options), resume: async () => ({ t3ThreadId: "native", threadId }) }) };
+  const imported = vi.fn();
+  const clientMessage = vi.fn((message: Message) => message);
+  const chat = await createChat({ root: DATA_DIR, bot, host, record: { store, clientMessage }, screenOnly: true,
+    lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "", pin() {}, emit() {}, bind() {}, imported });
+  try {
+    const screen = await chat.screen();
+    expect(chat.snapshot().bots[0].messages.length).toBeLessThan(300);
+    const frame = { kind: "snapshot", projection: { messages: [] }, historyCursor: "" };
+    screen.saved.prepend(frame);
+    expect(frame.projection.messages).toHaveLength(64);
+    const background = chat.expand();
+    const finding = screen.saved.find({ query: "saved 0", index: 0 });
+    const sending = screen.prepare({ type: "message.dispatch", messageId: "typed", text: "next" });
+    const [, match] = await Promise.all([background, finding, sending, chat.expand()]);
+    const result = { totalMatches: 0 };
+    match(result);
+    expect(result.totalMatches).toBe(1);
+    expect(clientMessage).toHaveBeenCalledTimes(300);
+    expect(chat.snapshot().bots[0].messages).toEqual(store.activePath(threadId));
+    expect(imported).not.toHaveBeenCalled();
+    const page = await screen.saved.page(new URLSearchParams({ cursor: frame.historyCursor }));
+    expect(page.messages[0].text).toBe("saved 116");
+  } finally { await chat.close(); }
+});
+
 it("4 a message typed in the page first gets what another PC added", async () => {
   const { createChat } = await vi.importActual<any>("./chat.mjs");
   const { store, bot, pull, settle } = fixture();
@@ -419,5 +451,54 @@ it("reacts to the current row while an open chat still holds the older text", as
     expect(store.row(threadId, row.id)?.text).toBe(edit.text);
     expect(reacted.text).toBe(edit.text);
     expect(store.row(threadId, row.id)?.reactions).toHaveLength(1);
+  } finally { await chat.close(); }
+});
+
+it("links the older bot question and its recent reply once for the whole page", async () => {
+  const { createChat } = await vi.importActual<any>("./chat.mjs");
+  const { presentHistory } = await vi.importActual<any>("./screen-talk.mjs");
+  const { store, bot } = fixture();
+  const { threadId } = bot;
+  const comm = { withBotId: "peer", withName: "Peer", withColor: "", groupId: "room", taskId: "task" };
+  const question = store.appendMessage(threadId, { kind: "activity", role: "bot", text: "Ready?", comm: { ...comm, peer: "message" } });
+  for (let i = 0; i < 240; i++) store.appendMessage(threadId, { kind: "text", role: "bot", text: "Later " + i });
+  const reply = store.appendMessage(threadId, { kind: "activity", role: "bot", text: "Yes", comm: { ...comm, peer: "reply" } });
+  const host = { ...await services.startHost(), openT3: async (options: Parameters<typeof openT3>[0]) =>
+    ({ ...await openT3(options), resume: async () => ({ t3ThreadId: "native", threadId }) }) };
+  const chat = await createChat({ root: DATA_DIR, bot, host, record: { store }, screenOnly: true,
+    lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "", pin() {}, emit() {}, bind() {}, imported() {} });
+  try {
+    const screen = await chat.screen();
+    const recent = chat.snapshot().bots[0].messages;
+    expect(recent).not.toContainEqual(question);
+    expect(recent.at(-1).id).toBe(reply.id);
+    const reads = vi.spyOn(store, "activePath");
+    const page = { items: ["ask", "second"].map(id => ({
+      type: "dynamic_tool", toolName: "mcp__agents__ask_bot", id, status: "completed",
+      input: { bot_id: "peer", message: "Ready?" }, output: [{ type: "text", text: "Peer replied:\nYes" }],
+    })) };
+    presentHistory(page, screen);
+    expect(reads).toHaveBeenCalledOnce();
+    for (const item of page.items) {
+      expect(item.output).toMatchObject({ sentMessage: expect.stringContaining("Yes") });
+      expect(screen.links.get(item.id)).toEqual({ peer: true, id: question.id, reply: reply.id });
+    }
+    expect(chat.paged()).toBe(true);
+  } finally { await chat.close(); }
+});
+
+it("omits a queued user row that joins an in-progress history read", async () => {
+  const { createChat } = await vi.importActual<any>("./chat.mjs");
+  const { store, bot } = fixture();
+  const { threadId } = bot;
+  for (let i = 0; i < 300; i++) store.appendMessage(threadId, { role: "bot", kind: "text", text: "saved " + i });
+  const chat = await createChat({ root: DATA_DIR, bot, host: await services.startHost(), record: { store }, screenOnly: true,
+    lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "", pin() {}, emit() {}, bind() {}, imported() {} });
+  try {
+    const background = chat.expand();
+    const queued = store.appendMessage(threadId, { role: "user", kind: "text", text: "queued", sendId: "receipt" });
+    await Promise.all([background, chat.expand(queued.id)]);
+    expect(chat.snapshot().bots[0].messages).toHaveLength(300);
+    expect(store.activePath(threadId).at(-1)?.id).toBe(queued.id);
   } finally { await chat.close(); }
 });

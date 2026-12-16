@@ -10,6 +10,7 @@ import { afterNods, echoOf, readOn, readTo } from "./guard";
 import type { SpeechGate } from "./speech-gate";
 
 const CAPTION_GRACE_MS = 1_200;
+const OPEN_CAPTION_MS = 3_000;
 const QUOTA = /quota|resource.?exhausted/i;
 const READ = "[READ]\n";
 // A mutter is not a message to the bot; a yes or a no is.
@@ -255,13 +256,13 @@ export class SameBotCall {
     this.cancelCaptionTimer();
     if (!this.quiet || this.loudThrough > this.endedThrough) return;
     if (this.captionFinished) return this.finishSpeech();
-    // Unmarked captions can pause mid-word for longer than the fallback.
-    if (this.heard && (this.captionFinished === false || !/[.!?。！？]["'”’)]*$/.test(this.heard))) return;
-    this.captionTimer = setTimeout(() => this.finishSpeech(), CAPTION_GRACE_MS);
+    // Give partial words longer to join up. Each new caption restarts the wait.
+    const open = !!this.heard && (this.captionFinished === false || !/[.!?。！？]["'”’)]*$/.test(this.heard));
+    this.captionTimer = setTimeout(() => this.finishSpeech(open), open ? OPEN_CAPTION_MS : CAPTION_GRACE_MS);
   }
 
-  private finishSpeech() {
-    if (this.heard) this.commit();
+  private finishSpeech(keepQuiet = false) {
+    if (this.heard) this.commit(keepQuiet);
     else this.cancelCaptionTimer();
     if (this.turn === "user") this.turn = null;
     this.readNext();
@@ -410,9 +411,10 @@ export class SameBotCall {
     this.set({ caption: { id: last?.who === who ? last.id : ++this.captions, who, text: words } });
   }
 
-  private commit() {
+  private commit(keepQuiet = false) {
     this.cancelCaptionTimer();
-    this.quiet = false;
+    // A caption arriving after recovery starts fresh, even without another mic event.
+    this.quiet = keepQuiet;
     this.captionFinished = undefined;
     const text = spokenText(this.heard);
     this.heard = "";

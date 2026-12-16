@@ -4,6 +4,20 @@ import { z } from "zod";
 
 const sendIdSchema = z.string().regex(/^[A-Za-z0-9_-]{16,80}$/).optional();
 
+/** Stop can arrive before the POST it cancels. Keep the same bounded history as the steer queue. */
+export class StoppedSends {
+  private readonly ids = new Set<string>();
+
+  add(threadId: string, sendId: string) {
+    this.ids.add(JSON.stringify([threadId, sendId]));
+    if (this.ids.size > 256) this.ids.delete(this.ids.values().next().value!);
+  }
+
+  has(threadId: string, sendId: string | undefined) {
+    return !!sendId && this.ids.has(JSON.stringify([threadId, sendId]));
+  }
+}
+
 /** Parse an optional client-generated identity at the HTTP boundary. */
 export function parseSendId(value: string | null | undefined): string | undefined {
   const parsed = sendIdSchema.safeParse(value);

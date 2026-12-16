@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { Readable } from "node:stream";
+import { StatementSync } from "node:sqlite";
 import { beforeEach, expect, it, vi } from "vitest";
 
 import { listedRuns, listedSessionId, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
@@ -497,6 +498,23 @@ it("keeps a synced branch root separate from legacy rows without parents", () =>
   expect(read("sync")).toEqual([ask]);
   applySyncedRows("sync", [{ ...legacy, parentId: null }]);
   expect(read("sync")).toEqual([]);
+});
+
+it("follows adjacent worker events without looking up every parent by id", () => {
+  const rows = [start, ask];
+  for (let i = 0; i < 100; i++) rows.push({ ...close, id: "close-" + i, parentId: rows.at(-1)!.id });
+  replaceThread("adjacent", rows, rows.at(-1)!.id);
+  const get = vi.spyOn(StatementSync.prototype, "get");
+  try {
+    expect(read("adjacent")).toEqual([]);
+    const lookups = get.mock.contexts.filter((query) => query instanceof StatementSync && query.sourceSQL.includes("SELECT rowid AS cursor"));
+    expect(lookups.length).toBeLessThan(5);
+  } finally {
+    get.mockRestore();
+  }
+  appendMessage("adjacent", { ...close, id: "new-root", parentId: null });
+  appendMessage("adjacent", { ...start, id: "fork", parentId: ask.id });
+  expect(read("adjacent")).toEqual([ask]);
 });
 
 it("reads a long linear thread by key and skips its ordinary rows and progress notes", () => {

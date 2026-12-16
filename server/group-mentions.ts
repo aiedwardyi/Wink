@@ -1,11 +1,12 @@
 import { groupMentionNoticeText } from "../shared/chat-error.ts";
 import { roomResponders } from "../shared/room-routing.ts";
+import { formerSpeakers } from "./message-db.ts";
 import { roomPeople } from "./rooms/db.ts";
 import { teamBots } from "./rooms/team-bots.ts";
 import type { GroupRecord, Store } from "./store.ts";
 import type { LiveTurn } from "./turn-registry.ts";
 
-type MentionStore = Pick<Store, "appendMessage" | "bot" | "bots" | "group" | "groupByThread" | "messagesFor">;
+type MentionStore = Pick<Store, "appendMessage" | "bot" | "bots" | "group" | "groupByThread">;
 type MentionHistory = Pick<NonNullable<LiveTurn["roomMentionChain"]>, "spoken" | "notices">;
 const postChains = new WeakMap<LiveTurn, { groups: Map<string, Set<string>>; notices: Set<string> }>();
 
@@ -36,19 +37,23 @@ export function* groupMentionTargets(
   const members = group.memberIds.flatMap((id) => store.bot(id) ?? []);
   const others = group.hosted ? [...roomPeople(group.hosted.roomId), ...teamBots(group.hosted.roomId)].map(({ name }) => name) : [];
   const outside = store.bots.filter((bot) => !group.memberIds.includes(bot.id));
-  const known = new Set(store.bots.map(({ id }) => id));
-  const deleted = new Map<string, { id: string; name: string }>();
-  for (const { from } of store.messagesFor(threadId)) {
-    if (from?.name && !known.has(from.botId)) deleted.set(from.botId, { id: from.botId, name: from.name });
-  }
   // Keep unavailable names in matching, including longer names. @everyone still selects active members only.
   const externalNames = new Set(others.map((name) => name.trim().normalize("NFC").toLowerCase()));
-  const unavailable = [...members.filter((bot) => bot.hidden), ...outside, ...deleted.values()];
-  const candidates = [
-    ...members.filter((bot) => !bot.hidden).map(({ id, name }) => ({ id, name })),
+  const active = members.filter((bot) => !bot.hidden).map(({ id, name }) => ({ id, name }));
+  const unavailable: { id: string; name: string }[] = [...members.filter((bot) => bot.hidden), ...outside];
+  const match = () => roomResponders(text, [
+    ...active,
     ...unavailable.filter(({ name }) => !externalNames.has(name.trim().normalize("NFC").toLowerCase())).map(({ id, name }) => ({ id, name, owner: "unavailable" })),
-  ].filter(({ id }) => id !== senderId);
-  for (const target of roomResponders(text, candidates, { kind: "mentions" }, undefined, undefined, others)) {
+  ].filter(({ id }) => id !== senderId), { kind: "mentions" }, undefined, undefined, others);
+  let targets = match();
+  if (!targets.some((target) => active.includes(target))) {
+    const former = formerSpeakers(threadId, new Set(store.bots.map(({ id }) => id)));
+    if (former.length) {
+      unavailable.push(...former);
+      targets = match();
+    }
+  }
+  for (const target of targets) {
     const edge = `${senderId}>${target.id}`;
     const live = store.group(group.id);
     const bot = store.bot(target.id);

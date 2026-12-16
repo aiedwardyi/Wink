@@ -1,5 +1,6 @@
 import { useLayoutEffect } from "react";
 import type { Action, Bot } from "@/state/store-types";
+import { useI18n } from "./i18n";
 import { newChat } from "./chat-mode";
 import { composeMessage, pasteImageAttachment } from "./composer-attachments";
 
@@ -51,11 +52,20 @@ export async function sendWindow(frame: HTMLIFrameElement, id: string, text: str
   }
 }
 
-export function usePointAsk(bot: Bot | undefined, dispatch: (action: Action) => void) {
+export function usePointAsk(bot: Pick<Bot, "id" | "threadId" | "name"> | undefined, dispatch: (action: Action) => void) {
+  const { t } = useI18n();
   const { id, threadId, name } = bot ?? {};
   useLayoutEffect(() => {
     if (window.ogb?.platform !== "win32" || !id || !threadId || !name) return;
-    return window.ogb.onPointAsk?.(name, async result => {
+    const botName = name.replace(/[\r\n]/g, " ").slice(0, 128);
+    return window.ogb.onPointAsk?.({
+      name: botName,
+      title: t("pointAsk.title", { name: botName }),
+      placeholder: t("composer.placeholder", { name: botName }),
+      untitled: t("pointAsk.untitled"),
+      capturing: t("pointAsk.capturing"),
+      captureError: t("pointAsk.captureError"),
+    }, async result => {
       try {
         if (!result) throw new Error("Window unavailable");
         const file = new File([new Uint8Array(result.image)], "window.png", { type: "image/png" });
@@ -69,8 +79,8 @@ export function usePointAsk(bot: Bot | undefined, dispatch: (action: Action) => 
           dispatch({ type: "send", botId: id, threadId, text: composeMessage(result.text, [image]) });
         }
       } catch {
-        dispatch({ type: "error", message: "Couldn’t send the window. Check the open chat and try again." });
+        dispatch({ type: "error", message: t("pointAsk.sendError") });
       }
     });
-  }, [id, threadId, name, dispatch]);
+  }, [id, threadId, name, dispatch, t]);
 }

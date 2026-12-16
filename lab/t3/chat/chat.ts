@@ -137,6 +137,11 @@ export type ChatOptions = {
   protectOutput?: boolean;
   takeHistory?: boolean;
   editPrompts?: boolean;
+  rewind?: (prompt: Message, sendId: string, text: string) => Promise<{
+    receipt(): Receipt | "pending" | undefined;
+    commit(): void;
+    undo(): Promise<void>;
+  }>;
   replyKey?: (id: string) => string | undefined;
   onTurnMessage?: (runId: string, row: Message) => void;
   identity?: { botId: string; threadId: string };
@@ -456,22 +461,34 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (pending && pending.signature !== signature) {
       throw new Refusal(409, "Previous delivery unconfirmed. The chat has changed.");
     }
+    const edit = fork && await options.rewind?.(fork, sendId, text);
     const early = pending?.events ?? [];
     unacknowledged.set(sendId, { signature, events: early });
     const startedAt = Date.now();
-    const receipt = await runtime.send({ threadId, messageId: sendId, text, mode,
+    const recover = async (error: Error & { refused?: boolean }): Promise<Receipt> => {
+      // A lost response can follow a durable acceptance. Never resend it or abandon its engine thread.
+      const saved = edit?.receipt();
+      if (saved && saved !== "pending") return saved;
+      if (saved === "pending") edit?.commit();
+      else {
+        if (edit || error instanceof Refusal || error?.refused) unacknowledged.delete(sendId);
+        if (edit) await edit.undo();
+      }
+      throw error;
+    };
+    let receipt = await runtime.send({ threadId, messageId: sendId, text, mode,
       // A spoken message has a call tag but is still a visible user send.
       ...(display && !display.typed && (display.call && display.text === undefined && !display.hidden ? { spoken: true } : { internal: true })),
       ...(replyToId && { replyToId }),
       engine: target.instanceId, model: target.model,
-      ...(target.effort !== undefined && { effort: target.effort }) }, requester).catch(error => {
-      if (error instanceof Refusal || error?.refused) unacknowledged.delete(sendId);
-      throw error;
-    });
+      ...(target.effort !== undefined && { effort: target.effort }) }, requester).catch(recover);
     if (!receipt || typeof receipt.runId !== "string" || !receipt.runId
       || !["started", "queued", "steered", "restarted"].includes(receipt.delivery)) {
-      throw new Refusal(502, "Invalid delivery receipt");
+      const error = new Refusal(502, "Invalid delivery receipt");
+      if (!edit) throw error;
+      receipt = await recover(error);
     }
+    edit?.commit();
     const visible = display?.hidden ? "" : display?.text ?? text;
     const marks = fork?.pasted && fork.text
       ? movePastes(fork.pasted, editBounds(fork.text, visible), visible.length - fork.text.length)

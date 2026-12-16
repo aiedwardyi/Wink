@@ -1,3 +1,32 @@
+[data-chat-composer-footer] button[data-slot=button]:has(> .lucide-paperclip) { display: none; }
+
+[data-wink-attach] {
+  display: flex;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+[data-chat-composer-footer] [data-wink-attach] { translate: 4px; }
+[data-wink-attach]:hover { background: var(--accent); color: var(--foreground); }
+[data-chat-composer-resting-controls] > [data-wink-attach] { translate: -4px 4px; }
+
+/* Keep the compact prompt and previews in place while Send sits beside the paperclip. */
+button[data-chat-composer-transition-actions] {
+  translate: 0 36px;
+  z-index: 1;
+}
+
+[data-chat-composer-surface]:has(.text-placeholder)
+  :is(button[data-chat-composer-transition-actions], button[type="submit"]):disabled:not([aria-busy="true"]) {
+  visibility: hidden;
+}
+
 [data-composer-command-drawer][data-mentions-open] > :not([data-wink-mentions]),
 [data-composer-item-id^="project:"],
 [data-composer-item-id^="model:"],
@@ -6,6 +35,9 @@
 [data-composer-mention-chip][aria-label*="\2063@"] svg {
   display: none !important;
 }
+
+/* The page's Remove button covers the middle of a small picture on a phone. In the corner it leaves the middle to the tap. */
+[data-chat-composer-expanded-image] > span:last-child { top: 0; right: 0; }
 
 [data-wink-mentions]:not(:empty) {
   max-height: min(20rem, 40vh);

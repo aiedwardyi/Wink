@@ -38,8 +38,16 @@ describe("first-chat boot keeps off-screen panels out of the initial module grap
     const warmed = app.match(/useEffect\(\(\) => \{\s*if \(state\.hydrated\) return warmViews\(\[([^\]]*)\], \[([^\]]*)\]\);\s*\}, \[state\.hydrated\]\);/)?.slice(1).map((list) => list.split(", "));
     expect(warmed).toEqual([
       ["SettingsPanel.preload", "SettingsModal.preload"],
-      ["CreateBotSheet.preload", "ShowPane.preload", "warmCallSlots", "warmCallViews", "RoomDetailsPanel.preload"],
+      ["CreateBotSheet.preload", "ShowPane.preload", "warmCallSlots", "warmCallViews", "RoomDetailsPanel.preload", "...desktopPaneLoads()"],
     ]);
+  });
+
+  it("uses preloaded components on the first Code and Folders render", () => {
+    const pane = readFileSync(join(here, "components/ShowPane.tsx"), "utf8");
+    expect(pane).toMatch(/const CodePane = newChat \? lazyView\(/);
+    expect(pane).toMatch(/const FoldersSlot = lazyView\(/);
+    expect(app).toContain("m.preloadFolders()");
+    expect(app).toContain("m.preloadCode()");
   });
 
   it("fetches app settings on desktop before boot API calls can hold every connection", () => {

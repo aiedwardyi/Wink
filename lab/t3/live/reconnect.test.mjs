@@ -8,6 +8,15 @@ const limits = { timeout: 120000 };
 const texts = bot => bot.messages.filter(row => row.kind === "text").map(row => [row.role, row.text]);
 const ok = result => { assert.equal(result.status, 200, JSON.stringify(result.body)); return result.body; };
 
+test("a message reaching the PC after its Stop never starts", limits, async t => {
+  const chat = await openFixture(t);
+  await chat.follow("one");
+  const sendId = "waiting-chat-line-1";
+  ok(await chat.request("DELETE", "bots/one/queue/" + sendId, {}));
+  assert.equal(ok(await chat.send("one", "late", { sendId })).cancelled, true);
+  assert.deepEqual(await chat.starts(), []);
+});
+
 test("an idle chat whose connection dropped answers the next send on either model", limits, async t => {
   const chat = await openFixture(t);
   for (const id of ["one", "two"]) {

@@ -62,7 +62,6 @@ function open(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id);
     CREATE INDEX IF NOT EXISTS messages_thread_at ON messages(thread_id, at);
     CREATE INDEX IF NOT EXISTS messages_options ON messages(thread_id) WHERE kind = 'options';
-    CREATE INDEX IF NOT EXISTS messages_secret ON messages(thread_id) WHERE kind = 'secret';
     CREATE INDEX IF NOT EXISTS messages_handed ON messages(thread_id) WHERE json_extract(json, '$.comm.read.state') = 'handed';
     CREATE INDEX IF NOT EXISTS messages_parent ON messages(thread_id, json_extract(json, '$.parentId'));
     CREATE INDEX IF NOT EXISTS messages_bot_text_at ON messages(at) WHERE role = 'bot' AND kind = 'text';
@@ -299,8 +298,15 @@ function importLegacy(threadId: string, legacyFile: string, mode: "read" | "appe
       messages = raw.messages;
       activeLeafId = raw.activeLeafId ?? null;
     }
+    if (activeLeafId !== null && typeof activeLeafId !== "string") throw new Error("Invalid chat history.");
+    messages = messages.map((row) => {
+      if (typeof row?.id !== "string" || !Number.isFinite(row.at) || typeof row.role !== "string" ||
+          typeof row.kind !== "string" || (row.text != null && typeof row.text !== "string")) throw new Error("Invalid chat history.");
+      return redactToolMessage(row);
+    });
   } catch (error) {
-    if (mode === "append" && !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (mode === "append" && (code === "EBUSY" || code === "EPERM" || code === "EACCES")) {
       throw new Error("Could not read chat history.", { cause: error });
     }
     return { messages: [], activeLeafId: null };
@@ -308,7 +314,6 @@ function importLegacy(threadId: string, legacyFile: string, mode: "read" | "appe
   const insert = db().prepare(
     "INSERT OR REPLACE INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)",
   );
-  messages = messages.map(redactToolMessage);
   db().exec("BEGIN");
   try {
     for (const message of messages) {
@@ -478,6 +483,27 @@ export function linkRows(threadId: string): Array<{ id: string; role: string; te
   return rows.map(({ textJson, ...row }) => ({ ...row, text: JSON.parse(textJson) }));
 }
 
+/** Candidate prompt versions in the same insertion order as readThread. */
+export function userVersionRows(threadId: string): Array<{ id: string; parentId: string | null }> {
+  // MIN reads the group key from the index. A bare expression also fetches each group's JSON in SQLite.
+  // IS includes edits of the root prompt. A missing legacy parent follows the preceding row.
+  // SAFETY: id is TEXT and parentId is the indexed string or null.
+  return db().prepare(`
+    WITH parents AS (
+      SELECT min(json_extract(json, '$.parentId')) AS parentId
+      FROM messages INDEXED BY messages_parent
+      WHERE thread_id = ? GROUP BY json_extract(json, '$.parentId') HAVING count(*) > 1
+    )
+    SELECT m.id, parents.parentId FROM parents
+    CROSS JOIN messages AS m INDEXED BY messages_parent
+    WHERE m.thread_id = ? AND json_extract(m.json, '$.parentId') IS parents.parentId
+      AND m.role = 'user' AND m.kind = 'text'
+      AND (parents.parentId IS NOT NULL OR json_type(m.json, '$.parentId') IS NOT NULL
+        OR m.rowid = (SELECT min(rowid) FROM messages WHERE thread_id = m.thread_id))
+    ORDER BY m.rowid
+  `).all(threadId, threadId) as Array<{ id: string; parentId: string | null }>;
+}
+
 /** One stored row by key, without loading its thread. */
 export function readMessage(threadId: string, id: string): Message | undefined {
   // SAFETY: This projection selects the stored message JSON.
@@ -593,6 +619,58 @@ export function chainLegacyRows(messages: Message[], previous: string | null | u
     if (message.parentId === undefined && previous !== undefined && !roots?.has(message.id)) message.parentId = previous;
     previous = message.id;
   }
+}
+
+/** A window on one saved branch. The step index marks every break in storage order,
+ * so even a far jump skips the intervening messages and does not cross a fork. */
+export function historyWindow(threadId: string, last: string, target: string, before: number, after: number,
+  visible: (row: Message) => boolean) {
+  const database = db();
+  const at = rowCursor(threadId, target);
+  let end = rowCursor(threadId, last);
+  if (at === undefined || end === undefined) return;
+  const boundary = database.prepare(`
+    SELECT s.position, json_extract(m.json, '$.parentId') AS parent
+    FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id
+    WHERE s.thread_id = ? AND s.position <= ? AND json_type(m.json, '$.parentId') IS NOT NULL
+      AND json_extract(m.json, '$.parentId') IS NOT
+        (SELECT id FROM messages WHERE thread_id = s.thread_id AND rowid < s.position ORDER BY rowid DESC LIMIT 1)
+    ORDER BY s.position DESC LIMIT 1`);
+  const spans: { start: number; end: number }[] = [];
+  const seen = new Set<number>();
+  while (end !== undefined && !seen.has(end)) {
+    seen.add(end);
+    // SAFETY: The query returns the integer row position and the stored parent id or null.
+    const step = boundary.get(threadId, end) as { position: number; parent: string | null } | undefined;
+    spans.push({ start: step?.position ?? 1, end });
+    end = step?.parent ? rowCursor(threadId, step.parent) : undefined;
+  }
+  const index = spans.findIndex(span => span.start <= at && at <= span.end);
+  if (index < 0) return;
+  const rows: { row: Message; position: number }[] = [];
+  const collect = (back: boolean, count: number) => {
+    const select = database.prepare(`SELECT rowid AS position, json FROM messages INDEXED BY messages_thread
+      WHERE thread_id = ? AND rowid BETWEEN ? AND ? AND kind IN ('text', 'screen')
+      ORDER BY rowid ${back ? "DESC" : "ASC"}`);
+    for (let i = index; count && spans[i]; i += back ? 1 : -1) {
+      const span = spans[i];
+      const lo = !back && i === index ? at : span.start;
+      const hi = back && i === index ? at - 1 : span.end;
+      // SAFETY: The projection selects the integer rowid and the stored message JSON.
+      for (const item of select.iterate(threadId, lo, hi) as Iterable<{ position: number; json: string }>) {
+        const row = rowToMessage(item);
+        if (!visible(row)) continue;
+        rows.push({ row, position: item.position - 1 });
+        if (!--count) break;
+      }
+    }
+  };
+  collect(true, before + 1);
+  const more = rows.length > before;
+  if (more) rows.pop();
+  rows.reverse();
+  collect(false, after);
+  return { rows, more };
 }
 
 /** The rows around a jump target, or null if it is missing. */
@@ -737,6 +815,24 @@ export function firstBotReplyAt(): number | null {
   // SAFETY: This SELECT list is one MIN over an INTEGER column.
   const row = db().prepare("SELECT MIN(at) AS at FROM messages WHERE role = 'bot' AND kind = 'text'").get() as { at: number | null } | undefined;
   return row?.at ?? null;
+}
+
+/** The last name each former speaker used in this chat. Only their names need a table read. */
+export function formerSpeakers(threadId: string, known: ReadonlySet<string>): Array<{ id: string; name: string }> {
+  const database = db();
+  const replies = "FROM messages INDEXED BY messages_bot_engine WHERE thread_id = ? AND role = 'bot' AND kind = 'text'";
+  const speakers = database.prepare(`SELECT DISTINCT json_extract(json, '$.from.botId') AS id ${replies}`).all(threadId);
+  const lookup = database.prepare(
+    "SELECT json_extract(json, '$.from.name') AS name FROM messages WHERE rowid = " +
+      `(SELECT MAX(rowid) ${replies} AND json_extract(json, '$.from.botId') = ?)`,
+  );
+  const former = [];
+  for (const { id } of speakers) {
+    if (typeof id !== "string" || !id || known.has(id)) continue;
+    const name = lookup.get(threadId, id)?.name;
+    if (typeof name === "string" && name) former.push({ id, name });
+  }
+  return former;
 }
 
 /** Bot text replies grouped by thread, room speaker and engine tag, all time. */

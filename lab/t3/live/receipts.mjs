@@ -193,5 +193,10 @@ export function createReceipts({ root, select, dataDir = scratch }) {
     closed = true;
   }
 
-  return { reserve, accept, release, accepted, hasBinding, pending, close };
+  function editReceipt(threadId, messageId) {
+    ready();
+    const row = db.prepare("SELECT payload, binding FROM receipts WHERE threadId = ? AND messageId = ?").get(threadId, messageId);
+    return row && { text: JSON.parse(row.payload).text, native: JSON.parse(row.binding)?.t3MessageId };
+  }
+  return { reserve, accept, release, accepted, hasBinding, pending, editReceipt, close };
 }

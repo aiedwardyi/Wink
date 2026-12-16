@@ -33,9 +33,16 @@ export function warmViews(settings: Load[], views: Load[], extras = EXTRAS): () 
   let cancelled = false;
   const next = (index: number) => {
     if (cancelled || index >= loads.length) return;
-    const run = () => {
+    const run = (deadline?: IdleDeadline) => {
       idle = undefined;
       timer = 0;
+      if (cancelled) return;
+      // A timeout can fire mid-keystroke. Wait for a real gap before starting another load.
+      const { scheduling } = navigator as Navigator & { scheduling?: { isInputPending?(options: { includeContinuous: boolean }): boolean } };
+      if (deadline && (deadline.timeRemaining() < 8 || scheduling?.isInputPending?.({ includeContinuous: true }))) {
+        next(index);
+        return;
+      }
       void loads[index]!().catch(() => {}).finally(() => next(index + 1));
     };
     idle = window.requestIdleCallback?.(run, { timeout: 2000 });

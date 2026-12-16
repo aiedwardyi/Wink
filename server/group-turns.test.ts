@@ -4,13 +4,17 @@ import { Socket } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import ts from "typescript";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { composeMessage, pasteAttachment } from "../src/lib/composer-attachments.ts";
-import { TurnRegistry } from "./turn-registry.ts";
+import { rootForStart } from "./comms-root.ts";
+import { _resetPending, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn } from "./delegations.ts";
+import { createInternalRoutes } from "./internal-routes.ts";
+import { TurnRegistry, turnRegistry } from "./turn-registry.ts";
 import { groupMentionTargets, groupPostChain } from "./group-mentions.ts";
 import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes } from "./group-routes.ts";
+import { messageDatabase } from "./message-db.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { mentionedBots, roomResponders, Store, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 import { owedRoomResponders, packetAfterInterruption, roomRepliers, TaskResumeScheduler } from "./task-recovery-flush.ts";
@@ -65,6 +69,33 @@ it("keeps a stopped sender out but lets a fresh unattended turn wake the bot onc
   mention();
   mention();
   expect(enqueueDrainedRoomTurn).toHaveBeenCalledExactlyOnceWith(ray.id, group.threadId, expect.objectContaining({ unattended: true, hop: 1 }));
+});
+
+it("routes live mentions without reading group history and looks up only missing speakers", () => {
+  reply(ray, "here");
+  reply({ ...zed, id: "gone", name: "Old name" }, "earlier");
+  reply({ ...zed, id: "gone", name: "Former member" }, "later");
+  const cold = new Store(() => kai.modelSelection);
+  const targets = (text: string) => [...groupMentionTargets(cold, group, group.threadId, kai.id, text, {
+    ...groupPostChain(undefined, group), depth: 0, limit: 1, readOnly: false, stopped: () => false,
+  })].map(({ id }) => id);
+  const prepare = vi.spyOn(messageDatabase(), "prepare");
+  try {
+    expect(targets(`@${ray.name} review this`)).toEqual([ray.id]);
+    expect(targets("@everyone")).toEqual([ray.id, zed.id]);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(targets("@Old name")).toEqual([]);
+    expect(targets("@Former member")).toEqual([]);
+    expect(cold.loaded(group.threadId)).toBe(false);
+    const [speakers] = prepare.mock.calls.find(([sql]) => sql.includes("messages_bot_engine"))!;
+    const db = messageDatabase();
+    const json = db.prepare("SELECT cid FROM pragma_table_info('messages') WHERE name = 'json'").get()!.cid;
+    expect(db.prepare("EXPLAIN " + speakers).all(group.threadId)).not.toContainEqual(expect.objectContaining({ opcode: "Column", p2: json }));
+  } finally {
+    prepare.mockRestore();
+  }
+  expect(cold.messagesFor(group.threadId).filter((m) => m.kind === "activity").map((m) => m.tool?.name))
+    .toEqual(["error: Former member wasn't asked: the bot is unavailable in this group."]);
 });
 
 it("reports a repeated handoff and a missing teammate, and permits a fresh turn to hand off again", () => {
@@ -130,6 +161,138 @@ const groupTurn = (overrides: Record<string, unknown> = {}) => {
   };
   return { start, ran };
 };
+
+describe("one answer per member for the same group message", () => {
+  afterEach(_resetPending);
+
+  const ask = async (from: BotRecord, to: BotRecord, askBotAndWait: () => Promise<{ replied: boolean; text: string }>, fromThreadId = group.threadId) => {
+    const bus = { store, broadcast: vi.fn() };
+    const routes = createInternalRoutes({
+      store, commsBus: bus, approvalBus: bus, readOnlyTurn: () => false, askBotAndWait,
+      connectorThread: (botId: string, threadId: string) => store.conversationForBot(botId, threadId),
+    } as unknown as Parameters<typeof createInternalRoutes>[0]);
+    const req = new IncomingMessage(new Socket());
+    const res = new ServerResponse(req);
+    const end = vi.spyOn(res, "end").mockReturnValue(res);
+    const pending = routes.askBot(req, res);
+    req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId, toBotId: to.id, message: "Your word?" }));
+    req.emit("end");
+    await pending;
+    return JSON.parse(String(end.mock.calls[0]![0]));
+  };
+
+  async function round(members: BotRecord[], script: (bot: BotRecord) => Promise<void>) {
+    store.patchGroup(group.id, { memberIds: members.map((bot) => bot.id), defaultResponder: { kind: "everyone" } });
+    const failures: unknown[] = [];
+    const runGroupMemberTurn = load("runGroupMemberTurn", {
+      store, hostedTurnRefused: () => false, botHasActiveTurn: () => false, tryClaimTurnStart: () => true,
+      takeStartingHold: () => () => {}, turnStartClaims: new Map(), continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(),
+      runClaimedGroupMemberTurn: async (_id: string, threadId: string, botId: string, depth: number, spoken: Set<string>,
+        _card: unknown, _error: unknown, _cancelled: unknown, _release: unknown, instructionId: string) => {
+        const bot = store.bot(botId)!;
+        spoken.add(botId);
+        const turnId = instructionId + botId;
+        turnRegistry.start(turnId, { botId, threadId, owner: "room", depth, rootId: rootForStart(threadId, { kind: "human", messageKey: instructionId }),
+          roomMentionChain: { spoken, notices: new Set(), readOnly: false, instructionId } });
+        try {
+          await script(bot);
+          store.appendMessage(threadId, { role: "bot", kind: "text", text: "direct " + bot.name, turnLineId: instructionId, turnEnd: true,
+            from: { botId, name: bot.name, color: bot.color } });
+        } catch (error) {
+          failures.push(error);
+        } finally {
+          turnRegistry.settle(turnId);
+        }
+        return true;
+      },
+    });
+    const { start, ran } = groupTurn({
+      runGroupMemberTurn,
+      seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }),
+      beginGroupTurnOperation: (_group: string, _thread: string, instructionId: string) => ({ cancelled: false, instructionId }),
+    });
+    const mark = store.rowMark(group.threadId);
+    await ran(() => start(group.id, "One word each"));
+    expect(failures).toEqual([]);
+    return store.rowsSince(group.threadId, mark).filter((row) => row.role === "bot" && row.kind === "text").map((row) => row.text);
+  }
+
+  it("counts the second bot's saved answer even with another user line waiting", async () => {
+    const lines = await round([kai, ray], async (bot) => {
+      if (bot.id === kai.id) await ask(bot, ray, async () => {
+        store.appendMessage(group.threadId, { role: "user", kind: "text", text: "Next question" });
+        return { replied: true, text: "BLUE" };
+      });
+    });
+    expect(lines).toEqual(["BLUE", "direct " + kai.name]);
+    expect(await round([kai, ray], async () => {})).toEqual(["direct " + kai.name, "direct " + ray.name]);
+  });
+
+  it("reuses an earlier direct answer and still lets the third member speak", async () => {
+    const run = vi.fn(async () => ({ replied: true, text: "duplicate" }));
+    const lines = await round([kai, ray, zed], async (bot) => {
+      if (bot.id === ray.id) expect(await ask(bot, kai, run)).toMatchObject({ text: "direct " + kai.name, replied: true, shown: true });
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(lines).toEqual([kai, ray, zed].map((bot) => "direct " + bot.name));
+  });
+
+  async function queuedAsk() {
+    let pending = "";
+    const lines = await round([kai, ray], async (bot) => {
+      if (bot.id === kai.id) {
+        store.patchBot(ray.id, { busy: true });
+        try {
+          pending = (await ask(bot, ray, async () => ({ replied: true, text: "unexpected" }))).taskId;
+        } finally {
+          store.patchBot(ray.id, { busy: false });
+        }
+      }
+    });
+    expect(lines).toEqual(["direct " + kai.name, "direct " + ray.name]);
+    expect(pending).toBeTruthy();
+    return pending;
+  }
+
+  it("reuses a direct answer when a queued question is ready to run", async () => {
+    const pending = await queuedAsk();
+    const run = vi.fn();
+    const bus = { store, broadcast: vi.fn() };
+    drainWaitingOn(bus, bus, run);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(run).not.toHaveBeenCalled();
+    expect(findDelegationReceipt(pending)).toMatchObject({ status: "done", result: "direct " + ray.name });
+  });
+
+  it("keeps a saved direct answer when a delayed peer reply arrives", async () => {
+    const pending = await queuedAsk();
+    finishDelegatedTurn({ store, broadcast: vi.fn() }, { taskId: pending, toBotId: ray.id, sourceBotId: kai.id, sourceThreadId: group.threadId, ask: true }, true, "late answer");
+    expect(store.messagesFor(group.threadId).filter((row) => row.role === "bot" && row.kind === "text")).toHaveLength(2);
+  });
+
+  it("leaves separate questions in a private chat alone", async () => {
+    const threadId = kai.threadId;
+    const rootId = rootForStart(threadId, { kind: "human", messageKey: "private" });
+    turnRegistry.start("private", { botId: kai.id, threadId, owner: "user", depth: 0, rootId });
+    try {
+      for (const text of ["first", "second"]) {
+        expect(await ask(kai, ray, async () => ({ replied: true, text }), threadId)).toMatchObject({ text, replied: true });
+      }
+    } finally {
+      turnRegistry.settle("private");
+    }
+  });
+
+  it("lets two members share one peer answer and leaves an unanswered member eligible", async () => {
+    const run = vi.fn(async () => ({ replied: true, text: "GOLD" }));
+    const lines = await round([kai, ray, zed], async (bot) => {
+      if (bot.id === kai.id) await ask(bot, ray, async () => ({ replied: false, text: "no answer" }));
+      if (bot.id !== zed.id) await ask(bot, zed, run);
+    });
+    expect(lines).toEqual(["GOLD", "direct " + kai.name, "direct " + ray.name]);
+    expect(run).toHaveBeenCalledOnce();
+  });
+});
 
 describe("a reply to a member's line", () => {
   const archivedLine = (name: string) => `${name} is archived and can't respond`;

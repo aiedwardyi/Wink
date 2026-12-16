@@ -11,6 +11,7 @@ import {
   applySyncedRows,
   closeMessageDb,
   deleteThread,
+  firstSecretOnPath,
   insertMessage,
   messageDatabase,
   notesBack,
@@ -47,6 +48,15 @@ describe("message-db", () => {
     closeMessageDb();
     removeTestData(DATA_DIR);
     mkdirSync(DATA_DIR, { recursive: true });
+  });
+
+  it("opens a pre-update database without building an index for key cards", () => {
+    insertMessage("call", msg("card", "", { role: "bot", kind: "secret" }));
+    messageDatabase().exec("DROP INDEX IF EXISTS messages_secret");
+    closeMessageDb();
+
+    expect(firstSecretOnPath("call", "card", () => true)?.id).toBe("card");
+    expect(messageDatabase().prepare("SELECT name FROM sqlite_schema WHERE name = 'messages_secret'").get()).toBeUndefined();
   });
 
   it("persists inserts, updates, and the active leaf across a reopen", () => {

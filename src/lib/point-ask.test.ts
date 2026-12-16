@@ -1,6 +1,37 @@
 // @vitest-environment happy-dom
 import { expect, it, vi } from "vitest";
-import { sendWindow } from "./point-ask";
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { activeLocale, applyLocale } from "./i18n";
+import { sendWindow, usePointAsk } from "./point-ask";
+
+it("updates the picker and the failure banner when the app language changes in an open chat", () => {
+  const locale = activeLocale();
+  const onPointAsk = vi.fn<NonNullable<NonNullable<Window["ogb"]>["onPointAsk"]>>(() => () => {});
+  const dispatch = vi.fn();
+  const root = createRoot(document.createElement("div"));
+  function Chat() {
+    usePointAsk({ id: "b", threadId: "one", name: "봇" }, dispatch);
+    return null;
+  }
+  try {
+    vi.stubGlobal("ogb", { platform: "win32", onPointAsk });
+    applyLocale("en");
+    flushSync(() => root.render(createElement(Chat)));
+    expect(onPointAsk.mock.calls[0][0]).toMatchObject({ placeholder: "Message 봇" });
+    applyLocale("ko");
+    flushSync(() => root.render(createElement(Chat)));
+    const [labels, send] = onPointAsk.mock.calls[1];
+    expect(labels).toMatchObject({ title: "봇에게 질문하기", placeholder: "봇에게 메시지 보내기" });
+    send(null);
+    expect(dispatch).toHaveBeenCalledWith({ type: "error", message: "창을 보내지 못했어요. 열려 있는 채팅을 확인하고 다시 시도하세요." });
+  } finally {
+    root.unmount();
+    applyLocale(locale);
+    vi.unstubAllGlobals();
+  }
+});
 
 const picture = new File(["png"], "window.png", { type: "image/png" });
 

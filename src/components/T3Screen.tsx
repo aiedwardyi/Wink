@@ -1,5 +1,7 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { usageAccount } from "@/lib/accounts";
+import { request } from "@/lib/api-request";
+import { BOTTOM_FOLLOW_THRESHOLD } from "@/lib/bottom-follow";
 import { syncChatLanguage } from "@/lib/chat-language";
 import { useChatResult } from "@/lib/chat-result";
 import { useI18n } from "@/lib/i18n";
@@ -28,9 +30,12 @@ import { ChatFrameRing } from "./ChatFrameRing";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { ChatAgenticMode, ChatUsage, ChatView } from "./ChatView";
 import { reconnecting } from "@/state/waiting-sends";
+import { forgetPictures } from "@/lib/waiting-pictures";
+import { useReconnectGrace } from "./ReconnectingCue";
+import { botDraftId, getDraftAttachments, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
 import { ChatUnavailable } from "./HelperChat";
 import { T3StartScreen } from "./T3StartScreen";
-import { ScreenComposer, takeTypedLine } from "./ScreenComposer";
+import { hasRichDraft, ScreenComposer, takeTypedLine } from "./ScreenComposer";
 import { MediaViewer } from "./MediaViewer";
 import { ModelPicker } from "./ModelPicker";
 import { PromptBanner } from "./PromptBanner";
@@ -89,6 +94,12 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   const resumeTyping = useRef(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  useLayoutEffect(() => {
+    if (!doc) return;
+    const reload = () => setRetry(n => n + 1);
+    doc.addEventListener("wink:rewind", reload);
+    return () => doc.removeEventListener("wink:rewind", reload);
+  }, [doc]);
   const skin = useSkin();
   const { state } = useStore();
   const steps = showToolCallsEnabled(state.config) || isTerminalToolSkin(skin);
@@ -123,6 +134,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (refused.current && screen) return;
     setFailed(value === undefined);
     if (!failed && value && value.url === screen?.url) return;
+    // A rewind replaces the frame within this same chat. Keep edits made while the new page was opening.
+    if (doc && screen && value?.url !== screen.url) takeTypedLine(doc, bot);
     setDoc(undefined);
     setReady(false);
     setScreen(value);
@@ -172,7 +185,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [doc, screen, messages]);
 
   useLayoutEffect(() => {
-    if (!doc) return;
+    if (!doc || ready) return;
+    const current = saved.current;
     const observer = new MutationObserver(check);
     // A valid shell can fire load even when the entry module failed.
     const timeout = window.setTimeout(() => {
@@ -184,33 +198,62 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
       // A message can paint before the editor. Keep the focused box until its replacement exists.
       const typing = !!saved.current?.querySelector("[data-orbit-composer]:focus");
       if (doc?.querySelector('[data-testid="composer-editor"], [role="alert"]') || (!typing && doc?.querySelector("[data-message-role]"))) {
-        resumeTyping.current = typing;
         window.clearTimeout(timeout);
         observer.disconnect();
+        // Let the reader finish in the saved transcript. The new timeline
+        // opens at the bottom and cannot inherit an open menu or selection.
+        if (current) {
+          if (document.querySelector("[data-message-menu], [data-selection-menu]")) {
+            observer.observe(document.body, { childList: true, subtree: true, attributes: true,
+              attributeFilter: ["data-message-menu", "data-selection-menu"] });
+            return true;
+          }
+          const selection = document.getSelection();
+          if (selection && !selection.isCollapsed && current.contains(selection.anchorNode)) return true;
+          const list = current.querySelector<HTMLElement>("[data-orbit-transcript]");
+          if (list && list.scrollHeight - list.scrollTop - list.clientHeight >= BOTTOM_FOLLOW_THRESHOLD) return true;
+        }
+        resumeTyping.current = typing;
         setReady(true);
         return true;
       }
       return false;
     }
     observer.observe(doc.body, { subtree: true, childList: true });
+    current?.addEventListener("scroll", check, true);
+    if (current) document.addEventListener("selectionchange", check);
     check();
     return () => {
+      current?.removeEventListener("scroll", check, true);
+      document.removeEventListener("selectionchange", check);
       window.clearTimeout(timeout);
       observer.disconnect();
     };
-  }, [doc]);
+  }, [active, doc, ready]);
 
   useEffect(() => {
     if (ready || failed || screen === null) loaded(bot.threadId);
   }, [bot.threadId, failed, loaded, ready, screen]);
 
   const offline = reconnecting(state);
+  const expired = useReconnectGrace(offline) && !(doc && hasRichDraft(doc));
   const waiting = state.acceptedSends[bot.threadId]?.some(send => send.waiting);
-  const shown = active && ready && !offline && !waiting;
+  // The embedded editor cannot retry a refused upload from the local outbox.
+  const draftId = botDraftId(bot.id, bot.threadId);
+  const [restores, setRestores] = useState(0);
+  useLayoutEffect(() => subscribeToDraftRestores(draftId, () => setRestores(n => n + 1)), [draftId]);
+  const failedSends = useFailedComposerSends(draftId, bot.messages, forgetPictures);
+  const returnedPicture = useMemo(() => getDraftAttachments(localStorage, draftId).some(a => a.kind === "upload" && a.localPicture),
+    [draftId, waiting, failedSends, restores]);
+  const shown = active && ready && !expired && !waiting && !returnedPicture && !failedSends.some(send => send.savedPictures);
+  useEffect(() => {
+    if (!shown || !bot.hasMore) return;
+    void request(`/api/t3/bots/${bot.id}/prewarm?history=${encodeURIComponent(bot.threadId)}`, { method: "POST" }).catch(() => {});
+  }, [shown, bot.hasMore, bot.id, bot.threadId]);
   const wasOffline = useRef(offline);
   useEffect(() => {
-    if (doc && offline && active) takeTypedLine(doc, bot);
-  }, [doc, offline, active, bot.id, bot.threadId]);
+    if (doc && expired && active) takeTypedLine(doc, bot);
+  }, [doc, expired, active, bot.id, bot.threadId]);
   useEffect(() => {
     if (wasOffline.current && state.connected && (!screen || failed)) setRetry(n => n + 1);
     wasOffline.current = offline;
@@ -261,7 +304,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     {shown && isTerminalSkin(skin) && <div className="col-start-1 row-start-4 min-w-0">
       <TermStatusLine bot={bot} engine={accounts[0]} hidden={props.hidden} cwd={bot.tasks?.find(task => task.threadId === bot.threadId)?.cwd} />
     </div>}
-    {doc && screen && shown && <ScreenComposer doc={doc} bot={bot} url={screen.url} />}
+    {doc && screen && shown && <ScreenComposer key={restores} doc={doc} bot={bot} url={screen.url} />}
     {shown && doc && <EngineLogos doc={doc} engine={accounts[0]?.driverKind} />}
     {shown && !props.hidden && doc && screen && <ChatFrameMenu bot={bot} doc={doc} screenThreadId={screen.threadId} />}
     {shown && doc && screen && !props.hidden && <ScreenTurnRail doc={doc} bot={bot} threadId={screen.threadId} />}

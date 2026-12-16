@@ -1239,6 +1239,15 @@ export class Store {
     );
   }
 
+  /** The next user message may already be in the room when this answer lands. */
+  groupAnswer(threadId: string, turnLineId: string, botId: string): Message | undefined {
+    const row = this.findLast(threadId, (m) => m.id === turnLineId || (
+      m.turnLineId === turnLineId && m.from?.botId === botId && m.role === "bot" && m.kind === "text" &&
+      m.turnEnd === true && !m.askEnd && !m.stopped && !m.quick && !m.queued && !m.summarized && !!m.text?.trim()
+    ));
+    return row?.id === turnLineId ? undefined : row;
+  }
+
   createGroup(
     name: string,
     memberIds: string[],
@@ -1551,6 +1560,20 @@ export class Store {
     return this.thread(threadId).messages as Message[];
   }
 
+  /** Only sibling user prompts can have version arrows. A cold chat stays on disk. */
+  messageVersions(threadId: string): Map<string | null | undefined, string[]> {
+    const versions = new Map<string | null | undefined, string[]>();
+    const cached = this.threads.peek(threadId);
+    const rows = cached ? cached.messages.filter(row => row.role === "user" && row.kind === "text") : mdb.userVersionRows(threadId);
+    for (const { id, parentId } of rows) {
+      const ids = versions.get(parentId);
+      if (ids) ids.push(id);
+      else versions.set(parentId, [id]);
+    }
+    for (const [parent, ids] of versions) if (ids.length < 2) versions.delete(parent);
+    return versions;
+  }
+
   /** One row by id: the cached copy when the thread is loaded, else a key read. */
   row(threadId: string, messageId: string): Message | undefined {
     const t = this.threads.peek(threadId);
@@ -1680,8 +1703,9 @@ export class Store {
 
   ensureSecretCard(threadId: string, matches: (row: Message) => boolean, create: () => SecretRequestCardData): Message {
     const card = () => ({ role: "bot", kind: "secret", secret: create() } as const);
+    const held = this.heldPaths.get(threadId)?.();
     const cached = this.threads.peek(threadId);
-    if (cached?.messages.length) return this.activePath(threadId).find(matches) ?? this.appendMessage(threadId, card());
+    if (held || cached?.messages.length) return (held ?? this.activePath(threadId)).find(matches) ?? this.appendMessage(threadId, card());
     const branch = this.foundOnDisk.get(threadId);
     const head = mdb.headForAppend(threadId, messagesFile(threadId), branch?.head);
     if (cached) {
@@ -1801,12 +1825,12 @@ export class Store {
 
   /** Fork the conversation: a new user message that replaces `sourceId`
    * (same parent, new text) and becomes the active leaf. */
-  branchMessage(threadId: string, sourceId: string, text: string): Message | null {
+  branchMessage(threadId: string, sourceId: string, text: string, id: string = newId()): Message | null {
     const t = this.thread(threadId);
     const source = t.messages.find((m) => m.id === sourceId);
     if (!source) return null;
     const full: Message = {
-      id: newId(),
+      id,
       at: Date.now(),
       role: "user",
       kind: "text",
@@ -1822,15 +1846,28 @@ export class Store {
     return full;
   }
 
-  private branchLeaf(t: ThreadState, messageId: string): string | null {
-    if (!t.messages.some((m) => m.id === messageId)) return null;
-    let cur = messageId;
-    for (;;) {
-      const children = t.messages.filter((m) => m.parentId === cur);
-      if (!children.length) break;
-      cur = children.reduce((a, b) => (b.at >= a.at ? b : a)).id;
+  private branchLeaf({ messages }: ThreadState, messageId: string): string | null {
+    // Most children immediately follow their parent. Index just the other edges, including out-of-order syncs.
+    const forks = new Map<string, number>();
+    let index = -1;
+    for (let i = 0; i < messages.length; i++) {
+      const { id, parentId, at } = messages[i]!;
+      if (id === messageId) index = i;
+      if (!parentId || messages[i - 1]?.id === parentId) continue;
+      const best = forks.get(parentId);
+      if (best === undefined || at >= messages[best]!.at) forks.set(parentId, i);
     }
-    return cur;
+    if (index < 0) return null;
+    for (let left = messages.length; left > 0; left--) {
+      const id = messages[index]!.id;
+      const next = messages[index + 1];
+      const fork = forks.get(id);
+      if (next?.parentId === id && (fork === undefined || next.at > messages[fork]!.at ||
+          (next.at === messages[fork]!.at && index + 1 > fork))) index++;
+      else if (fork !== undefined) index = fork;
+      else return id;
+    }
+    return null;
   }
 
   branchPath(threadId: string, messageId: string): Message[] {
@@ -1841,10 +1878,37 @@ export class Store {
   /** Point the visible conversation at the branch containing `messageId`,
    * descending to that branch's most recently active leaf. */
   setActiveLeaf(threadId: string, messageId: string): string | null {
-    const t = this.thread(threadId);
-    const cur = this.branchLeaf(t, messageId);
+    const t = this.threads.get(threadId);
+    let cur: string | null = t ? this.branchLeaf(t, messageId) : messageId;
     if (!cur) return null;
-    t.activeLeafId = cur;
+    if (t) t.activeLeafId = cur;
+    else {
+      if (!mdb.lastCursor(threadId) && existsSync(messagesFile(threadId))) mdb.readThread(threadId, messagesFile(threadId));
+      let position: number | undefined = mdb.rowCursor(threadId, cur);
+      if (position === undefined) return null;
+      const roots = this.foundOnDisk.get(threadId)?.roots;
+      // Only the very next row can inherit this parent. A synced root can disqualify that one candidate.
+      const child = mdb.messageDatabase().prepare(`
+        SELECT id, rowid AS pos, at, 0 AS flat FROM messages INDEXED BY messages_parent
+        WHERE thread_id = ?1 AND json_extract(json, '$.parentId') = ?2
+        UNION ALL
+        SELECT id, rowid AS pos, at, 1 AS flat FROM messages INDEXED BY messages_parent
+        WHERE thread_id = ?1 AND json_extract(json, '$.parentId') IS NULL
+          AND rowid = (SELECT rowid FROM messages WHERE thread_id = ?1 AND rowid > ?3 ORDER BY rowid LIMIT 1)
+          AND json_type(json, '$.parentId') IS NULL
+        ORDER BY at DESC, pos DESC LIMIT 2`);
+      const seen = new Set<string>();
+      for (;;) {
+        if (seen.has(cur)) return null;
+        seen.add(cur);
+        const candidates: ReturnType<typeof child.all> = child.all(threadId, cur, position);
+        const next = candidates.find(row => !row.flat || !roots?.has(String(row.id)));
+        if (!next) break;
+        cur = String(next.id);
+        position = Number(next.pos);
+      }
+      this.readOnDisk(threadId, cur);
+    }
     this.beforeWrite(threadId);
     this.persistThread(threadId, [{ kind: "head", value: cur }], () => mdb.setActiveLeaf(threadId, cur));
     this.emit({ type: "thread", threadId, activeLeafId: cur });

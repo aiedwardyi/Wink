@@ -35,6 +35,7 @@ export type FileAttachment = {
 
 /** A file still on its way to the PC. Send waits until it becomes a file chip. */
 export type UploadAttachment = {
+  localPicture?: { key: string; index: number };
   kind: "upload";
   id: string;
   uploadId?: string;

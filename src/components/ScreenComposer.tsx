@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useState } from "react";
+import { useEffectEvent, useId, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
-import { File } from "lucide-react";
+import { File, Paperclip } from "lucide-react";
 import { pickedMention, sectionPeers } from "../../shared/chat-mentions";
 import { request } from "@/lib/api-request";
 import { screenRowDrop } from "@/lib/folder-row-drop";
-import { appendPastedText, attachmentImageUrl, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
+import { appendPastedText, attachmentImageUrl, fitsOneSend, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
+import { reconnecting } from "@/state/waiting-sends";
 import { onUploadJobs, uploadJobs } from "@/lib/big-upload";
 import { useI18n } from "@/lib/i18n";
 import { botDraftId, discardReplyDraft, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, mentionPicks, replyDraft, restoreComposerDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
@@ -13,6 +14,8 @@ import { BotAvatar } from "./Avatar";
 import { quoteText } from "./ChatFrameActions";
 
 const editor = '[data-testid="composer-editor"]';
+const submit = '[data-chat-composer-form] button[type="submit"], button[data-chat-composer-transition-actions]';
+const filePicker = 'input[type="file"][multiple]';
 const picker = '[data-composer-item-id="slash:model"]';
 const originalHint = "Ask anything. @ files, $ skills, / commands";
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
@@ -32,17 +35,22 @@ export type Editor = HTMLElement & {
 
 const arrived = (bot: Bot, sendId?: string) => !!sendId && bot.messages.some(message => message.sendId === sendId);
 
-// Keep a half-typed line in reach when the saved chat takes over. Leave rich
-// drafts with their editor so a mention or picture never becomes plain text.
-export function takeTypedLine(doc: Document, bot: Bot) {
+export function hasRichDraft(doc: Document) {
+  return !!(doc.querySelector(editor)?.querySelector("[contenteditable=false], [data-composer-mention-chip]") ||
+    doc.querySelector("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]"));
+}
+
+// Only plain text can move to the saved chat without losing part of the draft.
+export function takeTypedLine(doc: Document, bot: Bot, send?: (text: string, draftId: string) => boolean) {
   const box = doc.querySelector<Editor>(editor);
   const input = box?.editor;
-  if (!box || !input || input.isEmpty || box.querySelector("[contenteditable=false]") ||
-      doc.querySelector("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]")) return;
+  if (!input || input.isEmpty || hasRichDraft(doc)) return;
   const id = botDraftId(bot.id, bot.threadId);
   const text = input.getText?.({ blockSeparator: "\n" });
   if (!text || storedDraft(id) || getDraftAttachments(localStorage, id).length) return;
-  if (input.commands.clearContent?.()) restoreComposerDraft(id, { text, attachments: [] });
+  if (send && (!text.trim() || !fitsOneSend(text))) return;
+  if (!input.commands.clearContent || (send && !send(text, id))) return;
+  if (input.commands.clearContent() && !send) restoreComposerDraft(id, { text, attachments: [] });
 }
 
 /** The first line of the message an unsent reply belongs to, as a quote above the reply. */
@@ -58,7 +66,7 @@ function previousDraft(bot: Bot) {
   const id = botDraftId(bot.id, threadId);
   const typed = storedDraft(id);
   if (getDraftAttachments(localStorage, id).length) return;
-  const unsent = failedComposerSends(id).filter(send => send.threadId === threadId && !arrived(bot, send.sendId));
+  const unsent = failedComposerSends(id).filter(send => !send.savedPictures && send.threadId === threadId && !arrived(bot, send.sendId));
   const text = [...unsent.map(send => send.text), arrived(bot, restoredSendId(id)) ? "" : replyQuote(bot) + typed]
     .filter(part => part.trim()).join("\n\n");
   if (!text) return;
@@ -190,9 +198,17 @@ function mentionAtCursor(doc: Document) {
   if (query != null) return { ...input, query };
 }
 
-function controls(doc: Document) {
+function controls(doc: Document, sendOffline: (event: Event, composing: boolean) => void) {
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
+  // The Enter which commits a syllable can arrive just after compositionend.
+  let composing = false;
+  let ended = 0;
+  doc.addEventListener("compositionstart", () => { composing = true; }, options);
+  doc.addEventListener("compositionend", () => {
+    composing = false;
+    ended = requestAnimationFrame(() => { ended = 0; });
+  }, options);
   function model(event: Event) {
     const input = cursor(doc);
     const token = input?.text.match(/\/[^\s/]*$/)?.[0];
@@ -203,19 +219,40 @@ function controls(doc: Document) {
     window.dispatchEvent(new Event("orbit:open-model-picker"));
   }
   doc.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.altKey && (event.target as Element).closest?.(editor) &&
+        !doc.querySelector("[data-composer-command-drawer]")) {
+      sendOffline(event, composing || !!ended || event.isComposing || event.keyCode === 229 || event.repeat);
+    }
     if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
         !["Tab", "Enter"].includes(event.key) || !(event.target as Element).closest?.(editor)) return;
     if (doc.querySelector(picker + '[aria-selected="true"]')) model(event);
   }, options);
   doc.addEventListener("click", event => {
     const target = event.target as Element;
+    if (target.closest?.(submit)) {
+      return sendOffline(event, composing);
+    }
     if (target.closest?.(picker)) return model(event);
     if (target.closest?.("[data-composer-mention-chip]")?.textContent?.includes("\u2063@")) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
   }, options);
-  return () => controller.abort();
+  return () => {
+    controller.abort();
+    cancelAnimationFrame(ended);
+  };
+}
+
+// The compact and expanded layouts share one file input. Its change handler
+// clears the selection and adds files just like a drop.
+function attachmentSlot(box: Editor | null) {
+  const form = box?.closest("form");
+  const input = form?.querySelector<HTMLInputElement>(filePicker);
+  if (!form || !input || input.disabled || box?.matches('[contenteditable="false"], :disabled, [readonly]')) return null;
+  const button = form.querySelector<HTMLButtonElement>("[data-chat-composer-footer] button[data-slot=button]:has(> .lucide-paperclip)");
+  if (button) return button.disabled ? null : button.parentElement;
+  return form.querySelector<HTMLElement>("[data-chat-composer-resting-controls]");
 }
 
 type Menu = { drawer: HTMLElement; query: string };
@@ -223,9 +260,40 @@ type Menu = { drawer: HTMLElement; query: string };
 export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url: string }) {
   const { t } = useI18n();
   const hint = t("composer.placeholderAt", { name: bot.name });
+  const attach = t("composer.attach");
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
   const [menu, setMenu] = useState<Menu>();
 
-  useLayoutEffect(() => controls(doc), [doc]);
+  const { state, dispatch } = useStore();
+  const offline = reconnecting(state);
+  const sendOffline = useEffectEvent((event: Event, composing: boolean) => {
+    if (!offline) return;
+    event.stopImmediatePropagation();
+    if (composing) return;
+    event.preventDefault();
+    takeTypedLine(doc, bot, (text, draftId) => {
+      let saved = true;
+      dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, keep: { draftId, text, onStorageFailure: () => { saved = false; } } });
+      return saved;
+    });
+  });
+  useLayoutEffect(() => controls(doc, sendOffline), [doc]);
+  // The page can disable Send when its own stream closes. During the grace
+  // period the window takes the click, even if that stream is already down.
+  useLayoutEffect(() => {
+    if (!offline) return;
+    const form = doc.querySelector("[data-chat-composer-form]");
+    if (!form) return;
+    function check() {
+      const button = doc.querySelector<HTMLButtonElement>(submit);
+      if (!button?.disabled || !doc.querySelector(editor)?.textContent?.trim()) return;
+      button.disabled = false;
+    }
+    const observer = new MutationObserver(check);
+    observer.observe(form, { subtree: true, childList: true, characterData: true, attributeFilter: ["disabled"] });
+    check();
+    return () => observer.disconnect();
+  }, [doc, offline]);
   useLayoutEffect(() => screenRowDrop(doc, bot.id, path => {
     const input = cursor(doc);
     if (!input) return;
@@ -240,6 +308,7 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
     function update() {
       const box = doc.querySelector<Editor>(editor);
       if (box) restore?.(box);
+      setSlot(attachmentSlot(box));
       const aria = box?.getAttribute("aria-placeholder");
       if (box && aria && aria !== hint && (aria === originalHint || aria === box.dataset.winkHint)) {
         box.dataset.winkHint = hint;
@@ -265,7 +334,7 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
       setMenu(current);
     }
     const observer = new MutationObserver(update);
-    observer.observe(doc.body, { childList: true, subtree: true, characterData: true, attributeFilter: ["aria-placeholder"] });
+    observer.observe(doc.body, { childList: true, subtree: true, characterData: true, attributeFilter: ["aria-placeholder", "disabled", "contenteditable", "readonly"] });
     const followCaret = () => {
       if (current || doc.querySelector("[data-composer-command-drawer]")) update();
     };
@@ -279,7 +348,14 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
     };
   }, [doc, hint, bot.id, bot.threadId]);
 
-  return menu && createPortal(<Mentions key={menu.query} bot={bot} menu={menu} url={url} />, menu.drawer);
+  return <>
+    {slot && !offline && createPortal(
+      <button type="button" data-wink-attach="" aria-label={attach} title={attach}
+        onClick={event => event.currentTarget.form?.querySelector<HTMLInputElement>(filePicker)?.click()}>
+        <Paperclip size={17} />
+      </button>, slot)}
+    {menu && createPortal(<Mentions key={menu.query} bot={bot} menu={menu} url={url} />, menu.drawer)}
+  </>;
 }
 
 function Mentions({ bot, menu: { drawer, query }, url }: { bot: Bot; menu: Menu; url: string }) {

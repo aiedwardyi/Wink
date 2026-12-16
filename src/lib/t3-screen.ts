@@ -234,7 +234,7 @@ function rememberPosition(doc: Document, screen: string, signal: AbortSignal) {
     align();
   }
   signal.addEventListener("abort", stop, { once: true });
-  for (const event of ["pointerdown", "wheel", "keydown", "wink:jump"]) doc.addEventListener(event, stop, { capture: true, signal });
+  for (const event of ["pointerdown", "wheel", "touchstart", "keydown", "wink:jump"]) doc.addEventListener(event, stop, { capture: true, signal });
   watch();
   check();
 }

@@ -531,8 +531,7 @@ async function readNoteFiles(botId: string, sources: Source[]): Promise<NoteFile
       continue;
     }
     if (shared) {
-      // the lines before the cut already ride in every prompt
-      const text = withinBudget(source === IMPORT_SOURCE ? botImportPastTheCut(botId) : aboutYouPastTheCut(), MAX_CORPUS_BYTES - bytes);
+      const text = withinBudget(source === IMPORT_SOURCE ? botImportPastTheCut(botId, "recall") : aboutYouPastTheCut("recall"), MAX_CORPUS_BYTES - bytes);
       bytes += Buffer.byteLength(text);
       if (text) files.push({ source, tier, mtime, text });
       continue;
@@ -590,8 +589,8 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
   const build = async (botId: string, run: number) => {
     try {
       await loadFlags();
-      const overflow = Boolean(aboutYouPastTheCut());
-      const ownOverflow = Boolean(botImportPastTheCut(botId));
+      const overflow = Boolean(aboutYouPastTheCut("recall"));
+      const ownOverflow = Boolean(botImportPastTheCut(botId, "recall"));
       if (!on(botId) && !overflow && !ownOverflow) {
         drop(botId);
         return;

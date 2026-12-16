@@ -377,6 +377,18 @@ test("a file from this chat can be sent again, and one from another chat cannot"
   assert.match(replies.at(-1).exit.cause[0].defect, /Attach it again/);
 });
 
+test("an edit waits for the desktop send to be acknowledged before replacing the page", async () => {
+  const { socket, channel, request, signals, replies } = fixture();
+  socket.onopen();
+  await request("orchestration.dispatchCommand", { threadId: "native", commandId: "cmd", type: "message.dispatch",
+    messageId: "m", text: "hi", attachments: [] });
+  channel.rewind();
+  assert.deepEqual(signals, [":open"]);
+  socket.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: "1", exit: { _tag: "Success", value: { sequence: 1 } } }) });
+  assert.equal(replies[0].exit._tag, "Success");
+  assert.deepEqual(signals, [":open", ":rewind"]);
+});
+
 test("a refresh from another PC keeps the connection and waits for the answer to a message on its way", async () => {
   const send = { threadId: "native", commandId: "cmd", type: "message.dispatch", messageId: "m", text: "hi", attachments: [] };
   const fixed = fixture(tmpdir(), { prepare() { fixed.channel.refresh(); } });

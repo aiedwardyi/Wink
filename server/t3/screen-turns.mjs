@@ -114,13 +114,23 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
     const order = new Map();
     let lastStarted = -1;
     const historical = runId => order.get(runId) < lastStarted;
+    // A reconnect can show saved notes before we start watching their run.
+    const starting = new Map();
+    function recorded(row) {
+      const ids = live.get(row.runId)?.saved ?? starting.get(row.runId);
+      if (ids?.has(row.messageId)) return true;
+      if (!store.message(nativeMessageId(row))) return false;
+      if (ids) ids.add(row.messageId);
+      else if (active.has(projection.run(row.runId)?.status)) starting.set(row.runId, new Set([row.messageId]));
+      return true;
+    }
     function item(row, snapshot = false) {
       if (row.type === "user_message") {
         // A steer can join a turn Wink started outside the page.
         const run = projection.run(row.runId);
         if (active.has(run?.status)) running = row.runId;
         if (!store.isNative(row.messageId)) return;
-        if (!store.message(nativeMessageId(row))) changed.add(row.runId);
+        if (!recorded(row)) changed.add(row.runId);
         if (run?.userMessageId && run.userMessageId !== row.messageId) {
           submitted.delete(row.messageId);
           if (live.get(run.id)?.run.userMessageId !== row.messageId) page?.release(row.messageId);
@@ -129,7 +139,7 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
       } else if (row.type === "approval_request" || row.type === "user_input_request" || isToolItem(row)) {
         if (live.has(row.runId)) changed.add(row.runId);
       } else if (answer(row) && runs.has(row.runId)) {
-        if (store.message(nativeMessageId(row))) {
+        if (recorded(row)) {
           if (snapshot) saved.set(row.runId, Math.max(saved.get(row.runId) ?? -1, row.ordinal));
         } else if (snapshot && row.phase === "commentary") {
           progress.set(row.runId, Math.max(progress.get(row.runId) ?? -1, row.ordinal));
@@ -140,7 +150,12 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
       if (frame.kind === "snapshot") {
         // A later turn can start on another device before any of its messages reach the page.
         for (const [index, run] of frame.projection.runs.entries()) {
-          if (run.status === "queued" || run.status === "preparing" || (run.status === "cancelled" && !run.startedAt)) continue;
+          // After a restart a waiting message can have a place in the queue but no text item yet.
+          if (run.status === "queued" || run.status === "preparing") {
+            changed.add(run.id);
+            continue;
+          }
+          if (run.status === "cancelled" && !run.startedAt) continue;
           const ordinal = run.ordinal ?? index;
           order.set(run.id, ordinal);
           lastStarted = Math.max(lastStarted, ordinal);
@@ -205,7 +220,7 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
           },
           onHelper() {}, onConsent() {},
         });
-        live.set(runId, { run, consent, tools, input: run.userMessageId });
+        live.set(runId, { run, consent, tools, input: run.userMessageId, saved: starting.get(runId) ?? new Set() });
         page?.claim(run.userMessageId, run.providerInstanceId ?? run.modelSelection.instanceId);
         lifecycle(run, { type: "turn.started" });
       }
@@ -228,23 +243,25 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
         if (row.rootNodeId !== run.rootNodeId || !row.text && !row.attachments?.length) continue;
         const user = row.type === "user_message";
         if (user ? row.idleCompaction || !store.isNative(row.messageId) : !typed || !answer(row)) continue;
+        // A recovered edit already has its Wink prompt. Only its engine answer needs replay.
+        if (user && store.recovered?.(row.messageId)) continue;
         const stopped = !user && row.status !== "completed";
         if (stopped && (!ended.has(run.status) || run.status === "completed")) continue;
-        const id = nativeMessageId(row);
-        if (store.message(id)) continue;
+        if (recorded(row)) continue;
         // Older chats saved the answer without its progress. Replaying that progress would append it after the answer.
         if (!user && row.phase === "commentary") {
           if (historical(runId)) continue;
           lastSavedAnswer ??= items.findLastIndex(item => item.rootNodeId === run.rootNodeId &&
-            answer(item) && store.message(nativeMessageId(item)));
+            answer(item) && recorded(item));
           if (index < lastSavedAnswer) continue;
         }
         const text = [displayText(row.text ?? ""), user && store.attached(row.messageId)].filter(Boolean).join("\n\n") ||
           (user && row.attachments?.map(file => file.name || file.type || "file").join("\n"));
         if (!text) continue;
-        const message = { id, role: user ? "user" : "bot", kind: "text", at: Date.parse(row.createdAt) || Date.now(), text,
+        const message = { id: nativeMessageId(row), role: user ? "user" : "bot", kind: "text", at: Date.parse(row.createdAt) || Date.now(), text,
           ...(stopped && { stopped: true }) };
         publish(message, run);
+        watching?.saved.add(row.messageId);
       }
       if (ended.has(run.status) && live.has(runId)) {
         // The run can end before its attempt has the final usage and failure.
@@ -270,7 +287,8 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
   }
   return { track, observe, exited, queueHeld, controls, decorate, steerTarget, ownerInput, promote, promotedRun: id => promoted.get(id),
     items: () => thread?.items?.() ?? [], read: id => thread?.read(id),
-    through: async sequence => thread?.through(sequence), promoted: id => promoted.delete(id), busy: () => live.size > 0 };
+    through: async sequence => thread?.through(sequence), promoted: id => promoted.delete(id),
+    busy: () => live.size > 0, queuedCount: () => queued.size };
 }
 
 // The same frame Wink's own sends produce, so every service that follows a turn sees this one.

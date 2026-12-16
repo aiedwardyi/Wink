@@ -44,6 +44,38 @@ describe("chat errors", () => {
     expect(chatErrorText(line, "Wink", ko)?.text).not.toContain("Details");
   });
 
+  it.each([
+    ["the group was stopped.", "그룹 작업이 중단돼 루나에게 요청하지 못했어요."],
+    ["the sender's turn ended.", "보낸 봇의 차례가 끝나 루나에게 요청하지 못했어요."],
+    ["the turn was read-only.", "읽기 전용이라 루나에게 요청할 수 없어요."],
+    ["the bot is unavailable in this group.", "이 그룹에서는 루나에게 요청할 수 없어요."],
+    ["that handoff was already requested.", "이미 루나에게 같은 요청을 보냈어요."],
+    ["the bot chain reached its limit.", "봇 간 요청 횟수가 한도에 도달해 루나에게 요청하지 못했어요."],
+    ["the room is no longer available.", "대화방을 더 이상 사용할 수 없어 루나에게 요청하지 못했어요."],
+    ["the bot already answered this group turn.", "이번 차례에 루나의 답변을 이미 받았어요."],
+    ["the group couldn't save that request. Try again.", "루나에게 보낼 요청을 저장하지 못했어요. 다시 시도해 주세요."],
+    ["the bot's model is unavailable.", "루나의 모델을 사용할 수 없어 요청하지 못했어요."],
+    ["connected apps are unavailable.", "연결된 앱을 사용할 수 없어 루나에게 요청하지 못했어요."],
+    ["the group couldn't start that request. Try again.", "루나에게 요청을 보내지 못했어요. 다시 시도해 주세요."],
+  ])("translates a saved mention in the chat and banner: %s", async (reason, expected) => {
+    const { chatBannerError, chatErrorText } = await import("./error-text");
+    const line = `루나 wasn't asked: ${reason}`;
+    expect(chatErrorText("error: " + line, "Wink", en)).toEqual({ text: line });
+    expect(chatErrorText("error: " + line, "Wink", ko)).toEqual({ text: expected });
+    applyLocale("ko");
+    try {
+      expect(chatBannerError(new Error(line))).toBe(expected);
+    } finally {
+      applyLocale("en");
+    }
+  });
+
+  it("leaves private mention failure details out of Korean too", async () => {
+    const { chatErrorText } = await import("./error-text");
+    expect(chatErrorText("error: 루나 wasn't asked: spawn failed: C:\\private\\engine.exe.", "Wink", ko))
+      .toEqual({ text: "루나에게 요청을 보내지 못했어요. 다시 시도해 주세요." });
+  });
+
   it("shows a safe reason for a saved group handoff error", async () => {
     const { chatErrorText } = await import("./error-text");
     expect(chatErrorText("error: Marketing wasn't asked: the durable room task record could not be flushed.", "Wink", en))

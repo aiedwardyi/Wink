@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setImmediate as yieldToServer } from "node:timers/promises";
 import { savedLinks } from "./screen-rows.mjs";
 import { savedMessage } from "./screen-media.ts";
 import { pictureMarkdown } from "./screen-talk.mjs";
@@ -87,8 +88,14 @@ function findSaved(rows, input, threadId, saved) {
   };
 }
 
+export function visibleEntry(row) {
+  return row.kind === "screen" ? row.shown === true && row.role === "bot" && !!pictureMarkdown(row.image, row.text)
+    : row.kind === "text" && !!row.text && !row.summarized && !row.quick && !row.roomEcho &&
+      (row.role === "bot" || row.role === "user");
+}
+
 // Only opaque cursors from this screen can page back through the shared store.
-export function screenHistory(threadId, rows, path = rows) {
+export function screenHistory(threadId, rows, path = rows, older, linkOlder, liveItems) {
   // A synced reply belongs after the preceding local message on the active
   // branch. Clocks on two PCs need not agree. Keep the original prefix paged.
   const saved = new Set(rows.map(row => row.id));
@@ -99,12 +106,9 @@ export function screenHistory(threadId, rows, path = rows) {
   function indexRows() {
     for (; indexed < path.length; indexed++) {
       const row = path[indexed];
-      const picture = row.kind === "screen" && row.shown === true && row.role === "bot" && pictureMarkdown(row.image, row.text);
-      const text = row.kind === "text" && row.text && !row.summarized && !row.quick && !row.roomEcho &&
-        (row.role === "bot" || row.role === "user");
-      if (!text && !picture) continue;
+      if (!visibleEntry(row)) continue;
       // A picture the new chat already shows is a live row. Weaving it again would show it twice.
-      if (picture && !saved.has(row.id)) continue;
+      if (row.kind === "screen" && !saved.has(row.id)) continue;
       searchable.push(row);
       if (!saved.has(row.id)) {
         // Resume and other server sends use independent UUIDs. Keep their
@@ -125,17 +129,54 @@ export function screenHistory(threadId, rows, path = rows) {
     }
   }
   if (saved.size) indexRows();
+  // Keep cursors relative to the newest saved entry. Fetching an older page or
+  // searching must not move an outstanding cursor, even on another device.
+  const endPosition = older?.end;
+  const window = older?.window, positionOf = older?.position;
+  const past = [];
+  async function readBack(count) {
+    for (let i = 1; older && past.length < count; i++) {
+      const { done, value } = older.next();
+      if (done) { older = undefined; break; }
+      if (visibleEntry(value)) { past.push(value); saved.add(value.id); }
+      if (i % 128 === 0) await yieldToServer();
+    }
+  }
+  let warming;
+  function warm() {
+    return warming ??= readBack(Infinity).finally(() => { warming = undefined; });
+  }
   const pages = new Map();
+  // A chat can have two histories. Reserve the lower ordinals for saved
+  // messages so the page can merge a jump across their boundary by ordinal.
+  let offset = 0;
+  function livePage(entries, cursor, sequence) {
+    if (cursor) pages.set(cursor, { live: true, sequence });
+    if (!offset) return;
+    for (const { item } of entries ?? []) {
+      if (item.ordinal == null) continue;
+      item.ordinal += offset;
+      if (item.deferredWork?.lastOrdinal != null) item.deferredWork.lastOrdinal += offset;
+    }
+  }
+  function liveEntry(id) {
+    if (!liveItems) return;
+    const hashed = /^[a-f0-9]{64}$/.test(id);
+    for (const item of liveItems()) {
+      if (!item.messageId || item.threadId !== threadId) continue;
+      if (item.id === id || item.messageId === id || (hashed && nativeMessageId(item) === id)) return item.id;
+    }
+  }
   function cursor(end, sequence) {
-    if (!end) return null;
+    if (end <= -past.length && !older) return null;
     const id = randomUUID();
     pages.set(id, { end, sequence });
     return id;
   }
-  function render(rows, first = 0) {
+  function render(rows, first = 0, positions) {
     const messages = [];
     const items = rows.map((row, index) => {
-      const position = first + index;
+      const position = positions?.[index] ?? first + index;
       const at = new Date(row.at).toISOString();
       const id = "saved-" + row.id;
       const user = row.role === "user";
@@ -158,10 +199,38 @@ export function screenHistory(threadId, rows, path = rows) {
     });
     return { items, messages };
   }
+  // The page merges a detached window by ordinal and keeps an explicit gap to the live end.
+  function around(id, left, right, sequence, detached) {
+    let rows, positions, more;
+    if (window) {
+      const page = window(earlier.at(-1).id, id, left, right);
+      if (!page) return;
+      rows = page.rows.map(entry => entry.row);
+      positions = page.rows.map(entry => entry.position);
+      more = page.more;
+    } else {
+      const at = earlier.findIndex(row => row.id === id);
+      if (at < 0) return;
+      const start = Math.max(0, at - left);
+      rows = earlier.slice(start, at + right);
+      positions = rows.map((_, i) => start + i);
+      more = start > 0;
+    }
+    if (linkOlder) rows.forEach(linkOlder);
+    const nextCursor = more && rows.length ? randomUUID() : null;
+    if (nextCursor) pages.set(nextCursor, { before: rows[0].id, sequence });
+    return { ...render(rows, 0, positions), snapshotSequence: sequence, hasMoreHistory: !!nextCursor, nextCursor,
+      ...(detached && { detached: true }) };
+  }
   function batch(end, size, snapshotSequence) {
-    const first = Math.max(0, end - size);
-    return { ...render(earlier.slice(first, end), first), snapshotSequence,
-      hasMoreHistory: first > 0, nextCursor: cursor(first, snapshotSequence) };
+    const first = Math.max(-past.length, end - size);
+    const rows = first < 0 ? past.slice(Math.max(0, -end), -first).reverse() : [];
+    if (linkOlder) rows.forEach(linkOlder);
+    if (end > 0) rows.push(...earlier.slice(Math.max(0, first), end));
+    const nextCursor = cursor(first, snapshotSequence);
+    const positions = positionOf && rows.map(row => positionOf(row.id) - 1);
+    return { ...render(rows, (endPosition ?? earlier.length) - earlier.length + first, positions), snapshotSequence,
+      hasMoreHistory: !!nextCursor, nextCursor };
   }
   function weave(page, field) {
     if (tail.length) indexRows();
@@ -187,6 +256,8 @@ export function screenHistory(threadId, rows, path = rows) {
     }
   }
   return {
+    warm,
+    stop() { older = undefined; },
     links: (items, receipts) => savedLinks(threadId, path, saved, items, receipts),
     calls(before) {
       const end = path.findIndex(row => row.id === before);
@@ -195,7 +266,8 @@ export function screenHistory(threadId, rows, path = rows) {
     },
     find(input) {
       if (tail.length) indexRows();
-      if (searchable.length) return findSaved(searchable, input, threadId, saved);
+      if (older) return warm().then(() => this.find(input));
+      if (searchable.length) return findSaved(past.length ? past.toReversed().concat(searchable) : searchable, input, threadId, saved);
     },
     // Imported messages have no engine event sequence. A replay alone misses them.
     requests(frames) {
@@ -211,6 +283,10 @@ export function screenHistory(threadId, rows, path = rows) {
     },
     prepend(frame) {
       if (frame?.kind !== "snapshot") return;
+      if (frame.hasMoreHistory) {
+        if (earlier.length) offset = endPosition ?? earlier.length;
+        livePage(frame.projection.visibleTurnItems, frame.historyCursor, frame.snapshotSequence);
+      }
       weave(frame.projection, "visibleTurnItems");
       if (!earlier.length || frame.hasMoreHistory) return;
       const page = batch(earlier.length, 64, frame.snapshotSequence);
@@ -223,9 +299,42 @@ export function screenHistory(threadId, rows, path = rows) {
     page(query) {
       const saved = pages.get(query.get("cursor"));
       if (!saved || query.has("view")) return;
+      const target = query.get("throughEntryId"), after = query.get("after");
+      if (saved.live && !query.has("stay")) {
+        // A page row, its message and its saved copy can have different ids.
+        if (target?.startsWith("saved-")) {
+          const id = target.slice(6);
+          const page = earlier.length && around(id, 20, 44, saved.sequence, true);
+          if (page) return page;
+          const entry = liveEntry(id);
+          if (entry) {
+            query.set("throughEntryId", entry);
+            return;
+          }
+        } else if (!after) {
+          if (target) query.set("throughEntryId", liveEntry(target) ?? target);
+          return;
+        } else if (after === "saved-" + earlier.at(-1)?.id) {
+          query.delete("after");
+          return;
+        }
+      }
+      if (query.has("stay") || target?.startsWith("saved-") || after?.startsWith("saved-")) {
+        // Keep the gap intact when a jump crosses it or the target no longer exists.
+        const unchanged = { items: [], messages: [], snapshotSequence: saved.sequence,
+          nextCursor: query.get("cursor"), hasMoreHistory: true, detached: true };
+        if (query.has("stay")) return unchanged;
+        if (after) return around(after.slice(6), 0, 49, saved.sequence, true) ?? unchanged;
+        return around(target.slice(6), 20, 44, saved.sequence, true) ?? unchanged;
+      }
+      if (saved.before) return around(saved.before, 64, 0, saved.sequence, false);
+      if (older && saved.end < 120) return readBack(121 - saved.end).then(() => batch(saved.end, 120, saved.sequence));
       return batch(saved.end, 120, saved.sequence);
     },
-    extend(page) {
+    extend(page, work = false) {
+      // Details share their turn's ordinals but have their own paging cursor.
+      livePage(page.items, work ? null : page.nextCursor, page.snapshotSequence);
+      if (work) return page;
       weave(page, "items");
       if (earlier.length && !page.hasMoreHistory) {
         page.nextCursor = cursor(earlier.length, page.snapshotSequence);

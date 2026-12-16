@@ -7,6 +7,66 @@ const row = (id, text = id) => ({ id, text, at: 1, role: "bot", kind: "text" });
 const native = id => row(createHash("sha256").update(JSON.stringify(["chat", id])).digest("hex"), id);
 const entry = (id, position) => ({ position, item: { messageId: id, text: id, type: "assistant_message" } });
 
+test("a distant jump reads one bounded window and can continue on both sides without crossing the gap", async () => {
+  const all = Array.from({ length: 50_000 }, (_, n) => row("word" + n));
+  const history = screenHistory("chat", all);
+  const frame = { kind: "snapshot", projection: {}, snapshotSequence: 4 };
+  history.prepend(frame);
+  const read = (cursor, target) => history.page(new URLSearchParams({ cursor,
+    ...(target && { throughEntryId: "saved-word" + target, detach: "1" }) }));
+  const far = await read(frame.historyCursor, 5000);
+  assert.ok(far.messages.some(message => message.id === "saved-word5000"));
+  assert.equal(far.detached, true);
+  assert.ok(far.items.length <= 120);
+  const previous = await read(far.nextCursor);
+  const index = message => Number(message.id.slice("saved-word".length));
+  assert.equal(index(previous.messages.at(-1)) + 1, index(far.messages[0]));
+  const next = await history.page(new URLSearchParams({ cursor: frame.historyCursor, after: far.messages.at(-1).id }));
+  assert.equal(index(next.messages[0]), index(far.messages.at(-1)));
+  assert.equal(index(next.messages[1]), index(far.messages.at(-1)) + 1);
+  assert.equal(next.detached, true);
+});
+
+test("a jump can cross from a paged live conversation to the saved prefix in one request", () => {
+  const rows = Array.from({ length: 3000 }, (_, i) => row("prior" + i));
+  const saved = screenHistory("chat", rows, [...rows, native("recent")]);
+  const current = entry("recent", 10);
+  current.item.ordinal = 10;
+  current.item.deferredWork = { lastOrdinal: 12 };
+  const snapshot = { kind: "snapshot", hasMoreHistory: true, historyCursor: "more", snapshotSequence: 40,
+    projection: { visibleTurnItems: [current] } };
+  saved.prepend(snapshot);
+  const read = params => saved.page(new URLSearchParams({ cursor: "more", ...params }));
+  assert.equal(read({}), undefined);
+  const window = read({ throughEntryId: "saved-prior500" });
+  assert.equal(window.detached, true);
+  assert.ok(window.messages.some(row => row.id === "saved-prior500"));
+  assert.ok(window.items.at(-1).item.ordinal < snapshot.projection.visibleTurnItems[0].item.ordinal);
+  const detail = entry("detail", 11);
+  detail.item.ordinal = 11;
+  const work = saved.extend({ items: [detail], hasMoreHistory: false, nextCursor: null }, true);
+  assert.equal(work.items[0].item.ordinal, current.item.ordinal + 1);
+  assert.ok(work.items[0].item.ordinal < current.item.deferredWork.lastOrdinal);
+  assert.equal(work.nextCursor, null);
+  const live = entry("first", 0);
+  live.item.ordinal = 0;
+  const previous = saved.extend({ items: [live], messages: [row("first")], hasMoreHistory: false, snapshotSequence: 40 });
+  const bridge = saved.page(new URLSearchParams({ cursor: previous.nextCursor }));
+  assert.equal(bridge.messages.at(-1).id, "saved-prior2999");
+  assert.ok(bridge.items.at(-1).item.ordinal < previous.items[0].item.ordinal);
+  assert.equal(read({ cursor: "unissued", throughEntryId: "saved-prior500" }), undefined);
+});
+
+test("a stored turn id selects the matching live entry without requesting intervening pages", () => {
+  const turn = native("question");
+  const items = () => [{ type: "user_message", threadId: "chat", messageId: "question", id: "entry" }];
+  const history = screenHistory("chat", [], [turn], undefined, undefined, items);
+  history.prepend({ kind: "snapshot", hasMoreHistory: true, historyCursor: "live", projection: {} });
+  const query = new URLSearchParams({ cursor: "live", throughEntryId: "saved-" + turn.id });
+  assert.equal(history.page(query), undefined);
+  assert.equal(query.get("throughEntryId"), "entry");
+});
+
 test("an earlier page has the call lines and receipts before the window's oldest row", () => {
   const voice = { ...row("old"), call: { id: "one", voice: true, ms: 1234, summary: "Recap" } };
   const sent = { ...native("order"), call: { id: "one", order: true, messageId: "order" } };
@@ -14,6 +74,36 @@ test("an earlier page has the call lines and receipts before the window's oldest
   const history = screenHistory("chat", [voice, recent], [voice, row("typed"), sent, recent]);
   assert.deepEqual(history.calls("recent"), [voice, sent]);
   assert.deepEqual(history.calls("other-branch"), []);
+});
+
+test("a saved page reads older messages by cursor and searches the whole branch", async () => {
+  const all = Array.from({ length: 410 }, (_, i) => row("word" + i));
+  const tail = all.slice(-128);
+  let reads = 0;
+  function* previous() {
+    for (const item of all.slice(0, -128).reverse()) {
+      reads++;
+      yield { ...item, quick: true };
+      yield item;
+    }
+  }
+  const saved = screenHistory("chat", tail, tail, Object.assign(previous(), { end: 900 }));
+  const frame = { kind: "snapshot", projection: {} };
+  saved.prepend(frame);
+  assert.equal(reads, 0);
+  const page = cursor => saved.page(new URLSearchParams({ cursor }));
+  const older = await page(frame.historyCursor);
+  assert.deepEqual(older.messages.map(m => m.text), all.slice(-184, -64).map(m => m.text));
+  assert.ok(reads < 64);
+  assert.deepEqual((await page(frame.historyCursor)).messages, older.messages);
+  const result = { totalMatches: 0 };
+  (await saved.find({ query: "word0", index: 0 }))(result);
+  assert.equal(result.match.entryId, "saved-word0");
+  const next = await page(older.nextCursor);
+  const last = await page(next.nextCursor);
+  assert.equal(last.hasMoreHistory, false);
+  assert.deepEqual([...last.messages, ...next.messages, ...older.messages, ...frame.projection.messages].map(m => m.text),
+    all.map(m => m.text));
 });
 
 test("a returning page needs a snapshot even at the latest engine sequence when another PC wrote rows", () => {

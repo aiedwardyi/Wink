@@ -19,7 +19,7 @@ import {
   rememberFailedComposerSend,
   setDraftAttachments,
   rememberQueuedDraft,
-  returnSendsToComposer,
+  restoredSendId,
   setMentionPicks,
   setRoomHolds,
   settleRoomSend,
@@ -92,6 +92,7 @@ import {
 } from "@/lib/composer-busy";
 import { composerIsBusy } from "@/lib/send-accept";
 import { reconnecting } from "@/state/waiting-sends";
+import { forgetPictures, pictures as readPictures, type Pictures } from "@/lib/waiting-pictures";
 import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
@@ -317,7 +318,7 @@ export function Composer({
   const busy = composerIsBusy(group ? Boolean(group.working) : Boolean(bot?.busy), acceptedSends);
   const chain = group?.botChain || room?.chain;
   // room Stop also ends a handoff no host bot is working on
-  const stoppable = busy || Boolean(room?.onStop) || Boolean(group?.botChain);
+  const stoppable = busy || Boolean(room?.onStop) || Boolean(group?.botChain) || acceptedSends?.some(send => send.waiting);
   // a room steers into its working member's turn
   const steerBot = group ? members?.find((member) => member.id === group.busyBotId) : bot;
   const canSteer =
@@ -377,7 +378,7 @@ export function Composer({
     draftId,
     !group && bot ? `bot:${bot.id}` : undefined,
   );
-  const failedSends = useFailedComposerSends(draftId, group?.messages ?? bot?.messages);
+  const failedSends = useFailedComposerSends(draftId, group?.messages ?? bot?.messages, forgetPictures);
   const textRef = useRef(text);
   textRef.current = text;
   const hostName = state.config?.profile?.name;
@@ -448,7 +449,11 @@ export function Composer({
         if (roomSending) return;
         dropRoomFile(id);
       // a finished file may already be in a sent message, so only unfinished uploads are cancelled
-      } else if (removed?.kind === "upload") dropUpload(id, removed.uploadId);
+      } else if (removed?.kind === "upload") {
+        const key = removed.localPicture?.key;
+        if (key && !attachmentsRef.current.some(a => a.id !== id && a.kind === "upload" && a.localPicture?.key === key)) forgetPictures(key);
+        dropUpload(id, removed.uploadId);
+      }
       forgetTrayMedia(id);
       editAttachments((prev) => prev.filter((a) => a.id !== id));
     },
@@ -457,6 +462,26 @@ export function Composer({
   // Uploads outlive this component. A finished one becomes a plain file chip;
   // an upload chip with no job is from before a reload.
   const jobs = useSyncExternalStore(onUploadJobs, uploadJobs, uploadJobs);
+  // A picture returned by Stop stays local until the next explicit Send.
+  const [returned, setReturned] = useState(new Map<string, Pictures[number]>());
+  useEffect(() => {
+    const chips = attachments.filter((a): a is UploadAttachment => a.kind === "upload" && !!a.localPicture);
+    if (!chips.length) {
+      setReturned(prev => prev.size ? new Map() : prev);
+      return;
+    }
+    let live = true;
+    const files = new Map<string, Pictures[number]>();
+    const keys = new Set(chips.map(chip => chip.localPicture!.key));
+    void Promise.all([...keys].map(async key => {
+      const saved = await readPictures(key);
+      for (const chip of chips) {
+        const ref = chip.localPicture!;
+        if (ref.key === key && saved[ref.index]) files.set(chip.id, saved[ref.index]);
+      }
+    })).then(() => { if (live) setReturned(files); }, () => { if (live) showNotice(t("composer.uploadFailed")); });
+    return () => { live = false; };
+  }, [attachments, showNotice, t]);
   useEffect(() => {
     if (preview) return;
     for (const a of attachments) if ((a.kind === "file" || a.kind === "image") && jobs.get(a.id)?.phase === "done") forgetUpload(a.id);
@@ -803,9 +828,9 @@ export function Composer({
   }, [commitQueued]);
   const stopRoom = (groupId: string) => {
     // held lines would otherwise flush the moment the room settles
-    returnSendsToComposer(draftId, threadId, queuedRef.current.map((entry) => entry.draft));
+    const held = queuedRef.current.map((entry) => entry.draft);
     commitQueued([]);
-    dispatch({ type: "interruptGroup", groupId });
+    dispatch({ type: "interruptGroup", groupId, ...(held.length && { held }) });
   };
   const [queuedMenu, setQueuedMenu] = useState<MessageMenuRequest | null>(null);
   const queuedActions = (entry: QueuedGroupSend) => ({
@@ -875,8 +900,11 @@ export function Composer({
   const tooLongNotice = t("composer.tooLongToSend");
   const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, picks) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
-  const pictures = !room && reconnecting(state) ? attachments.flatMap(chip => {
-    if (chip.kind !== "upload" || !chip.picture) return [];
+  const pictures = !room ? attachments.flatMap(chip => {
+    if (chip.kind !== "upload") return [];
+    const held = returned.get(chip.id);
+    if (held) return [{ ...held, id: chip.id }];
+    if (!chip.picture || !reconnecting(state)) return [];
     const file = jobs.get(chip.id)?.file;
     return file instanceof File ? [{ file, inline: chip.picture === "image", id: chip.id }] : [];
   }) : [];
@@ -919,21 +947,21 @@ export function Composer({
   );
   const retryFailedSend = (failed: FailedComposerSend) => {
     if (locked) return;
-    if (failed.requestText.includes("<attached-image ")) {
+    if (!failed.savedPictures && failed.requestText.includes("<attached-image ")) {
       const support = imageTargetsSupport(failed.text, Boolean(failed.after), repliedTo(failed.replyToId), failed.mentionIds);
       if (support !== "supported") {
         showImageSupportNotice(support);
         return;
       }
     }
-    forgetFailedComposerSend(draftId, failed.id);
+    let saved = true;
     const retry = {
       sendId: failed.sendId,
       text: failed.requestText,
       replyToId: failed.replyToId,
       threadId: failed.threadId,
       after: failed.after,
-      keep: { draftId, text: failed.text, pasted: failed.pasted },
+      keep: { draftId, text: failed.text, pasted: failed.pasted, savedPictures: failed.savedPictures, onStorageFailure: () => { saved = false; } },
       onError: () => {
         rememberFailedComposerSend(draftId, {
           sendId: failed.sendId,
@@ -952,6 +980,8 @@ export function Composer({
     } else if (bot) {
       dispatch({ type: "send", botId: bot.id, ...retry });
     }
+    if (!saved) return;
+    forgetFailedComposerSend(draftId, failed.id);
     messageSent();
   };
   const send = (requestedAfter = false) => {
@@ -978,9 +1008,8 @@ export function Composer({
         return;
       }
     }
-    const { text: composed, pasted } = composeDraft(liveText, attachments, currentPastes());
-    const t = composed || pictures.map(p => p.file.name).join("\n");
-    if (!t) return;
+    const { text: t, pasted } = composeDraft(liveText, attachments, currentPastes());
+    if (!t && !pictures.length) return;
     if (needsConnection) {
       if (needsConnection === true) showNotice("This account is unavailable or draining. Sign in again in Settings > Connections");
       return;
@@ -999,7 +1028,7 @@ export function Composer({
       ...(pasted.length && { pasted }),
       draftId,
       revision: draftRevision(draftId),
-      sendId: takeRestoredSendId(draftId) ?? crypto.randomUUID(),
+      sendId: restoredSendId(draftId) ?? crypto.randomUUID(),
       text: liveText,
       requestText: t,
       attachments: [...attachments],
@@ -1009,25 +1038,28 @@ export function Composer({
       after,
       mentionIds,
     };
-    setMentionPicks(draftId, undefined);
-    if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
-    // Clear the live box before React re-renders so a second Enter in this
-    // tick cannot resend the same line, and the next fill+Enter reads the
-    // new DOM value instead of a stale QUEUE-0 draft.
-    if (inputRef.current) inputRef.current.value = "";
-    setAttachmentNotice(null);
-    if (action === "enqueue" && group && !reconnecting(state)) {
-      const pending = { text: t, replyToId: replyTo?.id, at: Date.now(), draft: sentDraft };
-      commitQueued([...queuedRef.current, pending]);
+    const clearSent = () => {
+      takeRestoredSendId(draftId);
+      setMentionPicks(draftId, undefined);
+      if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
+      // Clear synchronously after persistence, before a second Enter in this tick.
+      if (inputRef.current) inputRef.current.value = "";
+      setAttachmentNotice(null);
       setText("");
       for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
       setAttachments([]);
       onConsumeReply?.();
       messageSent();
+    };
+    if (action === "enqueue" && group && !reconnecting(state) && !pictures.length) {
+      const pending = { text: t, replyToId: replyTo?.id, at: Date.now(), draft: sentDraft };
+      commitQueued([...queuedRef.current, pending]);
+      clearSent();
       return;
     }
-    const keep = { draftId, text: liveText, pasted: sentDraft.pasted, pictures: pictures.length ? pictures : undefined };
-    for (const picture of pictures) dropUpload(picture.id);
+    let saved = true;
+    const keep = { draftId, text: liveText, pasted: sentDraft.pasted, attachments, pictures: pictures.length ? pictures : undefined,
+      onStorageFailure: () => { saved = false; } };
     if (group) {
       dispatch({
         type: "sendGroup",
@@ -1041,7 +1073,6 @@ export function Composer({
         onError: () => restoreDraft(sentDraft),
       });
     } else if (bot) {
-      rememberQueuedDraft(sentDraft.sendId, { text: liveText, pastes: currentPastes(), attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
       dispatch({
         type: "send",
         botId: bot.id,
@@ -1054,11 +1085,10 @@ export function Composer({
         onError: () => restoreDraft(sentDraft),
       });
     }
-    setText("");
-    for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
-    setAttachments([]);
-    onConsumeReply?.();
-    messageSent();
+    if (!saved) return;
+    if (bot && !group) rememberQueuedDraft(sentDraft.sendId, { text: liveText, pastes: currentPastes(), attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
+    for (const picture of pictures) dropUpload(picture.id);
+    clearSent();
   };
   const previewTerminalSend = async () => {
     if (locked || !bot || group || !canSendToTerminal || !terminalBridge?.readBot) return;
@@ -1205,6 +1235,7 @@ export function Composer({
   };
 
   // Beside a call's End it gets tapped as the hang-up, so a call moves it to the far side.
+  const canAttach = !locked && !room?.offline && !reconnecting(state);
   const callStop = stoppable && !locked && callSlot.mounted;
   const stopButton = (
     <button
@@ -1344,7 +1375,7 @@ export function Composer({
             className="mb-2 flex items-center gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] text-danger"
           >
             <span className="min-w-0 flex-1 truncate">
-              {t("composer.notSent", { text: failed.text.trim() || t("composer.attachment") })}
+              {t("composer.notSent", { text: [failed.text.trim(), ...(failed.savedPictures?.names ?? [])].filter(Boolean).join(" · ") || t("composer.attachment") })}
             </span>
             <button
               type="button"
@@ -1356,7 +1387,7 @@ export function Composer({
             </button>
             <button
               type="button"
-              onClick={() => forgetFailedComposerSend(draftId, failed.id)}
+              onClick={() => forgetFailedComposerSend(draftId, failed.id, forgetPictures)}
               aria-label={t("composer.dismissFailed")}
               title={t("chat.dismiss")}
               className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
@@ -1452,7 +1483,10 @@ export function Composer({
           allowImages={engineSupportsImages}
           notice={attachmentNotice}
           onNotice={showNotice}
-          localFile={room ? roomPicture : undefined}
+          localFile={room ? roomPicture : id => {
+            const held = returned.get(id);
+            return held && { file: held.file, picture: true };
+          }}
           onDropFiles={(files) => void holdReload(pickFiles(files))}
           dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
           roomCopy={group?.hosted ? roomCopyPath : undefined}
@@ -1507,9 +1541,9 @@ export function Composer({
               e.target.value = "";
             }}
           />
-          {((!locked && !room?.offline) || callStop) && (
+          {(canAttach || callStop) && (
             <div className="col-start-1 row-start-3 mt-1 flex items-center gap-1">
-              {!locked && !room?.offline && <button
+              {canAttach && <button
                 type="button"
                 onClick={() => fileInput.current?.click()}
                 aria-label={t("composer.attach")}

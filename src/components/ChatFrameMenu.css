@@ -32,6 +32,9 @@
 [data-wink-editor] > div { max-width: 100%; background: var(--color-bubble-user); }
 [data-wink-editor] textarea { width: 100%; color: var(--color-ink); }
 [data-wink-editor] button { cursor: pointer; }
+[data-message-versions] { display: flex; align-items: center; gap: 2px; font-size: 12px; margin-top: 4px; color: var(--color-ink-secondary); }
+[data-message-versions] button { cursor: pointer; padding: 2px; }
+[data-message-versions] button:disabled { cursor: default; opacity: 0.3; }
 
 div[data-wink-reactions] {
   position: relative;

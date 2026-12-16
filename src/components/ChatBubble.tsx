@@ -437,10 +437,6 @@ const Bubble = memo(function Bubble({
 
   const markdown = <ChatMarkdown savedPictures={message.pictures} text={markdownText} streaming={streaming} whole={message.streamWhole} baseDir={botFolder} threadId={threadId} pictured={pictured} importOffer={importOffer} reply />;
   const hasReactions = !message.placeholder && Boolean(message.reactions?.length);
-  // "‹ 2/3 ›" under an edited message
-  const switchTo = (messageId: string | undefined) => {
-    if (messageId && !busy) dispatch({ type: "switchBranch", botId, messageId });
-  };
 
   const menuTarget =
     message.kind === "text" && (!message.placeholder || user)
@@ -586,30 +582,43 @@ const Bubble = memo(function Bubble({
         </div>
       )}
       {!message.placeholder && versionCount > 1 && (
-        <div className="mt-1 flex items-center gap-0.5 pr-1 text-[12px] text-ink-secondary">
-          <button
-            onClick={() => switchTo(prevVersionId)}
-            disabled={versionIndex <= 0 || busy}
-            className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
-            title={t("chat.previousVersion")}
-          >
-            <ChevronLeft size={14} />
-          </button>
-          <span className="tabular-nums">
-            {versionIndex + 1}/{versionCount}
-          </span>
-          <button
-            onClick={() => switchTo(nextVersionId)}
-            disabled={versionIndex >= versionCount - 1 || busy}
-            className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
-            title={t("chat.nextVersion")}
-          >
-            <ChevronRight size={14} />
-          </button>
-        </div>
+        <MessageVersions {...{ botId, busy, versionIndex, versionCount, prevVersionId, nextVersionId }} />
       )}
     </div>
   );
 });
+
+export function MessageVersions({ botId, busy, versionIndex, versionCount, prevVersionId, nextVersionId }:
+  ReturnType<typeof versionProps> & { botId: string; busy: boolean }) {
+  const dispatch = useStoreDispatch();
+  const { t } = useI18n();
+  // "‹ 2/3 ›" under an edited message
+  const switchTo = (messageId: string | undefined) => {
+    if (messageId && !busy) dispatch({ type: "switchBranch", botId, messageId });
+  };
+  return (
+    <div data-message-versions className="mt-1 flex items-center gap-0.5 pr-1 text-[12px] text-ink-secondary">
+      <button
+        onClick={() => switchTo(prevVersionId)}
+        disabled={versionIndex <= 0 || busy}
+        className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+        title={t("chat.previousVersion")}
+      >
+        <ChevronLeft size={14} />
+      </button>
+      <span className="tabular-nums">
+        {versionIndex + 1}/{versionCount}
+      </span>
+      <button
+        onClick={() => switchTo(nextVersionId)}
+        disabled={versionIndex >= versionCount - 1 || busy}
+        className="rounded p-0.5 hover:bg-raised hover:text-ink disabled:opacity-30 disabled:hover:bg-transparent"
+        title={t("chat.nextVersion")}
+      >
+        <ChevronRight size={14} />
+      </button>
+    </div>
+  );
+}
 
 export { Bubble, bubbleBot, versionProps };

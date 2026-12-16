@@ -9,7 +9,7 @@ import { serviceRequest } from "../../shared/chat-cards.ts";
 import type { ModelSelection } from "../contracts.ts";
 import { redactBotAuthored, type Message as Row } from "../store.ts";
 import { redactSecretsInText } from "../redact.ts";
-import { chatRecord, transcriptRow, type ChatRecord, type Destination } from "./record.ts";
+import { chatRecord, localIds, transcriptRow, type ChatRecord, type Destination } from "./record.ts";
 import { chatFolder } from "./record-file.ts";
 
 export { chatFolder };
@@ -138,10 +138,10 @@ function createHistory(root: string, destination?: Destination) {
       put.run("partial", JSON.stringify(redactSecretsInText((read("partial") ?? "") + event.delta)));
     }
   }
-  async function recoverShared() {
+  async function recoverShared(visible?: (row: Row) => boolean) {
     await copy!.repair();
-    const rows = await copy!.readPath(destination!.omit);
     const partial = read("partial");
+    const rows = await copy!.readPath(destination!.omit, undefined, partial === null && !destination!.omit ? visible : undefined);
     if (partial !== null) {
       const stopped: Row = { id: randomUUID(), parentId: rows.at(-1)?.id ?? null,
         role: "bot", kind: "text", stopped: true, text: redactSecretsInText(partial), at: Date.now() };
@@ -150,8 +150,8 @@ function createHistory(root: string, destination?: Destination) {
     }
     return rows;
   }
-  function recover(copiedHistory?: () => Row[]) {
-    if (copy) return recoverShared();
+  function recover(copiedHistory?: () => Row[], visible?: (row: Row) => boolean) {
+    if (copy) return recoverShared(visible);
     // Import the visible branch on first open. Old prompts are transcript
     // entries only. They do not belong to a live provider request here.
     if (copiedHistory && !read("imported") && !db.prepare("SELECT 1 FROM messages LIMIT 1").get()) {
@@ -189,26 +189,32 @@ function createHistory(root: string, destination?: Destination) {
   }
   function earlier(messages: Row[]) {
     // A long chat holds few rows of its own. Look up only those.
-    const own = new Set(db.prepare("SELECT id FROM messages").all().map(row => row.id));
-    if (!own.size) return messages;
-    db.exec("BEGIN");
-    // A new folder starts a new engine thread, which knows none of the rows saved before it.
-    const { before = 0 } = read("binding") ?? {};
-    const old = db.prepare("SELECT 1 FROM messages WHERE id = ? AND rowid <= ?");
-    try { return messages.filter(row => !own.has(row.id) || !local(row) || old.get(row.id, before)); }
-    finally { db.exec("COMMIT"); }
+    const own = localIds(db);
+    return own.size ? messages.filter(row => !own.has(row.id) || !local(row)) : messages;
   }
   const keep = (id: string, tag = "") => { put.run("file:" + id, JSON.stringify(tag)); };
   const known = (id: string) => read("file:" + id) !== null;
   return { record, recover, repair: async () => copy?.repair(), refresh: copy?.refresh, local, earlier,
+    older: copy?.older, versions: copy?.versions, paged: copy?.paged, readPath: copy?.readPath,
     message, react, selection: () => read("selection"),
     binding: () => read("binding"),
-    bind(value: { name?: string; cwd: string }) {
+    preview: copy?.preview,
+    bind(value: { name?: string; cwd: string; branch?: boolean }, edit?: { id: string; source: string }) {
       const saved = read("binding");
-      const before = saved && saved.name !== value.name
+      const before = saved?.name !== value.name
         ? db.prepare("SELECT max(rowid) AS last FROM messages").get()?.last ?? undefined : saved?.before;
-      put.run("binding", JSON.stringify({ ...value, before }));
+      const branch = value.branch || (saved?.branch ? true : undefined);
+      // Keep the intent across onProject, which rebinds this same engine before dispatch.
+      const rewind = edit ? { ...edit, previous: saved } : saved?.name === value.name ? saved?.rewind : undefined;
+      put.run("binding", JSON.stringify({ ...value, before, branch, rewind }));
+      // Restore the exact earlier cutoff and branch flag, which a normal rebind would change.
+      return () => { put.run("binding", JSON.stringify(saved)); };
     },
+    finishEdit(binding = read("binding")) {
+      put.run("binding", JSON.stringify(binding && { ...binding, rewind: undefined }));
+    },
+    recoverNative(id: string) { put.run("native:" + id, '{"recovered":true}'); },
+    recovered: (id: string) => read("native:" + id)?.recovered,
     meter: () => read("meter"), used: (account: string, model: ModelSelection) => put.run("meter", JSON.stringify({ account, model })),
     trackNative(id: string, files?: { id: string }[]) {
       if (!files && read("native:" + id)) return;

@@ -168,11 +168,12 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
     return { then, catch: onRejected => then(undefined, onRejected) };
   });
   globalThis.winkTestFolderTaken = folderTaken;
-  const app = createApp({ root: join(root, "data"), prepared: catalog && prepareHost(join(root, "data")), async restoreAccounts() {}, pin() {}, started() {}, settled() {},
+  const start = () => createApp({ root: join(root, "data"), prepared: catalog && prepareHost(join(root, "data")), async restoreAccounts() {}, pin() {}, started() {}, settled() {},
     claudeAccounts: () => ({ accounts: [], main: "claude", order: [] }), context,
     integrations: () => ({ agents: null, terminal: null }), ...services,
     lookup: (id, thread) => bots.find(bot => id === (thread ? bot.threadId : bot.id)) });
 
+  let app = start();
   async function request(method, path, body, headers = {}) {
     const req = Object.assign(Readable.from(body ? [JSON.stringify(body)] : []), { headers: { "x-trial-page": "page", ...headers }, method });
     const res = { writeHead(status) { this.status = status; }, end(data) { this.body = data && JSON.parse(data); } };
@@ -218,7 +219,9 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
   });
   let sends = 0;
   return {
-    root, app, request, bot, bots, held: held.promise, follow, until, warnings, wire, sockets, engines, trace,
+    get app() { return app; },
+    async restart() { await app.close(); app = start(); },
+    root, request, bot, bots, held: held.promise, follow, until, warnings, wire, sockets, engines, trace,
     starts: async () => (await trace()).filter(row => row.method === "turn/start").map(({ text, model }) => ({ text, model })),
     send: (id, text, options = {}) => request("POST", "bots/" + id + "/messages",
       { threadId: "thread-" + id, sendId: "send-" + ++sends, text, ...options }),

@@ -9,7 +9,7 @@ const KEY = "omb-drafts";
 const ATTACHMENTS_KEY = "omb-draft-attachments";
 const SEND_IDS_KEY = "omb-draft-send-ids";
 const ROOM_HOLDS_KEY = "omb-room-holds";
-const FAILED_SENDS_KEY = "omb-failed-sends";
+export const FAILED_SENDS_KEY = "omb-failed-sends";
 const REPLY_DRAFTS_KEY = "omb-reply-drafts";
 // A task can be unmounted and mounted again while its POST is still in
 // flight. Keep the edit generation outside React so a late failure from the
@@ -24,7 +24,9 @@ const replyRestoreListeners = new Map<string, Set<() => void>>();
 type DraftRestore = { text: string; pastes?: PasteSpan[]; attachments: Attachment[] };
 type DraftRestoreListener = (draft: DraftRestore) => void;
 const restoreListeners = new Map<string, Set<DraftRestoreListener>>();
+export type SavedPictures = { names: string[]; uploaded: boolean; key?: string };
 export interface FailedComposerSend {
+  savedPictures?: SavedPictures;
   id: string;
   sendId: string;
   text: string;
@@ -40,7 +42,9 @@ export interface FailedComposerSend {
 }
 /** Where an unanswered send goes and the stamps it went with, so sending it again draws it where it was. */
 export interface UnconfirmedSend {
+  attachments?: Attachment[];
   waiting?: boolean;
+  queued?: boolean;
   pictures?: boolean;
   botId?: string;
   groupId?: string;
@@ -482,7 +486,7 @@ export function takeQueuedDraft(sendId: string | undefined): QueuedDraft | undef
   return draft;
 }
 
-export type ReturnedSend = DraftRestore & { pasted?: PasteSpan[]; requestText: string; replyToId?: string; mentionIds?: string[] };
+export type ReturnedSend = DraftRestore & { pasted?: PasteSpan[]; requestText: string; replyToId?: string; mentionIds?: string[]; savedPictures?: SavedPictures };
 
 /** Puts the first stopped send back in the composer, with its quote, ahead of what is already typed. The rest stay separate Not sent rows, so two sends never go out as one. */
 export function returnSendsToComposer(id: string, threadId: string, sends: readonly ReturnedSend[]): void {
@@ -507,7 +511,7 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
   for (const send of rest) {
     const pasted = send.pasted ?? (send.pastes && composeDraft(send.text, send.attachments, send.pastes).pasted);
-    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds, pasted });
+    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds, pasted, savedPictures: send.savedPictures });
   }
 }
 
@@ -522,7 +526,7 @@ export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<st
   restoreComposerDraft(id, { text: restored, attachments });
 }
 
-function subscribeToDraftRestores(id: string, listener: DraftRestoreListener): () => void {
+export function subscribeToDraftRestores(id: string, listener: DraftRestoreListener): () => void {
   const listeners = restoreListeners.get(id) ?? new Set<DraftRestoreListener>();
   listeners.add(listener);
   restoreListeners.set(id, listeners);
@@ -545,6 +549,8 @@ function isFailedSend(value: unknown): value is FailedComposerSend {
     typeof send.sendId === "string" &&
     typeof send.text === "string" &&
     typeof send.requestText === "string" &&
+    (send.savedPictures === undefined || (!!send.savedPictures && typeof send.savedPictures === "object" &&
+      "names" in send.savedPictures && Array.isArray(send.savedPictures.names) && isIdList(send.savedPictures.names))) &&
     typeof send.threadId === "string" &&
     (send.replyToId === undefined || typeof send.replyToId === "string") &&
     (send.after === undefined || typeof send.after === "boolean") &&
@@ -565,13 +571,15 @@ function storedSends(all: Values, id: string): FailedComposerSend[] {
   return Array.isArray(stored) ? stored.filter(isFailedSend) : [];
 }
 
-function writeSends(store: Store, all: Values, id: string, sends: FailedComposerSend[]): void {
+function writeSends(store: Store, all: Values, id: string, sends: FailedComposerSend[]): boolean {
+  if (!store) return false;
   if (sends.length > 0) all[id] = sends;
   else delete all[id];
   try {
-    store?.setItem(FAILED_SENDS_KEY, JSON.stringify(all));
+    store.setItem(FAILED_SENDS_KEY, JSON.stringify(all));
+    return true;
   } catch {
-    /* quota / private mode - the row just doesn't outlive the page */
+    return false;
   }
 }
 
@@ -592,14 +600,14 @@ export function failedComposerSends(id: string): FailedComposerSend[] {
 
 /** Holds a send from its POST until the PC answers. The page's own error handling covers a live page;
  * this copy is for a page the phone throws away first. */
-export function keepUnconfirmedSend(id: string, input: FailedComposerSendInput & { sending: UnconfirmedSend }): void {
+export function keepUnconfirmedSend(id: string, input: FailedComposerSendInput & { sending: UnconfirmedSend }): boolean {
   const store = getStore();
   const all = read(store, FAILED_SENDS_KEY);
   const sends = storedSends(all, id);
   const existing = sends.find(send => send.sending && send.sendId === input.sendId);
   if (existing) Object.assign(existing, input);
   else sends.push({ ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` });
-  writeSends(store, all, id, sends);
+  return writeSends(store, all, id, sends);
 }
 
 /** The PC answered, or the live page put the send back itself. */
@@ -660,7 +668,9 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
   return "restored";
 }
 
-export function forgetFailedComposerSend(id: string, failedId: string): void {
+export function forgetFailedComposerSend(id: string, failedId: string, forgetPictures?: (key: string) => void): void {
+  const failed = failedComposerSends(id).find(row => row.id === failedId);
+  if (failed?.savedPictures) forgetPictures?.(failed.savedPictures.key ?? failed.sendId);
   const remaining = failedComposerSends(id).filter((failed) => failed.id !== failedId);
   if (remaining.length > 0) failedSends.set(id, remaining);
   else failedSends.delete(id);
@@ -669,7 +679,7 @@ export function forgetFailedComposerSend(id: string, failedId: string): void {
 }
 
 /** A failed POST can still have reached the PC, so a row whose send landed in `messages` is dropped, never shown. */
-export function useFailedComposerSends(id: string, messages: readonly { role: string; sendId?: string }[] | undefined): FailedComposerSend[] {
+export function useFailedComposerSends(id: string, messages: readonly { role: string; sendId?: string }[] | undefined, forgetPictures?: (key: string) => void): FailedComposerSend[] {
   const [sends, setSends] = useState(() => failedComposerSends(id));
   useEffect(() => {
     setSends(failedComposerSends(id));
@@ -687,8 +697,8 @@ export function useFailedComposerSends(id: string, messages: readonly { role: st
   const delivered = landed ? sends.filter((send) => landed.has(send.sendId)) : [];
   const deliveredIds = delivered.map((send) => send.id).join(" ");
   useEffect(() => {
-    for (const failedId of deliveredIds ? deliveredIds.split(" ") : []) forgetFailedComposerSend(id, failedId);
-  }, [id, deliveredIds]);
+    for (const failedId of deliveredIds ? deliveredIds.split(" ") : []) forgetFailedComposerSend(id, failedId, forgetPictures);
+  }, [id, deliveredIds, forgetPictures]);
   if (delivered.length) return sends.filter((send) => !delivered.includes(send));
   return sends;
 }

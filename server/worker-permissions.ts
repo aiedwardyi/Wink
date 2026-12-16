@@ -7,7 +7,8 @@ import type { Message } from "./store.ts";
 function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "reports" | "queued", sessionId?: string, missing?: (parentId: string) => void) {
   const db = messageDatabase();
   const step = db.prepare(
-    "SELECT s.position, m.json FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id " +
+    "SELECT s.position, m.json, (SELECT p.id FROM messages p WHERE p.rowid = s.position - 1 AND p.thread_id = s.thread_id) AS previous " +
+    "FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id " +
     "WHERE s.thread_id = ? AND s.position <= ? ORDER BY s.position DESC LIMIT 1",
   );
   const report = db.prepare(
@@ -55,7 +56,9 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
     const message = rowToMessage({ json: event.json });
     if (message.role === "bot" && !message.verify && !message.roomEcho &&
       (reportTime(message) !== undefined || message.kind === "launch" || message.workerPermission)) yield message;
-    cursor = message.parentId === undefined ? end - 1 : message.parentId ? cursorOf(message.parentId) : undefined;
+    // Most parents are in the previous row. Only a verified match can skip the id lookup across branches.
+    if (message.parentId === undefined || (message.parentId && message.parentId === event.previous)) cursor = end - 1;
+    else cursor = message.parentId ? cursorOf(message.parentId) : undefined;
     if (message.parentId && cursor === undefined) missing?.(message.parentId);
   }
 }

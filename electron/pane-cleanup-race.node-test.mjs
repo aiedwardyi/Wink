@@ -122,9 +122,10 @@ test("an unreadable destination during the final link check keeps the worktree",
   const state = armAfterBackup(t);
   const outside = path.join(f.home, "external");
   fs.symlinkSync(outside, path.join(f.host, "alias"), "junction");
+  const destination = fs.realpathSync.native(outside).toLowerCase();
   const realpath = fsp.realpath;
   t.mock.method(fsp, "realpath", async (file, ...args) => {
-    if (state.armed && file === outside.toLowerCase()) {
+    if (state.armed && file === destination) {
       state.fired = true;
       throw Object.assign(new Error("denied"), { code: "EACCES" });
     }

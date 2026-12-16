@@ -32,7 +32,7 @@ const runTurn = compile(`
   const started = await dispatch(turnPrompt);
   ${delivery}
   return { first, rebuilt: turnPrompt };`);
-const room = section(`    turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop`, "\n      .catch((err) => {");
+const room = section(`    turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", roomMentionChain, depth: hop`, "\n      .catch((err) => {");
 const runRoom = compile(`${room}.catch(() => {});`);
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -82,6 +82,7 @@ it("delivers a pending note on a room-member turn", async () => {
   let epoch = 2;
   const scope = {
     accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
+    roomMentionChain: { spoken: new Set(), notices: new Set(), readOnly: false }, unattended: false, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(),
     roomMail: [], selection: { instanceId: "claude" }, isCancelled: () => false, epoch: 1, currentTurnEpoch: () => epoch,
     turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, workerTurns: { capture: vi.fn() }, pendingInterruptThreads: { started: vi.fn() },
     rootForStart, rootId: null, authority: undefined, lane: false, works: false, access: { approval: "ask" }, turnKey: "atlas",
@@ -99,6 +100,7 @@ it("delivers a pending note on a room-member turn", async () => {
   await runRoom(scope);
   await settle();
   expect(sent).toEqual(["Account note: Claude Main is now Claude 2 (was Claude 1). Replies already resolved keep their account. Still on Claude 1: ATLAS-1.\n\nRoom message\n\n" + GROUP_REPLY_LINE]);
+  expect(scope.boardTurnStarted).toHaveBeenCalledWith("atlas", "room-1", "room-turn");
   expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), { approval: "ask", readOnly: true });
   scope.works = true;
   await runRoom(scope);

@@ -13,7 +13,7 @@ import { credentialSaveResponse } from "./credential-save.ts";
 import { CALL_ID, CALL_STYLES, LIVE_MODEL, LIVE_TOOLS, LIVE_URL, VOICE_SAID } from "../shared/live-call.ts";
 import { DATA_DIR, type AppConfig } from "./config.ts";
 import { geminiKeyCard } from "./gemini-key-mode.ts";
-import { applySyncedRows, closeMessageDb, storedHead } from "./message-db.ts";
+import { applySyncedRows, closeMessageDb, messageDatabase, storedHead } from "./message-db.ts";
 import { buildBrief, callLinesSinceLastUserTurn, capNotes, chatTail, CHAT_TAIL_TOKENS, createLiveCallRoutes, isCallKeyCard, CALL_PICKS_FILE, LIVE_CALL_FILE, NOTES_MAX_BYTES, parseCallTag, plainNames } from "./live-call.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
 import { queueSteeredMessage, _resetSteerQueue } from "./steer-queue.ts";
@@ -102,6 +102,26 @@ describe("call token", () => {
     expect((await post("token")).data).toEqual(first.data);
     expect(store.loaded(bot.threadId)).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("uses the held path for both the first and repeated Call taps", async () => {
+    const h = harness({ key: undefined });
+    const { threadId, modelSelection } = h.bot;
+    const store = new Store(() => modelSelection);
+    h.restart(store);
+    const path = h.store.activePath(threadId).slice();
+    store.holdPath(threadId, () => path);
+    const prepare = vi.spyOn(messageDatabase(), "prepare");
+    try {
+      const first = await h.post("token");
+      expect(first.status).toBe(409);
+      path.push(store.row(threadId, first.data.cardId)!);
+      expect((await h.post("token")).data).toEqual(first.data);
+      expect(prepare).not.toHaveBeenCalledWith(expect.stringContaining("kind = 'secret'"));
+      expect(store.loaded(threadId)).toBe(false);
+    } finally {
+      prepare.mockRestore();
+    }
   });
 
   it("reuses the first open key card on the active branch of a cold chat", async () => {
@@ -282,31 +302,36 @@ describe("call token", () => {
     expect(h.open().activePath(h.threadId).map((row) => row.id)).toEqual(["first"]);
   });
 
-  it.each(["{", "{}"])("never starts a new root over an invalid legacy chat (%s)", async (contents) => {
+  it.each(["{", "{}", "[null]"])("starts a key card while keeping damaged legacy history (%s)", async (contents) => {
     const h = legacyCall(contents);
-    h.start();
-    await expect(h.token()).rejects.toThrow("Could not read chat history.");
-    expect(storedHead(h.threadId)).toBeUndefined();
-    expect(h.fetch).not.toHaveBeenCalled();
-    expect(readFileSync(h.file, "utf8")).toBe(contents);
+    try {
+      h.start();
+      const { status, data } = await h.token();
+      expect(status).toBe(409);
+      expect(storedHead(h.threadId)).toBe(data.cardId);
+      expect((await h.token()).data).toEqual(data);
+      expect(h.fetch).not.toHaveBeenCalled();
+      expect(readFileSync(h.file, "utf8")).toBe(contents);
+    } finally {
+      rmSync(h.file, { force: true });
+    }
   });
 
   it.each([
     { contents: '{"messages":{"rows":[{"id":"old"}]}}', call: false },
     { contents: '{"messages":{"rows":[{"id":"old"}]}}', call: true },
     { contents: '[{"id":"old"}', call: false },
-  ])("blocks ordinary append over damaged history $contents (prior call $call)", async ({ contents, call }) => {
+    { contents: '[{"id":"old"}]', call: false },
+  ])("appends and reopens beside damaged legacy history $contents (prior call $call)", async ({ contents, call }) => {
     const h = legacyCall(contents);
     try {
       const store = h.start();
-      const write = vi.fn();
-      store.onBeforeWrite(write);
-      if (call) await expect(h.token()).rejects.toThrow("Could not read chat history.");
-      expect(() => store.appendMessage(h.threadId, { role: "user", kind: "text", text: "later" })).toThrow("Could not read chat history.");
-      expect(write).not.toHaveBeenCalled();
+      const parent = call ? (await h.token()).data.cardId : null;
+      const appended = store.appendMessage(h.threadId, { role: "user", kind: "text", text: "later" });
+      expect(appended.parentId).toBe(parent);
       expect(h.fetch).not.toHaveBeenCalled();
       closeMessageDb();
-      expect(storedHead(h.threadId)).toBeUndefined();
+      expect(h.open().activePath(h.threadId).map(({ id }) => id)).toEqual(parent ? [parent, appended.id] : [appended.id]);
       expect(readFileSync(h.file, "utf8")).toBe(contents);
     } finally {
       rmSync(h.file, { force: true });

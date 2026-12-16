@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelSelection } from "./contracts.ts";
 
 const fsPlan = vi.hoisted(() => ({ linksHandedToRm: [] as string[], lockedRenames: [] as string[], vanished: [] as string[] }));
+const readErrors = vi.hoisted(() => new Map<string, string>());
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -17,6 +18,11 @@ vi.mock("node:fs", async (importOriginal) => {
   };
   return {
     ...actual,
+    readFileSync: (...args: Parameters<typeof actual.readFileSync>) => {
+      const code = readErrors.get(String(args[0]));
+      if (code) throw Object.assign(new Error(code), { code });
+      return actual.readFileSync(...args);
+    },
     // Electron's recursive rmSync empties a junction's target; vitest's Node does not, so the links it is handed are counted instead
     rmSync: (...args: Parameters<typeof actual.rmSync>) => {
       if (args[1]?.recursive) fsPlan.linksHandedToRm.push(...links(String(args[0])));
@@ -56,10 +62,24 @@ describe("Store file guards", () => {
     fsPlan.linksHandedToRm = [];
     fsPlan.lockedRenames = [];
     fsPlan.vanished = [];
+    readErrors.clear();
   });
   afterEach(() => {
     closeMessageDb();
     rmSync(project, { recursive: true, force: true });
+  });
+
+  it.each(["EBUSY", "EPERM", "EACCES"])("waits for legacy history after %s before appending", (code) => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot({}, { seedMessages: false });
+    const file = join(DATA_DIR, `messages-${threadId}.json`);
+    const message = { role: "user", kind: "text", text: "later" } as const;
+    writeFileSync(file, JSON.stringify([{ ...message, id: "old", at: 1 }]));
+    readErrors.set(file, code);
+    store.warm(threadId);
+    expect(() => store.appendMessage(threadId, message)).toThrow("Could not read chat history.");
+    readErrors.delete(file);
+    expect(store.appendMessage(threadId, message).parentId).toBe("old");
   });
 
   it("deleting a bot unlinks every link in its folder and leaves the targets", () => {

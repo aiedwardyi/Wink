@@ -77,7 +77,10 @@ declare global {
   interface Window {
     ogb?: {
       platform: NodeJS.Platform;
-      onPointAsk?(name: string, send: (result: { text: string; image: Uint8Array } | null) => void): () => void;
+      onPointAsk?(
+        labels: { name: string; title: string; placeholder: string; untitled: string; capturing: string; captureError: string },
+        send: (result: { text: string; image: Uint8Array } | null) => void,
+      ): () => void;
       systemVersion?: string;
       terminal?: {
         readBot?(botId: string, options: { panesOnly: true }): Promise<Pick<TerminalBotSnapshot, "botId" | "state" | "capturedAt" | "panes">>;

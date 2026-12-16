@@ -3,6 +3,9 @@ import { build } from "vite";
 import { expect, it } from "vitest";
 import { isTerminalSkin, OFFERED_SKINS } from "./skins";
 
+// Installed by the browser fixture below.
+declare function switchSkin(id: string): void;
+
 const playwright = process.env.PLAYWRIGHT;
 it.skipIf(!playwright)("uses the chat palette and readable message and editor text in every offered skin", async () => {
   // Run the real cascade, including @scope and the optional skin sheets, in Chromium.
@@ -68,7 +71,7 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
       }
       const errors: string[] = [];
       for (const { id, terminal } of skins) {
-        Reflect.get(window, "switchSkin")(id);
+        switchSkin(id);
         // The embedded page clears its root font overrides on startup.
         doc.documentElement.style.removeProperty("--font-sans");
         doc.documentElement.style.removeProperty("--font-mono");
@@ -124,7 +127,7 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
     }, OFFERED_SKINS.map(({ id }) => ({ id, terminal: isTerminalSkin(id) })));
     expect(failures).toEqual([]);
     const clockVisible = await page.evaluate(() => {
-      Reflect.get(window, "switchSkin")("logfile");
+      switchSkin("logfile");
       const doc = document.querySelector("iframe")!.contentDocument!;
       const body = doc.querySelector('[data-message-role="assistant"] > div')!;
       const clock = body.appendChild(doc.createElement("button"));
@@ -147,7 +150,7 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
     });
     expect(linkClickable).toBe(true);
     const divider = await page.evaluate(() => {
-      Reflect.get(window, "switchSkin")("astra");
+      switchSkin("astra");
       const doc = document.querySelector("iframe")!.contentDocument!;
       const row = doc.querySelector('[data-message-role="user"]')!;
       const rule = '<span class="h-px" style="flex:1"></span>';
@@ -159,6 +162,45 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
     expect(divider[1]).toBeCloseTo(divider[0], 0);
     expect(divider[2]).toBeGreaterThan(60);
     expect(divider[3]).toBeCloseTo(divider[4], 0);
+    const pictures = await page.evaluate(async () => {
+      const frame = document.querySelector("iframe")!;
+      const doc = frame.contentDocument!;
+      doc.body.innerHTML = `<div data-timeline-row-kind="sent-message"><div data-assistant-citation-source>
+        <div class="chat-markdown" style="width:100%"><p><img style="max-width:min(100%,30rem);max-height:30rem"></p></div>
+      </div></div>`;
+      const image = doc.querySelector("img")!;
+      image.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000"></svg>';
+      await image.decode();
+      const body = doc.querySelector<HTMLElement>(".chat-markdown")!;
+      const bubble = body.parentElement!;
+      const errors: string[] = [];
+      for (const skin of ["astra", "astra-dark"]) {
+        switchSkin(skin);
+        for (const width of [920, 390]) {
+          frame.width = String(width);
+          for (const caption of ["", "Preview", "Long caption ".repeat(12)]) {
+            body.querySelector("p + p")?.remove();
+            if (caption) body.appendChild(doc.createElement("p")).textContent = caption;
+            const style = getComputedStyle(bubble);
+            const inner = bubble.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            if (inner !== image.clientWidth || (width === 920 ? inner !== 480 : inner < 300) || doc.body.scrollWidth > width) {
+              errors.push(`${skin} ${width} caption length ${caption.length}: ${inner} vs ${image.clientWidth}`);
+            }
+          }
+        }
+      }
+      return errors;
+    });
+    expect(pictures).toEqual([]);
+    const preview = await page.evaluate(() => {
+      const doc = document.querySelector("iframe")!.contentDocument!;
+      doc.body.innerHTML = `<style>:where([data-chat-composer-expanded-image]) { width:64px; height:64px } :where(.corner) { position:absolute; top:4px; right:4px }</style>
+        <div data-chat-composer-expanded-image style="position:relative;border:1px solid;box-sizing:border-box">
+          <button style="width:100%;height:100%">Preview</button><span class="corner" style="display:flex"><button style="width:28px;height:28px">×</button></span></div>`;
+      const r = doc.querySelector("button")!.getBoundingClientRect();
+      return { middle: doc.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.textContent, width: r.width };
+    });
+    expect(preview).toEqual({ middle: "Preview", width: 62 });
   } finally {
     await browser.close();
   }

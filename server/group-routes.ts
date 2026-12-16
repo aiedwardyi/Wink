@@ -20,7 +20,7 @@ import { roomFile } from "./rooms/files.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoster, setPeopleOnly } from "./rooms/people-only.ts";
 import { groupOthers } from "./group-responders.ts";
 import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
-import { acceptedSendMatch, KeyedTurns, parseSendId, type SendSequencer } from "./send-idempotency.ts";
+import { acceptedSendMatch, KeyedTurns, parseSendId, StoppedSends, type SendSequencer } from "./send-idempotency.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
 import { ANSWERED_IN_CHAT, answerPrefix, askStates, isAskUserCard, scanQuestion, shownAnswer } from "../shared/open-question.ts";
 import { EVERYONE_MENTION } from "../shared/room-routing.ts";
@@ -105,6 +105,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   } = deps;
   // a Stop that lands while a room send awaits its steer
   const roomStops = new Map<string, number>();
+  const stoppedSends = new StoppedSends();
   const cardAnswers = new KeyedTurns();
   // A synced room displays every row, including siblings outside the selected parent chain.
   const questionConflict = (rows: Message[], asked: Message) => {
@@ -514,6 +515,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
               return { ok: true as const, threadId, message: accepted.message, idle: idle() };
             }
           }
+          if (stoppedSends.has(threadId, sendId)) return { ok: true as const, cancelled: true as const, threadId };
           await deps.syncSettled?.(threadId);
           const roomFileIds = group.hosted ? await hostRoomFiles(group as HostedGroup, text, sendId, !cardId && !deps.botCaller?.(req)) : [];
           const activeGroup = () => {
@@ -544,7 +546,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           const current = activeGroup();
           const askerId = choiceAsker(current);
           if (typeof askerId === "object") return askerId;
-          if (cardId && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
+          if (stoppedSends.has(threadId, sendId) || (cardId && roomStops.get(current.id) !== stops)) return { ok: true as const, cancelled: true as const, threadId };
           const canSteer = Boolean(current.busyBotId && (!askerId || askerId === current.busyBotId));
           const steered = canSteer
             ? await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName }, current, text, replyTo, sendId, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, askerId)
@@ -593,6 +595,9 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       // Mark the whole room operation cancelled before awaiting the provider.
       // This covers setup-before-busy and responder handoffs, and makes every
       // queued responder observe cancellation before it can start.
+      if (Array.isArray(body.sendIds)) {
+        for (const id of body.sendIds.map(parseSendId)) if (id) stoppedSends.add(group.threadId, id);
+      }
       roomStops.set(group.id, (roomStops.get(group.id) ?? 0) + 1);
       cancelGroupTurnOperations(group.id, group.threadId);
       taskResumes.forgetThread(group.threadId);

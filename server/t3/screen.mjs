@@ -107,9 +107,9 @@ async function serve(screen, req, res, path, url, owner) {
     return json(res, 200, { authenticated, auth, permissions: pagePermissions, sessionMethod, sessionId, expiresAt });
   }
   if (path === "/api/orchestration/threads/" + encodeURIComponent(threadId) + "/history") {
-    const page = screen.saved?.page(url.searchParams) ??
+    const page = await screen.saved?.page(url.searchParams) ??
       await history.page(new URL(path + url.search, host.origin)).then(data =>
-        url.searchParams.has("view") ? data : screen.saved?.extend(data) ?? data).catch(() => { throw missing; });
+        screen.saved?.extend(data, url.searchParams.has("view")) ?? data).catch(() => { throw missing; });
     if (talkHoles(page).length) {
       const reader = engineAsk(screen);
       try { await fillTalk(page, reader); } finally { reader?.close(); }
@@ -183,12 +183,18 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
   const { chat, run } = await getChat(bot);
   // The check can take a while. A model picked meanwhile opens its page without waiting for it.
   if (recheck) await chat.recheck?.();
-  const screen = await run(async () => {
+  // The desktop sends its next message only after the previous packet is acknowledged.
+  // Keep the open page moving through an edit. Its writer already orders sends with edits.
+  const visible = screens.get(chat);
+  const sending = owner === "desktop" && req.method === "POST" && resource?.[3] === "/send" && visible?.writer &&
+    !visible.stale && visible.host && resource[2] === encodeURIComponent(visible.t3ThreadId);
+  const screen = sending ? visible : await run(async () => {
     // Account discovery can finish while the saved history is being imported.
     if (!resource && signedOut?.(bot)) return { unavailable: true };
     const open = screens.get(chat);
     // A new folder starts a new engine thread, and a page stays on the one it opened with.
-    if (!open || !resource && open.cwd !== bot.cwd) {
+    if (resource && open?.stale) throw new Refusal(409, "Chat changed");
+    if (!open || open.stale || !resource && open.cwd !== bot.cwd) {
       const scope = await chat.screen();
       if (scope.unavailable) return scope;
       for (const channel of open?.channels.values() ?? []) channel.close();

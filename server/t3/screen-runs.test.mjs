@@ -395,6 +395,49 @@ for (const legacy of [false, true]) test(legacy ? "an old missing file row is re
   } finally { next.store.close(); }
 });
 
+test("tool updates reuse saved progress only for the live run", t => {
+  const store = history(folder(t));
+  try {
+    const published = [];
+    const native = nativeTurns(store, message => {
+      published.push(message.text);
+      store.record({ kind: "message", message });
+    });
+    const projection = threadProjection("native");
+    const note = n => ({ ...answer("1"), id: "p" + n, messageId: "p" + n, ordinal: n + 1, phase: "commentary", text: "step " + n });
+    store.trackNative("m1");
+    for (const row of [input("1"), note(1)]) {
+      store.record({ kind: "message", message: { id: nativeMessageId(row), role: row.type === "user_message" ? "user" : "bot",
+        kind: "text", text: row.text, at: 1 } });
+    }
+    let sequence = 0;
+    const snapshot = (status, turnItems) => projection.update([{ kind: "snapshot", snapshotSequence: ++sequence, projection: {
+      thread: { id: "native" }, runs: [run("1", status)], attempts: [], nodes: [], providerTurns: [], turnItems,
+    } }]);
+    const update = payload => projection.update([{ kind: "event", sequence: ++sequence,
+      event: { type: "turn-item.updated", threadId: "native", payload } }]);
+    projection.watchWorkers(frames => native.observe(frames, projection));
+    const lookup = t.mock.method(store, "message");
+    snapshot("running", [input("1"), note(1), note(2)]);
+    assert.equal(native.busy(), true);
+    const saved = nativeMessageId(note(1));
+    assert.equal(lookup.mock.calls.filter(call => call.arguments[0] === saved).length, 1);
+    lookup.mock.resetCalls();
+    for (const id of ["first", "second"]) {
+      update({ type: "command_execution", id, runId: "1", threadId: "native", nodeId: "root", status: "completed" });
+    }
+    assert.equal(lookup.mock.callCount(), 0);
+    update(note(3));
+    const finished = [input("1"), note(1), note(2), note(3), { ...answer("1"), ordinal: 5 }];
+    snapshot("completed", finished);
+    assert.equal(native.busy(), false);
+    lookup.mock.resetCalls();
+    snapshot("completed", finished);
+    assert.ok(lookup.mock.callCount() > 0);
+    assert.deepEqual(published, ["step 2", "step 3", "reply 1"]);
+  } finally { store.close(); }
+});
+
 test("settled snapshots skip old progress without reading every saved turn", t => {
   const store = history(folder(t));
   try {

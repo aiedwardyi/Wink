@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -126,7 +127,7 @@ sealed class PointAsk : Form {
     }
 
     readonly TextBox input = new TextBox { BorderStyle = BorderStyle.None, MaxLength = 4096, Visible = false };
-    readonly string bot;
+    readonly Dictionary<string, string> labels;
     Rectangle send, workArea;
     Point anchor;
     bool expanded;
@@ -135,9 +136,9 @@ sealed class PointAsk : Form {
     byte[] picture;
     bool picking = true, waiting;
 
-    public PointAsk(string name) {
-        bot = name;
-        Text = "Ask " + name;
+    public PointAsk(Dictionary<string, string> labels) {
+        this.labels = labels;
+        Text = labels["title"];
         AutoScaleMode = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
@@ -152,7 +153,7 @@ sealed class PointAsk : Form {
         input.AccessibleName = Text;
         input.Cursor = Cursors.IBeam;
         Controls.Add(input);
-        SendMessage(input.Handle, 0x1501, new IntPtr(1), "Message " + name);
+        SendMessage(input.Handle, 0x1501, new IntPtr(1), labels["placeholder"]);
         input.TextChanged += delegate { if (!picking && expanded != (input.TextLength > 0)) SizeBox(); };
     }
 
@@ -218,7 +219,7 @@ sealed class PointAsk : Form {
         if (GetDpiForMonitor(MonitorFromPoint(spot, 2), 0, out dpi, out y) != 0) dpi = 96;
         var caption = new StringBuilder(256);
         GetWindowText(window, caption, caption.Capacity);
-        title = caption.Length > 0 ? caption.ToString() : "Untitled window";
+        title = caption.Length > 0 ? caption.ToString() : labels["untitled"];
         OpenBox(spot, Screen.FromPoint(spot).WorkingArea, dpi / 96f);
         var read = Task.Run(() => ReadSpot(window, spot));
         var capture = Task.Run(() => Picture(window, process, bounds, spot, scale));
@@ -231,7 +232,7 @@ sealed class PointAsk : Form {
         }
         if (IsDisposed) return;
         if (picture == null) {
-            status = "Can’t capture this window. Press Esc.";
+            status = labels["captureError"];
             SizeBox();
             input.ReadOnly = true;
             Invalidate();
@@ -253,7 +254,7 @@ sealed class PointAsk : Form {
         if (picture == null) {
             waiting = true;
             input.ReadOnly = true;
-            status = "Getting the window…";
+            status = labels["capturing"];
             Invalidate();
             return;
         }
@@ -294,6 +295,7 @@ sealed class PointAsk : Form {
         var flags = TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter;
         var label = new Rectangle(Px(33), Px(9), send.Left - Px(40), Px(23));
         if (status.Length == 0) {
+            var bot = labels["name"];
             var tag = new Rectangle(label.Location, new Size(Math.Min(Px(100), TextRenderer.MeasureText(g, bot, Font).Width), label.Height));
             TextRenderer.DrawText(g, bot, Font, tag, accent, flags);
             label.Width -= tag.Width + Px(6);
@@ -307,9 +309,10 @@ sealed class PointAsk : Form {
         if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) Environment.Exit(1);
         Application.EnableVisualStyles();
         var pipe = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
-        var name = pipe.ReadLine();
-        if (name == null) return;
+        var line = pipe.ReadLine();
+        if (line == null) return;
+        var labels = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(line);
         Task.Run(() => { pipe.ReadToEnd(); Environment.Exit(0); });
-        Application.Run(new PointAsk(name));
+        Application.Run(new PointAsk(labels));
     }
 }

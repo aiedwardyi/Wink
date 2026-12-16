@@ -65,6 +65,68 @@ describe("thread cache", () => {
     expect(store.activePath(threadId)).toEqual([first, parent, child]);
   });
 
+  it("switches a loaded branch without scanning the transcript for each reply", () => {
+    const [threadId] = chats(1, 100);
+    const store = new Store(selection);
+    const read = readThread(threadId!, "");
+    let visits = 0;
+    read.messages = read.messages.map(row => ({ ...row, get parentId() { visits++; return row.parentId; } }));
+    store.adopt(threadId!, read);
+    visits = 0;
+    expect(store.setActiveLeaf(threadId!, read.messages[0]!.id)).toBe(read.messages.at(-1)!.id);
+    expect(visits).toBeLessThanOrEqual(2 * read.messages.length);
+  });
+
+  it("changes a cold branch by newest child, breaking ties in storage order even after sync", () => {
+    const { threadId } = new Store(selection).createBot({}, { seedMessages: false });
+    const row = (id: string, parentId: string | null, at: number): Message => ({ id, parentId, at, role: "bot", kind: "text" });
+    replaceThread(threadId, [
+      row("original", null, 1), row("other", "original", 4), row("other-end", "other", 9),
+      row("end", "chosen", 5), row("chosen", "original", 4), row("older", "original", 2), row("edit", null, 6),
+    ], "edit");
+    const store = new Store(selection);
+    const stale = readThread(threadId, "");
+    const heads: string[] = [];
+    store.onChange(change => { if (change.type === "thread") heads.push(change.activeLeafId); });
+    expect(store.setActiveLeaf(threadId, "absent")).toBeNull();
+    expect(store.activeLeaf(threadId)).toBe("edit");
+    expect(store.setActiveLeaf(threadId, "original")).toBe("end");
+    expect(store.loaded(threadId)).toBe(false);
+    expect(heads).toEqual(["end"]);
+    expect(new Store(selection).activeLeaf(threadId)).toBe("end");
+    store.adopt(threadId, stale);
+    expect(store.activeLeaf(threadId)).toBe("end");
+    expect(store.branchPath(threadId, "original").map(row => row.id)).toEqual(["original", "chosen", "end"]);
+  });
+
+  it("follows flat legacy rows but stops at an explicit root on a cold switch", () => {
+    const { threadId } = new Store(selection).createBot({}, { seedMessages: false });
+    replaceThread(threadId, [
+      { id: "start", at: 1, role: "user", kind: "text" },
+      { id: "flat", at: 4, role: "bot", kind: "text" },
+      { id: "new", at: 5, role: "user", kind: "text", parentId: null },
+      { id: "earlier", at: 2, role: "bot", kind: "text", parentId: "start" },
+    ], "new");
+    const store = new Store(selection);
+    expect(store.setActiveLeaf(threadId, "start")).toBe("flat");
+    expect(store.loaded(threadId)).toBe(false);
+    expect(store.activePath(threadId).map(row => row.id)).toEqual(["start", "flat"]);
+  });
+
+  it("does not mistake a synced root for a flat child when the branch stays cold", () => {
+    const { id, threadId } = new Store(selection).createBot({}, { seedMessages: false });
+    replaceThread(threadId, [{ id: "start", parentId: null, at: 1, role: "user", kind: "text" }], "start");
+    const store = new Store(selection);
+    expect(store.setActiveLeaf(threadId, "start")).toBe("start");
+    const row = (value: Message): SyncChange => ({ cursor: 0, kind: "row", rowId: value.id, value, conflict: false });
+    store.applySyncChanges(id, threadId, [
+      row({ id: "other", at: 3, role: "user", kind: "text" }),
+      row({ id: "reply", at: 2, role: "bot", kind: "text", parentId: "start" }),
+    ]);
+    expect(store.setActiveLeaf(threadId, "start")).toBe("reply");
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
   it("drops the least recently used chats once their size passes the budget", () => {
     const [a, b, c, d] = chats(4, 4);
     const store = new Store(selection, { threadCacheChars: size(a!) * 2.5 });

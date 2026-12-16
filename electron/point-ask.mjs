@@ -2,7 +2,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
-const shortcut = "Control+Shift+Space";
+const shortcut = "Alt+`";
 const helper = "point-ask.exe";
 
 export function buildPointAsk(dir) {
@@ -38,9 +38,16 @@ function message(bytes) {
 export function installPointAsk(win, ipc, shortcuts, trusted, start = openPicker) {
   let picker;
   let registered = false;
+  let activate;
   const page = win.webContents;
 
+  function register() {
+    // Windows returns false while another app owns the key. Retry on focus.
+    if (activate && !registered) registered = shortcuts.register(shortcut, activate);
+  }
+
   function reset() {
+    activate = null;
     const child = picker;
     picker = null;
     child?.kill();
@@ -48,15 +55,17 @@ export function installPointAsk(win, ipc, shortcuts, trusted, start = openPicker
     registered = false;
   }
 
-  function target(event, key, name) {
+  function target(event, key, labels) {
     if (!trusted(event)) return;
     reset();
-    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The display name crosses the preload boundary.
-    if (!key || typeof name !== "string") return;
+    if (!key || !labels) return;
+    const fields = ["name", "title", "placeholder", "untitled", "capturing", "captureError"];
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The picker strings cross the preload boundary.
+    if (!fields.every(field => typeof labels[field] === "string")) return;
     const reply = result => {
       if (trusted(event)) page.send("point:send", key, result);
     };
-    registered = shortcuts.register(shortcut, () => {
+    activate = () => {
       if (picker || !trusted(event)) return;
       try {
         const child = picker = start();
@@ -79,19 +88,22 @@ export function installPointAsk(win, ipc, shortcuts, trusted, start = openPicker
           }
         });
         child.stdin.on("error", () => child.kill());
-        child.stdin.write(name.replace(/[\r\n]/g, " ").slice(0, 128) + "\n");
+        child.stdin.write(JSON.stringify(labels) + "\n");
       } catch {
         reply(null);
       }
-    });
+    };
+    register();
   }
 
   ipc.on("point:target", target);
+  win.on("focus", register);
   page.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) reset();
   });
   page.on("render-process-gone", reset);
   win.once("closed", () => {
+    win.off("focus", register);
     ipc.off("point:target", target);
     reset();
   });

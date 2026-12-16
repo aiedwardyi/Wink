@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 
 import { answered } from "../compare/native-approval.ts";
+import { refusedCommand } from "../runtime/refusal.mjs";
 import { createConsent } from "./consent.mjs";
 import { activeSnapshot, scopeFor, validId } from "./route.mjs";
 
@@ -26,6 +27,10 @@ export async function dispatch(socket, payload, current) {
       const frame = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString());
       const sequence = frame.exit?.value?.sequence;
       if (frame.requestId !== payload.commandId) return;
+      // Auto sends share this socket with approvals. Preserve a definite rejection for the send ledger.
+      if (payload.type === "message.dispatch" && frame._tag === "Exit" && frame.exit?._tag === "Failure") {
+        return result.reject(refusedCommand(payload.type, frame.exit));
+      }
       if (frame._tag !== "Exit" || frame.exit?._tag !== "Success" ||
           !Number.isSafeInteger(sequence) || sequence < 0) return fail();
       result.resolve(sequence);

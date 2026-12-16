@@ -101,13 +101,14 @@ async function fakeT3(t, fail, cli) {
   } finally {
     hook.deregister();
   }
+  let issuing = 0;
   const spawn = t.mock.method(cp, "spawn", (file, args, options) => {
     if (cli && file !== executable) return cli(file, args, options);
     assert.equal(verified, 1);
     assert.equal(file, executable);
     assert.equal(options.windowsHide, true);
     assert.ok(!options.shell);
-    calls.push({ args, ...options });
+    calls.push({ args, ...options, issuing });
     const child = Object.assign(new EventEmitter(), { pid: 42, signalCode: null, exitCode: null });
     child.stdin = { end: () => child.emit("close", 0) };
     if (args[0] === "--no-browser") {
@@ -118,7 +119,9 @@ async function fakeT3(t, fail, cli) {
     } else {
       child.stdout = new EventEmitter();
       const id = String(calls.length);
-      queueMicrotask(() => {
+      if (args[2] === "issue") issuing++;
+      setImmediate(() => {
+        if (args[2] === "issue") issuing--;
         child.stdout.emit("data", args[0] === "--version" ? "t3 v0.1.16" :
           JSON.stringify({ token: "synthetic-" + id, sessionId: id }));
         child.emit("close", fail === "browser" && args.includes("trial-browser") ? 1 : 0);
@@ -319,6 +322,15 @@ test("verified T3 receives only existing Codex and scoped grants, then revokes o
   assert.throws(() => server.access.rpc(), /unavailable/);
   assert.deepEqual(calls.slice(5).map(c => c.args), ["4", "3", "2"].map(id => ["auth", "session", "revoke", id]));
   await assert.rejects(live.startLiveServer(root, { provider }), /provider/);
+});
+
+test("after the first session initializes the profile, chat starts alongside its two clients", async t => {
+  const { root, provider } = await stage(t);
+  const { live, calls } = await fakeT3(t);
+  const server = await live.startLiveServer(root, { provider, browser: true });
+  await server.close();
+  assert.equal(calls[2].issuing, 0);
+  assert.equal(calls.find(call => call.args[0] === "--no-browser").issuing, 2);
 });
 
 for (const reason of ["browser", "identity", "spawn"]) {

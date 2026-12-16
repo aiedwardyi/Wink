@@ -146,6 +146,21 @@ test("only an owned helper gets its own history and never the parent's saved mes
   await assert.rejects(get("helper", path), { status: 403 });
 });
 
+test("focusing the composer warms the engine without reading the entire conversation", async t => {
+  const options = fixture(t);
+  let reads = 0;
+  const app = createApp({ ...options, restoreAccounts() {}, copiedHistory() { reads++; return []; } }, {
+    openTools: () => ({ close() {} }),
+    startHost: async () => ({ close() {} }),
+  });
+  try {
+    const response = { setHeader() {}, writeHead(status) { this.status = status; }, end() {} };
+    await app.handle({ method: "POST", headers: {} }, response, new URL("http://localhost/api/bots/one/prewarm"), "owner");
+    assert.equal(reads, 0);
+    assert.equal(response.status, 200);
+  } finally { await app.close(); }
+});
+
 test("the first open shares a still-starting engine with startup", async t => {
   const options = fixture(t);
   const started = Promise.withResolvers();

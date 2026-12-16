@@ -164,17 +164,20 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
   const revoke = session => command(["auth", "session", "revoke", session.sessionId]);
   let observer = await issue();
   const issueWeb = () => issue("--subject", "trial-browser", "--scope", "orchestration:operate");
-  // The first issue initializes a new profile. The remaining clients are independent.
-  const [commands, page] = await Promise.allSettled([
+  // Only the first session initializes the profile. The server can start while
+  // the two clients get their own sessions, but cannot be used until all succeed.
+  let server;
+  async function start() {
+    await beforeLaunch?.();
+    server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
+      "--auto-bootstrap-project-from-cwd"], true);
+    attach?.(server.child);
+  }
+  const [commands, page, serving] = await Promise.allSettled([
     issue("--subject", "mcp-client", "--scope", "orchestration:operate"),
     browser === true ? issueWeb() : undefined,
+    start(),
   ]);
-  if (commands.status === "rejected" || page.status === "rejected") {
-    const issued = [observer];
-    for (const result of [commands, page]) if (result.status === "fulfilled" && result.value) issued.push(result.value);
-    await Promise.allSettled(issued.map(revoke));
-    throw commands.status === "rejected" ? commands.reason : page.reason;
-  }
   let client = commands.value;
   let web = page.value;
   async function accepted({ token }) {
@@ -221,7 +224,7 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
       headers: { authorization: "Bearer " + grant.token },
     }));
   }
-  let server, closing;
+  let closing;
   let closed = false;
   function authorization() {
     if (closed || !web || server.child.exitCode !== null || server.child.signalCode !== null) {
@@ -288,15 +291,12 @@ export async function launchConfigured({ root, port, env, cwd, browser, profile,
           if (web) await revoke(web);
         }
       } finally {
-        try { await revoke(client); } finally { await revoke(observer); }
+        try { if (client) await revoke(client); } finally { await revoke(observer); }
       }
     }
   }
   try {
-    await beforeLaunch?.();
-    server = run(["--no-browser", "--host", "127.0.0.1", "--port", String(port),
-      "--auto-bootstrap-project-from-cwd"], true);
-    attach?.(server.child);
+    for (const result of [commands, page, serving]) if (result.status === "rejected") throw result.reason;
     const until = Date.now() + patience;
     while (Date.now() < until) {
       if (!server.child.pid || server.child.exitCode !== null || server.child.signalCode !== null) throw server.failure();

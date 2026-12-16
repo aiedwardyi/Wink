@@ -18,7 +18,7 @@ import { isVoiceLine } from "../../shared/live-call.ts";
 import { sameModelSelection } from "../../shared/model-selection.ts";
 import { createContext } from "../../lab/t3/live/context.mjs";
 import { botSelection, nativeFrame, nativeMessageId, nativeTurns } from "./screen-turns.mjs";
-import { screenHistory } from "./screen-history.mjs";
+import { screenHistory, visibleEntry } from "./screen-history.mjs";
 import { linkScreen, linkTurn } from "./screen-rows.mjs";
 import { peerQuestions } from "./peer-questions.mjs";
 import { readMentionPicks } from "../../shared/chat-mentions.ts";
@@ -26,7 +26,7 @@ import { plainMentions } from "./screen-composer.mjs";
 import { mayRecall, personMessage, providerNotes } from "./pickup.mjs";
 import { reason } from "./reason.mjs";
 
-export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, mentions, skills, tasks, sending, pin, emit, screenSent, screenJoined, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported, rights, media, page }) {
+export async function createChat({ root, host, engine, getHost = () => host, bot, lookup, context, mentions, skills, tasks, sending, pin, emit, screenSent, screenJoined, tools, bind = tools?.bind, pick, copiedHistory, record, omit, imported, rights, media, page, screenOnly }) {
   const { id: botId, threadId } = bot;
   const folder = chatFolder(root, threadId);
   mkdirSync(folder, { recursive: true });
@@ -90,7 +90,10 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     await runtime.refreshRights(selection?.instanceId);
     if (selection) await runtime.setModel(selection);
   }
+  let closed = false;
   async function close() {
+    closed = true;
+    screen?.saved.stop();
     try {
       if (chat) {
         const active = chat.snapshot().bots[0].trialMessage;
@@ -101,6 +104,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     }
   }
   try {
+    runtime.recoverEdit(threadId, record);
     const source = copiedHistory?.(threadId);
     const options = {
       root, draftParent: dirname(root), identity: { botId, threadId }, preferences,
@@ -166,7 +170,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
         return host.prepare(instructions + "\n\n[Now reply to the user's latest message:]\n" + quote, text);
       },
-      history: await store.recover(source && (() => source)),
+      history: await store.recover(source && (() => source), screenOnly && !source ? visibleEntry : undefined),
       command: (payload, scope) => runtime.approve(payload, scope),
       openRuntime: runtime.open,
     };
@@ -203,7 +207,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       const runId = pageRows.get(frame.message);
       store.record(frame);
       emit(frame, page, runId);
-    }, { ...chatOptions, protectOutput: true, takeHistory: true, editPrompts: true, onTurnMessage,
+    }, { ...chatOptions, protectOutput: true, takeHistory: true, editPrompts: true, onTurnMessage, rewind,
       queueHeld: native.queueHeld, resumed: runtime.resumed,
       replyKey: id => screen?.links.entries().find(([, link]) => link.id === id && !link.peer)?.[0] });
     // A pane can report before its chat reopens after a restart.
@@ -215,10 +219,74 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       }
     }
     const pager = createPager();
+    async function rewind(prompt, sendId, text) {
+      // The phone can edit before a page has reconnected the waiting messages and helpers.
+      if (runtime.closed && store.binding()) await runtime.resume(threadId);
+      const { messages, busy } = snapshot();
+      // Stop leaves desktop messages on the current engine thread, even while the bot is idle.
+      if (busy || workers.busy() || native.queuedCount() || chat.snapshot().queued[threadId]?.length) {
+        throw new Refusal(409, "The chat has changed");
+      }
+      const index = messages.findIndex(row => row.id === prompt.id);
+      if (index < 0) throw new Refusal(409, "The chat has changed");
+      const previousFolder = taskFolder;
+      const restore = await runtime.rewind(record && sendId ? { id: sendId, source: prompt.id } : undefined);
+      taskFolder = undefined;
+      const pageToReplace = screen;
+      function replacePage(editedThreadId) {
+        if (!pageToReplace) return;
+        pageToReplace.stale = true;
+        pageToReplace.editedThreadId = editedThreadId;
+        for (const channel of pageToReplace.channels?.values() ?? []) channel.rewind();
+      }
+      if (!sendId) return replacePage();
+      // Pickup reads only the kept plans and notes. Leave the saved head and sync outbox alone until delivery.
+      const kept = messages.slice(0, index);
+      chat.replaceHistory(kept);
+      store.preview?.(kept);
+      return {
+        receipt: () => runtime.receipt(threadId, sendId),
+        commit() {
+          store.preview?.();
+          if (record && !record.store.branchMessage(threadId, prompt.id, text, sendId)) throw new Refusal(409, "The chat has changed");
+          if (record) store.finishEdit();
+          replacePage(pageToReplace && runtime.receipt(threadId, sendId)?.threadId);
+        },
+        async undo() {
+          store.preview?.();
+          chat.replaceHistory(messages);
+          taskFolder = previousFolder;
+          await restore();
+          if (pageToReplace) await runtime.resume(threadId);
+        },
+      };
+    }
+    function linkVersion(row) {
+      if (row.role !== "user" || row.kind !== "text") return;
+      const versions = store.versions?.(row);
+      if (versions) screen.link("saved-" + row.id, { versions });
+    }
     function savedRows(id, rows) {
-      return screenHistory(id, store.earlier(rows), rows);
+      return screenHistory(id, store.earlier(rows), rows, store.older?.(), store.binding()?.branch ? linkVersion : undefined, native.items);
+    }
+    // Sending and editing use the complete branch. Expanding a saved page is
+    // not a sync event and must not publish the older messages as new replies.
+    let expansion, queued;
+    async function readHistory() {
+      await screen?.saved.warm();
+      if (closed) return;
+      const rows = await store.readPath();
+      // A queue drain can join after the read starts. Its prewritten row is
+      // still waiting to be sent and must not be mistaken for a duplicate.
+      if (!closed) chat.replaceHistory(queued ? rows.filter(row => row.id !== queued) : rows);
+    }
+    function expand(exclude) {
+      if (closed || !store.paged?.()) return expansion;
+      if (exclude) queued = exclude;
+      return expansion ??= readHistory().finally(() => { expansion = queued = undefined; });
     }
     async function refreshHistory(exclude) {
+      if (expansion) await expansion;
       if (!store.refresh) return;
       if (snapshot().busy) { deferred = refreshHistory; return; }
       deferred = undefined;
@@ -230,7 +298,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       if (rows) showHistory(chat.snapshot().bots[0].messages);
     }
     function showHistory(rows) {
-      if (screen) {
+      if (screen && !screen.stale) {
         screen.saved = savedRows(screen.t3ThreadId, rows);
         // A new subscription gets both the current engine turns and the new branch.
         for (const channel of screen.channels?.values() ?? []) channel.refresh();
@@ -243,7 +311,17 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     }
     return {
       ...chat, ...chatOptions.handlers, ...native.controls(getHost, chat.stop), pager, close, waitForProject: runtime.waitForProject,
-      beforeSend,
+      beforeSend, paged: store.paged, expand,
+      async switchBranch(messageId) {
+        const row = record?.store.row(threadId, messageId);
+        if (!row) throw new Refusal(404, "No such message");
+        const prompt = snapshot().messages.find(m => m.role === "user" && m.parentId === row.parentId);
+        if (!prompt || row.role !== "user") throw new Refusal(409, "The chat has changed");
+        await rewind(prompt);
+        const activeLeafId = record.store.setActiveLeaf(threadId, messageId);
+        await refreshHistory();
+        return { activeLeafId };
+      },
       refreshHistory,
       refreshRights,
       refreshChoice() {
@@ -286,6 +364,15 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           const active = await runtime.resume(threadId);
           if (scope.t3ThreadId !== active.t3ThreadId) throw new Refusal(409, "Chat changed");
         }, async prepare(payload, headers) {
+          if (scope.t3ThreadId !== screen.t3ThreadId) throw new Refusal(409, "Chat changed");
+          if (screen.stale) {
+            // Only a fresh send already waiting on this page follows the accepted edit.
+            if (!screen.editedThreadId || payload.type !== "message.dispatch" || store.isNative(payload.messageId) ||
+                screen.cwd !== current().cwd) throw new Refusal(409, "Chat changed");
+            payload.threadId = screen.editedThreadId;
+            payload.dispatchMode = { type: "queue_after_active" };
+            delete payload.deliveryIntent;
+          }
           const joined = () => screenJoined?.({ id: botId, threadId });
           if (payload.type === "queued-message.promote-to-steer") {
             joined();
@@ -303,6 +390,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           const { text, picks } = readMentionPicks(plainMentions(payload.text));
           payload.text = text;
           // Another computer may have added to this chat since the page opened.
+          await expand();
           await beforeSend().catch(error => console.warn("Chat history update failed", error.name));
           await runtime.refreshRights(payload.modelSelection.instanceId);
           // Reject stale chips before recording a send. Never fall back to a namesake.
@@ -318,7 +406,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           const messageId = native.track(payload);
           if (firstSend) screenSent?.(threadId, headers);
           if (firstSend && steer) joined();
-          const id = messageId && nativeMessageId({ threadId: scope.t3ThreadId, messageId });
+          const id = messageId && nativeMessageId({ threadId: screen.editedThreadId ?? scope.t3ThreadId, messageId });
           const replay = !firstSend && id && Boolean(store.message(id));
           // The engine runs this command itself and only knows it word for word.
           if (payload.text.trim().toLowerCase() === "/compact" && !payload.attachments?.length) {
@@ -331,6 +419,16 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           return { replay };
         } };
         linkScreen(screen, saved.links(native.items(), runtime.accepted(scope)));
+        if (record && store.binding()?.branch) {
+          // Look up just the prompts on a page. A complete chat can use the
+          // store's single lookup for all its versions.
+          const versions = store.paged?.() ? undefined : record.store.messageVersions(threadId);
+          for (const row of chat.snapshot().bots[0].messages) {
+            if (!versions) { linkVersion(row); continue; }
+            const ids = versions.get(row.parentId);
+            if (ids?.includes(row.id)) screen.links.set("saved-" + row.id, { versions: ids });
+          }
+        }
         refreshRights().catch(error => console.warn("Chat model update failed", reason(error)));
         return screen;
       },

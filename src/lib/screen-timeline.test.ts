@@ -20,10 +20,10 @@ function page(ids: string[]) {
   const end = document.createElement("button");
   end.dataset.scrollToEnd = "true";
   viewport.append(end);
-  function show(ids: string[], more = false, currentIndex = 0) {
+  function show(ids: string[], more = false, currentIndex = 0, gaps: { cursor: string; seamItemId: string }[] = []) {
     const data = ids.flatMap(id => [{ kind: "event" }, { kind: "message", message: { id } }]);
     const items = ids.map((id, i) => ({ id: "message:" + id, rowIndex: i * 2 + 1 }));
-    const header = { props: { hasMoreHistory: more, loading: false, onLoadEarlier: earlier } };
+    const header = { props: { hasMoreHistory: more, loading: false, onLoadEarlier: earlier, gaps } };
     Object.assign(viewport, { __reactProps$test: { children: [
       null, { props: { data, ListHeaderComponent: { props: { children: [null, header, null] } } } },
       { props: { items, currentIndex, onSelect: select } },
@@ -75,7 +75,9 @@ it("corrects the old page anchor when a jump loads earlier turns", async () => {
   expect(earlier).toHaveBeenCalledOnce();
   expect(select).not.toHaveBeenCalled();
   show(["saved-middle", "saved-tail"], true);
-  await vi.waitFor(() => expect(earlier).toHaveBeenCalledTimes(2));
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expect(earlier).toHaveBeenCalledOnce();
+  expect(earlier).toHaveBeenCalledWith("saved-first");
   show(["saved-first", "saved-middle", "saved-tail"]);
   const row = list.appendChild(document.createElement("div"));
   row.dataset.messageId = "saved-first";
@@ -84,6 +86,32 @@ it("corrects the old page anchor when a jump loads earlier turns", async () => {
   await vi.waitFor(() => expect(select).toHaveBeenCalledWith(expect.objectContaining({ rowIndex: 1 })));
   await vi.waitFor(() => expect(list.scrollTop).toBe(200));
   expect(select).toHaveBeenCalledOnce();
+});
+
+it("requests a linked turn directly even when only an internal gap remains", () => {
+  const { timeline, show, earlier, list } = page([]);
+  show(["saved-first", "saved-last"], false, 0, [{ cursor: "missing", seamItemId: "saved-last" }]);
+  list.ownerDocument.winkRows = new Map([["linked", { id: "target" }]]);
+  timeline.jump("target");
+  expect(earlier).toHaveBeenCalledWith("linked");
+  timeline.cancel();
+  delete list.ownerDocument.winkRows;
+});
+
+it("loads the approaching side of a gap and ignores gaps crossed on the way to the live end", () => {
+  const { list, show } = page([]);
+  show(["saved-a", "saved-b", "saved-y", "saved-z"], false, 0, [{ cursor: "gap", seamItemId: "saved-y" }]);
+  Object.defineProperties(list, { clientHeight: { value: 600 }, scrollHeight: { value: 2400 } });
+  const row = list.appendChild(document.createElement("div"));
+  row.dataset.messageRole = "user";
+  row.getBoundingClientRect = () => new DOMRect(0, 10, 240, 60);
+  const direction = () => list.ownerDocument.winkHistoryAfter!("gap");
+  row.dataset.messageId = "saved-a";
+  expect(direction()).toBe("saved-b");
+  row.dataset.messageId = "saved-z";
+  expect(direction()).toBeUndefined();
+  list.scrollTop = 1800;
+  expect(direction()).toBeNull();
 });
 
 it("requests an instant jump only for the selection and restores the frame even on failure", () => {

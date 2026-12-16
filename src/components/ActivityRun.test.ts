@@ -193,6 +193,12 @@ describe("ActivityStep in the Terminal skin", () => {
     expect(html).not.toContain("mcp__agents__update_task_state");
   });
 
+  it("keeps built-in calls in plain words outside the terminal skin", () => {
+    const html = render("precision", createElement(ActivityStep, { message: step("mcp__agents__update_task_state", undefined, true, 400) }));
+    expect(html).toContain(">Update task state</span>");
+    expect(html).not.toContain("mcp__agents__update_task_state");
+  });
+
   it("omits an auto-approval beneath its step", () => {
     const bash = step("Bash", "npm test", true, 800);
     const notice: LinkedApproval = {

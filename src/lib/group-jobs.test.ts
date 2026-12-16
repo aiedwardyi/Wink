@@ -114,6 +114,16 @@ describe("groupJobs: finished jobs from the rows a turn posted", () => {
     expect(shape(groupJobs(input(older))).map(([askId, , , state]) => [askId, state])).toEqual([["j3", "cancelled"], ["j1", "failed"]]);
   });
 
+  it("counts a peer answer saved for the group line, leaving unrelated messages out", () => {
+    const comm = { groupId: "pair", withBotId: "pixel", withName: "Pixel", withColor: "blue", peer: "reply" } as const;
+    const rows = [
+      hostSays("m1", 1, "@Pixel check the cover"),
+      botSays("r1", 2, own[0]!, "Looks good", { comm, turnLineId: "m1", turnEnd: true }),
+      botSays("r2", 3, own[0]!, "Unrelated", { comm }),
+    ];
+    expect(shape(groupJobs(input(hostJobLines(rows, "Ada"), host)))).toEqual([["m1", "Pixel", null, "done", "r1"]]);
+  });
+
   it("reads a Stop that kept some words as cancelled; a Stop before any words leaves no job", () => {
     const stopped = [hostSays("m1", 1, "@Pixel check the cover"), botSays("r1", 2, own[0]!, "Checking the co", { turnLineId: "m1", stopped: true })];
     expect(shape(groupJobs(input(hostJobLines(stopped, "Ada"), host)))).toEqual([["m1", "Pixel", null, "cancelled", undefined]]);

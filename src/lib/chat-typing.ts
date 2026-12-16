@@ -41,12 +41,14 @@ export function chatTyping(doc: Document) {
     if (!reply || !(working.compareDocumentPosition(reply) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
     const value = reply.textContent ?? "";
     if (body === reply && text === value) return;
+    const now = performance.now();
     if (body !== reply || !value.startsWith(text)) {
+      // Final Markdown can insert line breaks between paragraphs already on screen.
+      const keep = body === reply ? revealStream(text, ramps, now).shown.length : 0;
       body = reply;
       ramps = [];
-      text = "";
+      text = value.slice(0, keep);
     }
-    const now = performance.now();
     const shown = revealStream(text, ramps, now).shown.length;
     ramps = rampStream(ramps, value.length - text.length, value.length - shown, shown, now);
     text = value;

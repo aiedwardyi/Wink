@@ -71,7 +71,7 @@ export const ActivityStep = memo(function ActivityStep({ message, notices }: { m
   }
   const Icon = stepIcon(tool.name);
   const elapsed = running ? Math.max(0, now - new Date(message.at).getTime()) : tool.durationMs;
-  const shown = localizeServerLine(tool.name, t);
+  const shown = terminal && !tool.verb && tool.name.startsWith("mcp__") ? tool.name : localizeServerLine(tool.name, t);
   if (terminal) return <TermStep name={shown} rawVerb={tool.verb} summary={tool.summary} ok={tool.ok} elapsed={elapsed} detail={tool.detail} notices={notices} />;
   return (
     <div title={approvalHover(notices, t)} className="flex max-w-[min(42rem,100%)] items-center gap-2 px-3 py-0.5 text-[13px] text-ink-secondary">

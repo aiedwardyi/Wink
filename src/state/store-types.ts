@@ -676,8 +676,12 @@ type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
+  savedPictures?: import("@/lib/drafts").SavedPictures;
+  signal?: AbortSignal;
+  attachments?: import("@/lib/composer-attachments").Attachment[];
   pictures?: { file: File; inline: boolean }[];
-  onPosted?: (retry: boolean) => void;
+  onPosted?: (retry: boolean, queued?: boolean) => void;
+  onStorageFailure?: () => void;
   pasted?: Array<[number, number]>;
   draftId: string;
   text: string;
@@ -744,7 +748,7 @@ export type Action =
   | { type: "deleteGroup"; groupId: string }
   | { type: "switchGroupTask"; groupId: string; threadId: string }
   | { type: "toggleReaction"; threadId: string; messageId: string; emoji: string; message?: Message }
-  | { type: "interruptGroup"; groupId: string }
+  | { type: "interruptGroup"; groupId: string; held?: import("@/lib/drafts").ReturnedSend[] }
   | { type: "instances"; instances: InstanceInfo[]; preserveRateLimits?: boolean }
   | { type: "rateLimits"; instanceId: string; report: RateLimitReport; identity?: string | null }
   | { type: "configStatus"; config: ConfigStatus }

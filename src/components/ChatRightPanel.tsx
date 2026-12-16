@@ -84,7 +84,7 @@ const DiffPanel = memo(function DiffPanel({ base, active, revision, files, setFi
   const [path, setPath] = useState<string>();
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const viewer = useRef<CodeViewHandle<undefined, undefined>>(null);
-  const [reveal, setReveal] = useState<string>();
+  const reveal = useRef<string | undefined>(undefined);
   const version = `${refresh}:${revision ?? ""}`;
   const diff = useProjectRead<ProjectDiff>(base, active && !path, version);
   const file = useProjectRead<ProjectFile>(path ? base + "&" + new URLSearchParams({ path }) : null, active, version);
@@ -96,20 +96,24 @@ const DiffPanel = memo(function DiffPanel({ base, active, revision, files, setFi
     const [map, search] = base.split("/project?");
     const query = new URLSearchParams(search);
     const thread = query.get("threadId");
-    if (window.ogb && thread) {
+    if (!changed && window.ogb && thread) {
       return openMapFile(map, query.get("worker") ?? "", thread, name);
     }
-    setPath(changed ? undefined : name);
-    if (changed) {
-      setCollapsed(current => { const next = new Set(current); next.delete(name); return next; });
-      setReveal(name);
+    if (!changed) return setPath(name);
+    // Repainting an unchanged diff can restore its old scroll position over the jump.
+    if (!path && !collapsed.has(name) && viewer.current) {
+      viewer.current.scrollTo({ type: "item", id: name, align: "start" });
+      return;
     }
+    reveal.current = name;
+    setPath(undefined);
+    setCollapsed(current => { const next = new Set(current); next.delete(name); return next; });
   };
   useEffect(() => {
-    if (!reveal || !viewer.current || path) return;
-    viewer.current.scrollTo({ type: "item", id: reveal, align: "start" });
-    setReveal(undefined);
-  }, [reveal, path, changes]);
+    if (!reveal.current || !viewer.current || path) return;
+    viewer.current.scrollTo({ type: "item", id: reveal.current, align: "start" });
+    reveal.current = undefined;
+  }, [collapsed, path, changes]);
 
   const retry = () => setRefresh(value => value + 1);
   const result = path ? file : diff;

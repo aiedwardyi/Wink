@@ -264,7 +264,8 @@ export function hostJobLine(message: Message, hostName: string): JobLine | undef
   const tie = tied ? { tie: tied } : {};
   if (message.kind === "activity" && message.tool?.name.startsWith("error:")) return { id: message.id, at: message.at, author, ...tie, end: "failed" };
   if (message.kind === "screen") return { id: message.id, at: message.at, author, ...tie, ...(own && !ended ? { progress: true as const } : {}) };
-  if (message.kind !== "text" || !message.text?.trim() || message.quick || message.comm || message.summarized) return;
+  const peerAnswer = message.comm?.peer === "reply" && message.turnLineId && message.turnEnd;
+  if (message.kind !== "text" || !message.text?.trim() || message.quick || (message.comm && !peerAnswer) || message.summarized) return;
   const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text, author.name) : undefined);
   return {
     id: message.id, at: message.at, author, ...tie,

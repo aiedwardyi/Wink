@@ -76,8 +76,8 @@ test("a peer's question fills its own incoming bubble on arrival and reopen, nev
   const incoming = { type: "user_message", messageId: "peer", text };
   const wake = { ...incoming, messageId: "wake" };
   const typed = { ...incoming, text: text + "Hello" };
-  const message = { id: "peer", role: "user", text };
-  const live = { ...incoming };
+  const message = { id: "peer", role: "user", text: text.trimEnd() };
+  const live = { ...incoming, text: text.trimEnd() };
   presentPacket({ values: [{ kind: "event", event: { type: "turn-item.updated", payload: live } }] }, page);
   assert.equal(live.text, question);
 

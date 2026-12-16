@@ -122,10 +122,10 @@ describe("same-bot call", () => {
     ["between", 1_000, "turn"],
     ["between", 1_500, "turn"],
     ["before", 1_500, "turn"],
-    ["between", 60_000, "hang-up"],
-    ["before", 60_000, "hang-up"],
-    ["between", 60_000, "timeout"],
-    ["before", 60_000, "timeout"],
+    ["between", 2_999, "hang-up"],
+    ["before", 2_999, "hang-up"],
+    ["between", 2_999, "timeout"],
+    ["before", 2_999, "timeout"],
   ] as const)("keeps one request with quiet %s the pieces, a %i ms gap and %s", async (order, gap, finish) => {
     vi.useFakeTimers();
     const s = await started();
@@ -177,7 +177,7 @@ describe("same-bot call", () => {
     s.gate.onSpeech(false, 19_360);
     vi.advanceTimersByTime(5_000);
     frame({ inputTranscription: { text: "Check the build.", finished: false } });
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(2_999);
     expect(s.sent).toEqual([]);
     frame({ inputTranscription: { text: " Then the logs", finished: finish === "with text" } });
     if (finish === "alone") frame({ inputTranscription: { finished: true } });
@@ -197,11 +197,49 @@ describe("same-bot call", () => {
     s.gate.onSpeech(false, 19_360);
     vi.advanceTimersByTime(5_000);
     frame({ inputTranscription: { text: "Please check" } });
-    vi.advanceTimersByTime(60_000);
+    vi.advanceTimersByTime(2_999);
     expect(s.sent).toEqual([]);
     frame({ inputTranscription: { text: " the build status." } });
     vi.advanceTimersByTime(1_200);
     expect(s.sent).toEqual(["Please check the build status."]);
+  });
+
+  it.each([
+    ["check the build", "before"],
+    ["빌드 상태 확인해 줘", "after"],
+  ] as const)("sends %s once when the caption arrives %s quiet and stays open for three seconds", async (text, order) => {
+    vi.useFakeTimers();
+    const s = await started();
+    const frame = provider(s);
+    const caption = { inputTranscription: { text } };
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 160);
+    if (order === "before") frame(caption);
+    vi.advanceTimersByTime(5_000);
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.gate.onSpeech(false, 19_360);
+    if (order === "after") {
+      vi.advanceTimersByTime(5_000);
+      frame(caption);
+    }
+    vi.advanceTimersByTime(2_999);
+    expect(s.sent).toEqual([]);
+    vi.advanceTimersByTime(1);
+    expect(s.sent).toEqual([text]);
+
+    // More words after recovery start a new request even without another mic event.
+    frame({ inputTranscription: { text: "run ", finished: false } });
+    vi.advanceTimersByTime(1_500);
+    frame({ inputTranscription: { text: "the tests" } });
+    vi.advanceTimersByTime(2_999);
+    expect(s.sent).toEqual([text]);
+    vi.advanceTimersByTime(1);
+    expect(s.sent).toEqual([text, "run the tests"]);
+    vi.advanceTimersByTime(60_000);
+    frame({ turnComplete: true });
+    s.call.end();
+    expect(s.ids).toHaveLength(2);
+    expect(new Set(s.ids).size).toBe(2);
   });
 
   it("uses the final transcript at quiet even without punctuation or turnComplete", async () => {

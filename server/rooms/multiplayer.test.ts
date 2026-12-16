@@ -932,11 +932,12 @@ describe("a teammate's request under the host's setting for the bot", () => {
 
   it.each([
     { name: "someone's rights changed", again: true },
+    { name: "rights changed on an unattended turn", unattended: true, again: true },
     { name: "Stop came first", epoch: 1, again: false },
     { name: "the group's turn was cancelled", cancelled: true, again: false },
     { name: "the request was cancelled", end: "cancelled" as const, again: false },
     { name: "the start failed for another reason", rights: true, again: false },
-  ])("prepares a request's turn again: $again when $name", async ({ epoch = 0, cancelled = false, end, rights = false, again }) => {
+  ])("prepares a request's turn again: $again when $name", async ({ epoch = 0, cancelled = false, end, rights = false, unattended = false, again }) => {
     const mina = addPerson(group.hosted.roomId, "Mina", ["Wink"]);
     for (const person of [sora, mina]) setPersonWorks(group.hosted.roomId, person.id, true);
     const ask = hostedSend(group, said(sora), "@Wink finish the draft").ask!;
@@ -951,12 +952,12 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const queueBusyRoomMember = vi.fn();
     const drainQueuedSends = vi.fn();
     const scope = {
-      outcome: "dispatch_failed", keepRoomTurnInstruction: true, authority: ask.id, lead: ask, riders, works: true, asksWork, askById, currentTurnEpoch: () => epoch, turnKey: wink, epoch: 0, isCancelled: () => cancelled,
+      outcome: "dispatch_failed", keepRoomTurnInstruction: true, unattended, authority: ask.id, lead: ask, riders, works: true, asksWork, askById, currentTurnEpoch: () => epoch, turnKey: wink, epoch: 0, isCancelled: () => cancelled,
       queueBusyRoomMember, groupId: group.id, threadId: group.threadId, bot: store.bot(wink)!, hop: 0, spoken: new Set(), cardContinuation: undefined, onDispatchError: undefined,
       dispatchedInstructionId: "line", rootId: "root", hands: false, chainAsk: undefined, turnRootId: ask.entryId, drainQueuedSends, paneWake: { settled() {} }, drainConnectorResumes() {}, drainSecretResumes() {},
     };
     new Function("scope", `with (scope) { ${js(block)} }`)(scope);
-    expect(queueBusyRoomMember.mock.calls.map((call) => [call[0], call[1], call[2].id, call[8], call[9], call[12]])).toEqual(again ? [[group.id, group.threadId, wink, "root", ask.id, ask.entryId]] : []);
+    expect(queueBusyRoomMember.mock.calls.map((call) => [call[0], call[1], call[2].id, call[8], call[9], call[12], call[13]])).toEqual(again ? [[group.id, group.threadId, wink, "root", ask.id, ask.entryId, unattended]] : []);
     if (again) expect(queueBusyRoomMember.mock.invocationCallOrder[0]).toBeLessThan(drainQueuedSends.mock.invocationCallOrder[0]!);
     expect(askById(rider.id)!.state).toBe("queued");
     // prepared again, the turn takes only the requests it may still work for

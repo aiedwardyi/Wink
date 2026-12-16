@@ -18,13 +18,13 @@ ipcRenderer.on("package:install", (_event, url) => {
 contextBridge.exposeInMainWorld("ogb", {
   /** Host platform ("darwin" | "win32" | "linux") — for platform-aware UI. */
   platform: process.platform,
-  onPointAsk(name, send) {
+  onPointAsk(labels, send) {
     const key = crypto.randomUUID();
     const receive = (_event, target, result) => {
       if (target === key) send(result);
     };
     ipcRenderer.on("point:send", receive);
-    ipcRenderer.send("point:target", key, name);
+    ipcRenderer.send("point:target", key, labels);
     return () => {
       ipcRenderer.removeListener("point:send", receive);
       ipcRenderer.send("point:target", null);

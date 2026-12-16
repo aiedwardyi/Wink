@@ -64,8 +64,9 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
     instanceForBot: () => ({ adapter: { capabilities: { queueing: true }, steer } }),
     resolveReplyTarget: load("resolveReplyTarget", { store, roomFile }), startGroupTurn, clientMessage: (row: Message) => row,
     publicGroupState: (g: object) => g, groupWithThread: (g: object) => g, broadcast: nop,
+    cancelGroupTurnOperations: nop, taskResumes: { forgetThread: nop }, closeOpenApprovals: nop,
   } as unknown as Parameters<typeof createGroupRoutes>[0]);
-  const response = async (route: "patchCard" | "postMessage" | "switchTask", body: object, subid = "") => {
+  const response = async (route: "patchCard" | "postMessage" | "switchTask" | "interrupt", body: object, subid = "") => {
     const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
     const res = { writeHead: vi.fn(), end: vi.fn() };
     const match = ["", id, subid] as RegExpMatchArray;
@@ -89,6 +90,15 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
   };
   return { store, members, group, threadId, rows, card, from, calls, response, request, post, tap, rule, steer };
 }
+
+it("does not start a room message that arrived after its Stop", async () => {
+  const f = fixture();
+  const sendId = "waiting-room-line-1";
+  expect(await f.request("interrupt", { sendIds: [sendId] })).toBe(200);
+  expect((await f.response("postMessage", { sendId, text: "late" })).body.cancelled).toBe(true);
+  expect(f.calls).toEqual([]);
+  expect(f.rows()).toEqual([]);
+});
 
 it.each([false, true])("keeps an active pick before words completing an archived name (reply: %s)", async (reply) => {
   const f = fixture(["QA", "QA review", "Lead"]);

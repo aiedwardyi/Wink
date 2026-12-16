@@ -93,6 +93,15 @@ const ShowPane = lazyView(() => import("@/components/ShowPane").then((m) => ({ d
 const TerminalWorkspace = lazyView(() => import("@/components/TerminalWorkspace").then((m) => ({ default: m.TerminalWorkspace })));
 const RemoteTerminalView = lazyView(() => import("@/components/RemoteTerminalView").then((m) => ({ default: m.RemoteTerminalView })));
 
+function desktopPaneLoads() {
+  if (!window.ogb || isPhone()) return [];
+  return [
+    () => import("@/components/ShowPane").then((m) => m.preloadFolders()),
+    () => import("@/components/ShowPane").then((m) => m.preloadCode()),
+    window.ogb.terminal ? TerminalWorkspace.preload : RemoteTerminalView.preload,
+  ];
+}
+
 function BootFallback({
   label,
   hint,
@@ -555,7 +564,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, []);
 
   useEffect(() => {
-    if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload], [CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload]);
+    if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload], [CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload, ...desktopPaneLoads()]);
   }, [state.hydrated]);
 
   useEffect(() => {

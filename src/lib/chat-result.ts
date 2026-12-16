@@ -10,10 +10,10 @@ export function focusChatResult(doc: Document, id: string, landed: () => void) {
   const observer = new MutationObserver(scan);
   let page: ReturnType<typeof screenTimeline> | undefined;
   let stopped = false;
-  // An old result can need every earlier page first.
-  const timeout = setTimeout(cancel, 30_000);
+  // Allow a newly opened chat to mount before its one window request.
+  const timeout = setTimeout(cancel, 5000);
   const input = new AbortController();
-  for (const type of ["wink:jump", "wheel", "pointerdown", "keydown"]) {
+  for (const type of ["wink:jump", "wheel", "touchstart", "pointerdown", "keydown"]) {
     doc.addEventListener(type, cancel, { capture: true, signal: input.signal });
   }
 

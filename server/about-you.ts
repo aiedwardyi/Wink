@@ -292,8 +292,10 @@ function memoryCut(saved: string[]): number {
   return at;
 }
 
+type ImportCut = "prompt" | "recall";
+
 // Divide the budget by source, passing unused space to larger sources.
-function readCut(raw: string) {
+function readCut(raw: string, mode: ImportCut = "prompt") {
   const saved = savedLines(raw);
   const cut = memoryCut(saved);
   const rows = saved.map((line, at) => {
@@ -318,6 +320,8 @@ function readCut(raw: string) {
     else if (size <= room) {
       shown.push(text);
       share.set(source, room - size);
+      // A larger prompt share must not remove facts from first-turn recall.
+      if (mode === "recall" && at >= cut) past.push(line);
     } else {
       past.push(line);
       // once one line of a source is past the cut, so are the rest of it
@@ -363,9 +367,9 @@ export function aboutYouFacts(): string {
   return readCut(onceEach(readOrEmpty())).shown.join("\n");
 }
 
-/** The saved lines past the prompt's cut, for memory lookup; empty while everything fits. */
-export function aboutYouPastTheCut(): string {
-  return readCut(onceEach(readOrEmpty())).past.join("\n");
+/** Shared lines outside the selected import budget. */
+export function aboutYouPastTheCut(mode: ImportCut = "prompt"): string {
+  return readCut(onceEach(readOrEmpty()), mode).past.join("\n");
 }
 
 /** This bot's own import as it reads it, cut like About You; empty without one. */
@@ -373,9 +377,9 @@ export function botImportFacts(botId: string): string {
   return readCut(onceEach(readOrEmpty(botImportFile(botId)))).shown.join("\n");
 }
 
-/** This bot's imported lines past the prompt's cut, for its memory lookup. */
-export function botImportPastTheCut(botId: string): string {
-  return readCut(onceEach(readOrEmpty(botImportFile(botId)))).past.join("\n");
+/** Private lines outside the selected import budget. */
+export function botImportPastTheCut(botId: string, mode: ImportCut = "prompt"): string {
+  return readCut(onceEach(readOrEmpty(botImportFile(botId))), mode).past.join("\n");
 }
 
 const FACTS_RULE =

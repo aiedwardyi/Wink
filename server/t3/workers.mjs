@@ -12,10 +12,12 @@ const notification = item => item.type === "notification" && item.status === "co
 export function createWorkers(botId, threadId, publish, onItems, providers = () => []) {
   let attached;
   const children = new Set();
+  const unfinished = new Set();
   function attach(projection, scope) {
     if (attached === projection || scope.threadId !== threadId) return;
     attached = projection;
     children.clear();
+    unfinished.clear();
     const native = scope.t3ThreadId;
     const tasks = new Map();
     const items = new Map();
@@ -43,6 +45,8 @@ export function createWorkers(botId, threadId, publish, onItems, providers = () 
             prompt, progress: clean(row.progress), result: clean(row.result ?? row.error),
           },
         };
+        if (row.state === "working" || row.state === "waiting") unfinished.add(message.id);
+        else unfinished.delete(message.id);
         if (message.helper.replyActive) finishing.set(message.id, { runId: row.runId, message });
         else finishing.delete(message.id);
         publish(message);
@@ -120,5 +124,5 @@ export function createWorkers(botId, threadId, publish, onItems, providers = () 
       for (const runId of changed) answer(runId);
     });
   }
-  return { attach, children };
+  return { attach, children, busy: () => unfinished.size > 0 };
 }

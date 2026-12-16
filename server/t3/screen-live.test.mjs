@@ -1,21 +1,28 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import test from "node:test";
-import { openFixture } from "../../lab/t3/live/app-fixture.mjs";
-import { PhoneAccess } from "../phone-access.ts";
-import { PHONE_COOKIE } from "../phone-auth.ts";
-import { createPhoneRelay } from "../phone-relay/runtime.ts";
-import { FakeClock } from "../phone-relay/testing/fake-clock.ts";
-import { rig, StatusLog } from "../phone-relay/testing/harness.ts";
-import { isRelayRequest } from "../phone-relay/via.ts";
-import { savedPage } from "./history.ts";
-import { createWorkerTurns } from "../worker-turn.ts";
-import { chatLifecycle } from "./lifecycle.ts";
+import test, { after } from "node:test";
+
+const root = process.env.OMB_DATA_DIR = mkdtempSync(join(tmpdir(), "screen-chat-"));
+const { openFixture } = await import("../../lab/t3/live/app-fixture.mjs");
+const { PhoneAccess } = await import("../phone-access.ts");
+const { PHONE_COOKIE } = await import("../phone-auth.ts");
+const { createPhoneRelay } = await import("../phone-relay/runtime.ts");
+const { FakeClock } = await import("../phone-relay/testing/fake-clock.ts");
+const { rig, StatusLog } = await import("../phone-relay/testing/harness.ts");
+const { isRelayRequest } = await import("../phone-relay/via.ts");
+const { savedPage } = await import("./history.ts");
+const { createWorkerTurns } = await import("../worker-turn.ts");
+const { chatLifecycle } = await import("./lifecycle.ts");
+const { Store } = await import("../store.ts");
+const { closeMessageDb } = await import("../message-db.ts");
+after(() => { closeMessageDb(); rmSync(root, { recursive: true, force: true }); });
 
 async function clients(t, app) {
   const r = await rig();
@@ -358,6 +365,174 @@ test("a screen approval waits on the user and keeps Stop bound to its run", { ti
   assert.equal(await client.app.interrupt("thread-one", starts[0]), true);
   await client.until(() => ends.length, "stopped approval");
   assert.deepEqual(activity.at(-1), ["one", "working", "thread-one"]);
+});
+
+async function recordedDesktop(t, autoApprove = false) {
+  const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.4" }));
+  const { threadId: savedId } = store.createBot({ name: "Atlas" }, { seedMessages: false });
+  const client = await openFixture(t, { services: { record: { store } } });
+  client.bots[0].threadId = savedId;
+  client.bots[0].autoApprove = autoApprove;
+  const device = await clients(t, client.app);
+  const local = device("desktop");
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const { threadId } = contract;
+  await client.follow("one");
+  const channel = await connect(local, contract);
+  return { store, savedId, client, device, local, threadId, channel };
+}
+
+test("a desktop send during a phone edit follows the edited answer once", { timeout: 90000 }, async t => {
+  const { store, savedId, client, device, threadId, channel } = await recordedDesktop(t, true);
+  const phone = device("phone", "token");
+  const release = Promise.withResolvers();
+  try {
+    await typed(channel, threadId, "Original");
+    await channel.answer("reply Original");
+    await client.idle("one");
+    const original = store.activePath(savedId)[0];
+    // Hold the edit until the desktop has pressed Send on the page it still sees.
+    const entered = Promise.withResolvers(), posted = Promise.withResolvers();
+    const send = WebSocket.prototype.send;
+    t.mock.method(WebSocket.prototype, "send", function (data) {
+      if (JSON.parse(data).payload?.type === "message.dispatch") {
+        entered.resolve();
+        return release.promise.then(() => send.call(this, data));
+      }
+      return send.call(this, data);
+    });
+    const edit = phone("/api/bots/one/messages/" + original.id + "/edit", { text: "wait Changed" });
+    await entered.promise;
+    // The browser finishes earlier traffic before it can post what the person typed.
+    await channel.rpc("server.getConfig", {});
+    const handle = client.app.handle;
+    t.mock.method(client.app, "handle", (req, res, url, owner) => {
+      const result = handle(req, res, url, owner);
+      if (url.pathname.endsWith("/send") && owner === "desktop") setImmediate(posted.resolve);
+      return result;
+    });
+    const sent = typed(channel, threadId, "From desktop");
+    await posted.promise;
+    release.resolve();
+    const [edited, result] = await Promise.all([edit, sent]);
+    assert.equal(edited.status, 200);
+    assert.equal(result.exit._tag, "Success", JSON.stringify(result.exit));
+    await client.release("Changed");
+    await client.until(() => store.activePath(savedId).at(-1)?.text === "reply From desktop", "desktop answer");
+    await client.idle("one");
+    assert.deepEqual(store.activePath(savedId).map(row => row.text),
+      ["wait Changed", "reply first half, second half", "From desktop", "reply From desktop"]);
+    assert.deepEqual((await client.starts()).map(row => row.text), ["Original", "wait Changed", "From desktop"]);
+  } finally {
+    release.resolve();
+    channel.close();
+  }
+});
+
+test("a refused desktop edit leaves the same page and its later messages usable", { timeout: 90000 }, async t => {
+  const { store, savedId, client, local, threadId, channel } = await recordedDesktop(t, true);
+  try {
+    for (const text of ["Base", "Later"]) {
+      assert.equal((await typed(channel, threadId, text)).exit._tag, "Success");
+      await channel.answer("reply " + text);
+      await client.idle("one");
+    }
+    const before = store.activePath(savedId);
+    const base = before.find(row => row.text === "Base");
+    client.wire.mode = "refuse";
+    const denied = await local("/api/bots/one/messages/" + base.id + "/edit", { text: "Refused edit" });
+    client.wire.mode = undefined;
+    assert.equal(denied.status, 502, denied.text);
+    assert.equal(client.wire.changed, 1);
+    assert.deepEqual(store.activePath(savedId), before);
+    const page = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+    assert.equal(page.threadId, threadId);
+    assert.equal((await typed(channel, threadId, "Continue")).exit._tag, "Success");
+    await channel.answer("reply Continue");
+    await client.idle("one");
+    assert.deepEqual((await client.starts()).map(row => row.text), ["Base", "Later", "Continue"]);
+  } finally { channel.close(); }
+});
+
+for (const action of ["resume", "remove"]) test(`a held desktop queue blocks edits and arrows until you ${action} the message`, { timeout: 90000 }, async t => {
+  const { store, savedId, client, local, threadId, channel } = await recordedDesktop(t);
+  try {
+    assert.equal((await typed(channel, threadId, "Base")).exit._tag, "Success");
+    await channel.answer("reply Base");
+    await client.idle("one");
+    const base = store.activePath(savedId).find(row => row.text === "Base");
+    const sibling = store.branchMessage(savedId, base.id, "Other version");
+    store.setActiveLeaf(savedId, base.id);
+    const edit = () => local("/api/bots/one/messages/" + base.id + "/edit", { text: "Changed" });
+    const arrow = () => local("/api/bots/one/active-branch", { messageId: sibling.id });
+
+    const messageId = randomUUID();
+    assert.equal((await typed(channel, threadId, "hold", { messageId })).exit._tag, "Success");
+    await channel.event(e => e.type === "run.updated" && e.payload.userMessageId === messageId && e.payload.status === "running");
+    const wait = await typed(channel, threadId, "QueueMARK", { dispatchMode: { type: "queue_after_active" } });
+    assert.equal(wait.exit._tag, "Success");
+    await channel.event(e => e.payload?.status === "queued");
+    const stopped = await local("/api/bots/one/interrupt", { threadId: savedId });
+    assert.equal(JSON.parse(stopped.text).stopped, true, stopped.text);
+    const held = await channel.event(e => e.payload?.status === "queued" && e.payload.queueHeld);
+    await client.idle("one");
+    assert.equal((await client.starts()).some(row => row.text === "QueueMARK"), false);
+    for (const request of [edit, arrow]) {
+      const response = await request();
+      assert.equal(response.status, 409, response.text);
+      assert.equal(JSON.parse(response.text).error, "The chat has changed");
+    }
+
+    const command = action === "resume" ? { type: "queue.resume" } : { type: "queued-run.cancel", runId: held.payload.id };
+    const result = await channel.rpc("orchestration.dispatchCommand", { ...command, commandId: randomUUID(), threadId });
+    assert.equal(result.exit._tag, "Success");
+    if (action === "resume") await channel.answer("reply QueueMARK");
+    else await channel.event(e => e.payload?.id === held.payload.id && e.payload.status === "cancelled");
+    await client.idle("one");
+    assert.equal((await client.starts()).filter(row => row.text === "QueueMARK").length, action === "resume" ? 1 : 0);
+    assert.equal((await edit()).status, 200);
+    await client.idle("one");
+    assert.equal((await arrow()).status, 200);
+  } finally { channel.close(); }
+});
+
+test("a held desktop message survives a phone edit after restart", { timeout: 120000 }, async t => {
+  const { store, savedId, client, local, threadId, channel } = await recordedDesktop(t);
+  try {
+    await typed(channel, threadId, "Base");
+    await channel.answer("reply Base");
+    await client.idle("one");
+    const messageId = randomUUID();
+    await typed(channel, threadId, "hold", { messageId });
+    await channel.event(e => e.payload?.userMessageId === messageId && e.payload.status === "running");
+    await typed(channel, threadId, "Waiting", { dispatchMode: { type: "queue_after_active" } });
+    await channel.event(e => e.payload?.status === "queued");
+    const stopped = await local("/api/bots/one/interrupt", { threadId: savedId });
+    assert.equal(JSON.parse(stopped.text).stopped, true);
+    await channel.event(e => e.payload?.status === "queued" && e.payload.queueHeld);
+    await client.idle("one");
+  } finally { channel.close(); }
+
+  await client.restart();
+  const device = await clients(t, client.app);
+  const desktop = device("desktop"), phone = device("phone", "token");
+  const original = store.activePath(savedId)[0];
+  const edit = () => phone("/api/bots/one/messages/" + original.id + "/edit", { text: "Changed" });
+  await client.follow("one");
+  assert.equal((await edit()).status, 409);
+  const page = JSON.parse((await desktop("/api/t3/screen?botId=one")).text);
+  assert.equal(page.threadId, threadId);
+  const reopened = await connect(desktop, page);
+  try {
+    assert.equal((await edit()).status, 409);
+    const resumed = await reopened.rpc("orchestration.dispatchCommand", { commandId: randomUUID(), threadId, type: "queue.resume" });
+    assert.equal(resumed.exit._tag, "Success");
+    await reopened.answer("reply Waiting");
+    await client.idle("one");
+    assert.equal((await client.starts()).filter(row => row.text === "Waiting").length, 1);
+    assert.equal((await edit()).status, 200);
+    await client.idle("one");
+  } finally { reopened.close(); }
 });
 
 test("Stop leaves a waiting phone message idle until the person resumes it", { timeout: 90000 }, async t => {

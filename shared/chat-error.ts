@@ -11,11 +11,26 @@ const branchErrors = {
 } as const;
 type BranchErrorKey = (typeof branchErrors)[keyof typeof branchErrors];
 
+const mentionReasons = {
+  "the group was stopped": "errors.mentionStopped",
+  "the sender's turn ended": "errors.mentionEnded",
+  "the turn was read-only": "errors.mentionReadOnly",
+  "the bot is unavailable in this group": "errors.mentionUnavailable",
+  "that handoff was already requested": "errors.mentionRepeated",
+  "the bot chain reached its limit": "errors.mentionLimit",
+  "the room is no longer available": "errors.mentionRoomGone",
+  "the bot already answered this group turn": "errors.mentionAnswered",
+  "the group couldn't save that request. Try again": "errors.mentionSave",
+  "the bot's model is unavailable": "errors.mentionModel",
+  "connected apps are unavailable": "errors.mentionApps",
+  "the group couldn't start that request. Try again": "errors.mentionStart",
+} as const;
+type MentionKey = (typeof mentionReasons)[keyof typeof mentionReasons];
+
 export type ChatError =
-  | { kind: "notice"; text: string }
   | { kind: "quiet"; site: "chatRace" | "chatQueue" }
   | { kind: "keep"; raw: string }
-  | { kind: "known"; key: BranchErrorKey | "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "chat.keepGoingPaused" | "chat.keepGoingWaiting" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected"; vars?: Record<string, string | number>; raw?: string }
+  | { kind: "known"; key: BranchErrorKey | MentionKey | "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "chat.keepGoingPaused" | "chat.keepGoingWaiting" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected"; vars?: Record<string, string | number>; raw?: string }
   | { kind: "unknown"; raw: string };
 
 export function classifyChatError(line: string): ChatError {
@@ -24,34 +39,27 @@ export function classifyChatError(line: string): ChatError {
   if (!mention) return error;
   // The hook is the outer error when its detail starts before the notice's reason.
   if (error.kind === "known" && error.key === "errors.hookDenied" && (error.raw?.length ?? 0) > mention[2]!.length) return error;
-  return { kind: "notice", text: groupMentionNoticeText(mention[1]!, mention[2]!) };
+  return { kind: "known", key: mentionReasons[mentionReason(mention[2]!)], vars: { name: mention[1]! } };
 }
 
+// Keep the stored English activity line readable by older versions.
 export function groupMentionNoticeText(name: string, reason: string): string {
+  return `${name} wasn't asked: ${mentionReason(reason)}.`;
+}
+
+function mentionReason(reason: string): keyof typeof mentionReasons {
   const plain = reason.replace(/\.$/, "");
-  const prefix = `${name} wasn't asked: `;
-  switch (plain) {
-    case "the group was stopped":
-    case "the sender's turn ended":
-    case "the turn was read-only":
-    case "the bot is unavailable in this group":
-    case "that handoff was already requested":
-    case "the bot chain reached its limit":
-    case "the room is no longer available":
-    case "the bot already answered this group turn":
-    case "the group couldn't save that request. Try again":
-      return `${prefix}${plain}.`;
-  }
+  if (Object.hasOwn(mentionReasons, plain)) return plain as keyof typeof mentionReasons;
   if (plain.includes("the durable room task record could not be flushed") || plain.startsWith("The room context summary could not be saved")) {
-    return `${prefix}the group couldn't save that request. Try again.`;
+    return "the group couldn't save that request. Try again";
   }
   const error = classifyErrorReason(plain);
-  if (error.kind === "known" && error.key === "errors.model") return `${prefix}the bot's model is unavailable.`;
-  if (error.kind === "known" && error.key === "errors.apps") return `${prefix}connected apps are unavailable.`;
-  return `${prefix}the group couldn't start that request. Try again.`;
+  if (error.kind === "known" && error.key === "errors.model") return "the bot's model is unavailable";
+  if (error.kind === "known" && error.key === "errors.apps") return "connected apps are unavailable";
+  return "the group couldn't start that request. Try again";
 }
 
-function classifyErrorReason(line: string): Exclude<ChatError, { kind: "notice" }> {
+function classifyErrorReason(line: string): ChatError {
   const raw = line.replace(/^error:\s*/, "");
   if (Object.hasOwn(branchErrors, raw)) return { kind: "known", key: branchErrors[raw as keyof typeof branchErrors] };
   const queued = /^queued (?:message|room turn) could not start\s*[-\u2014]\s*/.test(raw);

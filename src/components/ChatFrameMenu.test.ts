@@ -318,6 +318,20 @@ describe("message hover actions", () => {
       (text.includes("attached-") ? text.includes("image") ? "plan.png" : "plan.txt" : text) + "\n\n" }]);
   });
 
+  it("opens the other version even when only the selected prompt is loaded", async () => {
+    const { doc } = await mountFrame();
+    doc.winkRows = new Map([["saved-u1", { versions: ["original", "u1"] }]]);
+    await act(async () => { doc.dispatchEvent(new Event("wink:rows")); });
+    const controls = doc.querySelector<HTMLElement>("[data-message-versions]")!;
+    expect(controls.textContent).toBe("2/2");
+    const [previous, next] = controls.querySelectorAll("button");
+    expect(next.disabled).toBe(true);
+    await act(async () => previous.click());
+    expect(fetch).toHaveBeenCalledWith(`/api/bots/${baseBot.id}/active-branch`, expect.objectContaining({
+      body: JSON.stringify({ messageId: "original" }),
+    }));
+  });
+
   it("edits a saved prompt in place when the page has no edit button", async () => {
     const { doc } = await mountFrame();
     const row = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;

@@ -64,6 +64,7 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
     doc.addEventListener("wink:jump", page.cancel);
     list.addEventListener("wheel", page.cancel, { passive: true });
     list.addEventListener("pointerdown", page.cancel);
+    list.addEventListener("touchstart", page.cancel, { passive: true });
     measure();
     follow();
     pill();
@@ -76,6 +77,7 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
       doc.removeEventListener("wink:jump", page.cancel);
       list.removeEventListener("wheel", page.cancel);
       list.removeEventListener("pointerdown", page.cancel);
+      list.removeEventListener("touchstart", page.cancel);
     };
   }, [list, page]);
 

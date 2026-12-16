@@ -18,7 +18,15 @@ export function connectScreen(route) {
   };
   window.fetch = async (input, init) => {
     const target = path(input instanceof Request ? input.url : input);
-    const url = target.startsWith(base + "/") || target.startsWith("/api/t3/screen/assets/") ? target : base + target;
+    let url = target.startsWith(base + "/") || target.startsWith("/api/t3/screen/assets/") ? target : base + target;
+    if (target.includes("/history?") && document.winkHistoryAfter) {
+      const query = new URL(target, location.href).searchParams;
+      if (!query.has("throughEntryId") && !query.has("view")) {
+        const after = document.winkHistoryAfter(query.get("cursor"));
+        if (after === null) url += "&stay=1";
+        else if (after) url += "&after=" + encodeURIComponent(after);
+      }
+    }
     return request(input instanceof Request ? new Request(url, input) : url, init);
   };
   const link = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, "href");
@@ -80,6 +88,11 @@ export function connectScreen(route) {
         method: "POST", headers: { "content-type": "application/json", accept: action === "ws" ? "text/event-stream" : "application/json" },
         signal: this.controller.signal, body: JSON.stringify({ id: this.id, data }),
       });
+      // Another window can choose a different version while this page is offline.
+      // Ask the host for the current thread without replaying a command.
+      if (action === "ws" && (response.status === 403 || response.status === 409)) {
+        document.dispatchEvent(new Event("wink:rewind"));
+      }
       if (!response.ok) throw new Error("Chat disconnected");
       return response;
     }
@@ -98,6 +111,8 @@ export function connectScreen(route) {
           if (line === ":open") {
             this.readyState = 1;
             this.fire(new Event("open"));
+          } else if (line === ":rewind") {
+            document.dispatchEvent(new Event("wink:rewind"));
           } else if (line === ":renew") {
             // What the page does when it comes back into view: it asks for the thread again on this connection.
             document.dispatchEvent(new Event("visibilitychange"));
@@ -114,6 +129,14 @@ export function connectScreen(route) {
     send(frame) {
       if (this.readyState !== 1) throw new Error("Chat disconnected");
       const text = frame instanceof ArrayBuffer || ArrayBuffer.isView(frame) ? new TextDecoder().decode(frame) : String(frame);
+      // Only a send from this page should take the reader to the live end.
+      if (text.includes('"message.dispatch"') && document.winkLatest) {
+        const command = JSON.parse(text);
+        if (command.tag === "orchestration.dispatchCommand" && command.payload?.type === "message.dispatch") {
+          document.dispatchEvent(new Event("wink:jump"));
+          document.winkLatest();
+        }
+      }
       this.queue.push(text);
       this.bufferedAmount += text.length;
       if (!this.sending) this.flush().catch(() => this.close());

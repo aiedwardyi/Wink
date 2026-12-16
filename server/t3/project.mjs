@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ensureCatalog } from "./providers.mjs";
 import { openT3 } from "../../lab/t3/runtime.mjs";
+import { createReceipts } from "../../lab/t3/live/receipts.mjs";
 import { bindLive } from "../../lab/t3/live/bind.mjs";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { inertMentions, typedByHost } from "../replies.ts";
 
-function handoff(messages) {
+function handoff(messages, branch) {
   const lines = [];
   let left = 32000;
   for (let i = messages.length - 1; i >= 0 && left > 0; i--) {
@@ -19,7 +20,8 @@ function handoff(messages) {
     lines.unshift({ role: row.role, text });
     left -= text.length;
   }
-  return lines.length ? "\n\nEarlier conversation in another folder, for reference only. Use the current folder.\n" + JSON.stringify(lines) : "";
+  const label = branch ? "Earlier conversation, for reference only." : "Earlier conversation in another folder, for reference only. Use the current folder.";
+  return lines.length ? "\n\n" + label + "\n" + JSON.stringify(lines) : "";
 }
 
 export function projectRuntime({ root, folder, store, current, host, engine, bind, workers, rights, snapshot, verifyWake, exited }) {
@@ -117,7 +119,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     try {
       runtime = await (host().openT3 ?? openT3)({ ...hooks, live });
       await runtime.resume(threadId);
-      transfer = name && !binding.receipts.hasBinding(threadId) ? handoff(snapshot().messages) : "";
+      transfer = name && !binding.receipts.hasBinding(threadId) ? handoff(snapshot().messages, store.binding()?.branch) : "";
     } catch (error) {
       await close();
       throw error;
@@ -169,6 +171,39 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
   return {
     get closed() { return !runtime || runtime.closed; },
     accepted: scope => binding?.receipts.accepted(scope) ?? new Map(),
+    receipt(threadId, messageId) {
+      const scope = binding?.resume.registry.lookup(threadId);
+      if (scope) {
+        for (const row of binding.receipts.accepted(scope).values()) if (row.winkId === messageId) return row;
+      }
+      if (binding?.receipts.pending(threadId).some(row => row.messageId === messageId)) return "pending";
+    },
+    recoverEdit(threadId, record) {
+      const binding = store.binding();
+      if (!binding?.rewind || !record) return;
+      const { id, source, previous } = binding.rewind;
+      if (!/^[a-f0-9-]{36}$/.test(binding.name)) throw new Error("Invalid chat binding");
+      const path = join(folder, binding.name, "receipts");
+      const ledger = existsSync(path) && createReceipts({ root: path, dataDir: root });
+      let receipt;
+      try { receipt = ledger && ledger.editReceipt(threadId, id); } finally { if (ledger) ledger.close(); }
+      if (!receipt) return store.finishEdit(previous);
+      // A reservation alone is uncertain. Keep that version, just as for a lost send response.
+      const row = record.store.row(threadId, id) ?? record.store.branchMessage(threadId, source, receipt.text, id);
+      if (!row) throw new Error("Missing edited prompt");
+      if (receipt.native) {
+        store.recoverNative(receipt.native);
+        store.record({ kind: "message", message: row });
+      }
+      store.finishEdit();
+    },
+    async rewind(edit) {
+      await close();
+      const restore = store.bind({ cwd: current().cwd, name: randomUUID(), branch: true }, edit);
+      return async () => {
+        try { await close(); } finally { restore(); }
+      };
+    },
     waitForProject() {
       if (runtime && current().cwd !== cwd && snapshot().busy) return (settled ??= Promise.withResolvers()).promise;
     },

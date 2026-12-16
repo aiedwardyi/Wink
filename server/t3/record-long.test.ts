@@ -1,4 +1,5 @@
 // A long chat is read in pages once, then by what changed.
+import { deepStrictEqual } from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
@@ -13,7 +14,11 @@ import { chatRecord, mergeHistory, transcriptRow } from "./record.ts";
 import { chatFolder, history } from "./history.ts";
 
 const opened = new Set<{ close(): void }>();
-afterEach(() => {
+let comparing: Promise<void> | undefined;
+afterEach(async () => {
+  // A Vitest timeout can start teardown while both readers still have a page in flight.
+  if (comparing) await Promise.allSettled([comparing]);
+  comparing = undefined;
   for (const item of opened) item.close();
   opened.clear();
   vi.restoreAllMocks();
@@ -30,16 +35,16 @@ function longChat(count: number, limit = 100) {
     for (let i = 0; i < count; i++) db.insertMessage(threadId, text("r" + i, i ? "r" + (i - 1) : null));
     db.setActiveLeaf(threadId, "r" + (count - 1));
   });
-  return { store, threadId, ...reader(store, threadId, limit) };
+  const clientMessage = vi.fn((row: Message) => redactBotAuthored(row));
+  return { store, threadId, clientMessage, ...reader(store, threadId, clientMessage, limit) };
 }
-function reader(store: Store, threadId: string, limit = 100) {
+function reader(store: Store, threadId: string, clientMessage: (row: Message) => Message, limit = 100) {
   const file = new DatabaseSync(":memory:");
   file.exec("CREATE TABLE messages(id TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT; CREATE TABLE state(key TEXT PRIMARY KEY, body TEXT NOT NULL) STRICT");
-  const clientMessage = vi.fn((row: Message) => redactBotAuthored(row));
   const record = chatRecord(file, { store, threadId, clientMessage, longChat: limit });
   const item = { close() { record.close(); file.close(); opened.delete(item); } };
   opened.add(item);
-  return { record, clientMessage, close: item.close };
+  return { record, close: item.close };
 }
 /** Runs `change` each time the read lets the server work, at most `limit` times. */
 async function during<T>(read: Promise<T>, limit: number, change: () => void) {
@@ -57,6 +62,54 @@ it("reads a long chat in pages, not one query per row", async () => {
   const reads = [vi.spyOn(statement, "get"), vi.spyOn(statement, "all")];
   expect([...db.activePathBack(threadId)!]).toHaveLength(3_000);
   expect(reads.reduce((sum, spy) => sum + spy.mock.calls.length, 0)).toBeLessThan(30);
+});
+
+it("jumps to a saved row without reading the skipped text or a discarded branch", async () => {
+  const { store, threadId, record, clientMessage } = longChat(20_001);
+  db.insertMessage(threadId, text("edited", "r19000"));
+  db.setActiveLeaf(threadId, "edited");
+  const tail = await record.readPath(undefined, undefined, row => row.kind === "text");
+  const older = record.older()!;
+  clientMessage.mockClear();
+  const last = tail!.at(-1)!.id;
+  const page = older.window(last, "r500", 24, 48)!;
+  expect(page.rows[24].row.id).toBe("r500");
+  expect(page.rows).toHaveLength(72);
+  expect(clientMessage).toHaveBeenCalledTimes(72);
+  expect(older.window(last, "r19001", 24, 48)).toBeUndefined();
+  expect(older.window(last, "edited", 1, 1)?.rows.map(r => r.row.id)).toEqual(["r19000", "edited"]);
+  expect(store["threads"].has(threadId)).toBe(false);
+});
+
+it("opens a saved page from the tail, keeps older rows available and expands on demand", async () => {
+  const { store, record, clientMessage, threadId } = longChat(3_000);
+  const tail = await record.readPath(undefined, undefined, row => row.kind === "text");
+  expect(clientMessage.mock.calls.length).toBeLessThan(300);
+  expect(tail?.at(-1)?.id).toBe("r2999");
+  expect(tail!.length).toBeGreaterThanOrEqual(64);
+  expect(await record.refresh()).toBeUndefined();
+  expect(record.older()?.next().value?.id).toBe("r" + (2999 - tail!.length));
+  store.appendMessage(threadId, { role: "bot", kind: "text", text: "new" });
+  const refreshed = await record.refresh();
+  expect(refreshed).toHaveLength(tail!.length);
+  expect(refreshed!.at(-1)?.text).toBe("new");
+  expect(await record.readPath()).toEqual(whole(threadId));
+  expect(record.older()).toBeUndefined();
+});
+
+it("keeps local turns and their surrounding imports together when reopening a long chat", async () => {
+  const { store, threadId } = longChat(900);
+  const folder = chatFolder(DATA_DIR, threadId);
+  mkdirSync(folder, { recursive: true });
+  const chat = history(folder, { store, threadId });
+  opened.add(chat);
+  chat.record({ kind: "message", message: text("local", "r899") });
+  for (let i = 0; i < 170; i++) store.appendMessage(threadId, { role: "bot", kind: "text", text: "import" });
+  const rows = await chat.recover(undefined, row => row.kind === "text");
+  expect(rows.length).toBeLessThan(500);
+  expect(rows.some(row => row.id === "local")).toBe(true);
+  expect(chat.earlier(rows).some(row => row.id === "local")).toBe(false);
+  expect([...chat.older?.() ?? []].reverse().concat(rows)).toEqual(whole(threadId));
 });
 
 it("reads only what is new after a turn, and nothing after a sync commit", async () => {
@@ -181,28 +234,42 @@ it("equals a full read after any change", async () => {
   expect(full).toBeGreaterThan(20);
 });
 
-it("equals a full read when anything changes while it reads", async () => {
+it("equals a full read when anything changes while it reads", ({ signal }) => {
+  comparing = compareReads(signal);
+  return comparing;
+}, 60_000); // All 120 rounds, including the overlapping reads, can exceed 20s on Windows CI.
+
+async function compareReads(signal: AbortSignal) {
   const { store, threadId } = longChat(1_500);
   const { change, grow } = changer(threadId, 1_500, 8);
   let once = 0, again = 0;
   for (let step = 0; step < 120; step++) {
-    const { record, clientMessage, close } = reader(store, threadId);
+    if (signal.aborted) return;
+    // Count visits without retaining every row in a mock call log.
+    let visits = 0;
+    const { record, close } = reader(store, threadId, row => {
+      visits++;
+      return redactBotAuthored(row);
+    });
     const check = async () => {
       const found = await record.readPath(), now = whole(threadId);
-      expect(found, "step " + step).toEqual(now);
+      deepStrictEqual(found, now, "step " + step);
       return now.length;
     };
     // Every other time a second window opens the chat while the first still reads.
     let second: Promise<number> | undefined, changes = 0;
-    const { rows } = await during(check(), 20, () => { change(); if (step % 2 && ++changes === 3) second = check(); });
-    await second;
-    if (clientMessage.mock.calls.length < rows + 100) once++; else again++;
+    const first = during(check(), 20, () => {
+      change();
+      if (step % 2 && ++changes === 3) second = check();
+    });
+    const { rows } = await first.finally(() => second);
+    if (visits < rows + 100) once++; else again++;
     close();
     if (rows < 1_000) grow(800);
   }
   expect(once).toBeGreaterThan(20);
   expect(again).toBeGreaterThan(5);
-});
+}
 
 const stored = (threadId: string) => [...db.activePathBack(threadId) ?? []].reverse();
 const inMemory = (store: Store, threadId: string) => store.loaded(threadId);
@@ -356,4 +423,58 @@ it("stops listening when the chat closes", () => {
   expect(stop).not.toHaveBeenCalled();
   chat.close();
   expect(stop).toHaveBeenCalledOnce();
+});
+
+it("recovers the newest work steps without restoring old progress outside the opening page", async () => {
+  const { nativeTurns, nativeMessageId } = await vi.importActual<any>("./screen-turns.mjs");
+  const { threadProjection } = await vi.importActual<any>("../../lab/t3/runtime/projection.mjs");
+  const { visibleEntry } = await vi.importActual<any>("./screen-history.mjs");
+  const { store, threadId, close } = longChat(1);
+  close();
+  const folder = chatFolder(DATA_DIR, threadId);
+  mkdirSync(folder, { recursive: true });
+  const chat = history(folder, { store, threadId });
+  opened.add(chat);
+  const projection = threadProjection("native");
+  const runs = ["old", "new"].map(id => ({ id, threadId: "native", userMessageId: id, rootNodeId: "root",
+    modelSelection: { instanceId: "codex", model: "test" }, status: id === "old" ? "completed" : "interrupted" }));
+  const item = (runId: string, id: string, ordinal: number, phase?: string) => ({
+    runId, id, messageId: id, threadId: "native", nodeId: "root", status: "completed", ordinal, phase,
+    type: ordinal === 1 ? "user_message" : "assistant_message", text: id,
+  });
+  const turnItems = [item("old", "old", 1), item("old", "stale", 2, "commentary"), item("old", "answer", 3),
+    item("new", "new", 1), item("new", "checking", 2, "commentary"), item("new", "writing", 3, "commentary")];
+  for (const run of runs) chat.trackNative(run.userMessageId);
+  const saved = (i: number, parent: string): Message => ({ ...text(nativeMessageId(turnItems[i]), parent),
+    text: turnItems[i].text, role: turnItems[i].ordinal === 1 ? "user" : "bot" });
+  const first = saved(0, "r0"), answer = saved(2, first.id);
+  const gap = Array.from({ length: 200 }, (_, i) => text("gap" + i, i ? "gap" + (i - 1) : answer.id));
+  const latest = saved(3, gap.at(-1)!.id);
+  store.recordChat(threadId, [first, answer, ...gap, latest], latest.id, () => {});
+  const rows = await chat.recover(undefined, visibleEntry);
+  expect(rows).toHaveLength(128);
+  expect(rows.at(-1)?.id).toBe(latest.id);
+  const native = nativeTurns(chat, (message: Message) => chat.record({ kind: "message", message }));
+  const frame = { kind: "snapshot", snapshotSequence: 1, projection: {
+    thread: { id: "native" }, runs, attempts: [], nodes: [], providerTurns: [], turnItems,
+  } };
+  projection.update([frame]);
+  const read = vi.spyOn(projection, "read");
+  native.observe([frame], projection);
+  native.observe([frame], projection);
+  expect(read.mock.calls.map(args => args[0])).toEqual(["new"]);
+  expect(store.activePath(threadId).slice(-3).map(row => row.text)).toEqual(["new", "checking", "writing"]);
+});
+
+it("continues one read from the opening window across a scroll, a send and another reader", async () => {
+  const { record, clientMessage } = longChat(3_000);
+  const recent = await record.readPath(undefined, undefined, row => row.kind === "text");
+  const first = record.older()!, second = record.older()!;
+  expect(first.next().value?.id).toBe("r2871");
+  const full = await record.readPath();
+  expect(full).toHaveLength(3_000);
+  expect(second.next().value?.id).toBe("r2871");
+  expect([...first].at(-1)?.id).toBe("r0");
+  expect(full.slice(-128)).toEqual(recent);
+  expect(clientMessage).toHaveBeenCalledTimes(3_000);
 });

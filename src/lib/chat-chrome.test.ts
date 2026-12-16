@@ -193,9 +193,11 @@ describe("server status lines in a tool chip", () => {
 });
 
 describe("call mark on a sent message", () => {
-  const mark = chatBubble.slice(chatBubble.indexOf("const callMark"), chatBubble.indexOf("if (user && editing"));
+  const card = readFileSync(join(components, "CallCard.tsx"), "utf8");
+  const mark = card.slice(card.indexOf("function CallMark("), card.indexOf("function CallCard("));
 
   it("follows the bubble text color instead of the dim secondary ink", () => {
+    expect(chatBubble).toContain("message.call && <CallMark user={user} />");
     const [, user, bot] = mark.match(/user \? "([^"]*)" : "([^"]*)"/)!.map((c) => `className="${c}"`);
     expect(classTokens(user).has("text-current")).toBe(true);
     expect(classTokens(user).has("opacity-70")).toBe(true);

@@ -53,6 +53,12 @@
 
 :where([data-user-message-bubble]) { background: var(--color-bubble-user); }
 
+/* The image's percentage limit is ignored when the bubble measures its content.
+   Apply the same cap to the picture and its caption together. */
+[data-timeline-row-kind="sent-message"] .chat-markdown:has(> p:first-child > img:only-child) {
+  max-width: 30rem;
+}
+
 [data-message-role] > div > .tabular-nums {
   position: absolute;
   bottom: 0;
