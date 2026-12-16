@@ -58,6 +58,25 @@ it("leaves a shown picture out of the strip and keeps a connector", () => {
   expect(host.textContent).toContain("Gmail");
 });
 
+it("says why Agentic Mode stands still until someone writes again", () => {
+  const line = (id: string, name: string): Message => ({ id, at: 2, role: "bot", kind: "activity", tool: { name: "error: " + name, ok: false } });
+  const asked: Message = { id: "asked", role: "user", kind: "text", text: "Go on", at: 1 };
+  const paused = line("paused", "Agentic Mode paused: two tries made no progress");
+  const waiting = line("waiting", "Agentic Mode is waiting: Which repo?");
+  const failed = line("failed", "spawn failed");
+  expect([paused, waiting, failed].map(postedCard)).toEqual([true, true, false]);
+  const { host, show } = render(asked, paused, waiting, failed);
+  const strip = () => host.querySelector("[data-chat-cards]")?.textContent;
+  expect(strip()).toBe("Agentic Mode is waiting: Which repo?");
+  show(asked, paused, failed);
+  expect(strip()).toBe("Agentic Mode paused: two tries made no progress");
+  show(asked, paused, waiting, { ...asked, id: "answer", role: "bot" });
+  expect(strip()).toBeUndefined();
+  // An empty chat shows it on its start screen.
+  show(paused);
+  expect(strip()).toBeUndefined();
+});
+
 it.each(["schedule_routine", "manage_routine"])("answers %s once and uses the server's settled line", tool => {
   const row = approval(tool);
   const { host, show, choices, button } = render(row);

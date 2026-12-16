@@ -6,7 +6,7 @@ import { importOfferId, importOfferFence } from "@/lib/import-links";
 import { askUserStatus } from "@/lib/open-question";
 import { useStoreDispatch, visibleMessages, type Bot, type Message } from "@/state/store";
 import { isOpenSecret } from "../../shared/credential-request";
-import { postedCard } from "../../shared/chat-cards";
+import { agenticLine, postedCard } from "../../shared/chat-cards";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
 import { T3PostedCard } from "./T3PostedCard";
 import { ImportProviderButtons } from "./ImportProviderButtons";
@@ -24,7 +24,10 @@ function waiting(rows: Message[], row: Message) {
 /** What still needs the person, plus what the bot posted since their last message. */
 export function shownCards(rows: Message[], reviewed?: { id: string; after?: string }) {
   const last = rows.findLastIndex(row => row.role === "user" && row.kind === "text");
+  const said = rows.findLastIndex(row => row.kind === "text");
+  const stands = rows.findLast(agenticLine);
   return rows.filter((row, index) => {
+    if (agenticLine(row)) return row === stands && said >= 0 && index > said;
     if (row.kind === "options" && row.card?.requestId && row.card.tool) {
       return row.card.answered && !row.card.dismissed &&
         (index > last || (reviewed?.id === row.id && reviewed.after === rows[last]?.id));

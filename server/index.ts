@@ -1613,6 +1613,11 @@ const keepGoing = new KeepGoing({
   paused: (_botId, threadId) => {
     store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `error: ${KEEP_GOING_PAUSED_LINE}`, ok: false } });
   },
+  waiting: (botId, threadId, need) => {
+    store.appendMessage(threadId, { role: "bot", kind: "activity", tool: { name: `error: Agentic Mode is waiting: ${need}`, ok: false } });
+    const bot = store.patchBot(botId, { unread: true });
+    if (bot) notify(buildNotification("question", bot, threadId, need));
+  },
   changed: (botId) => {
     const bot = store.bot(botId);
     if (bot) broadcast({ kind: "bot", bot: wireBot(bot) });

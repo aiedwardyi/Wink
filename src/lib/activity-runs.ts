@@ -175,6 +175,12 @@ export const SERVER_LINES: ServerLine[] = [
     needles: ["Agentic Mode paused: two tries made no progress"],
   },
   {
+    re: /^Agentic Mode is waiting: ([\s\S]+)$/,
+    pick: (m) => ["chat.keepGoingWaiting", { need: m[1] }],
+    file: "index.ts",
+    needles: ["Agentic Mode is waiting: "],
+  },
+  {
     re: BUSY_RETRY,
     pick: (m) => [m[2] === "sec" ? "chat.busyRetrySeconds" : "chat.busyRetryMinutes", { count: m[1] }],
     file: "drivers/retry.ts",

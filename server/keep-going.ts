@@ -54,6 +54,8 @@ const entrySchema = z.object({
   steps: z.array(z.string()),
   approvedAt: z.number(),
   startAfter: startAfterSchema.optional(),
+  /** What the person was told this task needs from them. */
+  waiting: z.string().optional(),
   paused: z.enum(["no-progress", "bot-paused", "usage-unknown", "usage-stale"]).optional(),
   receipts: z.array(receiptSchema),
 });
@@ -87,6 +89,8 @@ export interface KeepGoingDeps {
   dispatch(botId: string, prompt: string, options: KeepGoingTurnOptions): Promise<void>;
   /** The failure rule paused this bot. */
   paused(botId: string, threadId: string): void;
+  /** The task stands still until the person does this. Called once for each new need. */
+  waiting(botId: string, threadId: string, need: string): void;
   changed(botId: string): void;
   log?(line: string): void;
   file?: string;
@@ -120,6 +124,11 @@ function moved(packet: TaskResumePacket | null, before: Receipt["before"]): bool
   }
   const current = Object.fromEntries(packet.plan.map((item) => [normalizeStep(item.step), item.status]));
   return Object.keys(current).length !== Object.keys(before).length || Object.entries(current).some(([step, status]) => before[step] !== status);
+}
+
+/** What the bot wrote down as needed from the person. A failed turn gets another try, and a request ends with its turn. */
+function needFromPerson(packet: TaskResumePacket): string {
+  return packet.blockers.filter(({ kind, request }) => !request && (kind === "input" || kind === "login")).map(({ note }) => note).join("; ");
 }
 
 const isBusyRejection = (error: unknown) => (error as { code?: unknown } | null)?.code === "BOT_BUSY";
@@ -348,10 +357,21 @@ export class KeepGoing {
     if (entry.startAfter) return { skipped: "waiting" };
     const packet = this.deps.packet(threadId);
     if (!packet) return { skipped: "no-task-record" };
-    if (packet.blockers.length > 0) return { skipped: "blockers" };
+    const unfinished = packet.plan.some((item) => item.status === "pending" || item.status === "active");
+    if (unfinished && this.waits(botId, entry, needFromPerson(packet))) return { skipped: "blockers" };
     const next = packet.plan.find((item) => item.status === "pending");
     if (!next) return { skipped: "no-approved-step" };
     return { step: next.step, before: structuredClone(packet.plan) };
+  }
+
+  /** A task that needs the person says so once, or it would stand still and look switched on. */
+  private waits(botId: string, entry: Entry, need: string): boolean {
+    if (need === (entry.waiting ?? "")) return need !== "";
+    if (need) entry.waiting = need;
+    else delete entry.waiting;
+    this.save();
+    if (need) this.deps.waiting(botId, entry.threadId, need);
+    return need !== "";
   }
 
   /** Grades the last dispatch; two in a row without progress pause the switch. */

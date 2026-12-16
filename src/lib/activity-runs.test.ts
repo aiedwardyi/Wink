@@ -500,6 +500,8 @@ describe("localizeServerLine", () => {
     ["Gemini is busy. Retrying in 30 sec.", "Gemini가 혼잡해요. 30초 후 다시 시도해요."],
     ["Gemini is busy. Retrying in 2 min.", "Gemini가 혼잡해요. 2분 후 다시 시도해요."],
     ["error: Gemini is still busy after 3 tries. Try another model.", "3번 시도했지만 Gemini가 계속 혼잡해요. 다른 모델을 써 보세요."],
+    ["error: Agentic Mode paused: two tries made no progress", "에이전트 모드 일시 중지됨: 두 번 시도에 진전 없음"],
+    ["error: Agentic Mode is waiting: Which repo?", "에이전트 모드 대기 중: Which repo?"],
     ["Bot messaging limit reached. Send a message to reset it.", "봇 메시지 한도에 도달했어요. 메시지를 보내면 한도가 초기화돼요."],
     ["Bot messaging paused. Send a message to reset it.", "봇 메시지가 일시 중지됐어요. 메시지를 보내면 한도가 초기화돼요."],
   ];
@@ -534,6 +536,8 @@ describe("localizeServerLine", () => {
       expect(localizeServerLine(line, en)).toBe("Agentic Mode paused: two tries made no progress");
       expect(localizeServerLine(line, ko)).toBe("에이전트 모드 일시 중지됨: 두 번 시도에 진전 없음");
     }
+    expect(localizeServerLine("Agentic Mode is waiting: Which repo?", ko)).toBe("에이전트 모드 대기 중: Which repo?");
+    expect(localizeServerLine("error: Agentic Mode is waiting: Which repo?", en)).toBe("Agentic Mode is waiting: Which repo?");
     expect(localizeServerLine("delegation failed \u2014 Atlas is offline", ko)).toBe("위임 실패 - Atlas is offline");
   });
 

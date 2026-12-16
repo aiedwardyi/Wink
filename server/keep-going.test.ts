@@ -52,6 +52,7 @@ function harness(overrides: { deviceId?: string; file?: string } = {}) {
     if (state.dispatchError) throw state.dispatchError;
   });
   const paused = vi.fn();
+  const waiting = vi.fn();
   const changed = vi.fn();
   const livePanes = vi.fn(async () => state.panes);
   const deps: KeepGoingDeps = {
@@ -65,13 +66,14 @@ function harness(overrides: { deviceId?: string; file?: string } = {}) {
     livePanes,
     dispatch,
     paused,
+    waiting,
     changed,
     log: () => {},
     file: overrides.file ?? join(dir, "keep-going.json"),
     now: () => state.now,
   };
   const keepGoing = new KeepGoing(deps);
-  return { state, deps, dispatch, paused, changed, livePanes, keepGoing };
+  return { state, deps, dispatch, paused, waiting, changed, livePanes, keepGoing };
 }
 
 function setPlan(h: ReturnType<typeof harness>, plan: Plan) {
@@ -131,6 +133,55 @@ describe("KeepGoing gate", () => {
     expect(h.keepGoing.receipts("b1")).toEqual([
       expect.objectContaining({ at: NOON_KST, step: "Write tests", outcome: "pending" }),
     ]);
+  });
+});
+
+describe("KeepGoing and a task that needs the person", () => {
+  type Blockers = TaskResumePacket["blockers"];
+  const plan: Plan = [{ step: "Write tests", status: "pending" }];
+  const needs = (...notes: string[]) => packetWith(plan, notes.map((note): Blockers[number] => ({ kind: "input", note })));
+
+  it("says once what it waits for, then goes on by itself", async () => {
+    const h = harness();
+    h.state.packet = needs("Which repo?");
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await h.keepGoing.check("b1");
+    await h.keepGoing.check("b1");
+    expect(h.waiting.mock.calls).toEqual([["b1", "t1", "Which repo?"]]);
+
+    const restarted = harness();
+    restarted.state.packet = needs("Which repo?");
+    await expect(restarted.keepGoing.check("b1")).resolves.toEqual({ skipped: "blockers" });
+    expect(restarted.waiting).not.toHaveBeenCalled();
+    restarted.state.packet = needs("Which repo?", "Sign in to Drive");
+    await restarted.keepGoing.check("b1");
+    expect(restarted.waiting.mock.calls).toEqual([["b1", "t1", "Which repo?; Sign in to Drive"]]);
+
+    restarted.state.packet = needs();
+    await expect(restarted.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    restarted.state.packet = needs("Which repo?");
+    await restarted.keepGoing.check("b1");
+    expect(restarted.waiting).toHaveBeenLastCalledWith("b1", "t1", "Which repo?");
+  });
+
+  it.each<Blockers[number]>([
+    { kind: "engine", note: "The last turn ended before completing." },
+    { kind: "approval", note: "Bash: npm test", request: true },
+    { kind: "input", note: "Pick one", request: true },
+  ])("tries again after a turn that ended with $kind", async (blocker) => {
+    const h = harness();
+    h.state.packet = packetWith(plan, [blocker]);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+    expect(h.waiting).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet about a note left on a finished task", async () => {
+    const h = harness();
+    h.state.packet = packetWith([{ step: "Write tests", status: "done" }], [{ kind: "input", note: "Which repo?" }]);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "no-approved-step" });
+    expect(h.waiting).not.toHaveBeenCalled();
   });
 });
 

@@ -14,7 +14,7 @@ type BranchErrorKey = (typeof branchErrors)[keyof typeof branchErrors];
 export type ChatError =
   | { kind: "quiet"; site: "chatRace" | "chatQueue" }
   | { kind: "keep"; raw: string }
-  | { kind: "known"; key: BranchErrorKey | "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected"; vars?: Record<string, string | number>; raw?: string }
+  | { kind: "known"; key: BranchErrorKey | "errors.stopped" | "errors.model" | "errors.apps" | "errors.engine" | "errors.sendTaskChanged" | "errors.stopTaskChanged" | "chat.busyGaveUp" | "chat.keepGoingPaused" | "chat.keepGoingWaiting" | "errors.signedOut" | "errors.cliMissing" | "errors.signInUnconfirmed" | "errors.engineStopped" | "errors.signInChanged" | "errors.hookDenied" | "errors.codexPromo" | "errors.groupBusy" | "errors.groupWorking" | "errors.groupNoBots" | "errors.geminiKeyRejected"; vars?: Record<string, string | number>; raw?: string }
   | { kind: "unknown"; raw: string };
 
 export function classifyChatError(line: string): ChatError {
@@ -43,6 +43,9 @@ export function classifyChatError(line: string): ChatError {
   const missing = /^(.+?) isn't installed or isn't answering on this PC\.$/.exec(reason);
   if (missing) return { kind: "known", key: "errors.cliMissing", vars: { engine: missing[1] } };
   if (reason === "Gemini is still busy after 3 tries. Try another model.") return { kind: "known", key: "chat.busyGaveUp" };
+  if (reason === "Agentic Mode paused: two tries made no progress") return { kind: "known", key: "chat.keepGoingPaused" };
+  const need = /^Agentic Mode is waiting: ([\s\S]+)$/.exec(reason);
+  if (need) return { kind: "known", key: "chat.keepGoingWaiting", vars: { need: need[1] } };
   const selfStopped = /^(.+?) stopped this reply on its own(?: \((.+)\))?$/.exec(reason);
   if (selfStopped) return { kind: "known", key: "errors.engineStopped", vars: { engine: selfStopped[1] }, raw: selfStopped[2] ? reason : undefined };
   const hook = /^(.+?) hook failed \(([^()]+)\)(?:: (.+))?$/.exec(reason);
