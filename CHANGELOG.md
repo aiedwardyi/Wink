@@ -2,6 +2,16 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.340] - 2026-12-16
+
+### Changed
+- Agentic Mode says in the chat when it needs an answer or a sign-in from you, with a badge and an alert, and goes on by itself afterwards. A reply that failed gets another try.
+
+### Fixed
+- Sending in a very long chat no longer stops the whole app for a moment.
+- The first Enter sends right after an answer, and when you come back to the window. The message could stay in the box with "Not connected".
+- A chat opens when its AI app starts slowly, and when you sign in to another one while Wink is open. It could stay closed until a restart.
+
 ## [1.0.339] - 2026-12-16
 
 ### Changed
