@@ -8,6 +8,7 @@ import { DATA_DIR } from "../config.ts";
 import * as db from "../message-db.ts";
 import { redactBotAuthored, Store, type Message } from "../store.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { workerEventsByPath } from "../thread-cache.ts";
 import { chatRecord, mergeHistory, transcriptRow } from "./record.ts";
 import { chatFolder, history } from "./history.ts";
 
@@ -259,6 +260,29 @@ it("hands the server what the page never gets to see", async () => {
   store.patchMessage(threadId, "r9", { takenBy: "bot" });
   expect(store.activePath(threadId)[9].takenBy).toBe("bot");
   expect(inMemory(store, threadId)).toBe(false);
+});
+
+it("keeps the launches and requests of the chat beside the rows it hands out", async () => {
+  const { store, threadId, record } = longChat(200);
+  await record.readPath();
+  const launch: Message = { ...text("launch", "r199"), kind: "launch", text: "Started" };
+  const events = () => workerEventsByPath.get(store.activePath(threadId))?.map(row => row.id);
+  expect(events()).toEqual([]);
+  db.withMessageTransaction(() => { db.insertMessage(threadId, launch); db.insertMessage(threadId, text("after", "launch")); db.setActiveLeaf(threadId, "after"); });
+  expect(store.activePath(threadId).at(-1)!.id).toBe("after");
+  expect(events()).toEqual(["launch"]);
+});
+
+it("hands the server the stored words when the page's copy has some taken out", async () => {
+  const { store, threadId, record } = longChat(200);
+  const secret = "sk-ant-api03-" + "a".repeat(95);
+  const rows: Message[] = [{ ...text("words", "r199"), text: "Key " + secret },
+    { ...text("tool", "words"), kind: "activity", text: undefined, tool: { name: "echo " + secret, ok: true } }];
+  db.withMessageTransaction(() => { for (const row of rows) db.insertMessage(threadId, row); db.setActiveLeaf(threadId, "tool"); });
+  const shown = await record.readPath();
+  expect(JSON.stringify(shown.slice(-2))).not.toContain(secret);
+  expect(store.activePath(threadId).slice(-2)).toEqual([db.readMessage(threadId, "words"), db.readMessage(threadId, "tool")]);
+  expect(store.activePath(threadId)[5]).toBe(shown[5]);
 });
 
 it("reads inside a write that is taken back without keeping what it saw", async () => {

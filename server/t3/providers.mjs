@@ -55,19 +55,25 @@ export async function ensureCatalog(host) {
 
 /**
  * The engine's first check gives up on a program that starts slowly, and it cannot see a sign-in made later.
- * So before a chat hears that its engine is missing, the list is read again, and then that engine is checked again.
+ * Wink's own check of that program can have given up too, which turns its accounts off here.
+ * So before a chat hears that its engine is missing, both are checked again.
  */
 export async function ensureListed(host, engine) {
   await ensureCatalog(host);
   const listed = () => host.instances?.some(row => row.instanceId === engine);
-  if (listed() || !host.recheck) return;
+  if (!host.recheck) return;
   try {
+    await host.reach?.(engine);
+    if (listed()) return;
     await host.refresh();
     if (!listed()) await host.recheck(engine);
   } catch (error) {
     console.warn("Engine check failed", reason(error));
   }
 }
+
+// How the engine words a check that is still running. One that ended without an answer says "Timed out while checking ...".
+const stillChecking = /^checking\b|not been checked/i;
 
 export function providerSettings(base, save, claude, codex, retainAccount) {
   const using = new Map();
@@ -126,7 +132,7 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
     const available = candidates(accounts[engine], engine, model, effort);
     const account = available.find(row => !exhaustedWindow(row.windows)) ?? available[0];
     if (!account) {
-      const ready = ordered(accounts[engine]).some(row => engine !== "codex" || row.id === accounts[engine].main);
+      const ready = accounts[engine].accounts.some(row => (row.ready || row.unanswered) && (engine !== "codex" || row.id === accounts[engine].main));
       throw new Refusal(409, ready ? "This account or model is unavailable right now. Try again."
         : "Sign in again in Settings > Connections");
     }
@@ -148,7 +154,7 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
       if (entry.enabled && (entry.driver === "claudeAgent" || codex && entry.driver === "codex") &&
           !providers.some(p => p.instanceId === id && p.driver === entry.driver)) return {};
     }
-    if (providers.some(p => p.auth?.status === "unknown" && /checking|not been checked/i.test(p.message))) return {};
+    if (providers.some(p => p.auth?.status === "unknown" && stillChecking.test(p.message))) return {};
     return { instances: { config, providers, native: catalog({ ...config, providers }) } };
   }
 

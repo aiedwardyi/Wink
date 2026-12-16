@@ -793,7 +793,7 @@ export function normalizeGroupDefaultResponder(
 }
 
 
-const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission ||
+export const workerEvent = (row: Message) => row.kind === "launch" || !!row.workerPermission ||
   (row.kind === "note" && !!row.workerSessionId && (row.queuedReport?.turnEnded || /(?:DONE|FAIL|BLOCKED) /.test(row.text ?? "")));
 
 /** Root-to-leaf rows by parent links. A row's id is unique in its chat (the table's key), and a parent is stored

@@ -1146,6 +1146,12 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
     const owes = [...(owedCards.get(threadId) ?? [])];
     if (!ids.length && !owes.length) return;
     if (busy(botId, threadId)) return arm(botId, threadId);
+    // Notes kept over a restart are checked against the chat, so it loads first.
+    if (held.get(threadId)?.source.length === 0) {
+      await deps.load?.(sourceThread(threadId));
+      if (signal.aborted || !deps.enabled(botId)) return;
+      if (busy(botId, threadId)) return arm(botId, threadId);
+    }
     const roomTask = deps.isRoomTask?.(sourceThread(threadId));
     const kept = held.get(threadId);
     if (kept) {

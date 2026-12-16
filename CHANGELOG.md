@@ -10,7 +10,7 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 ### Fixed
 - Sending in a very long chat no longer stops the whole app for a moment.
 - The first Enter sends right after an answer, and when you come back to the window. The message could stay in the box with "Not connected".
-- A chat opens when its AI app starts slowly, and when you sign in to another one while Wink is open. It could stay closed until a restart.
+- A chat opens when its AI app starts slowly, and when you sign in to another one while Wink is open. It could stay closed until a restart, and one slow app kept every chat waiting.
 
 ## [1.0.339] - 2026-12-16
 

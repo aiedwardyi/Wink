@@ -32,6 +32,7 @@ const stored = raw();
 const store = {
   bot: () => ({ id: "b1", threadId: "t1" }),
   group: () => ({ id: "g1", threadId: "t1" }),
+  row: () => stored,
   messagesFor: () => [stored],
   activePath: () => [stored],
   toggleReaction: () => stored,

@@ -112,7 +112,7 @@ async function launchHost(root, request) {
         ? { type: "usage_limit_reached", message } : message;
       return chatUsageLimit("claude", failure, account.windows)?.usageLimit;
     }
-    return Object.assign(providers, server, { usageLimit, prepareTurn: pickup?.prepareTurn, ended: pickup?.ended, cancelled: pickup?.cancelled, close });
+    return Object.assign(providers, server, { usageLimit, reach: options.reach, prepareTurn: pickup?.prepareTurn, ended: pickup?.ended, cancelled: pickup?.cancelled, close });
   } catch (error) {
     await close();
     throw error;

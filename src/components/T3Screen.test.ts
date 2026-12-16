@@ -1876,6 +1876,52 @@ it("opens a chat by itself once its engine passes another check, with the saved 
   } finally { await chat.unmount(); }
 });
 
+it.each([
+  ["that has not answered yet", { state: "unavailable", reason: "The version check timed out.", cliMissing: false }, true],
+  ["that answered after the engine's check", { state: "available", authenticated: true }, true],
+  ["that is signed out", { state: "available", authenticated: false }, false],
+  ["that is not installed", { state: "unavailable", reason: "`codex` was not found", cliMissing: true }, false],
+] as const)("decides in the saved chat whether a message to an app %s can go out", async (_, snapshot, goes) => {
+  const account: InstanceInfo = { instanceId: "codex", driverKind: "codex", displayName: "Codex", snapshot: { ...snapshot },
+    models: { default: "first", options: [] }, capabilities: {} };
+  const chat = await renderScreen(path => path.endsWith("&recheck=1") ? new Promise(() => {}) : Response.json({ unavailable: true }), bot, [account]);
+  const posts: string[] = [];
+  const answer = fetch;
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+    if (init?.method === "POST" && path.endsWith("/messages")) posts.push(JSON.parse(String(init.body)).text);
+    return answer(path, init);
+  });
+  try {
+    await act(async () => vi.dynamicImportSettled());
+    const input = chat.host.querySelector<HTMLTextAreaElement>("[data-orbit-composer]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "Hello");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    expect(posts).toEqual(goes ? ["Hello"] : []);
+    expect(input.value).toBe(goes ? "" : "Hello");
+    expect(chat.host.textContent!.includes("Sign in again in Settings > Connections")).toBe(!goes);
+  } finally { await chat.unmount(); }
+});
+
+it("keeps the page a check opened when an older request says there is none", async () => {
+  const busy = { ...bot, busy: true };
+  let late!: (page: Response) => void, opened!: (page: Response) => void, firsts = 0, checks = 0;
+  const chat = await renderScreen(path => {
+    if (path.endsWith("&recheck=1")) return ++checks === 1 ? new Promise(() => {}) : new Promise(resolve => { opened = resolve; });
+    return ++firsts === 1 ? Response.json({ unavailable: true }) : new Promise(resolve => { late = resolve; });
+  }, busy);
+  try {
+    await chat.render({ ...busy, busy: false });
+    expect([firsts, checks]).toEqual([2, 2]);
+    await act(async () => opened(screenResponse()));
+    expect(chat.frame()).toBeTruthy();
+    await act(async () => late(Response.json({ unavailable: true })));
+    expect(chat.frame()).toBeTruthy();
+  } finally { await chat.unmount(); }
+});
+
 it("has the engine checked again each time the chat is opened, and never behind another chat", async () => {
   const peer = { ...bot, id: "two", threadId: "second", name: "Studio" };
   let checks = 0, ready = false;

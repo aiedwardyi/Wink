@@ -787,6 +787,27 @@ describe("memory pass", () => {
     });
   });
 
+  it("loads the chat before it checks a held batch from disk, and looks again after the load", async () => {
+    const row = say("t1", "I prefer tea");
+    pass.dispose();
+    writeFileSync(join(dataDir, "memory-pass.json"), JSON.stringify({
+      threads: { t1: [row.id] }, held: { t1: { ids: [row.id], notes: [{ line: "Prefers tea", quote: "I prefer tea" }] } },
+    }));
+    const read = vi.spyOn(store, "messagesFor");
+    let meanwhile = () => { busy.add("bot-t1"); };
+    const load = vi.fn(async (_threadId: string) => { expect(read).not.toHaveBeenCalled(); meanwhile(); });
+    pass = start(load);
+    await settle("t1", 3 * MINUTE);
+    expect(load).toHaveBeenCalledExactlyOnceWith("t1");
+    expect(read).not.toHaveBeenCalled();
+    busy.clear();
+    meanwhile = () => {};
+    await settle("t1", 3 * MINUTE);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(stored().held).toBeUndefined();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   it("rechecks who spoke before saving a held batch from disk", async () => {
     pass.dispose();
     const guest = say("t1", "I prefer tea", { guest: true });

@@ -240,6 +240,12 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
         await engine?.();
         await ensureListed(getHost(), preferences.selection().instanceId);
       },
+      // A message that cannot go out says why in the same words as the chat's own page.
+      checkChoice() {
+        const choice = preferences.selection();
+        const engine = preferences.instances().find(row => row.instanceId === choice.instanceId);
+        if (!engine?.models.options.some(row => row.id === choice.model)) botSelection(getHost(), choice);
+      },
       async screen() {
         await beforeSend();
         await engine?.();

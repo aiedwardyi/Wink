@@ -9,7 +9,7 @@ import { removeTestData, testHome } from "../testing/test-home.ts";
 
 import { findCliCandidates, refreshPathCache, resetPathCacheForTests } from "../env-path.ts";
 import * as procs from "../procs.ts";
-import type { ProviderInstance, ProviderSnapshot } from "../contracts.ts";
+import { cliNotAnswering, cliNotFound, type ProviderInstance, type ProviderSnapshot } from "../contracts.ts";
 import { makeFakeDriver } from "../testing/fake-driver.ts";
 import { ProviderRegistry } from "./registry.ts";
 import { replaceBrowserOpener } from "../engine-login.ts";
@@ -1037,6 +1037,37 @@ describe("ProviderRegistry", () => {
 
     await registry.describe();
     expect(counts).toEqual({ snapshots: 4, refreshes: 2 });
+  });
+
+  it("checks a program again only when its last check got no answer", async () => {
+    const fake = makeFakeDriver();
+    const create = fake.driver.create.bind(fake.driver);
+    const answer = vi.fn(async (): Promise<ProviderSnapshot> => ({ state: "available", authenticated: true }));
+    fake.driver.create = async (input) => Object.assign(await create(input), { snapshot: answer });
+    const registry = new ProviderRegistry([fake.driver]);
+    await registry.load({ a: { driver: "fake" } });
+    const states: [ProviderSnapshot, boolean][] = [
+      [{ state: "available", authenticated: true }, false],
+      [{ state: "available", authenticated: false }, false],
+      [cliNotFound("fake"), false],
+      [cliNotAnswering("fake", "The version check timed out."), true],
+    ];
+    for (const [last, again] of states) {
+      answer.mockResolvedValueOnce(last);
+      await registry.describe({ refresh: true });
+      expect(registry.unanswered("a")).toBe(again);
+      answer.mockClear();
+      await Promise.all([registry.reach("a"), registry.reach("a")]);
+      expect(answer).toHaveBeenCalledTimes(again ? 1 : 0);
+    }
+    expect(registry.accountAvailable("a")).toBe(true);
+
+    answer.mockResolvedValueOnce(cliNotAnswering("fake"));
+    await registry.describe({ refresh: true });
+    registry.blockAccount("a", true);
+    answer.mockClear();
+    await registry.reach("a");
+    expect(answer).not.toHaveBeenCalled();
   });
 
   it("waits on the boot probe instead of starting a second one", async () => {

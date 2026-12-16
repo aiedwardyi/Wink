@@ -176,6 +176,37 @@ describe("KeepGoing and a task that needs the person", () => {
     expect(h.waiting).not.toHaveBeenCalled();
   });
 
+  it("goes on with the step a failed turn left behind, and pauses when that fails too", async () => {
+    const h = harness();
+    const failed: Blockers = [{ kind: "engine", note: "The last turn ended before completing." }];
+    const steps: Plan = [{ step: "Write tests", status: "done" }, { step: "Build UI", status: "active" }];
+    h.state.packet = packetWith(steps);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "no-approved-step" });
+    // Another pending step waits until the broken one is through.
+    h.state.packet = packetWith([...steps, { step: "Ship", status: "pending" }], failed);
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Build UI" });
+    expect(h.dispatch.mock.calls[0]![1]).toContain('"Build UI"');
+    expect(h.dispatch.mock.calls[0]![1]).not.toContain("first pending");
+    h.state.now += 60_000;
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Build UI" });
+    h.state.now += 60_000;
+    await expect(h.keepGoing.check("b1")).resolves.toEqual({ skipped: "paused" });
+    expect(h.paused).toHaveBeenCalledExactlyOnceWith("b1", "t1");
+  });
+
+  it("tells the person again when a new task needs what a finished one needed", async () => {
+    const h = harness();
+    h.state.packet = packetWith(plan, [{ kind: "input", note: "Which repo?" }]);
+    h.keepGoing.enable("b1", "t1", h.state.packet);
+    await h.keepGoing.check("b1");
+    h.state.packet = packetWith([{ step: "Write tests", status: "done" }], [{ kind: "input", note: "Which repo?" }]);
+    await h.keepGoing.check("b1");
+    h.state.packet = packetWith(plan, [{ kind: "input", note: "Which repo?" }]);
+    await h.keepGoing.check("b1");
+    expect(h.waiting).toHaveBeenCalledTimes(2);
+  });
+
   it("stays quiet about a note left on a finished task", async () => {
     const h = harness();
     h.state.packet = packetWith([{ step: "Write tests", status: "done" }], [{ kind: "input", note: "Which repo?" }]);

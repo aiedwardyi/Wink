@@ -25,6 +25,7 @@ export function createApp(options: {
   restoreAccounts: () => Promise<unknown>;
   claudeAccounts: () => ReturnType<typeof claudeAccounts>;
   codexAccounts: () => ReturnType<typeof codexAccounts>;
+  reach: (engine: string) => Promise<void>;
   pick: (id: string, selection: ModelSelection) => void;
   copiedHistory?: (threadId: string) => Message[];
   lookup: (id: string, byThread?: boolean) => ChatBot | undefined;

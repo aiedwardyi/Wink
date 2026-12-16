@@ -81,7 +81,7 @@ function fixture(folder = () => DATA_DIR, recall?: string) {
     restoreAccounts: async () => {}, context: () => "", pin() {}, lookup: () => ({ ...bot, cwd: folder() }),
     started() {}, settled() {}, tool() {}, request() {}, prepare,
     tasks: { notes, input: () => asksNudge([{ id: "A1", ask: "Private marigold", status: "building", at: 1, changedAt: 1 }], 2, "hello", [], true), landed() {} },
-    claudeAccounts: vi.fn(), codexAccounts: vi.fn(), pick: vi.fn(),
+    claudeAccounts: vi.fn(), codexAccounts: vi.fn(), reach: vi.fn(), pick: vi.fn(),
     answerCard: vi.fn(), respondCard: vi.fn(),
     integrations: vi.fn(), sent() {}, screenSent() {}, screenJoined() {}, hosted: () => false, clientMessage: m => m,
     publish: frame => frames.push(structuredClone(frame)),

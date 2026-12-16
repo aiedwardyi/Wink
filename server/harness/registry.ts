@@ -380,6 +380,15 @@ export class ProviderRegistry {
     const entry = this.byId.get(id);
     if (entry?.live) await (this.probing.get(id) ?? this.startProbe(entry, this.candidateScan(), { refresh: true }, true));
   }
+  /** Its program is installed but gave its last check no answer, so nothing is known about the sign-in. */
+  unanswered(id: string) {
+    const snapshot = this.probed.get(id)?.snapshot;
+    return snapshot?.state === "unavailable" && snapshot.cliMissing === false;
+  }
+  /** Checks an engine's own sign-in again after a check without an answer. An added account is retried until it answers. */
+  async reach(id: string) {
+    if (this.unanswered(id) && !this.accountBlocked(id)) await this.recheck(id);
+  }
   accountAvailable(id: string, confirmed = false) {
     const snapshot = this.probed.get(id)?.snapshot;
     return Boolean(this.get(id)?.enabled) && !this.accountBlocked(id) && snapshot?.state !== "unavailable" &&

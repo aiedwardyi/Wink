@@ -181,7 +181,7 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
   if (!bot) throw new Refusal(404, "Chat not found");
   const { chat, run } = await getChat(bot);
   // The check can take a while. A model picked meanwhile opens its page without waiting for it.
-  if (recheck && !signedOut?.(bot)) await chat.recheck?.();
+  if (recheck) await chat.recheck?.();
   const screen = await run(async () => {
     // Account discovery can finish while the saved history is being imported.
     if (!resource && signedOut?.(bot)) return { unavailable: true };

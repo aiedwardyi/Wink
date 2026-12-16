@@ -10,7 +10,7 @@ import { seedPreview } from "./preview-profile.mjs";
 import { applyPendingModel, modelPickPatch } from "../server/pending-model.ts";
 
 let app, root, bot, codex, claude, runs, complete, starts;
-let engines, interrupt, late, rechecks;
+let engines, interrupt, late, rechecks, reach;
 const settings = () => JSON.parse(readFileSync(join(root, "t3/userdata/settings.json"), "utf8")).providerInstances;
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- the packaged binary is outside this fixture.
@@ -101,7 +101,7 @@ vi.mock("../lab/t3/runtime.mjs", () => ({
 
 function open() {
   return createApp({ root, restoreAccounts() {}, lookup: () => ({ ...bot }),
-    claudeAccounts: () => claude, codexAccounts: () => codex,
+    claudeAccounts: () => claude, codexAccounts: () => codex, reach: engine => reach(engine),
     copiedHistory: () => [{ id: "old", at: 1, role: "bot", kind: "text", text: "Saved" }],
     pick: (id, choice) => Object.assign(bot, modelPickPatch(bot, choice)),
     started(_, id, source, event) { bot.busy = true; starts.push(event.providerInstanceId); },
@@ -121,6 +121,7 @@ beforeEach(() => {
   starts = [];
   late = new Set();
   rechecks = [];
+  reach = vi.fn();
   app = open();
 });
 afterEach(async () => { await app.close(); });
@@ -221,6 +222,29 @@ it("opens the chat of an engine that signed in after another one was already lis
   claude.accounts[0].ready = true;
   expect((await call("screen?botId=bot&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
   expect(rechecks).toEqual([]);
+});
+it("asks an app that gave no answer again, before its chat opens and before a message goes out", async () => {
+  const [account] = codex.accounts;
+  const answers = () => Object.assign(account, { ready: true, unanswered: false });
+  const falls = () => Object.assign(account, { ready: false, unanswered: true });
+  falls();
+  expect((await call("screen?botId=bot")).body).toEqual({ unavailable: true });
+  expect(reach).not.toHaveBeenCalled();
+  expect((await call("screen?botId=bot&recheck=1")).body).toEqual({ unavailable: true });
+  expect(reach.mock.calls).toEqual([["codex"]]);
+  expect(await send("early")).toMatchObject({ status: 409, body: { error: "This account or model is unavailable right now. Try again." } });
+  expect(runs).toHaveLength(0);
+
+  reach = vi.fn(answers);
+  expect((await send("first")).status).toBe(200);
+  expect(reach).toHaveBeenCalledWith("codex");
+  falls();
+  expect((await call("screen?botId=bot&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
+  expect(starts).toEqual(["codex"]);
+
+  Object.assign(account, { ready: false, unanswered: false });
+  reach = vi.fn();
+  expect(await send("signed-out")).toMatchObject({ status: 409, body: { error: "Sign in again in Settings > Connections" } });
 });
 it("checks an engine that ran out of time once more, for its page and for a message", async () => {
   claude.accounts[0].ready = true;

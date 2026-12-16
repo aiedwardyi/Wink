@@ -106,7 +106,8 @@ export function keepGoingTurnOptions(threadId: string): KeepGoingTurnOptions {
   return { threadId, cardContinuation: true, unattended: true, keepGoingWake: true };
 }
 
-export function keepGoingPrompt(step: string): string {
+export function keepGoingPrompt(step: string, again = false): string {
+  if (again) return `[Agentic Mode] The last turn ended before it was done. Go on with the active step "${step}" from what is already there, without repeating finished work; launch a worker if needed. If it can't be done without the user, call set_keep_going(on: false) and say why in one line.`;
   return `[Agentic Mode] Start the first pending step in this approved task you can do without the user (first pending: "${step}"); mark it active and launch a worker if needed. If none can be done without the user, call set_keep_going(on: false) and say why in one line.`;
 }
 
@@ -322,7 +323,7 @@ export class KeepGoing {
     entry.receipts = [...entry.receipts, receipt].slice(-RECEIPTS_KEPT);
     this.save();
     try {
-      await this.deps.dispatch(botId, keepGoingPrompt(gate.step), keepGoingTurnOptions(entry.threadId));
+      await this.deps.dispatch(botId, keepGoingPrompt(gate.step, gate.again), keepGoingTurnOptions(entry.threadId));
     } catch (error) {
       if (isBusyRejection(error)) {
         entry.receipts = entry.receipts.filter((item) => item !== receipt);
@@ -338,7 +339,7 @@ export class KeepGoing {
     return { dispatched: gate.step };
   }
 
-  private gate(botId: string): { skipped: KeepGoingSkip } | { step: string; before: Receipt["before"] } {
+  private gate(botId: string): { skipped: KeepGoingSkip } | { step: string; again: boolean; before: Receipt["before"] } {
     const entry = this.bots[botId];
     if (!entry?.on) return { skipped: "off" };
     if (entry.ownerDeviceId !== this.deps.deviceId()) return { skipped: "not-owner" };
@@ -358,10 +359,12 @@ export class KeepGoing {
     const packet = this.deps.packet(threadId);
     if (!packet) return { skipped: "no-task-record" };
     const unfinished = packet.plan.some((item) => item.status === "pending" || item.status === "active");
-    if (unfinished && this.waits(botId, entry, needFromPerson(packet))) return { skipped: "blockers" };
-    const next = packet.plan.find((item) => item.status === "pending");
+    if (this.waits(botId, entry, unfinished ? needFromPerson(packet) : "")) return { skipped: "blockers" };
+    // A failed turn leaves its step active. Nothing else would go on with it.
+    const broken = packet.blockers.some(({ kind }) => kind === "engine") ? packet.plan.find((item) => item.status === "active") : undefined;
+    const next = broken ?? packet.plan.find((item) => item.status === "pending");
     if (!next) return { skipped: "no-approved-step" };
-    return { step: next.step, before: structuredClone(packet.plan) };
+    return { step: next.step, again: broken !== undefined, before: structuredClone(packet.plan) };
   }
 
   /** A task that needs the person says so once, or it would stand still and look switched on. */

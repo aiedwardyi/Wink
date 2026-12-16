@@ -94,6 +94,9 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   // The screen can open before the first account check rules out a free plan.
   const connection = usable.some(row => row.snapshot.authenticated && !needsPaidPlan(row.snapshot)) ? "connected"
     : usable.some(row => needsPaidPlan(row.snapshot)) ? "inactive_subscription" : "unknown";
+  // Nothing is known about a program that gave no answer yet, so the server checks it again before it sends.
+  const needsSignIn = connection !== "connected" &&
+    !usable.some(row => row.snapshot.state === "unavailable" && row.snapshot.cliMissing === false);
   // A busy bot can refuse the first request even after the window has heard that work ended.
   const wasBusy = useRef(bot.busy);
   const refused = useRef(false);
@@ -114,8 +117,9 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     setReady(false);
     setScreen(value);
   });
+  const asking = useRef<AbortController>(undefined);
   useEffect(() => {
-    const controller = new AbortController();
+    const controller = asking.current = new AbortController();
     const { signal } = controller;
     refreshing.current = true;
     chatScreen(bot.id, signal).then(
@@ -131,7 +135,12 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (!unopened) return;
     const controller = new AbortController();
     const { signal } = controller;
-    chatScreen(bot.id, signal, true).then(value => { if (value && !signal.aborted) showPage(value); }, () => {});
+    chatScreen(bot.id, signal, true).then(value => {
+      if (!value || signal.aborted) return;
+      // The older request can still say there is no page.
+      asking.current?.abort();
+      showPage(value);
+    }, () => {});
     return () => controller.abort();
   }, [unopened, bot.id, bot.cwd, selection.instanceId, selection.model, connection, retry]);
 
@@ -198,7 +207,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   // The saved chat still sends through the same engine, so a page that cannot open never leaves an empty chat.
   if (screen === null || failed) return active && <div className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
     {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
-    <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={!failed} /></div>
+    <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={!failed && needsSignIn} /></div>
   </div>;
   return <>
     {active && <div className="col-start-1 row-start-1 min-w-0">

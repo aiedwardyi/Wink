@@ -1,10 +1,12 @@
 import { type DatabaseSync } from "node:sqlite";
 import { setImmediate as yieldToServer } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
 
 import { syncedRow } from "../line-taker.ts";
 import * as messages from "../message-db.ts";
 import { serviceRequest } from "../../shared/chat-cards.ts";
-import { redactBotAuthored, type Message, type Store } from "../store.ts";
+import { redactBotAuthored, workerEvent, type Message, type Store } from "../store.ts";
+import { workerEventsByPath } from "../thread-cache.ts";
 import { inertMentions, planExchanges, typedByHost } from "../replies.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { withoutBlocks } from "../memory-pass.ts";
@@ -97,10 +99,13 @@ export function transcriptRow(message: Message) {
 
 /** The page's copy stands in for the stored row, so a long chat is in memory once. A row the page sees differently stays as stored. */
 function sharedRow(row: Message, shown: Message) {
-  if (row.card || row.tool?.usageWait) return row;
-  for (const key in row) if (!(key in shown)) return row;
-  for (const key in shown) if (!(key in row)) return row;
-  return shown;
+  return isDeepStrictEqual(row, shown) ? shown : row;
+}
+
+/** Rows the server's other readers take, with the launches and requests among them, as a walked path has. */
+function handedOut(rows: Message[]) {
+  if (!workerEventsByPath.has(rows)) workerEventsByPath.set(rows, rows.filter(workerEvent));
+  return rows;
 }
 
 const pageSize = 128;
@@ -159,11 +164,11 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
     const start = now();
     // Inside a write that can still be taken back, look without keeping it.
     const database = start.database ?? last.database;
-    if (last.database === database && last.cursor === start.cursor && last.edit === edit && last.rows.at(-1)?.id === head) return last.rows;
+    if (last.database === database && last.cursor === start.cursor && last.edit === edit && last.rows.at(-1)?.id === head) return handedOut(last.rows);
     const read = readChanges(last, database) ?? readAll();
     Object.freeze(read.rows);
     if (start.database !== undefined) last = reusable(read, start);
-    return read.rows;
+    return handedOut(read.rows);
   });
   function readAll() {
     const read: Pick<PathRead, "path" | "rows"> = { path: [], rows: [] };

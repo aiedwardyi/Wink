@@ -9635,6 +9635,7 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   restoreAccounts: () => startupTiming.waitFor("accounts"),
   claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
   codexAccounts: () => codexAccounts(cfg, accounts, botAccounts, registry),
+  reach: engine => registry.reach(sharedIds.get(engine) ?? engine),
   pick(id, selection) {
     const bot = store.bot(id)!;
     if (!sameModelSelection(bot.pendingModelSelection ?? bot.modelSelection, selection)) limitWaits.cancel(id);
