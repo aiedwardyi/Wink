@@ -354,6 +354,62 @@ test("only sending, editing or choosing a model waits for the engine list", asyn
   assert.deepEqual(frames.map(frame => frame.payload.type), [...immediate, ...waiting]);
 });
 
+test("closing the page during preparation still delivers its message once", async () => {
+  const ready = Promise.withResolvers(), preparing = Promise.withResolvers();
+  const f = fixture(tmpdir(), { prepare() { preparing.resolve(); return ready.promise; } });
+  const send = f.request("orchestration.dispatchCommand", { threadId: "native", commandId: "c",
+    type: "message.dispatch", messageId: "m", text: "send once", attachments: [] });
+  await preparing.promise;
+  f.res.emit("close");
+  ready.resolve();
+  await send;
+  assert.deepEqual(f.frames.map(frame => frame.payload.messageId), ["m"]);
+  assert.equal(f.socket.closed, false);
+  f.socket.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: "1", exit: { _tag: "Success", value: { sequence: 1 } } }) });
+  assert.equal(f.socket.closed, true);
+  assert.deepEqual(f.replies, []);
+});
+
+test("a retry during preparation joins the same delivery and receives its answer", async () => {
+  const ready = Promise.withResolvers(), preparing = Promise.withResolvers();
+  const f = fixture(tmpdir(), { prepare() { preparing.resolve(); return ready.promise; } });
+  const payload = { threadId: "native", commandId: "c", type: "message.dispatch", messageId: "m", text: "one", attachments: [] };
+  const send = f.request("orchestration.dispatchCommand", payload);
+  await preparing.promise;
+  f.res.emit("close");
+  const socket = { send(data) { f.frames.push(JSON.parse(data)); }, close() {} };
+  f.screen.host.access.rpc = () => socket;
+  const again = screenSocket(f.screen, f.res, "?orchestrationProtocol=2", () => {});
+  const retry = again.receive([JSON.stringify({ _tag: "Request", id: "2", tag: "orchestration.dispatchCommand", payload, headers: [] })]);
+  ready.resolve();
+  await send;
+  const exit = { _tag: "Success", value: { sequence: 5 } };
+  f.socket.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: "1", exit }) });
+  await retry;
+  assert.deepEqual(f.frames.map(row => row.id), ["1"]);
+  assert.deepEqual(f.replies, [{ _tag: "Exit", requestId: "2", exit }]);
+});
+
+test("reopening after Stop receives the refusal instead of starting the same command", async () => {
+  const ready = Promise.withResolvers(), preparing = Promise.withResolvers();
+  let attempts = 0;
+  const f = fixture(tmpdir(), { prepare() {
+    if (++attempts === 1) { preparing.resolve(); return ready.promise; }
+  } });
+  const payload = { threadId: "native", commandId: "c", type: "message.dispatch", messageId: "m", text: "stop", attachments: [] };
+  const send = f.request("orchestration.dispatchCommand", payload);
+  await preparing.promise;
+  f.res.emit("close");
+  ready.reject(Object.assign(new Refusal(409, "Stopped"), { stopped: true }));
+  await send;
+  const again = screenSocket(f.screen, f.res, "?orchestrationProtocol=2", () => {});
+  await again.receive([JSON.stringify({ _tag: "Request", id: "2", tag: "orchestration.dispatchCommand", payload, headers: [] })]);
+  assert.equal(attempts, 1);
+  assert.deepEqual(f.frames, []);
+  assert.equal(f.replies.at(-1).requestId, "2");
+  assert.equal(f.replies.at(-1).exit.cause[0]._tag, "Interrupt");
+});
+
 test("a refusal says why", async () => {
   const { request, frames, replies } = fixture(tmpdir(), { prepare() { throw new Refusal(409, "Pick another model"); } });
   await request("orchestration.dispatchCommand", { threadId: "native", commandId: "cmd", type: "message.dispatch", messageId: "m", text: "hi", attachments: [] });

@@ -203,17 +203,18 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
     return warming ??= readBack(Infinity).finally(() => { warming = undefined; });
   }
   const pages = new Map();
-  // A chat can have two histories. Reserve the lower ordinals for saved
-  // messages so the page can merge a jump across their boundary by ordinal.
-  let offset = 0;
+  // The page sorts again on the first live update. Even an empty live
+  // snapshot needs to reserve the saved prefix so a send stays at the end.
+  const offset = earlier.length ? (endPosition ?? earlier.length) : 0;
+  function liveItem(item) {
+    if (!offset || item?.ordinal == null) return;
+    item.ordinal += offset;
+    if (item.deferredWork?.lastOrdinal != null) item.deferredWork.lastOrdinal += offset;
+  }
   function livePage(entries, cursor, sequence) {
     if (cursor) pages.set(cursor, { live: true, sequence });
     if (!offset) return;
-    for (const { item } of entries ?? []) {
-      if (item.ordinal == null) continue;
-      item.ordinal += offset;
-      if (item.deferredWork?.lastOrdinal != null) item.deferredWork.lastOrdinal += offset;
-    }
+    for (const { item } of entries ?? []) liveItem(item);
   }
   function liveEntry(id) {
     if (!liveItems) return;
@@ -358,15 +359,15 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
       });
     },
     prepend(frame) {
+      if (frame?.kind === "event" && frame.event?.type === "turn-item.updated") return liveItem(frame.event.payload);
       if (frame?.kind !== "snapshot") return;
-      if (frame.hasMoreHistory) {
-        if (earlier.length) offset = endPosition ?? earlier.length;
-        livePage(frame.projection.visibleTurnItems, frame.historyCursor, frame.snapshotSequence);
-      }
-      weave(frame.projection, "visibleTurnItems");
+      const projection = frame.projection;
+      // A reconnect can carry both copies. The page uses the lower ordinal.
+      if (offset) projection.turnItems?.forEach(liveItem);
+      livePage(projection.visibleTurnItems, frame.hasMoreHistory ? frame.historyCursor : null, frame.snapshotSequence);
+      weave(projection, "visibleTurnItems");
       if (!earlier.length || frame.hasMoreHistory) return;
       const page = batch(earlier.length, 64, frame.snapshotSequence);
-      const projection = frame.projection;
       projection.visibleTurnItems = page.items.concat(projection.visibleTurnItems ?? []);
       projection.messages = page.messages.concat(projection.messages ?? []);
       frame.hasMoreHistory = page.hasMoreHistory;

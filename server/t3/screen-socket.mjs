@@ -97,17 +97,37 @@ export function screenSocket(screen, res, query, dispose) {
   const files = screen.files ??= screenFiles(screen);
   const pending = new Map();
   const uploads = new Map();
+  // A replacement connection may ask for the same command before the
+  // engine has produced a row. The first connection owns it through Exit.
+  const deliveries = screen.deliveries ??= new Map();
+  const dispatches = new Map();
   // One confirmation from the page covers this many results, and the engine has to count the same way.
   const socket = host.access.rpc(ackWindow);
   socket.binaryType = "arraybuffer";
-  let closed = false, cancelRefresh;
+  let closed = false, detached = false, cancelRefresh;
+  // Losing the response stream does not cancel work the PC already took.
+  // Finish outstanding commands on their original socket, through receipt.
+  function detach() {
+    if (closed || detached) return;
+    detached = true;
+    dispose();
+    cancelRefresh?.();
+    if (!commands) close();
+  }
   function close() {
     if (closed) return;
     closed = true;
-    cancelRefresh?.();
+    if (!detached) {
+      cancelRefresh?.();
+      dispose();
+    }
     for (const request of pending.values()) request.cancel?.();
     pending.clear();
-    dispose();
+    for (const key of dispatches.values()) {
+      deliveries.get(key)?.resolve(null);
+      deliveries.delete(key);
+    }
+    dispatches.clear();
     socket.close();
     if (!res.destroyed && !res.writableEnded) res.end();
   }
@@ -130,15 +150,19 @@ export function screenSocket(screen, res, query, dispose) {
   }
   function answered() {
     commands--;
+    if (detached) {
+      if (!commands) close();
+      return;
+    }
     if (replacing) return rewind();
     if (stale) refresh();
   }
-  const ended = () => closed || res.destroyed || res.writableEnded;
+  const ended = () => closed || detached || res.destroyed || res.writableEnded;
   res.on("error", error => {
     console.warn("Chat page disconnected", error.name);
-    close();
+    detach();
   });
-  res.once("close", close);
+  res.once("close", detach);
   socket.onclose = socket.onerror = close;
   socket.onopen = () => {
     if (ended()) return;
@@ -150,6 +174,14 @@ export function screenSocket(screen, res, query, dispose) {
     if (connected && !ended() && rows.length) res.write(":rows " + JSON.stringify(rows) + "\n\n");
   }
   function write(packet) {
+    if (packet._tag === "Exit" && dispatches.has(packet.requestId)) {
+      const key = dispatches.get(packet.requestId);
+      dispatches.delete(packet.requestId);
+      deliveries.get(key)?.resolve(packet.exit);
+      // The conversation records success. A refusal (including Stop)
+      // needs to reach the reconnecting editor even when no row exists.
+      if (!ended() || packet.exit._tag === "Success") deliveries.delete(key);
+    }
     if (ended()) return;
     res.write("data:" + JSON.stringify(packet) + "\n\n");
   }
@@ -157,11 +189,15 @@ export function screenSocket(screen, res, query, dispose) {
   const reader = itemReader(frame => socket.send(frame));
   let waiting = 0, order = Promise.resolve();
   socket.onmessage = ({ data }) => {
-    if (ended()) return;
+    if (closed) return;
     try {
       const frame = frameText(data);
       if (reader.take(frame)) return;
       const packet = JSON.parse(scope.response(frame).toString());
+      if (detached && packet._tag === "Chunk") {
+        socket.send(JSON.stringify({ _tag: "Ack", requestId: packet.requestId }));
+        return;
+      }
       if (!waiting && !talkHoles(packet).length) return forward(packet);
       // A question can finish without its answer. Read it first, and let no later update pass it.
       waiting++;
@@ -175,7 +211,7 @@ export function screenSocket(screen, res, query, dispose) {
     }
   };
   function forward(packet) {
-    if (ended()) return;
+    if (closed) return;
     try {
       const bot = current();
       const { tag, find, cancel } = pending.get(packet.requestId) ?? {};
@@ -229,7 +265,7 @@ export function screenSocket(screen, res, query, dispose) {
       return;
     }
     if (!requestId.safeParse(id).success) return close();
-    if (pending.has(id)) return close();
+    if (pending.has(id) || dispatches.has(id)) return close();
     let command = false, cancel;
     try {
       const bot = current();
@@ -251,13 +287,28 @@ export function screenSocket(screen, res, query, dispose) {
         if (!files.attached([payload.attachments ?? [], ...answers].flat())) {
           throw new Refusal(409, "This file is not in this chat. Attach it again.");
         }
-        if (payload.type === "message.dispatch") Object.assign(payload, { createdBy: "user", creationSource: "web" });
-        // A model is checked against the full list, which a chat opened right after startup may still be waiting for.
-        if (payload.type === "message.dispatch" || payload.type === "queued-run.edit" || payload.modelSelection) {
-          await host.checking?.catch(error => console.warn("Engine list unavailable", error.name));
+        if (payload.type === "message.dispatch") {
+          Object.assign(payload, { createdBy: "user", creationSource: "web" });
+          const key = JSON.stringify([payload.commandId, payload.messageId]);
+          const prior = deliveries.get(key);
+          if (prior) {
+            const exit = await prior.promise;
+            if (exit) {
+              if (!ended()) deliveries.delete(key);
+              write({ _tag: "Exit", requestId: id, exit });
+              return answered();
+            }
+          }
+          deliveries.set(key, Promise.withResolvers());
+          dispatches.set(id, key);
         }
-        if (ended()) return;
-        const work = () => prepare?.(payload, res.req?.headers);
+        // A model is checked against the full list, which a chat opened right after startup may still be waiting for.
+        const work = async signal => {
+          if (payload.type === "message.dispatch" || payload.type === "queued-run.edit" || payload.modelSelection) {
+            await host.checking?.catch(error => console.warn("Engine list unavailable", error.name));
+          }
+          if (!closed && !signal?.aborted) return prepare?.(payload, res.req?.headers);
+        };
         if (screen.writer && payload.type === "message.dispatch") cancel = await screen.writer.dispatch(payload, work);
         else if (screen.writer && ["queue.resume", "queued-run.start", "prepared-run.retry"].includes(payload.type)) {
           cancel = await screen.writer.resume(work, screen.through);
@@ -276,7 +327,7 @@ export function screenSocket(screen, res, query, dispose) {
       else write(deny(id, error instanceof Refusal ? error.message : undefined));
       return command && answered();
     }
-    if (ended()) return cancel?.();
+    if (closed || (!command && ended())) return cancel?.();
     // Another mounted chat can have a cached shell at the same sequence but for a different project.
     if (tag === "orchestration.subscribeShell") {
       delete payload.afterSequence;

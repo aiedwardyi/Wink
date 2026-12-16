@@ -26,7 +26,9 @@ function probe(root, args) {
 test("the import has no startup or filesystem side effects", async () => {
   const root = await fresh();
   const entry = new URL("../runtime.mjs", import.meta.url).href;
+  // The runtime and the one pure helper it shares with the app. Any other read fails here.
   probe(root, ["--permission", "--allow-fs-read=" + resolve(import.meta.dirname, ".."),
+    "--allow-fs-read=" + resolve(import.meta.dirname, "../../../shared/chat-text.ts"),
     "--input-type=module", "-e", "await import(" + JSON.stringify(entry) + ")"]);
   assert.deepEqual(await readdir(root), []);
 });

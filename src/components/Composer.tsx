@@ -3,7 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Square, TerminalSquare, User, Users, X } from "lucide-react";
 import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
 import { cn } from "@/lib/cn";
-import { folderRowDrop } from "@/lib/folder-row-drop";
+import { folderFilePath, folderRowDrop, projectFolder } from "@/lib/folder-row-drop";
 import {
   botDraftId,
   claimRoomHolds,
@@ -627,15 +627,17 @@ export function Composer({
   }, [draftId]);
   const ime = useComposerIme();
   const botId = bot?.id;
-  const taskFolder = bot?.tasks?.find((task) => task.threadId === threadId)?.cwd;
-  const folder = taskFolder === undefined ? bot?.cwd ?? bot?.rememberedProjectCwd : taskFolder;
+  const folder = projectFolder(bot, threadId);
   const [overChat, setOverChat] = useState(false);
   useEffect(() => {
     const main = inputRef.current?.closest("main");
     if (!main || !botId || group || locked || preview) return;
     return folderRowDrop(main, botId, setOverChat, ({ path, entry }) => {
-      const file = (folder ?? ".").replaceAll("\\", "/").replace(/\/$/, "") + "/" + path;
-      addAttachments([fileAttachment(entry.name, file, entry.size ?? 0)]);
+      const file = folderFilePath(folder, path);
+      if (!attachmentsRef.current.some(item => item.kind === "file" && item.path === file)) {
+        addAttachments([fileAttachment(entry.name, file, entry.size ?? 0)]);
+      }
+      return true;
     });
   }, [botId, group, locked, preview, folder, addAttachments]);
   const selection = bot?.modelSelection;

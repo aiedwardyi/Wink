@@ -6,18 +6,27 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection, upda
   const preparing = new Map();
   const native = new Set();
   const waits = new Map();
+  async function waitFor(threadId, work) {
+    const controller = new AbortController();
+    const stopped = Promise.withResolvers();
+    waits.set(threadId, () => {
+      const reason = Object.assign(new Refusal(409, "Stopped"), { stopped: true });
+      controller.abort(reason);
+      stopped.reject(reason);
+    });
+    try { return await Promise.race([work(controller.signal), stopped.promise]); }
+    finally { waits.delete(threadId); }
+  }
   // An engine cannot start while its update replaces it. The model picked for the next message decides which one that is.
   async function updated(threadId, chat) {
     for (;;) {
       const { pendingModelSelection, modelSelection } = chat.snapshot().bots[0];
       const update = updating((pendingModelSelection ?? modelSelection).instanceId);
       if (!update) return;
-      const stop = Promise.withResolvers();
-      waits.set(threadId, () => stop.reject(Object.assign(new Refusal(409, "Stopped"), { stopped: true })));
-      try { await Promise.race([update.catch(() => {}), stop.promise]); } finally { waits.delete(threadId); }
+      await waitFor(threadId, () => update.catch(() => {}));
     }
   }
-  // Takes back the message that still waits for an update, or every one when the app closes.
+  // Stop takes back the message still preparing, or every one when the app closes.
   function stop(threadId) {
     const held = threadId === undefined ? [...waits.values()] : [waits.get(threadId)].filter(Boolean);
     for (const reject of held) reject();
@@ -96,7 +105,7 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection, upda
       dispatch(payload, work) {
         return run(() => write(bot, chat(), async () => {
           prepare?.(bot, {}, chat().snapshot().bots[0].modelSelection, payload.text);
-          const prepared = await work();
+          const prepared = await waitFor(threadId, work);
           const key = payload.messageId;
           if (!key || prepared?.replay || held.has(key)) return;
           claim(key, payload.modelSelection.instanceId, false);

@@ -1,9 +1,10 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { ArrowLeft, ArrowUp, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronUp, FolderInput, Inbox, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronUp, FolderInput, Inbox, MessageSquarePlus, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import type { FolderEntry, FolderListing, FolderSearch } from "../../shared/folders-pane";
 import { dateText, joinPath, listFolder, nameOf, parentOf, pathText, searchFolder, sizeText, sorted, takeDrop, within, type Sort } from "@/lib/folders-pane";
-import { endRow, ROW_TYPE, startRow } from "@/lib/folder-row-drop";
+import { addFolderFile, endRow, ROW_TYPE, startRow } from "@/lib/folder-row-drop";
+import { closePane } from "@/lib/verify-watch";
 import { useI18n } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
@@ -253,6 +254,7 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
   return (
     <section
       className="verify-watch-frame folders-pane"
+      data-phone={phone || undefined}
       data-kept={kept}
       data-maximized={maximized || undefined}
       onKeyDown={onKeys}
@@ -391,9 +393,23 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
                 </div>
                 <span className="folders-date">{dateText(entry.modified, locale)}</span>
                 <span className="folders-size">{entry.dir ? "" : sizeText(entry.size)}</span>
+                {phone && !entry.dir && (
+                  <button
+                    type="button"
+                    className="folders-action folders-add"
+                    title={t("folders.addToChat")}
+                    aria-label={t("folders.addToChat") + " · " + entry.name}
+                    onClick={() => {
+                      if (addFolderFile(botId, row)) closePane();
+                      else setNotice({ key: "folders.failed", ok: false });
+                    }}
+                  >
+                    <MessageSquarePlus size={17} aria-hidden="true" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  className="folders-more"
+                  className="folders-action folders-more"
                   aria-haspopup="menu"
                   aria-expanded={menu?.path === path}
                   title={t("folders.more")}

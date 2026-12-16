@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { File, Paperclip } from "lucide-react";
 import { pickedMention, sectionPeers } from "../../shared/chat-mentions";
 import { request } from "@/lib/api-request";
-import { screenRowDrop } from "@/lib/folder-row-drop";
+import { folderFilePath, projectFolder, screenRowDrop } from "@/lib/folder-row-drop";
 import { appendPastedText, attachmentImageUrl, fitsOneSend, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
 import { reconnecting } from "@/state/waiting-sends";
 import { useI18n } from "@/lib/i18n";
@@ -34,7 +34,10 @@ export type Editor = HTMLElement & {
   editor?: {
     isEmpty: boolean;
     getText?(options: { blockSeparator: string }): string;
-    state: { selection: { from: number; empty?: boolean; $from: { parentOffset: number; parent: { textBetween(start: number, end: number): string } } } };
+    state: {
+      selection: { from: number; empty?: boolean; $from: { parentOffset: number; parent: { textBetween(start: number, end: number): string } } };
+      doc: { descendants(visit: (node: { type: { name: string }; attrs: { path?: string } }) => void): void };
+    };
     commands: {
       clearContent?(): boolean;
       deleteRange(range: { from: number; to: number }): boolean;
@@ -179,7 +182,7 @@ function cursor(doc: Document) {
   const input = doc.querySelector<Editor>(editor)?.editor;
   if (!input) return;
   const { from, $from, empty } = input.state.selection;
-  return { from, empty, text: $from.parent.textBetween(0, $from.parentOffset), commands: input.commands };
+  return { from, empty, text: $from.parent.textBetween(0, $from.parentOffset), commands: input.commands, content: input.state.doc };
 }
 
 function mentionNodes(path: string, source?: string) {
@@ -266,7 +269,7 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
   const [menu, setMenu] = useState<Menu>();
 
   const { state, dispatch } = useStore();
-  const offline = reconnecting(state);
+  const offline = reconnecting(state, bot.threadId);
   const sendOffline = useEffectEvent((event: Event, composing: boolean) => {
     const behind = doc.winkSending;
     if (!offline && !behind) {
@@ -300,13 +303,25 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
     check();
     return () => observer.disconnect();
   }, [doc, offline]);
+  const folder = projectFolder(bot);
   useLayoutEffect(() => screenRowDrop(doc, bot.id, path => {
     const input = cursor(doc);
-    if (!input) return;
-    const nodes = mentionNodes(path);
-    if (/\S$/.test(input.text)) nodes.unshift({ type: "text", text: " " });
-    input.commands.insertContentAt({ from: input.from, to: input.from }, nodes);
-  }), [doc, bot.id]);
+    if (!input) return false;
+    // A file restored from the saved chat has its full path.
+    const fullPath = folderFilePath(folder, path);
+    let present = false;
+    input.content.descendants(node => {
+      if (node.type.name === "composer-mention" && (node.attrs.path === path || node.attrs.path === fullPath)) present = true;
+    });
+    if (!present) {
+      const nodes = mentionNodes(path);
+      if (/\S$/.test(input.text)) nodes.unshift({ type: "text", text: " " });
+      if (!input.commands.insertContentAt({ from: input.from, to: input.from }, nodes)) return false;
+    }
+    // The compact message box can hide a second file behind an ellipsis.
+    doc.querySelector<HTMLButtonElement>("button[data-chat-composer-transition-prompt]")?.click();
+    return true;
+  }), [doc, bot.id, folder]);
   useLayoutEffect(() => previousAttachments(doc, bot), [doc, bot.id, bot.threadId]);
   useLayoutEffect(() => {
     const restore = previousDraft(bot);

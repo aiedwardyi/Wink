@@ -109,7 +109,19 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     return () => doc.removeEventListener("wink:rewind", reload);
   }, [doc]);
   const skin = useSkin();
-  const { state } = useStore();
+  const { state, dispatch } = useStore();
+  // The page can lose its own connection while the rest of the window is online.
+  useLayoutEffect(() => {
+    if (!doc) return;
+    const report = (value: boolean) => dispatch({ type: "chatConnected", threadId: bot.threadId, value });
+    const sync = () => report(!doc.documentElement.dataset.winkDisconnected);
+    doc.addEventListener("wink:connection", sync);
+    sync();
+    return () => {
+      doc.removeEventListener("wink:connection", sync);
+      report(true);
+    };
+  }, [doc, bot.threadId, dispatch]);
   const steps = showToolCallsEnabled(state.config) || isTerminalToolSkin(skin);
   useLayoutEffect(() => {
     if (doc) return setWorkSteps(doc, steps);

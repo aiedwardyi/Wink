@@ -615,6 +615,7 @@ export interface AppState {
    * same message be focused twice in a row */
   focusMessage: { threadId: string; messageId: string; nonce: number; consumed: boolean; query?: string } | null;
   connected: boolean;
+  disconnectedChats?: string[];
   hasConnected: boolean;
   /** true once the first `hydrate` action has landed and state.bots reflects the real snapshot */
   hydrated: boolean;
@@ -840,6 +841,7 @@ export type Action =
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }
   | { type: "connected"; value: boolean }
+  | { type: "chatConnected"; threadId: string; value: boolean }
   | { type: "error"; message: string | null }
   | { type: "notice"; notice: { text: string }; clear?: boolean }
   | { type: "toggleSettings"; open?: boolean; avatar?: boolean; keepGoing?: boolean; memory?: MemoryTarget }

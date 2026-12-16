@@ -59,19 +59,56 @@ export function connectScreen(route) {
   // The composer releases its draft when it dispatches, before the PC has
   // accepted the command. Keep the original identities across a closed window.
   const prefix = "wink.unanswered:" + base + ":";
+  // The page owns the editor snapshot, including the original files. Keep
+  // that one send open until the matching receipt, across socket changes.
+  const turns = new Map();
+  document.winkDelivery = (command, { gen, exit, promise, fail }) => {
+    if (command.label !== "environment-data:commands:thread:start-turn") throw new Error("Unexpected chat client");
+    const start = command.run;
+    command.run = (registry, options) => {
+      const { input } = options;
+      const id = input.message?.messageId;
+      if (!id) return start(registry, options);
+      return gen(function* () {
+        const turn = Promise.withResolvers();
+        turns.set(id, turn);
+        try {
+          const result = yield* exit(start(registry, { ...options, input: { ...input, resendAfterSocketLoss: false } }));
+          // Preparation (including file upload) can fail before dispatch.
+          if (!turn.sent) return yield* result;
+          const receipt = yield* promise(() => turn.promise);
+          if (receipt._tag === "Success") return receipt.value;
+          const reason = receipt.cause?.[0];
+          if (reason?._tag === "Interrupt") return yield* fail(new Error(""));
+          return yield* fail(new Error(reason?.error?.message ?? reason?.defect ?? document.documentElement.dataset.winkRequestError));
+        } finally {
+          turns.delete(id);
+        }
+      });
+    };
+  };
   function unanswered() {
-    const rows = [];
+    // Another window may have collected the receipt and removed the saved
+    // copy. The original editor still needs to see that row in the chat.
+    const rows = new Map();
+    for (const { sent } of turns.values()) if (sent) rows.set(sent.payload.commandId, sent);
     try {
       for (const key of Object.keys(localStorage)) {
         if (!key.startsWith(prefix)) continue;
         const row = JSON.parse(localStorage.getItem(key));
-        if (row?.payload?.type === "message.dispatch" && key === prefix + row.payload.commandId) rows.push(row);
+        if (row?.payload?.type === "message.dispatch" && key === prefix + row.payload.commandId) rows.set(row.payload.commandId, row);
       }
     } catch { /* Storage may be unavailable in this profile. */ }
-    return rows.sort((a, b) => a.at - b.at);
+    return [...rows.values()].sort((a, b) => a.at - b.at);
   }
 
   // The phone and device transports carry streaming HTTP. Keep T3's WebSocket on the host.
+  let active;
+  function connected(value) {
+    if (value) delete document.documentElement.dataset.winkDisconnected;
+    else document.documentElement.dataset.winkDisconnected = "true";
+    document.dispatchEvent(new Event("wink:connection"));
+  }
   class ChatSocket extends EventTarget {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -110,6 +147,18 @@ export function connectScreen(route) {
       if (action === "ws" && (response.status === 403 || response.status === 409)) {
         document.dispatchEvent(new Event("wink:rewind"));
       }
+      // A vanished channel (404) needs a new stream. A permanent refusal
+      // of this request goes back to the editor before we reconnect.
+      if (action === "send" && response.status >= 400 && response.status < 500 &&
+          ![404, 408, 425, 429].includes(response.status)) {
+        const defect = document.documentElement.dataset.winkRequestError;
+        for (const raw of data) {
+          const { id } = JSON.parse(raw);
+          if (!this.pending.has(id)) continue;
+          const packet = { _tag: "Exit", requestId: id, exit: { _tag: "Failure", cause: [{ _tag: "Die", defect }] } };
+          if (!this.receipt(packet)) this.fire(new MessageEvent("message", { data: JSON.stringify(packet) }));
+        }
+      }
       if (!response.ok) throw new Error("Chat disconnected");
       return response;
     }
@@ -127,6 +176,10 @@ export function connectScreen(route) {
           buffer = buffer.slice(end + 2);
           if (line === ":open") {
             this.recover = unanswered();
+            active = this;
+            // The saved composer may already have the next line. Keep it
+            // waiting until earlier page commands have a receipt.
+            connected(!this.recover.length);
             this.readyState = 1;
             this.fire(new Event("open"));
           } else if (line === ":rewind") {
@@ -151,33 +204,47 @@ export function connectScreen(route) {
         if (!sent) return false;
         this.pending.delete(packet.requestId);
         if (document.winkSending === sent.key) delete document.winkSending;
-        // A live editor handles its own refusals. An interrupted replay has
-        // no editor to return to, so keep it until its receipt arrives.
-        if (!sent.replay || packet.exit._tag === "Success") localStorage.removeItem(sent.key);
-        return sent.replay;
+        const turn = turns.get(sent.messageId);
+        if (turn || !sent.replay || packet.exit._tag === "Success") localStorage.removeItem(sent.key);
+        turn?.resolve(packet.exit);
+        if (sent.replay) this.recovered();
+        return !!turn || sent.replay;
       }
       if (!this.recover.length || packet._tag !== "Chunk") return false;
-      const snapshot = packet.values.find(row => row?.kind === "snapshot" && row.projection)?.projection;
-      if (!snapshot) return false;
+      const row = packet.values.find(row => row?.kind === "snapshot" && row.projection);
+      if (!row) return false;
+      const snapshot = row.projection;
       for (const { payload } of this.recover.splice(0)) {
         const key = prefix + payload.commandId;
-        if (snapshot.thread.id !== payload.threadId || !localStorage.getItem(key)) continue;
+        if (snapshot.thread.id !== payload.threadId) continue;
         if (snapshot.messages?.some(row => row.id === payload.messageId) ||
             snapshot.runs?.some(run => run.userMessageId === payload.messageId)) {
           localStorage.removeItem(key);
           if (document.winkSending === key) delete document.winkSending;
+          turns.get(payload.messageId)?.resolve({ _tag: "Success", value: { sequence: row.snapshotSequence } });
           continue;
         }
+        if (!localStorage.getItem(key)) continue;
         const id = crypto.randomUUID();
         document.winkSending = key;
-        this.pending.set(id, { key, replay: true });
+        this.pending.set(id, { key, messageId: payload.messageId, replay: true });
         this.enqueue(JSON.stringify({ _tag: "Request", id, tag: "orchestration.dispatchCommand", headers: [], payload }));
       }
+      this.recovered();
       return false;
+    }
+    recovered() {
+      if (this === active && this.readyState === 1 && !this.pending.size && !this.recover.length) connected(true);
     }
     send(frame) {
       if (this.readyState !== 1) throw new Error("Chat disconnected");
       let text = frame instanceof ArrayBuffer || ArrayBuffer.isView(frame) ? new TextDecoder().decode(frame) : String(frame);
+      // Check the actual connection even while an earlier message waits
+      // for its engine. Sends and edits still share the ordered queue.
+      if (text === '{"_tag":"Ping"}' || (text.includes('"server.probe"') && JSON.parse(text).tag === "server.probe")) {
+        void this.post("send", [text]).catch(() => this.close());
+        return;
+      }
       // An incremental subscription may contain no messages at all. Ask for
       // the actual thread before deciding whether the PC missed this send.
       if (this.recover.length && text.includes('"orchestration.subscribeThread"')) {
@@ -192,6 +259,7 @@ export function connectScreen(route) {
         const { tag, id, payload } = command;
         if (tag === "orchestration.dispatchCommand" && payload?.type === "message.dispatch") {
           const key = prefix + payload.commandId;
+          const row = { at: performance.timeOrigin + performance.now(), payload };
           try {
             // The editor can repeat the original command before the page reconciles
             // it. Keep its first position and pick, even in a newly opened window.
@@ -203,8 +271,8 @@ export function connectScreen(route) {
               delete document.winkSendModel;
             }
             if (payload.headerSelection) text = JSON.stringify(command);
-            const at = previous?.at ?? performance.timeOrigin + performance.now();
-            localStorage.setItem(key, JSON.stringify({ at, payload }));
+            row.at = previous?.at ?? row.at;
+            localStorage.setItem(key, JSON.stringify(row));
           } catch {
             // A thrown storage error leaves the editor empty. A refused
             // request gives the editor its entire draft back.
@@ -215,7 +283,16 @@ export function connectScreen(route) {
             return;
           }
           document.winkSending = key;
-          this.pending.set(id, { key, replay: false });
+          const turn = turns.get(payload.messageId);
+          if (turn) {
+            // Acknowledge only the durable handoff. No engine sequence has
+            // advanced. The editor still awaits the actual receipt above.
+            turn.sent = row;
+            const exit = { _tag: "Success", value: { sequence: 0 } };
+            const data = JSON.stringify({ _tag: "Exit", requestId: id, exit });
+            queueMicrotask(() => this.fire(new MessageEvent("message", { data })));
+          }
+          this.pending.set(id, { key, messageId: payload.messageId, replay: false });
           // Only a send from this page should take the reader to the live end.
           if (document.winkLatest) {
             document.dispatchEvent(new Event("wink:jump"));
@@ -243,6 +320,7 @@ export function connectScreen(route) {
     close(code = 1006, reason = "") {
       if (this.readyState === 3) return;
       this.readyState = 3;
+      if (active === this) connected(false);
       this.controller.abort();
       this.fire(new CloseEvent("close", { code, reason, wasClean: code === 1000 }));
     }

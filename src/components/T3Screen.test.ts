@@ -12,6 +12,7 @@ import { rainbowBoxMode, saveRainbowBox } from "@/lib/rainbow-box";
 import * as scenes from "@/scenes/scene-host";
 import { dropUpload, queueUpload } from "@/lib/big-upload";
 import { discardReplyDraft, failedComposerSends, forgetFailedComposerSend, replyDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
+import { addFolderFile } from "@/lib/folder-row-drop";
 import { catalogs } from "@/lib/i18n-catalog";
 import { IMPORT_OFFER } from "@/lib/import-links";
 import { stayInThread, themeScreen } from "@/lib/t3-screen";
@@ -156,8 +157,8 @@ async function renderScreen(fetchScreen: (path: string) => Response | Promise<Re
 }
 
 // Give the frame a real document with the parts Wink looks for.
-async function loadPage(frame: HTMLIFrameElement, thread = "native", stamped = true, ready = true) {
-  const page = document.body.appendChild(document.createElement("iframe"));
+async function loadPage(frame: HTMLIFrameElement, thread = "native", stamped = true, ready = true, parent = document.body) {
+  const page = parent.appendChild(document.createElement("iframe"));
   onTestFinished(() => page.remove());
   const doc = page.contentDocument!;
   Object.defineProperty(doc, "location", { value: new URL("/lab/" + encodeURIComponent(thread), location.href) });
@@ -762,6 +763,34 @@ it("maps native and saved reaction IDs without editing the page's recycled messa
     await chat.render({ ...bot, messages: [{ ...user, reactions: undefined }] });
     expect(doc.head.querySelector("style[data-wink-reactions]")).toBeNull();
   } finally { await chat.unmount(); }
+});
+
+it("recognizes a file restored after reconnect without hiding a namesake in another folder", async () => {
+  const chat = await renderScreen(screenResponse, { ...bot, cwd: "C:\\Menus\\" });
+  const main = document.body.appendChild(document.createElement("main"));
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, true, main);
+    const insertContentAt = vi.fn(() => true);
+    const selection = { from: 7, $from: { parent: { textBetween: () => "Review" } } };
+    const mentions = ["C:/Menus/notes.txt", "Archive/notes.txt"].map(path => ({ type: { name: "composer-mention" }, attrs: { path } }));
+    const content = { descendants: mentions.forEach.bind(mentions) };
+    Object.assign(doc.querySelector("textarea")!, { editor: { state: { selection, doc: content }, commands: { insertContentAt } } });
+    const add = (path: string) => addFolderFile(bot.id, { path, entry: { name: "notes.txt", dir: false, modified: 1 } });
+    expect(add("notes.txt")).toBe(true);
+    expect(add("Archive/notes.txt")).toBe(true);
+    expect(insertContentAt).not.toHaveBeenCalled();
+    expect(add("Summer/notes.txt")).toBe(true);
+    expect(insertContentAt).toHaveBeenCalledWith({ from: 7, to: 7 }, [
+      { type: "text", text: " " },
+      { type: "composer-mention", attrs: { path: "Summer/notes.txt", source: "[notes.txt](./Summer/notes.txt)" } },
+      { type: "text", text: " " },
+    ]);
+    insertContentAt.mockReturnValueOnce(false);
+    expect(add("Winter/notes.txt")).toBe(false);
+  } finally {
+    await chat.unmount();
+    main.remove();
+  }
 });
 
 it("gives the matching bot row its own face above files and excludes hidden and other sections", async () => {

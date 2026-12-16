@@ -104,7 +104,7 @@ async function setup(t, extra = {}) {
     };
   }
   const send = await open("first");
-  return { app, open, send, snapshot, events, ends, commands, replies, held, request, sockets };
+  return { app, open, send, snapshot, events, ends, commands, replies, held, request, sockets, host };
 }
 
 test("each overlapping answer closes its own turn and keeps the writer until the last end", async t => {
@@ -178,6 +178,21 @@ for (const started of [false, true]) test("another page cannot send during " + (
   assert.equal(failure.error.message, "Working in another chat");
   assert.equal(failure.error.commandType, "message.dispatch");
   assert.equal(f.app.writer("bot"), "first");
+});
+
+test("Stop takes back the message while the engine list is still being checked", async t => {
+  const f = await setup(t);
+  const ready = Promise.withResolvers();
+  f.host.checking = ready.promise;
+  const send = f.send("1");
+  await new Promise(setImmediate);
+  const stop = f.request("/api/bots/bot/interrupt", { threadId: "first" });
+  await new Promise(setImmediate);
+  ready.resolve();
+  await send;
+  assert.equal((await stop).body.stopped, true);
+  assert.deepEqual(f.commands, []);
+  assert.equal(f.replies.at(-1).exit.cause[0]._tag, "Interrupt");
 });
 
 test("a page message waits for its engine's update, and Stop takes it back without an error", async t => {

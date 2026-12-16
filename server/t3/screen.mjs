@@ -87,7 +87,13 @@ async function serve(screen, req, res, path, url, owner) {
     const route = new URL(threadUrl(host.origin, environmentId, threadId)).pathname;
     const html = await (await get(host, route)).text();
     const share = owner === "desktop" ? "if(frameElement?.chatFetch)window.fetch=frameElement.chatFetch(window.fetch.bind(window));" : "";
-    const script = "<script>" + share + "(" + connectScreen.toString() + ")(" + JSON.stringify(route) + ")</script>";
+    // Use the same pinned command registry as the thread's model picker.
+    const script = "<script>" + share + "(" + connectScreen.toString() + ")(" + JSON.stringify(route) + ")</script>" +
+      `<script type="module">
+        import { XS as commands } from "/api/t3/screen/assets/collapsible-W_gtMjcM.js";
+        import { rL as gen, qI as exit, _L as promise, JI as fail } from "/api/t3/screen/assets/diffRendering-C4CKImKg.js";
+        document.winkDelivery(commands.startTurn, { gen, exit, promise, fail });
+      </script>`;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer",
       "content-security-policy": "default-src 'self'; frame-ancestors 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; form-action 'none'" });
     return res.end(html.replaceAll(/(src|href)="\//g, (match, key, index) =>
@@ -179,10 +185,10 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
   const { chat, run } = await getChat(bot);
   // The check can take a while. A model picked meanwhile opens its page without waiting for it.
   if (recheck) await chat.recheck?.();
-  // The desktop sends its next message only after the previous packet is acknowledged.
-  // Keep the open page moving through an edit. Its writer already orders sends with edits.
+  // The open page's writer orders sends with edits. Routing its connection
+  // checks through the same writer would stall them during preparation.
   const visible = screens.get(chat);
-  const sending = owner === "desktop" && req.method === "POST" && resource?.[3] === "/send" && visible?.writer &&
+  const sending = req.method === "POST" && resource?.[3] === "/send" && visible?.writer &&
     !visible.stale && visible.host && resource[2] === encodeURIComponent(visible.t3ThreadId);
   const screen = sending ? visible : await run(async () => {
     // Account discovery can finish while the saved history is being imported.

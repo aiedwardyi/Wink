@@ -367,6 +367,45 @@ describe("WorkerPage", () => {
   });
 
   const PLAYWRIGHT = process.env.PLAYWRIGHT;
+  it.skipIf(!PLAYWRIGHT)("keeps the worker dividers without restyling chat rows when an overlay becomes a sibling of the app", async () => {
+    const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+    const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+    try {
+      const tab = await browser.newPage();
+      const css = readFileSync("src/components/PaneTray.css", "utf8");
+      await tab.setContent(`<!doctype html><style>
+        * { border: 0 solid; }
+        :where(.space-y-1 > :not(:last-child)) { margin-bottom: 4px; }
+        ${css}
+      </style><div id="root">
+        ${"<div>Chat</div>".repeat(100)}
+        <section class="show-workers"><ul><li><button>A</button></li><li><div>B</div></li></ul></section>
+      </div>`);
+      expect(await tab.$$eval(".show-workers li > *", (rows: Element[]) =>
+        rows.map(row => getComputedStyle(row).borderBottomWidth))).toEqual(["1px", "0px"]);
+
+      // Count elements instead of timing the machine. Only the overlay and its immediate siblings need style.
+      const session = await tab.context().newCDPSession(tab);
+      const counts: number[] = [];
+      session.on("Tracing.dataCollected", ({ value }: { value: { name: string; args: { elementCount: number } }[] }) => {
+        for (const event of value) if (event.name === "UpdateLayoutTree") counts.push(event.args.elementCount);
+      });
+      await session.send("Tracing.start", { categories: "devtools.timeline", transferMode: "ReportEvents" });
+      await tab.evaluate(() => {
+        const overlay = document.createElement("div");
+        document.body.append(overlay);
+        void overlay.offsetHeight;
+        overlay.remove();
+        void document.body.offsetHeight;
+      });
+      const done = new Promise<void>(resolve => session.once("Tracing.tracingComplete", resolve));
+      await session.send("Tracing.end");
+      await done;
+      expect(counts.length).toBeGreaterThan(0);
+      expect(Math.max(...counts)).toBeLessThan(10);
+    } finally { await browser.close(); }
+  });
+
   it.skipIf(!PLAYWRIGHT)("keeps same-prefix names distinct on phones and a short model visible beside a long name", async () => {
     const astra = (nick: string, id: string): ShownRun => ({ run: { ...run(`${nick} | GPT-6.2 Astra | high`), id, nick, sessionId: id, at: 1 }, state: "working" });
     const shortModel: ShownRun = { run: { ...run("ARGON-RELEASE-CANDIDATE-VALIDATION-WORKER-02 | o3 | high"), id: "s-3", sessionId: "s-3" }, state: "working" };
@@ -423,7 +462,7 @@ describe("WorkerPage", () => {
     await act(async () => root.unmount());
     const css = readFileSync("src/components/PaneTray.css", "utf8");
     // Each row is its li's only child, so its own last:border-b-0 would hide every hairline.
-    expect(css).toContain(".show-workers > ul > li:not(:last-child) > * { border-bottom-width: 1px; }");
+    expect(css).toContain(".show-workers > ul > li:has(+ li) > * { border-bottom-width: 1px; }");
     expect(css).not.toContain("show-workers-slot");
   });
 

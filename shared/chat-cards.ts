@@ -13,7 +13,7 @@ export function serviceRequest(card?: Card) {
 }
 
 /** Agentic Mode's own lines say why it stands still. */
-export function agenticLine(row: Row) {
+function agenticLine(row: Row) {
   return row.kind === "activity" && !!row.tool?.name.startsWith("error: Agentic Mode ");
 }
 

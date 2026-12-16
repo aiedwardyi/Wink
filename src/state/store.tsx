@@ -765,6 +765,11 @@ export function reducer(state: AppState, action: Action): AppState {
       // a clear takes down only its own notice, never one that came after
       if (!action.clear) return { ...state, notice: action.notice };
       return state.notice === action.notice ? { ...state, notice: null } : state;
+    case "chatConnected": {
+      const down = state.disconnectedChats ?? [];
+      if (down.includes(action.threadId) !== action.value) return state;
+      return { ...state, disconnectedChats: action.value ? down.filter(id => id !== action.threadId) : [...down, action.threadId] };
+    }
     case "connected":
       return state.connected === action.value ? state : { ...state, connected: action.value, hasConnected: state.hasConnected || action.value };
     case "error":
@@ -1611,7 +1616,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const threadId = action.threadId ?? (action.type === "send"
           ? stateRef.current.bots.find(bot => bot.id === action.botId)
           : stateRef.current.groups.find(group => group.id === action.groupId))?.threadId;
-        const wait = !!action.keep.behind || reconnecting(stateRef.current) || !!action.keep.savedPictures ||
+        const wait = !!action.keep.behind || reconnecting(stateRef.current, threadId) || !!action.keep.savedPictures ||
           refreshWaiting(waitingRef.current).some(row => row.send.threadId === threadId);
         const bot = wait && action.type === "send" ? stateRef.current.bots.find(row => row.id === action.botId) : undefined;
         const pinned = bot?.tasks?.find(task => task.threadId === threadId)?.cwd;

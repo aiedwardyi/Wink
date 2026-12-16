@@ -79,6 +79,29 @@ test("a distant jump reads one bounded window and can continue on both sides wit
   assert.equal(next.detached, true);
 });
 
+test("the first send stays after the saved chat when its live history fits on one page", () => {
+  const rows = [row("older"), row("latest")];
+  const older = Object.assign([].values(), { end: 5_300_000, position: id => id === "older" ? 5_000_000 : 5_300_000 });
+  const history = screenHistory("chat", rows, rows, older);
+  const frame = { kind: "snapshot", hasMoreHistory: false, projection: { visibleTurnItems: [] } };
+  history.prepend(frame);
+  const latest = frame.projection.visibleTurnItems.at(-1).item;
+  const send = { type: "user_message", ordinal: 1_000_001 };
+  history.prepend({ kind: "event", event: { type: "turn-item.updated", payload: send } });
+  assert.ok(send.ordinal > latest.ordinal);
+
+  // On reconnect the page can read the same message from either list.
+  const sent = { type: "user_message", ordinal: 1_000_001, messageId: "sent" };
+  const projection = { turnItems: [sent], visibleTurnItems: [{ item: { ...sent }, position: 0 }] };
+  history.prepend({ kind: "snapshot", hasMoreHistory: false, projection });
+  assert.equal(projection.visibleTurnItems.at(-1).item.ordinal, send.ordinal);
+  assert.equal(sent.ordinal, send.ordinal);
+  const reply = { ordinal: 1_000_002, deferredWork: { lastOrdinal: 1_000_004 } };
+  history.prepend({ kind: "event", event: { type: "turn-item.updated", payload: reply } });
+  assert.equal(reply.ordinal, send.ordinal + 1);
+  assert.equal(reply.deferredWork.lastOrdinal, reply.ordinal + 2);
+});
+
 test("a jump can cross from a paged live conversation to the saved prefix in one request", () => {
   const rows = Array.from({ length: 3000 }, (_, i) => row("prior" + i));
   const saved = screenHistory("chat", rows, [...rows, native("recent")]);
@@ -88,6 +111,9 @@ test("a jump can cross from a paged live conversation to the saved prefix in one
   const snapshot = { kind: "snapshot", hasMoreHistory: true, historyCursor: "more", snapshotSequence: 40,
     projection: { visibleTurnItems: [current] } };
   saved.prepend(snapshot);
+  const update = { ordinal: 10 };
+  saved.prepend({ kind: "event", event: { type: "turn-item.updated", payload: update } });
+  assert.equal(update.ordinal, current.item.ordinal);
   const read = params => saved.page(new URLSearchParams({ cursor: "more", ...params }));
   assert.equal(read({}), undefined);
   const window = read({ throughEntryId: "saved-prior500" });

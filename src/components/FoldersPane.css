@@ -1,7 +1,7 @@
 .verify-watch.show-pane[data-file-drag] { z-index: 51; }
 /* The shared menu sits at 40, under the side pane that covers a phone at 50. */
 .folders-menu { z-index: 51; }
-.folders-pane { --folders-line: var(--color-hairline); --folders-hair: color-mix(in oklab, var(--color-hairline) 72%, transparent); --folders-mark: color-mix(in oklab, var(--color-accent) 18%, var(--color-panel)); --folders-blue: var(--color-accent-text); --folders-cols: minmax(0, 1fr) 98px 64px 34px; display: flex; flex-direction: column; min-height: 0; container: folders / inline-size; font-size: 14px; }
+.folders-pane { --folders-line: var(--color-hairline); --folders-hair: color-mix(in oklab, var(--color-hairline) 72%, transparent); --folders-mark: color-mix(in oklab, var(--color-accent) 18%, var(--color-panel)); --folders-blue: var(--color-accent-text); --folders-cols: minmax(0, 1fr) 98px 64px var(--folders-actions, 34px); display: flex; flex-direction: column; min-height: 0; container: folders / inline-size; font-size: 14px; }
 .folders-pane button:focus-visible, .folders-incoming:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -2px; }
 .folders-clip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folders-grow { flex: 1; min-width: 0; }
@@ -59,9 +59,15 @@
 .folders-date, .folders-size { padding: 0 3px; font-size: 12px; white-space: nowrap; color: var(--color-ink-secondary); }
 .folders-date { padding-left: 5px; }
 .folders-size { text-align: right; }
-.folders-more { display: grid; place-items: center; justify-self: end; width: 28px; height: 28px; border-radius: 6px; color: var(--color-ink-secondary); }
-@media (hover: hover) { .folders-more:hover { background: var(--folders-line); color: var(--color-ink); } }
-.folders-more:focus-visible, .folders-entry[data-mark] .folders-more { background: var(--folders-line); color: var(--color-ink); }
+.folders-action { display: grid; place-items: center; justify-self: end; width: 28px; height: 28px; border-radius: 6px; color: var(--color-ink-secondary); }
+@media (hover: hover) { .folders-action:hover { background: var(--folders-line); color: var(--color-ink); } }
+.folders-action:focus-visible, .folders-entry[data-mark] .folders-more { background: var(--folders-line); color: var(--color-ink); }
+.folders-pane[data-phone] { --folders-actions: 44px 44px; }
+.folders-pane[data-phone] .folders-entry { min-height: 46px; }
+.folders-pane[data-phone] .folders-action { position: relative; width: 44px; height: 44px; }
+.folders-pane[data-phone] .folders-action::after { content: ""; position: absolute; inset: 0; }
+.folders-pane[data-phone] .folders-action:active { background: var(--folders-line); color: var(--color-ink); }
+.folders-pane[data-phone] .folders-more { grid-column: -2; }
 .folders-empty { padding: 28px 12px; text-align: center; font-size: 13px; color: var(--color-ink-secondary); }
 .folders-details { display: flex; flex: none; align-items: center; gap: 10px; margin: 0 16px; padding: 10px 4px; border-top: 1px solid var(--folders-hair); font-size: 13px; }
 .folders-details small { display: block; }
@@ -132,7 +138,7 @@
 .folders-restore:disabled { opacity: .5; }
 
 @container folders (max-width: 620px) {
-  .folders-heading, .folders-entry { --folders-cols: minmax(0, 1fr) 76px 56px 32px; }
+  .folders-heading, .folders-entry { --folders-cols: minmax(0, 1fr) 76px 56px var(--folders-actions, 32px); }
   .folders-heading { padding: 0 4px; }
   .folders-entry { padding: 0 4px; }
   .folders-group { margin-left: min(calc(12px * var(--level)), 22%); }
@@ -143,7 +149,7 @@
   .folders-status { padding: 0 10px; }
 }
 @container folders (max-width: 490px) {
-  .folders-heading, .folders-entry { --folders-cols: minmax(0, 1fr) 58px 31px; }
+  .folders-heading, .folders-entry { --folders-cols: minmax(0, 1fr) 58px var(--folders-actions, 31px); }
   .folders-path { gap: 2px; padding: 8px; }
   .folders-up, .folders-date, .folders-heading [data-order="modified"], .folders-crumb[data-root] > svg, .folders-cap { display: none; }
   .folders-heading { margin: 0 8px; }

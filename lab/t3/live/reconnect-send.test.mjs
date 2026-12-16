@@ -90,6 +90,7 @@ async function startServer(chat) {
           }
           if (url.pathname.startsWith("/api/t3/") || url.pathname.endsWith("/messages")) {
             if (!online) return res.destroy();
+            if (url.pathname.endsWith("/ws")) current.stream = res;
             return chat.app.handle(req, res, url, "remote");
           }
           if (url.pathname.startsWith("/api/")) return res.end(JSON.stringify({
@@ -106,9 +107,9 @@ async function startServer(chat) {
   return server;
 }
 
-async function setup(t, { hasTouch = false } = {}) {
+async function setup(t, { hasTouch = false, services } = {}) {
   await mkdir(scratch, { recursive: true });
-  const chat = await openFixture(t, { services: { workspace: () => workspace } });
+  const chat = await openFixture(t, { services: { workspace: () => workspace, ...services } });
   const workspace = chat.bots[0].cwd;
   const posts = [];
   const uploads = [];
@@ -902,6 +903,237 @@ test("each header pick during the first reply starts its own answer in order", {
   await page.reload();
   await switches();
   assert.deepEqual(errors, []);
+});
+
+async function preparing(t) {
+  const started = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  let waiting = true;
+  const release = () => { waiting = false; ready.resolve(); };
+  const fixture = await setup(t, { services: { updating() {
+    if (waiting) { started.resolve(); return ready.promise; }
+  } } });
+  const { chat, page, open } = fixture;
+  await chat.follow("one");
+  await open();
+  const box = embeddedBox(page);
+  await box.waitFor({ timeout: 60000 });
+  return { ...fixture, box, release, started: started.promise };
+}
+
+for (const seconds of [20, 40, 90]) {
+  test("one visible picture during " + seconds + " seconds of preparation", { timeout: 200000 }, async t => {
+    const { page, chat, box, release, started } = await preparing(t);
+    const frame = page.frameLocator("iframe[data-t3-screen]");
+    const text = "please check this picture " + "in detail ".repeat(70).trim();
+    const stream = current.stream;
+    const pings = [];
+    page.on("request", req => {
+      if (req.url().endsWith("/send") && req.postDataJSON().data.some(raw => JSON.parse(raw)._tag === "Ping")) pings.push(req);
+    });
+    try {
+      await frame.locator('form input[type="file"][multiple]').setInputFiles(waitingPhoto);
+      await frame.getByRole("button", { name: "Preview full.png" }).waitFor();
+      await box.fill(text);
+      await box.press("Enter");
+      await started;
+      await frame.locator('[data-message-role="user"]').first().waitFor();
+      const check = await box.evaluate((editor, seconds) => new Promise(resolve => {
+        const doc = editor.ownerDocument;
+        const until = performance.now() + seconds * 1000;
+        function observe() {
+          const rows = doc.querySelectorAll('[data-message-role="user"]');
+          if (rows.length !== 1 || !rows[0].getClientRects().length || !editor.editor.isEmpty ||
+              /Some requests are slow|Message (may not have been|not) sent/.test(doc.body.innerText)) return resolve(doc.body.innerText.slice(-300));
+          if (performance.now() >= until) return resolve("steady");
+          requestAnimationFrame(observe);
+        }
+        observe();
+      }), seconds);
+      assert.equal(check, "steady");
+      assert.ok(pings.length, "the page checked its link");
+      assert.ok(!stream.destroyed && current.stream === stream, "the same stream is still open");
+      t.diagnostic(seconds + " seconds, " + pings.length + " link checks");
+    } finally { release(); }
+    await chat.until(async () => (await chat.starts()).length > 0, "prepared picture");
+    await chat.idle("one");
+    assert.equal((await chat.starts()).length, 1);
+    const [{ text: received }] = await chat.starts();
+    assert.ok(received.includes(text));
+    assert.match(received, /Attached image "full.png"/);
+    assert.equal(await box.textContent(), "");
+    assert.equal(await frame.locator('[data-message-role="user"]').count(), 1);
+  });
+}
+
+for (const cut of ["stream", "post", "offline"]) {
+  test("pending send survives " + cut + " without returning a duplicate or warning", { timeout: 120000 }, async t => {
+    const { chat, page, box, started, release } = await preparing(t);
+    const posted = Promise.withResolvers(), fail = Promise.withResolvers();
+    let cuts = 0;
+    if (cut === "post") await page.route("**/send", async route => {
+      if (cuts >= 4 || !route.request().postDataJSON().data.some(raw => JSON.parse(raw).payload?.type === "message.dispatch")) return route.continue();
+      cuts++;
+      posted.resolve();
+      await fail.promise;
+      await route.abort();
+    });
+    const line = "keep through " + cut;
+    const draft = cut === "offline" ? "" : "later draft";
+    try {
+      await box.fill(line);
+      await box.press("Enter");
+      await (cut === "post" ? posted.promise : started);
+      if (draft) await box.fill(draft);
+      await box.evaluate(el => {
+        const doc = el.ownerDocument;
+        new MutationObserver(() => {
+          if (/Message (may not have been|not) sent/.test(doc.body.innerText)) doc.warned = true;
+        }).observe(doc.body, { childList: true, subtree: true });
+      });
+      if (cut === "offline") await page.context().setOffline(true);
+      if (cut === "post") fail.resolve();
+      else current.stream.destroy();
+      await page.waitForTimeout(cut === "offline" ? 17500 : 1400);
+    } finally {
+      release();
+      fail.resolve();
+      if (cut === "offline") await page.context().setOffline(false);
+    }
+    await chat.until(async () => (await chat.starts()).length > 0, line, 35000);
+    await chat.idle("one");
+    await page.waitForFunction(() => !Object.keys(localStorage).some(key => key.startsWith("wink.unanswered:")));
+    assert.deepEqual((await chat.starts()).map(row => row.text), [line]);
+    if (cut === "post") assert.equal(cuts, 4);
+    assert.equal(await box.textContent(), draft);
+    assert.equal(await box.evaluate(el => !!el.ownerDocument.warned), false);
+    assert.equal(await page.frameLocator("iframe[data-t3-screen]").locator('[data-message-role="user"]').count(), 1);
+  });
+}
+
+test("a receipt collected by another window releases the original editor", { timeout: 120000 }, async t => {
+  const { page, chat, box, started, release } = await preparing(t);
+  const resume = Promise.withResolvers();
+  await page.route("**/ws", async route => { await resume.promise; await route.continue(); });
+  try {
+    await box.fill("sent from here");
+    await box.press("Enter");
+    await started;
+    current.stream.destroy();
+    release();
+    await chat.until(async () => (await chat.starts()).length === 1, "first send");
+    await chat.idle("one");
+    const peer = await page.context().newPage();
+    await peer.goto(page.url());
+    await peer.waitForFunction(() => !Object.keys(localStorage).some(key => key.startsWith("wink.unanswered:")));
+    await peer.close();
+  } finally { release(); resume.resolve(); }
+  await page.waitForFunction(() => !document.querySelector("iframe").contentDocument.documentElement.dataset.winkDisconnected);
+  await box.fill("also from here");
+  await box.press("Enter");
+  await chat.until(async () => (await chat.starts()).length >= 2, "next send from the original editor", 6000);
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["sent from here", "also from here"]);
+});
+
+test("Enter while only the chat stream is down sends once after reconnect", { timeout: 120000 }, async t => {
+  const { page, chat, open } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const box = embeddedBox(page);
+  await box.waitFor({ timeout: 60000 });
+  await box.fill("only chat disconnected");
+  const resume = Promise.withResolvers();
+  await page.route("**/ws", async route => { await resume.promise; await route.continue(); });
+  current.stream.destroy();
+  try {
+    await page.waitForTimeout(1150);
+    await box.press("Enter");
+  } finally { resume.resolve(); }
+  await chat.until(async () => (await chat.starts()).length > 0, "chat-only send", 15000);
+  await chat.idle("one");
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["only chat disconnected"]);
+  assert.equal(await box.textContent(), "");
+});
+
+test("a later Enter on a disconnected page waits for the cut command", { timeout: 120000 }, async t => {
+  const { page, chat, open } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const box = embeddedBox(page);
+  await box.waitFor({ timeout: 60000 });
+  const resume = Promise.withResolvers(), cut = Promise.withResolvers(), replay = Promise.withResolvers();
+  await page.route("**/ws", async route => { await resume.promise; await route.continue(); });
+  let attempts = 0;
+  await page.route("**/send", async route => {
+    if (route.request().postDataJSON().data.some(raw => JSON.parse(raw).payload?.type === "message.dispatch")) {
+      if (!attempts++) { cut.resolve(); return route.abort(); }
+      await replay.promise;
+    }
+    await route.continue();
+  });
+  try {
+    await box.fill("original command");
+    await box.press("Enter");
+    await cut.promise;
+    await page.waitForTimeout(1150);
+    await box.fill("next line");
+    await box.press("Enter");
+    await page.waitForFunction(() => window.rows().length === 1);
+    resume.resolve();
+    await page.waitForTimeout(1500);
+    assert.deepEqual(await chat.starts(), []);
+  } finally { resume.resolve(); replay.resolve(); }
+  await chat.until(async () => (await chat.starts()).length >= 2, "ordered messages");
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["original command", "next line"]);
+});
+
+test("Stop during preparation returns the draft once without an error", { timeout: 120000 }, async t => {
+  const { chat, box, page, started, release } = await preparing(t);
+  try {
+    await box.fill("stop before pickup");
+    await box.press("Enter");
+    await started;
+    const result = await chat.request("POST", "bots/one/interrupt", { threadId: "thread-one" });
+    assert.equal(result.body.stopped, true);
+    await page.waitForFunction(() => !Object.keys(localStorage).some(key => key.startsWith("wink.unanswered:")));
+  } finally { release(); }
+  await page.waitForTimeout(500);
+  assert.equal(await box.textContent(), "stop before pickup");
+  assert.doesNotMatch(await box.evaluate(el => el.ownerDocument.body.innerText), /Message (may not have been|not) sent|Failed to send|Stopped/);
+  assert.deepEqual(await chat.starts(), []);
+});
+
+test("a refused message comes back once with its words", { timeout: 120000 }, async t => {
+  const { chat, box, page, started, release } = await preparing(t);
+  try {
+    await box.fill("refused line");
+    await box.press("Enter");
+    await started;
+    chat.wire.mode = "refuse";
+  } finally { release(); }
+  await page.waitForFunction(() => !Object.keys(localStorage).some(key => key.startsWith("wink.unanswered:")));
+  await page.waitForTimeout(500);
+  assert.equal(await box.textContent(), "refused line");
+  assert.deepEqual(await chat.starts(), []);
+});
+
+test("a refused send request returns the caption once instead of replaying", { timeout: 120000 }, async t => {
+  const { chat, page, open } = await setup(t);
+  await open();
+  const box = embeddedBox(page);
+  await box.waitFor({ timeout: 60000 });
+  let refused = 0;
+  await page.route("**/send", route => {
+    if (!route.request().postDataJSON().data.some(raw => JSON.parse(raw).payload?.type === "message.dispatch")) return route.continue();
+    refused++;
+    return route.fulfill({ status: 413 });
+  });
+  await box.fill("keep this draft");
+  await box.press("Enter");
+  await page.waitForTimeout(3000);
+  assert.equal(await box.textContent(), "keep this draft");
+  assert.equal(refused, 1);
+  assert.deepEqual(await chat.starts(), []);
 });
 
 test("normal Enter to visible row", { timeout: 240000, skip: !process.env.WINK_SEND_BENCH }, async t => {

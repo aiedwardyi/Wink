@@ -10,8 +10,9 @@ import type { Action, AppState } from "./store-types";
 type Send = Extract<Action, { type: "send" | "sendGroup" }>;
 export type Waiting = ReturnType<typeof unconfirmedSends>[number] & { controller?: AbortController };
 
-export function reconnecting(state: AppState) {
-  return !state.connected && (state.hasConnected || (!state.hydrated && !!state.selectedId));
+export function reconnecting(state: AppState, threadId?: string) {
+  return !!(threadId && state.disconnectedChats?.includes(threadId)) ||
+    !state.connected && (state.hasConnected || (!state.hydrated && !!state.selectedId));
 }
 
 export function retryWaiting(error: unknown): boolean {
@@ -155,8 +156,9 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
   dispatch: Dispatch<Action>; showError: (error: unknown) => void;
 }) {
   const [retry, setRetry] = useState(false);
+  const connected = state.connected && !state.disconnectedChats?.includes(head.send.threadId);
   useEffect(() => {
-    if (!state.connected || !state.hydrated || head.controller) return;
+    if (!connected || !state.hydrated || head.controller) return;
     if (retry) {
       const timer = setTimeout(() => setRetry(false), 1500);
       return () => clearTimeout(timer);
@@ -253,6 +255,6 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
       putBack();
       finish(false);
     });
-  }, [head, retry, state.connected, state.hydrated, dispatch, setWaiting, showError]);
+  }, [head, retry, connected, state.hydrated, dispatch, setWaiting, showError]);
   return null;
 }
