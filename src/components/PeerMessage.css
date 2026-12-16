@@ -82,7 +82,7 @@ div[data-wink-reactions] {
   font-size: 17px;
   line-height: 1;
   cursor: pointer;
-  &:hover { background: var(--color-control, var(--secondary)); }
+  @media (hover: hover) { &:hover { background: var(--color-control, var(--secondary)); } }
 }
 
 [data-wink-reactions] button[class*="border-accent"] {
