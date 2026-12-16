@@ -24,6 +24,8 @@ export async function buildNativeShell() {
       enforce: "pre",
       resolveId(source, importer) {
         if (source === "react-dom" && importer?.endsWith("/src/components/ModelPicker.tsx")) return sidebar;
+        // Installs never open in this page, and their tiles would bring in every animated theme.
+        if (source === "./InstallTiles") return sidebar;
       },
     }],
     worker: { format: "es" },

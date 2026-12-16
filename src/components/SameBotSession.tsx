@@ -7,6 +7,7 @@ import type { ActiveCall } from "@/lib/live-call/active";
 import { CallAudio } from "@/lib/live-call/audio";
 import { GeminiLive } from "@/lib/live-call/gemini";
 import { SameBotCall } from "@/lib/live-call/same-bot";
+import { SileroGate } from "@/lib/live-call/speech-gate";
 import { useCallVolume } from "@/lib/live-call/volume";
 import { sendInput } from "@/lib/usage-stats";
 import { post, publish, useAnswerSwitch, useCallEnd } from "./LiveCallBar";
@@ -23,6 +24,7 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
       botId: bot.id,
       engine: () => new GeminiLive(),
       audio,
+      gate: new SileroGate(),
       post,
       prefs: bot.call,
       send: (text, sendId, unsent, callId) => {
@@ -86,9 +88,9 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
     call.observe({ busy: Boolean(bot.busy), messages });
   }, [bot.busy, call, messages]);
 
-  // The reply to a send made on a task he has since left never reaches the chat on screen: read it from that task.
+  // A turn can settle while the chat still reports busy, or after the user leaves its task.
   useEffect(() => watchTurns((threadId) => {
-    if (threadId === target.current.threadId || ![...sentOn.current.values()].includes(threadId)) return;
+    if (![...sentOn.current.values()].includes(threadId)) return;
     void api(`/api/threads/${threadId}/messages?limit=200`).then((page: { messages?: Message[] }) => Array.isArray(page?.messages) && call.settle(page.messages), () => {});
   }), [call]);
 

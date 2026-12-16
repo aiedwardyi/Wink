@@ -55,7 +55,7 @@ const CALL_LINES_HEAD ="[Said on a voice call in this chat since your last turn.
 
 type LiveCallDeps = {
   cfg: AppConfig;
-  store: Pick<Store, "bot" | "activePath" | "appendMessage" | "patchMessage">;
+  store: Pick<Store, "bot" | "activePath" | "ensureSecretCard" | "appendMessage" | "patchMessage">;
   dataDir: string;
   taskPacket: (threadId: string) => TaskResumePacket | null;
   fetch?: typeof fetch;
@@ -92,6 +92,7 @@ const statsSchema = z.object({
   unheard: count,
   closeCodes: z.array(z.number().int()).max(32),
   usage: z.object({ input: count, output: count, total: count }).partial(),
+  readouts: z.array(z.object({ messageId: z.string(), queuedMs: ms, readSentMs: ms.optional(), firstAudioMs: ms.optional() })),
   // ms from the tap to each start step; states only, never speech text
   start: z.object({ setupMs: ms, greet: z.enum(["sent", "dropped"]), greetMs: ms, ctx: z.string().max(16), paused: z.boolean(), noSound: z.boolean(), heardMs: ms, answerMs: ms, audioMs: ms, playMs: ms, volume: z.number().min(0).max(1), voiceAsked: z.enum(LIVE_VOICES), voiceLive: z.string().max(32) }).partial(),
 }).partial();
@@ -293,16 +294,12 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     return entry;
   };
 
-  const keyCard = (bot: BotRecord) => {
-    // One open Gemini box per chat: a call tap reuses the bot's own ask too.
-    const open = store.activePath(bot.threadId).find((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
-    if (open) return open.id;
-    return store.appendMessage(bot.threadId, {
-      role: "bot",
-      kind: "secret",
-      secret: geminiKeyCard(`${KEY_CARD}${randomBytes(8).toString("hex")}`),
-    }).id;
-  };
+  // One open Gemini box per chat: a call tap reuses the bot's own ask too.
+  const keyCard = (bot: BotRecord) => store.ensureSecretCard(
+    bot.threadId,
+    (row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false),
+    () => geminiKeyCard(`${KEY_CARD}${randomBytes(8).toString("hex")}`),
+  ).id;
 
   const token = async (req: IncomingMessage, res: ServerResponse, bot: BotRecord) => {
     const key = cfg.gemini?.apiKey?.trim();

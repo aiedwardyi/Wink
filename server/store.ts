@@ -9,6 +9,7 @@ import { z } from "zod";
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { toggledReactions } from "../shared/reactions.ts";
 import type { BotHooks } from "./bot-hooks.ts";
+import { sendPastes } from "./send-idempotency.ts";
 import { seedRows } from "./sidebar-ranks.ts";
 import { TrashList } from "./bot-trash.ts";
 import { syncedRow, syncedRows } from "./line-taker.ts";
@@ -208,6 +209,7 @@ export interface Message {
     accountId?: string;
     updateInstanceId?: string;
     folder?: string;
+    usageProvider?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
     usageWait?: UsageWaitView;
     /** an auto-approval chip; the model replay skips it */
@@ -260,6 +262,7 @@ export interface Message {
   replyToId?: string;
   /** Stable client identity for at-most-once chat POST retries. */
   sendId?: string;
+  pasted?: Array<[number, number]>;
   /** group threads: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
@@ -832,8 +835,8 @@ export class Store {
   /** Lists that were there but did not load; the first save moves each aside instead of writing over it. */
   private unloaded = new Set<string>();
   private threads: ThreadCache;
-  /** Chats a find or jump answered from disk, where the old ones loaded them, with the head that load held: it stays until a head is stored. */
-  private foundOnDisk = new Map<string, string | null>();
+  /** A cold read keeps the branch a loaded chat would hold across sync pages. */
+  private foundOnDisk = new Map<string, { head?: string | null; roots?: Set<string> }>();
   /** Threads a driver still owns after Stop marked its bot idle; the cache keeps them. */
   private heldThreads: () => Iterable<string> = () => [];
   /** Open chats that keep their path themselves. */
@@ -1463,10 +1466,11 @@ export class Store {
     return this.patchMessage(threadId, messageId, { reactions: toggledReactions(existing.reactions, emoji, by) });
   }
 
-  private thread(threadId: string): ThreadState {
+  private thread(threadId: string, mode: "read" | "append" = "read"): ThreadState {
     const cached = this.threads.get(threadId);
-    if (cached) return cached;
-    const { state, chars } = this.readState(threadId);
+    if (cached && (mode === "read" || cached.messages.length)) return cached;
+    const { state, chars } = this.readState(threadId, mdb.readThread(threadId, messagesFile(threadId), mode));
+    if (cached && !state.messages.length) return cached;
     this.threads.set(threadId, state, chars);
     this.foundOnDisk.delete(threadId);
     return state;
@@ -1499,9 +1503,9 @@ export class Store {
     return rows;
   }
 
-  // the reader picked the stored head; a find or jump from disk kept the one an earlier load held
   private coldRead(threadId: string, read: mdb.ThreadRows & { chars: number }): mdb.ThreadRows & { chars: number } {
-    return this.foundOnDisk.has(threadId) ? { ...read, activeLeafId: this.diskHead(threadId) ?? read.activeLeafId } : read;
+    const head = this.foundOnDisk.has(threadId) ? this.diskHead(threadId) : undefined;
+    return head === undefined ? read : { ...read, activeLeafId: head };
   }
 
   private readState(threadId: string, read = mdb.readThread(threadId, messagesFile(threadId))): { state: ThreadState; chars: number } {
@@ -1509,15 +1513,10 @@ export class Store {
     // legacy messages-<threadId>.json once, inside readThread
     const { messages, activeLeafId: storedLeaf, chars } = read;
     let activeLeafId = storedLeaf;
-    // legacy rows carry no parentId — chain them in array order
-    let prev: string | null = null;
-    for (const m of messages) {
-      if (m.parentId === undefined) m.parentId = prev;
-      prev = m.id;
-    }
-    // a find or jump from disk kept the head an earlier load fell back to, while it is still there
-    const kept = this.foundOnDisk.get(threadId);
-    if (!activeLeafId) activeLeafId = (kept && messages.some((m) => m.id === kept) ? kept : messages.at(-1)?.id) ?? null;
+    const branch = this.foundOnDisk.get(threadId);
+    mdb.chainLegacyRows(messages, null, branch?.roots);
+    const kept = branch?.head;
+    if (!activeLeafId && kept !== null) activeLeafId = (kept && messages.some((m) => m.id === kept) ? kept : messages.at(-1)?.id) ?? null;
     return { state: { messages, activeLeafId }, chars };
   }
 
@@ -1598,16 +1597,24 @@ export class Store {
     const held = this.heldPaths.get(threadId)?.();
     if (!held && !this.threads.has(threadId)) {
       this.readOnDisk(threadId, head);
-      return mdb.onStoredPath(threadId, ids, this.foundOnDisk.get(threadId));
+      const branch = this.foundOnDisk.get(threadId);
+      return mdb.onStoredPath(threadId, ids, branch?.head, branch?.roots);
     }
     const wanted = new Set(ids);
     return new Set((held ?? this.activePath(threadId)).filter((m) => wanted.has(m.id)).map((m) => m.id));
   }
 
+  /** Apply the retained branch to a cold page, including the extra row before its first visible row. */
+  chainPage(threadId: string, page: mdb.ThreadRows, limit: number): void {
+    const branch = this.foundOnDisk.get(threadId);
+    mdb.chainLegacyRows(page.messages, page.messages.length > limit ? undefined : null, branch?.roots);
+    if (!page.activeLeafId && branch?.head) page.activeLeafId = branch.head;
+  }
+
   /** The rows around `messageId` read from disk for a chat not loaded, which a jump once loaded; null when it is loaded or no stored row has that id. */
   storedWindow(threadId: string, messageId: string, limit: number): { messages: Message[]; hasMore: boolean } | null {
     if (this.threads.has(threadId)) return null;
-    const window = mdb.storedWindow(threadId, messageId, limit);
+    const window = mdb.storedWindow(threadId, messageId, limit, this.foundOnDisk.get(threadId)?.roots);
     if (window) this.readOnDisk(threadId);
     return window;
   }
@@ -1617,19 +1624,18 @@ export class Store {
     return this.threads.has(threadId) ? undefined : mdb.storedHead(threadId) ?? null;
   }
 
-  /** Notes a chat a find or jump read from disk; the first read keeps the head a load there would have held. */
   private readOnDisk(threadId: string, head = mdb.storedHead(threadId) ?? null): void {
-    if (!this.foundOnDisk.has(threadId)) this.foundOnDisk.set(threadId, head);
+    if (!this.foundOnDisk.has(threadId)) this.foundOnDisk.set(threadId, { head: head ?? undefined });
   }
 
-  /** The head of a chat not loaded: once a find or jump read it from disk, the head a load there held until a head is stored. */
   private diskHead(threadId: string): string | null | undefined {
-    return mdb.storedHead(threadId, this.foundOnDisk.get(threadId));
+    return mdb.storedHead(threadId, this.foundOnDisk.get(threadId)?.head);
   }
 
   /** activePath newest first, read lazily from disk when the thread is not loaded. */
   activePathBack(threadId: string): Iterable<Message> {
-    return (!this.threads.has(threadId) && mdb.activePathBack(threadId, this.foundOnDisk.get(threadId))) || this.activePath(threadId).toReversed();
+    const branch = this.foundOnDisk.get(threadId);
+    return (!this.threads.has(threadId) && mdb.activePathBack(threadId, branch?.head, branch?.roots)) || this.activePath(threadId).toReversed();
   }
 
   /** messagesFor(threadId).findLast(predicate), read newest first from disk when the thread is not loaded. */
@@ -1672,11 +1678,27 @@ export class Store {
     return this.threads.has(threadId) ? this.thread(threadId).messages.filter((m) => m.kind === "note").toReversed() : mdb.notesBack(threadId);
   }
 
+  ensureSecretCard(threadId: string, matches: (row: Message) => boolean, create: () => SecretRequestCardData): Message {
+    const card = () => ({ role: "bot", kind: "secret", secret: create() } as const);
+    const cached = this.threads.peek(threadId);
+    if (cached?.messages.length) return this.activePath(threadId).find(matches) ?? this.appendMessage(threadId, card());
+    const branch = this.foundOnDisk.get(threadId);
+    const head = mdb.headForAppend(threadId, messagesFile(threadId), branch?.head);
+    if (cached) {
+      if (head === null) return this.appendMessage(threadId, card());
+      this.threads.delete(threadId); // a warm read missed the legacy rows too
+    }
+    this.readOnDisk(threadId, head);
+    return mdb.firstSecretOnPath(threadId, head, matches, branch?.roots) ?? this.appendRow(threadId, card(), head);
+  }
+
   appendMessage(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }): Message {
+    const pasted = message.role === "user" && sendPastes(message.sendId);
+    if (pasted && pasted.every(([, to]) => to <= (message.text?.length ?? 0))) message = { ...message, pasted };
     // mail is matched by key against every row and a screen frame prunes older ones; both need the transcript
     const head = this.threads.has(threadId) || message.comm?.mailKey || message.kind === "screen" ? undefined : this.diskHead(threadId);
     if (head !== undefined) return this.appendRow(threadId, message, head);
-    const t = this.thread(threadId);
+    const t = this.thread(threadId, "append");
     if (message.comm?.mailKey) {
       const existing = t.messages.find((row) => row.comm?.mailKey === message.comm!.mailKey);
       if (existing) {
@@ -2699,10 +2721,8 @@ export class Store {
         task = { threadId, title: UNTITLED_TASK, createdAt: 0, resumeCursors: {} };
         bot.tasks = [...(bot.tasks ?? []), task];
       }
-      // a parentless row or a null head reads differently from disk than in a loaded chat; read in a chat find left on disk first, as finding it once loaded it
-      const loadedReading = (change: SyncChange) => change.kind === "head" ? change.value === null : change.kind === "row" && (change.value as Message).parentId === undefined;
-      if (this.foundOnDisk.has(threadId) && changes.some(loadedReading)) this.thread(threadId);
       const cached = this.threads.peek(threadId);
+      let head: string | null | undefined;
       const events: StoreChange[] = [];
       const pathChanged = mdb.withMessageTransaction((db) => {
         const changed = syncPathChanged(db, threadId, changes);
@@ -2729,11 +2749,22 @@ export class Store {
             const leaf = change.value as string | null;
             mdb.applySyncedRows(threadId, [], leaf, db);
             if (cached) cached.activeLeafId = leaf;
+            head = leaf;
             if (leaf) events.push({ type: "thread", threadId, activeLeafId: leaf });
           }
         }
         return changed;
       });
+      const branch = this.foundOnDisk.get(threadId);
+      if (branch) {
+        if (head !== undefined) branch.head = head;
+        for (const event of events) {
+          if (event.type !== "message" && event.type !== "message.patch") continue;
+          const { id, parentId } = event.message;
+          if (parentId === undefined) (branch.roots ??= new Set()).add(id);
+          else branch.roots?.delete(id);
+        }
+      }
       if (pathChanged) {
         task.resumeCursors = {};
         delete task.lastInstanceId;

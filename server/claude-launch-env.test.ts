@@ -11,9 +11,10 @@ const FIX = "build the Claude pane env with withClaudePaneEnv() from shared/clau
 const SITES = {
   "electron/terminal-host.mjs": { launches: 4, claude: "withClaudePaneEnv(" },
   "electron/terminal-remote.mjs": { launches: 1, claude: "CLAUDE_PANE_ENV" },
+  "electron/mac-install.mjs": { launches: 1 },
+  "electron/vscode.mjs": { launches: 1 },
   // Headless Claude: Code Mode only runs in the interactive terminal.
   "server/drivers/claude.ts": { launches: 2 },
-  "server/drivers/claude-fork.ts": { launches: 1 },
   "server/drivers/antigravity-auth-cli.ts": { launches: 1 },
   "server/drivers/os-keyring.ts": { launches: 1 },
   // Control requests only, never a model turn.
@@ -26,6 +27,8 @@ const SITES = {
   "electron/map-base.mjs": { launches: 1 },
   "electron/pane-cleanup.mjs": { launches: 1 },
   "electron/pane-reap.mjs": { launches: 1 },
+  // Compiles and runs only the window picker.
+  "electron/point-ask.mjs": { launches: 2 },
   "electron/server-boot-probe.mjs": { launches: 1 },
   "electron/speech.mjs": { launches: 1 },
   "electron/terminal-pty.mjs": { launches: 1 },
@@ -42,7 +45,6 @@ const SITES = {
   "server/drivers/cli-version.ts": { launches: 1 },
   "server/drivers/codex-account.ts": { launches: 1 },
   "server/drivers/codex-catalog.ts": { launches: 1 },
-  "server/drivers/codex-fork.ts": { launches: 1 },
   "server/drivers/codex-text.ts": { launches: 1 },
   "server/drivers/codex.ts": { launches: 3 },
   "server/drivers/msp/runtime.ts": { launches: 2 },
@@ -56,6 +58,7 @@ const SITES = {
   "server/procs.ts": { launches: 7 },
   "server/provider-updates.ts": { launches: 1 },
   "server/remote-access.ts": { launches: 1 },
+  "server/reply-history.ts": { launches: 1 },
   "server/tailscale-setup.ts": { launches: 1 },
   "server/usage-refresh.ts": { launches: 5 },
   "server/vps-computer.ts": { launches: 2 },

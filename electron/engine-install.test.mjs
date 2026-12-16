@@ -31,6 +31,16 @@ function setup(trusted = true, opened = true, platform = "win32") {
 }
 
 describe("engine install IPC", () => {
+  it("hands the install to the requesting tab and leaves install-only updates alone", async () => {
+    const client = "0123456789abcdef0123456789abcdef";
+    const d = setup();
+    await d.call("codex", undefined, client);
+    expect(d.fetch.mock.calls[0][1]).toMatchObject({ method: "POST", headers: { "x-wink-client": client } });
+    await d.call("other", true, client);
+    expect(d.fetch.mock.calls[1][1].method).toBe("GET");
+    expect(d.open.mock.calls[1][0].signInCommand).toBeUndefined();
+  });
+
   it("guards an instance during resolution, launch, and the 10-second repeat window", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const d = setup();
@@ -200,7 +210,7 @@ describe("engine install IPC", () => {
   });
 
   it("wires the command-free preload and main handler", () => {
-    expect(readFileSync(new URL("./preload.cjs", import.meta.url), "utf8")).toContain('openEngineInstall: (instanceId, installOnly) => invoke("engine:install", instanceId, installOnly)');
+    expect(readFileSync(new URL("./preload.cjs", import.meta.url), "utf8")).toContain('openEngineInstall: (instanceId, installOnly, client) => invoke("engine:install", instanceId, installOnly, client)');
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
     expect(main).toContain("registerEngineInstall(ipcMain,");
     expect(main).toContain("trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())");

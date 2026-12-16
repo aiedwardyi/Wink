@@ -214,9 +214,11 @@ function TaskTimeline({ messages, busy }: { messages: Message[]; busy: boolean }
 export function ErrorRow({
   botName,
   message,
+  receivedAt,
   onRetry,
   retryDisabled,
   setupInstance,
+  usageProvider,
   usageLimit,
   usageWait,
   signIn,
@@ -227,11 +229,13 @@ export function ErrorRow({
   identities,
 }: {
   message: string;
+  receivedAt?: number;
   botName?: string;
   onRetry?: () => void;
   retryDisabled?: boolean;
   setupInstance?: InstanceInfo;
-  usageLimit?: { resetsAt: number | null; model?: boolean };
+  usageProvider?: string;
+  usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
   signIn?: boolean;
   /** message is the provider's own line about the account: shown as written. */
@@ -255,7 +259,7 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
+  if (usageLimit) return <UsageWaitCard usageProvider={usageProvider} message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
@@ -950,9 +954,11 @@ const MessagesList = memo(function MessagesList({
                     botName={bot.name}
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
+                    receivedAt={m.at}
                     onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined}
                     setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
                     bound={Boolean(accountId)}
+                    usageProvider={m.tool.usageProvider}
                     usageLimit={m.tool.usageLimit}
                     usageWait={m.tool.usageWait}
                     signIn={m.tool.signIn}
@@ -1290,7 +1296,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     [canSteer, windowedMessages, accepted, pending],
   );
   // busy-gated so an entry stranded by a server restart shows nothing
-  const sendsNext = composerIsBusy(Boolean(bot.busy), accepted);
+  const sendsNext = composerIsBusy(Boolean(bot.busy), accepted) || !!accepted?.some(send => send.waiting);
 
   const lastBotTextId = useMemo(
     () => [...messages].reverse().find((m) => m.role === "bot" && m.kind === "text" && !isVoiceLine(m) && isShownMessage(m) && m.quick?.state !== "answer")?.id,
@@ -2025,7 +2031,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
                 isLastBotText={false}
                 sendsNext={sendsNext && index === 0}
                 sendsAfterSync={pending?.some((entry) => entry.queueId === m.id && entry.reason === "sync")}
-                queuedActions={queuedActions(m.id)}
+                queuedActions={accepted?.some(send => send.waiting && send.sendId === m.id) ? undefined : queuedActions(m.id)}
                 onStartEdit={startEdit}
                 onCancelEdit={cancelEdit}
                 onSubmitEdit={submitEdit}

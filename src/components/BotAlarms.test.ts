@@ -47,6 +47,32 @@ afterEach(() => {
 });
 
 describe("Alarms line in Bot details", () => {
+  it("offers clock and pull request starts even before the first alarm", async () => {
+    vi.stubGlobal("FormData", window.FormData);
+    const onCreate = vi.fn();
+    act(() => root!.render(createElement(I18nProvider, null, createElement(BotAlarms, { routines: [], onDelete: vi.fn(), onCreate }))));
+    expect(toggle()).toBeTruthy();
+    act(() => toggle()!.click());
+    act(() => host.querySelector<HTMLButtonElement>("button:not([aria-expanded])")!.click());
+    act(() => host.querySelector<HTMLButtonElement>('form [aria-haspopup="menu"]')!.click());
+    const starts = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+    expect(starts.map(item => item.textContent)).toEqual(["Every day", "Pull request opened", "Pull request checks finished", "Pull request comment or review"]);
+    act(() => starts[2]!.click());
+    const form = host.querySelector("form")!;
+    form.querySelector("input")!.value = "Check";
+    form.querySelector("textarea")!.value = "Explain failures";
+    form.querySelector<HTMLInputElement>('[name="repo"]')!.value = "org/app";
+    await act(async () => form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })));
+    expect(onCreate).toHaveBeenCalledWith({ name: "Check", prompt: "Explain failures", schedule: { type: "github", event: "checks", repo: "org/app" } });
+  });
+
+  it("shows the GitHub event and a sign-in problem on the alarm", () => {
+    render([routine({ schedule: { type: "github", repo: "org/app", event: "comment" }, githubError: "Sign in to GitHub CLI on this PC." })]);
+    act(() => toggle()!.click());
+    expect(host.textContent).toContain("org/app");
+    expect(host.textContent).toContain("Sign in to GitHub CLI on this PC.");
+  });
+
   it.each(["en", "ko"] as const)("shows minute and hour intervals in %s", locale => {
     render([1, 15, 60, 120].map(minutes => routine({ id: String(minutes), schedule: { type: "interval", minutes } })), locale);
     act(() => toggle()!.click());

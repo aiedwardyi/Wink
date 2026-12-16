@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Message } from "./store.ts";
 import { z } from "zod";
 
@@ -10,6 +11,23 @@ export function parseSendId(value: string | null | undefined): string | undefine
     throw Object.assign(new Error("sendId must be a client-generated id"), { status: 400 });
   }
   return parsed.data;
+}
+
+/** A send's paste marks, [from, to) spans of its text; a bad list is dropped, never refused. */
+export function parsePasted(value: unknown, text: string): Array<[number, number]> | undefined {
+  if (!Array.isArray(value) || !value.length) return undefined;
+  const spans = value.filter((span): span is [number, number] => Array.isArray(span) && span.length === 2 && Number.isInteger(span[0]) && Number.isInteger(span[1]) && span[0] >= 0 && span[0] < span[1] && span[1] <= text.length);
+  if (spans.length === value.length) return spans;
+  if (process.env.NODE_ENV === "development") console.warn("Ignored invalid paste positions");
+  return undefined;
+}
+
+type PasteSource = { sendId?: string; text: string; pasted?: unknown };
+const pasteContext = new AsyncLocalStorage<{ sendId: string; spans: Message["pasted"] }>();
+
+export function sendPastes(sendId?: string): Message["pasted"] {
+  const current = pasteContext.getStore();
+  return current && current.sendId === sendId ? current.spans : undefined;
 }
 
 export type AcceptedSendMatch =
@@ -45,6 +63,7 @@ export class SendSequencer {
     key: string | undefined,
     fingerprint: string,
     work: () => Promise<T>,
+    source?: PasteSource,
   ): Promise<T> {
     if (!key) return work();
     const existing = this.inFlight.get(key);
@@ -56,7 +75,8 @@ export class SendSequencer {
       // coalesced caller has the same result contract as the owner.
       return existing.result as Promise<T>;
     }
-    const current = work();
+    const spans = source?.sendId && parsePasted(source.pasted, source.text);
+    const current = spans ? pasteContext.run({ sendId: source!.sendId!, spans }, work) : work();
     const entry = { fingerprint, result: current };
     this.inFlight.set(key, entry);
     const clear = () => {

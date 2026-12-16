@@ -1,10 +1,10 @@
 @media (pointer: coarse) {
-  [data-message-role]:not([data-select-mode]) {
+  :is([data-message-role], [data-wink-peer]):not([data-select-mode]) {
     -webkit-user-select: none;
     user-select: none;
     -webkit-touch-callout: none;
   }
-  [data-message-role] :is(a[href], img, [data-file-link]) {
+  :is([data-message-role], [data-wink-peer]) :is(a[href], img, [data-file-link]) {
     -webkit-touch-callout: default;
   }
   [data-select-mode] :is([data-user-message-body], [data-assistant-citation-source]) {
@@ -12,6 +12,26 @@
     user-select: text;
   }
 }
+
+:is([data-message-role], [data-wink-peer]):focus:not(:focus-visible),
+[data-workspace-keyboard-focus]:focus:not(:focus-visible) {
+  outline: none !important;
+}
+
+[data-wink-peer] > div:first-of-type {
+  position: relative;
+  padding-bottom: 28px;
+  margin-bottom: 16px;
+}
+
+[data-wink-peer] [data-message-hover-actions] { left: 0; }
+[data-wink-peer] [data-wink-reactions] { margin: 4px 0; }
+
+[data-wink-editing] > :not([data-wink-editor]) { display: none; }
+[data-wink-editor] { width: min(42rem, 78%); }
+[data-wink-editor] > div { max-width: 100%; background: var(--color-bubble-user); }
+[data-wink-editor] textarea { width: 100%; color: var(--color-ink); }
+[data-wink-editor] button { cursor: pointer; }
 
 div[data-wink-reactions] {
   position: relative;
@@ -76,7 +96,7 @@ div[data-wink-reactions] {
 [data-message-hover-actions] svg { width: 14px; height: 14px; }
 [data-message-hover-actions] .lucide-check { color: var(--success); }
 
-[data-message-role] > div > :is(button.tabular-nums, [data-message-clock]) {
+:is([data-message-role], [data-wink-peer]) > div > :is(button.tabular-nums, [data-message-clock]) {
   position: absolute;
   top: 100%;
   bottom: auto;
@@ -93,14 +113,14 @@ div[data-wink-reactions] {
 [data-message-role="assistant"] > div > :is(button.tabular-nums, [data-message-clock]) { left: 0; }
 [data-message-role="user"] > div > :is(button.tabular-nums, [data-message-clock]) { right: 0; }
 
-[data-message-role] > div > :is([data-message-hover-actions], button.tabular-nums, [data-message-clock]) {
+:is([data-message-role], [data-wink-peer]) > div > :is([data-message-hover-actions], button.tabular-nums, [data-message-clock]) {
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--motion-moderate) var(--ease-standard);
 }
 
 @media (hover: hover) {
-  [data-message-role]:hover > div >
+  :is([data-message-role], [data-wink-peer]):hover > div >
   :is([data-message-hover-actions], button.tabular-nums, [data-message-clock]) {
     opacity: 1;
     pointer-events: auto;
@@ -108,7 +128,7 @@ div[data-wink-reactions] {
   }
 }
 
-[data-message-role]:is(:focus-within, :has([data-reaction-bar] [aria-expanded="true"])) > div >
+:is([data-message-role], [data-wink-peer]):is(:focus-within, :has([data-reaction-bar] [aria-expanded="true"])) > div >
 :is([data-message-hover-actions], button.tabular-nums, [data-message-clock]) {
   opacity: 1;
   pointer-events: auto;

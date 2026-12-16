@@ -132,7 +132,14 @@ async function absent(file) {
 async function statEntry(file) {
   try { return await fsp.lstat(file); } catch (error) {
     if (error.code !== "EACCES") throw error;
-    try { await fsp.readlink(file); } catch (link) { if (link.code === "EINVAL") return null; }
+    try { await fsp.readlink(file); } catch (link) {
+      // EINVAL also fits a directory whose children could be links.
+      if (link.code === "EINVAL") {
+        const entries = await fsp.readdir(path.dirname(file), { withFileTypes: true }).catch(() => []);
+        const entry = entries.find((item) => item.name === path.basename(file));
+        if (entry && !entry.isDirectory()) return null;
+      }
+    }
     throw error;
   }
 }
@@ -393,6 +400,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const context = scope();
     // Its watchers keep the link index current between runs; every other lookup is made again.
     context.index = linkIndex;
+    context.recheck = linkIndex;
     linkIndex = null;
     if (context.index?.doubt) context.close();
     live.add(context);
@@ -532,15 +540,22 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   // Most changes are files; only a folder holding links needs the scan.
   const drop = (index, name) => {
     forget(index, name);
+    for (const key of index.unreadable.keys()) if (contains(name, key)) index.unreadable.delete(key);
     if (index.holders.has(name)) for (const key of index.links.keys()) if (contains(name, key)) forget(index, key);
   };
   const inspect = async (context, file, name, top = null, deep = true, section = null) => {
     const { index, cache, stats } = context;
     if (index.skip && contains(index.skip.name, name)) { index.skip.seen = true; return; }
+    if (index.unreadable.delete(name)) deep = true;
+    const unreadable = async (error) => {
+      if (!error.code) throw error;
+      if (error.code === "ENOENT" && await absent(file).catch(() => false)) return drop(index, name);
+      index.unreadable.set(name, { file, top, section });
+    };
     let stat;
     let gone = false;
     try { stat = await statEntry(file); } catch (error) {
-      if (error.code !== "ENOENT") throw error;
+      if (error.code !== "ENOENT") return unreadable(error);
       gone = true;
     }
     if (section && !(stat?.isDirectory() && !stat.isSymbolicLink())) {
@@ -555,11 +570,12 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       stats.links++;
       let destination;
       try { destination = path.resolve(path.dirname(file), await fsp.readlink(file)); } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-        return drop(index, name);
+        return unreadable(error);
       }
       let real = null;
-      try { real = canonical(await fsp.realpath(file)); } catch (error) { if (error.code !== "ENOENT") throw error; }
+      try { real = canonical(await fsp.realpath(file)); } catch (error) {
+        if (error.code !== "ENOENT") return unreadable(error);
+      }
       const link = { file, destination: await normalizeAsync(destination, index.parents), real };
       const before = index.links.get(name);
       if (!before || before.destination !== link.destination || before.real !== link.real) {
@@ -579,14 +595,17 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     stats.dirs++;
     if (section && WATCH) {
       index.sections.get(name)?.close();
-      try { index.sections.set(name, watch(index, section, file)); } catch { index.doubt ||= "watch"; }
+      try { index.sections.set(name, watch(index, section, file)); } catch (error) {
+        index.sections.delete(name);
+        if (["EACCES", "EPERM", "ENOENT"].includes(error.code)) return unreadable(error);
+        index.doubt ||= "watch";
+      }
     }
     let saved = cache.get(name);
     if (!saved || ["dev", "ino", "mtimeMs", "ctimeMs"].some((key) => saved[key] !== stat[key])) {
       let names;
       try { names = await fsp.readdir(file, { withFileTypes: true }); } catch (error) {
-        if (error.code !== "ENOENT") throw error;
-        return drop(index, name);
+        return unreadable(error);
       }
       names = names.filter((entry) => (entry.isDirectory() || entry.isSymbolicLink()) && !BACKUP_RE.test(entry.name)).map((entry) => entry.name);
       saved = { dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, names };
@@ -682,7 +701,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   };
   const watched = (index, file) => index.roots.some((root) => contains(root.normalized, file) && (!root.temp || path.relative(root.normalized, file).startsWith("wink-")));
   const build = async (context, roots, key, skip) => {
-    const index = { key, roots: [], links: new Map(), holders: new Map(), targets: new Map(), changes: new Map(), waiting: new Map(), parents: new Map(), stale: !WATCH, doubt: false, touched: false, relinked: new Map(), watchers: [], sections: new Map(), skip, nonLoose: new Map(), epoch: 0 };
+    const index = { key, roots: [], links: new Map(), unreadable: new Map(), holders: new Map(), targets: new Map(), changes: new Map(), waiting: new Map(), parents: new Map(), stale: !WATCH, doubt: false, touched: false, relinked: new Map(), watchers: [], sections: new Map(), skip, nonLoose: new Map(), epoch: 0 };
     context.index = index;
     context.stats.builds++;
     const spent = cpu();
@@ -710,6 +729,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (index.doubt) return;
       index.touched = false;
       index.relinked.clear();
+      // Permissions can change without a watch event.
+      if (context.recheck === index) {
+        context.recheck = null;
+        for (const [name, { file, top, section }] of [...index.unreadable]) await inspect(context, file, name, top, true, section);
+      }
       if (index.skip && index.skip.name !== normalized) {
         const { file, name, seen } = index.skip;
         index.skip = null;
@@ -753,12 +777,20 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       group.push(link);
       groups.set(link.destination, group);
     }
+    let unreadable = false;
     const pending = [...groups.values()];
     for (let start = 0; start < pending.length; start += 64) await Promise.all(pending.slice(start, start + 64).map(async (group) => {
       let real = null;
-      try { real = canonical(await fsp.realpath(group[0].destination)); } catch (error) { if (error.code !== "ENOENT") throw error; }
+      try { real = canonical(await fsp.realpath(group[0].destination)); } catch (error) {
+        if (error.code !== "ENOENT") {
+          if (!error.code) throw error;
+          unreadable = true;
+          return;
+        }
+      }
       for (const link of group) link.real = real;
     }));
+    return unreadable;
   };
   const linkedInto = async (target, context, final = false, worktree = false) => {
     const started = performance.now();
@@ -769,8 +801,15 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const key = roots.map(({ file, temp }) => `${temp}:${file}`).join("\0");
       if (context.index?.key !== key) context.close();
       if (context.index?.doubt) return { reason: "doubt", cause: context.index.doubt };
+      const unreadable = { reason: "doubt", cause: "unreadable" };
       // A link can resolve through a junction no watcher sees.
-      if (final && context.index?.stale === false) await resolveLinks(context);
+      if (final && context.index?.stale === false) {
+        if (context.index.unreadable.size) {
+          await refresh(context, normalized, true);
+          if (context.index.unreadable.size) return unreadable;
+        }
+        context.unresolved ||= await resolveLinks(context);
+      }
       if (context.index) await refresh(context, normalized, true);
       if (context.index?.stale) context.close();
       if (!context.index) {
@@ -780,9 +819,11 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       // A root renamed aside and recreated leaves its watcher on the old folder.
       if (WATCH && !context.index.doubt && await moved(context.index)) context.index.doubt = "moved";
       if (context.index.doubt) return { reason: "doubt", cause: context.index.doubt };
+      const blocked = context.unresolved || context.index.unreadable.size ? unreadable : null;
+      if (blocked && !context.index.targets.has(normalized)) return blocked;
       // A watch handle on the candidate would hold up its own delete.
       const own = context.index.sections.get(normalized);
-      if (own) {
+      if (own && !blocked) {
         own.close();
         context.index.sections.delete(normalized);
         context.index.nonLoose.delete(normalized);
@@ -791,7 +832,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       for (const [name, link] of context.index.links) {
         if (into(normalized, name, link) && (!worktree || !await dependencyJunction(normalized, name, link, context, final))) return { reason: "linked", link: link.file };
       }
-      return null;
+      return blocked;
     } catch (error) {
       // A walk cut short leaves an index that misses links.
       if (context.index) context.index.doubt ||= "error";
@@ -1053,6 +1094,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (names.every((entry) => (entry.name === "tree" || (backup[1] && entry.name === "git")) && entry.isDirectory())) return "old backup";
     return null;
   };
+  const unreadableLoose = new Set();
   const cleanLoose = async (target, root, context, measure) => {
     const reason = await looseReason(target);
     if (!reason) return { reason: "unsure", stable: true };
@@ -1064,7 +1106,16 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (await recent(false) || await busy(false)) return { reason: "inUse" };
     // POSIX recursive removal unlinks symlinks without following them.
     const unlink = reason !== "empty folder" && process.platform === "win32";
-    if ((measure || unlink) && await linkedInto(target, context, true)) return { reason: "inUse" };
+    const linked = async () => {
+      const hold = await linkedInto(target, context, true);
+      if (hold?.cause !== "unreadable") unreadableLoose.delete(target);
+      else if (!unreadableLoose.has(target)) {
+        await record("kept", target, hold);
+        unreadableLoose.add(target);
+      }
+      return hold;
+    };
+    if ((measure || unlink) && await linked()) return { reason: "inUse" };
     const bytes = measure ? await freeable(target) ?? 0 : 0;
     const current = async () => await directory(root) && await directory(target) && !await busy() && !await recent() && !await isPinned();
     if (!await current() || !await absent(path.join(target, ".git"))) return { reason: "inUse" };
@@ -1075,7 +1126,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (unlink && (await freshBackup() || !await unlinkLinks(target, new Set(), current, unlinkedParents))) return { reason: "inUse" };
     if (!unlink && reason !== "empty folder" && await looseReason(target) !== reason) return { reason: "unsure" };
     if (reason === "old backup" && await freshBackup(unlinkedParents)) return { reason: "inUse" };
-    if (await linkedInto(target, context, true) || !await current()) return { reason: "inUse" };
+    if (await linked() || !await current()) return { reason: "inUse" };
     const latest = await fsp.lstat(target, { bigint: true });
     if (before.dev !== latest.dev || before.ino !== latest.ino || before.mtimeMs !== latest.mtimeMs || await looseReason(target) !== reason) return { reason: "unsure" };
     if (reason === "empty folder") {

@@ -568,6 +568,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           if (sendId && roomIdle) broadcast({ kind: "group.send.idle", threadId, sendId });
           return { ok: true as const, threadId, message, idle: roomIdle };
         }),
+        { sendId, text, pasted: body.pasted },
       ).catch((error: Error & { status?: number; code?: string; file?: string }) => {
         // a teammate's upload names its refused file the same way; the generic 5xx body would hide a full room
         if (error.code !== "ROOM_FILE" && error.code !== "ROOM_TEXT") throw error;

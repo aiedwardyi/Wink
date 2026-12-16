@@ -3,24 +3,27 @@ import { createPortal } from "react-dom";
 import { File } from "lucide-react";
 import { pickedMention, sectionPeers } from "../../shared/chat-mentions";
 import { request } from "@/lib/api-request";
+import { screenRowDrop } from "@/lib/folder-row-drop";
 import { appendPastedText, attachmentImageUrl, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
 import { onUploadJobs, uploadJobs } from "@/lib/big-upload";
 import { useI18n } from "@/lib/i18n";
-import { botDraftId, discardReplyDraft, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, replyDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
+import { botDraftId, discardReplyDraft, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, mentionPicks, replyDraft, restoreComposerDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
 import { useStore, type Bot } from "@/state/store";
 import { BotAvatar } from "./Avatar";
-import { visibleText } from "./ChatFrameActions";
+import { quoteText } from "./ChatFrameActions";
 
 const editor = '[data-testid="composer-editor"]';
 const picker = '[data-composer-item-id="slash:model"]';
 const originalHint = "Ask anything. @ files, $ skills, / commands";
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
-type Editor = HTMLElement & {
+export type Editor = HTMLElement & {
   editor?: {
     isEmpty: boolean;
+    getText?(options: { blockSeparator: string }): string;
     state: { selection: { from: number; empty?: boolean; $from: { parentOffset: number; parent: { textBetween(start: number, end: number): string } } } };
     commands: {
+      clearContent?(): boolean;
       deleteRange(range: { from: number; to: number }): boolean;
       insertContentAt(range: { from: number; to: number }, nodes: object[]): boolean;
     };
@@ -29,11 +32,23 @@ type Editor = HTMLElement & {
 
 const arrived = (bot: Bot, sendId?: string) => !!sendId && bot.messages.some(message => message.sendId === sendId);
 
+// Keep a half-typed line in reach when the saved chat takes over. Leave rich
+// drafts with their editor so a mention or picture never becomes plain text.
+export function takeTypedLine(doc: Document, bot: Bot) {
+  const box = doc.querySelector<Editor>(editor);
+  const input = box?.editor;
+  if (!box || !input || input.isEmpty || box.querySelector("[contenteditable=false]") ||
+      doc.querySelector("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]")) return;
+  const id = botDraftId(bot.id, bot.threadId);
+  const text = input.getText?.({ blockSeparator: "\n" });
+  if (!text || storedDraft(id) || getDraftAttachments(localStorage, id).length) return;
+  if (input.commands.clearContent?.()) restoreComposerDraft(id, { text, attachments: [] });
+}
+
 /** The first line of the message an unsent reply belongs to, as a quote above the reply. */
 function replyQuote(bot: Bot) {
   const text = bot.messages.find(message => message.id === replyDraft(bot.threadId))?.text ?? "";
-  const line = visibleText(splitAttachedImages(text).display).trim().split("\n")[0];
-  return line ? "> " + (line.length > 200 ? line.slice(0, 200) + "…" : line) + "\n\n" : "";
+  return quoteText(splitAttachedImages(text).display);
 }
 
 // Words that were typed or failed to send before this chat opened here move into
@@ -107,7 +122,7 @@ function previousAttachments(doc: Document, bot: Bot) {
 function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSignal) {
   const typed = storedDraft(id);
   const saved = getDraftAttachments(localStorage, id);
-  if (!saved.length || arrived(bot, restoredSendId(id))) return;
+  if (!saved.length || mentionPicks(id) || arrived(bot, restoredSendId(id))) return;
 
   const quote = replyQuote(bot);
   const pastes = saved.filter(item => item.kind === "paste");
@@ -126,7 +141,8 @@ function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSigna
       if (!box?.editor || !view) return;
       observer.disconnect();
       // Another window can change this draft while its pictures are read.
-      if (!box.editor.isEmpty || storedDraft(id) !== typed || JSON.stringify(getDraftAttachments(localStorage, id)) !== JSON.stringify(saved) ||
+      if (!box.editor.isEmpty || storedDraft(id) !== typed || mentionPicks(id) ||
+        JSON.stringify(getDraftAttachments(localStorage, id)) !== JSON.stringify(saved) ||
         doc.querySelector("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]")) return;
 
       const clipboardData = new view.DataTransfer();
@@ -142,7 +158,7 @@ function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSigna
       for (const { name, path } of links) {
         const source = "[" + name.replace(/[\\[\]]/g, "\\$&") + "](" +
           encodeURI(path).replace(/[()&#?]/g, char => "%" + char.charCodeAt(0).toString(16)) + ")";
-        nodes.push({ type: "composer-mention", attrs: { path, source } }, { type: "text", text: " " });
+        nodes.push(...mentionNodes(path, source));
       }
       if (nodes.length && !box.editor.commands.insertContentAt({ from: 1, to: 1 }, nodes)) return;
       setDraft(localStorage, id, "");
@@ -159,6 +175,12 @@ function cursor(doc: Document) {
   if (!input) return;
   const { from, $from, empty } = input.state.selection;
   return { from, empty, text: $from.parent.textBetween(0, $from.parentOffset), commands: input.commands };
+}
+
+function mentionNodes(path: string, source?: string) {
+  source ??= "[" + path.split("/").pop()!.replace(/[\\[\]]/g, "\\$&") +
+    "](./" + path.split("/").map(encodeURIComponent).join("/").replaceAll("(", "%28").replaceAll(")", "%29") + ")";
+  return [{ type: "composer-mention", attrs: { path, source } }, { type: "text", text: " " }];
 }
 
 function mentionAtCursor(doc: Document) {
@@ -204,6 +226,13 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
   const [menu, setMenu] = useState<Menu>();
 
   useLayoutEffect(() => controls(doc), [doc]);
+  useLayoutEffect(() => screenRowDrop(doc, bot.id, path => {
+    const input = cursor(doc);
+    if (!input) return;
+    const nodes = mentionNodes(path);
+    if (/\S$/.test(input.text)) nodes.unshift({ type: "text", text: " " });
+    input.commands.insertContentAt({ from: input.from, to: input.from }, nodes);
+  }), [doc, bot.id]);
   useLayoutEffect(() => previousAttachments(doc, bot), [doc, bot.id, bot.threadId]);
   useLayoutEffect(() => {
     const restore = previousDraft(bot);
@@ -283,11 +312,8 @@ function Mentions({ bot, menu: { drawer, query }, url }: { bot: Bot; menu: Menu;
     const peer = peers[index];
     const path = peer ? "\u2063@" + peer.name : files[index - peers.length];
     if (!path) return;
-    const source = peer ? pickedMention(peer, explicit) : "[" + path.split("/").pop()!.replace(/[\\[\]]/g, "\\$&") +
-      "](./" + path.split("/").map(encodeURIComponent).join("/").replaceAll("(", "%28").replaceAll(")", "%29") + ")";
-    input.commands.insertContentAt({ from: input.from - query.length - 1, to: input.from }, [
-      { type: "composer-mention", attrs: { path, source } }, { type: "text", text: " " },
-    ]);
+    const nodes = mentionNodes(path, peer ? pickedMention(peer, explicit) : undefined);
+    input.commands.insertContentAt({ from: input.from - query.length - 1, to: input.from }, nodes);
   }
 
   useLayoutEffect(() => {

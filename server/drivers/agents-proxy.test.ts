@@ -859,7 +859,8 @@ describe("agents-proxy MCP surface", () => {
     expect(JSON.stringify(create.inputSchema)).not.toMatch(/"oneOf"|"anyOf"|"allOf"|"const"/);
     expect(schedule.type).toBe("object");
     expect(schedule.required).toEqual(["type"]);
-    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily", "interval"]);
+    expect(schedule.properties.type.enum).toEqual(["once", "weekly", "daily", "interval", "github"]);
+    expect(schedule.properties.event.enum).toEqual(["opened", "checks", "comment"]);
     expect(schedule.properties.weekdays.items.enum).toEqual([
       "monday",
       "tuesday",
@@ -1342,6 +1343,12 @@ describe("agents-proxy MCP surface", () => {
       action: "delete",
       routineId: "routine-1",
     });
+  });
+
+  it("passes a pull request trigger through to the confirmation card", async () => {
+    const schedule = { type: "github", repo: "org/app", event: "opened" };
+    await callTool("propose_routine", { name: "Review", instructions: "Review changes", schedule });
+    expect(lastRoutineRequestBody.routine.schedule).toEqual(schedule);
   });
 
   it("coerces the schedule shapes models actually send", async () => {

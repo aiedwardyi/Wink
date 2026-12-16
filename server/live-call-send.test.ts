@@ -2,14 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 
-vi.mock("./quick-ask.ts", async (original) => ({
-  ...await original<typeof import("./quick-ask.ts")>(),
-  routesQuick: vi.fn(() => true),
-  answerQuick: vi.fn(async () => {}),
-}));
-
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
-import { cancelQuickAsks } from "./quick-ask.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { drainSteeredMessages, foldQueuedSends, queueMark, _resetSteerQueue } from "./steer-queue.ts";
 import { Store } from "./store.ts";
@@ -19,7 +12,7 @@ afterEach(() => { _resetSteerQueue(); });
 
 type Steer = (threadId: string, prompt: string, taken: (ok: boolean) => void) => Promise<boolean>;
 
-function harness(opts: { quick?: boolean; activeTurn?: boolean; steer?: Steer; drain?: () => void } = {}) {
+function harness(opts: { activeTurn?: boolean; steer?: Steer; drain?: () => void } = {}) {
   const store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
   const bot = store.createBot({}, { seedMessages: false });
   store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "earlier" });
@@ -32,17 +25,19 @@ function harness(opts: { quick?: boolean; activeTurn?: boolean; steer?: Steer; d
     resolveReplyTarget: () => undefined, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, clearUnattended: noop, resumePaneWakes: noop,
     botHasActiveTurn: () => Boolean(opts.activeTurn || store.bot(bot.id)?.busy), paneNoteTurnThreads: new Set(), busyResumeThreads: new Set(), drainQueuedSends: opts.drain ?? noop,
     routines: { activeRunForBot: () => null }, taskResumes: { forgetBot: noop }, closeOpenApprovals: noop,
-    ...(opts.quick ? { quick: { ask: {}, accountReady: () => true } } : {}),
+    turnStartClaims: new Map(), dispatchedAt: () => undefined,
+    bumpTurnEpoch: () => 1, markThreadInterrupted: noop, flushInterruptedTask: noop, releaseInterruptedBot: noop,
   } as unknown as Parameters<typeof createBotChatRoutes>[0]);
-  async function send(body: object) {
+  async function send(body: { text?: string; sendId?: string; deliver?: "after"; call?: { id: string; order?: boolean; ask?: boolean } }, stop = false) {
     let status = 0;
     let data: Record<string, any> = {};
     const res = { writeHead: (code: number) => { status = code; }, setHeader: () => {}, end: (raw: string) => { data = JSON.parse(raw); } } as unknown as ServerResponse;
-    await routes.send(Readable.from([JSON.stringify(body)]) as IncomingMessage, res, ["", bot.id] as RegExpMatchArray);
+    // SAFETY: Both routes read the request as a stream and use capture group 1 for the bot ID.
+    await (stop ? routes.interrupt : routes.send)(Readable.from([JSON.stringify(body)]) as IncomingMessage, res, ["", bot.id] as RegExpMatchArray);
     return { status, data };
   }
   const last = () => store.activePath(bot.threadId).at(-1)!;
-  return { store, bot, steer, startTurn, send, last, busy: () => store.setActivity(bot.id, "working") };
+  return { store, bot, steer, startTurn, send, stop: () => send({}, true), last, busy: () => store.setActivity(bot.id, "working") };
 }
 
 it("an idle order starts a turn with the call tag and the same text", async () => {
@@ -83,15 +78,19 @@ it("a held send while the thread is still releasing keeps the tag, folded into t
   expect(h.last()).toMatchObject({ text: "go", steered: true, call: { ...CALL, order: true } });
 });
 
-it("orders skip Quick answers; asks and plain sends take them", async () => {
-  const h = harness({ quick: true });
+it("delivers busy call orders, spoken questions and typed questions to the same speaker", async () => {
+  const h = harness();
   h.busy();
-  expect((await h.send({ text: "fix it", call: { ...CALL, order: true } })).data.quick).toBeUndefined();
-  expect(h.last()).toMatchObject({ steered: true, call: { ...CALL, order: true } });
-  expect(h.last().quick).toBeUndefined();
-  expect((await h.send({ text: "what are you doing?", call: { ...CALL, ask: true } })).data.quick).toBe(true);
-  expect(h.last()).toMatchObject({ quick: { state: "asked" }, call: { ...CALL, ask: true } });
-  expect((await h.send({ text: "how far along?" })).data.quick).toBe(true);
+  for (const body of [
+    { text: "fix it", call: { ...CALL, order: true } },
+    { text: "what are you doing?", call: { ...CALL, ask: true } },
+    { text: "how far along?" },
+  ]) {
+    expect((await h.send(body)).data).toMatchObject({ steered: true });
+    expect(h.last()).toMatchObject(body);
+    expect(h.last().quick).toBeUndefined();
+  }
+  expect(h.steer).toHaveBeenCalledTimes(3);
 });
 
 it("a steered call send carries the call lines since the last user turn", async () => {
@@ -141,7 +140,7 @@ it("a call steer dropped after Stop stays stopped", async () => {
   const h = harness({ steer: async (_threadId, _prompt, cb) => { taken = cb; return true; }, drain });
   h.busy();
   await h.send({ text: "check the build", call: { ...CALL, order: true } });
-  cancelQuickAsks(h.store, h.bot.id, [h.bot.threadId]);
+  await h.stop();
   taken(false);
   expect(drain).not.toHaveBeenCalled();
   expect(h.last().steered).toBe(true);

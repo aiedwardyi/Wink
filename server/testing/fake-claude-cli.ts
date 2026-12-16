@@ -122,9 +122,6 @@
 //                      command hooks loaded the way 2.1.326 loads them: each
 //                      --setting-sources file (the last flag wins; user,project,local
 //                      when none), enabled installed plugins, --plugin-dir and --settings
-//   FAKE_CLAUDE_FORK_MODE / FAKE_CLAUDE_FORK_FIXTURE  what a --fork-session
-//                      process plays in place of FAKE_CLAUDE_MODE (default
-//                      happy) / FAKE_CLAUDE_REPLY_FIXTURE
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { randomUUID } from "node:crypto";
@@ -135,8 +132,7 @@ import { connect, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-const forked = process.argv.includes("--fork-session");
-const mode = (forked ? process.env.FAKE_CLAUDE_FORK_MODE : process.env.FAKE_CLAUDE_MODE) ?? "happy";
+const mode = process.env.FAKE_CLAUDE_MODE ?? "happy";
 const authReady = Boolean(process.env.FAKE_CLAUDE_AUTH_GATE && existsSync(process.env.FAKE_CLAUDE_AUTH_GATE));
 
 const argv = process.argv.slice(2);
@@ -280,7 +276,7 @@ if (lateRole === "speaker") {
 // and the reply so a test can steer into it.
 type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue };
 type StdinLine = { type?: string; request_id?: string; request?: { subtype?: string; settings?: { effortLevel?: string }; appendSystemPrompt?: string; model?: string } };
-const sessionId = forked ? (argAfter("--session-id") ?? `${argAfter("--resume")}-fork`) : (argAfter("--resume") ?? argAfter("--session-id") ?? "fake-session");
+const sessionId = argAfter("--resume") ?? argAfter("--session-id") ?? "fake-session";
 let model = argAfter("--model") ?? "claude-fake";
 let effort = argAfter("--effort");
 let dumped = false;
@@ -812,7 +808,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     process.stderr.write("fake-claude: simulated crash before result\n");
     process.exit(3);
   }
-  const replyFixture = forked ? process.env.FAKE_CLAUDE_FORK_FIXTURE : process.env.FAKE_CLAUDE_REPLY_FIXTURE;
+  const replyFixture = process.env.FAKE_CLAUDE_REPLY_FIXTURE;
   if (replyFixture) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
     for (const message of JSON.parse(readFileSync(replyFixture, "utf8"))) out(message);

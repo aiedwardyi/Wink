@@ -116,3 +116,22 @@ test("worktree swapped for a junction to itself during the final link scan is no
   assert.equal(state.fired, true);
   assert.equal(fs.existsSync(path.join(parked, "file")), true);
 });
+
+test("an unreadable destination during the final link check keeps the worktree", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = fixture(t);
+  const state = armAfterBackup(t);
+  const outside = path.join(f.home, "external");
+  fs.symlinkSync(outside, path.join(f.host, "alias"), "junction");
+  const realpath = fsp.realpath;
+  t.mock.method(fsp, "realpath", async (file, ...args) => {
+    if (state.armed && file === outside.toLowerCase()) {
+      state.fired = true;
+      throw Object.assign(new Error("denied"), { code: "EACCES" });
+    }
+    return realpath(file, ...args);
+  });
+  await f.cleanup.sweep();
+  assert.equal(state.fired, true);
+  assert.equal(fs.existsSync(f.target), true);
+  assert.deepEqual(f.warnings, []);
+});

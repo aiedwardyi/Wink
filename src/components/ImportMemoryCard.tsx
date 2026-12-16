@@ -141,9 +141,9 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
   };
 
   // a kept line goes to the scope the paste went to, under the same source
-  const keep = async (line: string) => {
+  const keep = async (lines: string[]) => {
     if (!saved || "local" in saved) return;
-    const body: Added = await api(route(saved.scope), { method: "POST", body: JSON.stringify({ keep: [line], source: saved.source }) });
+    const body: Added = await api(route(saved.scope), { method: "POST", body: JSON.stringify({ keep: lines, source: saved.source }) });
     if (body.added) {
       if (saved.scope === "all") offered = false;
       else ownImport.add(botId);

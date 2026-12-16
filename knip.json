@@ -26,7 +26,6 @@
     "server/permission-proxy.ts",
     "server/drivers/antigravity-auth-cli.ts",
     "server/drivers/dweb-proxy.ts",
-    "server/drivers/side-hook.cjs",
     "server/testing/clock-hook.ts",
     "server/testing/cold-turn-hook.ts",
     "server/testing/fake-acp-cli.ts",

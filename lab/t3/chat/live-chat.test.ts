@@ -226,3 +226,21 @@ test("only the bridge can pass a requester to the injected runtime", async t => 
   await chat.stop("one", {}, false, "second-page");
   assert.deepEqual(seen, ["first-page", "second-page"]);
 });
+
+test("editing a saved prompt sends the new text from the same parent and keeps the original", async t => {
+  const fixture = eventFixture();
+  const history: Message[] = [
+    { id: "first", parentId: null, role: "user", kind: "text", text: "Monday", at: 1 },
+    { id: "second", parentId: "first", role: "user", kind: "text", text: "Tuesday", at: 2 },
+  ];
+  const chat = await openChat(fixture.open, "synthetic", () => {}, {
+    live: { instances: [primary], selection, history }, editPrompts: true,
+  });
+  t.after(() => chat.close());
+  await chat.retry("first", { text: "Friday" });
+  const rows = chat.snapshot().bots[0].messages;
+  assert.equal(rows[0].text, "Monday");
+  assert.equal(rows.at(-1)?.parentId, null);
+  assert.equal(fixture.calls[0].text, "Friday");
+  assert.throws(() => chat.retry("second", { text: "Another day" }), { status: 409 });
+});

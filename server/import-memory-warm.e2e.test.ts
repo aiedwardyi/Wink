@@ -6,8 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { waitForExit } from "./testing/cleanup.ts";
-import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
+import { spawnHarness as spawn, harnessFetch as fetch, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -117,7 +116,7 @@ describe.each(ENGINE_NAMES)("import_memory closing keeps the warm engine on %s",
   }, 30_000);
 
   afterAll(async () => {
-    await waitForExit(child, { signal: "SIGTERM" });
+    await stopHarness(child);
     removeTestData(home);
   });
 

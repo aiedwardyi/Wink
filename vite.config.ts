@@ -37,6 +37,8 @@ export default defineConfig({
     fileParallelism: false,
     testTimeout: 20_000,
     hookTimeout: 30_000,
+    // The editor imports its styles alongside its modules.
+    server: { deps: { inline: ["monaco-editor-core"] } },
   },
   resolve: {
     alias: {

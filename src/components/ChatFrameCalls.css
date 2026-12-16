@@ -1,0 +1,23 @@
+@reference "../styles.css";
+@source "./CallCard.tsx";
+@scope ([data-wink-call], [data-wink-call-mark]) {
+  @tailwind utilities source(none);
+}
+
+[data-wink-call-mark] { display: contents; }
+
+[data-wink-call] {
+  --color-accent: var(--primary);
+  --color-control: var(--secondary);
+  --ease-soft: var(--ease-standard);
+  order: -1;
+  width: 100%;
+  font-family: var(--wink-call-font);
+  line-height: 1.5;
+}
+
+[data-wink-voice] { padding-block: 0 !important; }
+[data-wink-voice] > :not([data-wink-call]) { display: none !important; }
+
+/* The virtual list ignores measurements of zero. */
+[data-wink-voice]:not(:has(> [data-wink-call])) { height: .015625px; }

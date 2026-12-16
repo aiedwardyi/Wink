@@ -49,19 +49,9 @@ function startReader(): Read {
   return read;
 }
 
-/** The newest `count` rows, chained as Store.thread() chains legacy rows; the oldest stays unchained unless all rows came back. */
-function chained(tail: Tail, count: number): Tail {
-  let previous: string | null | undefined = tail.messages.length < count ? null : undefined;
-  for (const message of tail.messages) {
-    if (message.parentId === undefined && previous !== undefined) message.parentId = previous;
-    previous = message.id;
-  }
-  return tail;
-}
-
 /** The rows messagePage would send, or null when the store must answer (loaded, or no rows here so a legacy file imports). */
 export async function chatListPage(
-  store: Pick<Store, "loaded">,
+  store: Pick<Store, "loaded" | "chainPage">,
   threadId: string,
   limit: number,
   offscreen?: { unread?: boolean; readAt?: number },
@@ -77,21 +67,22 @@ export async function chatListPage(
   }
   // a write during the read loaded the chat, and its newest rows may not be saved yet
   if (store.loaded(threadId) || !tail.messages.length) return null;
-  const { messages, options, activeLeafId } = chained(tail, limit + 1);
+  store.chainPage(threadId, tail, limit);
+  const { messages, options, activeLeafId } = tail;
   const rows = offscreen ? offscreenLimit(messages, limit, offscreen, activeLeafId || messages.at(-1)!.id, options) : limit;
   const start = Math.max(0, messages.length - rows);
   return { messages: start ? workerPage(messages.slice(start), threadId, activeLeafId) : messages, hasMore: start > 0 };
 }
 
 /** The page messagePage would send before `before`, or null when the store must answer (loaded, an unknown cursor, or the read failed). */
-export async function coldPageBefore(store: Pick<Store, "loaded">, threadId: string, before: string, limit: number): Promise<{ messages: Message[]; hasMore: boolean } | null> {
+export async function coldPageBefore(store: Pick<Store, "loaded" | "chainPage">, threadId: string, before: string, limit: number): Promise<{ messages: Message[]; hasMore: boolean } | null> {
   await committed();
   if (store.loaded(threadId)) return null;
   const cursor = rowCursor(threadId, before);
   if (cursor === undefined) return null;
   let page: Tail;
   try {
-    // one row past the page: chained gives the oldest its parent with it
+    // One extra row supplies the oldest legacy row's parent.
     page = await (reader ??= startReader())({ threadId, before: cursor, count: limit + 1 });
   } catch (error) {
     console.error("cold older page read failed; the store answers", threadId, error);
@@ -99,7 +90,8 @@ export async function coldPageBefore(store: Pick<Store, "loaded">, threadId: str
   }
   // a write during the read loaded the chat
   if (store.loaded(threadId)) return null;
-  const { messages } = chained(page, limit + 1);
+  store.chainPage(threadId, page, limit);
+  const { messages } = page;
   const start = Math.max(0, messages.length - limit);
   return { messages: start ? workerPage(messages.slice(start), threadId, page.activeLeafId) : messages, hasMore: start > 0 };
 }

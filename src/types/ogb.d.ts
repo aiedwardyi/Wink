@@ -77,6 +77,7 @@ declare global {
   interface Window {
     ogb?: {
       platform: NodeJS.Platform;
+      onPointAsk?(name: string, send: (result: { text: string; image: Uint8Array } | null) => void): () => void;
       systemVersion?: string;
       terminal?: {
         readBot?(botId: string, options: { panesOnly: true }): Promise<Pick<TerminalBotSnapshot, "botId" | "state" | "capturedAt" | "panes">>;
@@ -160,7 +161,8 @@ declare global {
        * when no terminal could be launched; the clipboard still has it. */
       openInstallTerminal?(command: string): Promise<boolean>;
       openEngineSignIn?(instanceId: string): Promise<"running" | "opened" | "copied">;
-      openEngineInstall?(instanceId: string, installOnly?: true): Promise<"running" | "opened" | "copied" | "manual">;
+      installsInApp?: boolean;
+      openEngineInstall?(instanceId: string, installOnly?: true, client?: string): Promise<"running" | "opened" | "copied" | "manual" | "installed" | "failed">;
       /** Opens an http(s) link in the user's default browser. */
       openExternal?(url: string): Promise<boolean>;
       /** Recolor the native window chrome for a skin; absent on older builds. */
@@ -168,7 +170,8 @@ declare global {
       setModelPickerBackground?(view: "dial" | "list" | null): Promise<boolean>;
       /** Installed app version, from the main process. */
       getAppVersion?(): Promise<string>;
-      startFresh?(): Promise<void>;
+      /** false: typed text asked first and the user kept it, so nothing was queued */
+      startFresh?(): Promise<false | void>;
       /** OS/app locale tag from Electron, e.g. "ko-KR". */
       getLocale?(): string;
       /** Remember the Settings language choice for packaged copy. */
@@ -180,6 +183,8 @@ declare global {
       setUnreadCount?(count: number): void;
       /** Windows taskbar progress while any bot turn is running. */
       setTaskbarBusy?(busy: boolean): void;
+      /** A Code tab draft lives only in this window: closing asks first. */
+      setUnsaved?(unsaved: boolean): void;
       /** Window zoom factor (Ctrl/Cmd +/-); devicePixelRatio is this times the display scale. */
       zoomFactor?(): number;
       /** Open image preview takes Ctrl/Cmd +/-/0 until it closes. */
@@ -230,6 +235,8 @@ declare global {
       saveFile?(filePath: string, copy?: Uint8Array): Promise<void>;
       /** Reveals a local file in its folder. Rejects like `openFile`. */
       showInFolder?(filePath: string, base?: string): Promise<void>;
+      hasVsCode?(): Promise<boolean>;
+      openInVsCode?(filePath: string): Promise<void>;
       localMediaFile?(file: { path?: string; src?: string }): Promise<string | null>;
       readMediaImage?(src: string): Promise<{ bytes: Uint8Array; type: string }>;
       saveMediaImage?(src: string, name: string): Promise<boolean>;

@@ -47,6 +47,13 @@ export function isUpdateInstallPending() {
   return pendingUpdateInstall;
 }
 
+/** Typed text held the update restart and the user chose Cancel: nothing installs, and the update stays downloaded. */
+export function keepDownloadedUpdate() {
+  if (!pendingUpdateInstall) return;
+  pendingUpdateInstall = false;
+  updaterCoordinator?.keep();
+}
+
 export function applyPendingUpdateInstall() {
   if (!autoUpdater) throw new Error("updater unavailable");
   return callQuitAndInstall(autoUpdater);

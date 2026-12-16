@@ -705,8 +705,8 @@ describe("memory sleep", () => {
         let finish!: (text: string) => void;
         generator = () => new Promise<string>((resolve) => (finish = resolve));
         await vi.advanceTimersByTimeAsync(SLEEP_IDLE_MS);
-        const script = "$f=[System.IO.File]::Open($env:SLEEP_LOCK,'Open','ReadWrite','None'); [Console]::Out.WriteLine('LOCKED'); [Console]::Out.Flush(); [System.Threading.Thread]::Sleep(300); $f.Close()";
-        const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { env: { ...process.env, SLEEP_LOCK: dreamedPath(bot) }, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+        const script = "$f=[System.IO.File]::Open($env:SLEEP_LOCK,'Open','ReadWrite','None'); [Console]::Out.WriteLine('LOCKED'); [Console]::Out.Flush(); [Console]::In.ReadLine(); $f.Close()";
+        const child = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { env: { ...process.env, SLEEP_LOCK: dreamedPath(bot) }, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
         const exited = new Promise<void>((resolve) => child.on("exit", () => resolve()));
         let out = "";
         await new Promise<void>((resolve, reject) => {
@@ -716,9 +716,13 @@ describe("memory sleep", () => {
           });
           void exited.then(() => reject(new Error("the lock helper ended early")));
         });
-        finish(JSON.stringify({}));
-        await sleep.idle();
-        await exited;
+        try {
+          finish(JSON.stringify({}));
+          await sleep.idle();
+        } finally {
+          child.stdin.end();
+          await exited;
+        }
         expect(memoryFileRaw(bot)).toBe(memory("- Uses pnpm", "- Uses  pnpm."));
         expect(history(bot)).toBe(OLD_ARCHIVE);
       },

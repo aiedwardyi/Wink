@@ -871,13 +871,22 @@ function foldToolRuns(units: ReplayUnit[], includeSpeakers: boolean): ReplayUnit
     if (!run.length) return;
     const counts = new Map<string, number>();
     const failed = new Map<string, number>();
+    const delegated = new Map<string, ReplayUnit[]>();
     for (const unit of run) {
       const name = unit.chip!.name.replace(/^mcp__.+?__/, "");
+      if (unit.chip!.delegation) {
+        const calls = delegated.get(name) ?? [];
+        calls.push(unit);
+        delegated.set(name, calls);
+      }
       counts.set(name, (counts.get(name) ?? 0) + 1);
       if (!unit.chip!.ok) failed.set(name, (failed.get(name) ?? 0) + 1);
     }
     const list = (tally: Map<string, number>) =>
-      [...tally].sort((a, b) => b[1] - a[1]).map(([name, count]) => `${name} ${count}${tally === counts ? delegationRollup(run, name) : ""}`).join(", ");
+      [...tally].sort((a, b) => b[1] - a[1]).map(([name, count]) => {
+        const calls = tally === counts && delegated.get(name);
+        return `${name} ${count}${calls ? delegationRollup(calls, name) : ""}`;
+      }).join(", ");
     const tool = `[${run.length} tool call${run.length === 1 ? "" : "s"}: ${list(counts)}${failed.size ? `; failed: ${list(failed)}` : ""}]`;
     const { chip, ...last } = run.at(-1)!;
     folded.push({ ...last, text: redactSecretsInText(includeSpeakers ? `${chip!.speaker}: ${tool}` : tool) });

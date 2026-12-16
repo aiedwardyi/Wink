@@ -19,7 +19,7 @@
 // that lookup is unaffected.
 import { build } from "esbuild";
 import { execFile } from "node:child_process";
-import { copyFileSync, readdirSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -44,6 +44,7 @@ const ENTRY_POINTS = [
   "thread-sync-v2-worker.ts",
   "backup-worker.ts",
   "boot-reads-worker.ts",
+  "history-worker.ts",
   "cold-thread-worker.ts",
   "web-read-pdf-worker.ts",
   "computer-proxy.ts",
@@ -93,8 +94,6 @@ await build({
 });
 
 const dist = join(root, "dist-server");
-// The quick helper's PreToolUse hook is run by path (drivers/claude-fork.ts), never imported, so no bundle carries it.
-copyFileSync(join(server, "drivers", "side-hook.cjs"), join(dist, "drivers", "side-hook.cjs"));
 
 // A bundle that declares its own top-level `require` collides with the banner,
 // and that only shows when the file is parsed, so parse every file now.

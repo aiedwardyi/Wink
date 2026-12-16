@@ -3,6 +3,7 @@ import { once } from "node:events";
 import type { AddressInfo } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApp } from "./app.mjs";
+import { acceptFacts, pastedParts } from "../memory-pass.ts";
 import type { Message } from "../store.ts";
 
 // The lab uses the browser tsconfig. Load its actual queue without importing
@@ -10,7 +11,7 @@ import type { Message } from "../store.ts";
 type Send = { threadId: string; messageId: string; mode: string; text: string };
 type RunEvent = { runId: string; type: string; text: string; attemptId?: string; attemptOrdinal?: number };
 type Chat = {
-  snapshot(): { bots: [{ busy: boolean; messages: { text?: string }[] }] };
+  snapshot(): { bots: [{ busy: boolean; messages: Message[] }] };
   stop(id: string, body: object, queued: boolean, page: string): Promise<unknown>;
 };
 const sessions = new Map<string, Chat>();
@@ -31,7 +32,7 @@ vi.mock("./chat.mjs", () => ({
         async stop(target: { pending: Send[] }) { return target.pending.map(row => row.messageId); },
         async close() {},
       };
-    }, "", emit, { identity: { botId: bot.id, threadId: bot.threadId } });
+    }, "", emit, { editPrompts: true, identity: { botId: bot.id, threadId: bot.threadId } });
     chat.patch({ modelSelection: { instanceId: "codex", model: "gpt-5.5" } });
     sessions.set(bot.threadId, chat);
     return chat;
@@ -172,11 +173,11 @@ it("answers Stop at once while a second message waits for the same update, and s
   await app.close();
 });
 
-async function phone(app: ReturnType<typeof setup>["app"]) {
+async function phone(app: ReturnType<typeof setup>["app"], prefix = "/api") {
   const http = createServer((req, res) => void app.handle(req, res, new URL(req.url!, "http://localhost"), "desktop"));
   http.listen(0, "127.0.0.1");
   await once(http, "listening");
-  const base = "http://127.0.0.1:" + (http.address() as AddressInfo).port + "/api/bots/a";
+  const base = "http://127.0.0.1:" + (http.address() as AddressInfo).port + prefix + "/bots/a";
   return {
     async call(method: string, path: string, body: object = {}) {
       const res = await fetch(base + path, { method, body: JSON.stringify(body) });
@@ -185,6 +186,45 @@ async function phone(app: ReturnType<typeof setup>["app"]) {
     async close() { http.close(); await app.close(); },
   };
 }
+
+it.each(["/api", "/api/t3"])("keeps only validated paste marks on visible sends through %s", async prefix => {
+  const { call, close } = await phone(setup().app, prefix);
+  const text = "Please remember that I work night shifts";
+  const asks = (row: Message) => acceptFacts([], [{ text: row.text!, pasted: pastedParts(row) }], "");
+  try {
+    const cases = [undefined, [[0, text.length]], [[0, 15]], [[16, text.length]], [[0, text.length + 1]]];
+    for (const [index, pasted] of cases.entries()) {
+      const res = await call("POST", "/messages", { threadId: "home", sendId: "line-" + index, text, pasted });
+      expect(res.status).toBe(200);
+      finish(sent[index]);
+      const row = rows().find(message => message.id === "line-" + index)!;
+      expect(row.pasted).toEqual(index === 4 ? undefined : pasted);
+      expect(asks(row)).toHaveLength(index === 1 || index === 2 ? 0 : 1);
+    }
+  } finally { await close(); }
+});
+
+it("keeps copied text marked through queue pickup and editing a saved prompt", async () => {
+  const { call, close } = await phone(setup().app);
+  const text = "Please remember that I work night shifts";
+  try {
+    await call("POST", "/messages", { text: "first", sendId: "first" });
+    const queued = await call("POST", "/messages", { text, sendId: "later", deliver: "after", pasted: [[0, text.length]] });
+    expect(queued).toMatchObject({ queued: true });
+    finish(sent[0]);
+    finish(sent[1]);
+    const original = rows().find(row => row.id === "later")!;
+    expect(original.pasted).toEqual([[0, text.length]]);
+    const edited = await call("POST", "/messages/later/edit", { text: "Quote: " + text });
+    expect(edited.status).toBe(200);
+    finish(sent[2]);
+    const row = rows().at(-2)!;
+    expect(row.pasted).toEqual([[7, 7 + text.length]]);
+    expect(pastedParts(row)).toEqual([text]);
+    expect(acceptFacts([], [{ text: row.text!, pasted: pastedParts(row) }], "")).toEqual([]);
+    expect(original.pasted).toEqual([[0, text.length]]);
+  } finally { await close(); }
+});
 
 it("answers a repeat of a message the chat already has while the picked engine updates", async () => {
   let updating: Promise<void> | undefined;

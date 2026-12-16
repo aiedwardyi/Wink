@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import test from "node:test";
+import test, { mock } from "node:test";
 
 import { createUpdaterCoordinator, isNewerVersion } from "./updater-coordinator.mjs";
 
@@ -187,6 +187,39 @@ test("install quits for cleanup instead of racing quitAndInstall", async () => {
   assert.equal(quitCalls, 1);
   assert.equal(installCalls, 0);
   assert.equal(getState().status, "installing");
+});
+
+test("Cancel on a held install quit goes back to the downloaded update, and a retry quits again", async (t) => {
+  t.after(() => mock.timers.reset());
+  mock.timers.enable({ apis: ["setTimeout"] });
+  let quitCalls = 0;
+  const { updater, coordinator, getState } = harness({
+    quitForInstall: () => {
+      quitCalls += 1;
+    },
+  });
+  updater.emit("update-downloaded", { version: "2.0.0" });
+  await coordinator.install();
+  assert.equal(getState().status, "installing");
+
+  coordinator.keep();
+  assert.deepEqual(getState(), { status: "downloaded", version: "2.0.0" });
+  // the stalled-install timer is gone with it
+  mock.timers.tick(3 * 60_000);
+  assert.deepEqual(getState(), { status: "downloaded", version: "2.0.0" });
+  assert.equal(coordinator.reset(), true);
+  updater.emit("update-downloaded", { version: "2.0.0" });
+
+  await coordinator.install();
+  assert.equal(quitCalls, 2);
+  assert.equal(getState().status, "installing");
+});
+
+test("keep with no install under way changes nothing", () => {
+  const { updater, coordinator, states } = harness();
+  updater.emit("update-downloaded", { version: "2.0.0" });
+  coordinator.keep();
+  assert.equal(states.length, 1);
 });
 
 test("an active download state survives a later background check failure", async () => {

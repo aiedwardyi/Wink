@@ -75,7 +75,8 @@ export function T3StartScreen({ doc, bot, shown }: { doc: Document; bot: Bot; sh
           const account = tool.accountId && state.instances.find(instance => instance.instanceId === tool.accountId);
           return <ErrorRow key={row.id} botId={bot.id} botName={bot.name} signIn={tool.signIn}
             setupInstance={account || (tool.signIn || tool.setup ? engine : undefined)} bound={!!account}
-            message={tool.name.slice(6).trim()} folder={tool.folder} usageLimit={tool.usageLimit} usageWait={tool.usageWait} />;
+            receivedAt={row.at} identities={state.instances.map(instance => instance.snapshot.account)}
+            message={tool.name.slice(6).trim()} folder={tool.folder} usageProvider={tool.usageProvider} usageLimit={tool.usageLimit} usageWait={tool.usageWait} />;
         })}
         <WhatsNewSlot thread={bot.threadId} last={rows.at(-1)?.id} />
         <ChatSignIn bot={bot} />

@@ -140,6 +140,9 @@ export function screenSocket(screen, res, query, dispose) {
     res.write(":open\n\n");
     connected = true;
   };
+  function link(rows) {
+    if (connected && !ended() && rows.length) res.write(":rows " + JSON.stringify(rows) + "\n\n");
+  }
   function write(packet) {
     if (ended()) return;
     const frame = JSON.stringify(packet).replace(/\[wink:[a-f0-9-]{36}\]\\n/g, "");
@@ -198,6 +201,7 @@ export function screenSocket(screen, res, query, dispose) {
       presentPacket(packet, screen);
       if (tag === "orchestration.subscribeThread") {
         for (const value of packet.values ?? []) {
+          if (value?.kind === "snapshot" && screen.links?.size) link([...screen.links]);
           screen.saved?.prepend(value);
           const { turnItems, visibleTurnItems, messages } = value.projection ?? {};
           for (const rows of [turnItems, visibleTurnItems, messages, value.event && [value.event.payload]]) files.remember(rows);
@@ -294,5 +298,5 @@ export function screenSocket(screen, res, query, dispose) {
       console.warn("Chat page request failed", error.name);
       close();
     }
-  }, refresh, close };
+  }, refresh, close, link };
 }

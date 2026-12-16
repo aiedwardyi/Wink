@@ -7,6 +7,8 @@ import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { composeMessage, pasteAttachment } from "../src/lib/composer-attachments.ts";
+import { TurnRegistry } from "./turn-registry.ts";
+import { groupMentionTargets, groupPostChain } from "./group-mentions.ts";
 import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { SendSequencer } from "./send-idempotency.ts";
@@ -44,6 +46,59 @@ beforeEach(() => {
 
 const reply = (bot: BotRecord, text: string) =>
   store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: bot.id, name: bot.name, color: bot.color } });
+
+it("keeps a stopped sender out but lets a fresh unattended turn wake the bot once", () => {
+  const turnRegistry = new TurnRegistry();
+  const stoppedSenders = new WeakMap();
+  const sender = { botId: kai.id, threadId: kai.threadId, owner: "user" as const, depth: 0 };
+  const enqueueDrainedRoomTurn = vi.fn();
+  const post = load("routeGroupPost", { store, turnRegistry, stoppedSenders, groupPostChain, groupMentionTargets,
+    isUnattended: () => true, staleTurnEvent: () => false, ROOT_TURNS: 1, enqueueDrainedRoomTurn });
+  const mention = () => post(group, kai, { text: "@" + ray.name + " review this" }, kai.threadId);
+  turnRegistry.start("first", sender);
+  const stop = load("cancelGroupTurnOperations", { store, stoppedSenders, turnRegistry, groupTurnOperations: new Map() });
+  stop(group.id, group.threadId);
+  mention();
+  expect(enqueueDrainedRoomTurn).not.toHaveBeenCalled();
+  expect(store.messagesFor(group.threadId).at(-1)?.tool?.name).toContain("the group was stopped");
+  turnRegistry.start("second", sender);
+  mention();
+  mention();
+  expect(enqueueDrainedRoomTurn).toHaveBeenCalledExactlyOnceWith(ray.id, group.threadId, expect.objectContaining({ unattended: true, hop: 1 }));
+});
+
+it("reports a repeated handoff and a missing teammate, and permits a fresh turn to hand off again", () => {
+  const chain = { spoken: new Set<string>(), notices: new Set<string>(), depth: 0, limit: 1, readOnly: false, stopped: () => false };
+  const targets = (text: string, history = chain) => [
+    ...groupMentionTargets(store, group, group.threadId, kai.id, text, history),
+  ].map((target) => target.id);
+  expect(targets(`@${ray.name} first cut`)).toEqual([ray.id]);
+  expect(targets(`@${ray.name} same turn`)).toEqual([]);
+  expect(targets(`@${ray.name} still the same turn`)).toEqual([]);
+  store.patchGroup(group.id, { memberIds: [kai.id, ray.id] });
+  expect(targets(`@${zed.name} take a look`)).toEqual([]);
+  expect(store.messagesFor(group.threadId).map((row) => row.tool?.name)).toEqual([
+    `error: ${ray.name} wasn't asked: that handoff was already requested.`,
+    `error: ${zed.name} wasn't asked: the bot is unavailable in this group.`,
+  ]);
+  const fresh = { ...chain, spoken: new Set<string>(), notices: new Set<string>() };
+  expect(targets(`@${ray.name} second cut`, fresh)).toEqual([ray.id]);
+  expect(targets(`@${ray.name} repeat second cut`, fresh)).toEqual([]);
+  expect(store.messagesFor(group.threadId).at(-1)?.tool?.name).toBe(`error: ${ray.name} wasn't asked: that handoff was already requested.`);
+});
+
+it("reports a blocked target once when the same turn tags it in two rooms", () => {
+  const other = store.createGroup("Review", [kai.id, ray.id]);
+  const source = { botId: kai.id, threadId: kai.threadId, owner: "user" as const, depth: 0, rootId: null, nowWatch: [] };
+  for (const room of [group, other]) {
+    const history = groupPostChain(source, room);
+    expect([...groupMentionTargets(store, room, room.threadId, kai.id, `@${ray.name} review this`, {
+      ...history, depth: 0, limit: 1, readOnly: false, stopped: () => true,
+    })]).toEqual([]);
+  }
+  expect(store.messagesFor(group.threadId).at(-1)?.tool?.name).toBe(`error: ${ray.name} wasn't asked: the group was stopped.`);
+  expect(store.messagesFor(other.threadId)).toEqual([]);
+});
 
 const groupTurn = (overrides: Record<string, unknown> = {}) => {
   const groupQueues = new Map<string, Promise<void>>();

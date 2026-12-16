@@ -53,7 +53,6 @@ import { codexNeedsAstraUpdate, codexRejectedAstra } from "../../shared/codex-as
 import { CODEX_ASTRA_EFFORTS, currentModelEffort } from "../../shared/model-effort.ts";
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { codexDirect } from "./codex-direct.ts";
-import { forkCodex } from "./codex-fork.ts";
 import { augmentedPath } from "../env-path.ts";
 import { classifyError, computeBackoff, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative, finishNative } from "./native.ts";
@@ -1388,12 +1387,6 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     },
     get textModel() { return models.default; },
     textTimeoutMs: CODEX_TEXT_TIMEOUT_MS,
-    fork: (side) => {
-      const last = lastThread.get(side.threadId);
-      if (!last || !admitted || accountBlocked) return null;
-      const env = childEnv();
-      return forkCodex({ cli: config.cli, args: ["app-server", ...codexLocalProviderArgs(env, last.model), "-c", 'web_search="disabled"'], env, cwd: last.cwd, policy: turnPolicy, home: retirementHome, cursor: last.cursor }, side);
-    },
     adapter: {
       provider: DRIVER_KIND,
       capabilities: {

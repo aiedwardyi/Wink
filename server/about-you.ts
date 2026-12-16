@@ -13,10 +13,12 @@ import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { json, readBody } from "./http-helpers.ts";
 import { secretLike } from "./memory-pass.ts";
+import { hiddenFromRecall } from "./recall-row.ts";
 import { ensureWorkspace, IMPORT_FILE, MEMORY_LINE_MAX_BYTES, MEMORY_MAX_BYTES, MEMORY_MAX_LINES, workspaceDir } from "./workspace.ts";
 
 /** A bigger paste is refused whole, never trimmed. */
 export const ABOUT_YOU_MAX_PASTE = 4 * 1024 * 1024;
+const IMPORT_MAX_BYTES = 48_000;
 const TAG = / \(from ([^(),\n]+), (\d{4}-\d{2}-\d{2})\)$/;
 const SKIP = /^(?:#|```|wink memory export\b)/i;
 const SOURCE = /^(?:source|출처)\s*:\s*(.*)$/i;
@@ -276,10 +278,8 @@ export function removeAboutYouSource(source: string): void {
   }
 }
 
-// what rides in every prompt (the first lines under the memory budget) and the saved lines past it
-function readCut(raw: string) {
-  const saved = savedLines(raw);
-  const shown: string[] = [];
+// A held line beyond the old cut must still pass the lookup check.
+function memoryCut(saved: string[]): number {
   let size = 0;
   let at = 0;
   for (; at < Math.min(saved.length, MEMORY_MAX_LINES); at++) {
@@ -287,11 +287,44 @@ function readCut(raw: string) {
     const fact = clean(line);
     if (!fact) continue;
     const date = TAG.exec(line)?.[2];
-    const text = `- ${fact}${date ? ` (noted ${date})` : ""}`;
-    if ((size += bytes(text) + 1) > MEMORY_MAX_BYTES) break;
-    shown.push(text);
+    if ((size += bytes(`- ${fact}${date ? ` (noted ${date})` : ""}`) + 1) > MEMORY_MAX_BYTES) break;
   }
-  return { shown, past: saved.slice(at) };
+  return at;
+}
+
+// Divide the budget by source, passing unused space to larger sources.
+function readCut(raw: string) {
+  const saved = savedLines(raw);
+  const cut = memoryCut(saved);
+  const rows = saved.map((line, at) => {
+    const fact = clean(line);
+    const date = TAG.exec(line)?.[2];
+    const text = fact ? `- ${fact}${date ? ` (noted ${date})` : ""}` : "";
+    return { line, at, text, size: bytes(text) + 1, source: TAG.exec(line)?.[1] ?? "" };
+  }).filter(({ text }) => text);
+  const sizes = new Map<string, number>();
+  for (const { source, size } of rows) sizes.set(source, (sizes.get(source) ?? 0) + size);
+  const share = new Map<string, number>();
+  let left = IMPORT_MAX_BYTES;
+  [...sizes].sort(([, a], [, b]) => a - b).forEach(([source, size], at, all) => {
+    share.set(source, Math.min(size, Math.floor(left / (all.length - at))));
+    left -= share.get(source)!;
+  });
+  const shown: string[] = [];
+  const past: string[] = [];
+  for (const { line, at, text, size, source } of rows) {
+    const room = share.get(source)!;
+    if (size <= room && at >= cut && hiddenFromRecall(line)) past.push(line);
+    else if (size <= room) {
+      shown.push(text);
+      share.set(source, room - size);
+    } else {
+      past.push(line);
+      // once one line of a source is past the cut, so are the rest of it
+      share.set(source, -1);
+    }
+  }
+  return { shown, past };
 }
 
 function readOrEmpty(path = aboutYouFile()): string {

@@ -8,7 +8,7 @@ import { retryingBusy, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import type { ThreadId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, clippedAskTitle, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { ASK_LIMITS, ASK_UPDATE_STATUSES, askKeySchema, askPartSchema, clippedAskTitle, isOpenAsk, lastAskIdOf, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 export const TASK_STATE_DIR = join(DATA_DIR, "task-state");
 export const TASK_STATE_MAX_BYTES = 16_384;
@@ -180,6 +180,12 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
     };
     if (item.key) kept.key = item.key;
     if (item.matchKey) kept.matchKey = item.matchKey;
+    const parts = item.parts?.flatMap((part) => {
+      const words = clean(part.ask, ASK_LIMITS.ask);
+      const partRef = part.ref ? clean(part.ref, ASK_LIMITS.ref) : "";
+      return words ? [{ ask: words, status: part.status, ...(partRef ? { ref: partRef } : {}), ...(part.until !== undefined ? { until: Math.max(0, Math.trunc(part.until)) } : {}), changedAt: Math.max(0, Math.trunc(part.changedAt)) }] : [];
+    });
+    if (parts?.length) kept.parts = parts;
     return [kept];
   });
   if (asks?.length) normalized.asks = asks;
@@ -219,7 +225,9 @@ const stagedPath = (path: string): string => `${path}.staged`;
 
 // Older builds reject unknown ask fields, so promise kinds and full-word keys live beside the packet.
 const marksPath = (path: string): string => path.replace(/\.json$/, ".promises.json");
+const partsPath = (path: string) => path.replace(/\.json$/, ".parts.json");
 const marksSchema = z.record(z.string(), z.union([
+  z.object({ at: z.number(), parts: z.array(askPartSchema) }).strict().transform((mark) => ({ ...mark, key: undefined, promise: undefined })),
   z.number().transform((at) => ({ at, promise: true as const, key: undefined })),
   z.object({ at: z.number(), key: askKeySchema, promise: z.literal(true).optional() }).strict(),
 ]));
@@ -234,13 +242,23 @@ function marksOf(asks: readonly TaskAsk[] | undefined): z.input<typeof marksSche
   const marks: z.input<typeof marksSchema> = {};
   for (const ask of asks ?? []) {
     if (ask.kind === "promise" || ask.key) marks[ask.id] = markOf(ask);
+    if (ask.parts?.length) marks[`parts:${ask.id}`] = { at: ask.at, parts: ask.parts };
     if (ask.matchKey) marks[matchSlot(ask)] = { at: ask.at, key: ask.matchKey };
   }
   return marks;
 }
 
 function readMarks(path: string): PromiseMarks {
-  const text = fileText(marksPath(path)) ?? "{}";
+  // Version part changes with the packet, keeping the promise file readable by older builds.
+  const marks = readSlots(marksPath(path));
+  for (const [slot, mark] of Object.entries(readSlots(partsPath(path)))) {
+    marks[slot.replace(/A\d+$/, "parts:$&")] = mark;
+  }
+  return marks;
+}
+
+function readSlots(path: string): PromiseMarks {
+  const text = fileText(path) ?? "{}";
   try {
     const parsed = marksSchema.safeParse(JSON.parse(text));
     return parsed.success ? parsed.data : {};
@@ -255,10 +273,12 @@ function marked(packet: TaskResumePacket, marks: PromiseMarks): TaskResumePacket
     const mark = (slot: string) => marks[slot]?.at === ask.at ? marks[slot] : undefined;
     const found = mark(ask.id);
     const matchKey = mark(matchSlot(ask))?.key;
-    if (!found && !matchKey) return ask;
+    const owned = mark(`parts:${ask.id}`);
+    if (!found && !matchKey && !owned) return ask;
     const filed = { ...ask };
     if (found?.promise && !filed.kind) filed.kind = "promise";
     if (found?.key) filed.key = found.key;
+    if (owned && "parts" in owned) filed.parts = owned.parts;
     if (matchKey) filed.matchKey = matchKey;
     return filed;
   }) };
@@ -314,11 +334,22 @@ function prepareMarks(path: string, raw: string, saved: TaskResumePacket, stagin
 }
 
 function setMarks(path: string, marks: z.input<typeof marksSchema>): void {
+  const parts: typeof marks = {};
+  const promises: typeof marks = {};
+  for (const [slot, mark] of Object.entries(marks)) {
+    if (typeof mark !== "number" && "parts" in mark) parts[slot.replace("parts:", "")] = mark;
+    else promises[slot] = mark;
+  }
+  setSlots(marksPath(path), promises);
+  setSlots(partsPath(path), parts);
+}
+
+function setSlots(file: string, marks: z.input<typeof marksSchema>): void {
   const text = Object.keys(marks).length ? JSON.stringify(marks) : "";
   if (Buffer.byteLength(text, "utf8") > TASK_STATE_READ_MAX_BYTES) throw new Error("task marks exceed the read limit");
-  if ((fileText(marksPath(path)) ?? "") === text) return;
-  if (text) writeFileAtomic(marksPath(path), text, { mode: 0o600 });
-  else rmSync(marksPath(path), { force: true });
+  if ((fileText(file) ?? "") === text) return;
+  if (text) writeFileAtomic(file, text, { mode: 0o600 });
+  else rmSync(file, { force: true });
 }
 
 function sealed(packet: TaskResumePacket, dir: string): { path: string; serialized: string; saved: TaskResumePacket } {
@@ -327,11 +358,12 @@ function sealed(packet: TaskResumePacket, dir: string): { path: string; serializ
   const path = taskStatePath(normalized.threadId, dir);
   const marks = marksOf(normalized.asks);
   const asks = normalized.asks?.map((ask) => {
-    if (ask.kind !== "promise" && !ask.key && !ask.matchKey) return ask;
+    if (ask.kind !== "promise" && !ask.key && !ask.matchKey && !ask.parts) return ask;
     const plain = { ...ask };
     if (plain.kind === "promise") delete plain.kind;
     delete plain.key;
     delete plain.matchKey;
+    delete plain.parts;
     return plain;
   });
   const serialized = serializeBounded(asks ? { ...normalized, asks } : normalized);
@@ -454,6 +486,7 @@ export function deleteTaskResumePacket(
   const staged = existsSync(stagedPath(path));
   rmSync(stagedPath(path), { force: true });
   rmSync(marksPath(path), { force: true });
+  rmSync(partsPath(path), { force: true });
   if (!existsSync(path)) return staged;
   const status = lstatSync(path);
   if (!status.isFile() || status.isSymbolicLink()) return staged;

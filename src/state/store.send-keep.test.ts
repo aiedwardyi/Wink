@@ -112,6 +112,30 @@ const sends = [
 ] as const;
 
 for (const send of sends) {
+  it(`waits for the link and the earlier ${send.name} receipt across a reload`, async () => {
+    const offline = await page(never);
+    await offline.act(async () => offline.store().dispatch({ type: "connected", value: true }));
+    await offline.act(async () => offline.store().dispatch({ type: "connected", value: false }));
+    await offline.act(async () => {
+      offline.store().dispatch(send.action);
+      offline.store().dispatch({ ...send.action, sendId: "s2", text: "again" });
+    });
+    expect(offline.posts).toHaveLength(0);
+    let answer!: (response: Response) => void;
+    const first = new Promise<Response>(resolve => { answer = resolve; });
+    const back = await page(post => post.body.sendId === "s1" ? first : receipt(send.threadId)());
+    expect(back.store().state.acceptedSends[send.threadId]?.map(row => row.kind)).toEqual(["sends-next", "sends-next"]);
+    expect(back.posts).toHaveLength(0);
+    await back.act(async () => back.store().dispatch({ type: "connected", value: true }));
+    await back.act(async () => back.store().dispatch({ type: "connected", value: false }));
+    await back.act(async () => back.store().dispatch({ type: "connected", value: true }));
+    expect(back.posts.map(post => post.body.sendId)).toEqual(["s1"]);
+    await back.act(async () => answer(await receipt(send.threadId)()));
+    await back.settle();
+    expect(back.posts.map(post => post.body.sendId)).toEqual(["s1", "s2"]);
+    expect(waiting()).toHaveLength(0);
+  });
+
   it(`sends a ${send.name} message again once, with its sendId, when the page died before the PC answered`, async () => {
     const lost = await page(never);
     await lost.act(async () => lost.store().dispatch({ ...send.action, onError: vi.fn() } as never));

@@ -168,6 +168,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
   }
   return {
     get closed() { return !runtime || runtime.closed; },
+    accepted: scope => binding?.receipts.accepted(scope) ?? new Map(),
     waitForProject() {
       if (runtime && current().cwd !== cwd && snapshot().busy) return (settled ??= Promise.withResolvers()).promise;
     },

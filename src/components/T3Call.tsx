@@ -1,42 +1,12 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Phone } from "lucide-react";
-import { visibleMessages, type Bot } from "@/state/store";
+import type { Bot } from "@/state/store";
 import { CallStart, useCallControls } from "./CallControls";
+import "./T3Call.css";
 
 type Props = { bot: Bot; doc: Document; hidden: boolean; blocked?: boolean };
 const editor = '[data-testid="composer-editor"]';
 
-// Timeline rows are virtualized. Match the saved ID or the engine receipt,
-// never the words (the same question can be typed and spoken).
-function CallMarks({ bot, doc }: Pick<Props, "bot" | "doc">) {
-  const messages = visibleMessages(bot);
-  const [rows, setRows] = useState<HTMLElement[]>([]);
-  useLayoutEffect(() => {
-    const ids = new Set<string>();
-    for (const { id, call } of messages) {
-      if (!call) continue;
-      ids.add("saved-" + id);
-      if (call.messageId) ids.add(call.messageId);
-    }
-    const update = () => {
-      const next = Array.from(doc.querySelectorAll<HTMLElement>("[data-message-role][data-message-id]"))
-        .filter(row => ids.has(row.dataset.messageId!));
-      setRows(old => old.length === next.length && old.every((row, i) => row === next[i]) ? old : next);
-    };
-    update();
-    if (!ids.size) return;
-    const observer = new MutationObserver(update);
-    observer.observe(doc.body, { childList: true, subtree: true, attributeFilter: ["data-message-id"] });
-    return () => observer.disconnect();
-  }, [doc, messages]);
-  return rows.map(row => createPortal(<Phone data-wink-call-mark="" size={12} aria-hidden
-    style={{ color: "var(--muted-foreground)", pointerEvents: "none", marginTop: -16, marginLeft: row.dataset.messageRole === "user" ? "auto" : 0 }} />,
-    row, row.dataset.messageId));
-}
-
-// Only the spacer lives inside the frame. Menus, dialogs and End stay in the
-// same document as the call host, even when the page replaces its composer.
+// Only spacers live inside the frame. The call and its controls outlive the page's composer.
 export function T3Call({ bot, doc, hidden, blocked }: Props) {
   const [present, setPresent] = useState(false);
   const { bar, composer, on } = useCallControls(bot, hidden || !present);
@@ -51,39 +21,48 @@ export function T3Call({ bot, doc, hidden, blocked }: Props) {
     const slot = doc.createElement("div");
     slot.dataset.winkCallSlot = "";
     slot.style.flex = "none";
+    slot.style.height = "32px";
+    const notes = doc.createElement("div");
     const layout = () => {
       const surface = doc.querySelector<HTMLElement>("[data-chat-composer-main-surface]");
-      const actions = surface?.querySelector<HTMLElement>('[data-chat-composer-actions="right"]')
-        ?? surface?.querySelector("[data-chat-composer-transition-prompt]")?.parentElement;
+      const footer = surface?.querySelector<HTMLElement>('[data-chat-composer-actions="right"]');
+      const actions = footer ?? surface?.querySelector("[data-chat-composer-transition-prompt]")?.parentElement;
       const field = surface?.querySelector<HTMLElement>(editor);
       const draft = field?.tagName === "TEXTAREA" ? (field as HTMLTextAreaElement).value : field?.textContent;
-      const show = on || (available && !!actions && !draft?.trim() &&
-        !surface?.querySelector("[data-chat-composer-mobile-pending-actions]"));
+      const pending = surface?.querySelector("[data-chat-composer-mobile-pending-actions]");
+      const reserve = (on || available) && actions && !pending && !draft?.trim();
       setPresent(!!surface);
-      if (!surface || !show) {
-        slot.remove();
-        buttons.hidden = true;
-        if (!surface) return;
-      } else {
-        buttons.hidden = false;
-        if (on) {
-          if (slot.parentNode !== surface) surface.prepend(slot);
-          slot.style.height = buttons.offsetHeight + "px";
-        } else {
-          if (slot.parentNode !== actions) actions!.append(slot);
-          slot.style.width = buttons.offsetWidth + "px";
-          slot.style.height = "32px";
-        }
-      }
+      buttons.hidden = !surface || !(on || reserve);
+      if (reserve) {
+        if (slot.parentNode !== actions) actions.append(slot);
+        if (!on) slot.style.width = buttons.offsetWidth + "px";
+      } else slot.remove();
+      if (!surface) return;
+      const form = surface.closest("form");
+      const inline = on && footer && !pending;
+      buttons.toggleAttribute("data-call-inline", !!inline);
+      if (form && box.offsetHeight) {
+        if (form.firstChild !== notes) form.prepend(notes);
+        notes.style.height = box.offsetHeight + "px";
+      } else notes.remove();
       const bounds = surface.getBoundingClientRect();
-      // The call's notice goes above the usage line and anything else on the box.
-      const top = (surface.closest("form") ?? surface).getBoundingClientRect().top;
+      const top = notes.isConnected ? notes.getBoundingClientRect().top : (form ?? surface).getBoundingClientRect().top - box.offsetHeight;
       const anchor = slot.getBoundingClientRect();
       box.style.left = bounds.left + "px";
       box.style.width = bounds.width + "px";
       box.style.top = top + "px";
-      buttons.style.left = anchor.left - bounds.left + "px";
-      buttons.style.top = anchor.top - top + "px";
+      if (!on) {
+        buttons.style.left = anchor.left - bounds.left + "px";
+        buttons.style.top = anchor.top - top + "px";
+      } else if (inline) {
+        const area = footer.getBoundingClientRect();
+        const send = (footer.querySelector('button[type="submit"]') ?? slot.previousElementSibling)?.getBoundingClientRect();
+        const right = reserve ? anchor.right : send ? send.left - 8 : area.right;
+        buttons.style.setProperty("--call-left", area.left - bounds.left + "px");
+        buttons.style.setProperty("--call-right", bounds.right - right + "px");
+        buttons.style.setProperty("--call-center", area.top + area.height / 2 - top + "px");
+        buttons.style.setProperty("--call-send", reserve && send ? anchor.left - send.left + 4 + "px" : "0px");
+      }
     };
     const resize = new ResizeObserver(layout);
     // A streaming reply changes the page with every word. Only the message box moves the buttons.
@@ -93,6 +72,7 @@ export function T3Call({ bot, doc, hidden, blocked }: Props) {
       if (surface?.isConnected) return;
       typing.disconnect();
       resize.disconnect();
+      resize.observe(box);
       resize.observe(buttons);
       resize.observe(doc.documentElement);
       surface = doc.querySelector("[data-chat-composer-main-surface]");
@@ -114,6 +94,7 @@ export function T3Call({ bot, doc, hidden, blocked }: Props) {
       typing.disconnect();
       resize.disconnect();
       slot.remove();
+      notes.remove();
     };
   }, [doc, on, available]);
 
@@ -123,15 +104,12 @@ export function T3Call({ bot, doc, hidden, blocked }: Props) {
   }, [doc, hidden, blocked, on]);
 
   return <div className="pointer-events-none relative z-10 col-start-1 row-start-3 min-h-0">
-    <CallMarks bot={bot} doc={doc} />
-    <div ref={dock} className="absolute">
-      <div className="pointer-events-auto absolute inset-x-0 bottom-full rounded-t-xl bg-app">{bar}</div>
+    <div ref={dock} className="absolute rounded-t-xl bg-app">
+      <div className="pointer-events-auto">{bar}</div>
       <div ref={row} onMouseDown={event => {
         // Returning focus to the frame blurs the window and dismisses the menu.
         if (event.target instanceof Element && event.target.closest("[data-call-tap]")) event.preventDefault();
-      }} className={"pointer-events-auto absolute " + (on
-        ? "grid w-full grid-cols-[0_minmax(0,1fr)] px-2 py-1"
-        : "flex items-center gap-1")}>
+      }} className={on ? "px-3 [&_button]:pointer-events-auto" : "pointer-events-auto absolute flex items-center gap-1"}>
         {on ? composer.call?.({ closing: false }) : start}
       </div>
     </div>

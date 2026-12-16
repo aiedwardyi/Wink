@@ -42,7 +42,7 @@ ClaudeDriver.create = async (input) => {
     write({ kind: "sendTurn", instance: id, input: { ...turn, trace: undefined } });
     return sendTurn(turn);
   };
-  for (const name of ["generateText", "reviewPermission", "fork"] as const) {
+  for (const name of ["generateText", "reviewPermission"] as const) {
     const helper = instance[name] as ((...args: unknown[]) => unknown) | undefined;
     if (!helper) continue;
     (instance as unknown as Record<string, unknown>)[name] = (...args: unknown[]) => {

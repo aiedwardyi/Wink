@@ -879,7 +879,14 @@ export function SettingsPanel({
               </div>
 
               <BotAlarms
+                key={bot.id}
                 routines={state.routines.filter((each) => each.botId === bot.id)}
+                onCreate={async input => {
+                  const { routine } = await api("/api/routines", {
+                    method: "POST", body: JSON.stringify({ ...input, botId: bot.id }),
+                  });
+                  dispatch({ type: "routinePatched", routine });
+                }}
                 onDelete={(routineId) =>
                   api(`/api/routines/${routineId}`, { method: "DELETE" })
                     .then(() => dispatch({ type: "routineDeleted", routineId }))

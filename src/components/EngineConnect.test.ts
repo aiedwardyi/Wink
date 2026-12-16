@@ -127,7 +127,7 @@ describe("first engine connection", () => {
       expect(commands.textContent).not.toContain("install-claude");
       expect(commands.textContent).toContain("install-codex");
       await press(first);
-      expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("codex");
+      expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("codex", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     });
 
     it("features installed Grok ahead of detected Claude on macOS 12", async () => {
@@ -162,7 +162,7 @@ describe("first engine connection", () => {
       const first = host.querySelector("[data-engine-connect]")!;
       expect(first.getAttribute("data-engine-connect")).toBe("claude");
       await press(first);
-      expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+      expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     });
   });
 
@@ -267,7 +267,7 @@ describe("first engine connection", () => {
     expect(row.querySelector("button")?.textContent).toBe("ClaudeInstall");
     expect(row.hasAttribute("data-onboarding-ready")).toBe(false);
     await click("ClaudeInstall", row);
-    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
   });
 
   it("tracks engine.connect with the driver kind when Install is pressed", async () => {
@@ -349,7 +349,7 @@ describe("first engine connection", () => {
     await advance(15000);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await click("ClaudeInstall");
-    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(host.textContent).toContain("Open Again");
     expect(host.textContent).toContain("Finish in the window that opened.");
     await advance(4999);
@@ -465,7 +465,7 @@ describe("first engine connection", () => {
     const row = host.querySelector(`[data-engine-connect="${id}"]`)!;
     expect(row).not.toBeNull();
     await press(row);
-    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith(id);
+    expect(window.ogb!.openEngineInstall).toHaveBeenCalledExactlyOnceWith(id, undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
     expect(row.textContent).toContain("Finish in the window that opened.");
     instances = instances.map((instance) => instance.instanceId === id ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
     await advance(5000);

@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 
 /** The directory holding the server's runtime files: server/ in dev, the
  * extraResources copy of dist-server/ (Resources/server) in the packaged app. */
-export const SERVER_ROOT = dirname(fileURLToPath(import.meta.url));
+const SERVER_ROOT = dirname(fileURLToPath(import.meta.url));
 
 /** .ts in dev, where node strips types; the compiled sibling once packaged. */
 function resolveProxy(relative: string): string {

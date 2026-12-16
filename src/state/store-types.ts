@@ -115,6 +115,7 @@ export interface Message {
     accountId?: string;
     updateInstanceId?: string;
     folder?: string;
+    usageProvider?: string;
     usageLimit?: { resetsAt: number | null; model?: boolean };
     usageWait?: import("../../server/limit-wait-store").UsageWaitView;
   };
@@ -152,6 +153,7 @@ export interface Message {
   replyToId?: string;
   /** Stable client identity for at-most-once chat POST retries. */
   sendId?: string;
+  pasted?: Array<[number, number]>;
   /** rooms: members picked from the @ menu, so a tag shared by two names wakes the picked one. */
   mentionIds?: string[];
   /** rooms: which member said this (sender attribution). */
@@ -498,6 +500,7 @@ export interface InstanceInfo {
   /** The pending sign-in opened its browser on the PC. */
   loginOpensBrowser?: boolean;
   loginError?: string;
+  installing?: boolean;
   instanceId: string;
   driverKind: string;
   accountOf?: string;
@@ -673,6 +676,9 @@ type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
+  pictures?: { file: File; inline: boolean }[];
+  onPosted?: (retry: boolean) => void;
+  pasted?: Array<[number, number]>;
   draftId: string;
   text: string;
 }

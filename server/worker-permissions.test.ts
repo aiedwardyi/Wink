@@ -9,12 +9,14 @@ import { DATA_DIR } from "./config.ts";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { mailboxGrant, permissionGrant } from "./mailbox.ts";
-import { appendMessage, applySyncedRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead } from "./message-db.ts";
+import { appendMessage, applySyncedRows, chainLegacyRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { Store, type Message } from "./store.ts";
 import { supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
+
+const unloaded: Pick<Store, "loaded" | "chainPage"> = { loaded: () => false, chainPage: (_threadId, page, limit) => chainLegacyRows(page.messages, page.messages.length > limit ? undefined : null) };
 
 const start: Message = { id: "start", role: "user", kind: "text", at: 1, parentId: null };
 const ask: Message = {
@@ -60,7 +62,7 @@ it.each([
   closeMessageDb();
   const snapshot = read("chat");
   expect.soft(snapshot).toEqual([]);
-  const page = await chatListPage({ loaded: () => false }, "chat", 200);
+  const page = await chatListPage(unloaded, "chat", 200);
   for (const visible of [rows, page!.messages, tail.slice(-1)]) {
     expect.soft(workerRuns(visible, snapshot).filter(run => run.permission)).toEqual([]);
   }
@@ -135,7 +137,7 @@ it("keeps a delayed request closed at a cold page boundary and accepts a live re
   const rows = input.map((row, i) => ({ ...row, parentId: input[i - 1]?.id ?? null }));
   replaceThread("chat", rows, rows.at(-1)!.id);
   closeMessageDb();
-  const page = await chatListPage({ loaded: () => false }, "chat", 200);
+  const page = await chatListPage(unloaded, "chat", 200);
   const snapshot = read("chat");
   expect(snapshot).toEqual([]);
   expect(page!.messages[0]?.id).toBe(delayed.id);
@@ -172,7 +174,7 @@ it.each(["absent", "hidden", "reused", "same name"])("keeps a settled pair separ
   replaceThread("chat", rows, rows.at(-1)!.id);
   expect(workerPermissions("chat", back.id)).toEqual([]);
   closeMessageDb();
-  const page = await chatListPage({ loaded: () => false }, "chat", 200);
+  const page = await chatListPage(unloaded, "chat", 200);
   expect(page!.messages[0]!.id).toBe(check.id);
   const snapshot = read("chat");
   expect.soft(snapshot).toEqual([]);
@@ -249,7 +251,7 @@ it.each([ask, check])("closes a legacy wait across a late launch and restart ($t
   const before = workerPermissions("chat", late.id);
   expect(before.map(row => row.id)).toEqual([request.id]);
   closeMessageDb();
-  const page = await chatListPage({ loaded: () => false }, "chat", 200);
+  const page = await chatListPage(unloaded, "chat", 200);
   const after = read("chat");
   expect.soft(after).toEqual([]);
   for (const runs of [
@@ -400,7 +402,7 @@ it.each(["Check", "Build"])("keeps the other session through a cold resume of %s
   const before = read("chat");
   appendMessage("chat", resume);
   closeMessageDb();
-  const page = await chatListPage({ loaded: () => false }, "chat", 200);
+  const page = await chatListPage(unloaded, "chat", 200);
   const after = read("chat");
   expect(after.map(row => row.id)).toEqual([ask.id]);
   for (const snapshot of [before, after]) {
@@ -433,7 +435,7 @@ it.each([true, false])("keeps the permission flag off page only when the resume 
   for (let i = 0; i < 225; i++) rows.push({ ...start, id: "row" + i, at: 3 + i, parentId: rows.at(-1)!.id });
   replaceThread("chat", rows, rows.at(-1)!.id);
   closeMessageDb();
-  const page = await chatListPage({ loaded: () => false }, "chat", 200);
+  const page = await chatListPage(unloaded, "chat", 200);
   const permissions = read("chat");
   expect(permissions.map(row => row.id)).toEqual(first ? [ask.id] : []);
   expect(workerRuns(page!.messages, permissions).filter(run => run.permission)).toHaveLength(first ? 1 : 0);
@@ -445,7 +447,7 @@ it.each([199, 200, 237])("reads one open request and its quiet close on a cold p
     for (let i = 0; i < count; i++) rows.push({ ...start, at: 10 + i, id: "r" + i, parentId: rows.at(-1)!.id });
     replaceThread("chat", rows, rows.at(-1)!.id);
     closeMessageDb();
-    const page = await chatListPage({ loaded: () => false }, "chat", 200);
+    const page = await chatListPage(unloaded, "chat", 200);
     expect(page?.messages).toEqual(rows.slice(-200));
     expect(page?.hasMore).toBe(true);
     const permissions = read("chat");
@@ -648,7 +650,7 @@ it("reads thousands of hidden worker notes once while Show earlier loads page af
   try {
     let before = rows.at(-200)!.id;
     for (let press = 0; press < 5; press++) {
-      const page = await coldPageBefore({ loaded: () => false }, id, before, 1000);
+      const page = await coldPageBefore(unloaded, id, before, 1000);
       expect(page?.messages).toHaveLength(1000);
       // every request but the newest is settled, so no hidden note comes back as waiting
       expect(page!.messages.filter((row) => row.workerPermission === "open" && !row.workerPermissionSettled)).toEqual([]);

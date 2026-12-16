@@ -1,10 +1,9 @@
 // @vitest-environment happy-dom
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { act, createElement, useLayoutEffect, type ReactNode } from "react";
+import { act, createElement, useLayoutEffect } from "react";
 import { createRoot } from "react-dom/client";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { ChatBranches } from "@/lib/chat-branches";
 import { I18nProvider } from "@/lib/i18n";
 import { StoreProvider, useStore, type Bot, type Message } from "@/state/store";
 import { createHash } from "node:crypto";
@@ -129,7 +128,7 @@ type Harness = {
   patches: Pick<Bot, "pinnedMessageId">[];
   reactions: { threadId: string; messageId: string; emoji: string }[];
   flush: () => Promise<void>;
-  render: (next: Bot, extra?: { bots?: Bot[]; hidden?: boolean; branches?: { controls: ReactNode; fork: (id: string) => void } | null }) => Promise<void>;
+  render: (next: Bot, extra?: { bots?: Bot[]; hidden?: boolean }) => Promise<void>;
   unmount: () => Promise<void>;
   botState: () => Bot | undefined;
 };
@@ -151,7 +150,6 @@ async function mountFrame(options: {
   extraBots?: Bot[];
   html?: string;
   frameRect?: Partial<DOMRect>;
-  branches?: { controls: ReactNode; fork: (id: string) => void } | null;
   hidden?: boolean;
 } = {}): Promise<Harness> {
   const initialBot = options.bot ?? botWith([savedUser, savedReply, liveUser, liveReply]);
@@ -176,6 +174,7 @@ async function mountFrame(options: {
       patches.push(change);
       return Response.json({ bot: { ...initialBot, ...change } });
     }
+    if (path.includes("/calls?before=")) return Response.json([]);
     const reactMatch = /^\/api\/threads\/([^/]+)\/messages\/([^/]+)\/reactions$/.exec(path);
     if (reactMatch && init?.method === "POST") {
       const body = JSON.parse(String(init.body));
@@ -192,25 +191,24 @@ async function mountFrame(options: {
     return null;
   }
 
-  function Shell({ current, hydrated, hidden, branches }: { current: Bot; hydrated: Bot[]; hidden?: boolean; branches?: { controls: ReactNode; fork: (id: string) => void } | null }) {
+  function Shell({ current, hydrated, hidden }: { current: Bot; hydrated: Bot[]; hidden?: boolean }) {
     const { state, dispatch } = useStore();
     const live = state.bots.find((b) => b.id === current.id) ?? current;
     useLayoutEffect(() => {
       dispatch({ type: "hydrate", bots: hydrated, groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
     }, [dispatch]);
-    const content = createElement(T3Screen, { bot: live, hidden });
-    return branches ? createElement(ChatBranches.Provider, { value: branches }, content) : content;
+    return createElement(T3Screen, { bot: live, hidden });
   }
 
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
 
-  const draw = (current: Bot, hydrated = allBots, hidden = options.hidden, branches = options.branches) =>
+  const draw = (current: Bot, hydrated = allBots, hidden = options.hidden) =>
     createElement(
       I18nProvider,
       null,
-      createElement(StoreProvider, null, createElement(Shell, { current, hydrated, hidden, branches }), createElement(Probe)),
+      createElement(StoreProvider, null, createElement(Shell, { current, hydrated, hidden }), createElement(Probe)),
     );
 
   await act(async () => { root.render(draw(initialBot)); });
@@ -252,7 +250,7 @@ async function mountFrame(options: {
     botState: () => latestBots.find((b) => b.id === initialBot.id),
     render: async (next, extra) => {
       await act(async () => {
-        root.render(draw(next, extra?.bots ?? allBots, extra?.hidden ?? options.hidden, extra?.branches ?? options.branches));
+        root.render(draw(next, extra?.bots ?? allBots, extra?.hidden ?? options.hidden));
       });
     },
     unmount: async () => {
@@ -278,6 +276,12 @@ const menuItemLabels = () =>
   Array.from(document.querySelectorAll<HTMLElement>('[data-message-menu] [role="menuitem"]:not([data-menu-expand]):not([data-menu-collapse])'))
     .map((el) => el.textContent?.trim());
 
+function expectFork(messageId: string) {
+  expect(fetch).toHaveBeenCalledWith(`/api/bots/${baseBot.id}/branches`, expect.objectContaining({
+    method: "POST", body: JSON.stringify({ threadId: baseBot.threadId, action: "fork", messageId }),
+  }));
+}
+
 describe("message hover actions", () => {
   const actions = "[data-message-hover-actions]";
   const fixture = () => makeFrameHtml({ separateMeta: true, includeStreaming: true })
@@ -291,6 +295,136 @@ describe("message hover actions", () => {
     return row.querySelector<HTMLElement>(actions);
   };
   const labels = (el: HTMLElement | null) => Array.from(el?.querySelectorAll("button") ?? [], button => button.title);
+
+  it.each([
+    ["text", "Check the opening time"],
+    ["picture", '<attached-image path="C:/files/plan.png" />'],
+    ["file", '<attached-file path="C:/files/plan.txt" name="plan.txt" size="23" />'],
+  ])("quotes my %s from the menu and hover row without replacing the draft", async (_, text) => {
+    const { doc } = await mountFrame({ bot: botWith([{ ...savedUser, text }]) });
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
+    row.querySelector(".actions")!.remove();
+    const box = doc.querySelector<HTMLElement>('[data-testid="composer-editor"]')!;
+    const insertContentAt = vi.fn(() => true);
+    Object.assign(box, { editor: { commands: { insertContentAt } } });
+    await rightClick(row);
+    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Copy"]);
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-menu-reply]")!.click());
+    const bar = await enter(row);
+    expect(labels(bar)).toEqual(["Edit message", "Copy message", "Reply to message"]);
+    await act(async () => bar!.querySelector<HTMLButtonElement>("[title='Reply to message']")!.click());
+    expect(insertContentAt).toHaveBeenCalledTimes(2);
+    expect(insertContentAt).toHaveBeenCalledWith({ from: 1, to: 1 }, [{ type: "text", text: "> " +
+      (text.includes("attached-") ? text.includes("image") ? "plan.png" : "plan.txt" : text) + "\n\n" }]);
+  });
+
+  it("edits a saved prompt in place when the page has no edit button", async () => {
+    const { doc } = await mountFrame();
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
+    const edit = (await enter(row))!.querySelector<HTMLButtonElement>("[title='Edit message']");
+    expect(edit).toBeTruthy();
+    await act(async () => edit!.click());
+    expect(row.querySelector("textarea")?.value).toBe(savedUser.text);
+    const send = Array.from(row.querySelectorAll("button")).find(button => button.textContent === "Send")!;
+    await act(async () => send.click());
+    expect(fetch).toHaveBeenCalledWith(`/api/bots/${baseBot.id}/messages/u1/edit`, expect.objectContaining({
+      body: JSON.stringify({ text: savedUser.text }),
+    }));
+  });
+
+  it("offers regeneration only for the last reply with a prompt while idle", async () => {
+    const { doc } = await mountFrame();
+    const old = doc.querySelector<HTMLElement>('[data-message-id="saved-b1"]')!;
+    expect(labels(await enter(old))).not.toContain("Regenerate response");
+    const row = doc.querySelector<HTMLElement>(`[data-message-id="${liveBotDomId}"]`)!;
+    expect(labels(await enter(row))).toEqual(["More reactions", "Copy message", "Regenerate response", "Reply to message"]);
+    await act(async () => row.querySelector<HTMLButtonElement>("[title='Regenerate response']")!.click());
+    expect(fetch).toHaveBeenCalledWith(`/api/bots/${baseBot.id}/messages/${liveUser.id}/edit`, expect.objectContaining({
+      body: JSON.stringify({ text: liveUser.text }),
+    }));
+  });
+
+  it.each(["loaded", "live"])("uses the saved id for reactions, pin, jump and fork on a %s automatic reply", async when => {
+    const { doc, reactions, patches, flush } = await mountFrame();
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-b1"]')!;
+    const key = "message:provider:answer:text:0";
+    row.dataset.messageId = key;
+    if (when === "live") expect(labels(await enter(row))).not.toContain("More reactions");
+    doc.winkRows = new Map([[key, { id: savedReply.id }]]);
+    await act(async () => { doc.dispatchEvent(new Event("wink:rows")); });
+    expect(labels(await enter(row))).toContain("More reactions");
+    await rightClick(row.querySelector("code")!);
+    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Fork from here", "Copy"]);
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-menu-reaction]")!.click());
+    expect(reactions[0].messageId).toBe(savedReply.id);
+    expect(row.querySelector("[data-message-reactions]")).toBeTruthy();
+    await rightClick(row);
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-menu-pin]")!.click());
+    await flush();
+    expect(patches).toEqual([{ pinnedMessageId: savedReply.id }]);
+    row.scrollIntoView = vi.fn();
+    await act(async () => Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes(savedReply.text!))!.click());
+    expect(row.scrollIntoView).toHaveBeenCalled();
+    await rightClick(row);
+    await act(async () => Array.from(menu()!.querySelectorAll("button")).find(button => button.textContent === "Fork from here")!.click());
+    expectFork(savedReply.id);
+  });
+
+  it("treats a teammate's incoming prompt as theirs", async () => {
+    const from = { botId: "other", name: "Teammate", color: baseBot.color };
+    const { doc } = await mountFrame({ bot: botWith([{ ...savedUser, from }]) });
+    const row = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
+    expect(labels(await enter(row))).toEqual(["More reactions", "Copy message", "Reply to message"]);
+    await rightClick(row);
+    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Copy"]);
+    expect(menu()!.querySelectorAll("[data-menu-reaction]")).toHaveLength(6);
+  });
+
+  it("keeps an ambiguous peer quote copyable without reacting to its question", async () => {
+    const html = makeFrameHtml().replace('<div class="messages-timeline-scroll">', `<div class="messages-timeline-scroll">
+      <div data-timeline-row-kind="sent-message" data-timeline-row-id="ask"><div><div data-assistant-citation-source="ask">
+        <p>Second?</p><blockquote><p>ok</p></blockquote>
+      </div><button aria-label="Reply to this response"></button></div></div>`);
+    const ask: Message = { ...savedReply, id: "question", kind: "activity", text: "Second?" };
+    const write = stubClipboard();
+    const { doc } = await mountFrame({ html, bot: botWith([ask]) });
+    Object.assign(doc, { winkRows: new Map([["ask", { id: ask.id, peer: true }]]) });
+    await act(async () => { doc.dispatchEvent(new Event("wink:rows")); });
+    const quote = doc.querySelector<HTMLElement>('[data-timeline-row-id="ask"] blockquote p')!;
+    await enter(quote);
+    expect(labels(doc.querySelector(actions))).toEqual(["Copy message"]);
+    expect((await rightClick(quote)).defaultPrevented).toBe(true);
+    expect(menuItemLabels()).toEqual(["Copy"]);
+    expect(document.querySelector("[data-menu-reaction]")).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-message-menu] [role="menuitem"]')!.click());
+    expect(write).toHaveBeenCalledWith("ok");
+  });
+
+  it("keeps sent asks and quoted answers separate and leaves pictures and work alone", async () => {
+    const html = makeFrameHtml().replace('<div class="messages-timeline-scroll">', `<div class="messages-timeline-scroll">
+      <div data-timeline-row-kind="sent-message" data-timeline-row-id="ask"><div><div data-assistant-citation-source="ask">
+        <p><strong>@Teammate</strong> Which day?</p><blockquote><p>Friday</p></blockquote>
+      </div></div></div>
+      <div data-timeline-row-kind="sent-message" data-timeline-row-id="picture"><div><div data-assistant-citation-source="picture">Photo</div></div></div>
+      <div data-timeline-row-kind="work" data-timeline-row-id="step"><div>Reading</div></div>`);
+    const ask: Message = { ...savedReply, id: "question", kind: "activity", text: "Which day?" };
+    const answer: Message = { ...ask, id: "answer", text: "Friday" };
+    const { doc, reactions } = await mountFrame({ html, bot: botWith([ask, answer]) });
+    Object.assign(doc, { winkRows: new Map([["ask", { id: ask.id, peer: true, reply: answer.id }]]) });
+    await act(async () => { doc.dispatchEvent(new Event("wink:rows")); });
+    for (const [selector, message] of [["p", ask], ["blockquote p", answer]] as const) {
+      const el = doc.querySelector<HTMLElement>('[data-timeline-row-id="ask"] ' + selector)!;
+      await enter(el);
+      expect(labels(doc.querySelector(actions))).toEqual(["More reactions", "Copy message"]);
+      expect((await rightClick(el)).defaultPrevented).toBe(true);
+      expect(menuItemLabels()).toEqual(["Copy"]);
+      await act(async () => document.querySelector<HTMLButtonElement>("[data-menu-reaction]")!.click());
+      expect(reactions.at(-1)?.messageId).toBe(message.id);
+    }
+    for (const key of ["picture", "step"]) {
+      expect((await rightClick(doc.querySelector(`[data-timeline-row-id="${key}"]`)!)).defaultPrevented).toBe(false);
+    }
+  });
 
   it("tracks Reply in a late, replaced, disabled or unmounted footer without moving the pointer", async () => {
     const { doc } = await mountFrame({ html: fixture() });
@@ -330,14 +464,14 @@ describe("message hover actions", () => {
     expect(rail?.querySelectorAll('svg[width="14"][height="14"]')).toHaveLength(3);
     expect(rail?.querySelector("button:first-child svg, [data-reaction-bar] svg")?.classList.contains("lucide-smile-plus")).toBe(true);
     expect(rail?.querySelector(".lucide-message-square-reply")).toBeTruthy();
-    expect(labels(await enter(user))).toEqual(["Edit message", "Copy message"]);
+    expect(labels(await enter(user))).toEqual(["Edit message", "Copy message", "Reply to message"]);
     expect(labels(rail)).toEqual(["More reactions", "Copy message", "Reply to message"]);
   });
 
   it("waits until the bot is idle before offering Edit", async () => {
     const { doc } = await mountFrame({ html: fixture(), bot: botWith([savedUser, savedReply], { busy: true }) });
     const user = doc.querySelector<HTMLElement>('[data-message-id="saved-u1"]')!;
-    expect(labels(await enter(user))).toEqual(["Copy message"]);
+    expect(labels(await enter(user))).toEqual(["Copy message", "Reply to message"]);
   });
 
   it("copies only the requested text, calls the page edit and separate reply, and persists the chosen mark", async () => {
@@ -534,11 +668,9 @@ describe("message hover actions", () => {
 });
 
 describe("Acceptance 1: right click on messages opens Wink MessageMenu with matching rows", () => {
-  it("opens bot and user menus at the pointer with the exact working rows and optional Branch", async () => {
-    const fork = vi.fn();
+  it("opens bot and user menus at the pointer with the exact working rows", async () => {
     const { doc } = await mountFrame({
       frameRect: { x: 260, y: 60, width: 900, height: 700 },
-      branches: { controls: null, fork },
       html: makeFrameHtml({ includeStreaming: true }),
     });
 
@@ -557,16 +689,16 @@ describe("Acceptance 1: right click on messages opens Wink MessageMenu with matc
     const forkBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-message-menu] [role="menuitem"]'))
       .find((b) => b.textContent?.trim() === "Fork from here")!;
     await act(async () => { forkBtn.click(); });
-    expect(fork).toHaveBeenCalledWith("b1");
+    expectFork("b1");
     expect(menu()).toBeNull();
 
-    // User message (saved): Pin and Copy only (no reactions, no Reply because chat page has no user-message reply)
+    // My own message can be quoted too.
     const userText = doc.querySelector('[data-message-id="saved-u1"] p')!;
     const userEvent = await rightClick(userText, 50, 40);
     expect(userEvent.defaultPrevented).toBe(true);
     expect(menu()).not.toBeNull();
     expect(document.querySelectorAll("[data-menu-reaction]")).toHaveLength(0);
-    expect(menuItemLabels()).toEqual(["Pin message", "Copy"]);
+    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Copy"]);
 
     // Streaming unsaved bot message: only Copy (no Pin, no Reply, no Reactions that would do nothing)
     const streamingText = doc.querySelector('[data-message-id="streaming-1"] p')!;
@@ -648,7 +780,7 @@ describe("Acceptance 3: phone long press, ContextMenu key, and Shift+F10", () =>
     await act(async () => { vi.advanceTimersByTime(1); });
     expect(menu()).not.toBeNull();
     expect(menu()!.style.top).toBe("170px");
-    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
+    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Fork from here", "Copy", "Select text"]);
 
     const lift = await fireTouch("touchend", p);
     expect(lift.defaultPrevented).toBe(true);
@@ -967,6 +1099,27 @@ describe("Acceptance 6: frame offset, zoom (100%, 125%, 150%), and clamping at a
   });
 
   const PLAYWRIGHT = process.env.PLAYWRIGHT;
+  it.skipIf(!PLAYWRIGHT)("draws a keyboard ring but no pointer outline on the frame message", async () => {
+    const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+    const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(`<style>:focus { outline: 2px solid blue }</style>
+        <div data-message-role="assistant" data-message-id="test" tabindex="-1">
+          <div data-workspace-keyboard-focus tabindex="0">Message</div>
+        </div>`);
+      await page.addStyleTag({ content: readFileSync("src/components/ChatFrameMenu.css", "utf8") });
+      const body = page.locator("[data-workspace-keyboard-focus]");
+      const outline = () => body.evaluate((el: HTMLElement) => getComputedStyle(el).outlineStyle);
+      await page.keyboard.press("Tab");
+      expect(await outline()).toBe("solid");
+      await page.keyboard.press("Tab");
+      await body.click();
+      expect(await outline()).toBe("none");
+    } finally {
+      await browser.close();
+    }
+  });
   it.skipIf(!PLAYWRIGHT)("opens under the pointer at 100%, 125% and 150% zoom and stays inside all four edges in Chromium", async () => {
     const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
     const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });

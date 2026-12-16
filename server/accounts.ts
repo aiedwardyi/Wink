@@ -64,7 +64,7 @@ export class AccountService {
   private queue: Promise<unknown> = Promise.resolve();
   private readonly file: string;
   private readonly root: string;
-  private readonly dataDir: string;
+  readonly dataDir: string;
   private readonly bases: () => InstanceConfigMap;
 
   constructor(dataDir: string, bases: () => InstanceConfigMap) {

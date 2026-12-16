@@ -4,8 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { waitForExit } from "./testing/cleanup.ts";
-import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
+import { spawnHarness as spawn, harnessFetch as fetch, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
@@ -23,7 +22,7 @@ type Json = string | number | boolean | null | Json[] | { [key: string]: Json };
 const ENGINES = {
   claude: { driver: "claudeAgent", cli: "fake-claude-cli.ts", dump: "FAKE_CLAUDE_DUMP", model: "claude-sonnet-5", env: {} },
   codex: { driver: "codex", cli: "fake-codex-app-server.ts", dump: "FAKE_CODEX_DUMP", model: "gpt-5.5", env: {} },
-  gemini: { driver: "antigravityAgent", cli: "fake-agy-cli.ts", dump: "FAKE_AGY_DUMP", model: "gemini-3-pro", env: {} },
+  gemini: { driver: "antigravityAgent", cli: "fake-agy-cli.ts", dump: "FAKE_AGY_PROMPT_LOG", model: "gemini-3-pro", env: {} },
   grok: { driver: "grokAgent", cli: "fake-acp-cli.ts", dump: "FAKE_ACP_DUMP", model: "grok-4.6", env: { FAKE_ACP_MODE: "happy" } },
   muse: { driver: "museAgent", cli: "fake-msp-cli.ts", dump: "FAKE_MSP_DUMP", model: "muse-spark", env: { META_API_KEY: "fixture-meta-key" } },
 } satisfies Record<Engine, EngineSpec>;
@@ -105,7 +104,7 @@ describe("code-fix rules on every engine", () => {
   }, 30_000);
 
   afterAll(async () => {
-    await waitForExit(child, { signal: "SIGTERM" });
+    await stopHarness(child);
     removeTestData(home);
   });
 

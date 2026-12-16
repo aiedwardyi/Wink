@@ -11,6 +11,7 @@
 export type RoutineRequestRunOn = "maus" | "cloud";
 
 export type RoutineRequestSchedule =
+  | { type: "github"; repo: string; event: "opened" | "checks" | "comment" }
   | { type: "once"; at: number }
   | { type: "interval"; minutes: number }
   | { type: "daily"; time: string; weekdays: number[] };

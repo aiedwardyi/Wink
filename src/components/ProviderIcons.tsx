@@ -200,12 +200,16 @@ export function ProviderMark({ driverKind, size, className }: IconProps & { driv
   }
 }
 
-/** Logos wear their real colors: Codex stays theme ink (black or white) and Muse is Meta blue. Dial and charts keep the family accents. */
+/** Logos wear their real colors: Codex stays theme ink (black or white) and Muse is Meta blue. The dial and chart lines keep the family accents. */
 const BRAND_INK = new Map([["grok", modelFamilyAccent("grok")], ["grokAgent", modelFamilyAccent("grokAgent")], ["museAgent", "#0081fb"]]);
 
-/** ProviderMark in the real brand color, for every logo outside the dial and charts. */
+export function brandInk(driverKind: string): CSSProperties | undefined {
+  const ink = BRAND_INK.get(driverKind);
+  return ink ? { "--color-ink": ink } as CSSProperties : undefined;
+}
+
 export function ProviderBrandMark(props: IconProps & { driverKind: string }) {
-  const ink = BRAND_INK.get(props.driverKind);
-  if (!ink) return <ProviderMark {...props} />;
-  return <span data-brand-mark="" className="contents" style={{ "--color-ink": ink } as CSSProperties}><ProviderMark {...props} /></span>;
+  const style = brandInk(props.driverKind);
+  if (!style) return <ProviderMark {...props} />;
+  return <span data-brand-mark="" className="contents" style={style}><ProviderMark {...props} /></span>;
 }

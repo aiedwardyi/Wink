@@ -29,7 +29,7 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
   const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
   try {
     const page = await browser.newPage();
-    await page.setContent(`<iframe></iframe>`);
+    await page.setContent(`<iframe height="400"></iframe>`);
     await page.evaluate(() => {
       document.body.insertAdjacentHTML("afterbegin", `
         <div data-orbit-message="user"><div data-orbit-message-content class="bg-bubble-user text-ink"></div></div>
@@ -37,14 +37,17 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
         <div data-orbit-composer-frame class="bg-raised"></div>`);
       const doc = document.querySelector("iframe")!.contentDocument!;
       doc.body.innerHTML = `<div id="root" data-wink-inner>
-        <div data-message-role="user"><div style="container-type:inline-size;display:flex;flex-direction:column"><div data-user-message-bubble><div class="chat-markdown"><p>Question</p></div></div></div></div>
+        <div data-message-role="user"><div>New session</div>
+          <div style="container-type:inline-size;display:flex;flex-direction:column"><div data-user-message-bubble><div class="chat-markdown"><p>Question</p></div></div></div></div>
         <div data-message-role="assistant"><div><div data-assistant-citation-source><div class="chat-markdown"><p>Reply</p>
           <div class="chat-markdown-codeblock">
             <pre class="diffs"><code><span class="line"><span style="color:#636363">;</span></span></code></pre>
           </div>
         </div></div></div></div>
-        <div data-slot="composer-shell"><div data-chat-composer-main-surface data-orbit-composer-frame><div data-chat-composer-body>
-          <div class="grid"><div data-testid="composer-editor">Draft</div><div class="text-placeholder">Placeholder</div></div>
+        <div data-slot="composer-shell"><div data-chat-composer-main-surface data-orbit-composer-frame>
+          <div style="padding:8px 12px"><button data-chat-composer-transition-prompt>Message</button></div>
+          <div data-chat-composer-body>
+            <div class="grid"><div data-testid="composer-editor">Draft</div><div class="text-placeholder">Placeholder</div></div>
         </div></div></div>
       </div>`;
     });
@@ -66,6 +69,9 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
       const errors: string[] = [];
       for (const { id, terminal } of skins) {
         Reflect.get(window, "switchSkin")(id);
+        // The embedded page clears its root font overrides on startup.
+        doc.documentElement.style.removeProperty("--font-sans");
+        doc.documentElement.style.removeProperty("--font-mono");
         const targets = doc.querySelectorAll("[data-user-message-bubble], [data-assistant-citation-source], [data-chat-composer-main-surface]");
         const original = document.querySelectorAll("[data-orbit-message-content], [data-orbit-composer-frame]");
         for (const [i, surface] of targets.entries()) {
@@ -90,6 +96,8 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
         }
         const bubble = doc.querySelector("[data-user-message-bubble]")!;
         if (bubble.clientWidth < 60) errors.push(id + " collapsed the user message");
+        const wrapper = bubble.parentElement!;
+        if (wrapper.previousElementSibling!.clientWidth !== wrapper.clientWidth) errors.push(id + " misaligned session divider");
         if (id === "precision") {
           const face = "Atkinson Hyperlegible Next";
           if (!getComputedStyle(bubble).fontFamily.includes(face) || !Array.from(doc.fonts).some(f => f.family.includes(face))) {
@@ -98,11 +106,18 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
         }
         if (id === "messenger" && getComputedStyle(bubble).borderBottomRightRadius !== "4px") errors.push("missing Messenger tail");
         if (terminal) {
+          if (getComputedStyle(bubble).fontFamily !== getComputedStyle(document.body).fontFamily) errors.push(id + " lost terminal font");
           const shell = getComputedStyle(targets[2].parentElement!);
           if (shell.backgroundColor !== getComputedStyle(document.body).backgroundColor) errors.push(id + " see-through editor");
           const prompt = id === "paper-tape" ? '"$"' : '">"';
           if (getComputedStyle(bubble, "::before").content !== prompt ||
               getComputedStyle(targets[2], "::after").content !== prompt) errors.push(id + " missing prompt");
+          const compact = targets[2];
+          const mark = getComputedStyle(compact, "::after");
+          const hint = doc.createRange();
+          hint.selectNodeContents(compact.querySelector("button")!);
+          const end = compact.getBoundingClientRect().left + parseFloat(mark.left) + parseFloat(mark.width);
+          if (hint.getBoundingClientRect().left < end) errors.push(id + " prompt overlaps the phone hint");
         }
       }
       return errors;
@@ -131,6 +146,19 @@ it.skipIf(!playwright)("uses the chat palette and readable message and editor te
       return doc.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2) === link;
     });
     expect(linkClickable).toBe(true);
+    const divider = await page.evaluate(() => {
+      Reflect.get(window, "switchSkin")("astra");
+      const doc = document.querySelector("iframe")!.contentDocument!;
+      const row = doc.querySelector('[data-message-role="user"]')!;
+      const rule = '<span class="h-px" style="flex:1"></span>';
+      row.firstElementChild!.outerHTML = `<div style="display:flex">${rule}First → Second${rule}</div>`;
+      const widths = [...row.querySelectorAll(".h-px, [data-user-message-bubble]")].map(el => el.getBoundingClientRect().width);
+      return [...widths, row.firstElementChild!.getBoundingClientRect().width, row.getBoundingClientRect().width];
+    });
+    expect(divider[0]).toBeGreaterThan(0);
+    expect(divider[1]).toBeCloseTo(divider[0], 0);
+    expect(divider[2]).toBeGreaterThan(60);
+    expect(divider[3]).toBeCloseTo(divider[4], 0);
   } finally {
     await browser.close();
   }

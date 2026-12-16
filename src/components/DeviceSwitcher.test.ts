@@ -77,6 +77,23 @@ const tick = (ms = 1_000) => act(async () => { await vi.advanceTimersByTimeAsync
 const key = (target: Element, name: string) => target.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
 
 describe("DeviceSwitcher", () => {
+  it("opens an account PC without saving it for the next sign-in", async () => {
+    const open = setDesktop();
+    const peer = { ...device("link:b"), host: "bbbbbbbbbbbbbbbb.link.invalid", directory: true };
+    const here = device("a", { current: true });
+    const { host } = await renderView([]);
+    expect(host.querySelector("button[aria-expanded]")).toBeNull();
+    store.api.mockResolvedValue({ devices: [here, peer] });
+    await act(async () => { window.dispatchEvent(new CustomEvent("orbit-devices-change")); });
+    await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    await act(async () => click(document.querySelector('[data-device-id="link:b"]')!));
+    expect(open).toHaveBeenCalledWith(peer.host, peer.name, undefined);
+    expect(JSON.parse(localStorage.getItem("omb-devices")!)).toEqual([here]);
+    store.api.mockImplementation(() => new Promise(() => {}));
+    await act(async () => { window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: true } })); });
+    expect(host.querySelector("button[aria-expanded]")).toBeNull();
+  });
+
   it("puts each online PC's CPU and memory under its name, warm when busy", async () => {
     vi.useFakeTimers();
     setDesktop();

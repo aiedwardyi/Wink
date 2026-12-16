@@ -111,6 +111,24 @@ function cardFingerprint(card: RoutineRequestOptionCard, messageId: string): str
 }
 
 describe("RoutineRequestService", () => {
+  it.each(["opened", "checks", "comment"] as const)("confirms GitHub %s even on Auto and resumes without a clock", async event => {
+    const { service, routines, store } = harness();
+    store.autoApprove = true;
+    const source = { botId: "bot-a", threadId: "thread-a" };
+    const schedule = { type: "github", repo: "org/app", event } as const;
+    const card = await service.propose({ ...source, proposal: createProposal({ schedule }) });
+    expect(card.summary).toContain("org/app");
+    expect(card.nextRunAt).toBeNull();
+    expect(routines.listRoutines()).toHaveLength(0);
+    service.resolve({ ...source, requestId: card.requestId, behavior: "allow" });
+    const [routine] = routines.listRoutines();
+    expect(routine.schedule).toEqual(schedule);
+    routines.update(routine.id, { enabled: false });
+    const resume = await service.propose({ ...source, proposal: { action: "resume", routineId: routine.id } });
+    service.resolve({ ...source, requestId: resume.requestId, behavior: "allow" });
+    expect(routines.listRoutines()[0].enabled).toBe(true);
+  });
+
   it("confirms an interval schedule and keeps it after a restart", async () => {
     const { service, clock, options } = harness();
     const source = { botId: "bot-a", threadId: "thread-a" };

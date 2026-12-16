@@ -546,8 +546,11 @@ describe("provider switch replay", () => {
     expect(first.wire.includes("Project side-file marker")).toBe(false);
     for (const line of [dial, theme, nuance]) expect.soft(first.wire.includes(line), line).toBe(true);
     const stored = (await bot("idle")).messages.findLast((row) => row.text === commentary);
-    expect.soft(stored).toMatchObject({ text: commentary, summarized: true, replySource: "commentary" });
-    expect.soft((await bot("idle")).messages.findLast((row) => row.text === earlierReply)).toMatchObject({ restated: true, replySource: "partial_answer" });
+    expect.soft(stored).toMatchObject({ text: commentary, replySource: "commentary" });
+    expect.soft(stored?.summarized).toBeFalsy();
+    const earlier = (await bot("idle")).messages.findLast((row) => row.text === earlierReply);
+    expect.soft(earlier).toMatchObject({ replySource: "partial_answer" });
+    expect.soft(earlier?.summarized).toBeFalsy();
     const decisions: string[] = [clarification];
     for (const [index, engine] of (["claude", "codex", "claude", "codex"] as const).entries()) {
       await pick("idle", engine);

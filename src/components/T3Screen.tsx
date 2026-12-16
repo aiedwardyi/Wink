@@ -6,25 +6,32 @@ import { useI18n } from "@/lib/i18n";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { useChatPages } from "@/lib/chat-pages";
 import { shareChatStream } from "@/lib/chat-stream";
+import { chatTyping } from "@/lib/chat-typing";
+import { useReplyStyle } from "@/lib/reply-style";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
 import { needsPaidPlan } from "../../shared/model-selection";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { helperLinks } from "@/lib/helper-links";
+import type { PreviewImage } from "@/lib/media-viewer";
 import { chatScreen, mountScreen, screenReactions, setWorkSteps, stayInThread, themeScreen } from "@/lib/t3-screen";
 import { useDevicePixelRatio } from "@/lib/use-device-pixel-ratio";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useStore, visibleMessages } from "@/state/store";
 import { useChatPreview } from "@/lib/chat-preview";
 import { CallWidgetSlot } from "./CallSlots";
+import { BranchedChat } from "./BranchedChat";
 import { ChatCards } from "./ChatCards";
+import { ChatFrameCalls } from "./ChatFrameCalls";
 import { ChatFrameMenu, ChatFramePin } from "./ChatFrameMenu";
 import { ChatFrameRing } from "./ChatFrameRing";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { ChatAgenticMode, ChatUsage, ChatView } from "./ChatView";
+import { reconnecting } from "@/state/waiting-sends";
 import { ChatUnavailable } from "./HelperChat";
 import { T3StartScreen } from "./T3StartScreen";
-import { ScreenComposer } from "./ScreenComposer";
+import { ScreenComposer, takeTypedLine } from "./ScreenComposer";
+import { MediaViewer } from "./MediaViewer";
 import { ModelPicker } from "./ModelPicker";
 import { PromptBanner } from "./PromptBanner";
 import { ProviderBrandMark } from "./ProviderIcons";
@@ -75,6 +82,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   const [screen, setScreen] = useState<Awaited<ReturnType<typeof chatScreen>>>();
   const preview = useChatPreview();
   const [doc, setDoc] = useState<Document>();
+  const [video, setVideo] = useState<PreviewImage>();
+  if (!active && video) setVideo(undefined);
   const [ready, setReady] = useState(false);
   const saved = useRef<HTMLDivElement>(null);
   const resumeTyping = useRef(false);
@@ -150,7 +159,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [doc, active, bot.threadId, bot.messages, bot.workerHistory]);
 
   useLayoutEffect(() => {
-    if (doc?.defaultView) return stayInThread(doc, bot.threadId, bot.name);
+    if (doc?.defaultView) return stayInThread(doc, bot.threadId, bot.name, setVideo);
   }, [doc, bot.threadId, bot.name]);
 
   useLayoutEffect(() => {
@@ -195,7 +204,17 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (ready || failed || screen === null) loaded(bot.threadId);
   }, [bot.threadId, failed, loaded, ready, screen]);
 
-  const shown = active && ready;
+  const offline = reconnecting(state);
+  const waiting = state.acceptedSends[bot.threadId]?.some(send => send.waiting);
+  const shown = active && ready && !offline && !waiting;
+  const wasOffline = useRef(offline);
+  useEffect(() => {
+    if (doc && offline && active) takeTypedLine(doc, bot);
+  }, [doc, offline, active, bot.id, bot.threadId]);
+  useEffect(() => {
+    if (wasOffline.current && state.connected && (!screen || failed)) setRetry(n => n + 1);
+    wasOffline.current = offline;
+  }, [offline, state.connected, screen, failed]);
   useLayoutEffect(() => {
     if (!doc) return;
     doc.documentElement.inert = !shown;
@@ -206,6 +225,11 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     doc.querySelector<HTMLElement>('[data-testid="composer-editor"]')?.focus({ preventScroll: true });
   }, [doc, shown, props.hidden, props.focusComposerBlocked]);
 
+  const style = useReplyStyle();
+  useLayoutEffect(() => {
+    if (doc && shown && !props.hidden && style === "live") return chatTyping(doc);
+  }, [doc, shown, props.hidden, style]);
+
   useChatResult(shown ? doc : undefined, bot.threadId);
   const placeCursor = useEffectEvent(() => {
     if (active && !props.focusComposerBlocked) focusComposerOnActivation();
@@ -215,10 +239,10 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [shown]);
 
   // The window already has the latest messages while the engine opens the full history.
-  return <>
-    {active && !ready && <div ref={saved} className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
+  return <BranchedChat bot={bot} active={active}>
+    {active && !shown && <div ref={saved} className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
       {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
-      <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={screen === null && needsSignIn} /></div>
+      <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={!offline && screen === null && needsSignIn} /></div>
     </div>}
     {shown && <div className="col-start-1 row-start-1 min-w-0">
       <Header {...props} bot={bot} />
@@ -226,9 +250,11 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     </div>}
     {shown && !props.hidden && !preview && <CallWidgetSlot className="col-start-1 row-start-5 px-3 pb-2 md:hidden" />}
     {shown && <ChatCards key={bot.threadId} bot={bot} chatDocument={doc} />}
+    {shown && video && <MediaViewer image={video} onClose={() => setVideo(undefined)} />}
     {doc && <T3StartScreen doc={doc} bot={bot} shown={shown && !props.hidden} />}
     {doc && <ChatFrameRing doc={doc} shown={shown && !props.hidden} sendRef={sceneSend}
       sent={messages.findLast(message => message.role === "user" && message.kind === "text")?.id} />}
+    {shown && doc && screen && <ChatFrameCalls bot={bot} doc={doc} url={screen.url} />}
     {shown && doc && state.config?.features?.voiceCalls && <T3Call bot={bot} doc={doc} hidden={!!props.hidden} blocked={props.focusComposerBlocked} />}
     {/* Pages kept behind this one hold their line, so switching back moves nothing. */}
     {doc && !isTerminalSkin(skin) && <ScreenUsage doc={doc}><ChatUsage bot={bot} hidden={!shown || props.hidden} /></ScreenUsage>}
@@ -236,21 +262,24 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
       <TermStatusLine bot={bot} engine={accounts[0]} hidden={props.hidden} cwd={bot.tasks?.find(task => task.threadId === bot.threadId)?.cwd} />
     </div>}
     {doc && screen && shown && <ScreenComposer doc={doc} bot={bot} url={screen.url} />}
-    {doc && <EngineLogos doc={doc} engine={accounts[0]?.driverKind} />}
+    {shown && doc && <EngineLogos doc={doc} engine={accounts[0]?.driverKind} />}
     {shown && !props.hidden && doc && screen && <ChatFrameMenu bot={bot} doc={doc} screenThreadId={screen.threadId} />}
     {shown && doc && screen && !props.hidden && <ScreenTurnRail doc={doc} bot={bot} threadId={screen.threadId} />}
-    {/* A page keeps its own frame from leaving it, so another page needs a new frame. */}
-    {screen && !failed && <iframe key={screen.url} ref={shareChatStream} aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
-      sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
-      inert={!active} aria-hidden={!active}
-      className={`col-start-1 row-start-3 h-full w-full border-0 ${shown ? "" : "invisible"}`}
-      onLoad={event => {
-        const page = mountScreen(event.currentTarget, screen.url, screen.threadId);
-        setReady(false);
-        setDoc(page ?? undefined);
-        setFailed(page === null);
-      }} />}
-  </>;
+    {/* Only a wrapper can skip resizing a parked frame without losing its scroll position. */}
+    {screen && !failed && <div className="col-start-1 row-start-3 min-h-0 min-w-0"
+      style={{ contentVisibility: ready && !active ? "hidden" : undefined, pointerEvents: shown ? undefined : "none" }}>
+      <iframe key={screen.url} ref={shareChatStream} aria-label={bot.name} data-t3-screen={bot.id} src={screen.url}
+        sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
+        inert={!active} aria-hidden={!active}
+        className={`h-full w-full border-0 ${shown ? "" : "invisible"}`}
+        onLoad={event => {
+          const page = mountScreen(event.currentTarget, screen.url, screen.threadId);
+          setReady(false);
+          setDoc(page ?? undefined);
+          setFailed(page === null);
+        }} />
+    </div>}
+  </BranchedChat>;
 }
 
 // Claude's bot spills out of a box under 17 px, and an image cannot.
@@ -262,7 +291,15 @@ function EngineLogos({ doc, engine }: { doc: Document; engine?: string }) {
   const skin = useSkin();
   const ratio = useDevicePixelRatio();
   useLayoutEffect(() => {
-    const { style } = doc.documentElement;
+    let sheet = doc.head.querySelector<HTMLStyleElement>("style[data-engine-logos]");
+    if (!sheet) {
+      sheet = doc.createElement("style");
+      sheet.dataset.engineLogos = "";
+      sheet.textContent = `svg, [data-provider-accent-color], span:has(> [data-slot="acp-icon-fallback"]),
+        [data-timeline-row-kind="working"] {}`;
+      doc.head.append(sheet);
+    }
+    const { style } = sheet.sheet!.cssRules[0] as CSSStyleRule;
     for (const logo of logos.current!.querySelectorAll<HTMLElement>("[data-engine]")) {
       const svg = logo.querySelector("svg");
       if (!svg) continue;
@@ -270,7 +307,7 @@ function EngineLogos({ doc, engine }: { doc: Document; engine?: string }) {
       image.style.fill = getComputedStyle(svg).fill;
       style.setProperty("--logo-" + logo.dataset.engine, `url("data:image/svg+xml,${encodeURIComponent(new XMLSerializer().serializeToString(image))}")`);
     }
-    style.setProperty("--engine-logo", `var(--logo-${engine})`);
+    style.setProperty("--bot-logo", `var(--logo-${engine})`);
   }, [doc, engine, skin, ratio]);
   return <div ref={logos} hidden>
     {engine && !(engine in logoSizes) && <span data-engine={engine}><ProviderBrandMark driverKind={engine} size={16} /></span>}

@@ -471,6 +471,13 @@ describe("describeSearch", () => {
 describe("localizeServerLine", () => {
   const en: Translate = (key, vars) => translate("en", key, vars);
   const ko: Translate = (key, vars) => translate("ko", key, vars);
+  it("shows built-in room steps in plain words and leaves commands alone", () => {
+    expect(localizeServerLine("mcp__agents__no_reply_needed", en)).toBe("No reply needed");
+    expect(localizeServerLine("no_reply_needed", ko)).toBe("답장이 필요하지 않아요");
+    expect(localizeServerLine("mcp__agents__pin_goal", en)).toBe("Pin goal");
+    expect(localizeServerLine("grep no_reply_needed", en)).toBe("grep no_reply_needed");
+    expect(localizeServerLine("mcp__other__pin_goal", en)).toBe("mcp__other__pin_goal");
+  });
   const samples: [string, string][] = [
     ["Message to @Atlas", "@Atlas에게 보낸 메시지"],
     ["Message from @Atlas", "@Atlas에게서 온 메시지"],

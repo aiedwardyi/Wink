@@ -241,6 +241,16 @@ export class EngineLogin {
     return {};
   }
 
+  refused(engine: string): void {
+    if (this.disposed || this.state(engine) === "pending") return;
+    this.create(engine, `refused:${engine}`, "browser").finish("failed");
+  }
+
+  handOver(engine: string, owner: string): void {
+    const job = this.jobs.get(engine);
+    if (job?.state === "pending" && job.mode !== "sign-out") job.owner = owner;
+  }
+
   acknowledge(engine: string, authenticated: boolean): void {
     const job = this.jobs.get(engine);
     if (job?.verification) job.finish(authenticated ? "complete" : "failed");

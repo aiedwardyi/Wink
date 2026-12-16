@@ -7,6 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { SendSequencer } from "./send-idempotency.ts";
+
 import { postAskUser } from "./ask-user.ts";
 import * as atomic from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
@@ -98,6 +100,19 @@ describe("Store", () => {
     expect(reloaded?.tool).toEqual({ name: "Bash", ok: true, spoken: "running a command", summary: "echo", durationMs: 12, detail });
     expect(JSON.stringify(reloaded)).not.toContain(key);
     expect(reloaded?.tool?.detail?.output?.[0]).toContain("redacted");
+  });
+
+  it("carries paste positions only to the matching send", async () => {
+    const store = new Store(selection);
+    const { threadId } = store.createBot();
+    const sendId = "send_paste_000000000001";
+    const text = "see hello";
+    const send = (id: string) => store.appendMessage(threadId, { role: "user", kind: "text", text, sendId: id });
+    await new SendSequencer().run(sendId, text, async () => {
+      expect(send("another").pasted).toBeUndefined();
+      expect(send(sendId)).toMatchObject({ text, pasted: [[4, 9]] });
+    }, { sendId, text, pasted: [[4, 9]] });
+    expect(send(sendId).pasted).toBeUndefined();
   });
 
   it("keeps a tool verb through completion folding", async () => {

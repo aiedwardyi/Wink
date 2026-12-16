@@ -52,6 +52,7 @@ import { CREDENTIAL_BROKER, CREDENTIAL_TARGETS, customCredentialId, isBrokeredCr
 import { LIVE_VERIFY_V0, VERIFY_LIMITS, VERIFY_ROUTES, VERIFY_TOOL, VERIFY_TOOL_ENV } from "../../shared/live-verify.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
 import { intervalText } from "../routine-interval.ts";
+import { githubSchedule, githubText } from "../github-schedule.ts";
 import { recordToolSchemas } from "../turn-timing.ts";
 import { createToolCatalog, deferOptional } from "./tool-catalog.ts";
 import { WEB_READ_TOOL, webRead } from "./web-read-tool.ts";
@@ -105,23 +106,25 @@ const ROUTINE_SCHEDULE_SCHEMA = {
   properties: {
     type: {
       type: "string",
-      enum: ["once", "weekly", "daily", "interval"],
+      enum: ["once", "weekly", "daily", "interval", "github"],
     },
-    minutes: { type: "integer", minimum: 1, description: "Interval in minutes. Choose minutes or hours." },
-    hours: { type: "integer", minimum: 1, description: "Interval in hours. Choose minutes or hours." },
+    repo: { type: "string", description: "For github: owner/repository." },
+    event: { type: "string", enum: ["opened", "checks", "comment"], description: "For github: what happened on the pull request." },
+    minutes: { type: "integer", minimum: 1, description: "For interval, instead of hours." },
+    hours: { type: "integer", minimum: 1, description: "For interval, instead of minutes." },
     at: {
       type: "string",
       description:
-        "Only for type once: future RFC3339 date-time with an explicit timezone offset, for example 2026-09-01T09:00:00+05:30 or 2026-09-01T03:30:00Z.",
+        "For once: future RFC3339 date-time with an explicit offset, like 2026-09-01T09:00:00+05:30.",
     },
     time: {
       type: "string",
-      description: "For type weekly or daily: local computer time in 24-hour HH:MM format, for example 09:00.",
+      description: "For weekly or daily: local 24-hour HH:MM, like 09:00.",
     },
     weekdays: {
       type: "array",
       items: { type: "string", enum: WEEKDAYS },
-      description: "Only for type weekly: which days the routine runs, in the computer's local timezone.",
+      description: "For weekly: the days it runs, in local time.",
     },
   },
   required: ["type"],
@@ -142,7 +145,7 @@ const SHORT_WEEKDAYS = {
 
 const SUPPORTED_SCHEDULES =
   'Supported schedules: {"type":"once","at":"2026-09-01T09:00:00+05:30"} (future RFC3339 with explicit offset), ' +
-  '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, {"type":"daily","time":"09:00"}, or {"type":"interval","minutes":15}.';
+  '{"type":"weekly","time":"09:00","weekdays":["monday","friday"]}, {"type":"daily","time":"09:00"}, {"type":"interval","minutes":15}, or {"type":"github","repo":"owner/repo","event":"opened"}.';
 
 /** The outcome of coercing a model-sent schedule: the harness-dialect
  * schedule, or a message telling the model exactly what to send instead. */
@@ -167,6 +170,10 @@ function normalizeScheduleInput(args: Json): NormalizedSchedule {
   }
   if (!jsonRecord(raw)) return { error: `The schedule must be a JSON object. ${SUPPORTED_SCHEDULES}` };
   const type = typeof raw.type === "string" ? raw.type.trim().toLowerCase() : "";
+  if (type === "github") {
+    const result = githubSchedule.safeParse(raw);
+    return result.success ? { schedule: result.data } : { error: "Use owner/repository and an event of opened, checks or comment." };
+  }
   if (type === "once") {
     if (typeof raw.at !== "string" || !raw.at.trim()) {
       return { error: `A once schedule needs "at": a future RFC3339 date-time with an explicit offset, for example 2026-09-01T09:00:00+05:30.` };
@@ -352,12 +359,12 @@ const TOOLS = [
         },
         asks: {
           type: "array",
-          description: "Add new asks without an id that turn. Matching open asks merge. Update by id and status. Close with done or declined. Park with until. Omitted asks stay.",
+          description: "Add asks that turn without id. Matches merge. Join parts with +. Close each done with ref or declined, or park with until. Omitted asks stay.",
           items: {
             type: "object",
             additionalProperties: false,
             properties: {
-              id: { type: "string", minLength: 1, maxLength: 12, pattern: "\\S", description: "Wink's id for the ask, like A3. Omit to add a new one." },
+              id: { type: "string", minLength: 1, maxLength: 12, pattern: "\\S", description: "Ask A3 or part A3.1. Omit to add." },
               ask: { type: "string", minLength: 1, maxLength: 80, pattern: "\\S", description: "The ask in a few words, at most 80 characters. Needed to add one." },
               status: { type: "string", enum: ["open", "building", "waiting-for-user", "parked", "done", "declined"] },
               ref: { type: "string", maxLength: 80, pattern: "^$|\\S", description: "The PR, card or pane it points to, at most 80 characters. Empty string clears it." },
@@ -622,7 +629,7 @@ const TOOLS = [
   {
     name: "propose_routine",
     description:
-      "Schedule recurring or future work at the user's request. Use list_routines for relative dates and times. Resolve ambiguous details with the user and include an explicit RFC3339 offset for one-time schedules. Auto applies immediately. On Ask, wait for the user to confirm the card.",
+      "Schedule recurring or future work at the user's request. For pull requests use type github with repo and event. Ask which repository if unclear. Use list_routines for relative dates and times. Include an explicit RFC3339 offset for one-time schedules. Auto applies immediately except for GitHub triggers. Wait for confirmation on Ask or GitHub.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -633,7 +640,7 @@ const TOOLS = [
   {
     name: "propose_routine_action",
     description:
-      "Change a routine at the user's request. Use list_routines to get the routine id. Auto applies immediately. On Ask, wait for the user to confirm the card.",
+      "Change a routine at the user's request. Use list_routines to get the routine id. Wait for confirmation on Ask and for GitHub triggers even on Auto.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -803,7 +810,8 @@ function jsonRecord(value: unknown): value is Json {
 
 function routineRow(routine: Json): string {
   const schedule = jsonRecord(routine.schedule) ? routine.schedule : {};
-  const when = schedule.type === "interval" ? intervalText(Number(schedule.minutes)) : schedule.type === "once"
+  const github = githubSchedule.safeParse(schedule);
+  const when = github.success ? githubText(github.data) : schedule.type === "interval" ? intervalText(Number(schedule.minutes)) : schedule.type === "once"
     ? `once ${String(schedule.at ?? "")}`
     : `${String(schedule.type ?? "weekly")} ${String(schedule.time ?? "")} ${Array.isArray(schedule.weekdays) ? schedule.weekdays.join(",") : ""}`.trimEnd();
   return `- ${String(routine.id)} | ${String(routine.name)} | ${when} | ${routine.enabled ? "enabled" : "paused"} | ${String(routine.nextRunAt ?? "none")}`;

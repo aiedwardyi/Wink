@@ -172,7 +172,7 @@ describe("audit intent regressions", () => {
     if (start < 0 || end < start) throw new Error(from);
     return index.slice(start, end);
   }
-  const direct = section("const pressureNotice = turnStartedByUser", "// a rewound, Orbit-compacted");
+  const direct = section("const report = canMessage && turnStartedByUser", "// a rewound, Orbit-compacted");
   const room = section('const system = [\n    `You are ${bot.name}, a bot in the room', "// same workspace + memory");
   for (const [where, source] of [["direct", direct], ["room", room]]) {
     it(where + " keeps reporting out of the standing text", () => {

@@ -9,6 +9,7 @@ export { noteServerTime, sendClock } from "../../shared/send-clock";
 export type AcceptedSendKind = "thinking" | "sends-next";
 
 export type AcceptedSend = {
+  waiting?: boolean;
   sendId: string;
   kind: AcceptedSendKind;
   text: string;

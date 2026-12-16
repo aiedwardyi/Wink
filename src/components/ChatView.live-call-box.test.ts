@@ -172,6 +172,108 @@ async function loadCallPage(host: HTMLElement, id = atlas.id) {
 }
 
 describe("call button in the message box", () => {
+  it("keeps the send button in place while the call is live", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const doc = await loadCallPage(host);
+      const actions = doc.querySelector("[data-chat-composer-actions]")!;
+      const send = actions.querySelector("button")!;
+      const slot = () => doc.querySelector("[data-wink-call-slot]");
+      expect(send.nextElementSibling).toBe(slot());
+      await act(async () => button(host, "Call Atlas")!.click());
+      await act(async () => fakes.engines[0].events.ready());
+      expect(slot()?.parentNode).toBe(actions);
+      expect(send.nextElementSibling).toBe(slot());
+      const controls = host.querySelector("[data-call-box]")!;
+      expect(controls.closest("[data-call-inline]")).toBeTruthy();
+      await act(async () => {
+        actions.removeAttribute("data-chat-composer-actions");
+        actions.insertAdjacentHTML("afterbegin", "<button data-chat-composer-transition-prompt>Message</button>");
+      });
+      expect(controls.closest("[data-call-inline]")).toBeNull();
+      expect(send.nextElementSibling).toBe(slot());
+      await act(async () => button(host, "End")!.click());
+      expect(send.nextElementSibling).toBe(slot());
+    } finally { await unmount(); }
+  });
+
+  it("keeps a live divider at the first line and folds it at the last line on End", async () => {
+    await Promise.all([warmCallSlots(), warmCallViews()]);
+    const { host, render, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const doc = await loadCallPage(host);
+      const call = { id: "c-0123456789ab" };
+      await act(async () => button(host, "Call Atlas")!.click());
+      await act(async () => fakes.engines[0].events.ready());
+      await render({ ...atlas, messages: [
+        { id: "a", role: "user", at: 1, kind: "text", text: "Hello", call },
+        { id: "b", role: "bot", at: 2, kind: "text", text: "Hi", call: { ...call, voice: true } },
+      ] });
+      await act(async () => {
+        doc.body.insertAdjacentHTML("afterbegin", `
+          <div data-message-role="user" data-message-id="saved-a"><div>Hello</div></div>
+          <div data-message-role="assistant" data-message-id="saved-b"><div>Hi</div></div>`);
+      });
+      expect(doc.querySelectorAll("[data-wink-voice]")).toHaveLength(2);
+      expect(doc.querySelector('[data-message-id="saved-a"] [data-wink-call]')?.textContent).toContain("Call ·");
+      expect(doc.querySelector("[data-call-card]")).toBeNull();
+      await act(async () => button(host, "End")!.click());
+      expect(doc.querySelector('[data-message-id="saved-b"] [data-call-card]')).toBeTruthy();
+      expect(doc.querySelectorAll("[data-wink-call]")).toHaveLength(1);
+    } finally { await unmount(); }
+  });
+
+  it("folds spoken rows at the last line of each call, also after a page reload", async () => {
+    const { host, render, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const doc = await loadCallPage(host);
+      const messages: Bot["messages"] = [
+        { id: "a", role: "user", at: 1, kind: "text", text: "Start", call: { id: "one", ms: 65000, summary: "First summary" } },
+        { id: "b", role: "user", at: 2, kind: "text", text: "Typed" },
+        { id: "c", role: "bot", at: 3, kind: "text", text: "Answer", call: { id: "one", voice: true } },
+        { id: "d", role: "user", at: 4, kind: "text", text: "Second", call: { id: "two" } },
+      ];
+      const rows = messages.map(m => `<div data-message-role="${m.role === "bot" ? "assistant" : "user"}" data-message-id="saved-${m.id}"><div>${m.text}</div></div>`).join("");
+      await render({ ...atlas, messages });
+      for (let i = 0; i < 2; i++) {
+        await act(async () => { doc.body.innerHTML = rows + markup; });
+        const cards = doc.querySelectorAll("[data-call-card]");
+        expect(cards).toHaveLength(2);
+        expect(cards[0].textContent).toContain("Call · 1:05");
+        expect(cards[0].textContent).toContain("First summary");
+        expect(cards[0].textContent).not.toContain("Answer");
+        expect(cards[1].textContent).toContain("Second");
+        expect(doc.querySelector('[data-message-id="saved-b"]')!.compareDocumentPosition(cards[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        await act(async () => cards[0].querySelector("button")!.click());
+        expect([...cards[0].querySelectorAll("[data-mid]")].map(el => el.getAttribute("data-mid"))).toEqual(["a", "c"]);
+      }
+    } finally { await unmount(); }
+  });
+
+  it("puts the phone before the words in an order or a bot answer and clears it on row reuse", async () => {
+    const { host, render, unmount } = await mount(false, true, "gemini", T3Screen);
+    try {
+      const doc = await loadCallPage(host);
+      await render({ ...atlas, messages: [
+        { id: "a", role: "user", at: 1, kind: "text", text: "Check", call: { id: "one", order: true, messageId: "receipt" } },
+        { id: "b", role: "bot", at: 2, kind: "text", text: "Done", call: { id: "one", sameBot: true } },
+      ] });
+      await act(async () => {
+        doc.body.insertAdjacentHTML("afterbegin", `
+          <div data-message-role="user" data-message-id="receipt"><div><div data-user-message-bubble><div data-user-message-body><div>Check</div></div></div></div></div>
+          <div data-message-role="assistant" data-message-id="saved-b"><div><div data-assistant-citation-source><div class="chat-markdown"><p>Done</p></div></div></div></div>`);
+      });
+      const mark = "[data-wink-call-mark]";
+      expect(doc.querySelectorAll(mark)).toHaveLength(2);
+      for (const body of doc.querySelectorAll("[data-user-message-body], [data-assistant-citation-source]")) {
+        expect(body.querySelector(mark)?.nextSibling).toBeTruthy();
+      }
+      await act(async () => { doc.querySelector<HTMLElement>("[data-message-id]")!.dataset.messageId = "typed"; });
+      expect(doc.querySelectorAll(mark)).toHaveLength(1);
+    } finally { await unmount(); }
+  });
+
   it("hides the call launcher while the phone shows question actions", async () => {
     await Promise.all([warmCallSlots(), warmCallViews()]);
     const { host, unmount } = await mount(false, true, "gemini", T3Screen);

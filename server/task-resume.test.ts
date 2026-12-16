@@ -182,14 +182,15 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     botHasActiveTurn,
   });
   const noop = () => {};
+  const taskPacketForWrite = () => ({ flushReason: "stop" });
   const taskResumes = load("taskResumes", {
     TaskResumeScheduler: recovery.TaskResumeScheduler,
-    taskPacketForWrite: () => null,
     rootForStart,
     groupTaskResumes,
     botHasActiveTurn,
     hasQueuedSendBefore,
     store,
+    taskPacketForWrite,
     startTurn,
     resumePaneWakes: noop, cancelUsageWait: noop,
     TASK_RESUME_PROMPT: "resume",
@@ -219,7 +220,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     store, startTurn, taskResumes, queueMark, drainQueuedSends, startGroupCardContinuation,
     groupIsWorking: () => claims.size > 0 || groupTaskResumes.size > 0,
     json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
-    taskPacketForWrite: () => ({ flushReason: "stop" }),
+    taskPacketForWrite,
     isRecoveryFlushReason: () => true,
     isCompletedTaskRecord: () => false,
     resumePaneWakes: noop, cancelUsageWait: noop,

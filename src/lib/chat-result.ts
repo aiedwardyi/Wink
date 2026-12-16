@@ -44,7 +44,7 @@ export function focusChatResult(doc: Document, id: string, landed: () => void) {
   function scan() {
     for (const row of doc.querySelectorAll<HTMLElement>("[data-message-id]")) {
       const message = row.dataset.messageId!;
-      if (chatMessageId(thread, message) === id) return settled(() => land(row, message));
+      if (message === id || chatMessageId(thread, message, doc) === id) return settled(() => land(row, message));
     }
     // The page only mounts rows near the viewport, so ask its list for the others.
     const list = !page && messageList(doc);

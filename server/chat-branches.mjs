@@ -1,20 +1,23 @@
-import { createHash } from "node:crypto";
+import { nativeMessageId } from "./t3/screen-turns.mjs";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { branchChat } from "../lab/t3/chat/branches.ts";
 import { createResume } from "../lab/t3/live/resume.mjs";
 import { json, readBody } from "./http-helpers.ts";
 import { ownerChats } from "./one-mind.ts";
-import { history } from "./t3/history.ts";
+import { history, chatFolder as folder } from "./t3/history.ts";
 
 const pending = new Set();
 
-function folder(root, id) {
-  return join(root, "chats", createHash("sha256").update(id).digest("hex"));
-}
-
 function binding(dataDir, threadId, target) {
-  const root = folder(dataDir, threadId);
+  let root = folder(dataDir, threadId);
+  if (!target) {
+    const chat = history(root);
+    try {
+      const name = chat.binding()?.name;
+      if (name && /^[a-f0-9-]{36}$/.test(name)) root = join(root, name);
+    } finally { chat.close(); }
+  }
   if (target) mkdirSync(root, { recursive: true });
   const registry = createResume({ root, dataDir });
   try {
@@ -53,20 +56,22 @@ export async function chatBranch(req, res, botId, root, store, skip) {
   const index = rows.findLastIndex(row => row.role === "bot" && row.kind === "text" && !row.from &&
     !row.stopped && row.text && (messageId === undefined || messageId === row.id));
   const prompt = rows.slice(0, index).findLast(row => row.role === "user" && row.kind === "text");
-  if (index < 0 || !prompt?.sendId) return json(res, 409, { error: "Choose a completed reply in this conversation." });
+  const key = index >= 0 && chat.replyKey?.(rows[index].id);
+  if (index < 0 || (!prompt && !key)) return json(res, 409, { error: "Choose a completed reply in this conversation." });
   const point = rows[index].id;
   pending.add(botId);
   try {
     const target = merge && binding(root, parent);
     if (merge && !target) return json(res, 409, { error: "The source conversation is unavailable." });
     if (merge && task.forkedFrom.mergedThrough === point) return json(res, 200, { threadId: parent });
-    const result = await chat.branch(threadId, prompt.sendId, target || undefined);
+    const match = key ? row => row.messageId === key : prompt.sendId ?? (row => nativeMessageId(row) === point);
+    const result = await chat.branch(threadId, match, target || undefined);
     if (merge) {
       task.forkedFrom.mergedThrough = point;
       store.saveBots();
       return json(res, 200, { threadId: parent });
     }
-    const title = prompt.text.trim().replace(/\s+/g, " ").slice(0, 60);
+    const title = (prompt?.text ?? rows[index].text).trim().replace(/\s+/g, " ").slice(0, 60);
     const child = store.createTask(botId, title, false);
     binding(root, child.threadId, result);
     const copy = history(folder(root, child.threadId));

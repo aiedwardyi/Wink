@@ -456,6 +456,7 @@ describe("a teammate's line in a shared bot group", () => {
     const handoff = new Function("store", "roomResponders", "chainEdge", "ROOT_TURNS", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
+      const unattended = false;
       const isCancelled = () => false;
       return (async () => { ${chain} })();
     `));
@@ -534,6 +535,7 @@ describe("a teammate's line in a shared bot group", () => {
     const handoff = new Function("store", "roomResponders", "chainEdge", "ROOT_TURNS", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
+      const unattended = false;
       const isCancelled = () => false;
       return (async () => { ${chain}
         return true; })();
@@ -582,6 +584,7 @@ describe("a teammate's line in a shared bot group", () => {
     const handoff = new Function("store", "roomResponders", "chainEdge", "ROOT_TURNS", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
+      const unattended = false;
       const isCancelled = () => false;
       return (async () => { ${chain} })();
     `));

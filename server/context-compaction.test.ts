@@ -20,6 +20,7 @@ import {
   type SummaryCallRecord,
 } from "./context-compaction.ts";
 import { postCommsNotice } from "./comms-notice.ts";
+import * as delegations from "./delegation-context.ts";
 import { probeLocalInjects } from "./drivers/local-inject.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { PANE_WAKE_PROMPT } from "./pane-wake.ts";
@@ -2092,6 +2093,18 @@ describe("tool line folding", () => {
     if (result.status !== "ready") return;
     expect(result.transcript).toHaveLength(2);
     expect(JSON.stringify(result.transcript)).not.toContain("Bot messaging");
+  });
+
+  it("does not rescan a long tool run for every distinct filename", () => {
+    const rollup = vi.spyOn(delegations, "delegationRollup");
+    try {
+      const messages = Array.from({ length: 500 }, (_, i) => chip("m" + i, "Read: file-" + i));
+      const plan = planCompaction({ messages, contextWindow: 128_000 });
+      expect("transcript" in plan && plan.transcript[0]?.text).toContain("500 tool calls");
+      expect(rollup.mock.calls.reduce((n, [run]) => n + run.length, 0)).toBeLessThanOrEqual(messages.length);
+    } finally {
+      rollup.mockRestore();
+    }
   });
 
   it("keeps two bots' tool runs apart in a room", async () => {

@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -47,17 +47,24 @@ const roomEntries = async (roomId: string) => {
 beforeAll(async () => {
   home = createFixtureHome("omb-bot-chain-");
   mkdirSync(join(home, ".orbit"), { recursive: true });
-  const fixture = join(home, "handoff.json");
-  writeFileSync(fixture, JSON.stringify([
-    { type: "assistant", message: { id: "msg-1", content: [{ type: "text", text: "@Beta over to you" }] } },
-    { type: "result", subtype: "success", is_error: false, result: "@Beta over to you", total_cost_usd: 0 },
-  ]));
+  const script = (name: string, text: string) => {
+    const path = join(home, name);
+    writeFileSync(path, JSON.stringify([
+      { type: "assistant", message: { id: "msg-1", content: [{ type: "text", text }] } },
+      { type: "result", subtype: "success", is_error: false, result: text, total_cost_usd: 0 },
+    ]));
+    return path;
+  };
   const instance = (environment: Record<string, string>) => ({
     driver: "claudeAgent",
     environment,
     config: { cli: `"${process.execPath}" "${FAKE_CLAUDE}"`, permissionMode: "bypassPermissions" },
   });
-  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { handoff: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture }), claude: instance({}) } }));
+  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: {
+    handoff: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("handoff.json", "@Beta over to you") }), claude: instance({}),
+    poster: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("post.json", "Posted."), FAKE_CLAUDE_HOLD_DIR: home, FAKE_CLAUDE_SPAWN_LOG: join(home, "poster.log") }),
+    reviewer: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("review.json", "Reviewed.") }),
+  } }));
   child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
     cwd: ROOT,
     env: {
@@ -100,4 +107,47 @@ it("publishes one entry with no reply link for a teammate bot an answer @-mentio
   expect(answers).toHaveLength(1);
   expect(answers[0]!.replyToId).toBeUndefined();
   expect(answers[0]!.askId).toBeUndefined();
+}, 90_000);
+
+it.each([
+  { hosted: false, everyone: false },
+  { hosted: false, everyone: true },
+  { hosted: true, everyone: false },
+  { hosted: true, everyone: true },
+])("wakes a posted mention once (hosted $hosted, everyone $everyone)", async ({ hosted, everyone }) => {
+  const tag = (hosted ? "Team" : "Local") + (everyone ? "All" : "One");
+  const poster = await newBot("poster", "Writer" + tag);
+  const reviewer = await newBot("reviewer", "Editor" + tag);
+  const created = await api("POST", "/api/groups", { name: tag, memberIds: [poster, reviewer], ...(hosted && { hosted }) });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const { id } = created.body.group;
+  const path = "/api/groups/" + id;
+  const room = async () => (await api("GET", "/api/bots?messages=50")).body.groups.find((group: any) => group.id === id);
+  const log = join(home, "poster.log");
+  const spawns = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  const before = spawns().length;
+  if (everyone) expect((await api("PATCH", path, { defaultResponder: { kind: "everyone" } })).status).toBe(200);
+  const text = (everyone ? "" : "@Writer" + tag + " ") + "Check in. hold:" + tag;
+  expect((await api("POST", path + "/messages", { text })).status).toBe(202);
+  try {
+    await waitFor(async () => spawns().length > before, "the writer to start");
+    const { argv } = JSON.parse(spawns().at(-1)!) as { argv: string[] };
+    const config = JSON.parse(readFileSync(argv[argv.indexOf("--mcp-config") + 1]!, "utf8"));
+    const post = async (text: string) => {
+      const response = await fetch(BASE + "/api/internal/post-to-group", {
+        method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + config.mcpServers.agents.env.OMB_COMMS_TOKEN },
+        body: JSON.stringify({ group: tag, text }),
+      });
+      expect(response.status).toBe(200);
+    };
+    await post("Checking the copy.");
+    await post("@Editor" + tag + " review this.");
+    await post("@Editor" + tag + " review this again.");
+  } finally {
+    writeFileSync(join(home, tag), "");
+  }
+  await waitFor(async () => !(await room()).working, "the group to finish");
+  const rows = (await room()).messages;
+  expect(rows.filter((row: any) => row.from?.botId === reviewer && row.text === "Reviewed.")).toHaveLength(1);
+  expect(rows.filter((row: any) => row.tool?.name?.includes("already requested"))).toHaveLength(1);
 }, 90_000);

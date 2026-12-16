@@ -20,7 +20,14 @@ const LIFT_SHADOW = "0 8px 24px rgb(0 0 0 / .35)";
 
 /** off: why the tool has nothing yet; open: its tab is already up, so the + menu cannot add another. */
 export interface ToolRow { tool: PaneTool; off?: string; open?: boolean }
-export interface TabView { key: string; entry: PaneEntry; name: string; icon: LucideIcon }
+export interface TabView {
+  key: string;
+  entry: PaneEntry;
+  name: string;
+  icon: LucideIcon;
+  /** the file here holds text not saved yet */
+  unsaved?: string;
+}
 
 function ToolRows({ rows, onPick }: { rows: readonly ToolRow[]; onPick: (tool: PaneTool) => void }) {
   const { t } = useI18n();
@@ -311,11 +318,11 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
         const on = tab.key === active;
         return (
           <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className={rail ? "pane-rail-item" : "show-pane-tab"} onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }}>
-            <button type="button" role="tab" aria-selected={on} title={rail || typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
+            <button type="button" role="tab" aria-selected={on} title={typeof tab.entry === "string" ? tab.name : tab.unsaved ? `${tab.entry.path} - ${t("code.unsaved")}` : rail ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={rail ? 17 : 13} aria-hidden className="shrink-0" />
               <span className={rail ? "sr-only" : undefined}>{tab.name}</span>
             </button>
-            <button type="button" data-tab-close className="show-pane-tab-close" aria-label={t("show.closeTab", { name: tab.name })} title={t("show.closeTab", { name: tab.name })} onClick={() => onClose(tab, index)}><X size={rail ? 10 : 12} /></button>
+            <button type="button" data-tab-close data-unsaved={tab.unsaved && ""} className="show-pane-tab-close" aria-label={t("show.closeTab", { name: tab.name })} title={t("show.closeTab", { name: tab.name })} onClick={() => onClose(tab, index)}><X size={rail ? 10 : 12} /></button>
           </div>
         );
       })}

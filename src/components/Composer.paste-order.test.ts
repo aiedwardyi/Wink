@@ -38,13 +38,16 @@ afterEach(async () => {
 
 async function mount() {
   const sent: string[] = [];
+  const marks: unknown[] = [];
   vi.stubGlobal("EventSource", FakeEventSource);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     if (path === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [], computerControl: {} });
     if (path === "/api/instances") return Response.json({ instances: [{ instanceId: "inst", capabilities: {} }] });
     if (init?.method === "POST" && path.endsWith("/messages")) {
-      sent.push(JSON.parse(String(init.body)).text);
+      const body = JSON.parse(String(init.body));
+      sent.push(body.text);
+      marks.push(body.pasted);
       return Response.json({ ok: true, threadId: bot.threadId }, { status: 202 });
     }
     return Response.json({ error: "not in this test" }, { status: 404 });
@@ -64,6 +67,7 @@ async function mount() {
   const box = host.querySelector("textarea")!;
   return {
     sent,
+    marks,
     box,
     type: (value: string) =>
       act(async () => {
@@ -88,6 +92,66 @@ const typed = "Before: PLACEHOLDER. After: translate the above.";
 const at = typed.indexOf("PLACEHOLDER");
 
 describe("a long paste into the middle of the text", () => {
+  it("sends one pasted comma beside a CSV chip without marking its 72,000 commas", async () => {
+    const ui = await mount();
+    await ui.type("Split on ");
+    await ui.paste(",", [9, 9]);
+    await ui.type("Split on ,");
+    await ui.paste("0,1,2,3,4,5,6,7,8,9\n".repeat(8000), [10, 10]);
+    await ui.send();
+    await vi.waitFor(() => expect(ui.sent).toHaveLength(1));
+    expect(ui.sent[0]).toContain("<pasted-text");
+    expect(ui.marks[0]).toHaveLength(1);
+    expect(ui.marks[0]).toEqual([[9, 10]]);
+  });
+
+  it("moves adjacent inline pastes past a chip and leaves identical typing alone", async () => {
+    const ui = await mount();
+    await ui.type("ab ");
+    await ui.paste("a", [3, 3]);
+    await ui.type("ab a");
+    await ui.paste("b", [4, 4]);
+    await ui.type("ab ab");
+    await ui.paste(block, [2, 3]);
+    await ui.send();
+    await vi.waitFor(() => expect(ui.sent).toHaveLength(1));
+    expect(ui.sent[0]).toBe("ab\n\n" + pasted + "\n\nab");
+    const end = ui.sent[0].length;
+    expect(ui.marks[0]).toEqual([[end - 2, end]]);
+  });
+
+  it("normalizes Windows line breaks at the selection without marking a typed copy", async () => {
+    const ui = await mount();
+    await ui.type("a\nb ");
+    await ui.paste("a\r\nb", [4, 4]);
+    await ui.type("a\nb a\nb");
+    await ui.send();
+    await vi.waitFor(() => expect(ui.marks).toEqual([[[4, 7]]]));
+  });
+
+  it("marks inline text after reopening a draft and leaves a new typed copy unmarked", async () => {
+    const message = "Please remember the contract renews in March.";
+    const first = await mount();
+    await first.paste(message, [0, 0]);
+    await first.type(message);
+    await unmount!();
+    const reopened = await mount();
+    expect(reopened.box.value).toBe(message);
+    await reopened.send();
+    await vi.waitFor(() => expect(reopened.marks).toEqual([[[0, message.length]]]));
+    await reopened.type(message);
+    await reopened.send();
+    await vi.waitFor(() => expect(reopened.marks).toEqual([[[0, message.length]], undefined]));
+  });
+
+  it("keeps a paste marked after displaying its chip as text", async () => {
+    const ui = await mount();
+    await ui.paste(block, [0, 0]);
+    await ui.display();
+    await ui.send();
+    await vi.waitFor(() => expect(ui.marks).toEqual([[[0, block.length]]]));
+  });
+
   it("sends the paste where it was pasted", async () => {
     const ui = await mount();
     await ui.type(typed);

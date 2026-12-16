@@ -1,3 +1,4 @@
+import { editBounds, movePastes } from "../../shared/paste-spans";
 // composeMessage with images, the image tag round-trip through
 // splitAttachedImages, and the mime gate the composer pastes through.
 import { describe, expect, it, vi } from "vitest";
@@ -16,6 +17,8 @@ import {
   isImageFile,
   movePasteAnchors,
   pasteAttachment,
+  composeDraft,
+  fitsOneSend,
   pasteImageAttachment,
   sentAttachments,
   shrunkImagePath,
@@ -185,6 +188,29 @@ describe("splitAttachedImages", () => {
     const { display, images } = splitAttachedImages(composeMessage("", [pasteAttachment(inner)]));
     expect(display).toBe(inner);
     expect(images).toEqual([]);
+  });
+});
+
+describe("paste marks", () => {
+  it("keeps only the unedited portions and merges touching ranges", () => {
+    expect(movePastes([[1, 5]], [2, 4], -1)).toEqual([[1, 2], [3, 4]]);
+    expect(movePastes([[1, 2], [3, 4]], [2, 3], -1)).toEqual([[1, 3]]);
+    expect(movePastes([[0, 1]], editBounds("a", "aa", 2), 1)).toEqual([[0, 1]]);
+    expect(movePastes([[0, 1]], editBounds("a", "aa", 1), 1)).toEqual([[1, 2]]);
+  });
+
+  it("maps through trimming and chip boundaries in both directions", () => {
+    const input = "  abcdef  ";
+    const chips = [{ ...pasteAttachment("ab"), at: 5 }];
+    const result = composeDraft(input, chips, [[2, 8]]);
+    expect(result.pasted.map(([a, b]) => result.text.slice(a, b))).toEqual(["abc", "def"]);
+    expect(composeDraft(input, chips, result.pasted, true).pasted).toEqual([[2, 5], [5, 8]]);
+  });
+
+  it("counts the serialized ranges in the send limit", () => {
+    const text = "x".repeat(995_900);
+    expect(fitsOneSend(text)).toBe(true);
+    expect(fitsOneSend(text, [[1, 2]])).toBe(false);
   });
 });
 

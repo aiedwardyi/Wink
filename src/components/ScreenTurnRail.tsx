@@ -29,6 +29,13 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
   const [tall, setTall] = useState(false);
   const [following, setFollowing] = useState(true);
   const [latest, setLatest] = useState(false);
+  const railShown = tall || bot.hasMore;
+  useLayoutEffect(() => {
+    if (!railShown) return;
+    list.setAttribute("data-rail-bar", "");
+    return () => list.removeAttribute("data-rail-bar");
+  }, [list, railShown]);
+
   useLayoutEffect(() => {
     const doc = list.ownerDocument;
     const el = zone.current!;
@@ -73,7 +80,7 @@ function Attached({ list, bot, threadId }: Omit<Props, "doc"> & { list: HTMLDivE
   }, [list, page]);
 
   return <div ref={zone} className="pointer-events-none absolute col-start-1 row-start-3">
-    {(tall || bot.hasMore) && <TurnRail
+    {railShown && <TurnRail
       threadId={bot.threadId} messages={visibleMessages(bot)} scrollRef={scrollRef} page={page}
       following={following} enabled latestShown={latest}
       onJump={id => { list.ownerDocument.dispatchEvent(new Event("wink:jump")); page.jump(id); }}

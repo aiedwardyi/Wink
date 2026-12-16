@@ -130,6 +130,16 @@ describe("the flag", () => {
 });
 
 describe("corpus", () => {
+  it("keeps independent requests in overflow searchable across days", async () => {
+    const botId = `bot-${randomUUID()}`;
+    sideFile(botId, "auto-notes-overflow.md", [
+      '- Asked to remember: "remember cobalt invoices go north" (noted 2026-10-01)',
+      '- Asked to remember: "remember Tuesday deployments" (noted 2026-10-02)',
+    ].join("\n"));
+    const { lookup } = await lookupFor(FILLER, { botId });
+    expect(ask(lookup, botId, "cobalt invoices")[0]).toContain("go north");
+  });
+
   it("searches memory only past the load cut", async () => {
     const botId = `bot-${randomUUID()}`;
     const loaded = "- MARMALADE VOLCANO: loaded line already in the system prompt";
@@ -520,7 +530,7 @@ describe("log", () => {
 });
 
 describe("Import Memory overflow", () => {
-  const facts = Array.from({ length: 600 }, (_, i) => i === 450
+  const facts = Array.from({ length: 1_200 }, (_, i) => i === 1_050
     ? "The user's favorite tea shop is Moonbrew in Daejeon."
     : `The user visited town number ${i + 1} on a long walk.`);
   const paste = `${facts.map((fact) => `- ${fact}`).join("\n")}\nSource: ChatGPT`;

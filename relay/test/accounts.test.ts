@@ -141,7 +141,7 @@ describe("account directory", () => {
     expect(web).toMatchObject({ status: 403, body: { error: "bad-audience" } });
   });
 
-  it("lists live pcs only for a web token", async () => {
+  it("lists only the signed-in account's live PCs for web and desktop", async () => {
     const issuer = makeIssuer();
     h = await startRelay({ google: google(issuer), limits: { accountPerIpPerHour: 100 } });
     const sub = "shared-sub-200";
@@ -160,8 +160,12 @@ describe("account directory", () => {
         { label: work.label, name: "Work" },
       ].sort(byLabel),
     );
-    const desktopList = await pcs(h, desktop);
-    expect(desktopList).toMatchObject({ status: 403, body: { error: "bad-audience" } });
+    const desktopList = await pcs(h, issuer.sign(idClaims(DESKTOP, sub, 30 * 60)));
+    expect(desktopList).toMatchObject({ status: 200, body: listed.body });
+    for (const audience of [DESKTOP, WEB]) {
+      expect(await pcs(h, issuer.sign(idClaims(audience, "other")))).toMatchObject({ status: 200, body: [] });
+    }
+    expect(await pcs(h, issuer.sign(idClaims("unrelated", sub)))).toMatchObject({ status: 403, body: { error: "bad-audience" } });
     homeCtl.socket.destroy();
     workCtl.socket.destroy();
   });

@@ -5,6 +5,7 @@
 import { noteMemoryFrame, noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { forgetMemory } from "@/lib/memory-last";
 import { newChat } from "@/lib/chat-mode";
+import { reconnecting, showWaiting, useDeliverWaiting, waitForLink, type Waiting } from "./waiting-sends";
 import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
 import { activeLocale } from "@/lib/i18n";
@@ -22,7 +23,7 @@ import {
   type ReactNode,
 } from "react";
 import { sameModelSelection } from "../../shared/model-selection";
-import { isVoiceLine } from "../../shared/live-call";
+import { SAME_BOT_SEND_PREFIX, isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
 import { canAnswerCard, updateOpenRequests } from "@/lib/open-question";
 import { usageInstances, usageReport } from "./usage-instances";
@@ -1306,7 +1307,11 @@ function tracedReducer(state: AppState, action: Action): AppState {
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [state, reactDispatch] = useReducer(tracedReducer, initialState, withCachedSnapshot);
+  const [confirmed, reactDispatch] = useReducer(tracedReducer, initialState, withCachedSnapshot);
+  // Keep receiving changes behind a pending deletion. A refusal reveals the latest
+  // row in its own place, unless another window already deleted it.
+  const [deleting, setDeleting] = useState<Extract<Action, { type: "deleteBot" | "groupDeleted" }>[]>([]);
+  const state = useMemo(() => deleting.reduce(reducer, confirmed), [confirmed, deleting]);
   const rawDispatch = useCallback((action: Action) => {
     noteDispatch(action);
     reactDispatch(action);
@@ -1422,6 +1427,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   const streamTails = useRef<Record<string, string>>({});
   const liveTurns = useRef<Record<string, string>>({});
+  const sameBotReplyThreads = useRef(new Set<string>());
+  const noteCallSend = (threadId: string, row: Message) => {
+    if (row.role !== "user" || row.kind !== "text" || row.queued || row.placeholder || isVoiceLine(row)) return;
+    if (row.sendId?.startsWith(SAME_BOT_SEND_PREFIX)) sameBotReplyThreads.current.add(threadId);
+    else if (!row.steered) sameBotReplyThreads.current.delete(threadId);
+  };
   const [origins, updateOrigin] = useReducer(nextTurnOrigins, {});
   // a finished turn's origin is not the next send's; that one counts from its own dispatch
   const turnOrigin = useCallback((threadId: string) => origins[threadId]?.active ? origins[threadId].origin?.originMs : undefined, [origins]);
@@ -1437,6 +1448,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     streamTails.current = rememberStreamTail(streamTails.current, threadId, messageId);
   };
   const appendStreamRow = (threadId: string, message: Message, workerPermissions?: Message[]) => {
+    noteCallSend(threadId, message);
     const carriesStream = workerEvent(message) || message.quick?.state === "answer" ||
       (message.role === "user" && (message.steered || message.quick?.state === "asked"));
     const fromTail = carriesStream ? lastMessageIdFor(threadId) : undefined;
@@ -1533,6 +1545,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return () => botPatchQueue.dispose();
   }, [botPatchQueue]);
 
+  const [abandonedSends] = useState(unconfirmedSends);
+  const [waiting, setWaiting] = useState<Waiting[]>(() => abandonedSends.filter(row => row.send.sending.waiting));
+  const waitingRef = useRef(waiting);
+  waitingRef.current = waiting;
   const dispatch = useMemo(() => {
     const showError = errorBanner.show;
     const applySettlement = (threadId: string, cardId: string, message?: Message, answer?: Message) => {
@@ -1591,6 +1607,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             : rawAction.type === "switchTask" && rawAction.generation === undefined
               ? { ...rawAction, generation: ++taskSwitchGeneration.current }
               : rawAction;
+      if ((action.type === "send" || action.type === "sendGroup") && action.keep && !action.keep.onPosted &&
+          (reconnecting(stateRef.current) || action.keep.pictures || waitingRef.current.some(row => row.send.threadId === action.threadId)) &&
+          waitForLink(action, setWaiting)) return;
       const botBeforeUpdate =
         action.type === "updateBot"
           ? stateRef.current.bots.find((candidate) => candidate.id === action.botId)
@@ -1619,13 +1638,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (entry.kind === "thinking") cancelledSendsRef.current.add(entry.sendId);
         }
       }
-      // A queued message or a bot is still real until the server confirms deletion.
-      // All other actions keep their existing optimistic behavior.
       trackAction(action, stateRef.current);
       if (action.type === "updateBot" && (action.patch.rank || action.patch.section !== undefined)) {
         rankSaves.start("bot:" + action.botId, action.patch, botBeforeUpdate);
       }
-      if (action.type !== "cancelQueued" && action.type !== "deleteBot") rawDispatch(action);
+      if (action.type !== "cancelQueued" && action.type !== "deleteBot" && action.type !== "deleteGroup") rawDispatch(action);
       switch (action.type) {
         case "olderMessages": {
           const next = reducer(stateRef.current, action);
@@ -1684,9 +1701,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const sendId = action.sendId;
           if (!sendId) break;
           const keep = typeof threadId === "string" ? action.keep : undefined;
-          if (keep) {
+          let retry = false;
+          if (keep && !keep.onPosted) {
             keepUnconfirmedSend(keep.draftId, {
-              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, after: action.after,
+              sendId, pasted: keep.pasted, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, after: action.after,
               sending: { botId: action.botId, actedAt: action.actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId },
             });
           }
@@ -1719,6 +1737,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 sendSeq: action.sendSeq,
                 sentAfterId: action.sentAfterId,
                 locale: activeLocale(),
+                pasted: keep?.pasted,
               }),
             });
           const settle = async (body: any) => {
@@ -1801,11 +1820,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 rawDispatch({ type: "sendRejected", botId: action.botId, threadId, sendId });
               }
               if (await restoreStopped(false)) return action.onRejected?.(true);
+              if (keep?.onPosted && error instanceof TypeError) {
+                retry = true;
+                return;
+              }
               showError(error);
               action.onError?.();
             })
             .finally(() => {
-              if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
+              if (keep?.onPosted) keep.onPosted(retry);
+              else if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
               if (postingBotSends.current.get(sendId) !== pending) return;
               postingBotSends.current.delete(sendId);
               if (!retainDraft) takeQueuedDraft(sendId);
@@ -1967,14 +1991,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .catch(showError);
           break;
         }
-        case "deleteBot":
-          api(`/api/bots/${action.botId}`, { method: "DELETE" }).then(() => {
-            botPatchQueue.cancel(action.botId);
-            forgetMemory(action.botId);
-            rawDispatch({ type: "deleteBot", botId: action.botId });
-            action.onDeleted?.();
-          }, showError);
+        case "deleteGroup":
+        case "deleteBot": {
+          const removal = action.type === "deleteBot" ? action : { type: "groupDeleted" as const, groupId: action.groupId };
+          const url = action.type === "deleteBot" ? `/api/bots/${action.botId}` : `/api/groups/${action.groupId}`;
+          setDeleting(rows => [...rows, removal]);
+          api(url, { method: "DELETE" }).then(() => {
+            rawDispatch(removal);
+            if (action.type === "deleteBot") {
+              botPatchQueue.cancel(action.botId);
+              forgetMemory(action.botId);
+              action.onDeleted?.();
+            }
+          }, showError).finally(() => setDeleting(rows => rows.filter(row => row !== removal)));
           break;
+        }
         case "reorderBots": {
           // Only the newest reorder reacts to a failure, and it takes the server's order: the PUT may have saved.
           const generation = ++reorderGeneration.current;
@@ -2082,16 +2113,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (!sendId) break;
           const actedAt = action.actedAt ?? sendClock(stateRef.current.groups.find((group) => group.id === action.groupId)?.messages);
           const keep = typeof threadId === "string" ? action.keep : undefined;
-          if (keep) {
+          let retry = false;
+          if (keep && !keep.onPosted) {
             keepUnconfirmedSend(keep.draftId, {
-              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, mentionIds: action.mentionIds,
+              sendId, pasted: keep.pasted, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, mentionIds: action.mentionIds,
               sending: { groupId: action.groupId, actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, waited: action.waited },
             });
           }
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const sending = api(`/api/groups/${action.groupId}/messages`, {
             method: "POST",
-            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, mentionIds: action.mentionIds, cardId: action.cardId, answered: action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, pasted: keep?.pasted, mentionIds: action.mentionIds, cardId: action.cardId, answered: action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
           })
             .then((body) => {
               if (receiptRejectsAcceptedSend(body)) {
@@ -2142,11 +2174,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (applySettlement(threadId, action.cardId, message, answer)) return;
                 }
               }
+              if (keep?.onPosted && error instanceof TypeError) {
+                retry = true;
+                return;
+              }
               showError(roomFileRefusal(error) ?? error);
               action.onError?.();
             })
             .finally(() => {
-              if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
+              if (keep?.onPosted) keep.onPosted(retry);
+              else if (keep) confirmUnconfirmedSend(keep.draftId, sendId);
             });
           void holdReload(sending);
           break;
@@ -2215,9 +2252,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               });
           }
           break;
-        case "deleteGroup":
-          api(`/api/groups/${action.groupId}`, { method: "DELETE" }).catch(showError);
-          break;
         case "toggleReaction":
           api(`/api/threads/${action.threadId}/messages/${action.messageId}/reactions`, {
             method: "POST",
@@ -2271,7 +2305,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           window.setTimeout(release, STOP_HOLD_MS);
           const interrupting = api(`/api/bots/${action.botId}/interrupt`, { method: "POST", ...(action.switchThreadId ? { body: JSON.stringify({ threadId: action.switchThreadId, requireSettled: true }) } : {}) })
             .then((body) => {
-              const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string }> =
+              const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string; pasted?: Message["pasted"] }> =
                 Array.isArray(body?.returned) ? body.returned : [];
               for (const threadId of new Set(returned.map((send) => send.threadId))) {
                 const sends = returned.filter((send) => send.threadId === threadId);
@@ -2279,7 +2313,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 // a queue.cancelled frame can empty pendingQueued first, so the quote comes from the send's own draft
                 const restored = sends.map((send) => ({
                   replyToId: held.find((entry) => entry.queueId === send.queueId)?.replyToId,
-                  ...(takeQueuedDraft(send.sendId) ?? { text: send.text, attachments: [] }),
+                  ...(takeQueuedDraft(send.sendId) ?? { text: send.text, pastes: send.pasted, attachments: [] }),
                   requestText: send.text,
                 }));
                 for (const send of sends) {
@@ -2401,8 +2435,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         mentionIds,
         actedAt: at,
         waited: true,
-        keep: { draftId, text },
-        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, mentionIds, attachments }),
+        keep: { draftId, text, pasted: hold.pasted },
+        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, mentionIds, attachments, pasted: hold.pasted }),
       });
     }
   }, [dispatch, state.hydrated, state.groups, state.acceptedSends]);
@@ -2410,15 +2444,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // A send the last page lost before the PC answered goes again once, with its own sendId:
   // the server matches a copy that did arrive instead of starting it twice.
   const unconfirmedResent = useRef(false);
-  // read before this page keeps its own sends, so one still posting here is not sent twice
-  const [abandonedSends] = useState(unconfirmedSends);
+  useDeliverWaiting(confirmed, waiting[0], setWaiting, dispatch, errorBanner.show);
   useEffect(() => {
     if (!state.hydrated || unconfirmedResent.current) return;
     unconfirmedResent.current = true;
     const fresh = stateRef.current;
     for (const { draftId, send } of abandonedSends) {
       const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds } = send;
-      if (newChat && sending.botId) continue;
+      if (sending.waiting || (newChat && sending.botId)) continue;
       const owner = sending.groupId
         ? fresh.groups.find((group) => group.id === sending.groupId)
         : fresh.bots.find((bot) => bot.id === sending.botId);
@@ -2427,13 +2460,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         confirmUnconfirmedSend(draftId, sendId);
         continue;
       }
-      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after, mentionIds });
+      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after, mentionIds, pasted: send.pasted });
       if (!owner) {
         confirmUnconfirmedSend(draftId, sendId);
         putBack();
         continue;
       }
-      const keep = { draftId, text };
+      const keep = { draftId, text, pasted: send.pasted };
       const stamps = { actedAt: sending.actedAt, sendSeq: sending.sendSeq, sentAfterId: sending.sentAfterId };
       if (sending.groupId) {
         dispatch({ type: "sendGroup", groupId: sending.groupId, text: requestText, sendId, replyToId, threadId, mentionIds, waited: sending.waited, ...stamps, keep, onError: putBack });
@@ -2567,7 +2600,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const last = messages.at(-1)?.id;
           noteStreamTail(bot.threadId, last);
           const threadId = hydrationTurnThread(bot, groups ?? []);
+          sameBotReplyThreads.current.delete(bot.threadId);
           if (threadId) {
+            // A call can steer a turn that started with a typed message.
+            if (threadId === bot.threadId) for (const row of messages) noteCallSend(threadId, row);
             markTurnSignal(threadId, "hydrated");
             updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row: threadId === bot.threadId ? turnOriginRow(messages) : undefined, now: Date.now() } });
           } else updateOrigin({ threadId: bot.threadId, event: { type: "completed" } });
@@ -2668,6 +2704,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "board":
           window.dispatchEvent(new Event(BOARD_CHANGED_EVENT));
           break;
+        case "activity.changed":
+          window.dispatchEvent(new Event("orbit:activity-changed"));
+          break;
+        case "devices":
+          window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: frame.reset } }));
+          break;
         case "turn.dispatch":
           if (frame.threadId) {
             liveTurns.current = liveTurnIdAfterDispatch(liveTurns.current, frame.threadId, frame.createdAt);
@@ -2703,7 +2745,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // Auto-speak is disabled during any call. Call mode owns both the
             // singleton speaker and microphone ordering for its whole lifetime.
             const owner = stateRef.current.bots.find((b) => b.threadId === frame.threadId);
-            if (owner?.speakReplies && currentCall() === null && autoSpeaks(frame)) {
+            if (owner?.speakReplies && currentCall() === null && !sameBotReplyThreads.current.has(frame.threadId) && autoSpeaks(frame)) {
               void speaker.speak(frame.message.text, {
                 botId: owner.id,
                 messageId: frame.message.id,
@@ -2837,6 +2879,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // flush any buffered tail before clearing so no tokens are lost
             flushDeltas();
             clearStream(event.threadId, "completed", event.ok !== false);
+            sameBotReplyThreads.current.delete(event.threadId);
             turnCompleted(event.threadId);
           } else if (event.type === "turn.started" || event.type === "turn.retrying") {
             if (!isReplacementTurnStart(liveTurns.current, event.threadId, event.turnId, event.createdAt)) break;
@@ -3017,11 +3060,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [loadInstances],
   );
 
-  // Installing a CLI or signing one in happens in a terminal, outside this
-  // window — so the moment the user comes back is exactly when our engine
-  // snapshot is most likely stale. Re-probe on focus, but only after a real
-  // trip away: a probe can itself flash a window that steals focus, so a blur
-  // during or just after one must not count, or the return probes again.
+  useEffect(() => {
+    const installed = () => { void refreshInstances("passive"); };
+    window.addEventListener("wink:engine-installed", installed);
+    return () => window.removeEventListener("wink:engine-installed", installed);
+  }, [refreshInstances]);
+
+  // Only recheck after a real trip away. A probe can briefly take focus itself.
   const focusProbe = useRef({ blurredAt: 0, quietUntil: 0 });
   useEffect(() => {
     const AWAY_MS = 5000;
@@ -3151,8 +3196,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [botPatchQueue],
   );
   const value = useMemo(
-    () => ({ state, dispatch, originalRank: rankSaves.original, reconnectLive, flushBotPatches, refreshInstances, instancesVersion, turnOrigin }),
-    [state, dispatch, rankSaves, reconnectLive, flushBotPatches, refreshInstances, turnOrigin],
+    () => ({ state: showWaiting(state, waiting), dispatch, originalRank: rankSaves.original, reconnectLive, flushBotPatches, refreshInstances, instancesVersion, turnOrigin }),
+    [state, waiting, dispatch, rankSaves, reconnectLive, flushBotPatches, refreshInstances, turnOrigin],
   );
   return (
     <StoreContext.Provider value={value}>

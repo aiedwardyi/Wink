@@ -23,6 +23,15 @@ html, html body, html.dark body {
   font-family: var(--font-sans);
 }
 
+::highlight(wink-typing) {
+  color: transparent;
+  text-shadow: none;
+  text-decoration-color: transparent;
+}
+
+/* The hidden sidebar still writes its width on resize. Don't restyle the whole chat for it. */
+[data-wink-inner] [data-slot="sidebar-wrapper"] { --sidebar-width: 0px !important; }
+
 /* Keep the page controls callable without exposing a second action row. */
 [data-message-role] > div > div.tabular-nums,
 [data-user-message-bubble] > div.tabular-nums,
@@ -46,6 +55,10 @@ a[href^="/settings"],
   display: none !important;
 }
 
+[data-v2-item-type="subagent"] > span > span.text-2xs {
+  display: none;
+}
+
 /* The page draws its own Claude logo and has none for the engines Wink adds, which it knows by the color Wink sends. */
 svg:has(> path[d^="m50.228 170.321"]) { --engine-logo: var(--logo-claudeAgent); }
 [data-provider-accent-color="#8b929c"] { --engine-logo: var(--logo-grokAgent); }
@@ -57,7 +70,7 @@ span:has(> [data-slot="acp-icon-fallback"]) {
   margin: -2px;
   padding: 2px;
   opacity: 1;
-  background: var(--engine-logo) center no-repeat;
+  background: var(--engine-logo, var(--bot-logo)) center no-repeat;
 
   > * {
     visibility: hidden;
@@ -93,7 +106,7 @@ html[data-hide-work-steps] [data-timeline-row-kind="working"] > div > div::befor
   width: 18px;
   height: 18px;
   align-self: center;
-  background: var(--engine-logo) center / contain no-repeat;
+  background: var(--engine-logo, var(--bot-logo)) center / contain no-repeat;
 }
 
 /* The letter mark stays out of the chat. A row that still says something keeps a plain icon. */

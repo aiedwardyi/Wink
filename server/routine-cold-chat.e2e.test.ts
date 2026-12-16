@@ -8,8 +8,7 @@ import { afterEach, expect, it } from "vitest";
 
 import { KEEP_GOING_RULES } from "./keep-going.ts";
 import { loadProfileSyncSettings, saveProfileSyncSettings } from "./profile-sync.ts";
-import { waitForExit } from "./testing/cleanup.ts";
-import { harnessFetch as fetch, spawnHarness as spawn } from "./testing/harness-auth.ts";
+import { harnessFetch as fetch, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
 import { openSse } from "./testing/sse.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -21,7 +20,7 @@ let child: ChildProcess | undefined;
 let home: string | undefined;
 
 afterEach(async () => {
-  await waitForExit(child, { signal: "SIGTERM" });
+  await stopHarness(child);
   child = undefined;
   if (home) removeTestData(home);
   home = undefined;
@@ -82,7 +81,7 @@ it("rings a routine run in a long chat that is not loaded while a call token ans
   const bot = (await api("POST", "/api/bots")).body.bot;
   expect((await api("PATCH", `/api/bots/${bot.id}`, { modelSelection: { instanceId: "claude", model: "claude-sonnet-5" } })).status).toBe(200);
   const routine = (await api("POST", "/api/routines", { name: "Check in", prompt: "Say hello", botId: bot.id, runOn: "maus", enabled: false, schedule: { type: "once", at: Date.now() + 900_000 } })).body.routine;
-  await waitForExit(child, { signal: "SIGTERM" });
+  await stopHarness(child);
   seed(join(home, ".orbit", "messages.db"), bot.threadId);
   api = await boot(home);
 

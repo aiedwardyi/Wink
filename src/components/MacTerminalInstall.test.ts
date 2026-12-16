@@ -1,6 +1,8 @@
 import "./ProfileFields.test-dom.ts";
 import { execFile, execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn as spawnPty } from "node-pty";
 import { act, createElement } from "react";
@@ -476,8 +478,9 @@ describe("Mac first launch", () => {
     vi.useRealTimers();
     const b = bridge(0);
     await b.install("claude");
+    const dir = mkdtempSync(join(tmpdir(), "install-"));
     const pty = spawnPty(shell, process.platform === "darwin" ? ["-f", "-i"] : ["--noprofile", "--norc", "-i"], {
-      cols: 160, env: { ...process.env, TERM: "dumb", HISTFILE: "/dev/null", PS1: "ready> " },
+      cols: 160, env: { ...process.env, INSTALL_PIPE: join(dir, "interrupt"), TERM: "dumb", HISTFILE: "/dev/null", PS1: "ready> " },
     });
     let output = "";
     let exited = false;
@@ -486,7 +489,7 @@ describe("Mac first launch", () => {
     const waitFor = (text: string) => vi.waitFor(() => expect(output).toContain(text), { timeout: 5000 });
     try {
       await waitFor("ready>");
-      pty.write("export PATH=/usr/bin:/bin; curl() { echo waiting-$$ >&2; sleep 60; return 22; }; claude() { return 22; }\r");
+      pty.write("export PATH=/usr/bin:/bin; mkfifo \"$INSTALL_PIPE\"; curl() { echo waiting-$$ >&2; read -r line < \"$INSTALL_PIPE\"; return 22; }; claude() { return 22; }\r");
       pty.write(installerScript(b.dispatchScript).replaceAll("\n", "\r") + "\r");
       await vi.waitFor(() => expect(output).toMatch(/waiting-\d+/), { timeout: 5000 });
       output = "";
@@ -500,6 +503,7 @@ describe("Mac first launch", () => {
     } finally {
       pty.write("exit\r");
       await vi.waitFor(() => expect(exited).toBe(true), { timeout: 3000 }).catch(() => pty.kill());
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 

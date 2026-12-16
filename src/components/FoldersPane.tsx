@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowLeft, ArrowUp, BriefcaseBusiness, Check, ChevronDown, ChevronRight, ChevronUp, FolderInput, Inbox, MoreHorizontal, Pencil, Pin, Plus, Search, Trash2, X } from "lucide-react";
 import type { FolderEntry, FolderListing, FolderSearch } from "../../shared/folders-pane";
 import { dateText, joinPath, listFolder, nameOf, parentOf, pathText, searchFolder, sizeText, sorted, takeDrop, within, type Sort } from "@/lib/folders-pane";
+import { endRow, ROW_TYPE, startRow } from "@/lib/folder-row-drop";
 import { useI18n } from "@/lib/i18n";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
@@ -11,8 +12,6 @@ import { BinDialog, CopySheet, EditDialog, EntryIcon, type Done, type Drop, type
 import { holdToOpen, MENU_CLASS, menuKeyDown } from "./MessageMenu";
 import "./FoldersPane.css";
 
-/** Row drags carry their own type, so the chat never takes them as files. */
-const ROW_TYPE = "application/x-wink-folder-row";
 const MENU_ROW = `flex h-[34px] w-full items-center gap-3 px-3 text-left text-[13px] text-ink ${MENU_ITEM_HOVER}`;
 
 interface Row { entry: FolderEntry; path: string; level: number; hint?: string }
@@ -371,13 +370,13 @@ export function FoldersPane({ botId, botName, maximized, active, kept, binSlot }
                     onClick={() => open(row)}
                     onDragStart={(event) => {
                       setMenu(null);
-                      event.dataTransfer.effectAllowed = "move";
-                      event.dataTransfer.setData(ROW_TYPE, path);
+                      startRow(event.dataTransfer, botId, row);
                       blank.current ??= Object.assign(document.createElement("canvas"), { width: 1, height: 1 });
                       event.dataTransfer.setDragImage(blank.current, 0, 0);
                       setDragged(row);
                     }}
                     onDragEnd={() => {
+                      endRow();
                       setDragged(null);
                       setOver(null);
                       setPointer(null);

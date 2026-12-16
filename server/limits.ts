@@ -41,10 +41,6 @@ export const KEPT_LIMITS: Limits = {
   "server/delegation-ledger.ts": { MAX_AGE: STATE },
   "server/device-sync.ts": { MAX_DEVICE_FILES: STATE },
   "server/drivers/phone-proxy.ts": { MAX_ADB_OUTPUT: FILE },
-  "server/drivers/side-hook.cjs": {
-    MAX_READS: "Data loss: the quick side answer runs beside the live turn in the same folder; HANDOFF gives the full turn.",
-    "Read, Glob or Grep, at most 3": PROMPT,
-  },
   "server/early-listen.ts": { MAX_QUEUED_EARLY_REQUESTS: "Crash: requests buffered before the server is up are held in memory." },
   "server/group-routes.ts": {
     "channel name must be at most": BODY,
@@ -53,6 +49,7 @@ export const KEPT_LIMITS: Limits = {
     "room name must be at most": BODY,
     "section must be at most": BODY,
   },
+  "server/history-scan.ts": { MAX_LINE: "Crash: a transcript without line breaks could exhaust memory while assembling a single record." },
   "server/import-memory-pin.ts": { MAX_PINS: STATE },
   "server/index.ts": {
     "voice utterances are limited to": BODY,
@@ -82,7 +79,6 @@ export const KEPT_LIMITS: Limits = {
     MAX_DIR_ENTRIES: "Crash: walking an unknown folder tree; the scout only suggests.",
     MAX_SUGGESTED_SPECIALISTS: DISPLAY,
   },
-  "server/quick-route.ts": { MAX_CHARS: TOKENS },
   "server/quorum-route.ts": { MAX_DAYS: OUTSIDER },
   "server/replies.ts": { MAX_REPLY_EXCERPT: TOKENS },
   "server/room-lane.ts": { MAX_ROOM_LANES: "Crash: each lane is another engine process; extra turns wait, never refused." },
@@ -91,10 +87,6 @@ export const KEPT_LIMITS: Limits = {
   "server/rooms/invites.ts": { MAX_CREDENTIAL_LENGTH: OUTSIDER, MAX_PEOPLE: `${JOINER} 100 people loaded, 101 went blank (measured).` },
   "server/routines.ts": { MAX_RUNS: STATE },
   "server/self-wake.ts": { MAX_AHEAD_MS: AUTO },
-  "server/side-chat.ts": {
-    MAX_MS: "Data loss: the quick side answer runs beside the live turn; HANDOFF gives the full turn.",
-    MAX_CHARS: "Data loss: the quick side answer runs beside the live turn; HANDOFF gives the full turn.",
-  },
   "server/summary-build.ts": { MAX_BUILD_RUNS: AUTO },
   "server/summary-repair.ts": { MAX_REPAIR_RUNS: AUTO },
   "server/task-asks.ts": {
@@ -156,7 +148,6 @@ export const PROMPT_WORDING: Limits = {
   "server/drivers/team-report-tool.ts": { "at most eight": PROMPT },
   "server/live-call.ts": { "two at most": PROMPT, "in at most two short sentences": PROMPT },
   "server/memory-file.ts": { "in at most ": PROMPT },
-  "server/side-chat.ts": { "at most 3 Read, Glob or Grep": PROMPT },
   "server/task-asks.ts": { "ask the user about at most 3": PROMPT },
   "server/team-report-evidence.ts": { "(at most 8)": PROMPT },
   "server/verify-doc-text.ts": { "at most 8 words": PROMPT, "At most 12 findings": PROMPT },

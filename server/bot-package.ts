@@ -4,6 +4,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { botAvatarChoiceSchema } from "../shared/bot-avatar.ts";
 import { BOT_PROFILE_LIMITS } from "../shared/bot-profile.ts";
 import { intervalSchedule, intervalText } from "./routine-interval.ts";
+import { githubSchedule, githubText } from "./github-schedule.ts";
 import { schemaIssue, type JsonValue } from "./schema.ts";
 import type { MausColor } from "./store.ts";
 import type { TeamManifestMember } from "./team-manifest.ts";
@@ -100,6 +101,7 @@ const packageSchema = z.object({
       runOn: z.enum(["maus", "cloud"]),
       schedule: z.discriminatedUnion("type", [
         intervalSchedule,
+        githubSchedule,
         z.object({ type: z.literal("once"), at: z.number().int() }),
         z.object({
           type: z.literal("daily"),
@@ -231,7 +233,7 @@ export function renderBotPackageMarkdown(document: ParsedBotPackage): string {
   const routines = (pkg.routines ?? []).map((routine) => [
     `### ${routine.name}`,
     `**Owner:** \`${routine.agent}\`  `,
-    `**Schedule:** ${routine.schedule.type === "interval" ? intervalText(routine.schedule.minutes) : routine.schedule.type === "daily" ? `${routine.schedule.time} on weekdays ${routine.schedule.weekdays.join(", ")}` : `once at ${routine.schedule.at}`}  `,
+    `**Schedule:** ${routine.schedule.type === "github" ? githubText(routine.schedule) : routine.schedule.type === "interval" ? intervalText(routine.schedule.minutes) : routine.schedule.type === "daily" ? `${routine.schedule.time} on weekdays ${routine.schedule.weekdays.join(", ")}` : `once at ${routine.schedule.at}`}  `,
     "**Initial state:** paused — the user must enable it",
     "",
     routine.prompt,

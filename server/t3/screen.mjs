@@ -76,6 +76,7 @@ async function serve(screen, req, res, path, url, owner) {
     return json(res, 200, {});
   }
   if (req.method !== "GET") throw missing;
+  if (path === "/calls") return json(res, 200, screen.saved?.calls(url.searchParams.get("before")) ?? []);
   if (path === "/mention-files") {
     const { cwd } = screen.current();
     const query = url.searchParams.get("query") ?? "";

@@ -246,6 +246,14 @@ export function createUpdaterCoordinator(updater, setState, {
     return operation.promise;
   }
 
+  // The quit for the install was held and kept the app open: back to the downloaded update, ready for another try.
+  function keep() {
+    if (!installOperation) return;
+    clearTimeout(installOperation.timer);
+    installOperation = null;
+    setState({ status: "downloaded", version: downloadedVersion });
+  }
+
   function quit(operation) {
     try {
       // Windows NSIS (and any before-quit preventDefault cleanup) must run
@@ -269,5 +277,5 @@ export function createUpdaterCoordinator(updater, setState, {
     }
   }
 
-  return { check, download, install, reset };
+  return { check, download, install, keep, reset };
 }

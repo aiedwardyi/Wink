@@ -10,6 +10,7 @@ import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { HOST_OS_NAME, engineChecking, guidedInstall, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
+import { InAppInstall, installsInApp, useInstallsInApp } from "./InstallTilesFold";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
@@ -120,6 +121,10 @@ export function EngineRow({
     }
     finally { setBusy(false); }
   };
+  const inApp = useInstallsInApp();
+  if (installsInApp() && (installCommand || inApp.get(current.instanceId) === "running")) {
+    return <div data-engine-row={current.instanceId}><InAppInstall instance={current} /></div>;
+  }
   if (macInstall && installCommand && !engineChecking(current) && (showInstallGuide || busy || installStatus)) {
     const phase = busy ? "running" : installStatus === "running" && retryInstall ? "retry" : installStatus;
     const guide = macInstallGuide(t, current.displayName, phase, installCommand);
@@ -249,8 +254,10 @@ export function EnginesSettings() {
     };
   }, [refreshInstances]);
   const rows = orderFriendsEngines(groups.map((accounts) => accounts[0]!).filter(isFriendsCliEngine));
-  const installed = rows.filter((row) => row.snapshot.state !== "unavailable");
-  const missing = rows.filter((row) => row.snapshot.state === "unavailable");
+  const inApp = useInstallsInApp();
+  const setup = (row: InstanceInfo) => row.snapshot.state === "unavailable" || inApp.get(row.instanceId) === "running";
+  const installed = rows.filter((row) => !setup(row));
+  const missing = rows.filter(setup);
   const macInstall = window.ogb?.platform === "darwin" && Boolean(window.ogb.openEngineInstall);
   const guideRow = macInstall && missing.find((row) => needsCli(row) && !tried[row.instanceId] && installCommandFor(row.install, row.installHost));
   return (

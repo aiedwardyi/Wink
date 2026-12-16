@@ -34,6 +34,8 @@ export const messageList = (doc: Document) => doc.querySelector<HTMLDivElement>(
 export function screenTimeline(list: HTMLElement, threadId: string) {
   const ids = new Map<string, string>();
   function messageId(id: string) {
+    const linked = list.ownerDocument.winkRows?.get(id)?.id;
+    if (linked) return linked;
     let saved = ids.get(id);
     if (!saved) ids.set(id, saved = chatMessageId(threadId, id));
     return saved;

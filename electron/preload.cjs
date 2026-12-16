@@ -18,6 +18,18 @@ ipcRenderer.on("package:install", (_event, url) => {
 contextBridge.exposeInMainWorld("ogb", {
   /** Host platform ("darwin" | "win32" | "linux") — for platform-aware UI. */
   platform: process.platform,
+  onPointAsk(name, send) {
+    const key = crypto.randomUUID();
+    const receive = (_event, target, result) => {
+      if (target === key) send(result);
+    };
+    ipcRenderer.on("point:send", receive);
+    ipcRenderer.send("point:target", key, name);
+    return () => {
+      ipcRenderer.removeListener("point:send", receive);
+      ipcRenderer.send("point:target", null);
+    };
+  },
   systemVersion: process.platform === "darwin" ? process.getSystemVersion() : undefined,
   terminal: {
     appearance: () => invoke("terminal:appearance"),
@@ -144,7 +156,8 @@ contextBridge.exposeInMainWorld("ogb", {
    * false if no terminal could be launched; the clipboard still has it. */
   openInstallTerminal: (command) => ipcRenderer.invoke("engine:open-terminal", command),
   openEngineSignIn: (instanceId) => ipcRenderer.invoke("engine:sign-in", instanceId),
-  openEngineInstall: (instanceId, installOnly) => invoke("engine:install", instanceId, installOnly),
+  installsInApp: process.platform === "darwin",
+  openEngineInstall: (instanceId, installOnly, client) => invoke("engine:install", instanceId, installOnly, client),
   /** Open a web link in the default browser. Unlike renderer window.open,
    * this remains reliable after an asynchronous API request. */
   openExternal: (url) => invoke("desktop:open-external", url),
@@ -168,6 +181,8 @@ contextBridge.exposeInMainWorld("ogb", {
   setUnreadCount: (count) => ipcRenderer.send("desktop:unread-count", count),
   /** Windows taskbar progress: indeterminate while any bot turn is running. */
   setTaskbarBusy: (busy) => ipcRenderer.send("desktop:taskbar-busy", busy === true),
+  /** A Code tab draft lives only in this window: closing asks first. */
+  setUnsaved: (unsaved) => ipcRenderer.send("desktop:unsaved", unsaved === true),
   /** Window zoom (Ctrl/Cmd +/-), which devicePixelRatio folds in with the display scale. */
   zoomFactor: () => webFrame.getZoomFactor(),
   /** Open image preview takes Ctrl/Cmd +/-/0 until it closes. */
@@ -216,6 +231,8 @@ contextBridge.exposeInMainWorld("ogb", {
   /** Reveals a local file in its folder. */
   showInFolder: (filePath, base) =>
     invoke("desktop:show-file", filePath, base),
+  hasVsCode: () => invoke("desktop:has-vscode"),
+  openInVsCode: (filePath) => invoke("desktop:open-vscode", filePath),
   localMediaFile: (file) => invoke("desktop:local-media-file", file),
   readMediaImage: (src) => invoke("desktop:read-media-image", src),
   saveMediaImage: (src, name) => invoke("desktop:save-media-image", src, name),

@@ -153,13 +153,13 @@ describe("a turn's commentary after its final answer", () => {
   const commentary = "Several incidents may share one cause; I'll check what remains.";
   const final = "13 review entries do not mean 13 bugs.";
 
-  it("shows commentary live, then only the final answer once the turn completes", async () => {
+  it("keeps commentary visible beside the final answer after completion", async () => {
     const events = await codexTurn("t-final", [{ text: commentary, phase: "commentary" }, { text: final, phase: "final_answer" }]);
     const view = chat("t-final");
     for (const event of events.filter((e) => e.type !== "turn.completed")) view.feed(event);
     expect(view.shown()).toEqual([commentary, final]);
     view.feed(events.find((e) => e.type === "turn.completed")!);
-    expect(view.shown()).toEqual([final]);
+    expect(view.shown()).toEqual([commentary, final]);
   });
 
   it("keeps a commentary-only turn's rows", async () => {
@@ -175,7 +175,7 @@ describe("a turn's commentary after its final answer", () => {
     const recorded = JSON.parse(readFileSync(new URL("../test/fixtures/recorded/codex/steer-reply-commentary.json", import.meta.url), "utf8"));
     const items: Array<{ text: string; phase: string }> = recorded.reply.events.map((event: { params: { item: { text: string; phase: string } } }) => event.params.item);
     expect(items.map((item) => item.phase)).toEqual(["commentary", "commentary", "final_answer"]);
-    for (const [threadId, queueId, shown] of [["t-steer", undefined, [recorded.stamp.steer, items[1].text, items[2].text]], ["t-folded", "queue-1", [recorded.stamp.steer, items[2].text]]] as const) {
+    for (const [threadId, queueId] of [["t-steer", undefined], ["t-folded", "queue-1"]] as const) {
       const events = await codexTurn(threadId, items);
       const view = chat(threadId);
       const [first, ...rest] = events.filter(isText);
@@ -185,21 +185,21 @@ describe("a turn's commentary after its final answer", () => {
       view.messages.push(steered);
       for (const event of rest) view.feed(event);
       view.feed(events.find((e) => e.type === "turn.completed")!);
-      expect(view.shown(), threadId).toEqual(shown);
+      expect(view.shown(), threadId).toEqual([items[0].text, recorded.stamp.steer, items[1].text, items[2].text]);
       await instance?.dispose();
       instance = undefined;
     }
   });
 
-  it("hides the next turn's commentary after a steer that got no reply", async () => {
+  it("keeps the next turn's commentary after a steer that got no reply", async () => {
     const events = await codexTurn("t-stale", [{ text: commentary, phase: "commentary" }, { text: final, phase: "final_answer" }]);
     const view = chat("t-stale");
     view.messages.push({ id: "user-b", at: 1, role: "user", kind: "text", text: "also check the logs", steered: true }, { id: "user-c", at: 2, role: "user", kind: "text", text: "next question" });
     for (const event of events) view.feed(event);
-    expect(view.shown()).toEqual(["also check the logs", "next question", final]);
+    expect(view.shown()).toEqual(["also check the logs", "next question", commentary, final]);
   });
 
-  it("gives a peer turn's Reply-to stamp to the final, not the hidden commentary", async () => {
+  it("gives a peer turn's Reply-to stamp to the final, not commentary", async () => {
     const events = await codexTurn("t-peer", [{ text: commentary, phase: "commentary" }, { text: final, phase: "final_answer" }]);
     const view = chat("t-peer");
     const comm = { groupId: "peer-room", withBotId: "caller", withName: "Caller", withColor: "blue", peer: "reply" } as const;
@@ -208,6 +208,20 @@ describe("a turn's commentary after its final answer", () => {
     for (const event of events) view.feed(event);
     unwatch();
     expect(view.messages.map((message) => message.comm)).toEqual([undefined, comm]);
+  });
+
+  it("keeps both answers to a busy room's rapid questions in the visible chat", async () => {
+    const view = chat("room-turn");
+    const questions = ["Which port?", "Which branch?"];
+    const answers = ["Port 8787.", "Branch main."];
+    questions.forEach((text, i) => view.messages.push({ id: `q${i}`, at: i, role: "user", kind: "text", text, steered: true }));
+    const events = await codexTurn("room-turn", [
+      { text: answers[0]!, phase: "commentary" },
+      { text: answers[1]!, phase: "final_answer" },
+    ]);
+    for (const event of events) view.feed(event);
+    expect(view.shown()).toEqual([...questions, ...answers]);
+    expect(view.messages.some(row => row.quick)).toBe(false);
   });
 
   it("folds a room reply to the final answer", async () => {
@@ -237,7 +251,7 @@ describe("a turn's commentary after its final answer", () => {
       view.feed(e);
       replyText = compile(`${roomStep.getText(parsed)}\nreturn replyText;`, { e, step: reply.fold(e), finish: () => {}, deadline, replyText });
     }
-    expect(view.shown()).toEqual([partial, final]);
+    expect(view.shown()).toEqual([commentary, partial, "Still checking.", final]);
     expect(replyText).toBe(`\n${partial}\n${final}`);
   });
 
@@ -372,13 +386,13 @@ describe("a final answer that restates a text from before a tool call", () => {
     return run(await AntigravityDriver.create({ ...base, instanceId: "agy-test", displayName: "Gemini", config: { cli: FAKE_AGY, fullAuto: true } }), "t-gemini");
   };
 
-  it("shows the Claude turn's final answer once it completes", async () => {
+  it("preserves both Claude answers despite overlapping wording", async () => {
     const events = await claude();
     expect(events.filter(isText).map((e) => e.text)).toEqual([first, final]);
     const { live, shown, patches } = settled("t-claude", events);
     expect(live).toEqual([first, final]);
-    expect(shown).toEqual([final]);
-    expect(patches).toEqual([{ summarized: true, restated: true }]);
+    expect(shown).toEqual([first, final]);
+    expect(patches).toEqual([]);
   });
 
   it("keeps the line answering a steer the final restates", async () => {
@@ -394,11 +408,11 @@ describe("a final answer that restates a text from before a tool call", () => {
     ["Codex without phases", () => codex([]), "t-codex"],
     ["Grok", grok, "t-grok"],
     ["Muse", muse, "t-muse"],
-  ] as const)("shows %s one final answer", async (_engine, play, threadId) => {
+  ] as const)("keeps both %s replies in order", async (_engine, play, threadId) => {
     const events = await play();
     const texts = events.filter(isText).map((e) => e.text);
     expect(texts).toEqual([first, expect.stringContaining(final)]);
-    expect(settled(threadId, events).shown).toEqual([texts[1]]);
+    expect(settled(threadId, events).shown).toEqual(texts);
   });
 
   it("shows Gemini one row, since agy sends the turn's text as one response", async () => {
@@ -407,7 +421,7 @@ describe("a final answer that restates a text from before a tool call", () => {
     expect(settled("t-gemini", events).shown).toHaveLength(1);
   });
 
-  it("drops the Gemini step a later step restates from its one row", async () => {
-    expect(settled("t-gemini", await gemini()).shown).toEqual([final]);
+  it("keeps the Gemini step a later step restates in its one row", async () => {
+    expect(settled("t-gemini", await gemini()).shown).toEqual([first + final]);
   });
 });

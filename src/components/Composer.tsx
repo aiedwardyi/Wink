@@ -3,6 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Square, TerminalSquare, User, Users, X } from "lucide-react";
 import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
 import { cn } from "@/lib/cn";
+import { folderRowDrop } from "@/lib/folder-row-drop";
 import {
   botDraftId,
   claimRoomHolds,
@@ -35,10 +36,11 @@ import { BotModelLine } from "./BotModelLine";
 import { CallStart } from "./CallControls";
 import { DismissButton } from "./DismissButton";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
+import { FileDropOverlay } from "./FileDropOverlay";
 import {
   appendPastedText,
   attachmentBasename,
-  composeMessage,
+  composeDraft,
   fileAttachment,
   fitsOneSend,
   imageSupportForTargets,
@@ -89,6 +91,7 @@ import {
   roomLineSteers,
 } from "@/lib/composer-busy";
 import { composerIsBusy } from "@/lib/send-accept";
+import { reconnecting } from "@/state/waiting-sends";
 import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
@@ -114,6 +117,7 @@ import { Bubble, versionProps } from "./ChatBubble";
 import { MessageMenu, type MessageMenuRequest } from "./MessageMenu";
 import { trackFeature } from "@/lib/usage-stats";
 
+import { editBounds, movePastes, type PasteSpan } from "../../shared/paste-spans";
 import { LOCAL_TAG, unwrapPastes } from "../../shared/room-routing";
 
 /** The active @mention query at the caret: the text between an `@` that
@@ -198,6 +202,7 @@ function roomHoldFromQueued(entry: QueuedGroupSend): PersistedRoomHold {
     revision: entry.draft.revision,
     replyToId: entry.replyToId,
     mentionIds: entry.draft.mentionIds,
+    pasted: entry.draft.pasted,
     attachments: entry.draft.attachments,
     at: entry.at,
   };
@@ -219,6 +224,7 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
       replyToId: hold.replyToId,
       threadId: hold.threadId,
       mentionIds: hold.mentionIds,
+      pasted: hold.pasted,
     },
   };
 }
@@ -366,7 +372,8 @@ export function Composer({
   useEffect(() => preview ? undefined : dismissCallNote, [draftId, preview]);
   const peopleRoom = Boolean(room);
   const roomSending = useRoomSending(peopleRoom ? draftId : "");
-  const [text, setText, attachments, setAttachments] = useComposerDraft(
+  const pendingPaste = useRef<{ range: PasteSpan; text: string } | null>(null);
+  const [text, setText, attachments, setAttachments, currentPastes] = useComposerDraft(
     draftId,
     !group && bot ? `bot:${bot.id}` : undefined,
   );
@@ -379,20 +386,21 @@ export function Composer({
     [room?.people, group, hostName, t],
   );
   const editText = useCallback(
-    (next: string, pick?: { id: string; at: number }) => {
+    (next: string, pick?: { id: string; at: number }, bounds?: PasteSpan, marks?: PasteSpan[]) => {
       markDraftEdited(draftId);
       if (group || room) keepMentionPicks(draftId, next, [...(group ? [EVERYONE_MENTION] : []), ...(members ?? []), ...(teammateBots ?? []), ...(room?.bots ?? []), ...people]);
       if (pick) noteMentionPick(draftId, pick.id, pick.at, next);
       const before = textRef.current;
       textRef.current = next;
-      setText(next);
+      const range = bounds ?? editBounds(before, next);
+      setText(next, marks ?? movePastes(currentPastes(), range, next.length - before.length));
       // only a moved anchor rewrites the stored chips, never every keystroke
-      const moved = movePasteAnchors(attachmentsRef.current, before, next);
+      const moved = movePasteAnchors(attachmentsRef.current, before, next, range);
       if (moved === attachmentsRef.current) return;
       attachmentsRef.current = moved;
       setAttachments(moved);
     },
-    [draftId, setText, setAttachments, group, room, members, teammateBots, people],
+    [draftId, setText, currentPastes, setAttachments, group, room, members, teammateBots, people],
   );
   const editAttachments = useCallback(
     (next: SetStateAction<Attachment[]>) => {
@@ -519,7 +527,7 @@ export function Composer({
   // Ctrl+Z right after a long paste or "Display in chat box" restores this
   // snapshot instead. `restore` touches only the chip the edit moved, so one
   // added in between (an image paste, say) survives the undo.
-  const pasteUndo = useRef<{ text: string; shown: string; restore: (prev: Attachment[]) => Attachment[] } | null>(null);
+  const pasteUndo = useRef<{ text: string; marks: PasteSpan[]; shown: string; restore: (prev: Attachment[]) => Attachment[] } | null>(null);
   const displayPasteInChatBox = useCallback(
     /** Moves one pasted attachment into the editable draft and restores focus. */
     function displayPasteInChatBox(attachment: PasteAttachment) {
@@ -529,12 +537,14 @@ export function Composer({
       const index = attachments.findIndex((a) => a.id === attachment.id);
       pasteUndo.current = {
         text,
+        marks: currentPastes(),
         shown: nextText,
         restore: (prev) => [...prev.slice(0, index), attachment, ...prev.slice(index)],
       };
       markDraftEdited(draftId);
       textRef.current = nextText;
-      setText(nextText);
+      const start = caretAt - attachment.text.length;
+      setText(nextText, movePastes(currentPastes(), [start, start], attachment.text.length, true));
       // a paste anchored at the same spot but listed later stays after this one
       setAttachments((prev) => prev.flatMap((a, i) => {
         if (a.id === attachment.id) return [];
@@ -550,13 +560,13 @@ export function Composer({
         input.setSelectionRange(caretAt, caretAt);
       });
     },
-    [text, attachments, draftId, setText, setAttachments],
+    [text, attachments, draftId, setText, setAttachments, currentPastes],
   );
   const undoPasteDisplay = () => {
     const undo = pasteUndo.current;
     pasteUndo.current = null;
     if (!undo || text !== undo.shown) return false;
-    editText(undo.text);
+    editText(undo.text, undefined, undefined, undo.marks);
     editAttachments(undo.restore);
     setCaret(undo.text.length);
     return true;
@@ -594,6 +604,15 @@ export function Composer({
   const botId = bot?.id;
   const taskFolder = bot?.tasks?.find((task) => task.threadId === threadId)?.cwd;
   const folder = taskFolder === undefined ? bot?.cwd ?? bot?.rememberedProjectCwd : taskFolder;
+  const [overChat, setOverChat] = useState(false);
+  useEffect(() => {
+    const main = inputRef.current?.closest("main");
+    if (!main || !botId || group || locked || preview) return;
+    return folderRowDrop(main, botId, setOverChat, ({ path, entry }) => {
+      const file = (folder ?? ".").replaceAll("\\", "/").replace(/\/$/, "") + "/" + path;
+      addAttachments([fileAttachment(entry.name, file, entry.size ?? 0)]);
+    });
+  }, [botId, group, locked, preview, folder, addAttachments]);
   const selection = bot?.modelSelection;
   const prewarmKey = JSON.stringify([botId, threadId, selection?.instanceId, selection?.model, selection?.effort, folder]);
   const prepared = useRef<string | null>(null);
@@ -805,7 +824,7 @@ export function Composer({
         mentionIds: entry.draft.mentionIds,
         actedAt: entry.at,
         waited: true,
-        keep: { draftId: entry.draft.draftId, text: entry.draft.text },
+        keep: { draftId: entry.draft.draftId, text: entry.draft.text, pasted: entry.draft.pasted },
         onError: () => restoreDraft(entry.draft),
       });
     } : undefined,
@@ -856,9 +875,14 @@ export function Composer({
   const tooLongNotice = t("composer.tooLongToSend");
   const busyChrome = composerBusyChrome({ busy, canSteer: group ? roomSteers(text, replyTo ?? null, picks) : canSteer, idlePlaceholder, touch: window.matchMedia?.("(pointer: coarse)").matches });
   const hasContent = Boolean(text.trim()) || attachments.length > 0;
+  const pictures = !room && reconnecting(state) ? attachments.flatMap(chip => {
+    if (chip.kind !== "upload" || !chip.picture) return [];
+    const file = jobs.get(chip.id)?.file;
+    return file instanceof File ? [{ file, inline: chip.picture === "image", id: chip.id }] : [];
+  }) : [];
   const uploading = room
     ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
-    : preparing > 0 || attachments.some((attachment) => attachment.kind === "upload");
+    : preparing > 0 || attachments.some(a => a.kind === "upload" && !pictures.some(p => p.id === a.id));
   const messageSent = () => {
     dismissCallNote();
     onSend?.();
@@ -909,7 +933,7 @@ export function Composer({
       replyToId: failed.replyToId,
       threadId: failed.threadId,
       after: failed.after,
-      keep: { draftId, text: failed.text },
+      keep: { draftId, text: failed.text, pasted: failed.pasted },
       onError: () => {
         rememberFailedComposerSend(draftId, {
           sendId: failed.sendId,
@@ -919,6 +943,7 @@ export function Composer({
           threadId: failed.threadId,
           after: failed.after,
           mentionIds: failed.mentionIds,
+          pasted: failed.pasted,
         });
       },
     };
@@ -953,13 +978,14 @@ export function Composer({
         return;
       }
     }
-    const t = composeMessage(liveText, attachments);
+    const { text: composed, pasted } = composeDraft(liveText, attachments, currentPastes());
+    const t = composed || pictures.map(p => p.file.name).join("\n");
     if (!t) return;
     if (needsConnection) {
       if (needsConnection === true) showNotice("This account is unavailable or draining. Sign in again in Settings > Connections");
       return;
     }
-    if (!fitsOneSend(t)) {
+    if (!fitsOneSend(t, pasted)) {
       showNotice(tooLongNotice);
       return;
     }
@@ -970,6 +996,7 @@ export function Composer({
     }
     hapticTick();
     const sentDraft: ComposerDraftSnapshot = {
+      ...(pasted.length && { pasted }),
       draftId,
       revision: draftRevision(draftId),
       sendId: takeRestoredSendId(draftId) ?? crypto.randomUUID(),
@@ -989,7 +1016,7 @@ export function Composer({
     // new DOM value instead of a stale QUEUE-0 draft.
     if (inputRef.current) inputRef.current.value = "";
     setAttachmentNotice(null);
-    if (action === "enqueue" && group) {
+    if (action === "enqueue" && group && !reconnecting(state)) {
       const pending = { text: t, replyToId: replyTo?.id, at: Date.now(), draft: sentDraft };
       commitQueued([...queuedRef.current, pending]);
       setText("");
@@ -999,6 +1026,8 @@ export function Composer({
       messageSent();
       return;
     }
+    const keep = { draftId, text: liveText, pasted: sentDraft.pasted, pictures: pictures.length ? pictures : undefined };
+    for (const picture of pictures) dropUpload(picture.id);
     if (group) {
       dispatch({
         type: "sendGroup",
@@ -1008,11 +1037,11 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         mentionIds: sentDraft.mentionIds,
-        keep: { draftId, text: liveText },
+        keep,
         onError: () => restoreDraft(sentDraft),
       });
     } else if (bot) {
-      rememberQueuedDraft(sentDraft.sendId, { text: liveText, attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
+      rememberQueuedDraft(sentDraft.sendId, { text: liveText, pastes: currentPastes(), attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
       dispatch({
         type: "send",
         botId: bot.id,
@@ -1021,7 +1050,7 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         after,
-        keep: { draftId, text: liveText },
+        keep,
         onError: () => restoreDraft(sentDraft),
       });
     }
@@ -1118,7 +1147,7 @@ export function Composer({
       mentionIds: next.draft.mentionIds,
       actedAt: next.at,
       waited: true,
-      keep: { draftId: next.draft.draftId, text: next.draft.text },
+      keep: { draftId: next.draft.draftId, text: next.draft.text, pasted: next.draft.pasted },
       onError: () => {
         restoreDraft(next.draft);
         if (!mountedRef.current) return;
@@ -1408,6 +1437,7 @@ export function Composer({
           )}
         </DockCard>
         <div inert={locked}>
+        {overChat && <div className="pointer-events-none"><FileDropOverlay label={t("composer.dropToAttach")} /></div>}
         <ComposerAttachments
           disabled={locked}
           items={shownAttachments}
@@ -1500,7 +1530,16 @@ export function Composer({
           value={text}
           onChange={(e) => {
             pasteUndo.current = null;
-            editText(e.target.value);
+            const next = e.target.value;
+            const pending = pendingPaste.current;
+            pendingPaste.current = null;
+            const before = textRef.current;
+            const delta = next.length - before.length;
+            if (pending && pending.range[1] - pending.range[0] + delta === pending.text.length && next.startsWith(pending.text, pending.range[0])) {
+              editText(next, undefined, pending.range, movePastes(currentPastes(), pending.range, delta, true));
+            } else {
+              editText(next, undefined, editBounds(before, next, e.target.selectionStart));
+            }
             setCaret(e.target.selectionStart ?? e.target.value.length);
             setDismissedAt(null);
           }}
@@ -1515,7 +1554,18 @@ export function Composer({
             // a wall of text becomes a chip instead of burying the input
             const pasted = e.clipboardData.getData("text/plain");
             // A pasted-text chip reaches people as raw markup.
-            if (room || !isLongPaste(pasted)) return;
+            if (room) return;
+            if (!isLongPaste(pasted)) {
+              const { selectionStart, selectionEnd } = e.currentTarget;
+              const range: PasteSpan = [selectionStart, selectionEnd];
+              const inline = pasted.replace(/\r\n?/g, "\n");
+              if (inline && text.slice(selectionStart, selectionEnd) === inline) {
+                editText(text, undefined, range, movePastes(currentPastes(), range, 0, true));
+              } else {
+                pendingPaste.current = inline ? { range, text: inline } : null;
+              }
+              return;
+            }
             e.preventDefault();
             // Preserve native paste replacement semantics: if text was
             // selected, the attachment replaces that selection.
@@ -1525,17 +1575,20 @@ export function Composer({
             const added = pasteAttachment(pasted);
             if (text.slice(end).trim()) added.at = start;
             // too big to send inline or to keep in the saved draft, so it goes as a file
-            if (!fitsOneSend(composeMessage(nextText, [...attachmentsRef.current, added])) || !setDraftAttachments(composerDraftStore(), draftId, [...attachmentsRef.current, added])) {
+            const marks = movePastes(currentPastes(), [start, end], start - end);
+            const chips = [...movePasteAnchors(attachmentsRef.current, text, nextText, [start, end]), added];
+            const message = composeDraft(nextText, chips, marks);
+            if (!fitsOneSend(message.text, message.pasted) || !setDraftAttachments(composerDraftStore(), draftId, chips)) {
               if (start !== end) {
-                editText(nextText);
+                editText(nextText, undefined, [start, end], marks);
                 setCaret(start);
               }
               void holdReload(pickFiles([new File([pasted], "pasted.txt", { type: "text/plain" })]));
               return;
             }
-            pasteUndo.current = { text, shown: nextText, restore: (prev) => prev.filter((a) => a.id !== added.id) };
+            pasteUndo.current = { text, marks: currentPastes(), shown: nextText, restore: (prev) => prev.filter((a) => a.id !== added.id) };
             if (start !== end) {
-              editText(nextText);
+              editText(nextText, undefined, [start, end], marks);
               setCaret(start);
             }
             editAttachments((prev) => [...prev, added]);

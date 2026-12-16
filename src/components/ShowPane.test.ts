@@ -7,7 +7,7 @@ import type { VerifyCardData } from "../../shared/live-verify";
 import { applyLocale, translate } from "@/lib/i18n";
 import { noteMemoryFrame } from "@/lib/memory-clean-events";
 import { useRightSlot, type SlotPanel } from "@/lib/right-slot";
-import { closeShow, closeTab, onTab, paneTabs, showCheck, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
+import { closeShow, closeTab, onTab, paneTabs, showCheck, showFolders, showItem, showMap, showMedia, showTimeline, tabKey, useCheckThread, useShowItem, useTimelineThread, type ShowItem } from "@/lib/show-pane";
 import { LIGHT_SKIN_IDS, SKIN_IDS } from "@/lib/skins";
 import { closeVerifyWatch, openVerifyWatch, togglePaneTool, toggleVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
 import { applyPicks, parseTimeline } from "../../server/picks";
@@ -778,6 +778,8 @@ it("offers Open when the file can't be shown", async () => {
 });
 
 it("drops Open from a Code file on the desktop, where the browser can't sign in, and keeps it in a browser", async () => {
+  vi.stubGlobal("EventSource", class { close() {} });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
   const code: ShowItem = { threadId: "t1", path: ".github/workflows/ci.yml", kind: "text", src: "/api/bots/b1/map/raw?worker=w1&path=.github%2Fworkflows%2Fci.yml" };
   const open = vi.spyOn(window, "open").mockReturnValue(null);
   const saved: (string | null)[] = [];
@@ -1561,6 +1563,19 @@ it("keeps the demo on yesterday and today when opened just after midnight", asyn
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("keeps just one folder pane behind Media after opening Timeline on a phone", async () => {
+  phoneMotion();
+  await act(async () => { showTimeline("t1"); showFolders("t1"); });
+  const props = { source, botId: "b-tabs", hidden: false };
+  await render({ ...props, folders: true });
+  await until(() => !!document.querySelector(".folders-pane"));
+  const folder = document.querySelector(".folders-pane");
+  await act(async () => showMedia("t1"));
+  await render({ ...props, media: true });
+  expect(document.querySelectorAll(".folders-pane")).toHaveLength(1);
+  expect(folder?.hasAttribute("data-kept")).toBe(true);
 });
 
 it("starts loading a saved Timeline tab while another phone tab is open", async () => {

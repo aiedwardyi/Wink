@@ -101,6 +101,10 @@ export function connectScreen(route) {
           } else if (line === ":renew") {
             // What the page does when it comes back into view: it asks for the thread again on this connection.
             document.dispatchEvent(new Event("visibilitychange"));
+          } else if (line.startsWith(":rows ")) {
+            const rows = document.winkRows ??= new Map();
+            for (const [key, value] of JSON.parse(line.slice(6))) rows.set(key, value);
+            document.dispatchEvent(new Event("wink:rows"));
           } else if (line.startsWith("data:")) {
             this.fire(new MessageEvent("message", { data: line.slice(5) }));
           }

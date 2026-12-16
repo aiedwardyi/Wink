@@ -446,6 +446,48 @@ describe("task resume packets", () => {
     expect(readFileSync(marks, "utf8")).not.toContain(edited.matchKey);
   });
 
+  it.each(["lost stage", "failed save", "settled stage"])("keeps the right part status after a %s", (mode) => {
+    const original = writeTaskResumePacket(packet({ asks: [{ id: "A1", ask: "docs + tests", status: "building", at: 1, changedAt: 2, parts: [
+      { ask: "docs", status: "open", changedAt: 2 }, { ask: "tests", status: "open", changedAt: 2 },
+    ] }] }), { dir });
+    const changed = structuredClone(original);
+    changed.asks![0]!.parts![0]!.status = "declined";
+    const path = join(dir, "thread-1.json");
+    if (mode === "failed save") {
+      const write = atomic.writeFileAtomic;
+      vi.spyOn(atomic, "writeFileAtomic").mockImplementation((file, ...args) => {
+        if (file === path) throw new Error("interrupted save");
+        write(file, ...args);
+      });
+      expect(() => writeTaskResumePacket(changed, { dir })).toThrow("interrupted save");
+    } else {
+      stageTaskResumePacket(changed, { dir });
+      expect(readTaskResumePacket("thread-1", { dir })).toEqual(changed);
+      if (mode === "lost stage") rmSync(path + ".staged");
+      else expect(settleTaskResumePacket("thread-1", { dir })).toEqual(changed);
+    }
+    expect(readTaskResumePacket("thread-1", { dir })).toEqual(mode === "settled stage" ? changed : original);
+  });
+
+  it("keeps an ask's parts beside the record, so an older build still reads it, and drops them with the ask", () => {
+    const bundled: TaskAsk = { id: "A4", ask: "Card swipe: tall state + smooth release", status: "open", until: 1_800_000_000_000, at: 130, changedAt: 140, parts: [
+      { ask: "Card swipe: tall state", status: "open", until: 1_800_000_000_000, changedAt: 140 },
+      { ask: "smooth release", status: "done", ref: "PR #2394", changedAt: 140 },
+    ] };
+    expect(writeTaskResumePacket(packet({ asks: [...asks, bundled] }), { dir }).asks).toEqual([...asks, bundled]);
+    const raw = JSON.parse(readFileSync(join(dir, "thread-1.json"), "utf8"));
+    expect(() => z.array(taskAskSchema.omit({ parts: true }).strict()).parse(raw.asks)).not.toThrow();
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([...asks, bundled]);
+    stageTaskResumePacket(packet({ asks: [...asks, bundled], nextAction: "Staged" }), { dir });
+    expect(settleTaskResumePacket("thread-1", { dir })?.asks?.at(-1)).toEqual(bundled);
+    writeFileSync(join(dir, "thread-1.json"), JSON.stringify({ ...raw, nextAction: "Saved by an older build" }));
+    expect(readTaskResumePacket("thread-1", { dir })?.asks?.at(-1)).toEqual(bundled);
+    writeTaskResumePacket(packet({ asks: [{ ...bundled, id: "A5", at: 150 }] }), { dir });
+    expect(JSON.parse(readFileSync(join(dir, "thread-1.parts.json"), "utf8"))).toEqual({ A5: { at: 150, parts: bundled.parts } });
+    expect(deleteTaskResumePacket("thread-1", { dir })).toBe(true);
+    expect(existsSync(join(dir, "thread-1.parts.json"))).toBe(false);
+  });
+
   it("keeps the saved record's promise and key marks until the record replacing it is on disk", () => {
     const filed: TaskAsk = { id: "A5", ask: "I'll update the file src/Header.ts.", status: "open", kind: "promise", key: "b".repeat(64), at: 130, changedAt: 130 };
     writeTaskResumePacket(packet({ asks: [...asks, filed] }), { dir });

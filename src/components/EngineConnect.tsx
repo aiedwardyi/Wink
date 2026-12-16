@@ -15,15 +15,13 @@ import { ProviderBrandMark } from "./ProviderIcons";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { Fold } from "./Fold";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
-import { lazyView } from "@/lib/stale-build";
-import { LazyView } from "./LazyView";
+import { InAppInstall, installsInApp, InstallTilesFold, useInstallsInApp } from "./InstallTilesFold";
 
 const ORDER = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
 const ACCOUNTS = new Map<string, MessageKey>([
   ["codex", "engineConnect.chatgpt"], ["antigravityAgent", "engineConnect.google"],
   ["grokAgent", "engineConnect.grok"], ["museAgent", "engineConnect.meta"],
 ]);
-const InstallTiles = lazyView(() => import("./InstallTiles"));
 
 export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus = true, tiles = false, footer }: {
   instances: InstanceInfo[];
@@ -35,6 +33,7 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
   footer?: { back: () => void; open: () => void; label?: MessageKey; skip?: () => void };
 }) {
   const { t } = useI18n();
+  const inApp = useInstallsInApp();
   const canInstall = Boolean(window.ogb?.openEngineInstall);
   const macInstall = canInstall && window.ogb?.platform === "darwin";
   const commandsId = useId();
@@ -94,7 +93,7 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
 
   const installing = (instance: InstanceInfo) => {
     const attempt = attempts[instance.instanceId];
-    return instance.snapshot.state !== "available" && !!attempt && !attempt.failed;
+    return instance.snapshot.state !== "available" && (attempt ? !attempt.failed : instance.installing === true);
   };
   // One set of tiles, under the first row still installing.
   const tilesRow = engines.find(installing)?.instanceId;
@@ -129,6 +128,14 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
     const accountKey = ACCOUNTS.get(instance.driverKind);
     const installName = featured && !installed && accountKey ? `${instance.displayName} · ${t(accountKey)}` : instance.displayName;
     const macCommand = macInstall && needsCli(instance) && installCommandFor(instance.install, instance.installHost);
+    if (installsInApp() && (macCommand || inApp.get(instance.instanceId) === "running")) {
+      return <div key={instance.instanceId} data-engine-connect={instance.instanceId}>
+        <InAppInstall instance={instance} first onInstall={() => {
+          trackOnboard("installing", instance.driverKind);
+          trackFeature("engine.connect", { kind: instance.driverKind });
+        }} />
+      </div>;
+    }
     if (macCommand && (instance === guideRow || working || failed)) {
       const failure = attempt?.until ? "retry" : "failed";
       const phase = pasteStatus ?? (working ? "running" : failed ? failure : null);
@@ -138,7 +145,7 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
             {phase === "running" ? t("engineConnect.openAgain") : phase ? t("engineConnect.tryAgain") : t("engines.install")}
           </button>
         </EngineGuide>
-        {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
+        {tiles && <InstallTilesFold open={instance.instanceId === tilesRow} />}
       </div>;
     }
     const buttonClassName = `${rowClassName} hover:bg-control disabled:cursor-default`;
@@ -180,7 +187,7 @@ export function EngineConnect({ instances, onRefresh, onVerified, recheckOnFocus
         {pasteStatus === "copied" ? `${t("engine.commandCopied")} ${t("engine.pasteAndEnter")}`
           : t(pasteStatus === "opened" ? "engine.pasteAndEnter" : "engineConnect.finish")}
       </p>}
-      {tiles && <Fold open={instance.instanceId === tilesRow} soft keep><LazyView><InstallTiles /></LazyView></Fold>}
+      {tiles && <InstallTilesFold open={instance.instanceId === tilesRow} />}
       {failed && <p role="status" className="mt-1.5 text-center text-[12px] text-ink-secondary">{t("engineConnect.didntFinish")}</p>}
     </div>;
   };

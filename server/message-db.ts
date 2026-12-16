@@ -62,6 +62,7 @@ function open(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id);
     CREATE INDEX IF NOT EXISTS messages_thread_at ON messages(thread_id, at);
     CREATE INDEX IF NOT EXISTS messages_options ON messages(thread_id) WHERE kind = 'options';
+    CREATE INDEX IF NOT EXISTS messages_secret ON messages(thread_id) WHERE kind = 'secret';
     CREATE INDEX IF NOT EXISTS messages_handed ON messages(thread_id) WHERE json_extract(json, '$.comm.read.state') = 'handed';
     CREATE INDEX IF NOT EXISTS messages_parent ON messages(thread_id, json_extract(json, '$.parentId'));
     CREATE INDEX IF NOT EXISTS messages_bot_text_at ON messages(at) WHERE role = 'bot' AND kind = 'text';
@@ -184,7 +185,7 @@ export interface ThreadRows {
 }
 
 /** Read one thread, importing its legacy JSON file on first touch; `chars` is the rows' stored JSON size, which the thread cache weighs. */
-export function readThread(threadId: string, legacyFile: string): ThreadRows & { chars: number } {
+export function readThread(threadId: string, legacyFile: string, mode: "read" | "append" = "read"): ThreadRows & { chars: number } {
   const rows = db()
     .prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid")
     .all(threadId) as Array<{ json: string }>;
@@ -194,13 +195,21 @@ export function readThread(threadId: string, legacyFile: string): ThreadRows & {
       .get(threadId) as { active_leaf_id: string | null } | undefined;
     return { messages: rows.map(rowToMessage), activeLeafId: state?.active_leaf_id ?? null, chars: rows.reduce((sum, row) => sum + row.json.length, 0) };
   }
-  const legacy = importLegacy(threadId, legacyFile);
+  const legacy = importLegacy(threadId, legacyFile, mode);
   return { ...legacy, chars: legacy.messages.reduce((sum, message) => sum + JSON.stringify(message).length, 0) };
 }
 
-/** The head Store.thread() would pick without loading the thread, or undefined when it has no rows here; `kept`, while that row exists, stands in for the newest row when no head is stored. */
+/** The stored head or the fallback kept by a cold read. Null clears the branch, undefined means no rows. */
 export function storedHead(threadId: string, kept?: string | null): string | null | undefined {
   return storedHeadOn(db(), threadId, kept);
+}
+
+/** The first SQLite row hides any pending legacy file, so finish its import before appending. */
+export function headForAppend(threadId: string, legacyFile: string, kept?: string | null): string | null {
+  const head = storedHead(threadId, kept);
+  if (head !== undefined) return head;
+  const { messages } = importLegacy(threadId, legacyFile, "append");
+  return messages.length ? storedHead(threadId, kept) ?? null : null;
 }
 
 function storedHeadOn(handle: DatabaseSync, threadId: string, kept?: string | null): string | null | undefined {
@@ -210,7 +219,8 @@ function storedHeadOn(handle: DatabaseSync, threadId: string, kept?: string | nu
       "(SELECT id FROM messages WHERE thread_id = ?1 AND id = ?2) AS kept, " +
       "(SELECT id FROM messages WHERE thread_id = ?1 ORDER BY rowid DESC LIMIT 1) AS last",
   ).get(threadId, kept ?? null) as { leaf: string | null; kept: string | null; last: string | null };
-  return row.last === null ? undefined : row.leaf || row.kept || row.last;
+  if (row.last === null) return undefined;
+  return row.leaf || (kept === null ? null : row.kept || row.last);
 }
 
 /** A key that moves with every committed change to a thread's rows, or undefined when it has no rows here; key cached reads of a thread on it. `own` leaves out other connections' commits, see databaseOpened. */
@@ -278,19 +288,22 @@ export function threadPageBeforeOn(handle: DatabaseSync, threadId: string, befor
   return { messages: rows.reverse().map(rowToMessage), options: [], activeLeafId: null };
 }
 
-function importLegacy(threadId: string, legacyFile: string): ThreadRows {
-  let messages: Message[] = [];
+function importLegacy(threadId: string, legacyFile: string, mode: "read" | "append"): ThreadRows {
+  let messages: Message[];
   let activeLeafId: string | null = null;
-  let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(legacyFile, "utf8"));
-  } catch {
-    return { messages, activeLeafId }; // fresh thread
-  }
-  if (Array.isArray(raw)) messages = raw as Message[]; // pre-branching flat file
-  else if (raw && typeof raw === "object") {
-    messages = ((raw as { messages?: Message[] }).messages ?? []) as Message[];
-    activeLeafId = (raw as { activeLeafId?: string | null }).activeLeafId ?? null;
+    const raw: Message[] | ThreadRows = JSON.parse(readFileSync(legacyFile, "utf8"));
+    if (Array.isArray(raw)) messages = raw; // pre-branching flat file
+    else {
+      if (!Array.isArray(raw?.messages)) throw new Error("Invalid chat history.");
+      messages = raw.messages;
+      activeLeafId = raw.activeLeafId ?? null;
+    }
+  } catch (error) {
+    if (mode === "append" && !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw new Error("Could not read chat history.", { cause: error });
+    }
+    return { messages: [], activeLeafId: null };
   }
   const insert = db().prepare(
     "INSERT OR REPLACE INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -480,16 +493,17 @@ export function routineRunRow(threadId: string, runId: string): Message | undefi
 }
 
 /** The active path newest first, one row at a time, or null when there are no stored rows; `kept` as storedHead takes it. */
-export function activePathBack(threadId: string, kept?: string | null): Iterable<Message> | null {
-  return activePathBackOn(db(), threadId, kept);
+export function activePathBack(threadId: string, kept?: string | null, roots?: ReadonlySet<string>): Iterable<Message> | null {
+  return activePathBackOn(db(), threadId, kept, roots);
 }
 
 const PATH_PAGE = 256;
 
 /** activePathBack on another handle: boot-reads.ts walks chat tails on its worker's own connection. */
-export function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null): Iterable<Message> | null {
+export function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null, roots?: ReadonlySet<string>): Iterable<Message> | null {
   const leaf = storedHeadOn(database, threadId, kept);
-  if (!leaf) return null;
+  if (leaf === undefined) return null;
+  if (leaf === null) return [];
   type Stored = { position: number; id: string; json: string };
   const row = database.prepare("SELECT rowid AS position, id, json FROM messages WHERE thread_id = ? AND id = ?");
   return (function* () {
@@ -513,7 +527,7 @@ export function activePathBackOn(database: DatabaseSync, threadId: string, kept?
       position = found.position;
       const message = rowToMessage(found);
       // Flat legacy rows omit parentId. An explicit null ends the branch.
-      if (message.parentId === undefined) {
+      if (message.parentId === undefined && !roots?.has(id)) {
         previous ??= database.prepare("SELECT id FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 1");
         const prior = previous.get(threadId, found.position) as { id: string } | undefined;
         message.parentId = prior?.id ?? null;
@@ -525,14 +539,19 @@ export function activePathBackOn(database: DatabaseSync, threadId: string, kept?
 }
 
 /** The last thread whose stored active path was walked, keyed on its head and version so a search per keystroke walks it once. */
-let storedPath: { threadId: string; key: string; ids: Set<string> } | undefined;
+let storedPath: { threadId: string; key: string; ids: Set<string>; roots?: ReadonlySet<string> } | undefined;
 
 /** Which of `ids` sit on the stored active path, read from the parent and id indexes alone: the rows themselves (pictures and all) are never read. `kept` as storedHead takes it. */
-export function onStoredPath(threadId: string, ids: readonly string[], kept?: string | null): Set<string> {
+export function onStoredPath(threadId: string, ids: readonly string[], kept?: string | null, roots?: ReadonlySet<string>): Set<string> {
   const head = storedHead(threadId, kept);
   if (!head) return new Set();
+  const path = storedPathBack(threadId, head, roots);
+  return new Set(ids.filter((id) => path.has(id)));
+}
+
+function storedPathBack(threadId: string, head: string, roots?: ReadonlySet<string>): ReadonlySet<string> {
   const key = `${head}:${threadVersion(threadId)}`;
-  if (storedPath?.threadId !== threadId || storedPath.key !== key) {
+  if (storedPath?.threadId !== threadId || storedPath.key !== key || storedPath.roots !== roots) {
     const database = db();
     // SAFETY: These projections select SQLite's rowid with the message's parentId or id TEXT, both covered by an index.
     const parents = database.prepare("SELECT rowid AS position, json_extract(json, '$.parentId') AS parent FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; parent: string | null }>;
@@ -549,16 +568,35 @@ export function onStoredPath(threadId: string, ids: readonly string[], kept?: st
       const position = positionOf.get(id);
       if (position === undefined) break;
       path.add(id);
-      id = flat.has(position) ? stored[indexAt!.get(position)! - 1]?.id : parentAt.get(position);
+      id = flat.has(position) && !roots?.has(id) ? stored[indexAt!.get(position)! - 1]?.id : parentAt.get(position);
     }
-    storedPath = { threadId, key, ids: path };
+    storedPath = { threadId, key, ids: path, roots };
   }
-  const path = storedPath.ids;
-  return new Set(ids.filter((id) => path.has(id)));
+  return storedPath.ids;
 }
 
-/** The rows messageWindow slices from messagesFor(threadId) around `id`, read by key without loading the thread; null when no stored row has that id. */
-export function storedWindow(threadId: string, id: string, limit: number): { messages: Message[]; hasMore: boolean } | null {
+export function firstSecretOnPath(threadId: string, head: string | null, matches: (row: Message) => boolean, roots?: ReadonlySet<string>): Message | undefined {
+  if (!head) return;
+  // SAFETY: This projection selects the stored message JSON.
+  const rows = db().prepare("SELECT json FROM messages WHERE thread_id = ? AND kind = 'secret'").all(threadId) as Array<{ json: string }>;
+  const cards = new Map(rows.map(rowToMessage).filter(matches).map((row) => [row.id, row]));
+  if (!cards.size) return;
+  if (cards.size === 1 && cards.has(head)) return cards.get(head);
+  let first: Message | undefined;
+  for (const id of storedPathBack(threadId, head, roots)) first = cards.get(id) ?? first;
+  return first;
+}
+
+/** Only flat legacy rows inherit the previous row. A parentless row synced after the first read starts a branch. */
+export function chainLegacyRows(messages: Message[], previous: string | null | undefined, roots?: ReadonlySet<string>): void {
+  for (const message of messages) {
+    if (message.parentId === undefined && previous !== undefined && !roots?.has(message.id)) message.parentId = previous;
+    previous = message.id;
+  }
+}
+
+/** The rows around a jump target, or null if it is missing. */
+export function storedWindow(threadId: string, id: string, limit: number, roots?: ReadonlySet<string>): { messages: Message[]; hasMore: boolean } | null {
   const database = db();
   // SAFETY: This projection selects SQLite's rowid.
   const target = database.prepare("SELECT rowid AS position FROM messages WHERE thread_id = ? AND id = ?").get(threadId, id) as { position: number } | undefined;
@@ -571,14 +609,8 @@ export function storedWindow(threadId: string, id: string, limit: number): { mes
   const wanted = Math.max(Math.floor((limit - 1) / 2), limit - newer.length);
   const older = database.prepare("SELECT id, json FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT ?").all(threadId, target.position, wanted + 1) as Row[];
   const shown = older.slice(0, wanted).reverse();
-  // flat legacy rows chain to the row stored before them, as a loaded thread chains them
-  let prev = older[shown.length]?.id ?? null;
-  const messages = [...shown, ...newer.slice(0, limit - shown.length)].map((row) => {
-    const message = rowToMessage(row);
-    if (message.parentId === undefined) message.parentId = prev;
-    prev = message.id;
-    return message;
-  });
+  const messages = [...shown, ...newer.slice(0, limit - shown.length)].map(rowToMessage);
+  chainLegacyRows(messages, older[shown.length]?.id ?? null, roots);
   return { messages, hasMore: older.length > shown.length };
 }
 

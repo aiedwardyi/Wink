@@ -453,6 +453,17 @@ for (const limited of [true, false]) test("typed chat " + (limited ? "starts one
   snapshot([answer, error], "failed");
   assert.deepEqual(limitWaits.store.all().map(wait => [wait.state, wait.resetsAt]), limited ? [["waiting", resetsAt]] : []);
   assert.deepEqual(saved().filter(row => row.tool).map(row => row.tool.name), ["error: " + message]);
+  assert.equal(saved().find(row => row.tool).tool.usageProvider, limited ? "claudeAgent" : undefined);
+});
+
+test("typed chat keeps an earlier reply beside the final answer across reconnect", async t => {
+  const { snapshot, saved } = await typed(t);
+  const first = { ...answer, id: "first", messageId: "first", status: "completed", phase: "commentary", text: "The check passed." };
+  const final = { ...answer, ordinal: 3, status: "completed", phase: "final_answer", text: "The check passed. Saved." };
+  snapshot([first]);
+  snapshot([first, final], "completed");
+  snapshot([first, final], "completed");
+  assert.deepEqual(saved().map(row => row.text), ["Hello", first.text, final.text]);
 });
 
 for (const status of ["interrupted", "failed", "completed"]) test("typed chat saves only the " + status + " answer across reconnect", async t => {

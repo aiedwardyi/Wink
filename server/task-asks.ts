@@ -14,6 +14,16 @@ export const TASK_STATE_GUIDANCE = "Use update_task_state for progress, pending 
 /** a sha-256 of an ask's full words */
 export const askKeySchema = z.string().regex(/^[0-9a-f]{64}$/);
 
+export const askPartSchema = z.object({
+  ask: z.string().min(1).max(ASK_LIMITS.ask),
+  status: z.enum(ASK_STATUSES),
+  ref: z.string().min(1).max(ASK_LIMITS.ref).optional(),
+  until: z.number().int().nonnegative().optional(),
+  changedAt: z.number().int().nonnegative(),
+}).strict();
+
+type AskPart = z.output<typeof askPartSchema>;
+
 export const taskAskSchema = z.object({
   id: z.string().regex(/^A\d{1,6}$/),
   ask: z.string().min(1).max(ASK_LIMITS.ask),
@@ -33,6 +43,7 @@ export const taskAskSchema = z.object({
   key: askKeySchema.optional(),
   /** Full words of a clipped update, independent of the unchecked filing key. */
   matchKey: askKeySchema.optional(),
+  parts: z.array(askPartSchema).optional(),
   at: z.number().int().nonnegative(),
   changedAt: z.number().int().nonnegative(),
 }).strict();
@@ -47,17 +58,17 @@ export const lastAskIdOf = (book: AskBook | undefined): number =>
   Math.max(book?.lastAskId ?? 0, ...(book?.asks ?? []).map((ask) => Number(ask.id.slice(1))));
 
 // Only the parser can carry a full-title key through clipping. Ignore string fields on raw updates.
-const parsedKey = Symbol("parsed ask key");
+const parsedTitle = Symbol("full ask title");
 
 export function clippedAskTitle(full: string, ask: string) {
   const matchKey = askKeyOf(full);
-  return { ask, matchKey, [parsedKey]: matchKey };
+  return { ask, matchKey, [parsedTitle]: full };
 }
 
 export interface TaskAskUpdate {
   id?: string;
   ask?: string;
-  [parsedKey]?: string;
+  [parsedTitle]?: string;
   status: (typeof ASK_UPDATE_STATUSES)[number];
   ref?: string;
   /** parked only: the date it comes back */
@@ -82,6 +93,129 @@ const needsVerdict = (ask: TaskAsk, now: number) =>
   isOpenAsk(ask) && !isParked(ask, now) && !isQuestion(ask) && !isPromise(ask) && (ask.key === undefined || isWaiting(ask)) && (!ask.ref || isWaiting(ask)) && now - Math.max(ask.changedAt, ask.until ?? 0, isWaiting(ask) ? ask.shown ?? 0 : 0) >= ASK_VERDICT_MS;
 const words = (text: string) => text.toLowerCase().replace(/\s+/g, " ").trim();
 
+const clip = (text: string, max: number) => {
+  const clean = text.replace(/\s+/g, " ").trim();
+  return clean.length <= max ? clean : `${clean.slice(0, max - 1).trimEnd()}…`;
+};
+
+// A spaced plus can also be a shortcut, a sum or the name of a button.
+const JOIN = /\s+\+\s+/g;
+const SHORT_MODIFIER = /^(?:ctrl|ctl|cmd|alt|opt|fn|[⌘⌥⇧⌃])$/i;
+const WORD_MODIFIER = /^(?:shift|control|command|option|windows|win|meta|super|hyper)$/i;
+const PLATFORM = /^(?:windows|win|meta|super|hyper)$/i;
+const KEY_NAME = /^(?:f\d{1,2}|enter|return|tab|esc|escape|space(?:bar)?|backspace|del(?:ete)?|ins(?:ert)?|home|end|pgup|pgdn|page(?:up|down)?|up|down|left|right|arrows?|plus|minus|comma|period|slash|backslash|backtick|equals|print(?:screen)?|prtsc[nr]?|pause|break|caps(?:lock)?|num(?:lock)?|mouse|trackpad|touchpad)$/i;
+const POINTER = /^(?:(?:right|left|middle|double|triple)-?)?(?:clicks?|drag|scroll|wheel|tap)$/i;
+const NUMBER = /^\d+(?:[.,]\d+)*$/;
+const SIGN_BEFORE = /^(?:a|an|the)$/i;
+const SIGN_AFTER = /^(?:and|or|[^\p{L}\p{N}])$/iu;
+const bare = (word: string, side: "left" | "right") => {
+  const piece = side === "left" ? word.split(/[—–]/).pop()! : word.split(/[—–]/)[0]!;
+  return piece.replace(/^[(["'“‘`*_~]+|(?:['’]s)?[)\]"'”’`.,;:!?？*_~…]*$/gu, "") || piece;
+};
+const capital = (word: string) => /^\p{Lu}/u.test(word);
+const keysOf = (word: string) => word.split(/[/+]/);
+const isTitleCase = (text: string) => {
+  const plain = text.split(/\s+/).map((word) => bare(word, "right")).filter((word) => /^\p{L}{3,}$/u.test(word) && ![SHORT_MODIFIER, WORD_MODIFIER, KEY_NAME, POINTER].some((names) => names.test(word)));
+  return plain.length >= 3 && plain.every(capital);
+};
+const isModifier = (word: string, inChord: boolean, title: boolean) =>
+  keysOf(word).every((key) => SHORT_MODIFIER.test(key) || (WORD_MODIFIER.test(key) && (inChord || (capital(key) && !title))));
+const isKey = (word: string, loose: boolean, pointer: boolean) => keysOf(word).every((key) =>
+  [...key].length === 1 ? loose || !/\p{Ll}/u.test(key) : (pointer && POINTER.test(key)) || (KEY_NAME.test(key) && (loose || capital(key))));
+const isAtom = (word: string) => [...word].length === 1 || NUMBER.test(word);
+function bundleOf(text: string): string[] {
+  const joins = [...text.matchAll(JOIN)];
+  if (!joins.length) return [];
+  const parts: string[] = [];
+  const title = isTitleCase(text);
+  let from = 0;
+  let chord: { end: number; loose: boolean } | undefined;
+  for (const match of joins) {
+    const at = match.index!;
+    const end = at + match[0].length;
+    const after = /^\S*/.exec(text.slice(end, end + 64))![0];
+    const left = bare(/\S*$/.exec(text.slice(Math.max(0, at - 64), at))![0], "left");
+    const right = bare(after, "right");
+    const inChord = chord?.end === at;
+    const loose = (inChord && chord!.loose) || keysOf(left).some((key) => SHORT_MODIFIER.test(key));
+    const pointer = !keysOf(left).every((key) => PLATFORM.test(key));
+    const chorded = isModifier(left, inChord, title) &&
+      (isKey(right, loose, pointer) || (isModifier(right, true, title) && /^\s+\+\s/.test(text.slice(end + after.length, end + after.length + 64))));
+    chord = chorded ? { end: end + after.length, loose } : undefined;
+    if (chorded || (isAtom(left) && isAtom(right)) || SIGN_BEFORE.test(left) || SIGN_AFTER.test(right)) continue;
+    parts.push(text.slice(from, at).trim());
+    from = end;
+  }
+  const named = [...parts, text.slice(from).trim()].filter(Boolean);
+  return named.length < 2 ? [] : named;
+}
+const partsFrom = (text: string, status: TaskAsk["status"], now: number, until?: number): AskPart[] => bundleOf(text).map((ask) => {
+  const part: AskPart = { ask: clip(ask, ASK_LIMITS.ask), status: status === "done" || status === "declined" ? "open" : status, changedAt: now };
+  if (until !== undefined) part.until = until;
+  return part;
+});
+const isCut = (text: string) => /…[?？]?$/.test(text);
+const partsRead = (text: string, status: TaskAsk["status"], now: number, until?: number): AskPart[] => isCut(text) ? [] : partsFrom(text, status, now, until);
+const isWorked = (ask: TaskAsk) => ask.status === "building" || Boolean(ask.ref);
+// Older open asks have only their title. A clipped shortcut cannot safely be split.
+const partsOf = (ask: TaskAsk): AskPart[] =>
+  isQuestion(ask) && !isWorked(ask) ? [] : ask.parts ?? (isOpenAsk(ask) ? partsRead(ask.ask, ask.status, ask.changedAt, ask.until) : []);
+const LEAD = /^(?:(?:hey|hi|ok|okay|so|also|and|then|just|please|pls) |(?:would|do) you mind |(?:can|could|would|will) (?:you|we) |should (?:i|we) |let (?:s|me) |(?:i d|i would) like (?:you )?to |i (?:want|need) you to |(?:i|we) need to |(?:i m|i am|we re|we are) going to |going to |gonna |(?:i|we) ll |(?:i|we) will )+/;
+const gist = (text: string) => words(text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").replace(/\b(?:a|an|the)\b/g, " "))
+  .replace(LEAD, "").replace(/ (?:please|pls|thanks|thank you)$/, "").replace(/^(\p{L}+?)(?:ing|e)(?= |$)/u, "$1");
+const restates = (one: string, other: string) => {
+  const [a, b] = [gist(one), gist(other)];
+  if (!a || !b) return false;
+  const [long, short] = a.length >= b.length ? [a, b] : [b, a];
+  return a === b || (short.includes(" ") && long.endsWith(` ${short}`)) || (one.endsWith("…") && b.startsWith(a)) || (other.endsWith("…") && a.startsWith(b));
+};
+const isParkedPart = (part: AskPart, now: number) => part.status !== "done" && part.status !== "declined" && part.until !== undefined && part.until > now;
+const isSettledPart = (part: AskPart, now: number) => (part.status === "done" && part.ref !== undefined) || part.status === "declined" || isParkedPart(part, now);
+
+export function partsLeft(ask: TaskAsk, now: number): string[] {
+  return partsOf(ask).flatMap((part, index) => isSettledPart(part, now) ? [] : [`${ask.id}.${index + 1} ${part.ask}`]);
+}
+
+function closeRefusal(ask: TaskAsk, now: number, status: "done" | "declined" = "done"): string {
+  const left = partsLeft(ask, status === "done" ? now : Infinity);
+  if (!left.length) return "";
+  const first = left[0]!.split(" ")[0]!;
+  return `${ask.id} has parts not settled: ${left.join("; ")}. Mark each delivered with its own ref (id ${first}, status done, ref), ${status === "done" ? "declined, or parked with until" : "or declined"}; then close ${ask.id}.`;
+}
+
+export function closedAsk(ask: TaskAsk, now: number): TaskAsk | null {
+  if (closeRefusal(ask, now)) return null;
+  const parked = partsOf(ask).filter((part) => isParkedPart(part, now));
+  if (!parked.length) {
+    const done: TaskAsk = { ...ask, status: "done", changedAt: now };
+    delete done.until;
+    return done;
+  }
+  return { ...ask, status: "open", until: Math.min(...parked.map((part) => part.until!)), changedAt: now };
+}
+
+function follow(ask: TaskAsk, now: number, close: boolean): void {
+  const parts = partsOf(ask);
+  if (!parts.length) return;
+  if (parts.some((part) => !isSettledPart(part, now))) {
+    if (!isOpenAsk(ask)) ask.status = "open";
+    delete ask.until;
+    return;
+  }
+  const parked = parts.filter((part) => isParkedPart(part, now));
+  if (parked.length) Object.assign(ask, { status: "open", until: Math.min(...parked.map((part) => part.until!)) });
+  else if (close && isParked(ask, now)) {
+    ask.status = parts.every((part) => part.status === "declined") ? "declined" : "done";
+    delete ask.until;
+  }
+}
+const disposition = (ask: TaskAsk, now: number) => !isOpenAsk(ask) ? ask.status : isParked(ask, now) ? `parked ${ask.until}` : "listed";
+function followNote(ask: TaskAsk, now: number): string {
+  if (!isOpenAsk(ask)) return `${ask.id} closed ${ask.status}: each part is settled.`;
+  if (isParked(ask, now)) return `${ask.id} stays parked until its parked parts come back ${day(ask.until!)}.`;
+  return `${ask.id} is back on the list: ${partsLeft(ask, now)[0]!.split(" ")[0]} is owed.`;
+}
+
 const DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 // a bare date is the user's local midnight, not UTC's
 const untilTime = (text: string) => {
@@ -98,8 +232,7 @@ export function trimClosed(asks: TaskAsk[]): TaskAsk[] {
   return trimmed;
 }
 
-const clippedTitle = /…[?？]?$/;
-const currentKey = (ask: TaskAsk) => ask.matchKey ?? ask.key ?? (clippedTitle.test(ask.ask) ? undefined : askKeyOf(ask.ask));
+const currentKey = (ask: TaskAsk) => ask.matchKey ?? ask.key ?? (isCut(ask.ask) ? undefined : askKeyOf(ask.ask));
 
 function matchingAsk(asks: TaskAsk[], text: string, matchKey?: string) {
   const title = words(text);
@@ -107,7 +240,7 @@ function matchingAsk(asks: TaskAsk[], text: string, matchKey?: string) {
   return asks.find((ask) => {
     if (!isOpenAsk(ask)) return false;
     if (matchKey && ask.kind) return false;
-    if (matchKey || ask.matchKey || clippedTitle.test(ask.ask)) return currentKey(ask) === (key ??= askKeyOf(text));
+    if (matchKey || ask.matchKey || isCut(ask.ask)) return currentKey(ask) === (key ??= askKeyOf(text));
     return words(ask.ask) === title;
   });
 }
@@ -122,54 +255,101 @@ export function mergeTaskAsks(
   const added: string[] = [];
   const merged: string[] = [];
   let last = lastAskIdOf(book);
+  const own = new Map<TaskAsk, TaskAskUpdate["status"]>();
+  const moved = new Set<TaskAsk>();
   for (const update of updates) {
-    const id = update.id?.trim().toUpperCase();
-    const full = update.ask?.trim() ?? "";
-    const text = full.length > ASK_LIMITS.ask ? clip(full, ASK_LIMITS.ask) : full;
-    const matchKey = update[parsedKey] ?? (full !== text ? askKeyOf(full) : undefined);
-    const identity = matchKey ?? (clippedTitle.test(text) ? askKeyOf(text) : undefined);
+    const [, id, place] = /^(A\d+)(?:\.(\d+))?$/.exec(update.id?.trim().toUpperCase() ?? "") ?? [undefined, update.id?.trim().toUpperCase()];
+    const full = update[parsedTitle] ?? update.ask?.trim() ?? "";
+    const text = update[parsedTitle] ? update.ask! : full.length > ASK_LIMITS.ask ? clip(full, ASK_LIMITS.ask) : full;
+    const matchKey = full.length > ASK_LIMITS.ask ? askKeyOf(full) : undefined;
+    const identity = matchKey ?? (isCut(text) ? askKeyOf(text) : undefined);
     const target = id
       ? asks.find((ask) => ask.id === id)
       : text ? matchingAsk(asks, text, matchKey) : undefined;
     if (id && !target) {
       return { error: `Unknown ask id ${id}. Open asks: ${asks.filter(isOpenAsk).map((ask) => ask.id).join(", ") || "none"}.` };
     }
+    if (target && !target.parts && partsOf(target).length) target.parts = partsOf(target);
     const parked = update.status === "parked";
     const until = parked ? untilTime(update.until ?? "") : NaN;
     if (parked && !(until > now)) return { error: "A parked ask needs until, the future date it comes back, like 2026-12-01." };
     const status = update.status === "parked" ? "open" : update.status;
+    if (target && place) {
+      const parts = partsOf(target).map((part) => ({ ...part }));
+      if (Number(place) < 1) return { error: `Part numbers start at 1 for ${id}.` };
+      const part = parts[Number(place) - 1];
+      if (!part) return { error: `Unknown part ${id}.${place}. ${parts.length ? `Parts: ${parts.map((_, index) => `${id}.${index + 1}`).join(", ")}.` : `${id} has no parts; to split it, send its words with each part joined by +.`}` };
+      if (status === "done" && !(update.ref ?? part.ref)?.trim()) return { error: `A part closes done with its own ref: send ref, the PR or card that delivered ${id}.${place}.` };
+      if (text) part.ask = text;
+      part.status = status;
+      if (parked) part.until = until;
+      else delete part.until;
+      if (update.ref) part.ref = update.ref;
+      else if (update.ref !== undefined) delete part.ref;
+      part.changedAt = now;
+      target.parts = parts;
+      target.changedAt = now;
+      moved.add(target);
+      continue;
+    }
     if (target) {
+      const takes = isQuestion(target) && status !== "done" && status !== "declined" && (update.status === "building" || Boolean(update.ref) || (!id && update.status === "open"));
+      const had = takes
+        ? target.parts?.map((part) => ({ ...part, status, changedAt: now })) ?? partsRead(target.ask, status, now, parked ? until : undefined)
+        : partsOf(target);
       if (id && text && (matchKey || text !== target.ask)) {
         target.ask = text;
         if (target.key) target.key = identity ?? askKeyOf(text);
         if (identity) target.matchKey = identity;
         else delete target.matchKey;
       }
+      const named = text && (id || !had.length) && (takes || !isQuestion(target))
+        ? partsRead(full, status, now, parked ? until : undefined).filter((part) => !had.some((kept) => restates(kept.ask, part.ask)))
+        : [];
+      if (had.length + named.length) target.parts = [...had, ...named];
+      if (takes) {
+        delete target.kind;
+        delete target.choices;
+      }
+      own.set(target, update.status);
       target.status = status;
       if (parked) target.until = until;
       else delete target.until;
       if (update.ref) target.ref = update.ref;
       else if (update.ref !== undefined) delete target.ref;
       target.changedAt = now;
+      if (parked && target.parts) {
+        target.parts = target.parts.map((part) => part.status === "done" || part.status === "declined" || (isParkedPart(part, now) && part.until! <= until) ? part : { ...part, status: "open", until, changedAt: now });
+      }
       if (!id && !merged.includes(target.id)) merged.push(target.id);
       continue;
     }
     if (!text) return { error: "A new ask needs ask, the user's words in brief; send id to update one." };
     last += 1;
-    asks.push({ id: `A${last}`, ask: text, status, ...(identity ? { matchKey: identity } : {}), ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), at: now, changedAt: now });
+    const parts = partsRead(full, status, now, parked ? until : undefined);
+    if (parts.length && (status === "done" || status === "declined")) return { error: `"${text}" has parts that ship apart: add it open or building, then settle each part by id before closing it.` };
+    asks.push({ id: `A${last}`, ask: text, status, ...(identity ? { matchKey: identity } : {}), ...(update.ref ? { ref: update.ref } : {}), ...(parked ? { until } : {}), ...(parts.length ? { parts } : {}), at: now, changedAt: now });
     added.push(`A${last}`);
+  }
+  const notes: string[] = [];
+  // Validate after the whole update so parts and their parent can arrive in either order.
+  for (const target of new Set([...own.keys(), ...moved])) {
+    const asked = own.get(target);
+    const meant = disposition(target, now);
+    if (asked === "declined" && closeRefusal(target, now, "declined")) return { error: closeRefusal(target, now, "declined") };
+    if (asked === "done") {
+      const closed = closedAsk(target, now);
+      if (!closed) return { error: closeRefusal(target, now) };
+      Object.assign(target, closed);
+    } else if (asked === undefined || asked === "parked") follow(target, now, asked === undefined);
+    if (disposition(target, now) !== meant) notes.push(followNote(target, now));
   }
   const trimmed = trimClosed(asks);
   const saved = [added.length ? `added ${added.join(", ")}` : "", merged.length ? `merged into ${merged.join(", ")}` : ""].filter(Boolean).join("; ");
   const parkedCount = asks.filter((ask) => isParked(ask, now)).length;
   const open = asks.filter(isOpenAsk).length - parkedCount;
-  return { asks, lastAskId: last, trimmed, note: `Asks saved${saved ? `: ${saved}` : ""}; ${open} open${parkedCount ? `, ${parkedCount} parked` : ""}.` };
+  return { asks, lastAskId: last, trimmed, note: [`Asks saved${saved ? `: ${saved}` : ""}; ${open} open${parkedCount ? `, ${parkedCount} parked` : ""}.`, ...notes].join(" ") };
 }
-
-const clip = (text: string, max: number) => {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.length <= max ? clean : `${clean.slice(0, max - 1).trimEnd()}…`;
-};
 
 /** Files a question card left unanswered as an open question; null when an open ask has its words. */
 export function addQuestionAsk(book: AskBook | undefined, question: string, choices: readonly string[], now: number): SavedAsks | null {
@@ -178,7 +358,8 @@ export function addQuestionAsk(book: AskBook | undefined, question: string, choi
   if (!ask || asks.some((item) => isOpenAsk(item) && words(item.ask) === words(ask))) return null;
   const listed = clip(choices.join(" / "), ASK_LIMITS.ref);
   const lastAskId = lastAskIdOf(book) + 1;
-  asks.push({ id: `A${lastAskId}`, ask, status: "open", kind: "question", ...(listed ? { choices: listed } : {}), at: now, changedAt: now });
+  const parts = isCut(ask) ? partsFrom(question, "open", now) : [];
+  asks.push({ id: `A${lastAskId}`, ask, status: "open", kind: "question", ...(parts.length ? { parts } : {}), ...(listed ? { choices: listed } : {}), at: now, changedAt: now });
   trimClosed(asks);
   return { asks, lastAskId };
 }
@@ -211,9 +392,11 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
     // shown 0: no turn showed it yet, so the next one does, resumed or not
     const filed: TaskAsk = { id: `A${lastAskId}`, ask, status: "open", shown: 0, key, at: now, changedAt: now };
     // the app's list knows only matchKey, and one turn's items share a time
-    if (clippedTitle.test(ask)) filed.matchKey = key;
+    if (isCut(ask)) filed.matchKey = key;
     if (item.promise) filed.kind = "promise";
     if (item.note) filed.ref = clip(item.note, ASK_LIMITS.ref);
+    const parts = partsFrom(item.ask, "open", now);
+    if (parts.length) filed.parts = parts;
     asks.push(filed);
     keys.add(filedKey(Boolean(item.promise), key));
   }
@@ -222,14 +405,18 @@ export function fileLeftovers(book: AskBook | undefined, left: readonly { ask: s
   return { asks, lastAskId };
 }
 
-/** A card answered after its question was filed: one filed for this card goes, an older one closes done. Null when none matches. */
 export function answerQuestionAsk(existing: readonly TaskAsk[] | undefined, question: string, cardAt: number, now: number): TaskAsk[] | null {
   const ask = words(clip(question, ASK_LIMITS.ask));
   const asks = (existing ?? []).map((item) => ({ ...item }));
   const index = asks.findIndex((item) => isQuestion(item) && isOpenAsk(item) && words(item.ask) === ask);
   if (index < 0) return null;
-  if (asks[index]!.at >= cardAt) asks.splice(index, 1);
-  else Object.assign(asks[index]!, { status: "done", changedAt: now });
+  const filed = asks[index]!;
+  if (isWorked(filed)) {
+    delete filed.kind;
+    delete filed.choices;
+    filed.changedAt = now;
+  } else if (filed.at >= cardAt) asks.splice(index, 1);
+  else Object.assign(filed, { status: "done", changedAt: now });
   return asks;
 }
 
@@ -256,11 +443,13 @@ const rows = (asks: readonly TaskAsk[], line: (ask: TaskAsk) => string, all: boo
   const lines = asks.filter((ask) => !batched.includes(ask)).map(line);
   return batched.length ? [...lines, `- +${batched.length} ${MORE_PROMISES} ${batched.map((ask) => ask.id).join(", ")}`] : lines;
 };
-const askLine = (ask: TaskAsk, now: number, carried = false, verdict = needsVerdict(ask, now)) => isParked(ask, now)
+const partLines = (ask: TaskAsk, now: number) => partsOf(ask).map((part, index) =>
+  `\n- ${ask.id}.${index + 1} ${isParkedPart(part, now) ? `parked back ${day(part.until!)}` : part.status}: ${part.ask}${part.ref ? ` (${part.ref})` : ""}`).join("");
+const askLine = (ask: TaskAsk, now: number, carried = false, verdict = needsVerdict(ask, now)) => (isParked(ask, now)
   ? `- ${ask.id} parked back ${day(ask.until!)}: ${ask.ask}`
-  : `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${carried || unchecked(ask) ? " unchecked" : ""}${verdict ? " needs verdict" : ""} ${day(ask.at)}: ${ask.ask}${ask.choices ? ` (choices: ${ask.choices})` : ""}${ask.ref ? ` (${ask.ref})` : ""}`;
+  : `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${carried || unchecked(ask) ? " unchecked" : ""}${verdict ? " needs verdict" : ""} ${day(ask.at)}: ${ask.ask}${ask.choices ? ` (choices: ${ask.choices})` : ""}${ask.ref ? ` (${ask.ref})` : ""}`) + partLines(ask, now);
 // an ask the user need not act on keeps its words and its job's ref; its day and choices stay in the record
-const shortLine = (ask: TaskAsk) => `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${unchecked(ask) ? " unchecked" : ""}: ${ask.ask}${ask.ref ? ` (${ask.ref})` : ""}`;
+const shortLine = (ask: TaskAsk, now: number) => `- ${ask.id} ${ask.status}${ask.kind ? ` ${ask.kind}` : ""}${unchecked(ask) ? " unchecked" : ""}: ${ask.ask}${ask.ref ? ` (${ask.ref})` : ""}${partLines(ask, now)}`;
 
 /** Open asks, needing a verdict first and then oldest, then parked ones by return day; past MAX_STATUS_ASKS_BYTES the least recently shown come first and the rest wait. With flagged, only those rows say needs verdict. */
 function listed(asks: readonly TaskAsk[] | undefined, now: number, flagged?: ReadonlySet<TaskAsk>) {
@@ -270,7 +459,7 @@ function listed(asks: readonly TaskAsk[] | undefined, now: number, flagged?: Rea
   const rest = open.filter((ask) => !needsVerdict(ask, now)).sort(byAge);
   const ordered = [...due, ...rest.filter((ask) => !isQuestion(ask)), ...rest.filter(isQuestion)];
   const verdict = (ask: TaskAsk) => (flagged ? flagged.has(ask) : needsVerdict(ask, now));
-  const line = (ask: TaskAsk) => (isParked(ask, now) || isWaiting(ask) || verdict(ask) ? askLine(ask, now, false, verdict(ask)) : shortLine(ask));
+  const line = (ask: TaskAsk) => (isParked(ask, now) || isWaiting(ask) || verdict(ask) ? askLine(ask, now, false, verdict(ask)) : shortLine(ask, now));
   const bytes = (ask: TaskAsk) => Buffer.byteLength(line(ask), "utf8") + 1;
   const all = [...ordered, ...parked];
   if (all.reduce((sum, ask) => sum + bytes(ask), 0) <= MAX_STATUS_ASKS_BYTES) return { ordered, parked, due, shown: all, line };
@@ -364,7 +553,7 @@ function elsewhereBlock(asks: readonly TaskAsk[], now: number): string {
   const more = asks.length - shown.length;
   return [
     `[Wink asks from the user's other chats with you - ${asks.length}; update them in that chat.${more ? ` ${more} more not shown.` : ""}]`,
-    ...shown.map((ask) => askLine(ask, now).replace(/^- A\d+ /, "- ")),
+    ...shown.map((ask) => askLine(ask, now).replace(/^- A\d+(?:\.\d+)? /gm, "- ")),
   ].join("\n");
 }
 

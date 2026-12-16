@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { registerBranches, type Branch } from "./branches.ts";
 import { isEffortLevel, type RuntimeEvent } from "../../../server/contracts.ts";
+import { parsePasted } from "../../../server/send-idempotency.ts";
+import { editBounds, movePastes } from "../../../shared/paste-spans.ts";
 import { isEffortOffered } from "../../../shared/model-effort.ts";
 import { sameModelSelection } from "../../../shared/model-selection.ts";
 import { redactSecrets, redactSecretsInText, StreamSecretMasker } from "../../../shared/redact.ts";
@@ -134,6 +136,9 @@ const trial = { botId, threadId };
 export type ChatOptions = {
   protectOutput?: boolean;
   takeHistory?: boolean;
+  editPrompts?: boolean;
+  replyKey?: (id: string) => string | undefined;
+  onTurnMessage?: (runId: string, row: Message) => void;
   identity?: { botId: string; threadId: string };
   sidebar?: true;
   engine?: "codex" | "acp";
@@ -221,11 +226,12 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     publish({ kind: "bot", bot: patch });
   }
 
-  function append(row: Message) {
+  function append(row: Message, runId?: string) {
     if (output && row.from && row.text) row.text = redactSecretsInText(row.text);
     if (row.parentId === undefined) row.parentId = messages.at(-1)?.id ?? null;
     if (row.role === "user") latest = row;
     messages.push(row);
+    if (runId) options.onTurnMessage?.(runId, row);
     publish({ kind: "message", threadId, message: row });
     live?.onMessages?.(structuredClone(messages));
   }
@@ -289,7 +295,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   function keepPartial(turn: Attempt, retrying = false) {
     endOutput(turn);
     if (turn.partial.trim() || options.identity) {
-      append({ id: randomUUID(), role: "bot", kind: "text", text: turn.partial, stopped: true, at: Date.now() });
+      append({ id: randomUUID(), role: "bot", kind: "text", text: turn.partial, stopped: true, at: Date.now() }, turn.runId);
     }
     finish(turn, false, undefined, retrying);
   }
@@ -309,7 +315,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     }
     active = turn;
     if (turn.hidden) latest = undefined;
-    else append(turn.row);
+    else append(turn.row, turn.runId);
     announce();
     publish({ kind: "turn.dispatch", threadId, createdAt: new Date(turn.startedAt).toISOString() });
     replay(publish);
@@ -391,7 +397,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (event.type === "done" && typeof event.text === "string") {
       const call = turn.row.call;
       append({ id: randomUUID(), role: "bot", kind: "text", text: event.text, at: Date.now(),
-        ...(call?.sameBot && { call: { ...call, messageId: event.answerMessageId } }) });
+        ...(call?.sameBot && { call: { ...call, messageId: event.answerMessageId } }) }, turn.runId);
     } else if (event.type === "error" || event.type === "done") {
       if (event.type === "error" && event.connectionLost) keepPartial(turn);
       append({ id: randomUUID(), role: "bot", kind: "activity", at: Date.now(),
@@ -404,7 +410,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
 
   function queuedRow({ row }: Attempt) {
     return { threadId, queueId: row.id, sendId: row.id, text: row.text, at: row.at, waited: row.waited,
-      ...(row.replyToId && { replyToId: row.replyToId }) };
+      ...(row.pasted && { pasted: row.pasted }), ...(row.replyToId && { replyToId: row.replyToId }) };
   }
 
   function removeQueued(turn: Attempt) {
@@ -417,7 +423,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   async function dispatch(body: Body, requester?: string, fork?: Message, display?: {
     typed?: boolean; hidden?: boolean; text?: string; from?: Message["from"]; comm?: Message["comm"]; call?: Message["call"];
   }) {
-    only(body, ["threadId", "sendId", "text", "replyToId", "deliver", "actedAt", "sendSeq", "sentAfterId", "locale"]);
+    only(body, ["threadId", "sendId", "text", "pasted", "replyToId", "deliver", "actedAt", "sendSeq", "sentAfterId", "locale"]);
     const { sendId, text, deliver } = body;
     if (body.threadId !== threadId || !validId(sendId) || typeof text !== "string" || !text.trim()
       || (deliver !== undefined && deliver !== "after")) throw new Refusal(400, "Unsupported send");
@@ -466,9 +472,14 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       || !["started", "queued", "steered", "restarted"].includes(receipt.delivery)) {
       throw new Refusal(502, "Invalid delivery receipt");
     }
+    const visible = display?.hidden ? "" : display?.text ?? text;
+    const marks = fork?.pasted && fork.text
+      ? movePastes(fork.pasted, editBounds(fork.text, visible), visible.length - fork.text.length)
+      : body.pasted;
+    const pasted = parsePasted(marks, visible);
     const row: Attempt["row"] = {
       trialSelection: target,
-      id: sendId, sendId, text: display?.hidden ? "" : display?.text ?? text, role: "user", kind: "text", at: Date.now(),
+      id: sendId, sendId, text: visible, ...(pasted && { pasted }), role: "user", kind: "text", at: Date.now(),
       ...(display?.from && { from: display.from }), ...(display?.comm && { comm: display.comm }),
       ...(display?.call && { call: { ...display.call, messageId: receipt.userMessageId } }),
       ...(replyToId && { replyToId }),
@@ -506,6 +517,10 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
   function retry(id: string, body: Body, requester?: string) {
     only(body, ["text", "expectedSelection"]);
     const expected = body.expectedSelection;
+    if (options.editPrompts && expected === undefined && !active && !queued.size) {
+      const prompt = messages.find(row => row.id === id && row.role === "user" && row.kind === "text" && !row.from);
+      if (prompt) return dispatch({ threadId, sendId: randomUUID(), text: body.text }, requester, prompt);
+    }
     if (active || queued.size || !latest || latest.id !== id || body.text !== latest.text
       || (expected !== undefined && (!expected || !sameModelSelection(choice(), expected as ModelSelection)))) {
       throw new Refusal(409, "The chat has changed");
@@ -571,7 +586,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     return { bot: bot() };
   }
 
-  const unregister = runtime.branch && registerBranches(root, bot, runtime.branch);
+  const unregister = runtime.branch && registerBranches(root, bot, runtime.branch, options.replyKey);
   return {
     stop, patch, retry, replay, profiles, refreshQueue,
     worker(row: Message) {

@@ -113,9 +113,9 @@ export class Accounts {
     return claims;
   }
 
-  /** Web-client token for GET /v1/pcs. Age is the token's own exp, not the 10 minute desktop window. */
+  /** Directory reads use the token's own expiry on both clients. */
   async identity(idToken: string): Promise<IdentityResult> {
-    const claims = await this.google(idToken, [this.opts.webClientId], (this.opts.now ?? Date.now)());
+    const claims = await this.google(idToken, [this.opts.webClientId, this.opts.desktopClientId], (this.opts.now ?? Date.now)());
     if (!claims.ok) return claims;
     return { ok: true, subHash: googleSubHash(claims.token.sub) };
   }

@@ -16,6 +16,7 @@ let streamed = false;
 class Live { onmessage?: (event: MessageEvent<string>) => void; onerror?: () => void; close() { streamed = false; } }
 let stream = new Live();
 let near = (_node: Element) => true;
+let resized: (() => void)[] = [];
 const workers: MapWorker[] = [
   { id: "a", nick: "ALPHA", git: true, editedAt: 2, path: "src/a.ts", files: [{ path: "src/a.ts", added: 2, removed: 1 }, { path: "b.ts", added: 1, removed: 0 }] },
   { id: "b", nick: "BETA", git: true, editedAt: 1, path: "b.ts", files: [{ path: "b.ts", added: 3, removed: 0 }] },
@@ -24,13 +25,20 @@ const repo = { name: "wink", paths: ["README.md", "b.ts", "src/a.ts", "src/lib/c
 const flow = { branch: "feat", total: 1, pushed: 1, commits: [{ sha: "abc1234def", subject: "Add the code view", at: Date.now() - 120_000 }],
   pr: { number: 7, url: "https://github.com/o/r/pull/7", title: "Add the code view", into: "main", state: "open", checks: [{ name: "ci", state: "pass" }], reviews: [], decision: null, threads: 0 } };
 const asked = () => vi.mocked(fetch).mock.calls.map(([url]) => decodeURIComponent(String(url)));
-const settle = () => act(async () => { await new Promise(done => setTimeout(done, 0)); });
+const settle = () => act(async () => {});
 const emit = async (items: MapWorker[] = workers) => { streamed = true; await act(async () => { stream.onmessage?.(new MessageEvent("message", { data: JSON.stringify({ workers: items }) })); }); await settle(); };
 const click = async (el: HTMLElement | null | undefined) => { expect(el).toBeTruthy(); await act(async () => { el?.click(); }); await settle(); };
 const named = (selector: string, text: string) => [...host.querySelectorAll<HTMLElement>(selector)].find(el => el.textContent === text);
 const filesToggle = () => host.querySelector<HTMLElement>(".code-toggle");
 const rows = () => [...host.querySelectorAll(".code-tree-row")].map(row => row.textContent);
 const show = async () => { await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" }))); await emit(); };
+const resize = async (width: number) => {
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(width);
+  await act(async () => { for (const hear of resized) hear(); });
+};
+const shown = () => [Boolean(host.querySelector(".code-stream:not([hidden])")), Boolean(host.querySelector(".code-rail"))];
+const files = () => click(filesToggle());
+const phone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
 const type = (text: string) => act(async () => {
   const input = host.querySelector<HTMLInputElement>(".code-filter input")!;
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, text);
@@ -42,7 +50,8 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   vi.stubGlobal("EventSource", vi.fn(function () { stream = new Live(); streamed = false; return stream; }));
-  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  resized = [];
+  vi.stubGlobal("ResizeObserver", class { constructor(hear: () => void) { resized.push(hear); } observe() {} disconnect() {} });
   near = () => true;
   vi.stubGlobal("IntersectionObserver", class { call: IntersectionObserverCallback; constructor(call: IntersectionObserverCallback) { this.call = call; } observe(node: Element) { this.call([{ isIntersecting: near(node) } as IntersectionObserverEntry], this as unknown as IntersectionObserver); } disconnect() {} });
   vi.stubGlobal("Worker", class { postMessage() {} terminate() {} });
@@ -277,8 +286,74 @@ it("says a failed worker list failed, not that there are no helpers", async () =
   expect(host.textContent).toBe("Could not load changes Retry");
 });
 
-it("shows why Changed is empty in the phone's file list", async () => {
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
+it("opens on the code alone at any width, lists files over it when narrow and beside it when wide, and a picked file or helper goes back to the code", async () => {
+  const current = () => host.querySelector(".code-rail-file[aria-current]")?.getAttribute("title");
+  await show();
+  expect(shown()).toEqual([true, false]);
+  await files();
+  expect(shown()).toEqual([true, true]);
+  await files();
+  await resize(500);
+  expect(shown()).toEqual([true, false]);
+  await files();
+  expect(shown()).toEqual([false, true]);
+  await click(host.querySelector<HTMLElement>('.code-rail-file[title="b.ts"]'));
+  expect(shown()).toEqual([true, false]);
+  await resize(1200);
+  expect(shown()).toEqual([true, false]);
+  await files();
+  expect([shown(), current()]).toEqual([[true, true], "b.ts"]);
+  await resize(500);
+  expect(shown()).toEqual([true, false]);
+  await files();
+  expect([shown(), current()]).toEqual([[false, true], "b.ts"]);
+  await click(host.querySelector<HTMLElement>(".code-pick"));
+  await click([...document.querySelectorAll<HTMLElement>(".code-pick-row")].find(row => row.textContent?.startsWith("BETA")));
+  expect(shown()).toEqual([true, false]);
+});
+
+it("explains an empty change list in a narrow desktop pane", async () => {
+  await resize(500);
+  await show();
+  await emit([{ ...workers[0], files: [] }]);
+  await files();
+  expect(host.querySelector(".code-rail")?.textContent).toContain("No changes yet");
+});
+
+it("opens on the code in a pane first laid out narrow", async () => {
+  await resize(500);
+  await show();
+  expect(shown()).toEqual([true, false]);
+});
+
+it("a wide pane's open file list is back beside the code after a narrow spell", async () => {
+  await show();
+  await files();
+  await resize(500);
+  expect(shown()).toEqual([true, false]);
+  await resize(1200);
+  expect(shown()).toEqual([true, true]);
+});
+
+it("a phone opens on the code, and Files swaps it for the list until a file, commit or helper is picked", async () => {
+  phone();
+  await show();
+  expect(shown()).toEqual([true, false]);
+  await files();
+  expect(shown()).toEqual([false, true]);
+  await click(host.querySelector<HTMLElement>('.code-rail-file[title="b.ts"]'));
+  expect(shown()).toEqual([true, false]);
+  await files();
+  await click(named(".code-commit", "Add the code view" + "abc1234 · 2m ago"));
+  expect(shown()).toEqual([true, false]);
+  await files();
+  await click(host.querySelector<HTMLElement>(".code-pick"));
+  await click([...document.querySelectorAll<HTMLElement>(".code-pick-row")].find(row => row.textContent?.startsWith("BETA")));
+  expect(shown()).toEqual([true, false]);
+});
+
+it("shows why Changed is empty on a phone, in the code and in its file list", async () => {
+  phone();
   await act(async () => root.render(createElement(CodePane, { botId: "bot", threadId: "t1" })));
   await emit([{ ...workers[0], git: false, files: [] }]);
   expect(host.querySelector(".code-stream")?.textContent).toBe("Not a git folder");

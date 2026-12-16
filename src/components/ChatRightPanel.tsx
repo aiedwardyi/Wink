@@ -7,6 +7,7 @@ import { clientId, fetchResponse } from "@/lib/api-request";
 import { useI18n } from "@/lib/i18n";
 import { Picker, useCodeWorkers } from "./CodePane";
 import { Pr } from "./CodeParts";
+import { openMapFile } from "./CodeTree";
 import { FileExplorerPane } from "./FileExplorerPane";
 import { parseChanges, StyledDiffCodeView } from "./StyledDiffCodeView";
 import "./ChatRightPanel.css";
@@ -92,6 +93,12 @@ const DiffPanel = memo(function DiffPanel({ base, active, revision, files, setFi
   const allCollapsed = areAllDiffFilesCollapsed(paths, collapsed);
   const foldLabel = t(allCollapsed ? "usage.desk.expandAll" : "usage.desk.collapseAll");
   const select = (name: string, changed: boolean) => {
+    const [map, search] = base.split("/project?");
+    const query = new URLSearchParams(search);
+    const thread = query.get("threadId");
+    if (window.ogb && thread) {
+      return openMapFile(map, query.get("worker") ?? "", thread, name);
+    }
     setPath(changed ? undefined : name);
     if (changed) {
       setCollapsed(current => { const next = new Set(current); next.delete(name); return next; });

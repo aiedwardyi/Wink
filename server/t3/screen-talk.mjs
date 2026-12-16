@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { peerLink } from "./screen-rows.mjs";
 import { resolveBotId } from "../delegations.ts";
 
 const SEND_MAX = 4000;
@@ -51,7 +52,7 @@ function argsOf(item) {
     try { input = JSON.parse(input); } catch { return {}; }
   }
   if (!input || typeof input !== "object") return {};
-  let nested = input.arguments ?? input.args;
+  let nested = input.arguments ?? input.args ?? input.tool_input;
   if (typeof nested === "string") {
     try { nested = JSON.parse(nested); } catch { nested = undefined; }
   }
@@ -74,6 +75,7 @@ function outputText(output, nested = false) {
   }
   if (Array.isArray(output)) return output.map(blockText).filter(Boolean).join("\n");
   if (!output || typeof output !== "object") return "";
+  if (output.type === "MCP" && typeof output.output?.OkayOutput === "string") return output.output.OkayOutput;
   if (Array.isArray(output.content)) return output.content.map(blockText).filter(Boolean).join("\n");
   if (typeof output.text === "string") return output.text;
   if (typeof output.content === "string") return output.content;
@@ -90,16 +92,16 @@ function replySplit(text) {
 
 const quote = text => text.split("\n").map(line => "> " + line).join("\n");
 
-function askedName(id, screen, text) {
+function askedBot(id, screen, text) {
   const key = id == null ? "" : String(id).trim();
   const bots = rosterOf(screen);
   if (key && bots.length) {
     try {
       const found = resolveBotId(key, bots, selfOf(screen));
-      if (found?.bot?.name) return cleanName(found.bot.name);
+      if (found?.bot?.name) return { id: found.bot.id, name: cleanName(found.bot.name) };
     } catch { /* the reply names the bot */ }
   }
-  return cleanName(replySplit(text)?.[1] || "Bot");
+  return { id: key, name: cleanName(replySplit(text)?.[1] || "Bot") };
 }
 
 function toolLeaf(item) {
@@ -111,7 +113,9 @@ function classify(item) {
   const leaf = toolLeaf(item);
   if (!leaf) return;
   if (leaf === "orchestrator_capabilities") return "hide";
-  if (item.toolSource?.key !== "mcp:agents") return;
+  const qualified = !item.toolSource && item.type === "dynamic_tool" &&
+    (item.toolName === "mcp__agents__" + leaf || item.toolName === "agents__" + leaf);
+  if (!qualified && item.toolSource?.key !== "mcp:agents") return;
   if (leaf === "ask_bot") return "ask";
   if (leaf === "delegate_bot") return "delegate";
   return "picture";
@@ -145,9 +149,11 @@ function speak(item, screen, kind) {
   const reply = replySplit(text);
   // An ask that reached no bot stays a tool row. A task id means the answer comes later.
   if (text && !reply && !/\bTask id: /.test(text)) return false;
-  let sent = `**@${askedName(input.bot_id, screen, text)}** ${message}`;
+  const { id, name } = askedBot(input.bot_id, screen, text);
+  let sent = `**@${name}** ${message}`;
   const answer = kind === "ask" && reply?.[2].trim();
   if (answer) sent += "\n\n" + quote(answer);
+  screen?.link?.(item.id, peerLink(screen.rows(), id, name, message, answer, Date.parse(item.startedAt)));
   return assignSent(item, sent);
 }
 
@@ -178,14 +184,27 @@ export function openPictures(text, cwd) {
   });
 }
 
+function showQuestion(row, screen) {
+  if (/^\[wink:[a-f0-9-]{36}\]\n$/.test(row.text)) {
+    row.text = screen?.questions?.read(row.messageId ?? row.id, row.text) ?? row.text;
+  }
+}
+
 /** Returns true when the row should leave the chat. Talk and pictures stay, rewritten. */
 function presentItem(item, screen) {
   if (!item || typeof item !== "object") return false;
+  if (item.type === "user_message") showQuestion(item, screen);
   if (item.type === "assistant_message" && typeof item.text === "string") {
     item.text = openPictures(item.text, cwdOf(screen));
   }
   // Each engine names our tool servers its own way.
-  if (/^mcp:(?:agents|terminal)$/.test(item.toolSource?.key)) item.toolSource.name = "Wink";
+  const builtIn = /^mcp:(?:agents|terminal)$/.test(item.toolSource?.key);
+  if (builtIn) item.toolSource.name = "Wink";
+  const name = item.toolName;
+  if (item.type === "dynamic_tool" && typeof name === "string" && (!item.title || item.title === name) &&
+      (builtIn || /^mcp__(?:agents|terminal|ogb)__/.test(name))) {
+    item.title = name.replace(/^mcp__[^_]+__/, "").replace(/_/g, " ");
+  }
   const kind = classify(item);
   if (!kind) return false;
   if (kind === "hide") {
@@ -201,6 +220,7 @@ function rewriteMessages(messages, screen) {
   if (!Array.isArray(messages)) return;
   const cwd = cwdOf(screen);
   for (const message of messages) {
+    if (message?.role === "user") showQuestion(message, screen);
     if (message?.role === "assistant" && typeof message.text === "string") message.text = openPictures(message.text, cwd);
   }
 }
@@ -345,16 +365,37 @@ export async function fillTalk(root, reader) {
   return root;
 }
 
+const peerRows = new WeakMap();
+
+// Share one lazy read across the packet. The store replaces a frozen path on every change.
+function talkScreen(screen) {
+  if (!screen?.rows) return screen;
+  const view = Object.create(screen);
+  let rows;
+  view.rows = () => {
+    if (rows) return rows;
+    const path = screen.rows();
+    rows = peerRows.get(path);
+    if (!rows) {
+      rows = path.filter(row => row.comm?.peer);
+      if (Object.isFrozen(path)) peerRows.set(path, rows);
+    }
+    return rows;
+  };
+  return view;
+}
+
 /** Live frames and one-shot reads, before saved history is woven in beside them. */
 export function presentPacket(packet, screen) {
   if (!packet || typeof packet !== "object") return packet;
-  if (Array.isArray(packet.values)) for (const value of packet.values) presentValue(value, screen);
-  if (packet.exit?._tag === "Success") presentValue(packet.exit.value, screen);
+  const view = talkScreen(screen);
+  if (Array.isArray(packet.values)) for (const value of packet.values) presentValue(value, view);
+  if (packet.exit?._tag === "Success") presentValue(packet.exit.value, view);
   return packet;
 }
 
 /** A history page the document asks for on its own. */
 export function presentHistory(page, screen) {
-  presentProjection(page, screen);
+  presentProjection(page, talkScreen(screen));
   return page;
 }

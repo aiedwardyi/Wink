@@ -7,10 +7,11 @@ import { postedCard } from "../../shared/chat-cards";
 import { ChatCards } from "./ChatCards";
 
 const dispatch = vi.hoisted(() => vi.fn());
+const useStore = vi.hoisted(() => vi.fn(() => ({ state: { instances: [{ snapshot: { account: "plan-owner" } }] } })));
 vi.mock("@/state/store", async importOriginal => ({
-  ...await importOriginal<typeof import("@/state/store")>(), useStoreDispatch: () => dispatch,
+  ...await importOriginal<typeof import("@/state/store")>(), useStoreDispatch: () => dispatch, useStore,
 }));
-afterEach(() => { dispatch.mockReset(); vi.unstubAllGlobals(); });
+afterEach(() => { dispatch.mockReset(); useStore.mockClear(); vi.unstubAllGlobals(); });
 
 const bot: Bot = {
   id: "one", threadId: "thread", name: "Notebook", title: "", description: "", notifications: false,
@@ -75,6 +76,20 @@ it("says why Agentic Mode stands still until someone writes again", () => {
   // An empty chat shows it on its start screen.
   show(paused);
   expect(strip()).toBeUndefined();
+});
+
+it("shows a limit after the last message, without the account name, until someone writes again", () => {
+  const asked: Message = { id: "asked", role: "user", kind: "text", text: "Go on", at: 1 };
+  const limit: Message = { id: "limit", at: 2, role: "bot", kind: "activity",
+    tool: { name: "error: You've hit your session limit for plan-owner", ok: false, usageLimit: { resetsAt: null } } };
+  const { host, show } = render(asked);
+  // A chat without a limit must not redraw with every change elsewhere in the app.
+  expect(useStore).not.toHaveBeenCalled();
+  show(asked, limit);
+  expect(host.textContent).toContain("session limit");
+  expect(host.textContent).not.toContain("plan-owner");
+  show(asked, limit, { ...asked, id: "next", at: 3 });
+  expect(host.textContent).not.toContain("session limit");
 });
 
 it.each(["schedule_routine", "manage_routine"])("answers %s once and uses the server's settled line", tool => {

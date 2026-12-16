@@ -19,6 +19,7 @@ export interface DeviceItem {
   name: string;
   host: string;
   relayHost?: string;
+  directory?: boolean;
   current: boolean;
   offline: boolean;
   checking?: boolean;
@@ -52,7 +53,7 @@ function savedDevices(): DeviceItem[] | null {
 
 function keepDevices(devices: DeviceItem[]) {
   try {
-    const text = JSON.stringify(devices);
+    const text = JSON.stringify(devices.filter(device => !device.directory));
     if (localStorage.getItem(SAVED) !== text) localStorage.setItem(SAVED, text);
   } catch {
     /* The next open fetches again. */
@@ -169,7 +170,13 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
       reset();
       void load();
     };
-    const refreshRoster = () => load();
+    const refreshRoster = (event?: Event) => {
+      if (event instanceof CustomEvent && event.detail?.reset) {
+        reset();
+        setRoster(({ devices }) => ({ devices: devices?.filter(device => !device.directory) ?? null, loads: EMPTY_LOADS }));
+      }
+      return load();
+    };
     refresh.current = refreshRoster;
     if (!closed) void load();
     const timer = watching ? window.setInterval(() => { void load(true); }, 1_000) : undefined;

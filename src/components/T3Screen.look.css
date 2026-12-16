@@ -8,8 +8,9 @@
 }
 
 :where([data-message-role="user"]) { align-items: flex-end; }
+:where([data-message-role="user"] > div:has(> .h-px)) { align-self: stretch; }
 
-:where([data-message-role] > div:first-of-type) {
+:where([data-message-role] > div:is(:first-of-type:not(:has(> .h-px)), :has(> [data-user-message-bubble]))) {
   position: relative;
   width: fit-content;
   min-width: 0;
@@ -22,7 +23,7 @@
 
 /* The user wrapper is an inline-size container. A shrink-wrapped width
    there measures only the padding, and the page folds even a short line. */
-:where([data-message-role="user"] > div:first-of-type) {
+:where([data-message-role="user"] > div:is(:first-of-type:not(:has(> .h-px)), :has(> [data-user-message-bubble]))) {
   width: 100%;
   align-items: inherit;
 }

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { IMAGE_MAX_BYTES } from "../attachments.ts";
+import { peerQuestions } from "./peer-questions.mjs";
+import { peerLink } from "./screen-rows.mjs";
 import { screenFiles } from "./screen-files.mjs";
 import { screenSocket } from "./screen-socket.mjs";
 import { engineAsk, fillTalk, openPictures, presentHistory, presentPacket } from "./screen-talk.mjs";
@@ -53,6 +55,42 @@ test("a running ask shows the question, and the answer is quoted without the hid
   assert.equal(done.output.sentMessage.includes("add only your own take"), false);
 });
 
+test("a qualified agents call still shows the exchange when the engine omits the source", () => {
+  const item = ask({ toolSource: undefined, output: "Grok replied:\n144" + TAIL });
+  presentHistory({ items: [{ item }] }, screen());
+  assert.equal(item.output.sentMessage, "**@Grok** what is 12 times 12?\n\n> 144");
+
+  const nested = ask({ toolName: "agents__ask_bot", toolSource: undefined,
+    input: { variant: "UseTool", tool_name: "agents__ask_bot", tool_input: ask().input },
+    output: { type: "MCP", server_name: "agents", tool_name: "ask_bot", output: { OkayOutput: "Grok replied:\n144" + TAIL } } });
+  presentPacket({ values: [{ kind: "event", event: { type: "turn-item.updated", payload: nested } }] }, screen());
+  assert.equal(nested.output.sentMessage, item.output.sentMessage);
+});
+
+test("a peer's question fills its own incoming bubble on arrival and reopen, never a private wake", () => {
+  const text = "[wink:11111111-1111-4111-8111-111111111111]\n";
+  const question = "@Notebook\n\nWhat is 12 times 12?";
+  const sender = { botId: "notebook", name: "Notebook" };
+  const page = { ...screen(), questions: peerQuestions(() => new Map(), () => undefined) };
+  page.questions.remember(text, { peerSender: sender, transcriptText: "What is 12 times 12?" });
+  const incoming = { type: "user_message", messageId: "peer", text };
+  const wake = { ...incoming, messageId: "wake" };
+  const typed = { ...incoming, text: text + "Hello" };
+  const message = { id: "peer", role: "user", text };
+  const live = { ...incoming };
+  presentPacket({ values: [{ kind: "event", event: { type: "turn-item.updated", payload: live } }] }, page);
+  assert.equal(live.text, question);
+
+  const accepted = new Map([["run", { messageId: "peer", winkId: "sent" }], ["other", { messageId: "wake", winkId: "internal" }]]);
+  const saved = id => id === "sent" ? { role: "user", from: sender, text: question } : { role: "user", text: "private" };
+  page.questions = peerQuestions(() => accepted, saved);
+  presentHistory({ items: [incoming, wake, typed], messages: [message] }, page);
+  assert.equal(incoming.text, question);
+  assert.equal(message.text, question);
+  assert.equal(wake.text, text);
+  assert.equal(typed.text, text + "Hello");
+});
+
 test("a queued delegation shows the question only", () => {
   const item = ask({
     toolName: "agents.delegate_bot", status: "completed",
@@ -79,6 +117,9 @@ test("tool names match the agents source, and a lookalike stays a work row", () 
   const named = ask({ toolName: "ask_bot", toolSource: undefined, output: "Grok replied:\n144" });
   presentPacket({ _tag: "Chunk", values: [{ kind: "event", sequence: 2, event: { type: "turn-item.updated", payload: named } }] }, page);
   assert.equal(named.toolName, "ask_bot");
+  const other = ask({ toolName: "agents__other.ask_bot", toolSource: undefined });
+  presentHistory({ items: [other] }, page);
+  assert.equal(other.toolName, "agents__other.ask_bot");
 });
 
 test("a failed ask still quotes the reply and drops the tail", () => {
@@ -111,6 +152,22 @@ test("a reply longer than the page takes says that it goes on", () => {
   presentPacket({ _tag: "Exit", exit: { _tag: "Success", value: { item } } }, screen());
   assert.equal(item.output.sentMessage.length, 4000);
   assert.ok(item.output.sentMessage.endsWith("…"));
+});
+
+test("work rows show plain words for built-in tools and keep their original calls", () => {
+  const toolName = "mcp__agents__pin_goal";
+  const live = ask({ toolName, title: toolName, toolSource: undefined, status: "in_progress" });
+  presentPacket({ values: [{ kind: "event", event: { type: "turn-item.updated", payload: live } }] }, screen());
+  assert.equal(live.title, "pin goal");
+  assert.equal(live.toolName, toolName);
+
+  const saved = ask({ toolName });
+  const named = ask({ toolName, title: "Save the sprint" });
+  const other = ask({ toolName: "mcp__other__pin_goal", toolSource: { key: "mcp:other" } });
+  presentHistory({ items: [saved, named, other] }, screen());
+  assert.equal(saved.title, "pin goal");
+  assert.equal(named.title, "Save the sprint");
+  assert.equal(other.title, undefined);
 });
 
 test("every engine's row for our own tools says Wink", () => {
@@ -416,4 +473,34 @@ test("a picture the page asks for is served, and a file the old chat would refus
   ]) {
     await assert.rejects(() => files.project({ _tag: "media-file", threadId: "native", path }), path);
   }
+});
+
+test("only a spoken peer exchange links the question and its answer to their saved messages", () => {
+  const page = screen();
+  const peer = { withName: "Grok", withBotId: "grok-bot-1" };
+  page.rows = () => [
+    { id: "ask-row", kind: "activity", text: "what is 12 times 12?", comm: { ...peer, peer: "message" } },
+    { id: "answer-row", kind: "activity", text: "144", comm: { ...peer, peer: "reply" } },
+  ];
+  page.link = (key, value) => links.set(key, value);
+  const links = new Map();
+  presentHistory({ items: [ask(), ask({ id: "failed", output: "Couldn't reach that bot" }),
+    ask({ id: "other", toolSource: { key: "mcp:other" } })] }, page);
+  assert.deepEqual([...links], [["ask-1", { id: "ask-row", peer: true, reply: "answer-row" }]]);
+});
+
+test("repeated peer replies stay with their questions, even when the earlier reply is closer", () => {
+  const row = (id, text, at, taskId, withBotId = "bot") => ({ id, text, at,
+    comm: { peer: text === "ok" ? "reply" : "message", withBotId, withName: "Peer", taskId } });
+  const first = row("q1", "first?", 0), second = row("q2", "second?", 1100);
+  const a = row("r1", "ok", 1000), b = row("r2", "ok", 4000);
+  const link = rows => peerLink(rows, "bot", "Peer", "second?", "ok", 1100);
+  assert.deepEqual(link([first, a, second, b]), { id: "q2", peer: true, reply: "r2" });
+  assert.equal(link([first, a, second]).reply, undefined);
+  assert.equal(link([first, second, a, b]).reply, undefined);
+  assert.equal(link([second, row("other", "ok", 1200, undefined, "other")]).reply, undefined);
+  second.comm.taskId = b.comm.taskId = "second";
+  first.comm.taskId = a.comm.taskId = "first";
+  assert.equal(link([first, second, a, b]).reply, "r2");
+  assert.equal(link([first, second, a]).reply, undefined);
 });

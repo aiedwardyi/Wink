@@ -5,7 +5,7 @@ import { chatSendFeedback } from "./chat-send-feedback";
 import { forwardChatShortcuts } from "./chat-shortcuts";
 import { shouldFocusComposerOnTranscriptClick } from "./focus-composer";
 import { request } from "./api-request";
-import { openFile } from "./open-file";
+import { fileOpen, openFile, type FileHands } from "./open-file";
 import type { Message } from "@/state/store";
 import { decodeHref, localFilePath } from "../../shared/markdown-file-target";
 import styles from "../components/T3Screen.css?inline";
@@ -73,10 +73,14 @@ export async function chatScreen(id: string, signal: AbortSignal, recheck = fals
 }
 
 /** The frame stays on its chat, so Wink opens a link: a site in the browser, a file the way every other surface does. */
-function openLink(link: HTMLAnchorElement, threadId: string) {
+function openLink(link: HTMLAnchorElement, threadId: string, play?: FileHands["view"]) {
   // The page puts drive letters and absolute paths directly in the attribute.
   const raw = link.getAttribute("href")!;
-  const openPath = (path: string) => openFile({ threadId, path: path.replace(/:\d+$/, "") });
+  const openPath = (path: string) => {
+    const file = { threadId, path: path.replace(/:\d+$/, "") };
+    if (play && fileOpen(file.path) === "video") return openFile(file, { view: play });
+    openFile(file);
+  };
   if (raw.startsWith("\\\\")) return openPath(decodeHref(raw));
   if (!raw.startsWith("//") && !/^file:/i.test(raw)) {
     const path = localFilePath(raw);
@@ -119,6 +123,7 @@ function focusOnBackground(doc: Document, signal: AbortSignal) {
         [data-assistant-citation-source], [data-chat-composer-main-surface], [data-testid="timeline-minimap"]`)) return;
     } else if (!(target instanceof Element) || target !== main && !target.closest("[data-chat-start]")) return;
 
+    doc.querySelector<HTMLButtonElement>("button[data-chat-composer-transition-prompt]")?.click();
     const editor = doc.querySelector<HTMLElement>('[data-testid="composer-editor"][contenteditable="true"]');
     if (!editor) return;
     editor.focus({ preventScroll: true });
@@ -311,7 +316,7 @@ function dressMessages(doc: Document, name: string, signal: AbortSignal) {
   signal.addEventListener("abort", () => observer.disconnect(), { once: true });
 }
 
-export function stayInThread(doc: Document, threadId: string, name?: string) {
+export function stayInThread(doc: Document, threadId: string, name?: string, play?: FileHands["view"]) {
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
   const url = doc.location.href;
@@ -343,7 +348,7 @@ export function stayInThread(doc: Document, threadId: string, name?: string) {
     event.preventDefault();
     event.stopImmediatePropagation();
     // A right click also arrives as auxclick, and opens the menu instead.
-    if (event.button < 2) openLink(link, threadId);
+    if (event.button < 2) openLink(link, threadId, play);
   }
   doc.addEventListener("click", blockLink, options);
   doc.addEventListener("auxclick", blockLink, options);
@@ -369,8 +374,11 @@ export function themeScreen(doc: Document, backdrop = false) {
   for (const [token, color] of Object.entries(palette)) {
     root.style.setProperty("--" + token, source.getPropertyValue("--color-" + color));
   }
-  root.style.setProperty("--font-sans", getComputedStyle(document.body).fontFamily);
-  root.style.setProperty("--font-mono", source.getPropertyValue("--font-mono"));
+  // The embedded page resets both fonts on the document element at startup.
+  const font = getComputedStyle(document.body).fontFamily;
+  doc.body.style.setProperty("--font-sans", font);
+  doc.body.style.setProperty("--font-mono", source.getPropertyValue("--font-mono"));
+  root.style.setProperty("--wink-call-font", font);
 }
 
 export function screenReactions(doc: Document, threadId: string, messages: Message[]) {
@@ -399,7 +407,7 @@ export function screenReactions(doc: Document, threadId: string, messages: Messa
       const id = row.dataset.messageId!;
       if (seen.has(id)) continue;
       seen.add(id);
-      render(id, marks.has(id) ? id : chatMessageId(threadId, id));
+      render(id, marks.has(id) ? id : chatMessageId(threadId, id, doc));
     }
   }
   observer.observe(doc.body, { childList: true, subtree: true, attributeFilter: ["data-message-id"] });

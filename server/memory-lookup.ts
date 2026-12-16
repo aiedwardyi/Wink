@@ -154,7 +154,7 @@ function piecesOfFile(file: NoteFile): Piece[][] {
     const table = line.startsWith("|");
     const cell = words(firstCell(text).slice(0, TITLE_CHARS));
     // a timeline field like "Picked:", a goal or an archived note belongs to its own entry, never one topic across entries
-    const label = file.source === DREAMED_FILE ? [] : table ? cell : file.source === PICKS_SOURCE || /^(?:[-*]\s+)?Goal:\s/i.test(text) ? [] : words(/^(?:[-*]\s+)?([^:]{2,60}):\s/.exec(text)?.[1] ?? "");
+    const label = file.source === DREAMED_FILE ? [] : table ? cell : file.source === PICKS_SOURCE || /^(?:[-*]\s+)?(?:Goal|Asked to remember):\s/i.test(text) ? [] : words(/^(?:[-*]\s+)?([^:]{2,60}):\s/.exec(text)?.[1] ?? "");
     const key = `${file.source}\0${text.slice(0, 80)}`;
     // a label is one topic only within its file and section; the done log's months are one file
     const scope = `${isDoneLog(file.source) ? "memory/done" : file.source}\0${heading.join(" ")}`;

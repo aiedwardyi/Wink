@@ -67,6 +67,14 @@ it("opens helper chat from a subagent, a message link and the Workers list and r
       await act(async () => pane.querySelector<HTMLElement>(".verify-watch-bar button")!.click());
       expect(pane.querySelector("[data-worker-list]")).toBeTruthy();
     }
+    const launch = doc.querySelector<HTMLElement>("[data-v2-item-type]")!;
+    launch.querySelector(".truncate")!.textContent = "Layout Review";
+    await chat.render({ ...bot, messages: [{ ...messages[0], helper: { ...messages[0].helper!, title: "/root/layout_review" } }] });
+    await act(async () => launch.click());
+    expect(pane.querySelector("iframe")?.getAttribute("src")).toBe("/api/t3/screen/one/thread%3Atask%253Aid/");
+    await act(async () => pane.querySelector<HTMLElement>(".verify-watch-bar button")!.click());
+    launch.querySelector(".truncate")!.textContent = "Designer";
+    await chat.render({ ...bot, messages });
     messages[0].helper!.state = "done";
     await act(async () => root.render(createElement(WorkerPage, {
       threadId: bot.threadId, botId: bot.id, maximized: false, onClose: vi.fn(),
@@ -547,6 +555,24 @@ it("ignores closed mobile menus, but clears the frame for an open menu", async (
   } finally { await chat.unmount(); }
 });
 
+it("keeps the saved limit and its reset time on the open chat until the next message", async () => {
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone === "UTC" ? "Asia/Seoul" : "UTC";
+  const messages: Message[] = [
+    { id: "first", at: 1, role: "user", kind: "text", text: "Hello" },
+    { id: "limit", parentId: "first", at: Date.UTC(2025, 0, 15), role: "bot", kind: "activity",
+      tool: { ok: false, name: `error: You've hit your session limit · resets 3am (${zone})`, usageLimit: { resetsAt: null } } },
+  ];
+  const chat = await renderScreen(screenResponse, { ...bot, messages });
+  try {
+    await loadPage(chat.frame()!);
+    const details = () => chat.host.querySelector("[data-chat-cards] [data-engine-details-body]")?.textContent;
+    expect(details()).toContain("session limit");
+    expect(details()).toContain("Jan");
+    await chat.render({ ...bot, messages: [...messages, { id: "next", parentId: "limit", at: 3, role: "user", kind: "text", text: "Again" }] });
+    expect(details()).toBeUndefined();
+  } finally { await chat.unmount(); }
+});
+
 it("shows the Agentic Mode pause line with its date instead of inviting a new import", async () => {
   const line = "Agentic Mode paused: two tries made no progress";
   const chat = await renderScreen(screenResponse, { ...bot, messages: [
@@ -603,14 +629,17 @@ it("puts the turn rail over only the active long transcript and leaves its readi
     await act(async () => { doc.body.append(list); });
     const strip = () => chat.host.querySelector<HTMLElement>("[data-turn-rail-strip]");
     expect(strip()).toBeNull();
+    expect(list.hasAttribute("data-rail-bar")).toBe(false);
     await chat.render({ ...bot, hasMore: true });
     expect(strip()).toBeTruthy();
+    expect(list.hasAttribute("data-rail-bar")).toBe(true);
     expect(strip()!.closest("[hidden]")).toBeNull();
     expect(doc.querySelector("[data-turn-rail-strip]")).toBeNull();
     await chat.render({ ...bot, id: "two", threadId: "other" });
     expect(chat.host.querySelectorAll("iframe")).toHaveLength(2);
     await loadPage(chat.host.querySelector<HTMLIFrameElement>('[data-t3-screen="two"]')!, "other");
     expect(strip()).toBeNull();
+    expect(list.hasAttribute("data-rail-bar")).toBe(false);
     await chat.render({ ...bot, hasMore: true });
     expect(strip()).toBeTruthy();
     expect(list.scrollTop).toBe(175);
@@ -620,6 +649,8 @@ it("puts the turn rail over only the active long transcript and leaves its readi
     await act(async () => { list.replaceWith(replacement); });
     await chat.render(bot);
     expect(strip()).toBeTruthy();
+    expect(list.hasAttribute("data-rail-bar")).toBe(false);
+    expect(replacement.hasAttribute("data-rail-bar")).toBe(true);
     expect(strip()!.closest("[hidden]")).toBeNull();
   } finally { await chat.unmount(); }
 });
@@ -643,6 +674,36 @@ it("offers other connected engines and profiles even after the page loads, and s
     await act(async () => pick().click());
     expect(chat.patch).toHaveBeenCalledWith({ modelSelection: expect.objectContaining({ instanceId: "claude", model: "claude-opus-5-5" }) });
   } finally { await chat.unmount(); }
+});
+
+it("types just the live answer and shows it all when switched to Paragraphs", async () => {
+  const chat = await renderScreen();
+  try {
+    const doc = await loadPage(chat.frame()!);
+    const highlights = new Map<string, { range: Range }>();
+    const view = doc.defaultView!;
+    Object.defineProperty(view, "CSS", { value: { ...view.CSS, highlights } });
+    Object.defineProperty(view, "Highlight", { value: class { constructor(readonly range: Range) {} } });
+    const style = (value: string) => act(async () => {
+      localStorage.setItem("omb-reply-style", value);
+      window.dispatchEvent(new Event("storage"));
+    });
+    await style("paragraphs");
+    await style("live");
+    const reply = (id: string) => `<div data-message-role="assistant" data-message-id="${id}"><div data-assistant-citation-source>One <b>${"word ".repeat(100)}</b></div></div>`;
+    await timeline(doc, reply("old") + '<div data-timeline-row-kind="working"></div>' + composer);
+    expect(highlights.size).toBe(0);
+    doc.getElementById("root")!.insertAdjacentHTML("beforeend", reply("new"));
+    await vi.waitFor(() => {
+      const tail = highlights.get("wink-typing")?.range;
+      expect(tail?.startContainer.parentElement?.closest("[data-message-id]")?.getAttribute("data-message-id")).toBe("new");
+    });
+    await style("paragraphs");
+    expect(highlights.size).toBe(0);
+  } finally {
+    localStorage.removeItem("omb-reply-style");
+    await chat.unmount();
+  }
 });
 
 it("maps native and saved reaction IDs without editing the page's recycled messages", async () => {
@@ -939,17 +1000,20 @@ it("opens the normal model menu with Alt+M from the message box", async () => {
   } finally { await chat.unmount(); }
 });
 
-it("gives the page Wink's engine logos and names the bot's own engine", async () => {
+it("keeps zoom-dependent engine logos off the root of the conversation", async () => {
   const instance: InstanceInfo = { instanceId: "grok", driverKind: "grokAgent", displayName: "Grok", snapshot: { state: "available", authenticated: true },
     models: { default: "grok-4.7", options: [{ id: "grok-4.7", label: "Grok 4.7" }] }, capabilities: {} };
   const chat = await renderScreen(screenResponse, { ...bot, modelSelection: { instanceId: "grok", model: "grok-4.7" } }, [instance]);
   try {
-    const { style } = (await loadPage(chat.frame()!)).documentElement;
+    const doc = await loadPage(chat.frame()!);
+    expect(doc.documentElement.style.getPropertyValue("--logo-claudeAgent")).toBe("");
+    const sheet = doc.querySelector<HTMLStyleElement>("style[data-engine-logos]")!.sheet!;
+    const { style } = sheet.cssRules[0] as CSSStyleRule;
     const logo = (kind: string) => decodeURIComponent(style.getPropertyValue("--logo-" + kind));
     expect(logo("claudeAgent").match(/<rect/g)).toHaveLength(12);
     expect(logo("grokAgent")).toContain("M9.27 15.29");
     expect(logo("antigravityAgent")).toContain("linearGradient");
-    expect(style.getPropertyValue("--engine-logo")).toBe("var(--logo-grokAgent)");
+    expect(style.getPropertyValue("--bot-logo")).toBe("var(--logo-grokAgent)");
   } finally { await chat.unmount(); }
 });
 
@@ -1131,6 +1195,9 @@ it("permits downloads in the chat frame", async () => {
 it("tracks the active background across light, dark and plain themes in the same frame", () => {
   const frame = document.createElement("iframe");
   document.body.append(frame);
+  const sheet = document.head.appendChild(document.createElement("style"));
+  sheet.textContent = `@scope ([data-skin="astra"]) { [data-orbit-message] { color: red } }
+    @scope ([data-shape="boxy"]) { [data-orbit-message] { border-radius: 0 } }`;
   const root = document.documentElement;
   const original = root.dataset.skin;
   try {
@@ -1141,10 +1208,14 @@ it("tracks the active background across light, dark and plain themes in the same
       themeScreen(doc, backdrop);
       expect(doc.documentElement.dataset.skin).toBe(skin);
       expect(doc.documentElement.hasAttribute("data-chat-backdrop")).toBe(backdrop);
+      const css = doc.querySelector("style[data-chat-look]")!.textContent;
+      expect(css.includes("color: red")).toBe(skin === "astra");
+      expect(css).toContain("data-shape");
     }
   } finally {
     if (original) root.dataset.skin = original;
     else delete root.dataset.skin;
+    sheet.remove();
     frame.remove();
   }
 });
@@ -1199,6 +1270,11 @@ it.skipIf(!PLAYWRIGHT)("collapses work including padding while keeping messages,
     expect(await visible()).toEqual(kept);
     await page.evaluate(() => document.documentElement.removeAttribute("data-hide-work-steps"));
     expect(await visible()).toEqual([...hidden, ...kept.slice(0, -1), "todo_list", "approval_request"]);
+    const helper = page.locator('[data-v2-item-type="subagent"]');
+    await helper.evaluate((row: HTMLElement) => {
+      row.innerHTML = '<span><span><span class="truncate">Review</span></span><span class="block text-2xs leading-relaxed">Long result</span></span>';
+    });
+    expect(await helper.innerText()).toBe("Review");
   } finally { await browser.close(); }
 });
 
@@ -1348,20 +1424,25 @@ it.skipIf(!PLAYWRIGHT)("shows no bubble for a wake, and every bubble with words 
 it.skipIf(!PLAYWRIGHT)("shows Wink's logo for each engine and leaves Auto and Ask to Bot details", async () => {
   const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
   const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+  const chat = await renderScreen();
   try {
+    const doc = await loadPage(chat.frame()!);
+    const logos = doc.querySelector("style[data-engine-logos]")!.textContent;
     const page = await browser.newPage();
     const css = readFileSync("src/components/T3Screen.css", "utf8");
     const missing = '<span class="icon"><svg class="filter"></svg><svg data-slot="acp-icon-fallback"></svg></span>';
     const engine = (id: string, inside: string, color = "") =>
       `<span id="${id}" style="position: relative; display: inline-flex"${color && ` data-provider-accent-color="${color}"`}>${inside}</span>`;
-    await page.setContent(`<style>.icon { width: 14px; height: 14px; opacity: .6 }</style><style>${css}</style>` +
+    await page.setContent(`<style>.icon { width: 14px; height: 14px; opacity: .6 }</style><style>${css}</style><style id="logos">${logos}</style>` +
       engine("claude", '<svg class="icon" viewBox="0 0 256 257"><path d="m50.228 170.321 50.357-28.257"></path></svg>') +
       engine("codex", '<svg class="icon" viewBox="0 0 256 260"><path d="M239.184 106.203"></path></svg>') +
       engine("grok", missing + "<span>GR</span>", "#8b929c") + engine("gemini", missing + "<span>GE</span>", "#aa7bfa") + engine("starting", missing) +
       '<div id="access" data-resting-block="mode"><button>Full access</button></div><div id="more" data-resting-controls-overflow><button>More</button></div>');
     const shown = await page.evaluate(() => {
-      for (const kind of ["claudeAgent", "grokAgent", "antigravityAgent"]) document.documentElement.style.setProperty("--logo-" + kind, `url("data:${kind}")`);
-      document.documentElement.style.setProperty("--engine-logo", "var(--logo-grokAgent)");
+      const sheet = document.querySelector<HTMLStyleElement>("#logos")!.sheet!;
+      const { style } = sheet.cssRules[0] as CSSStyleRule;
+      for (const kind of ["claudeAgent", "grokAgent", "antigravityAgent"]) style.setProperty("--logo-" + kind, `url("data:${kind}")`);
+      style.setProperty("--bot-logo", "var(--logo-grokAgent)");
       const logo = (id: string) => {
         const icon = document.querySelector("#" + id + " > .icon")!, { backgroundImage, opacity } = getComputedStyle(icon);
         return [backgroundImage.match(/data:(\w+)/)?.[1], opacity, getComputedStyle(icon.lastElementChild!).visibility, document.getElementById(id)!.offsetWidth, document.getElementById(id)!.innerText];
@@ -1374,7 +1455,42 @@ it.skipIf(!PLAYWRIGHT)("shows Wink's logo for each engine and leaves Auto and As
       grok: ["grokAgent", "1", "hidden", 14, ""], gemini: ["antigravityAgent", "1", "hidden", 14, ""], starting: ["grokAgent", "1", "hidden", 14, ""],
       access: 0, more: 0,
     });
-  } finally { await browser.close(); }
+  } finally {
+    await browser.close();
+    await chat.unmount();
+  }
+});
+
+it.skipIf(!PLAYWRIGHT)("resizes only the visible chat when the pane opens", async () => {
+  const other = { ...bot, id: "two", threadId: "second", name: "Studio" };
+  const chat = await renderScreen(path => screenFor(path.split("=")[1])(), bot, [], [other]);
+  const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
+  const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+  try {
+    await loadPage(chat.frame()!);
+    await chat.render(other);
+    await loadPage(chat.host.querySelector<HTMLIFrameElement>('[data-t3-screen="two"]')!);
+    const main = chat.host.querySelector("main")!.cloneNode(true) as HTMLElement;
+    for (const frame of main.querySelectorAll("iframe")) frame.removeAttribute("src");
+    const page = await browser.newPage();
+    await page.setContent(`<style>main { width: 900px } iframe { width: 100% } .invisible { visibility: hidden }</style>${main.outerHTML}`);
+    const resized = await page.evaluate(async () => {
+      const next = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+      await next();
+      const seen = new Set<string>();
+      for (const frame of document.querySelectorAll("iframe")) {
+        frame.contentWindow!.addEventListener("resize", () => seen.add(frame.dataset.t3Screen!));
+      }
+      document.querySelector("main")!.style.width = "600px";
+      await next();
+      await next();
+      return [...seen];
+    });
+    expect(resized).toEqual(["two"]);
+  } finally {
+    await browser.close();
+    await chat.unmount();
+  }
 });
 
 it("keeps the assigned clients mounted and leaves the transcript and composer to them", async () => {
@@ -1420,9 +1536,11 @@ it("keeps the assigned clients mounted and leaves the transcript and composer to
     expect(sceneColumn(host.querySelector("main"))).toBeNull();
     expect(host.querySelector("iframe")).toBe(frame);
     await select(other);
+    expect(frame!.parentElement!.style.contentVisibility).toBe("hidden");
     expect(host.querySelector("iframe:not([inert])")?.getAttribute("src")).toBe("/api/t3/screen/two/native%3Atwo/");
     await select(bot);
     expect(host.querySelector("iframe:not([inert])")).toBe(frame);
+    expect(frame!.parentElement!.style.contentVisibility).toBe("");
     expect(fetch.mock.calls.filter(([path]) => path.startsWith("/api/t3/screen"))).toHaveLength(2);
     expect(fetch.mock.calls.some(([path]) => path.startsWith("/api/t3/bots"))).toBe(false);
   } finally {
@@ -1585,6 +1703,19 @@ it.each(["engine", "page"])("shows the saved chat and its message box when the %
     await act(async () => root.unmount());
     host.remove();
   }
+});
+
+it("opens a video link from the reply in the chat viewer", async () => {
+  const desktop = vi.fn(async () => {});
+  vi.stubGlobal("ogb", { openFile: desktop });
+  const chat = await renderScreen();
+  try {
+    const doc = await loadPage(chat.frame()!);
+    await timeline(doc, '<a href="C:/work/clip.mp4">Video</a>');
+    await act(async () => doc.querySelector("a")!.click());
+    expect(document.querySelector("video")?.getAttribute("src")).toBe("/api/threads/wink/linked-file?path=C%3A%2Fwork%2Fclip.mp4");
+    expect(desktop).not.toHaveBeenCalled();
+  } finally { await chat.unmount(); }
 });
 
 it("keeps links, new windows and client-side routing in the assigned thread", () => {
@@ -1769,6 +1900,28 @@ function draftBox(doc: Document, text = "") {
   Object.assign(box, { editor: { get isEmpty() { return !box.textContent; }, commands: { insertContentAt } } });
   return { box, pasted, insertContentAt };
 }
+
+it.each(["before", "after"])("leaves an unsent message with a picked name and a long paste in the older box when picked %s opening", async when => {
+  const texts = { "bot:one:wink": { text: "@Two look", mentionIds: ["two"] } };
+  const attached = { "bot:one:wink": [{ kind: "paste", id: "c", text: "line one", size: 8, lines: 1 }] };
+  const plain = { "bot:one:wink": texts["bot:one:wink"].text };
+  localStorage.setItem("omb-drafts", JSON.stringify(when === "before" ? texts : plain));
+  localStorage.setItem("omb-draft-attachments", JSON.stringify(attached));
+  const chat = await renderScreen();
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    if (when === "after") localStorage.setItem("omb-drafts", JSON.stringify(texts));
+    const { box, insertContentAt } = draftBox(doc);
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    expect(insertContentAt).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem("omb-drafts")!)).toEqual(texts);
+    expect(JSON.parse(localStorage.getItem("omb-draft-attachments")!)).toEqual(attached);
+  } finally {
+    await chat.unmount();
+    localStorage.removeItem("omb-drafts");
+    localStorage.removeItem("omb-draft-attachments");
+  }
+});
 
 const leftover = { id: "f", sendId: "lost", text: "Never went out", requestText: "Never went out", threadId: "wink" };
 it.each([
@@ -2013,5 +2166,32 @@ it.each(["codex", "claude"])("opens a %s chat again as soon as an account it can
     ready = true;
     await chat.replaceAccounts([account(engine, codex), account("second", true)]);
     expect(chat.frame()).toBeTruthy();
+  } finally { await chat.unmount(); }
+});
+
+it("forks a saved reply from the page and offers merge only in its child", async () => {
+  const messages: Message[] = [{ id: "reply", at: 1, role: "bot", kind: "text", text: "A reply" }];
+  const chat = await renderScreen(screenResponse, { ...bot, messages });
+  try {
+    const doc = await loadPage(chat.frame()!);
+    expect(chat.host.querySelector('[aria-label="Conversation forks"]')).toBeNull();
+    await timeline(doc, '<div data-message-role="assistant" data-message-id="saved-reply"><p data-assistant-citation-source>A reply</p></div>');
+    const post = vi.fn(async () => Response.json({ threadId: "child" }));
+    vi.stubGlobal("fetch", post);
+    await act(async () => { doc.querySelector("p")!.dispatchEvent(new doc.defaultView!.MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    const fork = [...document.querySelectorAll<HTMLButtonElement>('[data-message-menu] [role="menuitem"]')].find(b => b.textContent === "Fork from here");
+    expect(fork).toBeTruthy();
+    await act(async () => fork!.click());
+    expect(post).toHaveBeenCalledWith("/api/bots/one/branches", expect.objectContaining({
+      body: JSON.stringify({ threadId: "wink", action: "fork", messageId: "reply" }),
+    }));
+    await chat.render({ ...bot, tasks: [{ title: "Fork", threadId: "wink", createdAt: 1, forkedFrom: { threadId: "parent", messageId: "reply" } }] });
+    await act(async () => chat.host.querySelector<HTMLButtonElement>('[aria-label="Conversation forks"]')!.click());
+    const merge = [...chat.host.querySelectorAll("button")].find(b => b.textContent === "Merge back");
+    expect(merge).toBeTruthy();
+    await act(async () => merge!.click());
+    expect(post).toHaveBeenCalledWith("/api/bots/one/branches", expect.objectContaining({
+      body: JSON.stringify({ threadId: "wink", action: "merge" }),
+    }));
   } finally { await chat.unmount(); }
 });

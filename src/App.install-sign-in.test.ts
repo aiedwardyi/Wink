@@ -48,7 +48,7 @@ async function installThenSignInPending(bots: Bot[], platform = "darwin") {
     return button!;
   });
   await act(async () => install.click());
-  expect(window.ogb!.openEngineInstall).toHaveBeenCalledWith("claude");
+  expect(window.ogb!.openEngineInstall).toHaveBeenCalledWith("claude", undefined, expect.stringMatching(/^[0-9a-f]{32}$/));
   await act(async () => store.dispatch!({ type: "instances", instances: [claude({ state: "available", authenticated: false })] }));
   const cleanup = async () => {
     // The pending window sign-in is module state; finishing it keeps it out of the next test.

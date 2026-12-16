@@ -1,0 +1,12 @@
+[data-call-inline] [data-call-box] {
+  position: absolute;
+  top: var(--call-center);
+  left: var(--call-left);
+  right: var(--call-right);
+  translate: 0 -50%;
+  margin-top: 0;
+}
+
+[data-call-inline] [data-call-box] > [aria-pressed] {
+  margin-left: var(--call-send);
+}

@@ -36,7 +36,7 @@ export function ChatFramePin({ bot, doc, screenThreadId }: { bot: Bot; doc?: Doc
     if (!doc || !screenThreadId) return;
     doc.dispatchEvent(new Event("wink:jump"));
     const row = [...doc.querySelectorAll<HTMLElement>(ROW)].find(({ dataset }) =>
-      dataset.messageId === id || chatMessageId(screenThreadId, dataset.messageId!) === id);
+      dataset.messageId === id || chatMessageId(screenThreadId, dataset.messageId!, doc) === id);
     const list = messageList(doc);
     if (row) row.scrollIntoView({ block: "center" });
     else if (list) {
@@ -55,7 +55,7 @@ type Slot = { container: HTMLElement; message: Message };
 // Marks on the user's messages already have their own display in the page.
 function useReplyChips(doc: Document, thread: string, messages: Map<string, Message>) {
   const [slots, setSlots] = useState<Slot[]>([]);
-  const marked = [...messages].filter(([, m]) => m.role === "bot" && m.reactions?.length);
+  const marked = [...messages].filter(([, m]) => (m.role === "bot" || m.from || m.comm?.peer) && m.reactions?.length);
   const read = useEffectEvent(() => new Map(marked));
   // A streaming reply changes the messages with every word, the marks stay the same.
   const key = JSON.stringify(marked.map(([id, m]) => [id, m.reactions]));
@@ -75,13 +75,14 @@ function useReplyChips(doc: Document, thread: string, messages: Map<string, Mess
         mounted.delete(row);
         changed = true;
       }
-      for (const row of doc.querySelectorAll<HTMLElement>('[data-message-role="assistant"][data-message-id]')) {
+      for (const row of doc.querySelectorAll<HTMLElement>(ROW)) {
         if (mounted.has(row)) continue;
         const key = row.dataset.messageId!;
         if (!ids.has(key)) ids.set(key, marks.has(key) ? key : chatMessageId(thread, key));
-        const message = marks.get(ids.get(key)!);
+        const message = marks.get(doc.winkRows?.get(key)?.id ?? ids.get(key)!);
         if (!message) continue;
-        const anchor = row.querySelector("[data-thread-find-text], [data-assistant-citation-source]");
+        const anchor = row.hasAttribute("data-wink-peer") ? row.querySelector("p") :
+          row.querySelector("[data-thread-find-text], [data-assistant-citation-source], [data-user-message-body]");
         if (!anchor) continue;
         const container = doc.createElement("div");
         container.dataset.winkReactions = key;
@@ -93,10 +94,12 @@ function useReplyChips(doc: Document, thread: string, messages: Map<string, Mess
     };
     setSlots([]);
     sync();
+    doc.addEventListener("wink:rows", sync);
     const observer = new MutationObserver(sync);
     observer.observe(doc.body, { subtree: true, childList: true, attributeFilter: ["data-message-id"] });
     return () => {
       observer.disconnect();
+      doc.removeEventListener("wink:rows", sync);
       for (const slot of mounted.values()) slot.container.remove();
     };
   }, [doc, thread, key]);
@@ -105,7 +108,7 @@ function useReplyChips(doc: Document, thread: string, messages: Map<string, Mess
 
 export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
   const { state, dispatch } = useStore();
-  const [request, setRequest] = useState<(MessageMenuRequest & { rowId?: string }) | null>(null);
+  const [request, setRequest] = useState<(MessageMenuRequest & { rowId?: string; canReact?: boolean }) | null>(null);
   const { value: menu, closing } = usePresence(request);
   const older = state.olderPatches[bot.threadId];
   const messages = useMemo(() => {
@@ -125,8 +128,9 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
     const result = rowMessage(opener, screenThreadId, messages);
     if (!result) return;
     const { message, user, copyText, stored } = result;
-    setRequest({ kind: "message", ...point, opener, rowId: opener.dataset.messageId, target: {
-      threadId: bot.threadId, message, copyText, user, pinned: bot.pinnedMessageId === message.id, canPin: stored, canFork: stored,
+    setRequest({ kind: "message", ...point, opener, rowId: opener.dataset.messageId, canReact: stored && !user, target: {
+      threadId: bot.threadId, message, copyText, user, pinned: bot.pinnedMessageId === message.id,
+      canPin: stored && message.kind === "text", canFork: stored && message.kind === "text",
     } });
   });
 
@@ -197,14 +201,14 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
     const props = { opener, x, y, closing, onClose: close };
     if (menu.kind === "selection") return <SelectionMenu {...props} text={menu.text} />;
     const { target } = menu;
-    const { message, user, canPin, threadId, copyText } = target;
+    const { message, threadId, copyText } = target;
     const sameRow = () => opener.isConnected && opener.dataset.messageId === menu.rowId;
     if (!sameRow()) return null;
     return <MessageMenu key={message.id} {...props} target={target}
-      onReply={user ? undefined : replyAction(opener)}
+      onReply={replyAction(opener, copyText)}
       onCopy={() => { if (sameRow()) copyMessage(opener, copyText); }}
       onPin={() => dispatch({ type: "updateBot", botId: bot.id, patch: { pinnedMessageId: target.pinned ? "" : message.id } })}
-      onReact={canPin && !user ? emoji => dispatch({ type: "toggleReaction", threadId, messageId: message.id, emoji, message }) : undefined} />;
+      onReact={menu.canReact ? emoji => dispatch({ type: "toggleReaction", threadId, messageId: message.id, emoji, message }) : undefined} />;
   }
 
   return <>

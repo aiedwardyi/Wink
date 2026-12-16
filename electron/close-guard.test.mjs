@@ -18,6 +18,8 @@ describe("main window asks before closing while work is running", () => {
   it("counts live worker panes and the last taskbar-busy value", () => {
     expect(main).toContain("workerCount: () => terminalHost.liveWorkerCount({ closing: true })");
     expect(main).toContain("botBusy: () => botBusy");
+    expect(main).toContain("unsaved: () => unsaved");
+    expect(main).toContain('ipcMain.on("desktop:unsaved"');
     const busy = main.slice(main.indexOf('ipcMain.on("desktop:taskbar-busy"'));
     expect(busy.indexOf("botBusy = value === true")).toBeLessThan(busy.indexOf('process.platform !== "win32"'));
   });
@@ -32,22 +34,28 @@ describe("main window asks before closing while work is running", () => {
 
   it("shows a quiet native dialog that defaults to Cancel", () => {
     const confirm = main.slice(main.indexOf("const closeGuard"), main.indexOf("function createWindow()"));
-    expect(confirm).toContain("dialog.showMessageBox(parent");
+    expect(confirm).toContain("dialog.showMessageBox(...closeDialog(prompt))");
+    expect(confirm).toContain("dialog.showMessageBoxSync(...closeDialog(prompt))");
     expect(confirm).toContain('type: "none"');
     expect(confirm).toContain("defaultId: 1");
     expect(confirm).toContain("cancelId: 1");
   });
 
-  it("skips the dialog on every deliberate quit and on Windows session end", () => {
-    expect(main).toContain('app.on("before-quit", () => closeGuard.leave())');
+  it("names Reload on the Reload prompt", () => {
+    expect(translate("en", "reload.title")).toBe("Reload Wink?");
+    expect(translate("en", "reload.confirm")).toBe("Reload");
+  });
+
+  it("never asks on a signal quit or Windows session end", () => {
+    const signal = main.slice(main.indexOf("const requestSignalQuit"));
+    expect(signal.indexOf("closeGuard.leave()")).toBeGreaterThan(-1);
+    expect(signal.indexOf("closeGuard.leave()")).toBeLessThan(signal.indexOf("app.quit()"));
     expect(main).toContain('win.on("query-session-end", () => closeGuard.leaveBriefly())');
     expect(main).toContain('win.on("session-end", () => closeGuard.leave())');
-    const guard = main.indexOf('app.on("before-quit", () => closeGuard.leave())');
-    expect(guard).toBeLessThan(main.indexOf('app.on("before-quit", (e) =>'));
   });
 
   it("has English and Korean copy for every prompt key", () => {
-    for (const key of ["close.title", "close.confirm", "close.cancel", "close.workerOne", "close.workerMany", "close.bot", "close.both"]) {
+    for (const key of ["close.title", "close.confirm", "close.cancel", "close.workerOne", "close.workerMany", "close.bot", "close.both", "close.unsaved", "reload.title", "reload.confirm"]) {
       expect(en[key]).toBeTruthy();
       expect(ko[key]).toBeTruthy();
     }

@@ -10,6 +10,24 @@ const page = async () => {
   return import("./drafts");
 };
 
+it("remembers an inline paste across restart and forgets it when cleared", async () => {
+  const text = "Please remember the contract renews in March. ".repeat(10).trim();
+  const drafts = await page();
+  drafts.setDraft(localStorage, "a", text, [[0, text.length]]);
+  const restored = await page();
+  expect(restored.draftPastes(localStorage, "a")).toEqual([[0, text.length]]);
+  restored.setDraft(localStorage, "a", "");
+  restored.setDraft(localStorage, "a", text);
+  expect(restored.draftPastes(localStorage, "a")).toEqual([]);
+});
+
+it("keeps paste positions when a stopped line returns before a new draft", async () => {
+  const drafts = await page();
+  drafts.setDraft(localStorage, "same", "abc", [[0, 1]]);
+  drafts.returnSendsToComposer("same", "thread", [{ text: "abc", requestText: "abc", attachments: [], pasted: [[1, 2]] }]);
+  expect(drafts.draftPastes(localStorage, "same")).toEqual([[1, 2], [5, 6]]);
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
   localStorage.clear();

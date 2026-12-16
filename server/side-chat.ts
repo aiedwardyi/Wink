@@ -1,52 +1,13 @@
-// Quick helper engine: while a bot is busy, a read-only copy of it answers one
-// short ask in seconds, or says HANDOFF. It never writes chat rows, never marks
-// the bot busy and never touches the main session; the router owns all that.
+// Clean up interrupted helpers left by previous versions.
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
-import { prepareModelContext } from "./context-compaction.ts";
-import type { ProviderInstance, SideEvent, SideHandle } from "./contracts.ts";
-import { liveBlock, quotesUnread } from "./side-live-state.ts";
-import type { Message } from "./store.ts";
-import { replayLabeled } from "./turn-context.ts";
 
-const PREAMBLE =
-  "[Quick helper. The person sent the message below while you are busy on the main task. You are a read-only copy of yourself answering beside that work: the main task keeps running, and it only learns this exchange later as a short note. If the message is a question you can fully answer from this conversation, or with at most 3 Read, Glob or Grep lookups in this project folder, answer it in 1 to 4 short lines under 400 characters (a longer answer is dropped), stating only what this conversation or your lookups show, naming only the files the question needs, never what a file you have not seen does or does not contain, with no extra tips, guesses, or commands and code you composed yourself. Otherwise reply with exactly HANDOFF and nothing else. HANDOFF whenever answering needs editing or creating files, running commands, the web, other computers, workers or other bots, or whenever the message asks for, approves, corrects, pauses or changes work, even when it is phrased as a question. Your latest step may show here as interrupted or without a result; the main task is still running it, so call it in progress. A file being written now: don't state what it says, answer the rest. For anything a file says now, read it; the chat may be behind.]";
-// Earlier lines of the same busy turn that got no reply: the one reply covers them too, so none reads as ignored.
-const EARLIER_HEAD =
-  "[The person also sent these earlier while you were busy, and no reply reached them yet. Each already reached your main task as their own words. Cover them in this same reply, before the message below: for each, a few words in your own voice on what you take from it, or its answer if this conversation already settles it. Never say anything is done, never promise a time, and keep the whole reply under 400 characters.";
-const EARLIER_QUICK = " Whether to reply HANDOFF depends on the message below alone.";
-const READ_TOOLS = new Set(["Read", "Glob", "Grep"]);
-const CAP_MS = 12_000;
-// a fork still reading or writing gets a fresh CAP_MS, up to this
-const MAX_MS = 25_000;
-const MAX_CHARS = 450;
-// An answered fork exits on its own once stdin ends; this only bounds a stuck one.
-const CLOSE_GRACE_MS = 5_000;
-// Half of it is the budget: 16k tokens of summary plus newest tail.
-const FALLBACK_WINDOW = 32_000;
 const LEDGER = join(DATA_DIR, "side-chat", "live.json");
 
-type Live = SideHandle["live"];
-type Usage = Extract<SideEvent, { type: "done" }>["usage"];
-
-export interface QuickBot {
-  instance: ProviderInstance;
-  /** the thread's active path, read only by engines without a fork */
-  messages: Message[];
-  userName?: string;
-}
-
-export interface QuickResult {
-  route: "answer" | "handoff";
-  text?: string;
-  usage?: Usage;
-  ms: number;
-}
-
-const closing = new Set<Promise<void>>();
+type Live = { pid: number; procStart: number; cwd: string; tempDir: string; forkSessionId?: string; configDir?: string; mcpLogDir?: string };
 
 function readLedger(): Live[] {
   try {
@@ -61,9 +22,6 @@ function writeLedger(entries: Live[]): void {
   mkdirSync(dirname(LEDGER), { recursive: true });
   writeFileAtomic(LEDGER, JSON.stringify(entries));
 }
-
-const record = (live: Live) => writeLedger([...readLedger().filter((entry) => entry.tempDir !== live.tempDir), live]);
-const forget = (live: Live) => writeLedger(readLedger().filter((entry) => entry.tempDir !== live.tempDir));
 
 const list = (dir: string) => {
   try {
@@ -113,113 +71,12 @@ function alive(pid: number): boolean {
 /** Boot: clean what forks of a previous run left; a still-running pid stays for the next sweep. */
 export function sweepSide(): void {
   const keep: Live[] = [];
-  for (const live of readLedger()) {
+  const entries = readLedger();
+  if (!entries.length) return;
+  for (const live of entries) {
     if (alive(live.pid)) keep.push(live);
     else clean(live);
   }
-  writeLedger(keep);
-}
-
-/** Resolves once every fork closed by quickAsk is gone. */
-export async function sideIdle(): Promise<void> {
-  while (closing.size) await Promise.all([...closing]);
-}
-
-const handoff = (started: number, usage?: Usage): QuickResult => ({ route: "handoff", ...(usage ? { usage } : {}), ms: Date.now() - started });
-const usable = (threadId: string, answer: string, reads: string[]) =>
-  Boolean(answer) && !answer.startsWith("HANDOFF") && answer.length <= MAX_CHARS && !quotesUnread(threadId, answer, reads);
-
-function viaFork(handle: SideHandle, threadId: string, started: number, attached: string[]): Promise<QuickResult> {
-  const live: Live = { ...handle.live };
-  record(live);
-  return new Promise((resolve) => {
-    let text = "";
-    const reads = [...attached];
-    let ended = false;
-    const end = (result: Omit<QuickResult, "ms">, graceMs: number) => {
-      if (ended) return;
-      ended = true;
-      clearTimeout(cap);
-      clearTimeout(hard);
-      off();
-      const done = handle
-        .close(graceMs)
-        .catch(() => {})
-        .then(() => {
-          clean(live);
-          forget(live);
-        });
-      closing.add(done);
-      void done.finally(() => closing.delete(done));
-      resolve({ ...result, ms: Date.now() - started });
-    };
-    const stop = () => end({ route: "handoff" }, 0);
-    let cap = setTimeout(stop, CAP_MS);
-    const hard = setTimeout(stop, MAX_MS);
-    const off = handle.onEvent((event) => {
-      if (event.type !== "session" && event.type !== "done") {
-        clearTimeout(cap);
-        cap = setTimeout(stop, CAP_MS);
-      }
-      if (event.type === "session") {
-        live.forkSessionId = event.id;
-        record(live);
-      } else if (event.type === "text") {
-        text += event.delta;
-        if (/^\s*HANDOFF/.test(text)) end({ route: "handoff" }, 0);
-      } else if (event.type === "tool") {
-        if (!READ_TOOLS.has(event.name)) end({ route: "handoff" }, 0);
-        else if (event.name === "Read" && event.path) reads.push(event.path);
-      } else if (event.type === "found") reads.push(...event.paths);
-      else {
-        const answer = event.text.trim();
-        const usage = event.usage ? { usage: event.usage } : {};
-        if (!event.ok || !usable(threadId, answer, reads)) end({ route: "handoff", ...usage }, CLOSE_GRACE_MS);
-        else end({ route: "answer", text: answer, ...usage }, CLOSE_GRACE_MS);
-      }
-    });
-  });
-}
-
-async function viaText(bot: QuickBot, threadId: string, ask: string, started: number, attached: string[]): Promise<QuickResult> {
-  if (!bot.instance.generateText) return handoff(started);
-  let usage: Usage;
-  try {
-    const prepared = await prepareModelContext({ messages: bot.messages, contextWindow: FALLBACK_WINDOW, taskRecordText: "", userName: bot.userName });
-    const transcript = prepared.status === "ready" ? prepared.transcript.map((line) => replayLabeled(line, line.role === "user" ? "User: " : "You: ")).join("\n\n") : "";
-    const prompt = [transcript && `[Conversation so far]\n${transcript}`, ask].filter(Boolean).join("\n\n");
-    const answer = (
-      await bot.instance.generateText(prompt, {
-        ephemeral: true,
-        lean: true,
-        signal: AbortSignal.timeout(CAP_MS),
-        timeoutMs: CAP_MS,
-        onUsage: (used) => {
-          if (used) usage = { input: used.input, output: used.output, ...(used.cachedInput === undefined ? {} : { cachedInput: used.cachedInput }) };
-        },
-      })
-    ).trim();
-    if (!usable(threadId, answer, attached)) return handoff(started, usage);
-    return { route: "answer", text: answer, ...(usage ? { usage } : {}), ms: Date.now() - started };
-  } catch {
-    return handoff(started, usage);
-  }
-}
-
-/** One ask: the engine's fork when it has one, else a chat-only one-shot. */
-export function quickAsk(bot: QuickBot, threadId: string, ask: { text: string; notes?: string; earlier?: string[] }): Promise<QuickResult> {
-  const started = Date.now();
-  const earlier = ask.earlier?.length ? `${EARLIER_HEAD}${EARLIER_QUICK}]\n${ask.earlier.map((line) => `- ${line}`).join("\n")}` : "";
-  const text = [PREAMBLE, ask.notes?.trim(), earlier, ask.text].filter(Boolean).join("\n\n");
-  const live = liveBlock(threadId);
-  let handle: SideHandle | null = null;
-  try {
-    handle = bot.instance.fork?.({ threadId, text, ...(live.text ? { live: live.text } : {}) }) ?? null;
-  } catch {
-    return Promise.resolve(handoff(started));
-  }
-  if (handle) return viaFork(handle, threadId, started, live.attached);
-  // the chat-only path cannot do the lookups the prompt promises, so an engine with a fork never falls back to it
-  if (bot.instance.fork) return Promise.resolve(handoff(started));
-  return viaText(bot, threadId, [live.text, text].filter(Boolean).join("\n\n"), started, live.attached);
+  if (keep.length) writeLedger(keep);
+  else rmSync(LEDGER, { force: true });
 }

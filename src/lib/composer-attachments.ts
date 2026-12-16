@@ -3,6 +3,7 @@
 // send, so every driver receives the same message shape.
 import { z } from "zod";
 
+import { editBounds, type PasteSpan } from "../../shared/paste-spans.ts";
 import { escapeAttribute, unescapeAttribute } from "../../shared/attachment-attr.ts";
 import { holdReload } from "./reload-hold.ts";
 import { keepTrayMedia } from "./tray-media.ts";
@@ -161,8 +162,9 @@ export const PASTE_LINES = 12;
 const SEND_BODY_MAX_BYTES = 1_000_000;
 
 /** Room for the send's other fields beside the message text. */
-export function fitsOneSend(text: string): boolean {
-  return byteLength(JSON.stringify(text)) + 4096 <= SEND_BODY_MAX_BYTES;
+export function fitsOneSend(text: string, pasted?: PasteSpan[]): boolean {
+  const marks = pasted?.length ? byteLength(JSON.stringify(pasted)) : 0;
+  return byteLength(JSON.stringify(text)) + marks + 4096 <= SEND_BODY_MAX_BYTES;
 }
 
 export function isLongPaste(text: string): boolean {
@@ -321,17 +323,13 @@ export function appendPastedText(text: string, pasted: string): string {
 }
 
 /** Keeps each anchored paste beside the typed text around it when the box text changes. */
-export function movePasteAnchors(attachments: Attachment[], before: string, after: string): Attachment[] {
+export function movePasteAnchors(attachments: Attachment[], before: string, after: string, bounds?: PasteSpan): Attachment[] {
   if (before === after) return attachments;
-  const limit = Math.min(before.length, after.length);
-  let start = 0;
-  while (start < limit && before[start] === after[start]) start++;
-  let end = 0;
-  while (end < limit - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+  const [start, end] = bounds ?? editBounds(before, after);
   let moved = false;
   const next = attachments.map((a) => {
     if (a.kind !== "paste" || a.at === undefined || a.at <= start) return a;
-    const at = a.at >= before.length - end ? a.at + after.length - before.length : after.length - end;
+    const at = Math.max(a.at, end) + after.length - before.length;
     if (at === a.at) return a;
     moved = true;
     return { ...a, at };
@@ -407,6 +405,10 @@ export function formatSize(bytes: number): string {
  * carry fences of their own, and nesting them loses the boundary. A file
  * needs only its path: every driver here is an agent that can open it. */
 export function composeMessage(text: string, attachments: Attachment[]): string {
+  return composeDraft(text, attachments, []).text;
+}
+
+export function composeDraft(text: string, attachments: Attachment[], spans: PasteSpan[], restore = false) {
   const parts = [""];
   const anchored: { at: number; index: number; block: string }[] = [];
   attachments.forEach((a, i) => {
@@ -429,14 +431,34 @@ export function composeMessage(text: string, attachments: Attachment[]): string 
   // cut the typed text at every offset first: trimming around one block must not move another's offset
   anchored.sort((x, y) => x.at - y.at || x.index - y.index);
   let from = 0;
-  const body = anchored.flatMap(({ at, block }) => {
-    const piece = text.slice(from, at);
+  const pasted: PasteSpan[] = [];
+  let index = 0;
+  function append(piece: string, offset?: number) {
+    const leading = parts[0] ? piece.match(/^\s*\n/)?.[0].length ?? 0 : piece.length - piece.trimStart().length;
+    const kept = piece.slice(leading).trimEnd();
+    if (!kept) return;
+    if (parts[0]) parts[0] += "\n\n";
+    if (offset !== undefined && index < spans.length) {
+      const start = offset + leading;
+      // A failed send maps the same retained text back into the editable draft.
+      const [source, target] = restore ? [parts[0].length, start] : [start, parts[0].length];
+      const end = source + kept.length;
+      while (index < spans.length && spans[index][0] < end) {
+        const [a, b] = spans[index];
+        if (b > source) pasted.push([target + Math.max(0, a - source), target + Math.min(b, end) - source]);
+        if (b > end) break;
+        index++;
+      }
+    }
+    parts[0] += kept;
+  }
+  for (const { at, block } of anchored) {
+    append(text.slice(from, at), from);
+    append(block);
     from = at;
-    return [piece, block];
-  });
-  // a block ends the line before it, but the indent of the line after is the user's own
-  parts[0] = [...body, text.slice(from)].map((piece) => piece.replace(/^\s*\n|\s+$/g, "")).filter(Boolean).join("\n\n").trim();
-  return parts.filter(Boolean).join("\n\n");
+  }
+  append(text.slice(from), from);
+  return { text: parts.filter(Boolean).join("\n\n"), pasted };
 }
 
 export type AttachedFile = { path: string; name: string; size?: number; preview?: string };

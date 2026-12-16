@@ -1,3 +1,7 @@
+import { readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+
+import { writeFileAtomic } from "./atomic.ts";
 import type { ProviderSnapshot } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import { AccountError, AccountService, MISSING_HOME, missingAccountHome, type AccountRecord } from "./accounts.ts";
@@ -18,6 +22,7 @@ type Hooks = {
   /** The sign-in check, model-list refresh or usage read already running, if any. */
   glance?(id: string): Promise<void> | undefined;
   onMainChanged?(change: MainChange): void;
+  recheck?(): Promise<unknown>;
   /** The account's number in Usage and Connections (Claude 2), when it has one. */
   number?(id: string): number | undefined;
 };
@@ -28,6 +33,13 @@ export type SignInRequest = { owner?: string; generation?: number };
 export type MainChange = { base: string; engine: "claude" | "codex" | "grok"; from: Main; to: Main; seq: number };
 
 let mainSeq = 0;
+// As long as the install window is waited on, checked as often as the setup screen checks.
+const INSTALL_MS = 10 * 60_000;
+const INSTALL_CHECK_MS = 5_000;
+const INSTALLS_FILE = "install-sign-ins.json";
+
+/** The one sign-in Wink owes an engine's install. `owner` is the tab that asked first; a request restored after a restart has none yet. */
+type InstallSignIn = { owner?: string; until: number; since: number; starting: boolean };
 
 /** Wink's own short look. A press waits for the one already running, then goes on. */
 const shortJob = (held: string | boolean) => held === "sign-in check" || held === "model refresh" || held === "usage read";
@@ -64,6 +76,11 @@ export class AccountLifecycle {
   // Set while that wait holds the block, so a finishing check cannot lift it.
   private settling = new Map<string, number>();
   private results = new Map<string, { state: "failed" | "cancelled"; error?: LoginCapture["error"] } | { state: "duplicate"; existingId: string }>();
+  private afterInstall = new Map<string, InstallSignIn>();
+  private installCheck?: ReturnType<typeof setTimeout>;
+  private starting = new Set<Promise<unknown>>();
+  // Sign-ins started for a restored install, whose tab is gone, by the generation Wink started: the first tab on this PC that opens one takes it.
+  private unclaimed = new Map<string, number>();
   readonly accounts: AccountService;
   private readonly registry: ProviderRegistry;
   private readonly hooks: Hooks;
@@ -79,16 +96,19 @@ export class AccountLifecycle {
     // Any confirmed login on a base ends its user Sign Out, also one made outside Wink: when it expires later its Sign In row stays.
     this.stopProbed = registry.onProbed((id) => {
       if (accounts.isBase(id) && registry.accountAvailable(id, true)) void accounts.markSignedOut(id, false).catch(() => { console.error("Signed-in base could not be saved"); });
+      this.signInInstalled(id);
       const of = accounts.get(id)?.of ?? id;
       void this.foldBase(of).catch(() => { console.error("Main could not move to the account holding its login"); });
     });
     for (const account of accounts.snapshot) if (account.state !== "ready") registry.blockAccount(account.id, true);
     for (const id of Object.keys(accounts.drains)) registry.blockAccount(id, true);
+    this.restoreInstalls();
   }
 
   get busy() { return this.mutations > 0 || this.settling.size > 0 || this.jobs.size > 0 || this.accounts.signingOut.size > 0 || Object.values(this.accounts.drains).some((row) => row.phase !== "failed"); }
   settled(id: string) { return this.pending.get(id) ?? Promise.resolve(); }
   signInResult(id: string, owner: string) {
+    this.claim(id, owner);
     return this.results.get(id) ?? (this.pending.has(id) ? { ...this.registry.signInCapture(id, owner), state: "pending" as const }
       : this.accounts.get(id)?.state === "ready" ? { state: "complete" as const } : undefined);
   }
@@ -140,6 +160,7 @@ export class AccountLifecycle {
     this.disposed = true;
     this.stopProbed();
     clearTimeout(this.drainTimer);
+    clearTimeout(this.installCheck);
     for (const retry of this.retries.values()) clearTimeout(retry.timer);
     this.retries.clear();
   }
@@ -177,8 +198,8 @@ export class AccountLifecycle {
     });
   }
 
-  signIn(id: string, device: boolean, owner: string) {
-    return this.unwrap(this.exclusive(() => this.signInNow(id, device, owner)));
+  signIn(id: string, device: boolean, owner: string, owed?: () => boolean) {
+    return this.unwrap(this.exclusive(async () => owed && !owed() ? undefined : this.signInNow(id, device, owner)));
   }
 
   private unwrap<T>(pending: Promise<T | Answer>): Promise<T> {
@@ -219,6 +240,7 @@ export class AccountLifecycle {
     if (drain?.phase === "failed") await this.accounts.clearDrain(id);
     else if (drain) throw new AccountError("This account is draining");
     const logins = this.registry.logins;
+    this.claim(id, owner);
     if (logins.joins(id, owner, this.registry.signInMode(id, device))) return this.registry.signInCapture(id, owner);
     // Any other start replaces the waiting sign-in, so its pending job must not read as this account's active work.
     if (logins.state(id) === "pending" && !this.registry.signingOutNow(id)) await this.registry.cancelSignIn(id);
@@ -266,6 +288,7 @@ export class AccountLifecycle {
       capture = await this.registry.startSignIn(id, device, owner, true);
       if (!capture) throw new AccountError("Unknown engine sign-in", 404, "unknown-engine-sign-in");
     } catch (error) { if (guarded) this.registry.blockAccount(id, blocked); throw error; }
+    this.installTaken(id);
     const generation = logins.generation(id);
     // Every device hears the end from here: reads never check a waiting sign-in.
     const finished = logins.wait(id).then(async () => {
@@ -286,6 +309,158 @@ export class AccountLifecycle {
     });
     this.pending.set(id, finished);
     return capture;
+  }
+
+  signInAfterInstall(id: string, owner: string) {
+    if (!this.accounts.isBase(id) || !this.registry.supportsSignIn(id)) throw new AccountError("Unknown engine sign-in", 404, "unknown-engine-sign-in");
+    this.installWaiting();
+    const held = this.afterInstall.get(id);
+    const before = held && { ...held };
+    const wanted = held ?? { owner, until: 0, since: this.registry.probesStarted, starting: false };
+    wanted.owner ??= owner;
+    wanted.until = Date.now() + INSTALL_MS;
+    this.afterInstall.set(id, wanted);
+    try { this.saveInstalls(); } catch (error) {
+      if (held) Object.assign(held, before);
+      else this.afterInstall.delete(id);
+      throw error;
+    }
+    this.registry.awaitInstall(id, true);
+    if (!held) this.hooks.changed?.();
+    this.checkInstalls();
+    return {};
+  }
+
+  installHeld(id: string) { return this.afterInstall.has(id); }
+
+  async installSignIns() {
+    const started = [...this.starting];
+    await Promise.all(started);
+    return started.length > 0;
+  }
+
+  private get installsFile() { return this.accounts.dataDir ? join(this.accounts.dataDir, INSTALLS_FILE) : undefined; }
+
+  private restoreInstalls() {
+    const file = this.installsFile;
+    let saved: unknown;
+    try { saved = file && JSON.parse(readFileSync(file, "utf8")); } catch { return; }
+    if (!saved || typeof saved !== "object") return;
+    const entries = Object.entries(saved);
+    for (const [id, until] of entries) {
+      if (typeof until === "number" && until >= Date.now() && this.accounts.isBase(id)) this.afterInstall.set(id, { until, since: 0, starting: false });
+    }
+    for (const id of this.afterInstall.keys()) this.registry.awaitInstall(id, true);
+    if (entries.length > this.afterInstall.size) this.saveInstalls(false);
+    this.checkInstalls();
+  }
+
+  private saveInstalls(strict = true) {
+    const file = this.installsFile;
+    if (!file) return;
+    try {
+      if (this.afterInstall.size) writeFileAtomic(file, JSON.stringify(Object.fromEntries([...this.afterInstall].map(([id, wanted]) => [id, wanted.until]))), { mode: 0o600 });
+      else rmSync(file, { force: true });
+    } catch (error) {
+      if (strict) throw error;
+      console.error("Install sign-ins could not be saved");
+    }
+  }
+
+  private dropInstall(...ids: string[]) {
+    for (const id of ids) {
+      this.afterInstall.delete(id);
+      this.registry.awaitInstall(id, false);
+    }
+    this.saveInstalls(false);
+    this.hooks.changed?.();
+  }
+
+  private installTaken(id: string) {
+    if (this.afterInstall.has(id)) this.dropInstall(id);
+  }
+
+  /** A restored install's sign-in goes to the first tab on this PC that opens it; a phone never takes the PC's, and one started since is its own tab's. */
+  private claim(id: string, owner: string) {
+    const generation = this.unclaimed.get(id);
+    if (generation === undefined) return;
+    const logins = this.registry.logins;
+    const waiting = logins.state(id) === "pending" && logins.generation(id) === generation;
+    if (waiting && !owner.startsWith("pc:")) return;
+    if (waiting) logins.handOver(id, owner);
+    this.unclaimed.delete(id);
+  }
+
+  private signInWaiting(base: string) {
+    const logins = this.registry.logins;
+    return [base, ...this.accounts.snapshot.filter((row) => row.of === base).map((row) => row.id)].some((id) => logins.state(id) === "pending");
+  }
+
+  private installOwed(base: string, wanted: InstallSignIn) {
+    if (this.afterInstall.get(base) !== wanted) return false;
+    if (!this.signInWaiting(base)) return true;
+    this.dropInstall(base);
+    return false;
+  }
+
+  private installWaiting() {
+    const now = Date.now();
+    const expired = [...this.afterInstall].filter(([, wanted]) => wanted.until < now && !wanted.starting).map(([id]) => id);
+    if (expired.length) this.dropInstall(...expired);
+    return [...this.afterInstall.values()].some((wanted) => !wanted.starting);
+  }
+
+  private checkInstalls() {
+    if (this.disposed || this.installCheck || ![...this.afterInstall.values()].some((wanted) => !wanted.starting)) return;
+    this.installCheck = setTimeout(() => {
+      if (!this.installWaiting()) {
+        this.installCheck = undefined;
+        return;
+      }
+      void Promise.resolve().then(() => this.hooks.recheck ? this.hooks.recheck() : this.registry.describe({ refresh: true }))
+        .catch(() => { console.error("Engine check after install failed"); })
+        .finally(() => {
+          this.installCheck = undefined;
+          this.checkInstalls();
+        });
+    }, INSTALL_CHECK_MS);
+    this.installCheck.unref?.();
+  }
+
+  private signInInstalled(id: string) {
+    for (const [base, wanted] of this.afterInstall) {
+      const main = this.accounts.defaultFor(base) ?? base;
+      if (id === base || id === main) this.installChecked(base, main, wanted);
+    }
+  }
+
+  private installChecked(base: string, main: string, wanted: InstallSignIn) {
+    const registry = this.registry;
+    // A saved check, or one begun before the request, may predate the install.
+    if (wanted.until < Date.now()) return this.dropInstall(base);
+    if (wanted.starting || registry.probeStarted(base) <= wanted.since || !registry.cliFound(base)) return;
+    if (this.signInWaiting(base)) return this.dropInstall(base);
+    // Main can still be blocked by the missing engine while its own check is in flight.
+    if (main !== base && registry.accountBlocked(main) && this.accounts.get(main)?.state === "ready") return;
+    const signedIn = main === base ? registry.checkedSignIn(main)
+      : registry.accountBlocked(main) ? false : registry.probeStarted(main) > wanted.since ? registry.checkedSignIn(main) : undefined;
+    if (signedIn === true) return this.dropInstall(base);
+    if (signedIn !== false) return;
+    wanted.starting = true;
+    const owner = wanted.owner;
+    const logins = registry.logins;
+    const started: Promise<unknown> = this.signIn(main, false, owner ?? "pc:", () => this.installOwed(base, wanted)).then((capture) => {
+      const generation = logins.generation(main);
+      if (capture && !owner && generation !== undefined) this.unclaimed.set(main, generation);
+    }, () => {
+      wanted.starting = false;
+      console.error("Sign-in after install did not start");
+      if (this.afterInstall.get(base) !== wanted) return;
+      logins.refused(main);
+      this.hooks.changed?.();
+      this.checkInstalls();
+    }).finally(() => { this.starting.delete(started); });
+    this.starting.add(started);
   }
 
   // Clears only through a successful sign-in; sessions, generation and Main stay.
@@ -585,6 +760,7 @@ export class AccountLifecycle {
       this.jobs.delete(account.id);
       throw error;
     }
+    this.installTaken(account.of);
     const generation = logins.generation(account.id);
     const finished = logins.wait(account.id).then(async () => {
       const queued = this.queue;

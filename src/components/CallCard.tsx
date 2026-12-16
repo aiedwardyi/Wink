@@ -8,6 +8,13 @@ import { callLength, callStripe, callSummary } from "@/lib/live-call/call-card";
 import { formatTime, type Message } from "@/state/store";
 import { Fold } from "./Fold";
 
+export function CallMark({ user }: { user: boolean }) {
+  // floated beside markdown: shorter than a line, so only the first line makes room
+  return (
+    <Phone size={12} className={cn("mr-1.5", user ? "inline align-[-1px] text-current opacity-70" : "float-left mt-[calc((1lh-12px)/2)] text-ink-secondary/70")} />
+  );
+}
+
 /** One call in the chat: the "Call · time" line while you talk, then a card at its end time with its length, summary, voice stripe and transcript. */
 export function CallCard({ rows, live, botName, forceOpen = false }: { rows: Message[]; live: boolean; botName: string; forceOpen?: boolean }) {
   const { t, locale } = useI18n();

@@ -60,11 +60,13 @@ test("successful terminal calls keep their arguments and result", async () => {
 
 for (const [name, channel, args] of [
   ["permOpenSettings", "perm:open-settings", ["mic"]],
-  ["openEngineInstall", "engine:install", ["engine", true]],
+  ["openEngineInstall", "engine:install", ["engine", undefined, "0123456789abcdef0123456789abcdef"]],
   ["deviceWindow.open", "device-window:open", ["host", "device", "relay-host"]],
   ["openPeerFile", "desktop:open-peer-file", ["host", "thread", "C:/a.docx"]],
   ["openFile", "desktop:open-file", ["C:/a.html", undefined, new Uint8Array([1])]],
   ["saveFile", "desktop:save-file", ["C:/a.html", new Uint8Array([1])]],
+  ["hasVsCode", "desktop:has-vscode", []],
+  ["openInVsCode", "desktop:open-vscode", ["C:/a.ts"]],
   ["readMediaImage", "desktop:read-media-image", ["https://images.example.test/a.png"]],
   ["saveMediaImage", "desktop:save-media-image", ["https://images.example.test/a.png", "photo.png"]],
   ["errorReportConsent", "error-reports:get", []],

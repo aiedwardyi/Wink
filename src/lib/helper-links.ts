@@ -3,12 +3,19 @@ import { showWorkers } from "./show-pane";
 
 const row = '[data-v2-item-type="subagent"]';
 
+function launchTitle(title: string) {
+  const name = title.replace(/^Subagent:\s*/i, "");
+  if (!name.startsWith("/root/")) return name;
+  const leaf = name.split("/").filter(Boolean).at(-1);
+  return leaf?.replace(/[_\s]+/g, " ").trim().replace(/(^|\s)\S/gu, letter => letter.toUpperCase()) || name;
+}
+
 // The embedded timeline virtualizes its rows and the parent page omits child
 // destinations. Only attach actions for launches also present in this chat.
 export function helperLinks(doc: Document, threadId: string, messages: Message[], history?: Message[]) {
   const helpers = new Map<string, string>();
   for (const { helper } of [...history ?? [], ...messages]) {
-    if (helper?.childThreadId) helpers.set(helper.childThreadId, helper.title);
+    if (helper?.childThreadId) helpers.set(helper.childThreadId, launchTitle(helper.title));
   }
   const view = doc.defaultView;
   if (!view || !helpers.size) return;

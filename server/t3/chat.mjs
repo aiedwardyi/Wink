@@ -19,6 +19,8 @@ import { sameModelSelection } from "../../shared/model-selection.ts";
 import { createContext } from "../../lab/t3/live/context.mjs";
 import { botSelection, nativeFrame, nativeMessageId, nativeTurns } from "./screen-turns.mjs";
 import { screenHistory } from "./screen-history.mjs";
+import { linkScreen, linkTurn } from "./screen-rows.mjs";
+import { peerQuestions } from "./peer-questions.mjs";
 import { readMentionPicks } from "../../shared/chat-mentions.ts";
 import { plainMentions } from "./screen-composer.mjs";
 import { mayRecall, personMessage, providerNotes } from "./pickup.mjs";
@@ -41,7 +43,7 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     if (error) {
       const usageLimit = getHost()?.usageLimit?.(frame.event.providerInstanceId, error);
       save({ id: randomUUID(), role: "bot", kind: "activity", at: Date.now(),
-        tool: { name: "error: " + redactSecretsInText(error), ok: false, ...(usageLimit && { usageLimit }) } }, run);
+        tool: { name: "error: " + redactSecretsInText(error), ok: false, ...(usageLimit && { usageLimit, usageProvider: frame.event.provider }) } }, run);
     }
     if (event.type === "turn.completed") {
       frame.inputId = nativeMessageId({ threadId: run.threadId, messageId: firstInput });
@@ -51,7 +53,13 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
     emit(frame);
     if (event.type === "turn.completed") settle();
   }, { botId, threadId }, page, messageId => getHost()?.cancelled?.(threadId, messageId));
-  const workers = createWorkers(botId, threadId, row => chat.worker(row), (frames, projection) => {
+  function onTurnMessage(runId, row) {
+    if (screen && runId) linkTurn(screen, native.read(runId), row);
+  }
+  const workers = createWorkers(botId, threadId, (row, runId) => {
+    onTurnMessage(runId, row);
+    chat.worker(row);
+  }, (frames, projection) => {
     native.observe(frames, projection);
     chat.refreshQueue();
   }, () => getHost()?.providers ?? []);
@@ -140,15 +148,19 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           taskFolder = session;
           return block + providerNotes(tasks.notes, bot, source, message, { driver, instanceId, model, session, fresh, history }) + note;
         } : undefined;
-        if (host.prepareTurn) return host.prepareTurn(bot, text, replyToId, internal, transfer ? previous : previous(), task, {
-          // A queued message can be promoted between preparation and pickup.
-          get turnKey() {
-            const target = send?.steerRun ?? native.promotedRun(send?.messageId);
-            return (target && native.ownerInput(target)) || ((target || send?.steer) && serviceTurn) || send?.id;
-          },
-          pageMessageId: send?.messageId, freshContext: send?.freshContext,
-          accepted: transfer ? () => runtime.transferred(transfer) : undefined,
-        });
+        if (host.prepareTurn) {
+          const prepared = host.prepareTurn(bot, text, replyToId, internal, transfer ? previous : previous(), task, {
+            // A queued message can be promoted between preparation and pickup.
+            get turnKey() {
+              const target = send?.steerRun ?? native.promotedRun(send?.messageId);
+              return (target && native.ownerInput(target)) || ((target || send?.steer) && serviceTurn) || send?.id;
+            },
+            pageMessageId: send?.messageId, freshContext: send?.freshContext,
+            accepted: transfer ? () => runtime.transferred(transfer) : undefined,
+          });
+          if (internal) screen?.questions.remember(prepared.text, source);
+          return prepared;
+        }
         const instructions = persona + context(bot) + withEarlierPlans(rows, previous()) + (task?.() ?? "");
         const quote = replyToId ? promptWithReply("", store.message(replyToId)) : "";
         if (internal) return host.prepare(instructions + "\n\n" + quote + text, "");
@@ -191,7 +203,9 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       const runId = pageRows.get(frame.message);
       store.record(frame);
       emit(frame, page, runId);
-    }, { ...chatOptions, protectOutput: true, takeHistory: true, queueHeld: native.queueHeld, resumed: runtime.resumed });
+    }, { ...chatOptions, protectOutput: true, takeHistory: true, editPrompts: true, onTurnMessage,
+      queueHeld: native.queueHeld, resumed: runtime.resumed,
+      replyKey: id => screen?.links.entries().find(([, link]) => link.id === id && !link.peer)?.[0] });
     // A pane can report before its chat reopens after a restart.
     if (source) {
       const saved = new Set(chat.snapshot().bots[0].messages.map(row => row.id));
@@ -265,7 +279,9 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           return { unavailable: true };
         }
         const saved = savedRows(scope.t3ThreadId, chat.snapshot().bots[0].messages);
-        screen = { ...scope, children: workers.children, cwd: current().cwd, saved, media, uploads: store.uploads, writer: page, through: native.through,
+        const questions = peerQuestions(() => runtime.accepted(scope), store.message);
+        screen = { ...scope, questions, children: workers.children, cwd: current().cwd, saved, media, uploads: store.uploads, writer: page, through: native.through,
+          rows: () => record?.store.activePath(threadId) ?? chat.snapshot().bots[0].messages,
           instance: () => preferences.selection().instanceId, get host() { return getHost(); }, current, async reconnect() {
           const active = await runtime.resume(threadId);
           if (scope.t3ThreadId !== active.t3ThreadId) throw new Refusal(409, "Chat changed");
@@ -314,12 +330,13 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
           payload.text = (await options.prepareProvider(instructions, payload.text, undefined, false, { id, messageId, steer, steerRun: target?.id, tagged, freshContext: payload.freshContext })).text;
           return { replay };
         } };
+        linkScreen(screen, saved.links(native.items(), runtime.accepted(scope)));
         refreshRights().catch(error => console.warn("Chat model update failed", reason(error)));
         return screen;
       },
       react(messageId, emoji, by) {
         const message = chat.snapshot().bots[0].messages.find(row => row.id === messageId);
-        if (!message) return null;
+        if (!message) return store.message(messageId)?.comm?.peer ? undefined : null;
         if (!store.react(message, emoji, by)) return null;
         emit({ kind: "message.patch", threadId, message });
         return message;

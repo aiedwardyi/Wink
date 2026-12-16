@@ -21,8 +21,7 @@ import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
 import { beginPeerUserReply, cancelPeerUserReplies } from "./peer-user-reply.ts";
 import { switchHeld } from "./pending-model.ts";
-import type { QueuePressure } from "./queue-pressure.ts";
-import { answerQuick, askStopped, cancelQuickAsks, pending, quickAskRecovery, requeueDroppedAsk, requeueDroppedCall, routesAck, routesQuick, takeLine, trackQuickAsk, type QuickAsk, type QuickDeps, type QuickGate } from "./quick-ask.ts";
+import { cancelQuickAsks, quickAskRecovery } from "./quick-ask.ts";
 import { composeUserTurnPrompt, promptWithReply, userTurnReactionKeys } from "./replies.ts";
 import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";
@@ -39,9 +38,6 @@ import { TASK_RESUME_PROMPT } from "./turn-context.ts";
 
 // A stopped thread stays held through the driver's cancel grace (ACP and MSP: 5 s), and an edit inside it is refused.
 const STOP_RELEASE_MS = 6_000;
-// The bot's reply is the only line under a send it takes mid-turn.
-const ANSWER_IN_REPLY =
-  "[Wink note, automated, not from the person. Write no separate acknowledgement for the message below; answer it in your reply.]";
 
 type BotChatRouteDeps = {
   cancelUsageWait?: (botId: string, waitId?: string, preserveTurn?: boolean) => void;
@@ -76,7 +72,6 @@ type BotChatRouteDeps = {
   releaseInterruptedBot: (botId: string, threadId: string) => void;
   /** The turn on threadId is the bot's room lane turn. */
   onRoomLane?: (botId: string, threadId: string) => boolean;
-  beginOwnerSteer?: (botId: string, threadId: string, ownsReply: () => boolean) => (() => void) | undefined;
   clearUnattended: (botId: string) => void;
   routines: RoutineManager;
   busyResumeThreads: Set<string>;
@@ -95,11 +90,7 @@ type BotChatRouteDeps = {
   maybeResumeConnectors: (botId: string, threadId: string, resumeKey: string) => boolean;
   secretMessage: (botId: string, threadId: string, messageId: string) => Message | null;
   resumeSecretCard: (botId: string, threadId: string, messageId: string, outcome: "provided" | "dismissed") => void;
-  quick?: QuickRouting;
-  queuePressure?: Pick<QueuePressure, "note">;
 };
-
-type QuickRouting = { ask: QuickAsk; accountReady: (bot: BotRecord, threadId: string) => boolean; usage?: QuickDeps["usage"] };
 
 // Each save creates a new selection object. Applying a pending pick moves
 // that same object onto the bot. A plain Stop revokes that pick even if
@@ -153,7 +144,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     markThreadInterrupted,
     flushInterruptedTask,
     releaseInterruptedBot,
-    beginOwnerSteer,
     clearUnattended,
     routines,
     busyResumeThreads,
@@ -172,8 +162,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     secretMessage,
     resumeSecretCard,
     cancelUsageWait,
-    quick,
-    queuePressure,
   } = deps;
   const workingTask = (bot: BotRecord) => deps.privateWriter?.(bot.id) ?? workingThreadId({
     busy: Boolean(bot.busy),
@@ -201,23 +189,18 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     if (shown) broadcast({ kind: "bot", bot: frame });
     return frame;
   };
-  // Today's busy send: steer into the live turn, else queue for after it. A quick ask row stands in for the new line.
+  // Send to the running turn in this chat, or wait for the bot to return.
   const deliverBusy = async (
     bot: BotRecord,
     threadId: string,
     text: string,
-    { adapter, replyTo, sendId, queueId, after, ask, call, answersCard, actedAt, sendSeq, sentAfterId, waited, covered }: { adapter: ProviderInstance["adapter"] | undefined; replyTo?: Message; sendId?: string; queueId?: string; after: boolean; ask?: Message; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; covered?: boolean },
+    { adapter, replyTo, sendId, queueId, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited }: { adapter: ProviderInstance["adapter"] | undefined; replyTo?: Message; sendId?: string; queueId?: string; after: boolean; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean },
   ) => {
     const stop = latestStop.get(bot);
     const ownsReply = () => latestStop.get(bot) === stop && !isSendCancelled(sendId) && !isSendCancelled(queueId);
     let steered = false;
-    let dropped = false;
-    let recorded = false;
-    let consumed = false;
-    let ownerJoined: (() => void) | undefined;
-    let callRow: Message | undefined;
-    // the note on a covered send promises it a reply, so a late drop requeues it like a call
-    const requeues = Boolean(call) || Boolean(covered);
+    let consumed: boolean | undefined;
+    let recorded: Message | undefined;
     let peerInput: ReturnType<typeof beginPeerUserReply>;
     // a held switch: the adapter is still the old turn's engine, so this send queues for the chip's model
     if (!switchHeld(bot) && steersSend(adapter, bot.busy, after)) {
@@ -230,44 +213,43 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // Reactions count only once the model took them in; an engine
       // that cannot tell leaves them to the next turn's prompt.
       const consumable = adapter.capabilities.steerConsumed === true;
-      ownerJoined = beginOwnerSteer?.(bot.id, threadId, ownsReply);
-      consumed = !consumable;
-      // a queued send counts itself; a quick ask row still reads as asked here
-      const pressure = await queuePressure?.note(bot.id, threadId, queueId ? undefined : { text, at: ask?.at ?? Date.now() }) ?? null;
-      if (!ownsReply()) {
-        pressure?.settle(false);
-        return { ok: true as const, cancelled: true as const, threadId };
-      }
-      // a model switch held or a task left during that await keeps this line off the old engine
-      const latest = store.bot(bot.id);
-      const moved = !latest || latest.threadId !== threadId || switchHeld(latest);
       const prompt = [
-        ...closedAskNotes(turnOpts.messages, text, ask?.id),
+        ...closedAskNotes(turnOpts.messages, text),
         ...(call ? callLinesSinceLastUserTurn(turnOpts.messages, new Set()) : []),
-        ...(covered ? [ANSWER_IN_REPLY] : []),
-        ...(pressure ? [pressure.text] : []),
         consumable ? composeUserTurnPrompt(text, turnOpts) : promptWithReply(text, replyTo, turnOpts.userName),
       ].join("\n\n");
       peerInput = beginPeerUserReply(bot.id, threadId, prompt);
       const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];
-      steered = !moved && await adapter
+      steered = await adapter
         .steer(threadId, peerInput?.prompt ?? prompt, (taken) => {
-          pressure?.settle(taken);
+          if (consumed !== undefined || !ownsReply()) return;
+          consumed = taken;
           if (taken) {
             store.addReactionsDelivered(bot.id, threadId, reactions);
-            consumed = true;
-            if (recorded) ownerJoined?.();
+            return;
           }
-          // a drop after the ask was recorded as delivered goes once down the queue
-          else if (ask && recorded) requeueDroppedAsk(store, bot.id, threadId, ask, drainQueuedSends);
-          else if (callRow) requeueDroppedCall(store, bot.id, threadId, callRow, drainQueuedSends);
-          else dropped = true;
+          // An early rejection falls through below. A later one retries on the same row.
+          const row = recorded;
+          if (!row) return;
+          const path = store.activePath(threadId);
+          if (!path.some((m) => m.id === row.id && m.steered && m.text === text)) return;
+          // A synced answer from an older client can also cover this line.
+          if (path.some((m) => m.quick?.state === "answer" && (m.quick.askId === row.id || m.quick.covers?.includes(row.id)))) return;
+          try {
+            const queued = queueSteeredMessage(bot.id, threadId, text, {
+              sendId, call, replyToId: replyTo?.id, answersCard, actedAt, sendSeq, sentAfterId, waited,
+              prompt: promptWithReply(text, replyTo, turnOpts.userName),
+            });
+            if (queued.skipped) return;
+            store.patchMessage(threadId, row.id, { steered: undefined, queueId: queued.id, queued: true });
+          } catch (error) {
+            console.warn(`[queue] dropped send could not requeue: ${error instanceof Error ? error.message : String(error)}`);
+            return;
+          }
+          drainQueuedSends();
         }, { fromUser: true, peerTurn: hasPeerWatch(threadId) })
         .catch(() => false);
-      // an engine that cannot tell took the note with the line
-      if (!steered || !consumable) pressure?.settle(steered);
-      // an ask, call or promised order the engine already dropped goes once down the idle or queue path
-      if ((ask || requeues) && dropped) steered = false;
+      if (consumed === false) steered = false;
       if (!steered) peerInput?.cancel();
     }
     // steer() is awaited adapter work. The turn can settle, the task can
@@ -287,12 +269,11 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       });
     }
     // a Stop during the steer await already handed a Send now back
-    if (!ownsReply() || (ask && askStopped(ask))) {
+    if (!ownsReply()) {
       return { ok: true as const, cancelled: true as const, threadId };
     }
     if (steered) {
-      // an ask the engine accepted counts as delivered: a replay would answer it twice
-      if (!current.busy && !ask && !call) {
+      if (!current.busy && !call) {
         throw Object.assign(
           new Error("the running turn ended before the steered message could be recorded"),
           { status: 409 },
@@ -302,38 +283,29 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       resumePaneWakes(current.id);
       // the user joined this turn, so its finish alerts
       paneNoteTurnThreads.delete(threadId);
-      recorded = true;
-      const message = ask
-        ? store.patchMessage(threadId, ask.id, { steered: true, quick: { state: "handoff" } }) ?? ask
-        : store.appendMessage(threadId, {
-          role: "user",
-          kind: "text",
-          text,
-          replyToId: replyTo?.id,
-          sendId,
-          steered: true,
-          call,
-          answersCard,
-          actedAt,
-          sendSeq,
-          sentAfterId,
-          waited,
-        });
-      if (requeues) callRow = message;
-      if (covered) takeLine(store, threadId, bot.id, message);
+      const message = store.appendMessage(threadId, {
+        role: "user",
+        kind: "text",
+        text,
+        replyToId: replyTo?.id,
+        sendId,
+        steered: true,
+        call,
+        answersCard,
+        actedAt,
+        sendSeq,
+        sentAfterId,
+        waited,
+      });
+      recorded = message;
       peerInput?.accept(message);
-      if (consumed && !dropped) ownerJoined?.();
       cancelUsageWait?.(bot.id, undefined, true);
       markChatLatency({ sendId, threadId, userMessageId: message.id }, "queue.decided");
       return { ok: true as const, steered: true as const, threadId, message };
     }
-    // an edit or rewind during the steer await drops the ask
-    if (ask && !pending(store, threadId, ask)) return { ok: true as const, cancelled: true as const, threadId };
     cancelUsageWait?.(bot.id);
     if (!current.busy && !botHasActiveTurn(bot.id, threadId)) {
-      // an idle bot takes the ask as an ordinary turn
-      const userMessage = (ask && store.patchMessage(threadId, ask.id, { quick: undefined })) || undefined;
-      const started = await startTurn(bot.id, text, { threadId, replyTo, sendId, userMessage, call, answersCard, actedAt, sendSeq, sentAfterId, waited });
+      const started = await startTurn(bot.id, text, { threadId, replyTo, sendId, call, answersCard, actedAt, sendSeq, sentAfterId, waited });
       return sendPostReceipt(started, threadId);
     }
     const queued = queueId ? { id: queueId, skipped: false } : queueSteeredMessage(current.id, threadId, text, {
@@ -352,22 +324,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     if (queued.skipped) {
       return { ok: true as const, cancelled: true as const, threadId };
     }
-    if (ask) store.patchMessage(threadId, ask.id, { quick: { state: "handoff" }, queueId: queued.id });
     if (busyResumeThreads.has(threadId)) void adapter?.interruptTurn(threadId).catch(() => {});
     markChatLatency({ sendId, threadId }, "queue.decided", { queueId: queued.id });
     return { ok: true as const, queued: true as const, queueId: queued.id, threadId, actedAt, sentAfterId };
-  };
-  const startQuick = (quick: QuickRouting, botId: string, threadId: string, ask: Message) => {
-    const settle = trackQuickAsk(botId, threadId, ask.id);
-    void answerQuick({
-      store, instance: instanceForBot, ask: quick.ask, userName: cfg.profile?.name?.trim() || "User", usage: quick.usage,
-      handoff: async (row) => {
-        const current = store.bot(botId);
-        if (current?.threadId !== threadId) throw new Error("the bot switched tasks before it could receive the message");
-        await deliverBusy(current, threadId, row.text ?? "", { adapter: instanceForBot(current, threadId)?.adapter, after: false, ask: row, covered: true });
-      },
-      drain: drainQueuedSends,
-    }, botId, threadId, ask).catch((error) => console.warn(`[quick] ask failed: ${error instanceof Error ? error.message : String(error)}`)).finally(settle);
   };
   return {
     taskFrame,
@@ -503,7 +462,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               });
             }
 
-            const adapter = instanceForBot(currentAtStart, threadId)?.adapter;
+            // A private send must never enter the bot's active room or routine.
+            const here = !currentAtStart.activeThreadId || currentAtStart.activeThreadId === threadId;
+            const adapter = here ? instanceForBot(currentAtStart, threadId)?.adapter : undefined;
             const steering = Boolean(currentAtStart.busy && !switchHeld(currentAtStart) && steersSend(adapter, currentAtStart.busy, body.deliver === "after"));
             cancelUsageWait?.(bot.id, undefined, steering);
             // Claude can accept the message inside its live turn. A turn-start
@@ -512,22 +473,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
             // sends race the claim and receive a false busy rejection.
             if (currentAtStart.busy || botHasActiveTurn(bot.id, threadId)) {
               const after = body.deliver === "after";
-              // a call order waited for a yes; it goes to the bot, never to Quick answers
-              const gate: QuickGate | undefined = !call?.order && quick && !switchHeld(currentAtStart) ? {
-                bot: currentAtStart, threadId, text, instance: instanceForBot(currentAtStart, threadId),
-                // read only once a rule needs it: a claimed turn may still be waiting for Map's load of this chat
-                get messages() { return store.activePath(threadId); },
-                deliverAfter: after, replyTo, queueId, answersCard, room: Boolean(store.groupByThread(threadId)), accountReady: quick.accountReady(currentAtStart, threadId),
-              } : undefined;
-              if (quick && gate && routesQuick(gate)) {
-                const message = store.appendMessage(threadId, { role: "user", kind: "text", text, sendId, quick: { state: "asked" }, call, answersCard, actedAt, sendSeq, sentAfterId });
-                markChatLatency({ sendId, threadId, userMessageId: message.id }, "queue.decided");
-                startQuick(quick, bot.id, threadId, message);
-                return { ok: true as const, quick: true as const, threadId, message };
-              }
-              // a call line is spoken back and a peer-watched turn owes the person its own tagged line, so only other typed sends get the note to answer in its reply
-              const ack = Boolean(quick && gate && !call && !hasPeerWatch(threadId) && routesAck(gate));
-              return await deliverBusy(currentAtStart, threadId, text, { adapter, replyTo, sendId, queueId, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, covered: ack });
+              return await deliverBusy(currentAtStart, threadId, text, { adapter, replyTo, sendId, queueId, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited });
             }
             // Stop cleared `busy`, but the driver holds the thread for up to
             // the cancel grace and would refuse the dispatch. Queue it - that
@@ -564,6 +510,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
             const started = await startTurn(bot.id, text, { threadId, replyTo, sendId, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited });
             return sendPostReceipt(started, threadId);
           }),
+          { sendId, text, pasted: queuedSend?.pasted ?? body.pasted },
         ).finally(() => { if (queueId) drainQueuedSends(); });
         const card = answered !== undefined && !("cancelled" in receipt) ? store.activePath(threadId).find((message) => message.id === answersCard)?.card : undefined;
         if (card) store.patchMessage(threadId, answersCard!, { card: { ...card, answered } });
@@ -700,7 +647,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         taskResumes.forgetBot(bot.id);
         cancelPeerUserReplies(bot.id);
         const returned = cancelQueuedSends(bot.id);
-        cancelQuickAsks(store, bot.id, [bot.threadId, runThread(routineRun) ?? bot.threadId]);
+        cancelQuickAsks(store, [bot.threadId, runThread(routineRun) ?? bot.threadId]);
         if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
         store.patchBot(bot.id, { paneWakePaused: true });
         await routines!.cancelRun(routineRun.id);
@@ -732,7 +679,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       taskResumes.forgetBot(bot.id);
       cancelPeerUserReplies(bot.id);
       const returned = cancelQueuedSends(bot.id);
-      cancelQuickAsks(store, bot.id, [bot.threadId, stoppedThreadId]);
+      cancelQuickAsks(store, [bot.threadId, stoppedThreadId]);
       if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
       store.patchBot(bot.id, { paneWakePaused: true });
       const dispatched = deps.dispatchedAt(stoppedThreadId);

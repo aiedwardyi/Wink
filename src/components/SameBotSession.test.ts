@@ -8,6 +8,7 @@ import { turnCompleted } from "@/lib/call";
 import { I18nProvider } from "@/lib/i18n";
 import { answerCall } from "@/lib/live-call/active";
 import type { LiveEvents } from "@/lib/live-call/engine";
+import { speaker } from "@/lib/tts";
 
 import { CallHostSlot } from "./CallSlots";
 import { ChatView } from "./ChatView";
@@ -70,6 +71,7 @@ const config = (answer?: "bot" | "gemini") => ({ gemini: { configured: true }, f
 
 const posts: Array<{ path: string; body?: any }> = [];
 let current = config();
+let initialBot = atlas;
 let rejectMessage = false;
 let thread: object[] = [];
 const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -80,7 +82,7 @@ const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path.startsWith("/api/threads/")) return Response.json({ messages: thread, hasMore: false });
   if (path.endsWith("/call/token")) return Response.json({ callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" });
   if (path.endsWith("/messages")) return rejectMessage ? Response.json({ error: "Fixture engine could not start." }, { status: 503 }) : Response.json({ ok: true }, { status: 202 });
-  if (path.startsWith("/api/bots?")) return Response.json({ bots: [atlas], groups: [], computerControl: {} });
+  if (path.startsWith("/api/bots?")) return Response.json({ bots: [initialBot], groups: [], computerControl: {} });
   return new Response("{}", { status: 404 });
 };
 
@@ -92,7 +94,8 @@ function Chat() {
   dispatch = store.dispatch;
   return createElement(ChatView, { bot: store.state.bots.find((bot) => bot.id === atlas.id) ?? atlas });
 }
-async function mount(answer?: "bot" | "gemini") {
+async function mount(answer?: "bot" | "gemini", initial = atlas) {
+  initialBot = initial;
   current = config(answer);
   localStorage.setItem("wink.liveCall.intro", "1");
   vi.stubGlobal("EventSource", class { onmessage = null; constructor() { fakes.sse = this; } close() {} });
@@ -325,6 +328,64 @@ describe("who answers a call", () => {
     await call();
     await act(async () => turnCompleted(atlas.threadId));
     expect(posts.filter(({ path }) => path.includes("/api/threads/"))).toHaveLength(0);
+  });
+
+  it("Same bot reads a settled reply even while the active chat still says busy", async () => {
+    await mount("bot");
+    const engine = await call();
+    await act(async () => {
+      engine.events.heard("Check the build.");
+      engine.events.turnDone();
+    });
+    await vi.waitFor(() => expect(posts.some(({ path }) => path === "/api/bots/atlas/messages")).toBe(true));
+    const { sendId } = posts.find(({ path }) => path === "/api/bots/atlas/messages")!.body;
+    await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "bot", cursor: "qa:3", bot: { id: atlas.id, busy: true } }), lastEventId: "qa:3" }));
+    expect(box()).toBe("working");
+    thread = [
+      { id: "u1", at: 10, role: "user", kind: "text", text: "Check the build.", sendId },
+      { id: "r1", at: 11, role: "bot", kind: "text", text: "The build passed.", parentId: "u1" },
+    ];
+    await act(async () => turnCompleted(atlas.threadId));
+    await vi.waitFor(() => expect(engine.texts).toEqual(["[READ]\nThe build passed."]));
+    await act(async () => turnCompleted(atlas.threadId));
+    expect(engine.texts).toHaveLength(1);
+  });
+
+  it("keeps a call steer silent after reloading a busy typed turn", async () => {
+    const speak = vi.spyOn(speaker, "speak").mockResolvedValue();
+    await mount("bot", { ...atlas, busy: true, speakReplies: true, messages: [
+      { id: "u1", at: 10, role: "user", kind: "text", text: "Typed." },
+      { id: "u2", at: 11, role: "user", kind: "text", text: "Spoken.", parentId: "u1", steered: true, sendId: "same-bot-test" },
+    ] });
+    const message = { id: "r1", at: 12, role: "bot", kind: "text", text: "The build passed.", parentId: "u2" };
+    await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "message", cursor: "qa:3", threadId: atlas.threadId, message }), lastEventId: "qa:3" }));
+    expect(host.textContent).toContain("The build passed.");
+    expect(speak).not.toHaveBeenCalled();
+  });
+
+  it("keeps the answer to an End send silent even when chat auto-speak is on", async () => {
+    const speak = vi.spyOn(speaker, "speak").mockResolvedValue();
+    await mount("bot");
+    const engine = await call();
+    let seq = 3;
+    const emit = (frame: object) => act(async () => {
+      const cursor = `qa:${seq++}`;
+      fakes.sse!.onmessage?.({ data: JSON.stringify({ ...frame, cursor }), lastEventId: cursor });
+    });
+    const row = (message: object) => emit({ kind: "message", threadId: atlas.threadId, message });
+    await emit({ kind: "bot", bot: { id: atlas.id, speakReplies: true } });
+    await act(async () => engine.events.heard("Check the build."));
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-call-end]")!.click());
+    await vi.waitFor(() => expect(posts.some(({ path }) => path === "/api/bots/atlas/messages")).toBe(true));
+    const { sendId } = posts.find(({ path }) => path === "/api/bots/atlas/messages")!.body;
+    await row({ id: "u1", at: 10, role: "user", kind: "text", text: "Check the build.", sendId });
+    await row({ id: "r1", at: 11, role: "bot", kind: "text", text: "The build passed.", parentId: "u1" });
+    expect(host.textContent).toContain("The build passed.");
+    expect(engine.texts).toEqual([]);
+    expect(speak).not.toHaveBeenCalled();
+    await row({ id: "u2", at: 12, role: "user", kind: "text", text: "Typed follow-up.", parentId: "r1" });
+    await row({ id: "r2", at: 13, role: "bot", kind: "text", text: "A reply to the typed follow-up.", parentId: "u2" });
+    expect(speak).toHaveBeenCalledOnce();
   });
 
   it("Same bot leaves Working and says the line was not sent when the send fails", async () => {

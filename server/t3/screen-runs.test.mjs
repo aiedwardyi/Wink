@@ -6,11 +6,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test from "node:test";
+import { openChat } from "../../lab/t3/chat/chat.ts";
 import { catalog } from "../../lab/t3/live/models.mjs";
 import { threadProjection } from "../../lab/t3/runtime/projection.mjs";
 import { createApp } from "./app.mjs";
 import { history } from "./history.ts";
-import { nativeTurns } from "./screen-turns.mjs";
+import { nativeMessageId, nativeTurns } from "./screen-turns.mjs";
+import { phoneMessage } from "./starts.mjs";
 import { chatWriters } from "./writers.mjs";
 
 const modelSelection = { instanceId: "codex", model: "test" };
@@ -391,4 +393,106 @@ for (const legacy of [false, true]) test(legacy ? "an old missing file row is re
     assert.deepEqual(events, legacy ? [] : ["turn.started", "turn.completed"]);
     assert.match(next.store.recover()[0].text, /photo.png/);
   } finally { next.store.close(); }
+});
+
+test("settled snapshots skip old progress without reading every saved turn", t => {
+  const store = history(folder(t));
+  try {
+    const native = nativeTurns(store, message => store.record({ kind: "message", message }));
+    const projection = threadProjection("native");
+    const read = t.mock.method(projection, "read");
+    const runs = ["1", "2"].map(id => run(id, "completed"));
+    const turnItems = runs.flatMap(({ id }) => [input(id), { ...answer(id), ordinal: 3 }]);
+    for (const row of runs) store.trackNative(row.userMessageId);
+    function observe(snapshotSequence) {
+      const frame = { kind: "snapshot", snapshotSequence, projection: {
+        thread: { id: "native" }, runs, attempts: [], nodes: [], providerTurns: [], turnItems,
+      } };
+      projection.update([frame]);
+      native.observe([frame], projection);
+    }
+    observe(1);
+    // The snapshot can list progress before or after its saved reply.
+    const note = id => ({ ...answer(id), id: "p" + id, messageId: "p" + id, phase: "commentary", text: "Checking" });
+    turnItems.splice(1, 0, note("1"));
+    turnItems.push(note("2"));
+    read.mock.resetCalls();
+    observe(2);
+    observe(3);
+    assert.equal(read.mock.callCount(), 0);
+    turnItems.push({ ...answer("2"), id: "later", messageId: "later", ordinal: 4, text: "Later reply" });
+    observe(4);
+    assert.equal(read.mock.callCount(), 1);
+    assert.deepEqual(store.recover().map(row => row.text), ["question 1", "reply 1", "question 2", "reply 2", "Later reply"]);
+  } finally { store.close(); }
+});
+
+for (const phone of ["0", "1"]) test("reopening mixed turns keeps the last reply when the phone sent request " + phone, async t => {
+  const root = folder(t);
+  const identity = { botId: "bot", threadId: "chat" };
+  const runs = [run("0", "interrupted"), run("1", "completed")].map((row, i) => ({ ...row, ordinal: i + 1 }));
+  const progress = { ...answer("0"), phase: "commentary", text: "Working 0" };
+  const turnItems = [input("0"), progress, input("1"), answer("1")];
+  const projection = threadProjection("native");
+  const frame = { kind: "snapshot", snapshotSequence: 1, projection: {
+    thread: { id: "native" }, runs, attempts: [], nodes: [], providerTurns: [], turnItems,
+  } };
+  projection.update([frame]);
+  let saved;
+  for (const pass of ["original", "snapshot", "subscription"]) {
+    const store = history(root);
+    const chat = await openChat(async ({ onEvent }) => ({
+      async send({ threadId, messageId }) {
+        onEvent({ threadId, messageId, runId: phone, type: phone === "0" ? "interrupted" : "done", text: answer(phone).text });
+        return { runId: phone, delivery: "started" };
+      },
+      async close() {},
+    }), root, store.record, { identity });
+    try {
+      chat.replaceHistory(store.recover());
+      if (pass === "original") {
+        // Older versions saved page messages without progress. Phone messages use their own ids.
+        for (const { id, userMessageId } of runs) {
+          if (id === phone) {
+            const { cardId, answered, ...body } = phoneMessage({ sendId: userMessageId, text: input(id).text }, identity.threadId);
+            await chat.send(body);
+          } else {
+            store.trackNative(userMessageId);
+            chat.worker({ id: nativeMessageId(input(id)), role: "user", kind: "text", at: 1, text: input(id).text });
+            if (id === "1") chat.worker({ id: nativeMessageId(answer(id)), role: "bot", kind: "text", at: 2, text: answer(id).text });
+          }
+        }
+        saved = store.recover();
+        assert.deepEqual(saved.map(row => row.text).filter(Boolean), ["question 0", "question 1", "reply 1"]);
+      } else {
+        const native = nativeTurns(store, chat.worker);
+        if (pass === "snapshot") native.observe([frame], projection);
+        else projection.watchWorkers(frames => native.observe(frames, projection));
+        assert.deepEqual(store.recover(), saved);
+      }
+    } finally {
+      await chat.close();
+      store.close();
+    }
+  }
+});
+
+test("only a later started run hides progress, even before its first item arrives", t => {
+  const store = history(folder(t));
+  try {
+    store.trackNative("m0");
+    store.record({ kind: "message", message: { id: nativeMessageId(input("0")), role: "user", kind: "text", at: 1, text: "question 0" } });
+    const turnItems = [input("0"), { ...answer("0"), phase: "commentary", text: "Working 0" }];
+    for (const status of ["running", "queued", "preparing", "cancelled"]) {
+      const projection = threadProjection("native");
+      const published = [];
+      const native = nativeTurns(store, row => published.push(row.text));
+      const runs = [run("0", "interrupted"), run("1", status)];
+      projection.update([{ kind: "snapshot", snapshotSequence: 1, projection: {
+        thread: { id: "native" }, runs, attempts: [], nodes: [], providerTurns: [], turnItems,
+      } }]);
+      projection.watchWorkers(frames => native.observe(frames, projection));
+      assert.deepEqual(published, status === "running" ? [] : ["Working 0"], status);
+    }
+  } finally { store.close(); }
 });

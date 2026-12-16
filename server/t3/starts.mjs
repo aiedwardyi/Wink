@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
 import { personMessage } from "./pickup.mjs";
+import { questionText } from "./peer-questions.mjs";
 
 const autoModes = ["full-access", "auto", "auto-accept-edits"];
 
@@ -149,11 +150,11 @@ export function threadStarts(bot, options, stream) {
     const visible = source.userMessage?.text ?? source.transcriptText ?? body.text;
     // Words a person typed that waited through a restart. They go out unchanged, so the page can show them.
     const typed = !input && !source.cardContinuation && personMessage(source) && source.userMessage?.text === body.text;
-    const display = { typed, hidden: source.cardContinuation, text: source.peerSender ? "@" + source.peerSender.name + "\n\n" + visible : visible,
+    const display = { typed, hidden: source.cardContinuation, text: source.peerSender ? questionText(source.peerSender, visible) : visible,
       from: source.peerSender, comm: source.peerComm, call: source.call };
     pending.set(sendId, { source, resolve, accepted: input?.accepted });
     try {
-      const receipt = await chat.send({ ...body, text: input?.text ?? body.text, deliver: "after" }, internal, display);
+      const receipt = await chat.send({ ...body, pasted: source.userMessage?.pasted, text: input?.text ?? body.text, deliver: "after" }, internal, display);
       if (receipt.cancelled) cancel(sendId, "The queued turn was cancelled.");
       return source.cardContinuation ? { threadId: bot.threadId } : receipt;
     } catch (error) {
@@ -183,6 +184,6 @@ export function threadStarts(bot, options, stream) {
 }
 
 export function phoneMessage(body, threadId) {
-  const { text, sendId = randomUUID(), replyToId, deliver, actedAt, sendSeq, sentAfterId, locale, cardId, answered } = body;
-  return { threadId: body.threadId ?? threadId, text, sendId, replyToId, deliver, actedAt, sendSeq, sentAfterId, locale, cardId, answered };
+  const { text, pasted, sendId = randomUUID(), replyToId, deliver, actedAt, sendSeq, sentAfterId, locale, cardId, answered } = body;
+  return { threadId: body.threadId ?? threadId, text, pasted, sendId, replyToId, deliver, actedAt, sendSeq, sentAfterId, locale, cardId, answered };
 }

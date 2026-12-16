@@ -56,6 +56,7 @@ describe("whats new", { timeout: 60_000 }, () => {
       const path = join(root, "whats-new.json");
       writeFileSync(path, original);
       const open = await openWithLockedHistory();
+      expect(open.fresh).toBe(false);
       expect(open.pending()).toBeNull();
       expect(readFileSync(path, "utf8")).toBe(original);
       open.markTheme("snow");

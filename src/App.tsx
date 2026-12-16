@@ -27,6 +27,7 @@ import { Sidebar } from "@/components/Sidebar";
 import { useSidebarRooms } from "@/components/SidebarRooms";
 import { ChatView, warmCallViews } from "@/components/ChatView";
 import { newChat } from "@/lib/chat-mode";
+import { usePointAsk } from "@/lib/point-ask";
 import { GroupView } from "@/components/GroupView";
 import { BoardView } from "@/components/BoardView";
 import { JoinedRoomView } from "@/components/JoinedRoomView";
@@ -42,6 +43,7 @@ import { LazyView, OverlayCover } from "@/components/LazyView";
 import { DesktopCapabilitiesProvider } from "@/components/DesktopCapabilities";
 import { isEmptyEngineLaunch, isFriendsEngine } from "@/lib/engine-rail";
 import { defaultModelSelection } from "@/lib/default-engine";
+import { installsInApp, useInstallsInApp } from "@/components/InstallTilesFold";
 import { useInstallSignIns } from "@/lib/use-engine-install";
 import { I18nProvider, useI18n } from "@/lib/i18n";
 import { canWatch, closePane, followChat, openPaneTool, parkPane, togglePaneTool, unparkPane, useVerifyWatch, verifyCardIn } from "@/lib/verify-watch";
@@ -348,10 +350,13 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // for the install window's sign-in, so naming it never covers that sign-in.
   const installSigningIn = useInstallSignIns(state.instances).length > 0;
   const firstBot = state.hydrated && state.bots.length === 0 && !state.botsUnreadable;
+  const inApp = useInstallsInApp();
   const firstWindowsSignIn = firstBot && window.ogb?.platform === "win32" &&
     state.instances.some((row) => isFriendsEngine(row) && row.install && row.snapshot.state === "available") &&
     !defaultModelSelection(state.instances, { connectedOnly: true });
-  const noEngines = state.connected && !(newChat && bot) && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
+  const firstMacInstall = firstBot && installsInApp() && ([...inApp.values()].includes("running") ||
+    state.instances.some((row) => row.installing || row.loginState === "pending"));
+  const noEngines = state.connected && !(newChat && bot) && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn || firstMacInstall);
 
   const nativeViewOverlayOpen =
     drawerOpen ||
@@ -394,7 +399,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const toolsOn = Boolean(watchChat && toolsThread === watchChat.threadId) || hop === "tools";
   const checkOn = Boolean(watchChat && checking === watchChat.threadId) || hop === "check";
   const terminalOn = Boolean(watchChat && terminalThread === watchChat.threadId);
-  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, card: paneCard, source } : null);
+  const watchShown = usePresence(paneWatch || showing || mediaOn || mapOn || workersOn || timelineOn || foldersOn || toolsOn || terminalOn || hop === "check" ? { item: showing, watch: paneWatch, media: mediaOn, check: checkOn, map: mapOn, workers: workersOn, timeline: timelineOn, folders: foldersOn, terminal: terminalOn, shell: terminalShell, tools: toolsOn, profileName: shownProfile(state)?.profile?.name?.trim(), botId: bot?.id, botName: bot?.name, busy: Boolean(bot?.busy), card: paneCard, source } : null);
   const watchDock = withWatch && watchShown.mounted ? "verify-watch-dock" : "";
   const slotPanels: SlotPanel[] = [...(paneThreads.some(Boolean) ? ["show" as const] : []), ...(state.settingsOpen ? ["details" as const] : []), ...(state.inspectorOpen ? ["inspector" as const] : [])].filter((panel) => panel !== "show" || Boolean(watchChat && (paneThreads.includes(watchChat.threadId) || hop)));
   const closeSlot = (panel: SlotPanel, by?: SlotPanel) => panel === "show" ? by === "details" ? parkPane() : closePane() : dispatch({ type: panel === "details" ? "toggleSettings" : "toggleInspector", open: false });
@@ -730,7 +735,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const providerKind = typeof state.createBotOpen === "string" ? state.createBotOpen : undefined;
   const createBotRequired = !providerKind && !noEngines && state.bots.length === 0 && !botsUnreadable;
   const createBotSheetOpen = !onboardingOpen && state.connected && state.hydrated &&
-    (!!providerKind || createBotRequired || (state.createBotOpen && !firstWindowsSignIn));
+    (!!providerKind || createBotRequired || (state.createBotOpen && !firstWindowsSignIn && !firstMacInstall));
   const secondaryViewOpen =
     onboardingOpen ||
     terminalOpen ||
@@ -742,6 +747,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     state.settingsOpen && Boolean(bot || group || joinedId) ||
     Boolean(bot && state.inspectorOpen);
   useStaleBuildReload(state.connected, secondaryViewOpen);
+  usePointAsk(state.connected && !nativeViewOverlayOpen && !onboardingOpen && !terminalCovers ? bot : undefined, dispatch);
 
   const swipeChatId = joinedId ? state.selectedId : (group ?? bot)?.id;
   const selectSwipe = useCallback((id: string) => {

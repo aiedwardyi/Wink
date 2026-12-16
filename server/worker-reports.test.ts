@@ -9,7 +9,7 @@ import { commitLaunchNote } from "./launch-note.ts";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { mailboxGrant, type MailboxIdentity } from "./mailbox.ts";
-import { applySyncedRows, closeMessageDb, messageDatabase, replaceThread } from "./message-db.ts";
+import { applySyncedRows, chainLegacyRows, closeMessageDb, messageDatabase, replaceThread } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
 import { bootPaneWakes, paneWakeChats } from "./pane-wake.ts";
 import { requestCredentials } from "./phone-auth.ts";
@@ -20,6 +20,7 @@ import { workerPermissions } from "./worker-permissions.ts";
 const sessionId = "abc00001-1111-4222-8333-444455556666";
 const label = "Review | Codex | high";
 const select = () => ({ instanceId: "fixture", model: "fixture" });
+const unloaded: Pick<Store, "loaded" | "chainPage"> = { loaded: () => false, chainPage: (_threadId, page, limit) => chainLegacyRows(page.messages, page.messages.length > limit ? undefined : null) };
 const report = "DONE Review branch=local sha=12345678 dirty=no\nPlain: Review complete.\nPrivate detail";
 const launch = "Launched " + label + "\nSession: " + sessionId;
 const note = (text: string) => "[pane abc00001] [" + label + "] from Worker (fixture): " + text;
@@ -180,7 +181,7 @@ it.each([0, 1, 5, 199])("matches an off-page close at offset %i without hiding a
   const leaf = rows.at(-1)!.id;
   replaceThread(threadId, rows, leaf);
   closeMessageDb();
-  const page = await chatListPage({ loaded: () => false }, threadId, 200);
+  const page = await chatListPage(unloaded, threadId, 200);
   const snapshot = workerPermissions(threadId, leaf);
   expect(page?.messages[offset]?.id).toBe(delayed.id);
   expect(snapshot).toEqual([]);
@@ -196,11 +197,11 @@ it.each([0, 1, 5, 199])("matches an off-page close at offset %i without hiding a
   expect(state([...visible, live], snapshot)).toBe("waiting");
   expect(rosterChip(workerRuns([...visible, live], snapshot), [{ sessionId, label }]).permissionPanes).toEqual(new Set([sessionId]));
   applySyncedRows(threadId, [live]);
-  const earlier = await coldPageBefore({ loaded: () => false }, threadId, live.id, 200);
+  const earlier = await coldPageBefore(unloaded, threadId, live.id, 200);
   expect.soft(state(earlier!.messages, snapshot)).toBe("working");
   const pending = { ...delayed, at: 5, parentId: rows[offset + 2]!.parentId };
   applySyncedRows(threadId, [pending]);
-  const updated = await chatListPage({ loaded: () => false }, threadId, 200);
+  const updated = await chatListPage(unloaded, threadId, 200);
   expect(state(updated!.messages, workerPermissions(threadId, leaf))).toBe("waiting");
 });
 
@@ -240,7 +241,7 @@ it.each([
   const leaf = rows.at(-1)!.id;
   replaceThread(threadId, rows, leaf);
   closeMessageDb();
-  const page = await chatListPage({ loaded: () => false }, threadId, 200);
+  const page = await chatListPage(unloaded, threadId, 200);
   expect(page?.hasMore).toBe(true);
   expect(page!.messages).toHaveLength(200);
   const projection = workerPermissions(threadId, leaf);

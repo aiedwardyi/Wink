@@ -19,6 +19,8 @@ export interface MapWorker {
   repoRevision?: string;
   /** The commit the files are compared against. */
   fork?: string;
+  /** the checkout its files are listed from */
+  root?: string;
   path?: string;
   reason?: string;
   files: MapFile[];

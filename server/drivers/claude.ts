@@ -67,7 +67,6 @@ import {
 import { appendNative, finishNative } from "./native.ts";
 import { chatUsageLimit, claudeRateLimitWindows } from "./rate-limits.ts";
 import { switchEffort, switchIdle, type SwitchRequest } from "./claude-effort.ts";
-import { forkClaude, type ClaudeSpawn } from "./claude-fork.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { redactSecretsInText } from "../redact.ts";
@@ -1019,7 +1018,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       systemDeferred?: "new" | "resumed";
     }
     const sessions = new Map<string, Session>();
-    const lastSpawn = new Map<string, ClaudeSpawn>();
     // what prepare re-opens: each thread's last cold spawn, cursor kept current on close
     const plans = new Map<string, SendTurnInput>();
     const preparing = new Set<string>();
@@ -1438,15 +1436,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         trace?.span("spawn", deferred ? "prepared" : "reused")();
         trace?.span("initialize", deferred ? "prepared" : "reused")();
         trace?.span(deferred ? "start" : "resume", deferred ? "prepared-session" : "loaded-session")();
-        const prior = lastSpawn.get(threadId);
-        if (switched && !deferred && prior) {
-          // Quick Helper forks this spawn, so it takes the switch's model and effort
-          const at = (flag: string) => args[args.indexOf(flag) + 1]!;
-          lastSpawn.set(threadId, { ...prior, args: prior.args.map((arg, i) => (prior.args[i - 1] === "--model" || prior.args[i - 1] === "--effort" ? at(prior.args[i - 1]!) : arg)) });
-        }
         if (deferred) {
           live.systemDeferred = undefined;
-          if (prior) lastSpawn.set(threadId, { ...prior, args: [...args], cursor: live.sessionId! });
           plans.delete(threadId);
           plans.set(threadId, { ...turn, text: "", trace: undefined, transcript: undefined, resumeFallback: undefined, systemUpdate: undefined, resumeCursor: live.sessionId! });
           if (plans.size > 64) plans.delete(plans.keys().next().value!);
@@ -1551,7 +1542,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           },
         });
       }
-      lastSpawn.set(threadId, { cli: config.cli, args: [...args], mcpServers: structuredClone(mcpServers), cwd, env, policy: turn.leanStartup === true ? launchPolicy : turnPolicy, cursor: sessionId ?? newSessionId! });
       if (!prepare) {
         plans.delete(threadId);
         plans.set(threadId, { ...turn, text: "", trace: undefined, transcript: undefined, resumeFallback: undefined, systemUpdate: undefined, resumeCursor: sessionId ?? newSessionId! });
@@ -2273,7 +2263,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         }
         if (sessions.get(threadId) === session) {
           sessions.delete(threadId);
-          lastSpawn.delete(threadId);
           const plan = plans.get(threadId);
           if (plan && session.sessionId) plan.resumeCursor = session.sessionId;
         }
@@ -2605,10 +2594,6 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       },
       generateText: (prompt, opts) =>
         traceHelperCall("claude", opts?.onUsage, (onUsage) => generateReview(prompt, opts?.signal, opts?.timeoutMs ?? SUMMARY_TIMEOUT_MS, "low", opts?.ephemeral, opts?.lean, onUsage)),
-      fork: (side) => {
-        const spawn = lastSpawn.get(side.threadId);
-        return spawn && admitted && !accountBlocked ? forkClaude({ ...spawn, cursor: sessions.get(side.threadId)?.sessionId ?? spawn.cursor }, side) : null;
-      },
       prepare: async (_shape?: PrepareTurn, focus?: PrepareFocus) => {
         if (!focus) return;
         let moved = false;

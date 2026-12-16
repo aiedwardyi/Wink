@@ -10,6 +10,7 @@ export interface LiveTurn {
   helperHint?: boolean;
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
+  roomMentionChain?: { spoken: Set<string>; notices: Set<string>; readOnly: boolean; instructionId?: string; chainAsk?: import("./steer-queue.ts").ChainAsk };
 }
 
 type TurnStart = Omit<LiveTurn, "nowWatch" | "rootId"> & { rootId?: string | null };
@@ -43,6 +44,11 @@ export class TurnRegistry {
     if (previous && previous !== turnId) this.turns.delete(previous);
     this.turns.set(turnId, { ...turn, rootId: turn.rootId ?? null, nowWatch: [] });
     this.threads.set(turn.threadId, turnId);
+  }
+
+  /** Stop applies only to senders already working when the group was stopped. */
+  liveAtStop() {
+    return new WeakSet(this.turns.values());
   }
 
   get(turnId: string): LiveTurn | undefined {

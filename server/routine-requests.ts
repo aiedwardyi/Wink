@@ -5,6 +5,7 @@ import { z } from "zod";
 import { newId } from "./contracts.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { intervalSchedule, intervalText } from "./routine-interval.ts";
+import { githubSchedule, githubText } from "./github-schedule.ts";
 import { parseJson, schemaIssue, type JsonObject, type JsonValue } from "./schema.ts";
 import {
   nextOccurrence,
@@ -50,6 +51,7 @@ const ROUTINE_REQUEST_FINGERPRINT_VERSION = 1 as const;
 const jsonObjectSchema = z.record(z.string(), z.custom<JsonValue>());
 
 const routineToolScheduleSchema = z.discriminatedUnion("type", [
+  githubSchedule,
   intervalSchedule,
   z.object({ type: z.literal("once"), at: z.string().max(64) }).strict(),
   z.object({
@@ -86,6 +88,7 @@ const storedWeekdaysSchema = z.array(z.number().int().min(0).max(6)).min(1).max(
   "Stored routine weekdays must be unique",
 );
 const storedScheduleSchema = z.discriminatedUnion("type", [
+  githubSchedule,
   intervalSchedule,
   z.object({ type: z.literal("once"), at: z.number().int().nonnegative() }).strict(),
   z.object({
@@ -267,7 +270,7 @@ function duration(value: number | undefined): number {
 }
 
 function normalizeSchedule(schedule: RoutineToolScheduleInput, now: number): RoutineRequestSchedule {
-  if (schedule.type === "interval") return schedule;
+  if (schedule.type === "interval" || schedule.type === "github") return schedule;
   if (schedule.type === "once") {
     const parts = RFC3339_WITH_OFFSET.exec(schedule.at);
     if (!parts) {
@@ -362,7 +365,7 @@ function normalizedOperation(
       changes: normalizeChanges(validated.changes, now),
     };
   }
-  if (validated.action === "resume" && nextOccurrence(current.schedule, now) === null) {
+  if (validated.action === "resume" && current.schedule.type === "once" && current.schedule.at <= now) {
     throw new RoutineRequestError(
       "That one-time routine's scheduled time has passed. Update it to a new future time before resuming.",
       409,
@@ -401,6 +404,7 @@ function formatInstant(at: number, timeZone: string): string {
 }
 
 function scheduleText(schedule: RoutineRequestSchedule, timeZone: string): string {
+  if (schedule.type === "github") return githubText(schedule);
   if (schedule.type === "interval") return intervalText(schedule.minutes);
   if (schedule.type === "once") return `${formatInstant(schedule.at, timeZone)} (${timeZone})`;
   const days = schedule.weekdays.map((day) => WEEKDAY_LABEL[day]).join(", ");
@@ -456,7 +460,7 @@ function cardCopy(
         ? "None — this routine will be paused"
         : operation.action === "delete"
           ? "None — this routine will be deleted"
-          : "None";
+          : definition.schedule.type === "github" ? "On the next matching event" : "None";
   const status = remainsPaused ? " · Remains paused" : "";
   // Existing routines may predate nested-card redaction. The approval still
   // shows every instruction, but credential-shaped values never travel back
@@ -575,7 +579,7 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
   }
   if (operation.action === "resume") {
     if (!current) throw new RoutineRequestError("That routine no longer exists", 404);
-    if (nextOccurrence(current.schedule, now) === null) {
+    if (current.schedule.type === "once" && current.schedule.at <= now) {
       throw new RoutineRequestError(
         "That one-time routine's scheduled time has passed. Update it to a new future time before resuming.",
         409,
@@ -633,7 +637,7 @@ export class RoutineRequestService {
       throw new RoutineRequestError(persistence.error, persistence.status);
     }
     const result = { requestId, title: copy.title, summary: copy.summary, detail: copy.detail, nextRunAt: copy.nextRunAt, timeZone };
-    if (this.store.bot(botId)?.autoApprove) {
+    if (this.store.bot(botId)?.autoApprove && effectiveDefinition(operation, this.routines)?.schedule.type !== "github") {
       return { ...result, applied: true, resultId: this.apply(payload) };
     }
     const messageInput: Parameters<RoutineRequestStore["appendMessage"]>[1] = {

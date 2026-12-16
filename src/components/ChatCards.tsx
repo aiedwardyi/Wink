@@ -4,10 +4,11 @@ import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { useI18n } from "@/lib/i18n";
 import { importOfferId, importOfferFence } from "@/lib/import-links";
 import { askUserStatus } from "@/lib/open-question";
-import { useStoreDispatch, visibleMessages, type Bot, type Message } from "@/state/store";
+import { useStore, useStoreDispatch, visibleMessages, type Bot, type Message } from "@/state/store";
 import { isOpenSecret } from "../../shared/credential-request";
 import { agenticLine, postedCard } from "../../shared/chat-cards";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
+import { UsageWaitCard } from "./UsageWaitCard";
 import { T3PostedCard } from "./T3PostedCard";
 import { ImportProviderButtons } from "./ImportProviderButtons";
 import { TaskRecoveryCard } from "./TaskRecoveryCard";
@@ -27,6 +28,7 @@ export function shownCards(rows: Message[], reviewed?: { id: string; after?: str
   const said = rows.findLastIndex(row => row.kind === "text");
   const stands = rows.findLast(agenticLine);
   return rows.filter((row, index) => {
+    if (row.tool?.usageLimit) return said >= 0 && index > said;
     if (agenticLine(row)) return row === stands && said >= 0 && index > said;
     if (row.kind === "options" && row.card?.requestId && row.card.tool) {
       return row.card.answered && !row.card.dismissed &&
@@ -94,6 +96,13 @@ export function ChatCards(props: Props) {
   </>;
 }
 
+// Only a limit needs the account names, so only its card follows the whole store.
+function LimitCard({ botId, at, tool }: { botId: string; at: number; tool: NonNullable<Message["tool"]> }) {
+  const { state } = useStore();
+  return <UsageWaitCard botId={botId} receivedAt={at} message={tool.name.slice(6).trim()} usageProvider={tool.usageProvider}
+    usageLimit={tool.usageLimit!} usageWait={tool.usageWait} identities={state.instances.map(instance => instance.snapshot.account)} />;
+}
+
 function PostedCards({ bot }: { bot: Bot }) {
   const { t } = useI18n();
   const dispatch = useStoreDispatch();
@@ -123,8 +132,9 @@ function PostedCards({ bot }: { bot: Bot }) {
     <div className={`${CHAT_COLUMN_CLASS} flex flex-col gap-3 px-5 pt-3 max-md:px-3`}>
       {prompt && <ImportProviderButtons prompt={prompt} />}
       {cards.map(row => <div key={row.id} className="relative">
-        <T3PostedCard bot={bot} message={row} rows={rows}
-          onAnswer={answer => dispatch({ type: "answerCard", botId: bot.id, messageId: row.id, answer })} />
+        {row.tool?.usageLimit ? <LimitCard botId={bot.id} at={row.at} tool={row.tool} />
+          : <T3PostedCard bot={bot} message={row} rows={rows}
+            onAnswer={answer => dispatch({ type: "answerCard", botId: bot.id, messageId: row.id, answer })} />}
         {!waiting(rows, row) && <button type="button" aria-label={t("show.close")} onClick={() => setClosed(ids => [...ids, row.id])}
           className="absolute right-2 top-2 grid size-7 place-items-center rounded-full bg-app/80 text-ink-secondary hover:text-ink">
           <X size={14} />

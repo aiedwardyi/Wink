@@ -59,7 +59,6 @@ import { BUSY_RESUME_DELAYS_MS, busyResumeReason, interruptibleDelay, isResumeCu
 import { systemLedger } from "./system-ledger.ts";
 import { ANTIGRAVITY_KEYRING, antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
 import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
-import { unrestated } from "../turn-reply.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiKeyRuns, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
@@ -1386,7 +1385,6 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // every text_delta so far, and the shown text already streamed from it
       let deltaText = "";
       let streamed = "";
-      const steps = new Map<number, string>();
       const streamDelta = (delta: string) => {
         deltaText += delta;
         if (cancelledTool) return;
@@ -1472,7 +1470,6 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               }
             } else if (payload.step_type === "agent_response") {
               if (typeof payload.text_delta === "string") {
-                steps.set(payload.step_index, (steps.get(payload.step_index) ?? "") + payload.text_delta);
                 streamDelta(payload.text_delta);
               }
               if (payload.usage) emit({ ...base(threadId, turnId), type: "thread.token-usage.updated", ...withPriorUsage(payload.usage) });
@@ -1481,10 +1478,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           }
           case "result": {
             promptAccepted = true;
-            // result.response is every text_delta joined; a later step restating an earlier one drops it
             const joined = typeof payload.response === "string" ? payload.response : "";
-            const parts = [...steps.values()];
-            const response = stripAntigravitySystemNotices(parts.join("") === joined ? unrestated(parts).join("") : joined);
+            const response = stripAntigravitySystemNotices(joined);
             const realResponse = Boolean(response.trim()) && !cancelledTool;
             const parsedError = z.string().safeParse(payload.error);
             const agyError = parsedError.success ? parsedError.data : "";

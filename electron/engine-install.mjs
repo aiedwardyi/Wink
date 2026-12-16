@@ -1,12 +1,15 @@
-import { createMacInstallLauncher, openBlankTerminal, openInstallTerminal } from "./terminal-launch.mjs";
+import { runMacInstall } from "./mac-install.mjs";
+import { openBlankTerminal, openInstallTerminal } from "./terminal-launch.mjs";
 
 export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = globalThis.fetch, locale, platform = process.platform,
-  open = platform === "darwin" ? createMacInstallLauncher() : (install) => openInstallTerminal(install, platform), blank = () => openBlankTerminal(platform) }) {
+  open, background = open ? undefined : runMacInstall, blank = () => openBlankTerminal(platform) }) {
   const inFlight = new Map();
-  const resolveInstall = async (instanceId) => {
+  const launch = open ?? ((install) => openInstallTerminal(install, platform));
+  const resolveInstall = async (instanceId, client) => {
     const { port, token } = server();
     const response = await fetch(`http://127.0.0.1:${port}/api/instances/${encodeURIComponent(instanceId)}/install`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      method: client ? "POST" : "GET",
+      headers: { ...token ? { Authorization: `Bearer ${token}` } : {}, ...client ? { "x-wink-client": client } : {} },
       redirect: "error",
       signal: AbortSignal.timeout(10000),
     });
@@ -15,7 +18,7 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
     if (!install?.command) throw new Error("Unknown engine install");
     return install;
   };
-  ipcMain.handle("engine:install", async (event, instanceId, installOnly) => {
+  ipcMain.handle("engine:install", async (event, instanceId, installOnly, client) => {
     if (!trusted(event)) throw new Error("Untrusted install caller");
     if (typeof instanceId !== "string" || !/^[\w.-]+$/.test(instanceId)) throw new Error("Invalid engine id");
     const pending = inFlight.get(instanceId);
@@ -23,17 +26,32 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
     // Defer work until the pending promise is stored, including synchronous server failures.
     const attempt = { result: Promise.resolve().then(async () => {
       try {
-        const install = await resolveInstall(instanceId).catch((error) => {
+        const owner = installOnly !== true && typeof client === "string" && /^[0-9a-f]{32}$/.test(client) ? client : undefined;
+        if (platform === "darwin" && background) {
+          try {
+            const install = await resolveInstall(instanceId);
+            if (!await background({ ...install, signInCommand: undefined })) return "failed";
+            // Only a finished install can request sign-in. A failed download leaves no pending request.
+            if (owner && install.login) await resolveInstall(instanceId, owner).catch(() => {
+              // The refreshed row still offers Sign In if the handoff failed.
+              console.error("[engine-install] sign-in request failed");
+            });
+            return "installed";
+          } catch {
+            return "failed";
+          }
+        }
+        const install = await resolveInstall(instanceId, owner).catch((error) => {
           if (platform === "darwin") return null;
           throw error;
         });
         // Only the launcher knows whether a previous attempt is still live.
-        if (!install) return await open(null, instanceId) ? "running" : "manual";
-        const spec = installOnly === true || (platform === "win32" && install.login) ? { ...install, signInCommand: undefined } : install;
+        if (!install) return await launch(null, instanceId) ? "running" : "manual";
+        const spec = installOnly === true || (!owner && platform === "win32" && install.login) ? { ...install, signInCommand: undefined } : install;
         const localized = locale ? { ...spec, locale: locale() } : spec;
         let running;
         try {
-          running = platform === "darwin" ? await open(localized, instanceId) : await open(localized);
+          running = platform === "darwin" ? await launch(localized, instanceId) : await launch(localized);
         } catch (error) {
           if (platform === "darwin") throw error;
           console.error("[engine-install] terminal launch failed:", error);

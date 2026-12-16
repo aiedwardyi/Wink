@@ -77,6 +77,20 @@ it.each(["[data-chat-start] > div", "main", ".messages-timeline-scroll", "[data-
   },
 );
 
+it.each(["[data-chat-start] > div", ".messages-timeline-scroll"])("opens the collapsed message box from %s", selector => {
+  const { doc, editor, click, stop } = conversation();
+  const prompt = doc.createElement("button");
+  prompt.dataset.chatComposerTransitionPrompt = "";
+  editor.before(prompt);
+  editor.hidden = true;
+  prompt.onclick = () => { editor.hidden = false; };
+  try {
+    click(selector);
+    expect(editor.hidden).toBe(false);
+    expect(doc.activeElement === editor).toBe(true);
+  } finally { stop(); }
+});
+
 it("leaves controls, selections, drags, phone taps and hidden chats alone", () => {
   const { doc, editor, frame, click, stop } = conversation();
   const moved = vi.spyOn(editor, "focus");

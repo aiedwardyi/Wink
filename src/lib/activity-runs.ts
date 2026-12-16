@@ -232,6 +232,9 @@ export function isCommsNotice(name: string): boolean {
 
 /** Translate stored notices; raw failures belong in Details. */
 export function localizeServerLine(name: string, t: Translate): string {
+  if (/^(?:(?:mcp[_./:]+)?agents[_./:]+)?no_reply_needed$/.test(name)) return t("chat.noReplyNeeded");
+  const action = /^mcp__(?:agents|terminal|ogb)__([a-z][a-z0-9_]*)$/.exec(name)?.[1];
+  if (action) return action.charAt(0).toUpperCase() + action.slice(1).replace(/_/g, " ");
   if (name === CODEX_ASTRA_FALLBACK) return t("chat.codexAstraFallback");
   if (name === CODEX_ASTRA_UPDATE) return t("chat.codexAstraUpdate");
   const timelineKey = (["chat.timeline.taskStarted", "chat.timeline.userInput", "chat.timeline.screenObserved", "chat.timeline.responseRecorded"] as const).find((key) => en[key] === name);

@@ -440,12 +440,11 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     if (!thread?.scope || !live?.receipts.accepted) throw new Error("No source conversation");
     const result = thread.pending.then(async () => {
       ready();
-      if (thread.runs.size) throw new Error("Conversation busy");
+      if (thread.runs.size || !thread.projection.idle()) throw new Error("Conversation busy");
       const { projectId, t3ThreadId } = thread.scope;
       if (parent && parent.projectId !== projectId) throw new Error("Wrong parent project");
-      const runs = live.receipts.accepted(thread.scope);
-      const point = [...runs.values()].find(row => row.winkId === messageId);
-      const run = point && thread.projection.read(point.runId)?.run;
+      const point = typeof messageId === "string" && [...live.receipts.accepted(thread.scope).values()].find(row => row.winkId === messageId);
+      const run = typeof messageId === "function" ? thread.projection.replyRun(messageId) : point && thread.projection.read(point.runId)?.run;
       if (!run || run.threadId !== t3ThreadId) throw new Error("Unknown fork point");
       const target = parent?.t3ThreadId ?? randomUUID();
       await server.control(socket => withCommands(socket, (_, __, fork) => fork(t3ThreadId, target, run.id, !!parent)));

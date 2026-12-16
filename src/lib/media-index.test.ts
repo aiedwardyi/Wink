@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store";
 
 import { DATA_DIR } from "../../server/config.ts";
+import { withMessageTransaction } from "../../server/message-db.ts";
 import { Store } from "../../server/store.ts";
 import { createThreadRoutes } from "../../server/thread-routes.ts";
 
@@ -95,7 +96,9 @@ describe("media index", () => {
     const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
     const { threadId } = store.createBot({}, { seedMessages: false });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "[old.png](C:\\w\\old.png)" });
-    for (let n = 0; n < 1_000; n++) store.appendMessage(threadId, { role: "user", kind: "text", text: `note ${n}` });
+    withMessageTransaction(() => {
+      for (let n = 0; n < 1_000; n++) store.appendMessage(threadId, { role: "user", kind: "text", text: `note ${n}` });
+    });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "[new.png](C:\\w\\new.png)" });
     const route = createThreadRoutes({ dataDir: DATA_DIR, store, threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn() } as unknown as Parameters<typeof createThreadRoutes>[0]);
     mock.request.mockImplementation(async (path: string) => {

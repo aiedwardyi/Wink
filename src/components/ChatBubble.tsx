@@ -1,8 +1,9 @@
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Pencil, RefreshCw, Webhook } from "lucide-react";
 import { useOptionalStoreDispatch, useStoreDispatch, formatDateTime, formatTime, type Bot, type Message } from "@/state/store";
 import { DockedPresence, MessageBoundary, useDockFade, type ReplyDock } from "./TurnPresence";
+import { CallMark } from "./CallCard";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { ReplyQuote } from "./ReplyQuote";
@@ -138,7 +139,7 @@ export function MessageActions({ threadId, message, text, user, reactions, onCop
 
 /** Inline editor a user bubble turns into: Enter sends (forking the
  * conversation), Esc cancels. Enter keys follow the message box's rules. */
-function BubbleEditor({
+export function BubbleEditor({
   initial,
   onCancel,
   onSubmit,
@@ -424,10 +425,7 @@ const Bubble = memo(function Bubble({
   const attachedImages = user && !webhookView ? splitAttachedImages(said) : null;
   const visibleText = webhookView?.task ?? attachedImages?.display ?? said;
   const collapsible = user && !webhookView && !expanded && userTextFolds(visibleText);
-  // floated beside markdown: shorter than a line, so only the first line makes room
-  const callMark = message.call && (
-    <Phone size={12} className={cn("mr-1.5", user ? "inline align-[-1px] text-current opacity-70" : "float-left mt-[calc((1lh-12px)/2)] text-ink-secondary/70")} />
-  );
+  const callMark = message.call && <CallMark user={user} />;
 
   if (user && editing && !webhookView) {
     return (

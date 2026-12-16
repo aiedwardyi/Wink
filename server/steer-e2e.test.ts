@@ -62,8 +62,6 @@ posixOnly("mid-turn steering e2e", () => {
             environment: { FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_STEER_GATE: steerGate },
             config: { cli: FAKE_CLAUDE, permissionMode: "bypassPermissions" },
           },
-          // the helper hangs past its cap, so the turn ends before it gives up
-          claudeLate: { driver: "claudeAgent", environment: { FAKE_CLAUDE_MODE: "slow", FAKE_CLAUDE_FORK_MODE: "hang" }, config: { cli: FAKE_CLAUDE, permissionMode: "bypassPermissions" } },
           // no live session: a message while busy uses the server-side queue
           muse: { driver: "museAgent", environment: { FAKE_MSP_MODE: "hang", META_API_KEY: "fixture-meta-key" }, config: { cli: FAKE_MSP, fullAuto: true } },
         },
@@ -124,7 +122,7 @@ posixOnly("mid-turn steering e2e", () => {
         "user:first",
         "bot:hello from fake claude",
         "user:and also this",
-        expect.stringMatching(/^bot:reply to: first \+ steered: \[Wink note: [^\]]+\]\n\n\[Wink note, automated, not from the person\. Write no separate acknowledgement for the message below[^\]]+\]\n\nand also this$/),
+        expect.stringMatching(/^bot:reply to: first \+ steered: \[Wink note: [^\]]+\]\n\nand also this$/),
       ]);
       const steered = bot.messages.find((m: any) => m.text === "and also this");
       expect(steered.steered).toBe(true);
@@ -134,23 +132,26 @@ posixOnly("mid-turn steering e2e", () => {
     40_000,
   );
 
-  it("a steered send gets no owed ack after the turn ends", async () => {
+  it("delivers two quick questions to the same turn without a second speaker", async () => {
     const created = (await api("POST", "/api/bots")).body.bot;
-    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "claudeLate", model: "claude-fake" } });
+    await api("PATCH", `/api/bots/${created.id}`, { modelSelection: { instanceId: "claude", model: "claude-fake" } });
     expect((await api("POST", `/api/bots/${created.id}/messages`, { text: "first" })).status).toBe(202);
     await waitFor(async () => (await getBot(created.id)).busy === true, "the turn to start");
     await waitFor(async () => (await getBot(created.id)).messages.some((m: any) => m.kind === "activity"), "the tool chip");
-    const second = await api("POST", `/api/bots/${created.id}/messages`, { text: "switched to the new branch" });
-    expect(second.body.steered).toBe(true);
-    const replies = async () => (await getBot(created.id)).messages.filter((m: any) => m.role === "bot" && m.kind === "text" && m.text.startsWith("reply to:"));
+    const questions = ["What port is in the server config?", "Which branch is checked out?"];
+    for (const text of questions) {
+      const receipt = await api("POST", `/api/bots/${created.id}/messages`, { text });
+      expect(receipt.body.steered).toBe(true);
+    }
     await waitFor(async () => (await getBot(created.id)).busy === false, "the first turn to settle");
-    const [finished, ...rest] = await replies();
-    expect(finished.text).toMatch(/Write no separate acknowledgement for the message below/);
-    expect(finished.text).not.toMatch(/No fast reply reached/);
-    expect(rest).toEqual([]);
-    const sent = (await getBot(created.id)).messages.filter((m: any) => m.text === "switched to the new branch");
-    expect(sent).toHaveLength(1);
-    expect(sent[0].reactions ?? []).toEqual([]);
+    const rows = (await getBot(created.id)).messages.filter((m: any) => m.kind === "text");
+    expect(rows.map((m: any) => m.text)).toEqual([
+      "first", "hello from fake claude", ...questions, expect.stringContaining("reply to: first"),
+    ]);
+    const reply = rows.at(-1).text;
+    for (const question of questions) expect(reply.split(question)).toHaveLength(2);
+    expect(reply.indexOf(questions[0])).toBeLessThan(reply.indexOf(questions[1]));
+    expect(rows.some((m: any) => m.quick)).toBe(false);
   }, 60_000);
 
   it("rejects a delayed steer acknowledgement after the bot is deleted", async () => {

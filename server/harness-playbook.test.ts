@@ -14,10 +14,20 @@ describe("harness playbook", () => {
     expect(harnessPlaybookPrompt(false)).toBe("");
   });
 
-  it("keeps launch details on demand without required card forms or model picks", () => {
+  it("offers model and effort guidance before a worker is chosen", () => {
+    const guide = harnessPlaybookBody();
+    expect(guide).toContain("Honor explicit user choices");
+    expect(guide).toMatch(/Builds and bug fixes .*high effort/);
+    expect(guide).toMatch(/Code and security audits .*max effort/);
+    expect(guide).toMatch(/Design and UI .*max effort/);
+    expect(guide).toContain("Fast work");
+    expect(guide).toContain("mechanical edits");
+  });
+
+  it("keeps launch details on demand without required card forms", () => {
     expect(harnessPlaybookPrompt(true)).toContain("terminal_playbook");
-    expect(harnessPlaybookPrompt(true)).not.toContain("## Reports");
-    expect(loadHarnessPlaybook()).not.toMatch(/## Cards|Already built|Undo first|Match the model/);
+    expect(harnessPlaybookPrompt(true)).not.toMatch(/## Reports|Match the model/);
+    expect(loadHarnessPlaybook()).not.toMatch(/## Cards|Already built|Undo first/);
   });
 
   it("hands out everything below the on-demand line, so no rule is lost", () => {

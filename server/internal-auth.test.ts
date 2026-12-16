@@ -6,8 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { agentsHeaders } from "./testing/agents-caller.ts";
-import { waitForExit } from "./testing/cleanup.ts";
-import { harnessFetch, harnessToken, spawnHarness as spawn } from "./testing/harness-auth.ts";
+import { harnessFetch, harnessToken, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -78,8 +77,22 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  await waitForExit(child, { signal: "SIGTERM" });
+  await stopHarness(child);
   removeTestData(home);
+});
+
+it("saves a Code file for the desktop app alone", async () => {
+  const { bot: owner } = bot.parse((await api("POST", "/api/bots", {})).body);
+  const asked = await agentsHeaders(api, fakeClaudeDump, owner.id, owner.threadId);
+  const save = async (headers: Record<string, string>) => {
+    const res = await fetch(`${origin()}/api/bots/${owner.id}/map/raw?worker=none&path=a.ts`, { method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ text: "x", baseRevision: "r" }) });
+    return [res.status, await res.json()];
+  };
+  expect(await save({ authorization: `Bearer ${await harnessToken(origin())}` })).toEqual([404, { error: "No such file" }]);
+  expect(await save({ authorization: `Bearer ${await harnessToken(origin())}`, "x-openmausbot-companion": "1" })).toEqual([403, { error: "Files are edited in the desktop app" }]);
+  expect(await save({ cookie })).toEqual([403, { error: "Files are edited in the desktop app" }]);
+  expect(await save({ authorization: asked.authorization })).toEqual([401, { error: "unauthorized" }]);
+  expect(await save({})).toEqual([401, { error: "unauthorized" }]);
 });
 
 describe("internal routes", () => {

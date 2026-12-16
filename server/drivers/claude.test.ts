@@ -2830,35 +2830,6 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         ["http://127.0.0.1:8888", undefined],
       ]);
     });
-
-    it("forks Quick Helper on the model and effort an idle switch moved to", async () => {
-      const dump = join(scratch, "fork-dump.json");
-      await create(undefined, { FAKE_CLAUDE_DUMP: dump });
-      const spawn = vi.spyOn(procs, "spawnCli");
-      const first = await instance.adapter.sendTurn({ threadId: "t-switch-helper", text: "one", model: "claude-one", effort: "max" });
-      await recorder.until((e) => e.type === "turn.completed" && e.turnId === first.turnId);
-      const cursor = firstCursor();
-      const second = await instance.adapter.sendTurn({ threadId: "t-switch-helper", text: "two", model: "claude-other", effort: "high", resumeCursor: cursor });
-      await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
-      expect(spawn).toHaveBeenCalledOnce();
-      const main = JSON.parse(readFileSync(dump, "utf8"));
-      rmSync(dump);
-      const side = instance.fork!({ threadId: "t-switch-helper", text: "q" })!;
-      try {
-        const argv = spawn.mock.calls[1]![1];
-        expect([argv[argv.indexOf("--model") + 1], argv[argv.indexOf("--effort") + 1], argv[argv.indexOf("--resume") + 1]]).toEqual(["claude-other", "high", cursor]);
-        await new Promise<void>((resolve) => {
-          side.onEvent((event) => { if (event.type === "done") resolve(); });
-        });
-        const fork = JSON.parse(readFileSync(dump, "utf8"));
-        const mainBroker = main.mcpConfig.mcpServers.ogb;
-        const forkBroker = fork.mcpConfig.mcpServers.ogb;
-        expect(forkBroker.args[1]).not.toBe(mainBroker.args[1]);
-        expect(fork.mcpConfig).toEqual({ mcpServers: { ogb: { ...mainBroker, args: [mainBroker.args[0], forkBroker.args[1]] } } });
-      } finally {
-        await side.close(1000);
-      }
-    });
   });
 
   it("closes an idle session after the configured window", async () => {

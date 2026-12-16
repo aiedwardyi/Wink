@@ -378,6 +378,34 @@ describe("room echo", () => {
     expect(roomEchoesSinceLastUserTurn(store.activePath(rando.threadId), new Set(), "Edward")).toEqual([]);
   });
 
+  it("only acknowledges included room notes, then delivers an urgent change that did not fit", () => {
+    const { store, rando, room } = roomTurn();
+    const thread = rando.threadId;
+    const note = (text: string) => store.appendMessage(thread, {
+      role: "bot", kind: "note", quiet: true, text, roomEcho: { groupId: room.id },
+    });
+    const urgent = note("Urgent change: move the delivery to Tuesday.");
+    const updates = Array.from({ length: 20 }, (_, i) => note(`Change ${i}: ${"details ".repeat(220)}`));
+    const next = () => roomEchoesSinceLastUserTurn(store.activePath(thread), new Set(), "Jordan", thread).join("");
+    const first = next();
+    expect(first).toContain("Change 19:");
+    expect(first).not.toContain("Urgent change");
+    roomEchoesTaken(store, event(thread, "content.delta"));
+    expect(store.row(thread, urgent.id)?.roomEcho?.noted).toBeUndefined();
+    for (const update of updates) {
+      expect(Boolean(store.row(thread, update.id)?.roomEcho?.noted)).toBe(first.includes(update.text!));
+    }
+    const later: string[] = [];
+    for (let i = 0; i <= updates.length; i++) {
+      const batch = next();
+      if (!batch) break;
+      later.push(batch);
+      roomEchoesTaken(store, event(thread, "content.delta"));
+    }
+    expect(later.filter(batch => batch.includes(urgent.text!))).toHaveLength(1);
+    expect(next()).toBe("");
+  });
+
   it("stays pending past a turn that ended before the model answered", () => {
     const { store, rando, room, since, say } = roomTurn();
     writeRoomEcho(store, rando, room, room.threadId, since, "Edward");

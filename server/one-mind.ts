@@ -314,12 +314,12 @@ export function roomEchoesSinceLastUserTurn(messages: readonly Message[], exclud
     if (excludeIds.has(message.id) || !message.roomEcho || message.roomEcho.noted || !message.text?.trim()) continue;
     const tag = replayEngineTag(message.engine, driverKind, model);
     const text = tag ? message.text.replace("\nYou answered:", `\nYou${tag} answered:`) : message.text;
-    ids.push(message.id);
     tokens += estimateContextTokens([{ text }]);
     if (tokens > ECHO_TOKENS) {
       more++;
       continue;
     }
+    ids.push(message.id);
     echoes.unshift(text);
   }
   if (turnThreadId) carried.set(turnThreadId, ids);

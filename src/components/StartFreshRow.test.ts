@@ -134,3 +134,31 @@ it("accepts 초기화 in Korean and rejects RESET", async () => {
     host.remove();
   }
 });
+
+it("Cancel on the Unsaved changes prompt queues nothing and the row works again", async () => {
+  const startFresh = vi.fn(() => Promise.resolve(false as const));
+  Object.defineProperty(window, "ogb", { value: { startFresh }, configurable: true });
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const click = (button: Element) => button.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  const confirmOnce = async () => {
+    await act(async () => click(host.querySelector("button")!));
+    const field = document.querySelector('[role="dialog"] input');
+    if (!(field instanceof HTMLInputElement)) throw new Error("missing confirm field");
+    await act(async () => typeReset(field, "RESET"));
+    await act(async () => click([...document.querySelectorAll('[role="dialog"] button')].find((button) => button.textContent === "Start Fresh")!));
+  };
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(StartFreshRow))));
+    await confirmOnce();
+    expect(startFresh).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("button")?.hasAttribute("disabled")).toBe(false);
+    expect(host.textContent).not.toContain("Could not start fresh");
+    await confirmOnce();
+    expect(startFresh).toHaveBeenCalledTimes(2);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

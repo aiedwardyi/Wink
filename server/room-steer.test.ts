@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { type IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 
@@ -6,7 +6,7 @@ import type { ProviderInstance } from "./contracts.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { steerRoomSend } from "./room-steer.ts";
 import { SendSequencer } from "./send-idempotency.ts";
-import type { BotRecord, GroupRecord, Message } from "./store.ts";
+import { Store, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 
 const bot = (id: string, name: string, busy: boolean) => ({ id, name, busy, threadId: `t-${id}` }) as BotRecord;
 
@@ -159,6 +159,45 @@ describe("typed answer in a busy room", () => {
 });
 
 describe("room send route", () => {
+  it("delivers rapid questions once each to the same working speaker, including a retry", async () => {
+    const { deps, steer } = setup();
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const speaker = store.createBot({ name: "Scout" }, { seedMessages: false });
+    const other = store.createBot({ name: "Pixel" }, { seedMessages: false });
+    const room = store.createGroup("Launch", [speaker.id, other.id]);
+    store.setActivity(speaker.id, "working", room.threadId);
+    store.patchGroup(room.id, { busyBotId: speaker.id });
+    const instanceForBot = vi.fn(deps.instanceForBot);
+    const startGroupTurn = vi.fn();
+    const delivery: Partial<Parameters<typeof createGroupRoutes>[0]> = {
+      store, instanceForBot, userName: deps.userName,
+      sendSequencer: new SendSequencer(),
+      resolveReplyTarget: () => undefined,
+      startGroupTurn,
+      groupIsWorking: () => true,
+    };
+    // SAFETY: This loaded room exercises only message delivery and duplicate receipt lookup.
+    const routes = createGroupRoutes(delivery as Parameters<typeof createGroupRoutes>[0]);
+    const send = async (text: string, n: number) => {
+      const body = JSON.stringify({ text, sendId: "room-questions-0000" + n });
+      // SAFETY: Only the JSON body stream and group ID capture are read by this handler.
+      const req = Readable.from([body]) as IncomingMessage;
+      const res = new ServerResponse(req);
+      await routes.postMessage(req, res, room.id.match(/(.+)/)!);
+      expect(res.statusCode).toBe(202);
+    };
+    const questions = ["What port is in the config?", "Which branch is checked out?"];
+    await Promise.all(questions.map(send));
+    await send(questions[0]!, 0);
+    const rows = store.activePath(room.threadId);
+    expect(instanceForBot).toHaveBeenCalledTimes(2);
+    expect(instanceForBot).toHaveBeenCalledWith(speaker, room.threadId);
+    expect(steer.mock.calls).toEqual(questions.map(text => [room.threadId, text, undefined, { fromUser: true }]));
+    expect(rows.map(row => row.text)).toEqual(questions);
+    expect(rows.every(row => row.steered && !row.quick)).toBe(true);
+    expect(startGroupTurn).not.toHaveBeenCalled();
+  });
+
   it("sends a line picked for the busy member's namesake to that member", async () => {
     const { deps, group, steer } = setup({ twin: true });
     const room = { ...group, dm: true };

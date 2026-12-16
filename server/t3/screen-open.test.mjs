@@ -155,7 +155,7 @@ test("the first open shares a still-starting engine with startup", async t => {
     startHost() { launches++; return started.promise; },
   });
   const host = { providers: [], instances: [], route: () => "codex", renew() {}, close() {},
-    openT3: async () => ({ async resume() { return { t3ThreadId: "native" }; }, close() {} }) };
+    openT3: async () => ({ async resume(threadId) { return { threadId, t3ThreadId: "native" }; }, close() {} }) };
   try {
     app.warm();
     const response = { setHeader() {}, writeHead(status) { this.status = status; }, end() {} };

@@ -56,15 +56,18 @@ interface Probe {
 // The last finished answer about the sign-in, address included: a check that could not tell (a timeout, a missing CLI) changes neither.
 // Only rows read it; a sign-out compares a fresh answer. Cleared with the probe, so a new account starts unconfirmed.
 class Probes extends Map<InstanceId, Probe> {
+  private answered = new Map<InstanceId, boolean | undefined>();
   private confirmed = new Map<InstanceId, Pick<ProviderSnapshot, "authenticated" | "account">>();
   override set(id: InstanceId, probe: Probe) {
     const { state, authenticated, account } = probe.snapshot;
+    this.answered.set(id, authenticated);
     if (authenticated !== undefined) this.confirmed.set(id, { authenticated, account });
     else if (state === "available" && this.confirmed.has(id)) probe.snapshot = { ...probe.snapshot, ...this.confirmed.get(id) };
     return super.set(id, probe);
   }
-  override delete(id: InstanceId) { this.confirmed.delete(id); return super.delete(id); }
-  override clear() { this.confirmed.clear(); super.clear(); }
+  override delete(id: InstanceId) { this.confirmed.delete(id); this.answered.delete(id); return super.delete(id); }
+  override clear() { this.confirmed.clear(); this.answered.clear(); super.clear(); }
+  answer(id: InstanceId) { return this.answered.get(id); }
   signedIn(id: InstanceId) { return this.confirmed.get(id)?.authenticated; }
 }
 
@@ -122,6 +125,7 @@ export class ProviderRegistry {
   private logouts = new Map<string, Promise<unknown>>();
   private accounts = new Map<string, AccountContext>();
   private blockedAccounts = new Set<string>();
+  private installs = new Set<string>();
   private checkingAccounts = new Set<string>();
   private unverifiedAccounts = new Set<string>();
   private accountIdentity?: (id: string, snapshot: ProviderSnapshot) => Promise<void>;
@@ -146,6 +150,8 @@ export class ProviderRegistry {
   private readonly cacheDir: string | undefined;
   private cacheKeys = new Map<InstanceId, string>();
   private probeVersion = 0;
+  private probeStarts = 0;
+  private probedStarts = new Map<InstanceId, number>();
   private savedVersion = 0;
   private readonly warmPool: WarmPool;
   private identityHolds = new Map<InstanceId, { release: () => void; seq: number }>();
@@ -352,6 +358,11 @@ export class ProviderRegistry {
   private known(id: string) { return this.checkingAccounts.has(id) ? CHECKING : this.blockedChecks.get(id) ?? this.probed.get(id); }
   signedIn(id: string) { return this.probed.signedIn(id); }
   inactiveSubscription(id: string) { return this.known(id)?.snapshot.reason === "inactive_subscription"; }
+  get probesStarted() { return this.probeStarts; }
+  probeStarted(id: string) { return this.probedStarts.get(id) ?? 0; }
+  cliFound(id: string) { return this.probed.get(id)?.snapshot.state === "available"; }
+  checkedSignIn(id: string) { return this.probed.answer(id); }
+  awaitInstall(id: string, waiting: boolean) { if (waiting) this.installs.add(id); else this.installs.delete(id); }
   /** The engine's own answer about its sign-in from a turn: rows show it now, not at the next check.
    * A check that could not reach the CLI keeps its state; the sign-in still lands, since rows show the last one known. */
   private signInChanged(id: InstanceId, live: ProviderInstance, answer: Pick<ProviderSnapshot, "authenticated" | "account" | "reason">) {
@@ -474,6 +485,8 @@ export class ProviderRegistry {
       account,
     } : null;
   }
+
+  supportsSignIn(instanceId: InstanceId) { return Boolean(this.loginConfig(instanceId)?.install?.login?.args); }
 
   /** Code when the CLI opens nothing on this PC: a device-flow request, or an engine whose only login is a device flow (Muse). */
   signInMode(instanceId: InstanceId, device: boolean): SignInMode {
@@ -842,13 +855,16 @@ export class ProviderRegistry {
         return current();
       });
     }
-    const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && this.signedOutBase(id);
+    const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh)
+      && (this.signedOutBase(id) || this.blockedChecks.get(id)?.snapshot.cliMissing === true);
     if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? BLOCKED);
+    const started = ++this.probeStarts;
     const pending: Promise<Probe> = this.probe(entry, candidatesFor, opts).then(async (probe) => {
       if (this.byId.get(id) === entry && this.probing.get(id) === pending) {
         // Identity observation must not count its own completed probe as live work.
         this.probing.delete(id);
         if (this.logins.verifying(id)) return this.probed.get(id) ?? CHECKING;
+        this.probedStarts.set(id, started);
         this.probed.set(id, probe);
         this.probeVersion += 1;
         if (recheck && probe.snapshot.authenticated === true && this.signedOutBase(id)) this.blockAccount(id, false);
@@ -874,6 +890,7 @@ export class ProviderRegistry {
 
   private forget(instanceId: InstanceId) {
     this.probed.delete(instanceId);
+    this.probedStarts.delete(instanceId);
     this.blockedChecks.delete(instanceId);
     this.probing.delete(instanceId);
     this.cacheKeys.delete(instanceId);
@@ -976,6 +993,7 @@ export class ProviderRegistry {
     return {
       instanceId: inst.instanceId,
       ...(inst.account ? { accountOf: inst.account.of, accountGeneration: inst.account.generation, canRefreshUsage: true } : {}),
+      ...(this.installs.has(inst.instanceId) ? { installing: true } : {}),
       ...(this.logins.capture(inst.instanceId).error ? { loginError: this.logins.capture(inst.instanceId).error } : {}),
       loginState: this.signingOut.has(inst.instanceId) ? "cancelled" : this.logins.state(inst.instanceId),
       loginOpensBrowser: (!this.signingOut.has(inst.instanceId) && this.logins.opensBrowser(inst.instanceId)) || undefined,

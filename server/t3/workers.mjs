@@ -90,7 +90,7 @@ export function createWorkers(botId, threadId, publish, onItems, providers = () 
       const text = answerText(root.filter(item => item.type === "assistant_message" && item.status === "completed" &&
         item.phase !== "commentary"));
       if (text.trim()) publish({ id: key(native, "wake", runId), role: "bot", kind: "text",
-        at: Date.parse(run.completedAt) || Date.now(), text });
+        at: Date.parse(run.completedAt) || Date.now(), text }, runId);
     }
 
     projection.watchWorkers(frames => {

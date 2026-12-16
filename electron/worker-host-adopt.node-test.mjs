@@ -11,6 +11,7 @@ import { createTerminalHost } from "./terminal-host.mjs";
 import { adoptWorkers, createReplayPacer, keptNoteText } from "./worker-host-adopt.mjs";
 import { createWorkerHostClient } from "./worker-host-client.mjs";
 import { sweepWorkerHostRuntime } from "./worker-host-runtime.mjs";
+import { hostLockReleased } from "./worker-host.test.fixture.mjs";
 import { recoverWorkers } from "./worker-resume.mjs";
 
 const require = createRequire(import.meta.url);
@@ -19,8 +20,9 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const remove = (folder) => fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 const LOOP = '$n = 0; while ($true) { $l = Read-Host; $n++; Write-Output "LINE$n=$l" }';
-const SHORT = 'Start-Sleep -Seconds 20; Write-Output ("WORK=" + (6 * 7))';
-const GONE = "Start-Sleep -Seconds 20; exit 3";
+const CLOSED = "Wait-Process -Id $env:TEST_APP_PID -ErrorAction SilentlyContinue";
+const SHORT = CLOSED + '; Write-Output ("WORK=" + (6 * 7))';
+const GONE = CLOSED + "; exit 3";
 
 async function until(check, timeoutMs = 90_000) {
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline; await wait(25)) {
@@ -44,7 +46,7 @@ function app(root, runtimeRoot, { names = null } = {}) {
     authorize() {},
     resolveCwd: async () => root,
     owner: () => owner,
-    env: { ...process.env, USERPROFILE: home, HOME: home, APPDATA: path.join(home, "Roaming"), LOCALAPPDATA: path.join(home, "Local"), POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
+    env: { ...process.env, USERPROFILE: home, HOME: home, APPDATA: path.join(home, "Roaming"), LOCALAPPDATA: path.join(home, "Local"), TEST_APP_PID: String(process.pid), POWERSHELL_TELEMETRY_OPTOUT: "1", POWERSHELL_UPDATECHECK: "Off" },
     freeMemory: () => 64 * 1024 ** 3,
     paneRuns: runs,
     hostPty: (request, local) => {
@@ -68,6 +70,8 @@ if (process.argv[2] === "app") {
   for (let index = 0; index < count; index++) {
     const botId = `bot-${index % 2}`;
     panes.push({ botId, label: `KEEP-${index}`, ...await first.host.openForBot(botId, { label: `KEEP-${index}`, command: Array.isArray(command) ? command[index] : command }) });
+    // Keep all the shells alive together without starting twenty PowerShell profiles at once.
+    if (typed) await until(async () => (await first.client.panes()).some((pane) => pane.id === panes[index].sessionId && pane.mark?.kind === "C"));
   }
   // Typed too early, a line would go to the shell instead of the command.
   const listed = await until(async () => {
@@ -257,16 +261,22 @@ for (const end of ["kill", "quit"]) {
   });
 }
 
-test("a pane that finished while Wink was closed (host exited after its last kept pane ended) reports as finished, not restarted", { ...windows, timeout: 120_000 }, async (t) => {
+async function finishedPane(t, wrongFirst) {
   const before = await left(t, { count: 1, command: [GONE], typed: null });
   const [gone] = before.panes;
-  await until(() => !alive(before.host));
+  await until(() => !alive(before.host) && hostLockReleased(before.root));
   const second = app(before.root, runtimeRoot);
+  const read = t.mock.method(second.client, "left");
+  if (wrongFirst) {
+    read.mock.mockImplementationOnce(() => wrongFirst);
+    t.mock.method(second.client, "prewarm", async () => false);
+  }
   const warned = [];
   // An after hook would run behind left()'s, whose remove fails on the new host's lock and skips the rest, leaving this client open.
   try {
     // A host that still looks reachable would retry every 30 s; fail with what adoption saw instead.
-    await second.adopt({ warn: (line) => warned.push(String(line)), wait: async () => { throw new Error(`adoption retried: ${second.client.left()} ${warned.join(" | ")}`); } });
+    await second.adopt({ warn: (line) => warned.push(String(line)), wait: async (ms) => { throw new Error(`adoption retried: requested ${ms} ms, ${warned.join(" | ")}`); } });
+    assert.equal(read.mock.callCount(), 1);
     assert.deepEqual([second.notes.map((note) => `${note.bot}: ${note.text}`), second.spawned, record(before.root)], [
       [`bot-0: FINISHED WHILE WINK WAS DOWN: KEEP-0 [pane ${gone.sessionId.slice(0, 8)}] exit 3, no report: its pane closed with the worker host.`],
       [],
@@ -277,7 +287,15 @@ test("a pane that finished while Wink was closed (host exited after its last kep
     await second.host.dispose();
     second.client.close();
   }
-});
+}
+
+test("a pane that finished while Wink was closed (host exited after its last kept pane ended) reports as finished, not restarted", { ...windows, timeout: 120_000 }, (t) => finishedPane(t));
+
+for (const first of ["unknown", "kept"]) {
+  test(`the finished pane check catches a wrong first "${first}" with no reachable host`, { ...windows, timeout: 120_000 }, async (t) => {
+    await assert.rejects(finishedPane(t, first), /adoption retried: requested 30000 ms, worker host unreachable/);
+  });
+}
 
 test("a kept pane with no record or an unknown owner never becomes a row and is stopped", { ...windows, timeout: 300_000 }, async (t) => {
   const before = await left(t, { count: 3, end: "kill" });

@@ -82,7 +82,7 @@ export function threadProjection(threadId) {
   function watchWorkers(listener) {
     workers = listener;
     listener([{ kind: "snapshot", snapshotSequence: cursor, projection: {
-      thread: { id: threadId }, subagents: [...subagents.values()], turnItems: [...items.values()],
+      thread: { id: threadId }, runs: [...runs.values()], subagents: [...subagents.values()], turnItems: [...items.values()],
     } }]);
   }
 
@@ -115,7 +115,13 @@ export function threadProjection(threadId) {
     const delivery = run.status === "queued" ? "queued" : run.userMessageId !== messageId ? "steered" : "started";
     return { threadId, runId: run.id, messageId, delivery };
   }
-  return { update, read, through, sent, deliveryFor, watchWorkers, run: id => runs.get(id), model: () => model,
+  function replyRun(matches) {
+    const item = items.values().find(row => row.threadId === threadId && row.type === "assistant_message" &&
+      row.status === "completed" && row.phase !== "commentary" && matches(row));
+    const run = runs.get(item?.runId);
+    return run?.status === "completed" ? run : undefined;
+  }
+  return { update, read, replyRun, through, sent, deliveryFor, watchWorkers, items: () => items.values(), run: id => runs.get(id), model: () => model,
     idle: () => runs.values().every(run => settled.has(run.status)) };
 }
 

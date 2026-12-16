@@ -27,7 +27,7 @@ export const nativeMessageId = row => createHash("sha256").update(JSON.stringify
 const active = new Set(["starting", "running", "waiting"]);
 const ended = new Set(["completed", "failed", "cancelled", "interrupted", "rolled_back"]);
 // The engine marks discarded retries as cancelled, even when they still have text.
-const answer = row => row.type === "assistant_message" && row.phase !== "commentary" &&
+const answer = row => row.type === "assistant_message" && (row.phase !== "commentary" || row.status === "completed") &&
   ["completed", "interrupted", "failed"].includes(row.status);
 
 // The engine subscription keeps recording even when the page is asleep. A run typed in
@@ -108,7 +108,13 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
   function observe(frames, projection) {
     thread = projection;
     const changed = new Set();
-    function item(row) {
+    // A full snapshot can list progress before its saved answer. Defer it so settled runs need no projection scan.
+    const saved = new Map();
+    const progress = new Map();
+    const order = new Map();
+    let lastStarted = -1;
+    const historical = runId => order.get(runId) < lastStarted;
+    function item(row, snapshot = false) {
       if (row.type === "user_message") {
         // A steer can join a turn Wink started outside the page.
         const run = projection.run(row.runId);
@@ -122,11 +128,24 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
         runs.add(row.runId);
       } else if (row.type === "approval_request" || row.type === "user_input_request" || isToolItem(row)) {
         if (live.has(row.runId)) changed.add(row.runId);
-      } else if (answer(row) && runs.has(row.runId) && !store.message(nativeMessageId(row))) changed.add(row.runId);
+      } else if (answer(row) && runs.has(row.runId)) {
+        if (store.message(nativeMessageId(row))) {
+          if (snapshot) saved.set(row.runId, Math.max(saved.get(row.runId) ?? -1, row.ordinal));
+        } else if (snapshot && row.phase === "commentary") {
+          progress.set(row.runId, Math.max(progress.get(row.runId) ?? -1, row.ordinal));
+        } else changed.add(row.runId);
+      }
     }
     for (const frame of frames) {
       if (frame.kind === "snapshot") {
-        frame.projection.turnItems.forEach(item);
+        // A later turn can start on another device before any of its messages reach the page.
+        for (const [index, run] of frame.projection.runs.entries()) {
+          if (run.status === "queued" || run.status === "preparing" || (run.status === "cancelled" && !run.startedAt)) continue;
+          const ordinal = run.ordinal ?? index;
+          order.set(run.id, ordinal);
+          lastStarted = Math.max(lastStarted, ordinal);
+        }
+        for (const row of frame.projection.turnItems) item(row, true);
         // A run can start or end while the connection is down.
         if (frame.snapshotSequence !== -1) for (const id of runs) {
           if (live.has(id) || queued.has(id) || active.has(projection.run(id)?.status)) changed.add(id);
@@ -140,6 +159,9 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
           if (runs.has(payload.id) || submitted.has(payload.userMessageId)) changed.add(payload.id);
         }
       }
+    }
+    for (const [runId, ordinal] of progress) {
+      if (ordinal >= (saved.get(runId) ?? -1) && !historical(runId)) changed.add(runId);
     }
     for (const runId of changed) {
       const snapshot = projection.read(runId);
@@ -201,7 +223,8 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
           provider: run.modelSelection.instanceId, attemptOrdinal: snapshot.attempt?.attemptOrdinal,
         });
       }
-      for (const row of items) {
+      let lastSavedAnswer;
+      for (const [index, row] of items.entries()) {
         if (row.rootNodeId !== run.rootNodeId || !row.text && !row.attachments?.length) continue;
         const user = row.type === "user_message";
         if (user ? row.idleCompaction || !store.isNative(row.messageId) : !typed || !answer(row)) continue;
@@ -209,6 +232,13 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
         if (stopped && (!ended.has(run.status) || run.status === "completed")) continue;
         const id = nativeMessageId(row);
         if (store.message(id)) continue;
+        // Older chats saved the answer without its progress. Replaying that progress would append it after the answer.
+        if (!user && row.phase === "commentary") {
+          if (historical(runId)) continue;
+          lastSavedAnswer ??= items.findLastIndex(item => item.rootNodeId === run.rootNodeId &&
+            answer(item) && store.message(nativeMessageId(item)));
+          if (index < lastSavedAnswer) continue;
+        }
         const text = [displayText(row.text ?? ""), user && store.attached(row.messageId)].filter(Boolean).join("\n\n") ||
           (user && row.attachments?.map(file => file.name || file.type || "file").join("\n"));
         if (!text) continue;
@@ -239,6 +269,7 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
     page?.close();
   }
   return { track, observe, exited, queueHeld, controls, decorate, steerTarget, ownerInput, promote, promotedRun: id => promoted.get(id),
+    items: () => thread?.items?.() ?? [], read: id => thread?.read(id),
     through: async sequence => thread?.through(sequence), promoted: id => promoted.delete(id), busy: () => live.size > 0 };
 }
 

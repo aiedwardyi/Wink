@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeMessageDb, scanThreadRows, searchMessages } from "../message-db.ts";
 import { redactSecretsInText } from "../redact.ts";
-import { Store } from "../store.ts";
+import { Store, type Message } from "../store.ts";
 import { asksNudge } from "../task-asks.ts";
 import { bootPaneWakes, paneNoteWaiting, paneWakeChats, PANE_WAKE_PROMPT } from "../pane-wake.ts";
 import { removeTestData } from "../testing/test-home.ts";
@@ -126,7 +126,7 @@ it.each(["idle", "working", "follow-up"])("keeps the first helper report pending
 
 it("1 reuses a prewritten user row and sends once when its send id differs from its stable id", async () => {
   const { app, store, bot } = fixture();
-  const userMessage = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "queued", sendId: "receipt", image: "chart.png" });
+  const userMessage = store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "queued", sendId: "receipt", pasted: [[1, 5]], image: "chart.png" });
   await app.start(bot.id, "queued", { userMessage, sendId: "receipt" });
   expect(prompts).toHaveLength(1);
   const rows = store.activePath(bot.threadId);
@@ -248,6 +248,49 @@ it("keeps a live answer appended during a large history merge", async () => {
   messages.push(reply);
   await merging;
   expect(messages.at(-1)).toEqual(reply);
+});
+
+it("indexes the held path once for 350 peer asks and follows a changed branch without whole-chat reads", async () => {
+  const { createChat } = await vi.importActual<any>("./chat.mjs");
+  const { presentHistory, presentPacket } = await vi.importActual<any>("./screen-talk.mjs");
+  const { store, bot } = fixture();
+  const { threadId } = bot;
+  const host = { ...await services.startHost(), openT3: async (options: Parameters<typeof openT3>[0]) =>
+    ({ ...await openT3(options), resume: async () => ({ t3ThreadId: "native", threadId }) }) };
+  const chat = await createChat({ root: DATA_DIR, bot, host, record: { store },
+    lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "", pin() {}, emit() {}, bind() {}, imported() {} });
+  try {
+    const screen = await chat.screen();
+    const whole = vi.spyOn(store, "messagesFor");
+    const reads = vi.spyOn(store, "activePath");
+    let scans = 0;
+    const comm = { withBotId: "peer", withName: "Peer", withColor: "", groupId: "room" };
+    const rows = Array.from({ length: 7_000 }, (_, i): Message => ({
+      id: "row-" + i, role: "bot", kind: "activity", text: "ask " + i, at: i,
+      ...(i < 350 && { comm: { ...comm, peer: "message" as const } }),
+    }));
+    Object.defineProperty(rows[6999], "comm", { get() { scans++; } });
+    let path = Object.freeze(rows);
+    const release = store.holdPath(threadId, () => path as Message[]);
+    const asks = () => Array.from({ length: 350 }, (_, i) => ({
+      type: "dynamic_tool", toolName: "mcp__agents__ask_bot", id: "ask-" + i,
+      input: { bot_id: "peer", message: "ask " + i }, startedAt: new Date(i).toISOString(),
+    }));
+    try {
+      presentHistory({ items: asks() }, screen);
+      expect(whole).not.toHaveBeenCalled();
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(screen.links.get("ask-349").id).toBe("row-349");
+      presentPacket({ values: asks().map(item => ({ item })) }, screen);
+      expect(scans).toBe(1);
+      path = Object.freeze(rows.with(349, { ...rows[349], id: "another-branch" }));
+      presentHistory({ items: asks() }, screen);
+      expect(screen.links.get("ask-349").id).toBe("another-branch");
+      expect(scans).toBe(2);
+      expect(reads).toHaveBeenCalledTimes(3);
+      expect(whole).not.toHaveBeenCalled();
+    } finally { release(); }
+  } finally { await chat.close(); }
 });
 
 it("keeps a page connected while its native reply is running", async () => {

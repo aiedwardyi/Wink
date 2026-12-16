@@ -1,13 +1,15 @@
 // A same-bot call: his words go to the bot as a chat message, and the bot's own reply is read out. Gemini Live is only the ears and the mouth.
 import { toUtterances } from "../../../server/tts/speech-text.ts";
-import { callPace, isVoiceLine, spokenText, type CallPrefs } from "../../../shared/live-call";
+import { SAME_BOT_SEND_PREFIX, callPace, isVoiceLine, spokenText, type CallPrefs, type CallReadout } from "../../../shared/live-call";
 import { activeLocale } from "@/lib/i18n";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
 import { MAX_RECONNECTS, MIC_ERRORS, READY_MS, VOICE_OUT, type CallAudioPort, type CallState, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents, LiveSession } from "./engine";
 import { afterNods, echoOf, readOn, readTo } from "./guard";
+import type { SpeechGate } from "./speech-gate";
 
+const CAPTION_GRACE_MS = 1_200;
 const QUOTA = /quota|resource.?exhausted/i;
 const READ = "[READ]\n";
 // A mutter is not a message to the bot; a yes or a no is.
@@ -22,12 +24,15 @@ type Deps = {
   botId: string;
   engine: () => LiveEngine;
   audio: CallAudioPort;
+  gate?: SpeechGate;
   post: (path: string, body: object) => Promise<Posted>;
   /** The same send a typed message takes; unsent runs once when the bot never gets it, stopped when Stop took it back. */
   send: (text: string, sendId: string, unsent: (stopped?: boolean) => void, callId?: string) => void;
   prefs?: CallPrefs;
   now?: () => number;
 };
+
+type Read = { text: string; trace: CallReadout };
 
 export class SameBotCall {
   private readonly deps: Deps;
@@ -53,8 +58,9 @@ export class SameBotCall {
   /** Sent to the bot, its turn not settled yet. */
   private waiting = new Set<string>();
   private readIds = new Set<string>();
+  private readouts: CallReadout[] = [];
   /** The line the voice was asked to read; a reconnect that cuts it reads it again. */
-  private reading?: string;
+  private reading?: Read;
   private heard = "";
   private said = "";
   /** Heard while it reads, not yet his: it may be the voice coming back. */
@@ -69,10 +75,17 @@ export class SameBotCall {
   /** Whose words the voice is answering: his (never played) or a [READ] it was sent. */
   private turn: "user" | "read" | null = null;
   private asked = false;
-  private reads: string[] = [];
+  private reads: Read[] = [];
   /** Tapped to stop: the rest of the read turn never plays. */
   private cut = false;
   private micOpen = false;
+  private samples = 0;
+  private loudThrough = 0;
+  private speechStart = 0;
+  private endedThrough = 0;
+  private quiet = false;
+  private captionFinished?: boolean;
+  private captionTimer?: ReturnType<typeof setTimeout>;
   private loudAt = 0;
   private spokeAt = 0;
   private captions = 0;
@@ -82,12 +95,22 @@ export class SameBotCall {
     this.deps = deps;
     this.now = deps.now ?? Date.now;
     this.prefs = deps.prefs;
+    if (deps.gate) {
+      deps.gate.onSpeech = (speaking, at) => this.speech(speaking, at);
+      deps.gate.onFailure = () => {
+        this.resetSpeech();
+        this.readNext();
+      };
+    }
     deps.audio.onStart = () => {
       if (this.spokeAt) this.firstWordMs.push(this.now() - this.spokeAt);
       this.spokeAt = 0;
       this.refresh();
     };
-    deps.audio.onIdle = () => this.refresh();
+    deps.audio.onIdle = () => {
+      this.readNext();
+      this.refresh();
+    };
   }
 
   subscribe = (fn: () => void) => {
@@ -179,15 +202,96 @@ export class SameBotCall {
   private frame(pcm: ArrayBuffer) {
     if (!this.connected || this.snapshot.muted) return;
     this.micOpen = true;
+    this.samples += pcm.byteLength / 2;
     if (loud(pcm)) {
+      this.loudThrough = this.samples;
+      this.cancelCaptionTimer();
       if (this.speaking) this.overSound = true;
       else this.loudAt = this.now();
     }
     this.engine?.sendAudio(pcm);
+    this.deps.gate?.push(pcm);
+  }
+
+  private resetSpeech() {
+    this.speechStart = 0;
+    this.endedThrough = this.samples;
+    this.quiet = false;
+    this.captionFinished = undefined;
+    this.cancelCaptionTimer();
+  }
+
+  private speech(speaking: boolean, at: number) {
+    if (!this.connected || this.snapshot.muted || at <= this.endedThrough) return;
+    if (speaking) {
+      this.speechStart = at;
+      if (this.quiet) {
+        this.quiet = false;
+        this.finishSpeech();
+      }
+      return;
+    }
+    if (!this.speechStart && this.loudThrough <= this.endedThrough) return;
+    // Acknowledge quiet without sending a caption across newer sound.
+    if (at < this.loudThrough) {
+      this.speechStart = 0;
+      this.readNext();
+      return;
+    }
+    this.speechStart = 0;
+    this.endedThrough = at;
+    if (this.speaking) return;
+    this.quiet = true;
+    this.engine?.audioPaused();
+    this.waitForCaption();
+  }
+
+  private cancelCaptionTimer() {
+    clearTimeout(this.captionTimer);
+    this.captionTimer = undefined;
+  }
+
+  private waitForCaption() {
+    this.cancelCaptionTimer();
+    if (!this.quiet || this.loudThrough > this.endedThrough) return;
+    if (this.captionFinished) return this.finishSpeech();
+    // Unmarked captions can pause mid-word for longer than the fallback.
+    if (this.heard && (this.captionFinished === false || !/[.!?。！？]["'”’)]*$/.test(this.heard))) return;
+    this.captionTimer = setTimeout(() => this.finishSpeech(), CAPTION_GRACE_MS);
+  }
+
+  private finishSpeech() {
+    if (this.heard) this.commit();
+    else this.cancelCaptionTimer();
+    if (this.turn === "user") this.turn = null;
+    this.readNext();
+    this.refresh();
   }
 
   private events(engine: LiveEngine): LiveEvents {
     const mine = () => this.engine === engine && !this.ended;
+    const turnDone = () => {
+      if (!mine()) return;
+      if (this.turn === "read") {
+        this.deps.audio.endTurn();
+        this.reading = undefined;
+        this.lastSaid += ` ${this.said}`;
+      } else {
+        this.overSound = false;
+        this.dropHeld();
+        if (spokenText(this.heard)) {
+          this.endedThrough = this.samples;
+          this.speechStart = 0;
+        }
+        this.commit();
+      }
+      this.turn = null;
+      this.said = "";
+      this.cut = false;
+      this.readNext();
+      this.refresh();
+      this.restyle();
+    };
     return {
       ready: () => {
         if (!mine()) return;
@@ -200,7 +304,9 @@ export class SameBotCall {
         this.restyle();
       },
       audio: (pcm) => {
-        if (mine() && this.turn === "read" && !this.cut) this.deps.audio.play(pcm);
+        if (!mine() || this.turn !== "read" || this.cut || !pcm.length) return;
+        if (this.reading) this.reading.trace.firstAudioMs ??= this.callAge();
+        this.deps.audio.play(pcm);
       },
       heard: (text) => {
         if (!mine()) return;
@@ -208,6 +314,12 @@ export class SameBotCall {
         this.dropHeld();
         this.heard += text;
         this.caption("user", this.heard);
+        this.waitForCaption();
+      },
+      transcription: (finished) => {
+        if (!mine() || !this.heard || this.speaking || this.overSound) return;
+        this.captionFinished = finished;
+        this.waitForCaption();
       },
       said: (text) => {
         if (!mine() || this.turn !== "read" || this.cut) return;
@@ -219,24 +331,12 @@ export class SameBotCall {
         this.turn = this.asked ? "read" : "user";
         this.asked = false;
       },
-      turnDone: () => {
-        if (!mine()) return;
-        if (this.turn === "read") {
-          this.deps.audio.endTurn();
-          this.reading = undefined;
-          this.lastSaid += ` ${this.said}`;
-        } else {
-          this.overSound = false;
-          this.dropHeld();
-          this.commit();
-        }
-        this.turn = null;
-        this.said = "";
-        this.cut = false;
-        this.readNext();
-        this.refresh();
-        this.restyle();
+      generationDone: () => {
+        if (!mine() || this.turn !== "read") return false;
+        turnDone();
+        return true;
       },
+      turnDone,
       interrupted: () => {
         if (!mine()) return;
         if (this.turn === "read") {
@@ -310,12 +410,14 @@ export class SameBotCall {
     this.set({ caption: { id: last?.who === who ? last.id : ++this.captions, who, text: words } });
   }
 
-  /** His line is whole once the voice's turn for it ends: it goes to the bot exactly like a typed message. */
   private commit() {
+    this.cancelCaptionTimer();
+    this.quiet = false;
+    this.captionFinished = undefined;
     const text = spokenText(this.heard);
     this.heard = "";
     if (!text || MUTTER.test(text)) return;
-    const sendId = crypto.randomUUID();
+    const sendId = `${SAME_BOT_SEND_PREFIX}${crypto.randomUUID()}`;
     this.sends.add(sendId);
     this.waiting.add(sendId);
     this.spokeAt = this.loudAt;
@@ -338,8 +440,9 @@ export class SameBotCall {
     this.refresh();
   }
 
-  /** A task he has left: its turn ended, and these are its messages. */
+  /** A completed turn, including a task no longer on screen. */
   settle(messages: Message[]) {
+    if (this.ended) return;
     let ours = false;
     const asked: string[] = [];
     for (const message of messages) {
@@ -352,28 +455,34 @@ export class SameBotCall {
       for (const sendId of asked.splice(0)) this.waiting.delete(sendId);
       if (!ours || message.role !== "bot" || message.kind !== "text" || isVoiceLine(message) || !message.text?.trim() || this.readIds.has(message.id)) continue;
       this.readIds.add(message.id);
-      this.read(message.text);
+      this.read(message.id, message.text);
     }
     this.refresh();
   }
 
-  private read(text: string) {
+  private callAge(): number {
+    return Math.max(0, this.now() - (this.snapshot.startedAt ?? this.now()));
+  }
+
+  private read(messageId: string, text: string) {
     if (!this.speaking) {
       this.lastSaid = "";
       this.dropHeld();
     }
-    this.reads.push(...toUtterances(text));
+    const trace: CallReadout = { messageId, queuedMs: this.callAge() };
+    this.readouts.push(trace);
+    this.reads.push(...toUtterances(text).map((utterance) => ({ text: utterance, trace })));
     this.readNext();
   }
 
   // One utterance per voice turn: the next goes out when the last is generated, so it queues behind the words still playing.
   private readNext() {
-    if (!this.engine || !this.connected || this.turn || this.asked || spokenText(this.heard)) return;
+    if (this.ended || !this.engine || !this.connected || this.turn || this.asked || this.speechStart || this.captionTimer !== undefined || spokenText(this.heard)) return;
     const next = this.reads.shift();
     if (!next) return;
     this.asked = true;
     this.reading = next;
-    this.engine.sendText(`${READ}${next}`);
+    if (this.engine.sendText(`${READ}${next.text}`) !== false) next.trace.readSentMs ??= this.callAge();
     this.refresh();
   }
 
@@ -425,6 +534,7 @@ export class SameBotCall {
   mute(muted: boolean) {
     this.set({ muted });
     if (muted && this.micOpen) this.engine?.audioPaused();
+    if (muted) this.resetSpeech();
     this.micOpen = false;
   }
 
@@ -451,6 +561,7 @@ export class SameBotCall {
     this.connected = false;
     this.turn = null;
     this.asked = false;
+    this.resetSpeech();
     if (this.reading) this.reads.unshift(this.reading);
     this.reading = undefined;
     old?.close();
@@ -470,6 +581,7 @@ export class SameBotCall {
   end() {
     if (this.snapshot.status === "ended") return;
     if (this.snapshot.status !== "failed") {
+      this.commit();
       if (this.connected && !this.snapshot.muted) this.deps.audio.boop();
       this.teardown();
     }
@@ -482,13 +594,16 @@ export class SameBotCall {
     this.connected = false;
     this.reads = [];
     clearTimeout(this.readyTimer);
+    this.cancelCaptionTimer();
     engine?.close();
     this.deps.audio.close();
+    this.deps.gate?.close();
     const started = this.snapshot.startedAt;
     if (this.callId && started !== undefined) {
       const sorted = [...this.firstWordMs].sort((a, b) => a - b);
       const at = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]! : null);
-      void this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/end`, { callId: this.callId, stats: { ms: Math.max(0, this.now() - started), ttfaMs: { p50: at(0.5), p90: at(0.9) } } }).catch(() => {});
+      const stats = { ms: this.callAge(), ttfaMs: { p50: at(0.5), p90: at(0.9) }, readouts: this.readouts };
+      void this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/end`, { callId: this.callId, stats }).catch(() => {});
     }
   }
 }

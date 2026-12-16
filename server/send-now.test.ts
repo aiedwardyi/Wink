@@ -8,8 +8,7 @@ import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, switchHeld } from "./pending-model.ts";
-import { askStopped, quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
-import { isOrder } from "./quick-route.ts";
+import { quickAskRecovery } from "./quick-ask.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, drainPeerUserReplies, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
@@ -17,7 +16,6 @@ import type { RuntimeEvent } from "./contracts.ts";
 import * as queue from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { sendClock } from "../shared/send-clock.ts";
-import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 
 // a Windows checkout has CRLF, and the end marker spans two lines
@@ -27,13 +25,12 @@ const start = source.indexOf("      const body = await readBody(req);", send);
 const tail = "        return json(res, 202, receipt);\n      });";
 const end = source.indexOf(tail, start) + tail.length;
 const busyStart = source.indexOf("  const deliverBusy = async (");
-const busyEnd = source.indexOf("  const startQuick = ", busyStart);
+const busyEnd = source.indexOf("\n  return {\n    taskFrame,", busyStart);
 if (send < 0 || start < send || end - tail.length <= start || busyStart < 0 || busyEnd <= busyStart) throw new Error("Missing send route");
 const busy = source.slice(busyStart, busyEnd);
 const route = ts.transpileModule(busy + source.slice(start, end), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
 // Run only the POST body; importing the server would boot its listeners.
 const runPost = new Function("scope", `return (async () => { with (scope) { ${route} } })();`) as (scope: object) => Promise<{ status: number; body: any }>;
-const deliverIn = new Function("scope", `with (scope) { ${ts.transpileModule(busy, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText} return deliverBusy; }`) as (scope: object) => (...args: unknown[]) => Promise<unknown>;
 
 afterEach(() => { queue._resetSteerQueue(); _resetPeerUserReplies(); vi.restoreAllMocks(); });
 
@@ -45,7 +42,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     messages.push(saved);
     return saved;
   };
-  const store = { bot: () => bot, taskByThread: () => ({ threadId: bot.threadId, title: "", createdAt: 0, resumeCursors: {} }), loaded: () => true, messagesFor: () => messages, activePath: () => messages, appendMessage, patchMessage: vi.fn() };
+  const store = { bot: () => bot, taskByThread: () => ({ threadId: bot.threadId, title: "", createdAt: 0, resumeCursors: {} }), loaded: () => true, messagesFor: () => messages, activePath: () => messages, appendMessage, patchMessage: vi.fn(), addReactionsDelivered: vi.fn() };
   const startTurn = vi.fn(async (_bot: string, text: string, opts: { sendId?: string; replyTo?: Message }) => {
     bot.busy = true;
     return startedTurn(appendMessage(bot.threadId, { role: "user", kind: "text", text, sendId: opts.sendId, replyToId: opts.replyTo?.id }));
@@ -64,9 +61,9 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     botHasActiveTurn: () => false, registry: new Map([["fake", { adapter: { capabilities: { queueing }, steer, interruptTurn } }]]),
     instanceForBot: () => ({ adapter: { capabilities: { queueing }, steer, interruptTurn } }),
     beginPeerUserReply, cfg: {},
-    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], ANSWER_IN_REPLY: "[answer]", takeLine: vi.fn(), withoutTaker: (message: unknown) => message, queuePressure: undefined,
-    userTurnReactionKeys: () => [], hasPeerWatch, beginOwnerSteer: undefined, clearUnattended: noop,
-    resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain, quick: undefined,
+    composeUserTurnPrompt: (text: string) => text, promptWithReply: (text: string) => text, closedAskNotes: () => [], withoutTaker: (message: Message) => message,
+    userTurnReactionKeys: () => [], hasPeerWatch, clearUnattended: noop,
+    resumePaneWakes: noop, cancelUsageWait: noop, paneNoteTurnThreads: new Set(), busyResumeThreads, drainQueuedSends: drain,
     ...extra,
   };
   const hold = (text: string) => {
@@ -75,8 +72,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     return { text, sendId, queueId: held.id, threadId: bot.threadId };
   };
   const post = (body: object) => runPost({ ...scope, readBody: async () => body });
-  const deliver = (...args: unknown[]) => deliverIn(scope)(...args);
-  return { bot, messages, store, steer, startTurn, drain, drainRun, hold, post, deliver, interruptTurn, busyResumeThreads };
+  return { bot, messages, store, steer, startTurn, drain, drainRun, hold, post, interruptTurn, busyResumeThreads };
 }
 
 describe("queued send through the message POST", () => {
@@ -84,14 +80,14 @@ describe("queued send through the message POST", () => {
     const h = harness(vi.fn(async () => false));
     const sendId = "send-now-anchor-00000";
     h.messages.push({ id: "peer", role: "bot", kind: "text", at: Date.now() + 300 });
-    const receipt = await h.post({ text: "one", sendId, sendSeq: 1, sentAfterId: "peer", actedAt: sendClock(h.messages) });
+    const receipt = await h.post({ text: "one", pasted: [[0, 3]], sendId, sendSeq: 1, sentAfterId: "peer", actedAt: sendClock(h.messages) });
     expect(receipt.body).toMatchObject({ queued: true, sentAfterId: "peer" });
     queue._resetSteerQueue();
     queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
     expect(queue.waitingSends()[h.bot.threadId]?.[0]).toMatchObject({ sentAfterId: "peer" });
     h.bot.busy = false;
     h.drain();
-    expect(h.messages.at(-1)).toMatchObject({ sendId, sentAfterId: "peer" });
+    expect(h.messages.at(-1)).toMatchObject({ sendId, sentAfterId: "peer", pasted: [[0, 3]] });
   });
   it.each([true, false])("splits the user's live reply or follows its original row (marked: %s)", async (marked) => {
     const h = harness();
@@ -134,7 +130,7 @@ describe("queued send through the message POST", () => {
     } finally { end(); }
   });
 
-  it.each([false, true])("steers the queue-pressure line once a turn, again after a dropped steer (engine tells: %s)", async (consumable) => {
+  it.each([false, true])("never pushes delegation or an early finish into a busy conversation (engine tells: %s)", async (consumable) => {
     const taken = [true, false, true, true];
     const steer = vi.fn(async (...args: unknown[]) => {
       const ok = taken[steer.mock.calls.length - 1]!;
@@ -144,55 +140,12 @@ describe("queued send through the message POST", () => {
       return consumable || ok;
     });
     const adapter = { capabilities: { queueing: true, steerConsumed: consumable }, steer, interruptTurn: vi.fn() };
-    let rows: Message[] = [];
-    const queuePressure = createQueuePressure({
-      turn: () => ({ turnId: "t1", botId: "bot", helperHint: true }),
-      startedAt: () => -1,
-      room: () => false,
-      workerReady: () => true,
-      livePanes: async () => 0,
-      messages: () => rows,
-      waiting: (threadId) => queue.waitingSends()[threadId] ?? [],
-      now: () => 0,
-    });
-    const h = harness(steer, true, { queuePressure, instanceForBot: () => ({ adapter }) });
-    rows = h.messages;
+    const h = harness(steer, true, { instanceForBot: () => ({ adapter }) });
     for (const text of ["replace the logo", "move the avatar", "swap the icons", "and the banner"]) await h.post({ text });
     const prompts = steer.mock.calls.map((call) => call[1]);
-    expect(prompts).toEqual(["replace the logo", `${QUEUE_PRESSURE_NOTE}\n\nmove the avatar`, `${QUEUE_PRESSURE_NOTE}\n\nswap the icons`, "and the banner"]);
-  });
-
-  it("queues a line for the new model when a switch is held while the pressure note is written", async () => {
-    const settle = vi.fn();
-    let bot!: BotRecord;
-    const queuePressure = { note: async () => { bot.pendingModelSelection = { instanceId: "other", model: "other" }; return { text: "[pressure]", settle }; } };
-    const h = harness(undefined, true, { queuePressure });
-    bot = h.bot;
-    expect((await h.post({ text: "swap the logo" })).body).toMatchObject({ queued: true });
-    expect(h.steer).not.toHaveBeenCalled();
-    expect(settle).toHaveBeenCalledWith(false);
-    expect(queue.waitingSends()[bot.threadId]?.map((item) => item.text)).toEqual(["swap the logo"]);
-  });
-
-  it("counts a quick ask handed to the bot as it arrives", async () => {
-    let rows: Message[] = [];
-    const queuePressure = createQueuePressure({
-      turn: () => ({ turnId: "t1", botId: "bot", helperHint: true }),
-      startedAt: () => -1,
-      room: () => false,
-      workerReady: () => true,
-      livePanes: async () => 0,
-      messages: () => rows,
-      waiting: () => [],
-      now: () => 2,
-    });
-    const h = harness(undefined, true, { queuePressure, askStopped });
-    rows = h.messages;
-    const ask: Message = { id: "ask", role: "user", kind: "text", text: "fix the header too", at: 1, quick: { state: "asked" } };
-    h.messages.push({ id: "order", role: "user", kind: "text", text: "swap the logo", at: 0, steered: true }, ask);
-    const adapter = { capabilities: { queueing: true }, steer: h.steer, interruptTurn: h.interruptTurn };
-    await h.deliver(h.bot, h.bot.threadId, ask.text, { adapter, after: false, ask });
-    expect(h.steer.mock.calls[0]![1]).toBe(`${QUEUE_PRESSURE_NOTE}\n\nfix the header too`);
+    expect(prompts).toEqual(["replace the logo", "move the avatar", "swap the icons", "and the banner"]);
+    expect(h.messages.map(row => row.text)).toEqual(["replace the logo", "swap the icons", "and the banner"]);
+    expect(queue.waitingSends()[h.bot.threadId]?.map(item => item.text)).toEqual(["move the avatar"]);
   });
 
   it("uses the same live steer as Enter and consumes only the selected queue receipt", async () => {
@@ -285,29 +238,22 @@ describe("queued send through the message POST", () => {
 
 describe("a line typed while the bot works", () => {
   const working = (activeThreadId: string, steer = vi.fn(async () => activeThreadId === "thread"), extra: Record<string, unknown> = {}) => {
-    const startQuick = vi.fn();
-    const h = harness(steer, true, {
-      routesQuick, routesAck, isOrder, startQuick, quick: { accountReady: () => true },
-      instanceForBot: () => ({ driverKind: "claudeAgent", fork: vi.fn(), adapter: { capabilities: { queueing: true }, steer, interruptTurn: vi.fn() } }),
-      ...extra,
-    });
-    Object.assign(h.store, { groupByThread: () => undefined });
+    const h = harness(steer, true, extra);
     h.bot.activeThreadId = activeThreadId;
-    return { ...h, startQuick };
+    return h;
   };
 
-  it("goes to the quick helper when the turn runs in a room, not Sends next", async () => {
+  it("holds a private question when the working bot is in a room", async () => {
     const h = working("room");
-    expect((await h.post({ text: "tldr pls ?" })).body).toMatchObject({ quick: true, message: { text: "tldr pls ?", quick: { state: "asked" } } });
-    expect(h.startQuick).toHaveBeenCalledOnce();
+    expect((await h.post({ text: "tldr pls ?" })).body).toMatchObject({ queued: true });
+    expect(queue.waitingSends()[h.bot.threadId]?.map(item => item.text)).toEqual(["tldr pls ?"]);
     expect(h.steer).not.toHaveBeenCalled();
   });
 
   it("steers into a turn a pane note started in this chat", async () => {
     const h = working("thread");
     expect((await h.post({ text: "tldr pls ?" })).body).toMatchObject({ steered: true });
-    expect(h.steer).toHaveBeenCalledWith("thread", "[answer]\n\ntldr pls ?", expect.any(Function), { fromUser: true, peerTurn: false });
-    expect(h.startQuick).not.toHaveBeenCalled();
+    expect(h.steer).toHaveBeenCalledWith("thread", "tldr pls ?", expect.any(Function), { fromUser: true, peerTurn: false });
   });
 
   it("routes a line on a chat Map is still loading only once the load lands", async () => {
@@ -327,7 +273,7 @@ describe("a line typed while the bot works", () => {
     h.messages.push({ id: "card", at: 0, role: "bot", kind: "options", card: { title: "?", subtitle: "", options: ["Yes", "No"], askUser: true } });
     expect((await h.post({ text: "Yes", cardId: "card" })).body).toMatchObject({ queued: true });
     expect((await h.post({ text: "Yes" })).body).toMatchObject({ queued: true });
-    expect(h.startQuick).not.toHaveBeenCalled();
+    expect(h.steer).not.toHaveBeenCalled();
   });
 });
 
@@ -366,19 +312,13 @@ describe("a model switch during a busy turn", () => {
     expect(h.steer).toHaveBeenCalledTimes(1);
   });
 
-  it("does not fork the old Claude turn for a quick answer once the bot switched away from Claude", async () => {
-    const startQuick = vi.fn();
-    const fork = vi.fn();
-    const h = harness(undefined, true, {
-      routesQuick, startQuick, quick: { accountReady: () => true },
-      instanceForBot: () => ({ driverKind: "claudeAgent", fork, adapter: { capabilities: { queueing: true }, steer: vi.fn(async () => true), interruptTurn: vi.fn() } }),
-    });
-    Object.assign(h.store, { groupByThread: () => undefined });
+  it("holds questions for the new model once the bot switches", async () => {
+    const h = harness();
     h.bot.modelSelection = { instanceId: "claude", model: "claude-haiku-5-5" };
-    expect((await h.post({ text: "what model r u?" })).body).toMatchObject({ quick: true });
+    expect((await h.post({ text: "what model r u?" })).body).toMatchObject({ steered: true });
     h.bot.pendingModelSelection = grok;
     expect((await h.post({ text: "what model r u now?" })).body).toMatchObject({ queued: true });
-    expect(startQuick).toHaveBeenCalledTimes(1);
+    expect(h.steer).toHaveBeenCalledTimes(1);
   });
 });
 

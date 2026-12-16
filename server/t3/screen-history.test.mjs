@@ -7,6 +7,15 @@ const row = (id, text = id) => ({ id, text, at: 1, role: "bot", kind: "text" });
 const native = id => row(createHash("sha256").update(JSON.stringify(["chat", id])).digest("hex"), id);
 const entry = (id, position) => ({ position, item: { messageId: id, text: id, type: "assistant_message" } });
 
+test("an earlier page has the call lines and receipts before the window's oldest row", () => {
+  const voice = { ...row("old"), call: { id: "one", voice: true, ms: 1234, summary: "Recap" } };
+  const sent = { ...native("order"), call: { id: "one", order: true, messageId: "order" } };
+  const recent = { ...row("recent"), call: { id: "two" } };
+  const history = screenHistory("chat", [voice, recent], [voice, row("typed"), sent, recent]);
+  assert.deepEqual(history.calls("recent"), [voice, sent]);
+  assert.deepEqual(history.calls("other-branch"), []);
+});
+
 test("a returning page needs a snapshot even at the latest engine sequence when another PC wrote rows", () => {
   const request = { _tag: "Request", id: "1", tag: "orchestration.subscribeThread", payload: { threadId: "chat", afterSequence: 7 } };
   const subscribe = JSON.stringify(request);
@@ -129,4 +138,26 @@ test("Find can step out of a synced match beyond the first navigation window", (
   assert.equal(next.match.entryId, ids[26]);
   assert.equal(next.navigation.length, 17);
   assert.equal(search(history, ids, { start, offset: -1 }).match.entryId, ids[25]);
+});
+
+test("saved turns follow the full reply on their own path, including earlier wakes and helper reports", () => {
+  const prompt = { ...row("ask", "Check"), role: "user" };
+  const first = row("old-id", "Same");
+  const wake = row("wake-id", "Same");
+  const report = row("report-id", "First\n\nLast");
+  const remote = row("other-pc", "Same");
+  const saved = screenHistory("chat", [remote], [prompt, first, remote, wake, report]);
+  const reply = (runId, messageId, text) => ({ type: "assistant_message", runId, messageId, text, status: "completed" });
+  const receipts = new Map([["one", { messageId: "input", winkId: "ask" }], ["two", { messageId: "hidden", winkId: "wake" }],
+    ["three", { messageId: "report", winkId: "report" }]]);
+  const links = saved.links([
+    { ...reply("one", "other-thread", "Same"), threadId: "elsewhere" },
+    reply("one", "part-a", "Same"), reply("two", "part-b", "Same"),
+    reply("three", "part-c", "First"), { ...reply("three", "comment", "Progress"), phase: "commentary" },
+    reply("three", "part-d", "Last"), reply("foreign", "other", "Same"),
+  ], receipts);
+  assert.deepEqual([...links].map(([key, value]) => [key, value.id]), [
+    ["input", "ask"], ["part-a", "old-id"], ["part-b", "wake-id"], ["part-c", "report-id"], ["part-d", "report-id"],
+  ]);
+  assert.deepEqual(saved.links([reply("one", "other", "Different")], receipts).get("other"), undefined);
 });

@@ -21,6 +21,7 @@ export interface Routine {
   runOn: RoutineRunOn;
   enabled: boolean;
   schedule: RoutineSchedule;
+  githubError?: string;
   durationMinutes: number;
   sourceThreadId?: string;
   wake?: true;

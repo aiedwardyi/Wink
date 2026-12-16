@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { INSTALL_TIMEOUT_MS, useEngineInstall } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
+import { clientId } from "@/lib/api-request";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
@@ -16,6 +17,7 @@ import { hasEngineAccess, needsPaidPlan } from "../../shared/model-selection.ts"
 import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 import { SignInActions, SignInStep, SETUP_ACTION } from "./SignInStep";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
+import { InAppInstall, installsInApp, installInApp, useInstallsInApp } from "./InstallTilesFold";
 import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
 
 type Platform = "darwin" | "win32" | "linux";
@@ -39,7 +41,7 @@ export const HOST_OS_NAME: Record<Platform, string> = { darwin: "macOS", win32: 
 
 /** Installed but missing a cloud account session that can answer. */
 export function needsSignIn(instance: InstanceInfo | undefined): boolean {
-  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || needsPaidPlan(instance.snapshot));
+  return instance?.snapshot.state === "available" && (instance.snapshot.authenticated === false || needsPaidPlan(instance.snapshot) || (instance.snapshot.authenticated === undefined && instance.loginState === "pending"));
 }
 
 export function engineReady(instance: Pick<InstanceInfo, "driverKind" | "snapshot" | "access" | "loginState">): boolean {
@@ -150,7 +152,9 @@ export function openEngineInstallOrCopy(instanceId: string, command: string, ins
 async function openEngineInstall(instanceId: string, command: string, installOnly: boolean): Promise<InstallStatus> {
   if (window.ogb?.openEngineInstall) {
     try {
-      const status = await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId));
+      const status = await (installOnly ? window.ogb.openEngineInstall(instanceId, true) : window.ogb.openEngineInstall(instanceId, undefined, clientId()));
+      if (status === "failed") throw new Error("Install failed");
+      if (status === "installed") return "running";
       if (status !== "manual") return status;
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
@@ -177,11 +181,13 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
   const pasteOwner = useInstallPasteOwner();
   const [lastStatus, setStatus] = useState<InstallStatus | null>(null);
   const busy = useRef(false);
+  const phase = useInstallsInApp().get(instance?.accountOf ?? instanceId ?? "");
   const ready = instance !== undefined && astraCliReady(instance);
   const { attempts, begin, fail } = useEngineInstall(state.instances, () => refreshInstances(true), lastStatus !== null, astraCliReady);
 
   async function update() {
     if (!instance || !command || busy.current) return;
+    if (installsInApp()) return installInApp(instance.accountOf ?? instance.instanceId, true);
     busy.current = true;
     try {
       begin(instance.instanceId);
@@ -193,7 +199,7 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
     }
   }
 
-  const failed = instance && attempts[instance.instanceId]?.failed;
+  const failed = phase === "failed" || instance && attempts[instance.instanceId]?.failed;
   const mac = window.ogb?.platform === "darwin";
   const status = failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
   const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
@@ -206,8 +212,8 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
       {(button || line) && (
         <div aria-live="polite" className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-secondary">
           {button && (
-            <button type="button" className={GUIDE_BUTTON} title={pasteHelp} disabled={Boolean(status)} onClick={() => void update()}>
-              <Download size={12} />{status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
+            <button type="button" className={GUIDE_BUTTON} title={pasteHelp} disabled={phase === "running" || Boolean(status)} onClick={() => void update()}>
+              <Download size={12} />{phase === "running" ? t("engines.installing") : status === "copied" ? t("engine.commandCopied") : status ? t("engine.terminalOpened") : t("chat.codexAstraUpdateAction")}
             </button>
           )}
           {line && <span className="flex items-center gap-1.5">{line}</span>}
@@ -587,6 +593,10 @@ export function EngineSetup({
   const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !needsCli(instance)));
   const command = signInOnly ? signInCommand : installCommand;
   const macInstall = Boolean(command && !signInOnly && window.ogb?.platform === "darwin" && window.ogb.openEngineInstall);
+  const phase = useInstallsInApp().get(instance.accountOf ?? instance.instanceId);
+  if (installsInApp() && installCommand && (!signInOnly || phase === "running")) {
+    return <div className={className}><InAppInstall instance={instance} command={installCommand} installOnly={intent === "inject"} tiles={showMacInstallNote} /></div>;
+  }
   const oneClick = signInOnly && Boolean(install?.login || instance.driverKind === "antigravityAgent");
   const title = signInOnly
     ? t("engine.signInTo", { name: instance.displayName })

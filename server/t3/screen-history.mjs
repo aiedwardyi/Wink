@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { savedLinks } from "./screen-rows.mjs";
 import { savedMessage } from "./screen-media.ts";
 import { pictureMarkdown } from "./screen-talk.mjs";
 import { nativeMessageId } from "./screen-turns.mjs";
@@ -186,6 +187,12 @@ export function screenHistory(threadId, rows, path = rows) {
     }
   }
   return {
+    links: (items, receipts) => savedLinks(threadId, path, saved, items, receipts),
+    calls(before) {
+      const end = path.findIndex(row => row.id === before);
+      return end < 0 ? [] : path.slice(0, end).filter(row => row.call)
+        .map(({ id, role, kind, text, at, call }) => ({ id, role, kind, text, at, call }));
+    },
     find(input) {
       if (tail.length) indexRows();
       if (searchable.length) return findSaved(searchable, input, threadId, saved);

@@ -18,6 +18,7 @@ export function createAccountRuntime(deps: {
   bots?: BotAccounts;
   changed?(usageId?: string): void;
   onMainChanged?(change: MainChange): void;
+  recheck?(): Promise<unknown>;
   number?(id: string): number | undefined;
 }) {
   const bots = deps.bots ?? new BotAccounts(deps.accounts, deps.registry, deps.store, {
@@ -30,6 +31,7 @@ export function createAccountRuntime(deps: {
     onMainChanged: deps.onMainChanged,
     number: deps.number,
     configBusy: deps.configBusy,
+    recheck: deps.recheck,
     panesBusy: (id, activeOnly) => accountPanesBusy(deps.terminal(), id, activeOnly),
     glance: (id) => {
       const probe = deps.registry.glance(id);

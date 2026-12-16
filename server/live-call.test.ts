@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,13 +8,17 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { STATUS_MAX_BYTES } from "../shared/call-status.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
+import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
 import { CALL_ID, CALL_STYLES, LIVE_MODEL, LIVE_TOOLS, LIVE_URL, VOICE_SAID } from "../shared/live-call.ts";
-import type { AppConfig } from "./config.ts";
+import { DATA_DIR, type AppConfig } from "./config.ts";
+import { geminiKeyCard } from "./gemini-key-mode.ts";
+import { applySyncedRows, closeMessageDb, storedHead } from "./message-db.ts";
 import { buildBrief, callLinesSinceLastUserTurn, capNotes, chatTail, CHAT_TAIL_TOKENS, createLiveCallRoutes, isCallKeyCard, CALL_PICKS_FILE, LIVE_CALL_FILE, NOTES_MAX_BYTES, parseCallTag, plainNames } from "./live-call.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
 import { queueSteeredMessage, _resetSteerQueue } from "./steer-queue.ts";
-import { Store } from "./store.ts";
+import { Store, type Message } from "./store.ts";
+import type { SyncChange } from "./thread-sync-v2.ts";
 import { addQuestionAsk, answerQuestionAsk, mergeTaskAsks } from "./task-asks.ts";
 import { seedTaskResumePacket } from "./task-state-fold.ts";
 import type { TaskResumePacket } from "./task-state.ts";
@@ -42,9 +46,9 @@ function harness(opts: { key?: string; reply?: () => Response; liveCall?: AppCon
   store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "On it." });
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => opts.reply?.() ?? Response.json({ name: "auth_tokens/abc123" }));
   const cfg: AppConfig = { gemini: { apiKey: "key" in opts ? opts.key : KEY }, liveCall: opts.liveCall };
-  const open = () => createLiveCallRoutes({ cfg, store, dataDir: dir, fetch: fetch as unknown as typeof globalThis.fetch, taskPacket: opts.taskPacket ?? ((threadId) => store.taskPacket(threadId)), ...{ roomTail: opts.roomTail, settled: opts.settled } });
-  let routes = open();
-  const restart = () => { routes = open(); };
+  const open = (store: Store) => createLiveCallRoutes({ cfg, store, dataDir: dir, fetch: fetch as unknown as typeof globalThis.fetch, taskPacket: opts.taskPacket ?? ((threadId) => store.taskPacket(threadId)), ...{ roomTail: opts.roomTail, settled: opts.settled } });
+  let routes = open(store);
+  const restart = (next = store) => { routes = open(next); };
   async function post(route: "token" | "task-context" | "lines" | "end", body: object = {}, botId = bot.id, relay = false) {
     let status = 0;
     let raw = "";
@@ -58,6 +62,24 @@ function harness(opts: { key?: string; reply?: () => Response; liveCall?: AppCon
   return { dir, cfg, store, bot, fetch, post, sent, restart };
 }
 
+function legacyCall(contents: string) {
+  const h = harness({ key: undefined });
+  const { id, threadId, modelSelection } = h.store.createBot();
+  const file = join(DATA_DIR, `messages-${threadId}.json`);
+  writeFileSync(file, contents);
+  const open = () => new Store(() => modelSelection);
+  const start = () => {
+    const store = open();
+    expect(storedHead(threadId)).toBeUndefined();
+    expect(store.loaded(threadId)).toBe(false);
+    h.restart(store);
+    return store;
+  };
+  return { file, threadId, start, open, token: () => h.post("token", {}, id), fetch: h.fetch };
+}
+
+const exclusive = constants.O_RDWR | 0x10000000; // Windows UV_FS_O_EXLOCK
+
 describe("call token", () => {
   // First, so nothing earlier has asked for a same-bot call.
   it("loads the same-bot code only when a same-bot call asks for its voice", async () => {
@@ -66,6 +88,254 @@ describe("call token", () => {
     expect(sameBot.loads).toBe(0);
     expect((await h.post("token", { mode: "bot" })).status).toBe(200);
     expect(sameBot.loads).toBe(1);
+  });
+
+  it("asks for a missing key without loading a cold chat's entire transcript", async () => {
+    const { bot, post, restart, fetch } = harness({ key: undefined });
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    restart(store);
+    expect(store.loaded(bot.threadId)).toBe(false);
+    const first = await post("token", { room: {} });
+    expect(first.status).toBe(409);
+    expect(first.data).toEqual({ error: "Add a Gemini key to call.", cardId: expect.any(String) });
+    expect(store.loaded(bot.threadId)).toBe(false);
+    expect((await post("token")).data).toEqual(first.data);
+    expect(store.loaded(bot.threadId)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("reuses the first open key card on the active branch of a cold chat", async () => {
+    const h = harness({ key: undefined });
+    const { threadId } = h.bot;
+    const other = await h.post("token");
+    h.store.branchMessage(threadId, other.data.cardId, "new branch");
+    const first = await h.post("token");
+    expect(first.data.cardId).not.toBe(other.data.cardId);
+    const secret = h.store.row(threadId, first.data.cardId)!.secret!;
+    h.store.appendMessage(threadId, { role: "bot", kind: "secret", secret: { ...secret, requestKey: "another" } });
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    h.restart(store);
+    expect((await h.post("token")).data).toEqual(first.data);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  describe.each(["cold", "warm", "find"])("missing key after sync (%s)", (mode) => {
+    const text = (id: string, parentId?: string | null): Message => ({ id, parentId, at: 1, role: "user", kind: "text", text: "earlier" });
+    const secret = geminiKeyCard("private-request");
+    const card: Message = { id: "card", parentId: "root", at: 2, role: "bot", kind: "secret", secret };
+    const row = (value: Message): SyncChange => ({ cursor: 1, kind: "row", rowId: value.id, value, conflict: false });
+    const head = (value: string | null): SyncChange => ({ cursor: 2, kind: "head", rowId: "", value, conflict: false });
+    const other = row(text("other", null));
+
+    async function setup(leaf: string | null | undefined, rows = [text("root", null), card, text("tail", "card")]) {
+      const h = harness({ key: undefined });
+      const { id, threadId, modelSelection } = h.store.createBot();
+      applySyncedRows(threadId, rows, leaf);
+      const open = () => new Store(() => modelSelection);
+      const store = open();
+      h.restart(store);
+      if (mode === "warm") store.warm(threadId);
+      if (mode === "find") expect(store.onActivePath(threadId, ["card"]).has("card")).toBe(true);
+      const call = async () => {
+        const { status, data } = await h.post("token", {}, id);
+        expect(status).toBe(409);
+        expect(data).toEqual({ error: "Add a Gemini key to call.", cardId: expect.any(String) });
+        return data.cardId;
+      };
+      expect(await call()).toBe("card");
+      const { walkVisible } = await vi.importActual<{
+        walkVisible(rows: Message[], leaf: string, hasMore: boolean): Message[];
+      }>("../src/state/store-transforms.ts");
+      const visible = (messages: Message[], hasMore: boolean) => walkVisible(messages, store.activeLeaf(threadId)!, hasMore).map((m) => m.id);
+      return { h, id, threadId, open, store, call, visible };
+    }
+
+    it("keeps the prior head on the offscreen page until the synced head arrives", async () => {
+      const { id, threadId, store, call, visible } = await setup(undefined);
+      const rows = Array.from({ length: 40 }, (_, i) => row(text(`side-${i}`, i ? `side-${i - 1}` : "tail")));
+      store.applySyncChanges(id, threadId, rows);
+      expect(await call()).toBe("card");
+      expect(store.activeLeaf(threadId)).toBe("tail");
+      const page = await chatListPage(store, threadId, 50, {});
+      expect(page === null).toBe(mode === "warm");
+      expect(visible(page?.messages ?? store.messagesFor(threadId), page?.hasMore ?? false)).toEqual(["root", "card", "tail"]);
+      expect(store.loaded(threadId)).toBe(mode === "warm");
+    });
+
+    it.each(["omitted", "null", "legacy"])("shows the selected key card on every page (parent %s)", async (parent) => {
+      const side: Message = { id: "side", at: 4, role: "user", kind: "text", text: "other" };
+      if (parent === "null") side.parentId = null;
+      const legacy = parent === "legacy";
+      const { h, id, threadId, store, call, visible } = await setup("tail", [text("root", null), card, text("tail"), ...(legacy ? [side] : [])]);
+      if (!legacy) store.applySyncChanges(id, threadId, [row(side)]);
+      expect(store.activeLeaf(threadId)).toBe("tail");
+      store.applySyncChanges(id, threadId, [head(side.id)]);
+      const event = vi.fn();
+      store.onChange(event);
+      const next = await call();
+      expect(next === "card").toBe(legacy);
+      expect(await call()).toBe(next);
+      expect(event).toHaveBeenCalledTimes(legacy ? 0 : 1);
+      expect(h.fetch).not.toHaveBeenCalled();
+
+      const leaf = store.activeLeaf(threadId)!;
+      const expected = legacy ? ["root", "card", "tail", "side"] : ["side", next];
+      expect([...store.activePathBack(threadId)].reverse().map((m) => m.id)).toEqual(expected);
+      expect(store.loaded(threadId)).toBe(mode === "warm");
+      if (mode !== "warm") {
+        const list = (await chatListPage(store, threadId, 10))!;
+        const jump = store.storedWindow(threadId, side.id, 10)!;
+        const last = (await chatListPage(store, threadId, 1))!;
+        const older = (await coldPageBefore(store, threadId, leaf, 10))!;
+        expect.soft(visible(list.messages, list.hasMore)).toEqual(expected);
+        expect.soft(visible(jump.messages, jump.hasMore)).toEqual(expected);
+        expect.soft(visible([...older.messages, ...last.messages], older.hasMore)).toEqual(expected);
+        expect(store.loaded(threadId)).toBe(false);
+      }
+      expect(visible(store.messagesFor(threadId), false)).toEqual(expected);
+    });
+
+    it.each([
+      { name: "row only, no saved head", leaf: undefined, page: [other], reuse: true, path: ["other"] },
+      { name: "row only, saved null head", leaf: null, page: [other], reuse: true, path: ["other"] },
+      { name: "cleared head", leaf: "tail", page: [head(null)], reuse: false, path: [] },
+      { name: "switched head", leaf: "tail", page: [other, head("other")], reuse: false, path: ["other"] },
+      { name: "dismissed card", leaf: "tail", page: [row({ ...card, secret: { ...secret, dismissed: true } })], reuse: false, path: ["root", "card", "tail"] },
+    ])("$name", async ({ leaf, page, reuse, path }) => {
+      const { h, id, threadId, open, store, call } = await setup(leaf);
+      store.applySyncChanges(id, threadId, page);
+      const event = vi.fn();
+      store.onChange(event);
+      const next = await call();
+      expect(await call()).toBe(next);
+      expect(h.fetch).not.toHaveBeenCalled();
+      expect(next === "card").toBe(reuse);
+      expect(event).toHaveBeenCalledTimes(reuse ? 0 : 1);
+      expect(JSON.stringify(event.mock.calls)).not.toContain("private-request");
+      closeMessageDb();
+      const reopened = open();
+      expect(reopened.messagesFor(threadId).filter((row) => row.kind === "secret")).toHaveLength(reuse ? 1 : 2);
+      expect(reopened.activePath(threadId).map((row) => row.id)).toEqual(reuse ? path : [...path, next]);
+    });
+  });
+
+  it.each(["clear", "parentless row"])("keeps a cold chat unloaded across a sync %s after creating a key card", async (change) => {
+    const h = harness({ key: undefined });
+    const { id, threadId, modelSelection } = h.bot;
+    const store = new Store(() => modelSelection);
+    h.restart(store);
+    const first = await h.post("token");
+    const other = { id: "other", at: 1, role: "user", kind: "text", text: "earlier" };
+    if (change === "parentless row") store.applySyncChanges(id, threadId, [{ cursor: 1, kind: "row", rowId: other.id, value: other, conflict: false }]);
+    const parent = change === "clear" ? null : other.id;
+    store.applySyncChanges(id, threadId, [{ cursor: 2, kind: "head", rowId: "", value: parent, conflict: false }]);
+    const next = await h.post("token");
+    expect(next.data.cardId).not.toBe(first.data.cardId);
+    expect(store.row(threadId, next.data.cardId)?.parentId).toBe(parent);
+    expect((await h.post("token")).data).toEqual(next.data);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it.runIf(process.platform === "win32").each([
+    { hasCard: true, warm: false },
+    { hasCard: false, warm: false },
+    { hasCard: false, warm: true },
+  ])("preserves a legacy chat after the startup lock clears (existing card $hasCard, warm $warm)", async ({ hasCard, warm }) => {
+    const text = { at: 1, role: "user", kind: "text", text: "earlier" };
+    const middle = hasCard ? { at: 2, role: "bot", kind: "secret", secret: geminiKeyCard("private-request") } : text;
+    const contents = JSON.stringify([{ ...text, id: "first" }, { ...middle, id: "middle" }, { ...text, id: "tail" }]);
+    const h = legacyCall(contents);
+    const lock = openSync(h.file, exclusive);
+    let store: Store;
+    try {
+      expect(() => readFileSync(h.file)).toThrow();
+      store = h.start();
+      if (warm) store.warm(h.threadId);
+    } finally {
+      closeSync(lock);
+    }
+    expect(readFileSync(h.file, "utf8")).toBe(contents);
+    const { status, data } = await h.token();
+    expect(status).toBe(409);
+    expect(data).toEqual({ error: "Add a Gemini key to call.", cardId: hasCard ? "middle" : expect.any(String) });
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(store.row(h.threadId, "tail")?.text).toBe("earlier");
+    closeMessageDb();
+    const path = h.open().activePath(h.threadId);
+    expect(path.map((row) => row.id)).toEqual(["first", "middle", "tail", ...(hasCard ? [] : [data.cardId])]);
+    if (!hasCard) expect(path.at(-1)).toMatchObject({ parentId: "tail", secret: { target: "geminiApiKey" } });
+    expect(readFileSync(`${h.file}.imported`, "utf8")).toBe(contents);
+  });
+
+  it.runIf(process.platform === "win32")("never starts a new root while the legacy chat is still locked", async () => {
+    const h = legacyCall(JSON.stringify([{ id: "first", at: 1, role: "user", kind: "text", text: "earlier" }]));
+    const lock = openSync(h.file, exclusive);
+    try {
+      h.start();
+      await expect(h.token()).rejects.toThrow("Could not read chat history.");
+      expect(storedHead(h.threadId)).toBeUndefined();
+      expect(h.fetch).not.toHaveBeenCalled();
+    } finally {
+      closeSync(lock);
+    }
+    closeMessageDb();
+    expect(h.open().activePath(h.threadId).map((row) => row.id)).toEqual(["first"]);
+  });
+
+  it.each(["{", "{}"])("never starts a new root over an invalid legacy chat (%s)", async (contents) => {
+    const h = legacyCall(contents);
+    h.start();
+    await expect(h.token()).rejects.toThrow("Could not read chat history.");
+    expect(storedHead(h.threadId)).toBeUndefined();
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(readFileSync(h.file, "utf8")).toBe(contents);
+  });
+
+  it.each([
+    { contents: '{"messages":{"rows":[{"id":"old"}]}}', call: false },
+    { contents: '{"messages":{"rows":[{"id":"old"}]}}', call: true },
+    { contents: '[{"id":"old"}', call: false },
+  ])("blocks ordinary append over damaged history $contents (prior call $call)", async ({ contents, call }) => {
+    const h = legacyCall(contents);
+    try {
+      const store = h.start();
+      const write = vi.fn();
+      store.onBeforeWrite(write);
+      if (call) await expect(h.token()).rejects.toThrow("Could not read chat history.");
+      expect(() => store.appendMessage(h.threadId, { role: "user", kind: "text", text: "later" })).toThrow("Could not read chat history.");
+      expect(write).not.toHaveBeenCalled();
+      expect(h.fetch).not.toHaveBeenCalled();
+      closeMessageDb();
+      expect(storedHead(h.threadId)).toBeUndefined();
+      expect(readFileSync(h.file, "utf8")).toBe(contents);
+    } finally {
+      rmSync(h.file, { force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32").each(["held", "released", "warmed"])("protects an ordinary append with a %s startup lock", (mode) => {
+    const contents = JSON.stringify([{ id: "first", at: 1, role: "user", kind: "text", text: "earlier" }]);
+    const h = legacyCall(contents);
+    const lock = openSync(h.file, exclusive);
+    const message = { role: "user", kind: "text", text: "later" } as const;
+    let store: Store;
+    try {
+      expect(() => readFileSync(h.file)).toThrow();
+      store = h.start();
+      if (mode === "warmed") store.warm(h.threadId);
+      if (mode === "held") {
+        expect(() => store.appendMessage(h.threadId, message)).toThrow("Could not read chat history.");
+        expect(storedHead(h.threadId)).toBeUndefined();
+      }
+    } finally {
+      closeSync(lock);
+    }
+    expect(readFileSync(h.file, "utf8")).toBe(contents);
+    const appended = store.appendMessage(h.threadId, message);
+    expect(appended.parentId).toBe("first");
+    closeMessageDb();
+    expect(h.open().activePath(h.threadId).map((row) => row.id)).toEqual(["first", appended.id]);
+    expect(readFileSync(`${h.file}.imported`, "utf8")).toBe(contents);
   });
 
   it("gives the voice the live waiting asks and forbids an empty to-do answer", async () => {
@@ -949,6 +1219,16 @@ describe("call lines and end", () => {
     const start = { setupMs: 900, greetMs: 900, heardMs: 4_100, answerMs: 5_200, audioMs: 5_300, playMs: 5_350, greet: "sent", ctx: "running", paused: false, noSound: false, volume: 0.6, voiceAsked: "Puck", voiceLive: "Aoede" };
     await h.post("end", { callId: "c-0123456789ab", stats: { ms: 9_000, start: { ...start, text: "hello there" } } });
     expect(JSON.parse(readFileSync(join(h.dir, LIVE_CALL_FILE), "utf8").trim()).start).toEqual(start);
+  });
+
+  it("keeps per-reply readout steps and drops the text", async () => {
+    const h = harness();
+    const readouts = [
+      { messageId: "r1", queuedMs: 100, readSentMs: 110, firstAudioMs: 300 },
+      { messageId: "r2", queuedMs: 200 },
+    ];
+    await h.post("end", { callId: "c-0123456789ab", stats: { readouts: [{ ...readouts[0], text: "private" }, readouts[1]] } });
+    expect(JSON.parse(readFileSync(join(h.dir, LIVE_CALL_FILE), "utf8").trim()).readouts).toEqual(readouts);
   });
 
   it("keeps the stats when the live voice is one this build does not list", async () => {

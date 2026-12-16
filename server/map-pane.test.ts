@@ -33,6 +33,47 @@ function repo() {
   return { root, git, base: git("rev-parse", "HEAD") };
 }
 
+async function projectFile(folder: () => string) {
+  const map = createMapPane({
+    panes: async () => [], subscribe: () => () => {},
+    project: (_, thread) => thread === "active" ? folder() : undefined,
+  });
+  const server = createServer((req, res) => {
+    void map.handle(req, res, "bot", "raw", new URL(req.url!, "http://localhost"), true);
+  });
+  servers.push(server);
+  const url = `http://127.0.0.1:${await listenLocal(server)}/raw?threadId=active&path=file.ts`;
+  const read = async () => (await fetch(url)).headers.get("etag")?.replaceAll('"', "");
+  const save = (baseRevision?: string) => fetch(url, {
+    method: "PUT", body: JSON.stringify({ text: "mine", baseRevision }),
+  });
+  return { read, save, url };
+}
+
+it.each([true, false])("rejects a draft after switching projects with identical files (refresh %s)", async refresh => {
+  const a = repo(), b = repo();
+  let project = a;
+  const { read, save, url } = await projectFile(() => project.root);
+  const opened = await read();
+  project = b;
+  if (refresh) expect((await fetch(url, { headers: { "if-none-match": '"' + opened + '"' } })).status).toBe(200);
+  const result = await save(opened);
+  expect(result.status).toBe(409);
+  expect(await result.json()).toMatchObject({ error: "conflict", revision: await read() });
+  for (const { root } of [a, b]) expect(readFileSync(join(root, "file.ts"), "utf8")).toBe("const before = 1;\n");
+});
+
+it("saves a project file without a helper and rejects a stale save after the bot edits it", async () => {
+  const { root } = repo();
+  const { read, save, url } = await projectFile(() => root);
+  expect((await save(await read())).status).toBe(200);
+  const revision = await read();
+  writeFileSync(join(root, "file.ts"), "newer");
+  expect((await save(revision)).status).toBe(409);
+  expect(readFileSync(join(root, "file.ts"), "utf8")).toBe("newer");
+  expect((await fetch(url.replace("active", "old"))).status).toBe(404);
+});
+
 it("keeps committed, staged, unstaged and untracked edits against launch HEAD", async () => {
   const { root, git, base } = repo();
   writeFileSync(join(root, "file.ts"), "const after = 2;\n");
@@ -435,7 +476,9 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
   const folder = mkdtempSync(join(tmpdir(), "wink-map-plain-"));
   roots.push(folder);
   writeFileSync(join(folder, "a.txt"), "x\n");
-  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }, { sessionId: "pane-b", cwd: folder, label: "PLAIN" }], subscribe: () => () => {} });
+  let disconnected!: () => void;
+  const closed = new Promise<void>(resolve => { disconnected = resolve; });
+  const feature = createMapPane({ panes: async () => [{ sessionId: "pane-a", cwd: root, label: "ALPHA", baseHead: base }, { sessionId: "pane-b", cwd: folder, label: "PLAIN" }], subscribe: () => disconnected });
   const server = createServer((req, res) => {
     const url = new URL(req.url!, "http://localhost");
     if (url.pathname === "/live") streams.push(res);
@@ -463,7 +506,9 @@ it("reopens on the last snapshot and file list at once, then sends the fresh rea
   expect(await listed()).toMatchObject({ paths: ["file.ts"] });
   expect(await listed("pane-b")).toMatchObject({ paths: ["a.txt"] });
   first.close();
-  await vi.waitFor(async () => expect((await fetch(`${url}/repo?worker=pane-a`)).status).toBe(404));
+  // Polling /repo before disconnect starts a background read that replaces the cached list.
+  await closed;
+  expect((await fetch(`${url}/repo?worker=pane-a`)).status).toBe(404);
   writeFileSync(join(root, "added.ts"), "const added = 1;\n");
   writeFileSync(join(folder, "b.txt"), "x\n");
   const again = await live();
@@ -708,7 +753,9 @@ it("switches a folder to git once it becomes a repo after Map first read it", as
   const { root, git } = plain();
   writeFileSync(join(root, "a.md"), "a\n");
   const map = await open([{ sessionId: "pane-n", cwd: root, label: "LATER" }]);
-  expect((await map.until(() => true)).workers[0].git).toBe(false);
+  const first = (await map.until(() => true)).workers[0];
+  expect(first.git).toBe(false);
+  expect(first.root).toBeUndefined();
   git("init", "-q");
   const repo = await map.until(data => data.workers[0].git);
   expect(repo.workers[0].files.map(file => file.path)).toEqual(["a.md"]);
