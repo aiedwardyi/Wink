@@ -17,7 +17,7 @@ function flush(n = 1) {
   }
 }
 
-function scene(pauseOnBlur = false, lasts = Infinity) {
+function scene(pauseOnBlur = false, lasts = Infinity, layer = document.createElement("div")) {
   const drawn: number[] = [];
   const seen: SceneEvent["name"][] = [];
   const module: SceneModule = {
@@ -31,7 +31,7 @@ function scene(pauseOnBlur = false, lasts = Infinity) {
       dispose: () => undefined,
     }),
   };
-  host = startScene(document.createElement("div"), module, root);
+  host = startScene(layer, module, root);
   return { drawn, seen };
 }
 
@@ -52,6 +52,20 @@ afterEach(() => {
 });
 
 describe("chat scene host", () => {
+  it("rests a covered chat and resumes its turn on uncover", async () => {
+    const layer = document.createElement("div");
+    layer.dataset.chatScene = "";
+    layer.dataset.covered = "true";
+    const { drawn } = scene(true, Infinity, layer);
+    host!.emit({ name: "busy" });
+    flush(3);
+    expect(drawn).toEqual([]);
+    delete layer.dataset.covered;
+    await Promise.resolve();
+    flush(2);
+    expect(drawn).toHaveLength(2);
+  });
+
   it("runs no frames until an event asks, and stops when the scene is done", () => {
     const { drawn } = scene(false, 3);
     flush(3);

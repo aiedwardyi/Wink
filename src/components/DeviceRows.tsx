@@ -9,12 +9,16 @@ import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { StepMark } from "./DeviceSetupParts";
-import { useDevices } from "./DeviceSwitcher";
+import { DeviceIcon, useDevices } from "./DeviceSwitcher";
+import { Fold } from "./Fold";
 import { PcLoadBars } from "./PcLoadBars";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { AccountGroup } from "./UsageDesk";
 
 const OPEN_BUTTON = cn(ROW_BUTTON, "border-transparent bg-accent font-medium text-accent-ink not-disabled:hover:bg-accent not-disabled:hover:brightness-110 focus-visible:bg-accent");
+
+export const ROW_ICON = "size-[18px] shrink-0 text-ink-secondary";
+const ROW = "min-w-0 border-hairline/70 [&+&]:border-t";
 
 export function DevicesGroup({ label, children }: { label: string; children: ReactNode }) {
   return <AccountGroup label={label} terminal={isTerminalSkin(useSkin())}>{children}</AccountGroup>;
@@ -30,10 +34,11 @@ export function DevicesSection({ title, after, children, ...data }: { title: str
   );
 }
 
-/** A Usage row: name, one grey line, one right slot. `ready` labels the green check before the name; `children` open under the row. */
-export function DeviceRow({ name, sub, control, ready, children }: { name: string; sub?: string; control?: ReactNode; ready?: string; children?: ReactNode }) {
+/** A Usage row: an icon, the name, one grey line, one right slot. `ready` labels the green check before the name; `children` open under the row. */
+export function DeviceRow({ icon, name, sub, control, ready, children }: { icon?: ReactNode; name: string; sub?: ReactNode; control?: ReactNode; ready?: string; children?: ReactNode }) {
   return (
-    <div data-account-row="" className="min-w-0 border-hairline/70 [&+&]:border-t">
+    <div data-account-row="" className={cn(ROW, icon && "grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 [&>:not(:first-child)]:col-start-2")}>
+      {icon && <span aria-hidden="true" className="flex h-[22px] items-center">{icon}</span>}
       <div className="usage-account-head">
         <div className="usage-account-identity min-w-0">
           <span data-device-name="" className={cn("min-w-0 break-words", ready && "flex gap-1.5")}>
@@ -55,22 +60,24 @@ export function DeviceRow({ name, sub, control, ready, children }: { name: strin
 /** A blank row the height of a device row, held until a list first answers. */
 export const PendingRow = ({ sub }: { sub?: boolean }) => <DeviceRow name={"\u00a0"} sub={sub ? "\u00a0" : undefined} control={<span />} />;
 
-/** The picker's other PCs; this one leads the page as This PC. */
-export function YourPcs() {
-  return <PcList roster={useDevices(true, true, true, false)} />;
+/** Every device in one list: this PC, the other PCs, then `children`. `alone` adds how the other PCs get here while none is. */
+export function YourDevices({ alone, children }: { alone: boolean; children: ReactNode }) {
+  return <PcList roster={useDevices(true, true, true, false)} alone={alone}>{children}</PcList>;
 }
 
-export function PcList({ roster, mobile = false }: { roster: ReturnType<typeof useDevices>; mobile?: boolean }) {
+export function PcList({ roster, mobile = false, alone = false, children }: { roster: ReturnType<typeof useDevices>; mobile?: boolean; alone?: boolean; children?: ReactNode }) {
   const { t } = useI18n();
   const [devices, reload, known, loads] = roster;
-  const title = t(mobile ? "settings.devices.otherPcs" : "chrome.devices");
+  const title = t(mobile ? "settings.devices.otherPcs" : "settings.devices.yours");
+  const thisPc = t(window.ogb?.platform === "darwin" ? "settings.devices.thisMac" : "settings.devices.thisPc");
   const [opening, setOpening] = useState<string | null>(null);
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<{ name: string; code?: string } | null>(null);
+  const here = devices.find((device) => device.current);
   const others = devices.filter((device) => !device.current);
-  if (!known) return <DevicesSection title={title} data-your-pcs=""><PendingRow /></DevicesSection>;
+  if (mobile && !known) return <DevicesSection title={title} data-your-pcs=""><PendingRow /></DevicesSection>;
   const deviceWindow = window.ogb?.deviceWindow;
   const open = (host: string, name: string, relayHost?: string) => {
     if (!deviceWindow) return leaveFor(`https://${host}/`);
@@ -95,7 +102,7 @@ export function PcList({ roster, mobile = false }: { roster: ReturnType<typeof u
   const failure = failed
     ? <p role="alert" className="mt-2 text-[12.5px] text-danger">{t(failed.code === "pc-online" ? "settings.devices.removePcOnline" : failed.code === "no-own-record" ? "settings.devices.removePcNoHost" : "settings.devices.removePcError", { name: failed.name })}</p>
     : null;
-  if (!others.length) return failure;
+  if (mobile && !others.length) return failure;
   return (
     <DevicesSection title={title} data-your-pcs="" after={<>
       {failure}
@@ -105,19 +112,22 @@ export function PcList({ roster, mobile = false }: { roster: ReturnType<typeof u
           onConfirm={() => removing && remove(removing)} onCancel={() => setAsking(false)} />}
       </Presence>
     </>}>
+      {mobile ? null : known ? <DeviceRow icon={<DeviceIcon device={here} className={ROW_ICON} />} name={here?.name ?? thisPc} sub={here && thisPc} /> : <PendingRow sub />}
       {others.map((device) => {
         const load = loads.get(device.deviceId)?.value;
         const online = !device.offline && !device.checking;
-        const sub = device.checking ? t("chrome.deviceChecking") : device.offline ? t("chrome.deviceOffline") : undefined;
-        return <DeviceRow key={device.deviceId} name={device.name} sub={sub} ready={online ? t("settings.devices.online") : undefined}
+        const sub = device.checking ? t("chrome.deviceChecking") : device.offline ? t("chrome.deviceOffline") : mobile ? undefined : <span className="text-success">{t("settings.devices.online")}</span>;
+        return <DeviceRow key={device.deviceId} icon={mobile ? undefined : <DeviceIcon device={device} className={ROW_ICON} />} name={device.name} sub={sub} ready={mobile && online ? t("settings.devices.online") : undefined}
           control={online ? <button type="button" disabled={opening === device.host} onClick={() => open(device.host, device.name, device.relayHost)} className={OPEN_BUTTON}>{t("settings.devices.openButton")}</button>
             : device.offline && onThisPc() ? <button type="button" onClick={() => {
               setRemoving(device);
               setAsking(true);
             }} aria-label={t("settings.phoneAccess.removeAria", { name: device.name })} className={ROW_BUTTON}>{t("settings.phoneAccess.remove")}</button> : null}>
-          {online && load && <PcLoadBars load={load} />}
+          <Fold open={online && Boolean(load || device.measured)} keep instant={mobile} className="max-sm:col-span-full!">{load ? <PcLoadBars load={load} /> : <div data-load-room="" className="h-11" />}</Fold>
         </DeviceRow>;
       })}
+      <Fold open={alone && known && !others.length}><div data-account-row="" data-only-this="" className="border-t border-hairline/70 text-[12px] leading-[18px] text-ink-secondary">{t("settings.devices.onlyThis")}</div></Fold>
+      {children}
     </DevicesSection>
   );
 }

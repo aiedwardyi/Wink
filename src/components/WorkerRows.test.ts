@@ -331,7 +331,7 @@ describe("WorkerPage", () => {
     await unmount();
   });
 
-  it("leaves group job tags as plain labels: no fit copy, and the box rules only reach tags that carry one", async () => {
+  it("keeps Workers for helpers and never reads the group history", async () => {
     const line = (id: string, at: number, author: JobLine["author"], tie?: string): JobLine => ({ id, at, author, tie });
     const input: GroupJobsInput = {
       lines: [line("a1", 1, { kind: "host", id: "", name: "Me" }), line("r1", 2, { kind: "bot", id: "b3", name: "Juno" }, "a1")],
@@ -342,12 +342,13 @@ describe("WorkerPage", () => {
       working: [{ id: "b1", since: 1 }],
       queued: ["b2"],
     };
+    const read = vi.fn(() => input);
     const host = document.createElement("div");
     const root = createRoot(host);
-    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs: [], jobs: { read: () => input, onJump() {} } }, maximized: false, onClose() {} })));
-    const tags = [...host.querySelectorAll<HTMLElement>("[data-group-jobs] [data-worker-state]")];
-    expect(tags).toHaveLength(2);
-    for (const tag of tags) expect(tag.hasAttribute("data-tag-fit")).toBe(false);
+    await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs: [], jobs: { read, onJump() {} } }, maximized: false, onClose() {} })));
+    expect(read).not.toHaveBeenCalled();
+    expect(host.querySelector("li")).toBeNull();
+    expect(host.textContent).toContain("Workers show up here");
     await act(async () => root.unmount());
     const boxed = readFileSync("src/components/PaneTray.css", "utf8").split("\n").filter((rule) => /^\.show-workers \[data-(worker-state|worker-mark)/.test(rule));
     expect(boxed).toEqual([]);
@@ -415,7 +416,7 @@ describe("WorkerPage", () => {
     const root = createRoot(host);
     await act(async () => root.render(createElement(WorkerPage, { source: { name: "Crew", runs, livePanes: new Set(["s-1", "s-2"]), jobs: kind === "group" ? { read: () => input, onJump() {} } : undefined }, maximized: false, onClose() {} })));
     const rows = [...host.querySelectorAll(".show-workers > ul > li > *")];
-    expect(rows).toHaveLength(kind === "group" ? 4 : 2);
+    expect(rows).toHaveLength(2);
     for (const row of rows) {
       expect(row.className.split(" ")).toEqual(expect.arrayContaining(["border-b", "border-hairline/40"]));
       expect(row.className).not.toMatch(/slot/);

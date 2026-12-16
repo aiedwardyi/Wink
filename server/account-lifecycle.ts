@@ -139,10 +139,10 @@ export class AccountLifecycle {
     }, false);
   }
 
-  useForBots(id: string) {
+  useForBots(id: string, guard?: () => boolean) {
     return this.exclusive(async () => {
       if (!this.bots) throw new AccountError("Account routing is unavailable", 503);
-      await this.bots.useForBots(id);
+      await this.bots.useForBots(id, guard);
       return {};
     });
   }

@@ -54,6 +54,7 @@ const blockerItemSchema = z.object({
   note: z.string().min(1).max(LIMITS.note),
   /** raised by the running turn, not saved by the bot; the turn's end clears it */
   request: z.literal(true).optional(),
+  cardId: idSchema.optional(),
 }).strict();
 
 const taskResumePacketSchema = z.object({
@@ -145,6 +146,7 @@ export function normalize(packet: TaskResumePacket): TaskResumePacket {
       if (!note) return [];
       const entry: TaskResumePacket["blockers"][number] = { kind: item.kind, note };
       if (item.request) entry.request = true;
+      if (item.cardId) entry.cardId = item.cardId;
       return [entry];
     }),
     nextAction: clean(packet.nextAction, LIMITS.nextAction),

@@ -483,7 +483,7 @@ describe("a closing turn in index.ts", () => {
     // a 1:1 turn and a room turn each bind under their own turn key
     const bounds = [...source.matchAll(/bindInterruptedTurn\(threadId, started\.turnId, turnKey, epoch\);/g)].map((match) => match.index);
     expect(bounds).toHaveLength(2);
-    for (const at of bounds) expect(source.slice(at, at + 300)).toContain("askPrs.closing(threadId, started.turnId");
+    for (const [index, at] of bounds.entries()) expect(source.slice(at, at + 300)).toContain(index ? "askPrs.closing(roomThreadId, started.turnId" : "askPrs.closing(threadId, started.turnId");
   });
 
   it("puts the close line in every turn note list, rebuilt ones too, and in a room's context", () => {
@@ -512,7 +512,7 @@ describe("a closing turn in index.ts", () => {
     const persisted: Array<{ asks?: TaskAsk[] }> = [];
     const shown = (record: typeof stored | null) => record && { ...record, asks: withClosed?.(record.asks, ["A1035"], 2) ?? record.asks };
     const scope: Record<string, unknown> = {
-      threadId: "thread", bot: { id: "bot", threadId: "thread" }, rewound: false, text: "go", opts: {}, unsettled: "", recovering: false, statusTurn: false,
+      continuation: undefined, threadId: "thread", bot: { id: "bot", threadId: "thread" }, rewound: false, text: "go", opts: {}, unsettled: "", recovering: false, statusTurn: false,
       ownerHandoff: false, deferSummary: false, ownsSend: () => true,
       task: { usage: { turns: 1 }, resumeCursors: {}, reactionsDelivered: undefined }, instanceId: "claude", model: "m", instance: {}, cfg: {}, reactions: {},
       skipTranscript: new Set(), inlineNotes: null, nativeAt: null, planBeforeSummary: undefined, modelContextWindow: 200_000, catalogWindow: 200_000, selectionChanged,
@@ -601,6 +601,18 @@ describe("an ask with a step left", () => {
     prs.closing("thread", "t1", prs.take("bot", "thread", asks));
     expect(prs.stepNote("bot", "thread", asks)).toBe("");
     expect(prs.landed("thread", "t1", true, asks)).toEqual(["A1035"]);
+  });
+
+  it("settles two room close notices by their own turn and slot", async () => {
+    const { prs } = rig({ "2152": "MERGED" });
+    const asks = [ask(1035, { ref: "PR #2152" })];
+    prs.take("bot", "room", asks);
+    await prs.settled();
+    const ids = prs.take("bot", "room", asks);
+    prs.closing("room", "one", ids, "first");
+    prs.closing("room", "two", ids, "second");
+    expect(prs.landed("room", "two", false, asks, "second")).toEqual([]);
+    expect(prs.landed("room", "one", true, asks, "first")).toEqual(["A1035"]);
   });
 
   it("keeps a PR link ref with a step after it open", async () => {

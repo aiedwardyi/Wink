@@ -13,7 +13,6 @@ html[data-point] #root {
 
 [data-point][data-above] #root {
   align-items: end;
-  padding-block: 24px 12px;
 }
 
 [data-point][data-right] #root {
@@ -21,6 +20,9 @@ html[data-point] #root {
 }
 
 [data-point] main {
+  --point-away: translateY(-4px) scale(.94);
+  transform-origin: var(--point-x) 0;
+  animation: point-in var(--motion-moderate) var(--ease-standard);
   display: flex;
   flex-direction: column;
   width: min(320px, 100%);
@@ -32,9 +34,36 @@ html[data-point] #root {
   box-shadow: 0 1px 3px #0002, 0 7px 19px #0002, inset 0 0 0 1px color-mix(in srgb, var(--color-hairline) 65%, transparent);
 }
 
+[data-point][data-above] main {
+  --point-away: translateY(4px) scale(.94);
+  transform-origin: var(--point-x) 100%;
+}
+
+/* The opening waits on its first frame, already drawn. */
+[data-point]:not([data-placed]) main {
+  opacity: .001;
+  animation-play-state: paused;
+}
+
+/* The opening stays listed, so a box closed halfway leaves from where it is. */
+[data-point] main[data-closing] {
+  animation: point-in var(--motion-moderate) var(--ease-standard), point-out var(--motion-fast) var(--ease-exit) forwards;
+}
+
+@keyframes point-in {
+  /* At 0 the page counts as empty and the browser holds its first frame for half a second. */
+  from { transform: var(--point-away); opacity: .001; }
+}
+
+@keyframes point-out {
+  to { transform: var(--point-away); opacity: 0; }
+}
+
 [data-point] main[data-expanded] {
   width: 100%;
   height: min(384px, 100%);
+  /* While it grows, the message box keeps the pill's place. */
+  justify-content: flex-end;
   padding: 10px;
   gap: 8px;
   border-radius: calc(var(--radius-xl) + 12px);
@@ -102,6 +131,10 @@ html[data-point] #root {
   overflow-anchor: none;
 }
 
+.point-history [data-orbit-message-body] {
+  min-width: var(--point-line, 0);
+}
+
 .point-icon {
   width: 32px;
   height: 32px;
@@ -117,6 +150,7 @@ html[data-point] #root {
   align-items: center;
   padding: 9px 12px;
   flex: none;
+  transition: background-color var(--motion-large) var(--ease-standard), box-shadow var(--motion-large) var(--ease-standard);
 }
 
 [data-expanded] .point-entry {

@@ -80,7 +80,7 @@ function summarizedChat() {
       ownerHandoff: false, handoffFallback: false,
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
-      opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
+      continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
       taskRecord: undefined, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
       closes: { notes: () => [] },
     });

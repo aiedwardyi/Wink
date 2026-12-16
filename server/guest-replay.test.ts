@@ -232,7 +232,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     const task = store.taskByThread(bot.id, threadId)!;
     const skipTranscript = new Set([userMessage.id]);
     const rec = taskRecordOf({
-      store, opts, text: prompt, userMessage, task, bot, threadId, skipTranscript, commsDepth: 0, modelContextWindow: 200_000,
+      continuation: undefined, registry: { get: () => undefined }, store, opts, text: prompt, userMessage, task, bot, threadId, skipTranscript, commsDepth: 0, modelContextWindow: 200_000,
       taskPacketForWrite: (id: string) => packets.get(id) ?? null, persistTaskPacket: (packet: Parameters<typeof recordTaskCompletion>[0]) => (packets.set(threadId, packet), packet),
       isRecoveringPacket, recordTaskInstruction, seedTaskResumePacket, lastUserInstruction, unsettledRequest, isStatusTurn, taskRecordBlock: turns.taskRecordBlock,
       closeMergedAsks: () => ({ shown: (packet: unknown) => packet }), roomTaskThreads: () => new Set([threadId]), unstampedAsGuest,
@@ -251,7 +251,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {},
       rewound: false, recovering: rec.recovering, unsettled: rec.unsettled, recoveryLatestUserText: rec.recoveryLatestUserText,
-      opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
+      continuation: undefined, registry: { get: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
       providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },

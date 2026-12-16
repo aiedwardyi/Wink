@@ -3227,7 +3227,7 @@ describe("memory pass wiring", () => {
   });
 
   it("runs the pass after a room turn, for the member that spoke", () => {
-    expect(index).toMatch(/if \(speaker && group\?\.busyBotId === speaker\.botId\) \{\s*memoryPass\.onSettled\(speaker\.botId, event\.threadId\);\s*settledGroupSpeakers\.set/);
+    expect(index).toMatch(/if \(speaker && group && \(member \|\| group\.busyBotId === speaker\.botId\)\) \{\s*memoryPass\.onSettled\(speaker\.botId, roomThreadId\);\s*settledGroupSpeakers\.set/);
   });
 
   it("reads the Settings switch live and drops pending notes on a config change", () => {

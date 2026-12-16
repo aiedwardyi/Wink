@@ -12,6 +12,7 @@ import { ChatScene, sceneOf } from "./ChatScene";
 import { DaySeparator } from "./DaySeparator";
 import { JumpToLatest } from "./JumpToLatest";
 import { PromptBanner } from "./PromptBanner";
+import { VerdictCard } from "./VerdictCard";
 import { VerifyCard } from "./VerifyCard";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquareReply } from "lucide-react";
@@ -19,6 +20,7 @@ import { isVoiceLine } from "../../shared/live-call";
 import {
   api,
   useStore,
+  useStreamSelect,
   useStoreDispatch,
   openNotificationTarget,
   type Bot,
@@ -35,13 +37,12 @@ import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { isAskUserCard, needsYou, pinnedQuestion, shownAnswer } from "@/lib/open-question";
-import { isOpenRequest } from "../../shared/open-question";
+import { isAskUserCard, pinnedQuestion, shownAnswer } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
 import { groupPresenceResponder, groupResponseHint } from "@/lib/group-routing";
-import { hostJobLines, type GroupJobsInput } from "@/lib/group-jobs";
+import { localActivity } from "@/lib/activity-pages";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { ChatOptionChips } from "./ChatOptionChips";
@@ -105,7 +106,8 @@ import { inSendOrder, turnPresenceWaiting, withAcceptedMessages } from "@/lib/se
 import { picturedReplies } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
 import { useRoomTurnStage } from "@/lib/room-turn";
-import { useLiveReply, useThreadTurn } from "@/lib/thread-stream";
+import { useLiveReplies, useLiveReply, useThreadTurn } from "@/lib/thread-stream";
+import { liveReply } from "@/lib/turn-stage";
 import { splitAttachedImages } from "@/lib/composer-attachments";
 import { usePresence } from "@/lib/use-presence";
 import {
@@ -249,6 +251,7 @@ function RoomReplyQuote({ group, replyToId, transcript, fallbackName }: { group:
 
 const NO_JOINS: RoomJoin[] = [];
 const NO_ONLINE: readonly string[] = [];
+const NO_ROWS: Message[] = [];
 
 export const Transcript = memo(function Transcript({
   group,
@@ -257,6 +260,8 @@ export const Transcript = memo(function Transcript({
   transcript,
   questionTranscript = transcript,
   streamingMessage: streamingRow,
+  replying = NO_ROWS,
+  drafts = NO_ROWS,
   onLiveText,
   dock,
   onReply,
@@ -273,6 +278,10 @@ export const Transcript = memo(function Transcript({
   transcript: Message[];
   questionTranscript?: Message[];
   streamingMessage: Message | null;
+  /** One row per bot answering side by side, without its text. */
+  replying?: Message[];
+  /** Replies that could not be saved. */
+  drafts?: Message[];
   /** Live reply text changed: GroupView keeps a following list at its end. */
   onLiveText?: () => void;
   dock: ReplyDock | null;
@@ -292,10 +301,15 @@ export const Transcript = memo(function Transcript({
   const showToolCalls = showToolCallsEnabled(state.config);
   const showActivities = showToolCalls || terminal;
   const shownRows = useChatPeekRows();
-  const messages = useMemo(() => peekRows(listed, shownRows), [listed, shownRows]);
+  const live = useLiveReplies(shownRows ? replying : NO_ROWS);
+  const messages = useMemo(() => {
+    const rows = peekRows(listed, shownRows);
+    return shownRows && (drafts.length || live.length) ? [...rows, ...drafts, ...live.filter((row) => !drafts.some((draft) => draft.id === row.id))] : rows;
+  }, [listed, shownRows, drafts, live]);
   const streamingMessage = useLiveReply(shownRows ? streamingRow : null, group.threadId);
   const replyKey = useReplyKeys(streamingMessage && replySlot(group.threadId, streamingMessage, transcript));
-  useEffect(() => onLiveText?.(), [streamingMessage?.text, onLiveText]);
+  const sideText = [...drafts, ...live].map((row) => row.text).join("\n");
+  useEffect(() => onLiveText?.(), [streamingMessage?.text, sideText, onLiveText]);
   const memberOf = (id?: string) => members.find((b) => b.id === id);
   const teamBotOf = (id?: string) => roomTeamBots(group).find((b) => b.id === id);
   const people = useMemo(() => {
@@ -412,7 +426,7 @@ export const Transcript = memo(function Transcript({
         const user = m.role === "user";
         const person = user && m.author?.kind === "person" ? m.author : null;
         const mine = user && !person;
-        const streaming = m === streamingMessage;
+        const streaming = m === streamingMessage || live.includes(m);
         // rooms ship every branch, so two replies can share a parent
         const slot = !user && m.kind === "text" ? replySlot(group.threadId, m, transcript) : null;
         const worker = workerAt.get(m.id);
@@ -642,6 +656,7 @@ export const Transcript = memo(function Transcript({
             )}
             {person && cluster && <PersonLabel name={person.name} />}
             {row}
+            {m.verdict && <VerdictCard {...m.verdict} />}
           </div>
         );
       })}
@@ -1095,7 +1110,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const accepted = state.acceptedSends[group.threadId];
   const pending = accepted?.find((send) => send.kind === "thinking");
   const starting = !group.dm && !speaker && Boolean(pending);
-  const waiting = starting || (!turn.ended && turnPresenceWaiting({
+  const waiting = starting || Boolean(group.replying?.length) || (!turn.ended && turnPresenceWaiting({
     busy: Boolean(speaker),
     turnActive: turn.signal !== undefined,
     activity: speaker?.activity,
@@ -1227,6 +1242,15 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
     return bot ? [{ ...work, bot }] : [];
   });
+  const replying = useMemo(() => (group.replying ?? []).map(({ id, since: at, slot }): Message => {
+    const bot = members.find((candidate) => candidate.id === id);
+    return { id: slot, role: "bot", kind: "text", text: "", at, placeholder: true, from: bot && { botId: bot.id, name: bot.name, color: bot.color } };
+  }), [group.replying, members]);
+  const silent = useStreamSelect((stream) => replying.flatMap(({ id }) => liveReply(stream, id) ? [] : id).join());
+  const replyWorking = (group.replying ?? []).flatMap((work) => {
+    const bot = silent.split(",").includes(work.slot) && members.find((candidate) => candidate.id === work.id);
+    return bot ? [{ ...work, bot }] : [];
+  });
   const hostName = state.config?.profile?.name ?? "";
   const busyBotId = group.busyBotId;
   const online = room ? room.online ?? NO_ONLINE : undefined;
@@ -1235,18 +1259,10 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     people: room?.people ?? [],
     host: hostName,
     me: { id: "host", host: true },
-    working: [...(busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])],
+    working: [...(group.replying?.length ? group.replying : busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])],
     online,
-  }), [members, room, hostName, busyBotId, since, online]);
-  const readJobs = useCallback((): GroupJobsInput => {
-    const open = needsYou(group);
-    return {
-      ...readMembers(),
-      lines: hostJobLines(group.messages, hostName),
-      queued: group.waitingBotIds,
-      needs: new Set([...open.questions, ...group.messages.filter(isOpenRequest)].flatMap((message) => message.from?.botId ?? [])),
-    };
-  }, [group, hostName, readMembers]);
+  }), [members, room, hostName, busyBotId, group.replying, since, online]);
+  const readJobs = useCallback(() => localActivity(group, readMembers(), activityLabel), [group, readMembers, activityLabel]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
@@ -1477,7 +1493,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs: group.dm ? undefined : jobs, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
         </div>
       </div>
 
@@ -1631,6 +1647,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             transcript={shown}
             questionTranscript={questionTranscript}
             streamingMessage={listedStreaming}
+            replying={liveTail ? replying : undefined}
+            drafts={liveTail ? group.replyDrafts : undefined}
             onLiveText={followTail}
             dock={dock}
             onReply={selectReply}
@@ -1649,7 +1667,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               </button>
             </div>
           )}
-          {(speaker || waiting) && !jump.messages && (
+          {(speaker || waiting) && !replying.length && !jump.messages && (
             <TurnPresence
               avatar={
                 <RoomBotAvatar
@@ -1670,7 +1688,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               since={noReply ? undefined : since}
             />
           )}
-          {!jump.messages && teamWorking.map(({ id, since: started, bot }) => (
+          {!jump.messages && [...replyWorking, ...teamWorking].map(({ id, since: started, bot }) => (
             <TurnPresence
               key={id}
               avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}

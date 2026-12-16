@@ -39,7 +39,7 @@ export function PointCard({ target }: { target: PointTarget }) {
   const pinned = useRef(true);
   const composing = useRef(false);
   const outgoing = useRef("");
-  const before = useRef<DOMRect | null>(null);
+  const before = useRef<Keyframe | null>(null);
   const [draft, setDraft] = useState("");
   const [icon, setIcon] = useState<string>();
   const [error, setError] = useState<"captureError" | "sendError">();
@@ -48,11 +48,25 @@ export function PointCard({ target }: { target: PointTarget }) {
   const expanded = Boolean(pending || chat.rows.length);
   const blocked = Boolean(pending || !draft.trim() || error === "captureError");
 
+  function resize() {
+    const { offsetWidth: width, offsetHeight: height } = panel.current!;
+    window.point.size({ width, height });
+  }
+
   useLayoutEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") window.point.close();
     };
+    const away = () => {
+      if (!input.current!.value.trim() && !panel.current!.hasAttribute("data-expanded")) window.point.close();
+    };
+    // The see-through edge around the box belongs to its window, so a click there never blurs it.
+    const beside = (event: PointerEvent) => {
+      if (!event.composedPath().includes(panel.current!)) away();
+    };
     window.addEventListener("keydown", escape);
+    window.addEventListener("blur", away);
+    window.addEventListener("pointerdown", beside);
     const stop = window.point.watch(update => {
       if (update.type === "icon") {
         setIcon("data:image/png;base64," + update.icon);
@@ -71,14 +85,15 @@ export function PointCard({ target }: { target: PointTarget }) {
       }
     });
     const observer = new ResizeObserver(() => {
-      const { x, y, width, height } = panel.current!.getBoundingClientRect();
-      window.point.size({ x, y, width, height });
+      if (!panel.current!.hasAttribute("data-expanded")) resize();
     });
     observer.observe(panel.current!);
     return () => {
       stop();
       observer.disconnect();
       window.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", away);
+      window.removeEventListener("pointerdown", beside);
     };
   }, []);
 
@@ -92,13 +107,16 @@ export function PointCard({ target }: { target: PointTarget }) {
 
   useLayoutEffect(() => {
     if (!expanded || !before.current) return;
-    const { width, height } = before.current;
+    const pill = before.current;
     before.current = null;
+    // The window takes the card's full size at once, or its edge would trail behind the growing card.
+    resize();
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const { width } = getComputedStyle(log.current!.querySelector("[data-orbit-message-body]")!);
     const motion = { duration: MOTION_LARGE_MS, easing: EASE_STANDARD };
-    panel.current!.animate([{ width: width + "px", height: height + "px" }, {}], motion);
-    // Until the card has its size, any question looks too long for it.
-    log.current!.animate({ overflow: ["hidden", "hidden"] }, motion);
+    panel.current!.animate([pill, {}], motion);
+    // Until the card has its size, any question looks too long for it and would wrap twice.
+    log.current!.animate({ overflow: ["hidden", "hidden"], "--point-line": [width, width] }, motion);
   }, [expanded]);
 
   useLayoutEffect(() => {
@@ -114,7 +132,10 @@ export function PointCard({ target }: { target: PointTarget }) {
 
   function submit() {
     if (blocked || composing.current || outgoing.current) return;
-    if (!expanded) before.current = panel.current!.getBoundingClientRect();
+    if (!expanded) {
+      const { width, height, padding, borderRadius, backgroundColor } = getComputedStyle(panel.current!);
+      before.current = { width, height, padding, borderRadius, backgroundColor };
+    }
     pinned.current = true;
     outgoing.current = draft;
     setPending(draft);

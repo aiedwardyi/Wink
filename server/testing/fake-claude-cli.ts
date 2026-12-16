@@ -129,12 +129,22 @@
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { randomUUID } from "node:crypto";
 import { taggedReply } from "./tagged-reply.ts";
-import { appendFileSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { execSync, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
+// A profile fixture lets one server run independent fake subscriptions.
+if (process.env.FAKE_CLAUDE_PROFILES && process.env.CLAUDE_CONFIG_DIR) {
+  const profile = join(process.env.CLAUDE_CONFIG_DIR, "fixture.json");
+  if (existsSync(profile)) Object.assign(process.env, JSON.parse(readFileSync(profile, "utf8")));
+}
+if (process.env.FAKE_CLAUDE_CLOCK) {
+  process.env.CLOCK_FILE = process.env.FAKE_CLAUDE_CLOCK;
+  await import("./clock-hook.ts");
+}
+const home = homedir();
 const forked = process.argv.includes("--fork-session");
 const mode = (forked ? process.env.FAKE_CLAUDE_FORK_MODE : process.env.FAKE_CLAUDE_MODE) ?? "happy";
 const authReady = Boolean(process.env.FAKE_CLAUDE_AUTH_GATE && existsSync(process.env.FAKE_CLAUDE_AUTH_GATE));
@@ -499,7 +509,7 @@ const runSettingHooks = () => {
   if (process.env.FAKE_CLAUDE_HOOKS !== "1") return;
   const at = argv.lastIndexOf("--setting-sources");
   const sources = (at === -1 ? "user,project,local" : argv[at + 1] ?? "").split(",").filter(Boolean);
-  const userDir = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+  const userDir = process.env.CLAUDE_CONFIG_DIR ?? join(home, ".claude");
   const files: { [source: string]: string } = { user: join(userDir, "settings.json"), project: join(process.cwd(), ".claude", "settings.json"), local: join(process.cwd(), ".claude", "settings.local.json") };
   const layers = sources.flatMap((source) => readLayer(files[source] ?? "") ?? []);
   const inline = argAfter("--settings");
@@ -771,7 +781,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
     if (mode !== "usage-limit-null") out({ type: "rate_limit_event", rate_limit_info: {
       status: mode === "usage-warning" ? "allowed_warning" : "rejected",
-      unifiedWindows: {
+      unifiedWindows: process.env.FAKE_CLAUDE_WEEK_ONLY ? { seven_day: { utilization: 1, resetsAt: reset } } : {
         five_hour: { utilization: 1, resetsAt: reset },
         seven_day: { utilization: 1, resetsAt: reset + 86400 },
         seven_day_opus: { utilization: 1, resetsAt: reset + 172800 },
@@ -1182,6 +1192,24 @@ async function renewLogin(endpoint: string, file: string) {
   writeFileSync(file, JSON.stringify({ ...stored, claudeAiOauth: { ...stored.claudeAiOauth, accessToken: minted.access_token, refreshToken: minted.refresh_token } }));
 }
 
+function usageReply(source: string) {
+  const folder = process.env.CLAUDE_CONFIG_DIR ?? home;
+  const path = join(folder, ".claude.json");
+  const config = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+  const cached = config.cachedUsageUtilization;
+  const now = Date.now();
+  if (cached && now >= cached.fetchedAtMs && now - cached.fetchedAtMs < 60_000) {
+    return { rate_limits_available: true, rate_limits: cached.utilization };
+  }
+  const reply = JSON.parse(readFileSync(source, "utf8"));
+  if (reply.rate_limits_available && reply.rate_limits) {
+    mkdirSync(folder, { recursive: true });
+    config.cachedUsageUtilization = { fetchedAtMs: now, utilization: reply.rate_limits };
+    writeFileSync(path, JSON.stringify(config));
+  }
+  return reply;
+}
+
 let buf = "";
 process.stdin.on("data", (c) => {
   buf += c;
@@ -1208,7 +1236,7 @@ process.stdin.on("data", (c) => {
       else if (control.request?.subtype === "set_model") answerSetModel(requestId, control.request.model);
       else if (control.request?.subtype === "get_usage" && process.env.FAKE_CLAUDE_GET_USAGE) {
         if (process.env.FAKE_USAGE_CALLS) appendFileSync(process.env.FAKE_USAGE_CALLS, `${process.env.FAKE_CLAUDE_GET_USAGE}\n`);
-        out({ type: "control_response", response: { subtype: "success", request_id: requestId, response: JSON.parse(readFileSync(process.env.FAKE_CLAUDE_GET_USAGE, "utf8")) } });
+        out({ type: "control_response", response: { subtype: "success", request_id: requestId, response: usageReply(process.env.FAKE_CLAUDE_GET_USAGE) } });
       }
       else if (control.request?.subtype === "initialize") {
         if (process.env.FAKE_CLAUDE_INIT_REPLY === "error") out({ type: "control_response", response: { subtype: "error", request_id: requestId, error: "unsupported" } });

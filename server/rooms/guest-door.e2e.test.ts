@@ -1175,11 +1175,11 @@ describe("bots in two homes hand work to each other", () => {
     const rando = home.group.memberIds[0]!;
     const jj = roomPeople(home.roomId)[0]!.id;
     const joined = () => home.c.rooms().find((room) => room.roomId === home.roomId)!;
-    const asked = store.appendMessage(home.group.threadId, { role: "user", kind: "text", text: "@Rando check the deploy logs", author: { kind: "person", id: jj, name: "JJ" } });
+    const asked = store.appendMessage(home.group.threadId, { role: "user", kind: "text", text: "@Rando check the deploy logs", roomEntryId: "shared-ask", author: { kind: "person", id: jj, name: "JJ" } });
     turn = { from: { botId: rando }, turnLineId: asked.id };
     store.patchGroup(home.group.id, { busyBotId: rando });
     await until(() => joined().working?.some((bot) => bot.id === rando && bot.asker === `person:${jj}`) === true);
-    expect(joined().working).toEqual([{ id: rando, since: expect.any(Number), asker: `person:${jj}` }]);
+    expect(joined().working).toEqual([{ id: rando, since: expect.any(Number), asker: `person:${jj}`, askId: "shared-ask" }]);
     const from = { botId: rando, name: "Rando", color: "blue" };
     const read = store.appendMessage(home.group.threadId, { role: "bot", kind: "activity", from, tool: { name: "Read C:\\Users\\ada\\secret-plan.md" } });
     await until(() => joined().working?.[0]?.step === "readingFile");

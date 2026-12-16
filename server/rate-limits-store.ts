@@ -10,6 +10,14 @@ import type { RateLimitWindow } from "./contracts.ts";
 export type RateLimitsReport = { windows: RateLimitWindow[]; observedAt: string; singleWindow?: boolean; noteLimit?: { resetsAt: number | null } };
 export type RateLimitsMap = Map<string, RateLimitsReport>;
 
+// Claude live events can omit a window. Only a full reading can establish a one-window plan.
+export function liveRateLimits(event: Pick<RateLimitsReport, "windows" | "singleWindow"> & { provider: string },
+  observedAt: string, current?: RateLimitsReport): RateLimitsReport {
+  const singleWindow = event.singleWindow || (event.provider === "claudeAgent" && current?.singleWindow &&
+    event.windows.every(w => (w.id !== "five_hour" && w.id !== "seven_day") || current.windows.some(old => old.id === w.id)));
+  return { windows: event.windows, observedAt, ...(singleWindow && { singleWindow }) };
+}
+
 export function observedRateLimits(report: RateLimitsReport | undefined): RateLimitsReport | undefined {
   return report?.noteLimit && !report.windows.length ? undefined : report;
 }

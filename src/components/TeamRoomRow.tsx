@@ -1,14 +1,15 @@
 // One renderer for team room lines, on the host and the teammate side.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Languages, MessageSquareReply } from "lucide-react";
 
 import { cn } from "@/lib/cn";
-import { captureTranscriptScroll, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptScroll } from "@/lib/bottom-follow";
+import { captureTranscriptAnchor, captureTranscriptScroll, restoreTranscriptAnchor, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
-import { tailWindowStart, TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
+import { useForwardWindow } from "@/lib/message-pages";
+import { expandWindowStart, focusWindow, followedWindow, resolveTranscriptWindow, shiftForPrepend, tailWindowStart, TRANSCRIPT_TAIL_SIZE, TRANSCRIPT_WINDOW_SIZE } from "@/lib/transcript-window";
 import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
-import { landInTranscript } from "@/lib/focus-message";
+import { flashMessage, landInTranscript } from "@/lib/focus-message";
 import { useI18n } from "@/lib/i18n";
 import { openFile, tapOpen, type FileTap } from "@/lib/open-file";
 import { useRoomFilesState } from "@/lib/room-files-state";
@@ -229,6 +230,10 @@ export function TeamRoomRow({ line, mine, named, newDay = false, settled = false
   );
 }
 
+const RoomRow = memo(TeamRoomRow);
+// Two pages fit in a single measured tail when the window advances.
+const ROOM_JUMP_SIZE = TRANSCRIPT_TAIL_SIZE / 2;
+
 export interface RoomEmpty {
   name: string;
   members: readonly string[];
@@ -238,12 +243,12 @@ export interface RoomEmpty {
 
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
 export function TeamRoomTranscript({ lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, takeHome, onReact, reactionNames, notice, empty, presence, jumpRef }: {
-  lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
+  lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void, onFail?: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
   /** Takes a line home; the server reads its author. */
   takeHome?: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
   /** Set to this transcript's jump, for a line tapped outside it. */
-  jumpRef?: RefObject<((id: string) => void) | null>;
+  jumpRef?: RefObject<((id: string | null) => void) | null>;
 }) {
   const preview = useChatPreview();
   const shownRows = useChatPeekRows();
@@ -274,93 +279,112 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
   const touchY = useRef(0);
   // A finger, wheel or key asking for older lines. It breaks follow only through a scroll that leaves the end.
   const reaching = useRef(false);
-  const beforePage = useRef<TranscriptScroll | null>(null);
   const [compactWindow, setCompactWindow] = useState(preview || phone);
-  const tailSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : base.startsWith("/api/joined/rooms/") ? TRANSCRIPT_TAIL_SIZE : 0;
+  const [target, setTarget] = useState<string | null>(null);
+  const first = lines[0]?.id;
+  const tailSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_TAIL_SIZE;
   const pageSize = compactWindow ? CHAT_PEEK_WINDOW_SIZE : TRANSCRIPT_WINDOW_SIZE;
-  // null keeps the full list open when older pages arrive.
-  const [windowHead, setWindowHead] = useState<string | null>();
-  const locatedHead = windowHead ? lines.findIndex((line) => line.id === windowHead) : -1;
-  const opening = tailSize > 0 && windowHead !== null && locatedHead < 0;
-  const startIndex = opening ? tailWindowStart(lines.length, tailSize) : Math.max(0, locatedHead);
-  if (opening && lines.length) setWindowHead(startIndex > 0 ? lines[startIndex].id : null);
-  if (locatedHead === 0) setWindowHead(null);
+  const full = !compactWindow && !base.startsWith("/api/joined/rooms/") && lines.length <= 2 * TRANSCRIPT_WINDOW_SIZE;
+  const opening = { key: base, first, start: full ? 0 : tailWindowStart(lines.length, tailSize), end: null as number | null };
+  const [range, setWindow] = useState(opening);
+  const beforePage = useRef<TranscriptAnchor | TranscriptScroll | null>(null);
+  const remember = useCallback(() => { beforePage.current = captureTranscriptAnchor(scrollRef.current) ?? captureTranscriptScroll(scrollRef.current); }, []);
+  if (first !== range.first) {
+    const count = range.first ? lines.findIndex(line => line.id === range.first) : -1;
+    setWindow(count > 0 ? { ...shiftForPrepend(range, count, !target, pageSize), first } : opening);
+  } else if ((range.end ?? lines.length) - range.start > 2 * TRANSCRIPT_WINDOW_SIZE) {
+    setWindow(atEnd.current && range.end === null ? followedWindow(range, lines.length) : { ...range, end: range.start + 2 * TRANSCRIPT_WINDOW_SIZE });
+  }
+  const { visible, startIndex, endIndex, laterCount } = resolveTranscriptWindow(lines, range.start, tailSize, range.end);
+  const shownLines = peekRows(visible, shownRows);
   useLayoutEffect(() => {
     if (preview || phone || !compactWindow) return;
-    if (!atEnd.current) beforePage.current = captureTranscriptScroll(scrollRef.current);
+    if (!atEnd.current) remember();
     setCompactWindow(false);
-    setWindowHead(atEnd.current ? undefined : null);
-  }, [preview, phone, compactWindow]);
-  const shownLines = peekRows(lines.slice(startIndex), shownRows);
-  const earlierLines = startIndex > 0 ? lines : null;
-  const loadPage = useCallback(() => {
-    if (earlierLines) {
-      beforePage.current = captureTranscriptScroll(scrollRef.current);
-      setWindowHead(startIndex > pageSize ? earlierLines[startIndex - pageSize].id : null);
-      return;
-    }
-    if (!preview) loadOlder?.(() => { beforePage.current = captureTranscriptScroll(scrollRef.current); });
-  }, [loadOlder, preview, startIndex, earlierLines, pageSize]);
+    setWindow(current => ({ ...current, start: base.startsWith("/api/joined/rooms/") || lines.length > 2 * TRANSCRIPT_WINDOW_SIZE
+      ? Math.min(current.start, tailWindowStart(lines.length, TRANSCRIPT_TAIL_SIZE)) : 0 }));
+  }, [preview, phone, compactWindow, base, lines.length, remember]);
+  const loadPage = useCallback((size = pageSize) => {
+    if (startIndex > 0) {
+      remember();
+      setWindow(current => ({ ...current, start: expandWindowStart(startIndex, size) }));
+    } else if (!preview && hasMore) loadOlder?.(remember);
+  }, [loadOlder, hasMore, preview, startIndex, pageSize, remember]);
   const fill = useCallback(() => {
     const el = scrollRef.current;
-    if (!peekSettled) return;
-    if (startIndex > 0 && el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight < 48) {
-      beforePage.current = captureTranscriptScroll(el);
-      setWindowHead(lines[Math.max(0, startIndex - (lines.length - startIndex))].id);
-      return;
+    if (peekSettled && !target && el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight < 48) {
+      loadPage(Math.min(pageSize, endIndex - startIndex));
     }
-    if ((startIndex > 0 || !preview && hasMore) && el && el.clientHeight > 0 && el.scrollHeight - el.clientHeight < 48) loadPage();
-  }, [hasMore, loadPage, peekSettled, preview, startIndex, lines]);
-  useLayoutEffect(() => {
-    if (beforePage.current && scrollRef.current) restoreTranscriptScroll(scrollRef.current, beforePage.current);
-    beforePage.current = null;
-  }, [lines, windowHead]);
-  useLayoutEffect(() => {
-    const el = scrollRef.current;
-    if (!el || !atEnd.current) return;
-    el.scrollTop = el.scrollHeight;
-    previousTop.current = el.scrollTop;
-  }, [windowHead, compactWindow]);
-  const last = lines.at(-1);
-  const lastId = last?.id;
-  const lastMine = last ? mine(last) : false;
-  const jump = (id: string) => {
-    const show = () => {
-      const row = [...(logRef.current?.querySelectorAll<HTMLElement>("[data-mid]") ?? [])].find((el) => el.dataset.mid === id);
-      if (!row?.parentElement || !scrollRef.current) return;
-      landInTranscript(scrollRef.current, row.parentElement, row);
-      row.focus({ preventScroll: true });
-    };
-    const index = lines.findIndex((line) => line.id === id);
-    if (index >= 0 && index < startIndex) {
-      atEnd.current = false;
-      setWindowHead(lines[Math.max(0, index - 10)].id);
-      requestAnimationFrame(show);
-    } else show();
-  };
-  useLayoutEffect(() => {
-    if (jumpRef) jumpRef.current = jump;
+  }, [loadPage, peekSettled, pageSize, startIndex, endIndex, target]);
+  const advance = useForwardWindow({
+    key: base, window: range, shown: media, startIndex, endIndex, scrollRef, previousScrollTop: previousTop,
+    setWindow, size: ROOM_JUMP_SIZE, pauseFollow: () => { atEnd.current = false; },
   });
   useLayoutEffect(() => {
     const el = scrollRef.current;
-    if (el && (atEnd.current || lastMine)) {
-      atEnd.current = true;
-      setBehind(false);
+    if (el && beforePage.current) {
+      if ("id" in beforePage.current) restoreTranscriptAnchor(el, beforePage.current);
+      else restoreTranscriptScroll(el, beforePage.current);
+      previousTop.current = el.scrollTop;
+    }
+    beforePage.current = null;
+  }, [lines, range]);
+  const last = lines.at(-1);
+  const lastId = last?.id;
+  const lastMine = last ? mine(last) : false;
+  const landing = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => landing.current?.(), []);
+  const jump = useCallback((id: string) => setTarget(id), []);
+  const jumpToLatest = () => {
+    landing.current?.();
+    landing.current = undefined;
+    setTarget(null);
+    atEnd.current = true;
+    setBehind(false);
+    setWindow({ ...opening, start: tailWindowStart(lines.length, tailSize) });
+  };
+  useLayoutEffect(() => {
+    if (jumpRef) jumpRef.current = id => id === null ? jumpToLatest() : jump(id);
+  });
+  useLayoutEffect(() => {
+    if (lastMine && (target || !atEnd.current)) jumpToLatest();
+  }, [lastId, lastMine]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && atEnd.current) {
       el.scrollTop = el.scrollHeight;
       previousTop.current = el.scrollTop;
       previousSize.current = { height: el.scrollHeight, viewport: el.clientHeight };
     }
-  }, [lastId, lastMine]);
+  }, [range.start, range.end, lastId, compactWindow, behind]);
+  const index = target ? lines.findIndex(line => line.id === target) : -1;
+  useLayoutEffect(() => {
+    if (!target || index >= 0) return;
+    const stop = () => setTarget(current => current === target ? null : current);
+    if (hasMore && loadOlder) loadOlder(remember, stop);
+    else stop();
+  }, [target, index, hasMore, loadOlder, remember]);
+  useLayoutEffect(() => {
+    if (!target || index < 0) return;
+    atEnd.current = false;
+    setBehind(true);
+    const next = focusWindow(range, lines.length, index, ROOM_JUMP_SIZE);
+    if (next !== range) {
+      setWindow({ ...range, ...next });
+      return;
+    }
+    const row = [...(logRef.current?.querySelectorAll<HTMLElement>("[data-mid]") ?? [])].find(el => el.dataset.mid === target);
+    if (!row?.parentElement || !scrollRef.current) return;
+    landing.current?.();
+    const unland = landInTranscript(scrollRef.current, row.parentElement, row);
+    const unflash = flashMessage(row);
+    landing.current = () => { unland(); unflash(); };
+    previousTop.current = scrollRef.current.scrollTop;
+    row.focus({ preventScroll: true });
+    setTarget(null);
+  }, [target, index, range, lines.length, shownRows]);
   useEffect(fill, [fill, lines]);
   useLayoutEffect(() => { if (startIndex > 0) fill(); }, [fill, startIndex]);
-  const jumpToLatest = () => {
-    const el = scrollRef.current;
-    if (!el) return;
-    atEnd.current = true;
-    setBehind(false);
-    el.scrollTop = el.scrollHeight;
-    previousTop.current = el.scrollTop;
-  };
   // Layout scrolls must not disarm follow before pictures finish growing.
   useEffect(() => {
     const el = scrollRef.current;
@@ -398,11 +422,17 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
         ref={scrollRef}
         data-team-room-transcript
         data-orbit-transcript
-        data-compact-transcript={compactWindow && atEnd.current || undefined}
+        data-compact-transcript={compactWindow && atEnd.current || behind && visible.length <= TRANSCRIPT_TAIL_SIZE || undefined}
         className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", arcadeBanner && "isolate")}
-        onWheel={(event) => { reaching.current = event.deltaY < 0 && event.currentTarget.scrollHeight > event.currentTarget.clientHeight; }}
+        onWheel={(event) => {
+          if (target) setTarget(null);
+          reaching.current = event.deltaY < 0 && event.currentTarget.scrollHeight > event.currentTarget.clientHeight;
+          if (reaching.current && !event.currentTarget.scrollTop) loadPage();
+          if (laterCount) advance(event.deltaY > 0);
+        }}
         onTouchStart={(event) => { touchY.current = event.touches[0]?.clientY ?? 0; reaching.current = false; }}
         onTouchMove={(event) => {
+          if (target) setTarget(null);
           const y = event.touches[0]?.clientY ?? touchY.current;
           if (y > touchY.current) reaching.current = true;
           touchY.current = y;
@@ -410,6 +440,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
         onTouchEnd={() => { reaching.current = false; }}
         onTouchCancel={() => { reaching.current = false; }}
         onKeyDown={(event) => {
+          if (target && ["ArrowUp", "PageUp", "Home", "ArrowDown", "PageDown", "End"].includes(event.key)) setTarget(null);
           if (event.target === event.currentTarget && ["ArrowUp", "PageUp", "Home"].includes(event.key)) reaching.current = event.currentTarget.scrollHeight > event.currentTarget.clientHeight;
         }}
         tabIndex={0}
@@ -419,14 +450,17 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
         }}
         onScroll={(e) => {
           const el = e.currentTarget;
+          const up = el.scrollTop < previousTop.current;
+          if (target && el.scrollTop !== previousTop.current) setTarget(null);
+          if (laterCount) advance(el.scrollTop > previousTop.current);
           const size = { height: el.scrollHeight, viewport: el.clientHeight };
           if (reaching.current ? el.scrollHeight - el.scrollTop - el.clientHeight > 0 : el.scrollTop < previousTop.current && size.height === previousSize.current.height && size.viewport === previousSize.current.viewport) atEnd.current = false;
           reaching.current = false;
-          if (shouldResumeBottomFollow({ following: atEnd.current, previousScrollTop: previousTop.current, scrollTop: el.scrollTop, distanceFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight })) atEnd.current = true;
+          if (!laterCount && shouldResumeBottomFollow({ following: atEnd.current, previousScrollTop: previousTop.current, scrollTop: el.scrollTop, distanceFromBottom: el.scrollHeight - el.scrollTop - el.clientHeight })) atEnd.current = true;
           previousTop.current = el.scrollTop;
           previousSize.current = size;
           setBehind(!atEnd.current);
-          if (el.scrollTop < 80) loadPage();
+          if (!target && el.scrollTop < 80 && (!laterCount || !landing.current || up)) loadPage();
         }}
       >
         <div ref={logRef} data-swipe-list role="log" aria-live="polite" aria-label={label} className={cn("flex w-full flex-col gap-3 px-5 pb-4", CHAT_COLUMN_CLASS)}>
@@ -444,15 +478,15 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
             const named = !own && (!before || before.author.id !== line.author.id || before.author.kind !== line.author.kind);
             const owner = ownerName(line.author, people);
             const authorName = owner ? t("teamRoom.botOwner", { name: line.author.name, owner }) : line.author.kind === "host" ? hostName : people.find((person) => person.id === line.author.id)?.name;
-            const visible = { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
+            const visible = !line.files.length ? line : { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
             const quote = line.replyToId ? byId.get(line.replyToId) : undefined;
             const newDay = !before || new Date(before.at).toDateString() !== new Date(line.at).toDateString();
-            return <TeamRoomRow key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            return <RoomRow key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
           })}
           {presence}
         </div>
       </div>
-      {behind && <JumpToLatest bottom={8} onJump={jumpToLatest} />}
+      {(behind || laterCount > 0) && <JumpToLatest bottom={8} onJump={jumpToLatest} />}
       </div>
     </MediaViewerProvider>
   );

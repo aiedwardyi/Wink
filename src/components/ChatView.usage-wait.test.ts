@@ -109,3 +109,15 @@ it("fades the wait card in as it arrives", async () => {
     expect(view.host.querySelector("[data-usage-wait]")!.parentElement!.classList.contains("animate-fade-in")).toBe(true);
   } finally { await view.close(); }
 });
+
+it.each(["en", "ko"] as const)("keeps scans cancellable and shows only the account line after dispatch (%s)", async locale => {
+  const view = await mount(locale, { ...base, state: "dispatching", scanning: true });
+  try {
+    expect(actions(view.host)).toHaveLength(1);
+    for (const state of ["dispatching", "finished"] as const) {
+      await view.render({ ...base, state, account: "Claude 2" });
+      expect(view.host.textContent).toBe(locale === "en" ? "Continuing with the Claude 2 account." : "Claude 2 계정으로 이어갈게요.");
+      expect(view.host.querySelector("button, svg")).toBeNull();
+    }
+  } finally { await view.close(); }
+});

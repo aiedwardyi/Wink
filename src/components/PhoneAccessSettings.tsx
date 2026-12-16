@@ -1,14 +1,16 @@
 import { Fragment, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronDown, Copy } from "lucide-react";
+import { ChevronDown, Globe, Smartphone, Tablet } from "lucide-react";
 import { QRCodeSVG } from "qrcode.react";
 
 import { localeTag, useI18n, type MessageKey } from "@/lib/i18n";
 import { googleSignInError } from "@/lib/google-signin-error";
+import { revealOnOpen } from "@/lib/reveal-on-open";
 import { cn } from "@/lib/cn";
 import { needsGoogleSignIn, phoneAccessSignInAccount, type GoogleAccountStatus } from "@/lib/phone-access-sign-in";
 import { api } from "@/state/store";
+import { AddDevice, ReachCard } from "./AddDevice";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { DeviceRow, DevicesSection, PendingRow } from "./DeviceRows";
+import { DeviceRow, DevicesSection, PendingRow, ROW_ICON, YourDevices } from "./DeviceRows";
 import { Fold } from "./Fold";
 import { RoomCode } from "./RoomCode";
 import { ROW_BUTTON } from "./SettingsPrimitives";
@@ -44,7 +46,7 @@ interface Phone {
 
 const STATUS_POLL_MS = 3_000;
 // The sign-in page lists only PCs on its own relay base.
-const FRONT_DOOR = "app.getwink.dev";
+export const FRONT_DOOR = "app.getwink.dev";
 
 const PROBLEM = {
   superseded: "settings.phoneAccess.problem.superseded",
@@ -61,9 +63,9 @@ const REFUSED = new Map<string, MessageKey>([
 ]);
 
 const cnSwitch = (on: boolean) =>
-  `relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? "bg-accent" : "bg-control"}`;
+  `relative h-7 w-[52px] shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? "bg-accent" : "bg-control"}`;
 const cnKnob = (on: boolean) =>
-  `absolute top-[3px] h-[18px] w-[18px] rounded-full bg-white transition-all ${on ? "left-[21px]" : "left-[3px]"}`;
+  `absolute top-[3px] h-[22px] w-[22px] rounded-full bg-white transition-all ${on ? "left-[27px]" : "left-[3px]"}`;
 const button = "rounded-lg bg-control px-3 py-2 text-[13px] text-ink hover:bg-raised-hover disabled:cursor-not-allowed disabled:opacity-50";
 const input = "min-w-0 flex-1 rounded-lg border border-hairline bg-inset px-3 py-2 font-mono text-[13px] text-ink outline-none focus:border-accent";
 const note = "mt-2 break-words text-[12px] leading-relaxed text-ink-secondary";
@@ -72,6 +74,8 @@ const note = "mt-2 break-words text-[12px] leading-relaxed text-ink-secondary";
 const onFrontDoor = (relay: RelayStatus | null) => (relay?.host ? relay.host.endsWith(`.${FRONT_DOOR}`) : !relay?.base || relay.base === FRONT_DOOR);
 // PUT answers 200 enabled for a PC with no ticket (enrolling) or a dead one (rejected): that PC is not on.
 const live = (relay: RelayStatus) => relay.enabled && !relay.problem && ["connected", "certifying", "reconnecting"].includes(relay.state);
+// The sign-in page names a device by what it runs on, so any other name is a browser on a computer.
+const phoneIcon = (name: string) => (/ipad|tablet/i.test(name) ? Tablet : /phone|android/i.test(name) ? Smartphone : Globe);
 type Saved = { status: RelayStatus | null; google: GoogleAccountStatus | null; phones: Phone[] | null };
 const KEY = "omb-phone-relay";
 let last: Saved | null = null;
@@ -157,6 +161,7 @@ type PhoneAccessProps = {
   onPairable?: (ready: boolean) => void;
   onNoRelay: () => void;
   onSignIn?: (open: (() => void) | null) => void;
+  onOpenCode?: (code: string | null) => void;
   onPc?: string | null;
   mobilePc?: { name: string; pc: string };
   codeRow?: ReactNode;
@@ -164,10 +169,11 @@ type PhoneAccessProps = {
 };
 
 /** Only this PC can change relay settings. A phone waits for fresh access before showing any saved details. */
-export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, onPc = null, mobilePc, codeRow, pcs }: PhoneAccessProps) {
+export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, onNoRelay, onSignIn, onOpenCode, onPc = null, mobilePc, codeRow, pcs }: PhoneAccessProps) {
   const { t, locale } = useI18n();
   const mac = window.ogb?.platform === "darwin";
   const unavailableKey = mac ? "settings.devices.reachUnavailableMac" : "settings.devices.reachUnavailable";
+  const reach = t(mac ? "settings.devices.reachMac" : "settings.devices.reach");
   const mobile = mobilePc !== undefined;
   const [status, setStatus] = useState<RelayStatus | null>(() => mobile ? null : saved().status);
   const [refused, setRefused] = useState<"denied" | "error" | null>(null);
@@ -183,6 +189,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const [copied, setCopied] = useState(false);
   const [lookup, setLookup] = useState<{ host: string; code: string | null } | null>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
+  const addRow = useRef<HTMLDivElement>(null);
+  const flipped = useRef(false);
   const [signingIn, setSigningIn] = useState(false);
   const signInAttempt = useRef(0);
   const opening = useRef<((relay: RelayStatus | null) => void) | null>(null);
@@ -195,6 +203,14 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       return body;
     }, () => null),
     [request],
+  );
+
+  const loadPhones = useCallback(
+    () => request("/api/phone/devices").then((body: { phones: Phone[] }) => {
+      if (!mobile) keep({ phones: body.phones });
+      return body.phones;
+    }),
+    [request, mobile],
   );
 
   useEffect(() => {
@@ -254,18 +270,17 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       return;
     }
     let live = true;
-    const load = () => void request("/api/phone/devices").then((body: { phones: Phone[] }) => {
-      if (!live) return;
-      if (!mobile) keep({ phones: body.phones });
-      setPhones(body.phones);
-    }, () => {});
+    const load = () => void loadPhones().then((list) => {
+      if (live) setPhones(list);
+      // The PC page holds its code back until this answers: no answer must not hide the code.
+    }, () => { if (live && !mobile) setPhones((list) => list ?? []); });
     load();
     const timer = window.setInterval(load, STATUS_POLL_MS);
     return () => {
       live = false;
       window.clearInterval(timer);
     };
-  }, [enabled, refresh, request, mobile]);
+  }, [enabled, refresh, loadPhones, mobile]);
 
   // While a retry is scheduled: tick its countdown.
   const retrying = status?.state === "reconnecting" && status.nextRetryAt !== null;
@@ -291,11 +306,17 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     }
   };
 
+  // The phones come with the switch: the code must not flash by on a PC that had devices before.
+  const switched = async (next: RelayStatus) => {
+    flipped.current = next.enabled;
+    if (next.enabled) await loadPhones().then(setPhones, () => {});
+    setStatus(next);
+    return next;
+  };
   const save = (on: boolean) =>
     run(
       async () => {
-        const next: RelayStatus = await request("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: on }) });
-        setStatus(next);
+        const next = await switched(await request("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: on }) }));
         trackSetting("phoneAccess", on ? "off" : "on", on ? "on" : "off");
         return next;
       },
@@ -324,11 +345,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     );
   const joinWithGoogle = () =>
     run(
-      async () => {
-        const next: RelayStatus = await request("/api/phone-relay/google-enroll", { method: "POST" });
-        setStatus(next);
-        return next;
-      },
+      async () => switched(await request("/api/phone-relay/google-enroll", { method: "POST" })),
       (cause) => {
         onNoRelay();
         return t(cause instanceof Error && cause.message === "relay-full" ? "settings.devices.reachFull" : unavailableKey);
@@ -426,42 +443,37 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     </form>
   );
 
-  // Without a relay a sign-in cannot turn this on: the switch opens the other ways instead.
+  // Without a relay a sign-in cannot turn this on: the row offers Tailscale instead.
   const signedOut = known && (configured || joinable) && needsGoogleSignIn(google);
   const unavailable = known && ((refused && !status) || status?.available === false || (!configured && status?.available !== true));
-  const toggle = (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={enabled}
-      aria-label={t("settings.devices.reach")}
-      disabled={busy || onPc !== null || (!enabled && unavailable)}
-      onClick={() => {
-        if (enabled) return void save(false);
-        // No relay: no one sent a setup code, so go to the other ways to connect.
-        if (!configured && !joinable) return void onNoRelay();
-        setAsking(true);
-      }}
-      className={cnSwitch(enabled)}
-    >
-      <span className={cnKnob(enabled)} />
-    </button>
-  );
-  // Already on: keep the switch so turning it off never needs a sign-in.
+  const blocked = !enabled && (unavailable || (known && !configured && !joinable));
   const asksSignIn = !enabled && !unavailable && signedOut && Boolean(window.ogb?.googleAccount);
   useEffect(() => onSignIn?.(asksSignIn ? () => setAsking("code") : null), [asksSignIn, onSignIn]);
-  const control = !known
-    ? <span data-switch-pending="" aria-hidden="true" className="h-6 w-11 shrink-0 animate-pulse rounded-full bg-control motion-reduce:animate-none" />
-    : asksSignIn ? (
-      <button type="button" onClick={() => setAsking(true)} className={ROW_BUTTON}>
-        {t("settings.devices.signIn")}
-      </button>
-    ) : onPc !== null && !status ? null : toggle;
-  const sub = onPc ?? (enabled ? google?.email : unavailable || (known && !configured && !joinable) ? t(unavailableKey) : signedOut ? t(signingIn ? "settings.sync.waitingGoogle" : "settings.devices.reachSignIn") : google?.email);
+  // Only a switch that can do something is a switch.
+  const control = onPc !== null
+    ? status && <span className="shrink-0 text-[13px] text-ink-secondary">{t(enabled ? "settings.devices.on" : "settings.phoneAccess.state.off")}</span>
+    : !known ? <span data-switch-pending="" aria-hidden="true" className={cn(cnSwitch(false), "animate-pulse motion-reduce:animate-none")} />
+      : blocked ? <button type="button" onClick={onNoRelay} className={ROW_BUTTON}>{t("settings.devices.setUpTailscale")}</button> : (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={enabled}
+          aria-label={reach}
+          disabled={busy}
+          onClick={() => (enabled ? void save(false) : setAsking(true))}
+          className={cn(cnSwitch(enabled), signingIn && "animate-pulse motion-reduce:animate-none")}
+        >
+          <span className={cnKnob(enabled)} />
+        </button>
+      );
 
   const tag = localeTag(locale);
   const day = (ms: number) => new Date(ms).toLocaleDateString(tag, { month: "short", day: "numeric" });
   const moment = (ms: number) => new Date(ms).toLocaleString(tag, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const lastUsed = (ms: number) => {
+    const days = Math.max(0, Math.round((new Date().setHours(0, 0, 0, 0) - new Date(ms).setHours(0, 0, 0, 0)) / 86_400_000));
+    return t("settings.devices.lastUsed", { when: days < 7 ? new Intl.RelativeTimeFormat(tag, { numeric: "auto" }).format(-days, "day") : day(ms) });
+  };
   const retryIn = status?.nextRetryAt ? Math.max(1, Math.ceil((status.nextRetryAt - now) / 1000)) : null;
   const state = status?.state ?? "off";
   const stateText =
@@ -479,6 +491,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const codeShown = connected && door;
   const codeHost = codeShown ? status?.host : null;
   const openCode = lookup && lookup.host === codeHost ? lookup.code : null;
+  useEffect(() => onOpenCode?.(openCode), [openCode, onOpenCode]);
   useEffect(() => {
     if (!codeHost) return;
     let live = true;
@@ -494,8 +507,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   // Off with an error: the relay client failed to load or start.
   const failed = enabled && state === "off" && status?.lastError !== null;
   const qr = link && (
-    <div data-relay-qr data-url={link} className={mobile ? "rounded-lg bg-white p-3" : "shrink-0 rounded-lg bg-white p-2 max-[379px]:[&>svg]:size-[88px]"} aria-label={t("settings.devices.openAnywhere")}>
-      <QRCodeSVG value={link} size={mobile ? 168 : 104} level="M" bgColor="#ffffff" fgColor="#111111" />
+    <div data-relay-qr data-url={link} className={cn("shrink-0 rounded-lg bg-white p-3", !mobile && "ring-1 ring-hairline/70")} aria-label={t("settings.devices.openAnywhere")}>
+      <QRCodeSVG value={link} size={mobile ? 168 : 144} level="M" bgColor="#ffffff" fgColor="#111111" />
     </div>
   );
 
@@ -506,7 +519,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     }
     if (!pairable || !status?.host) {
       const help = !status ? t("errors.request") : unavailable || !configured ? t(unavailableKey) : onPc;
-      return <DeviceRow name={t("settings.devices.reach")} sub={help ?? undefined} />;
+      return <DeviceRow name={reach} sub={help ?? undefined} />;
     }
     return (
       <Fragment key={status.host}>
@@ -516,79 +529,79 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     );
   };
 
+  const notes = <>
+    {mobile && enabled && !connected ? <p data-phone-access-state={state} className={note}>{stateText}</p> : null}
+    {enabled && !status?.problem && status?.lastError ? (
+      <p data-phone-access-error className={note}>
+        {connected ? t("settings.phoneAccess.renewalError", { message: status.lastError }) : status.lastError}
+      </p>
+    ) : null}
+    {enabled && status?.problem ? (
+      <div role="alert" className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] leading-relaxed text-danger">
+        {t(PROBLEM[status.problem])}
+      </div>
+    ) : null}
+    {!mobile && failed ? codeForm(code, setCode, () => void setUp()) : null}
+    {!mobile && needsInvite ? codeForm(invite, setInvite, () => void join()) : null}
+    {error && !asking ? <p role="alert" className="mt-2 text-[12.5px] text-danger">{error}</p> : null}
+  </>;
+  const noted = failed || needsInvite || (enabled && Boolean(status?.problem || status?.lastError)) || (error !== null && !asking);
+  const sub = onPc ?? (enabled && !connected ? <span data-phone-access-state={state}>{failed ? t("settings.phoneAccess.state.rejected") : stateText}</span>
+    : blocked ? t(unavailableKey)
+      : signingIn ? t("settings.sync.waitingGoogle")
+        : busy && !enabled ? t("settings.phoneAccess.state.connecting")
+          : signedOut && !enabled ? t("settings.devices.reachSignIn") : google?.email);
+  const settled = enabled && Boolean(phones?.length);
+  // The code is up or on its way.
+  const ready = connected || (status !== null && live(status));
+  const line = settled || (enabled ? !ready : blocked || onPc !== null) ? null : t(enabled || !known ? "settings.devices.addHelp" : "settings.devices.turnOnHelp");
+  const phoneRows = !phones ? <PendingRow sub /> : phones.map((phone) => {
+    const twin = phones.some((other) => other.id !== phone.id && other.name === phone.name);
+    const Icon = phoneIcon(phone.name);
+    return (
+      <DeviceRow
+        key={phone.id}
+        icon={mobile ? undefined : <Icon className={ROW_ICON} />}
+        name={phone.name}
+        sub={twin ? t("settings.phoneAccess.phoneMeta", { paired: moment(phone.createdAt), seen: moment(phone.lastSeenAt) }) : lastUsed(phone.lastSeenAt)}
+        control={
+          <button type="button" disabled={busy} onClick={() => mobile ? setRemoving(phone) : void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: twin ? `${phone.name} (${moment(phone.createdAt)})` : phone.name })} className={ROW_BUTTON}>
+            {t("settings.phoneAccess.remove")}
+          </button>
+        }
+      />
+    );
+  });
+
   return (
     <>
-      <DevicesSection
-        title={mobilePc ? t("settings.devices.connectedTo", mobilePc) : t(mac ? "settings.devices.thisMac" : "settings.devices.thisPc")}
-        data-this-pc=""
-        after={<>
-          {enabled && !connected ? <p data-phone-access-state={state} className={note}>{stateText}</p> : null}
-          {enabled && !status?.problem && status?.lastError ? (
-            <p data-phone-access-error className={note}>
-              {connected ? t("settings.phoneAccess.renewalError", { message: status.lastError }) : status.lastError}
-            </p>
-          ) : null}
-          {enabled && status?.problem ? (
-            <div role="alert" className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] leading-relaxed text-danger">
-              {t(PROBLEM[status.problem])}
-            </div>
-          ) : null}
-          {!mobile && failed ? codeForm(code, setCode, () => void setUp()) : null}
-          {!mobile && needsInvite ? codeForm(invite, setInvite, () => void join()) : null}
-          {error && !asking ? <p role="alert" className="mt-2 text-[12.5px] text-danger">{error}</p> : null}
-        </>}
-      >
-        {mobilePc ? mobileRows(mobilePc) : <>
-        <DeviceRow name={t("settings.devices.reach")} sub={sub} control={control} />
-        {connected && link ? (
-          <div data-account-row="" className="min-w-0 border-hairline/70 [&+&]:border-t">
-            <div className="flex items-start gap-4">
-              {qr}
-              <div className="min-w-0 flex-1">
-                <div className="text-[13px] font-medium leading-[18px] text-ink">{t("settings.devices.openAnywhere")}</div>
-                <div className="mt-1.5 flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-                  <span data-relay-link="" className="min-w-0 truncate text-[13px] text-ink">{shown}</span>
-                  <button type="button" onClick={() => void copy()} className={cn(ROW_BUTTON, "gap-1.5")}>
-                    {copied ? <Check size={13} className="text-success" /> : <Copy size={13} />}
-                    {copied ? t("settings.phoneLink.copied") : t("settings.phoneLink.copy")}
-                  </button>
-                </div>
-                <div className="mt-1.5 break-keep text-[11px] leading-[1.35] text-ink-secondary">{t("settings.devices.openAnywhereHelp")}</div>
-                {codeShown && openCode ? (
-                  <div data-open-code="" className="mt-2.5">
-                    <RoomCode code={openCode} short={openCode} label={t("settings.devices.openCode")} hint={t("settings.devices.openCodeHint", { site: FRONT_DOOR })} />
-                  </div>
-                ) : null}
-              </div>
-            </div>
-          </div>
+      {mobilePc ? <>
+        <DevicesSection title={t("settings.devices.connectedTo", mobilePc)} data-this-pc="" after={notes}>{mobileRows(mobilePc)}</DevicesSection>
+        {pcs}
+        {enabled ? (
+          <DevicesSection title={t("settings.devices.signedInTo", mobilePc)} data-signed-in="">
+            {phones?.length === 0 ? <DeviceRow name={t("settings.devices.noneSignedIn")} /> : phoneRows}
+          </DevicesSection>
         ) : null}
-        {codeRow}
-        </>}
-      </DevicesSection>
-
-      {pcs}
-
-      {enabled ? (
-        <DevicesSection title={mobilePc ? t("settings.devices.signedInTo", mobilePc) : t("settings.devices.signedInHere")} data-signed-in="">
-          {!phones ? <PendingRow sub /> : phones.length ? phones.map((phone) => {
-            const twin = phones.some((other) => other.id !== phone.id && other.name === phone.name);
-            const when = twin ? moment : day;
-            return (
-              <DeviceRow
-                key={phone.id}
-                name={phone.name}
-                sub={t("settings.phoneAccess.phoneMeta", { paired: when(phone.createdAt), seen: when(phone.lastSeenAt) })}
-                control={
-                  <button type="button" disabled={busy} onClick={() => mobile ? setRemoving(phone) : void remove(phone)} aria-label={t("settings.phoneAccess.removeAria", { name: twin ? `${phone.name} (${moment(phone.createdAt)})` : phone.name })} className={ROW_BUTTON}>
-                    {t("settings.phoneAccess.remove")}
-                  </button>
-                }
-              />
-            );
-          }) : <DeviceRow name={t("settings.devices.noneSignedIn")} />}
-        </DevicesSection>
-      ) : null}
+      </> : <>
+        <ReachCard line={line} name={reach} sub={sub} control={control}><Fold open={noted} keep>{notes}</Fold></ReachCard>
+        <YourDevices alone={!enabled}>
+          <Fold open={enabled && phones?.length !== 0} keep><div className="border-t border-hairline/70">{phoneRows}</div></Fold>
+          <Fold open={enabled} keep onOpened={() => flipped.current && !settled && revealOnOpen(addRow.current)}>
+            <AddDevice
+              row={addRow}
+              // Which shape the row takes hangs on the phones: wait for them, so the code never flashes by.
+              qr={connected && phones ? qr : null}
+              ready={ready && phones !== null}
+              settled={settled}
+              email={google?.email}
+              site={shown}
+              copy={() => void copy()}
+              copied={copied}
+            />
+          </Fold>
+        </YourDevices>
+      </>}
 
       {mobilePc && enabled && removing && (
         <ConfirmDialog title={<span className="wrap-anywhere">{t("settings.devices.removePhone", { device: removing.name, name: mobilePc.name })}</span>}

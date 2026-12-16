@@ -356,3 +356,93 @@ describe("room transcript reads like a 1:1 chat", () => {
     expect(host.querySelector("[data-jump-latest]")).toBeNull();
   });
 });
+
+describe("room activity jumps", () => {
+  const line = (n: number, mine = false): RoomLine => ({
+    id: "r" + n, at: n, author: mine ? { kind: "host", name: "Lee", id: "host" } : { kind: "bot", name: "Nova", id: "nova" },
+    files: [], text: "Line " + n,
+  });
+  const room = async (joined: boolean, count: number) => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const host = document.body.appendChild(document.createElement("div"));
+    root = createRoot(host);
+    const jumpRef = { current: null as ((id: string | null) => void) | null };
+    const loadOlder = vi.fn<(before: () => void, fail?: () => void) => void>();
+    const lines = Array.from({ length: count }, (_, n) => line(n + 1));
+    const render = () => act(async () => root!.render(createElement(I18nProvider, null, createElement(TeamRoomTranscript, {
+      lines: lines.slice(), mine: row => row.author.kind === "host", label: "Chat", onReply: vi.fn(), jumpRef, hasMore: true, loadOlder,
+      base: joined ? "/api/joined/rooms/one" : "/api/rooms/one",
+    }))));
+    await render();
+    const pane = host.querySelector<HTMLElement>("[data-team-room-transcript]")!;
+    const rows = () => [...pane.querySelectorAll<HTMLElement>("[data-mid]")].map(row => Number(row.dataset.mid!.slice(1)));
+    Object.defineProperties(pane, {
+      clientHeight: { value: 300 },
+      scrollHeight: { get: () => rows().length * 80 },
+    });
+    const scroll = (top: number) => act(async () => {
+      pane.scrollTop = top;
+      pane.dispatchEvent(new Event("scroll"));
+    });
+    const jump = (id: string) => act(async () => jumpRef.current!(id));
+    return { pane, host, render, lines, jump, loadOlder, rows, scroll };
+  };
+
+  it.each([true, false])("bounds an old jump and advances through every line to the end (joined=%s)", async joined => {
+    const { pane, jump, rows, scroll } = await room(joined, 600);
+    await jump("r1");
+    expect(rows()[0]).toBe(1);
+    expect(rows().length).toBeLessThanOrEqual(240);
+    const seen = new Set(rows());
+    while (rows().at(-1)! < 600) {
+      const end = rows().at(-1)!;
+      await scroll(pane.scrollHeight / 2);
+      await scroll(pane.scrollHeight - pane.clientHeight);
+      expect(rows()[0]).toBeLessThanOrEqual(end);
+      expect(rows().at(-1)).toBeGreaterThan(end);
+      expect(rows().length).toBeLessThanOrEqual(240);
+      for (const id of rows()) seen.add(id);
+    }
+    expect(seen.size).toBe(600);
+    await scroll(0);
+    expect(rows()[0]).toBeLessThan(600 - TRANSCRIPT_TAIL_SIZE);
+  });
+
+  it("marks the full room row outside the contained bubble", async () => {
+    const { pane, jump } = await room(true, 5);
+    await jump("r2");
+    const target = pane.querySelector<HTMLElement>("[data-mid=r2]")!;
+    expect(target.classList.contains("ring-2")).toBe(true);
+    expect(target.classList.contains("px-3")).toBe(true);
+    expect(target.querySelector(".ring-2")).toBeNull();
+  });
+
+  it.each(["latest", "send"])("returns from an old jump to the live tail on %s", async how => {
+    const { host, rows, jump, lines, render } = await room(true, 300);
+    await jump("r1");
+    expect(rows()).not.toContain(300);
+    if (how === "latest") await act(async () => host.querySelector<HTMLElement>("[data-jump-latest]")!.click());
+    else { lines.push(line(301, true)); await render(); }
+    expect(rows().at(-1)).toBe(lines.length);
+    expect(rows().length).toBeLessThanOrEqual(TRANSCRIPT_TAIL_SIZE);
+    expect(host.querySelector("[data-jump-latest]")).toBeNull();
+  });
+
+  it.each(["failure", "scroll", "latest", "send"])("drops a pending jump after %s even if the row later arrives", async how => {
+    const { host, lines, jump, render, scroll, loadOlder } = await room(true, 5);
+    if (how === "latest") {
+      await scroll(150);
+      await scroll(90);
+    }
+    await jump("r0");
+    expect(loadOlder).toHaveBeenCalledOnce();
+    if (how === "failure") await act(async () => loadOlder.mock.calls[0][1]?.());
+    if (how === "scroll") await scroll(95);
+    if (how === "latest") await act(async () => host.querySelector<HTMLElement>("[data-jump-latest]")!.click());
+    if (how === "send") { lines.push(line(6, true)); await render(); }
+    lines.unshift(line(0));
+    await render();
+    expect(document.activeElement?.getAttribute("data-mid")).not.toBe("r0");
+    expect(host.querySelector("[data-mid=r0] .ring-2, [data-mid=r0].ring-2")).toBeNull();
+  });
+});

@@ -114,13 +114,14 @@ export class AccountService {
   readonly signingOut = new Set<string>();
   shownDrain(id: string): AccountDrain | undefined { return this.drains[id] ?? (this.signingOut.has(id) ? { destinationId: id, phase: "logout" } : undefined); }
 
-  setDefault(of: string, accountId: string): Promise<void> {
+  setDefault(of: string, accountId: string, guard?: () => boolean): Promise<void> {
     return this.change(() => {
       this.base(of);
       const account = this.get(accountId);
       if (this.drains[accountId] || (accountId !== of && (account?.of !== of || account.state !== "ready"))) {
         throw new AccountError("This account is unavailable or draining. Sign in again in Settings > Connections", 409, "main-unavailable");
       }
+      if (guard && !guard()) throw new AccountError("Main change is no longer current");
       if (accountId === of && !this.defaultFor(of)) return;
       const defaults = { ...this.state.defaults };
       if (accountId === of) delete defaults[of];

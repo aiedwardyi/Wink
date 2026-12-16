@@ -417,6 +417,7 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   },
   "1.0.341": { tile: "none", reason: "Helper and chat fixes; no feature tile this release." },
   "1.0.342": { tile: "none", reason: "Chat, helper and speed fixes; no feature tile this release." },
+  "1.0.343": { tile: "none", reason: "The shortcuts list and the guide show Alt + right click; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

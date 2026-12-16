@@ -10,8 +10,8 @@ import { openWorkerCount } from "@/lib/worker-status";
 import { COUNT_BADGE } from "./SidebarConversations";
 import { listedFor, useShareWorkers, WORKER_STATUS, workerCounts, type WorkerSource } from "./WorkerRows";
 
-/** What togglePane hears about a chat's workers: listed ones or a group's bot jobs open Workers, else a Workers tab when the terminal is there. */
-export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefined => workers && (workers.jobs || listedFor(workers).length > 0) ? "listed" : workers?.onOpenTerminal ? "tab" : undefined;
+export const paneWorkers = (workers?: WorkerSource) => workers && listedFor(workers).length > 0
+  ? "listed" : workers?.jobs ? "activity" : workers?.onOpenTerminal ? "tab" : undefined;
 
 export function ShowPaneButton({ threadId, map, workers, className, inPane = false }: { threadId: string; map?: "idle" | "live"; workers?: WorkerSource; className?: string; inPane?: boolean }) {
   const { t } = useI18n();

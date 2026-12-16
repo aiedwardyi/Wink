@@ -299,8 +299,8 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       // the composer, so a dead end here locks the room for good.
       const pending = store.messagesFor(threadId).find((message) => message.card?.requestId === requestId);
       const owner = group
-        ? (group.busyBotId ? store.bot(group.busyBotId) : undefined) ??
-          (pending?.from ? store.bot(pending.from.botId) : undefined)
+        ? (pending?.from ? store.bot(pending.from.botId) : undefined) ??
+          (group.busyBotId ? store.bot(group.busyBotId) : undefined)
         : store.botByThread(threadId);
       if (!owner && !pending) return json(res, 404, { error: "nothing is waiting on an answer in this conversation" });
       const instanceId = owner && deps.instanceForBot ? deps.instanceForBot(owner, threadId)?.instanceId ?? "" : owner?.modelSelection.instanceId ?? "";

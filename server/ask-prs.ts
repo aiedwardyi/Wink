@@ -225,14 +225,14 @@ export function createAskPrs(deps: AskPrsDeps) {
       return once(noted, threadId, line, full);
     },
     /** The asks this dispatched turn shows closed. */
-    closing(threadId: string, turnId: string, ids: readonly string[]): void {
-      pending.set(threadId, { turnId, changed: new Map(ids.map((id) => [id, taken.get(threadId)?.get(id)])) });
+    closing(threadId: string, turnId: string, ids: readonly string[], slot = threadId): void {
+      pending.set(slot, { turnId, changed: new Map(ids.map((id) => [id, taken.get(threadId)?.get(id)])) });
     },
     /** Ids to save as done once the turn that showed them ends; none unless it landed. With asks, only those still building and unchanged since take(). */
-    landed(threadId: string, turnId: string, landed: boolean, asks?: readonly TaskAsk[]): string[] {
-      const turn = pending.get(threadId);
+    landed(threadId: string, turnId: string, landed: boolean, asks?: readonly TaskAsk[], slot = threadId): string[] {
+      const turn = pending.get(slot);
       if (turn?.turnId !== turnId) return [];
-      pending.delete(threadId);
+      pending.delete(slot);
       if (!landed) {
         noted.delete(threadId);
         told.delete(threadId);

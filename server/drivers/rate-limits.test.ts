@@ -511,6 +511,15 @@ describe("chatUsageLimit", () => {
   it.each(["You've hit your session limit · resets 3am (Asia/Seoul)", "You've hit your weekly limit · resets Nov 3"])("marks Claude's own limit wording: %s", (message) => {
     expect(chatUsageLimit("claude", { error: "rate_limit", result: message }, windows, true, now)?.usageLimit).toEqual({ resetsAt: reset });
   });
+  it("keeps typed Codex model caps distinct from account limits", () => {
+    expect(chatUsageLimit("codex", { type: "usageLimitExceeded", message: "You've hit your GPT-6.3 limit" }, windows, true, now)?.usageLimit)
+      .toEqual({ resetsAt: null, model: true });
+  });
+  it("never borrows a shared window reset for a named model cap", () => {
+    const message = "You've reached your Opus limit";
+    expect(chatUsageLimit("claude", message, windows, true, now)?.usageLimit).toEqual({ resetsAt: null, model: true });
+    expect(chatUsageLimit("claude", { message, resetsAt: reset - 1000 }, windows, true, now)?.usageLimit).toEqual({ resetsAt: reset - 1000, model: true });
+  });
   it("keeps an unknown reset null instead of inventing a delay", () => {
     expect(chatUsageLimit("claude", "You've hit your limit", [], true, now)?.usageLimit).toEqual({ resetsAt: null });
   });

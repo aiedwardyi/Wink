@@ -80,7 +80,7 @@ describe("summary grace dispatch", () => {
     const turnStarted = vi.fn();
     new Function("scope", `with (scope) { ${claim} }`)({
       store: { messagesFor: () => [], setActivity: () => {} },
-      bot: { id: "bot" }, threadId: "room", dispatchedThreads: new Map(), releaseTurnStart: undefined,
+      bot: { id: "bot" }, threadId: "room", slot: "room", member: undefined, dispatchedThreads: new Map(), releaseTurnStart: undefined,
       keepGoing: { turnStarted }, hop, cardContinuation, lane: false, turnKey: "bot",
       takeStartingHold: () => () => {},
     });
@@ -201,7 +201,7 @@ describe("summary grace dispatch", () => {
       const model = "claude-opus-5-5";
       const scope = {
         currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
-        accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
+        accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, continuation: undefined, registry: { get: () => undefined },
         providerReload: { started: () => {
           if (fold === "dispatch") enqueue();
           if (event === "setup note" || event === "held setup note") store.appendMessage("thread", { role: "bot", kind: "note", text: "[pane build] setup finished" });
@@ -368,7 +368,7 @@ describe("summary grace dispatch", () => {
     const seed: { cursor: unknown; compactionId: string | null; nativeReplay?: true } = { cursor: undefined, compactionId: null, nativeReplay: true };
     const scope = {
       currentTurnEpoch: () => epoch, epoch: 1, lane: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
-      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
+      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, continuation: undefined, registry: { get: () => undefined },
       providerReload: { started: () => {
         queueSteeredMessage("bot", "thread", payload);
         return live;

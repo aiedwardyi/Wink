@@ -1,4 +1,5 @@
 // Fixture auth files only; nothing here reads the developer's real logins.
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { accountLabel, storedAccount } from "./auth-status.ts";
 import { claudeAuthStatus } from "./claude.ts";
 import { parseCodexAccount } from "./codex-account.ts";
-import { grokAccount } from "./acp/grok.ts";
+import { grokAccount, grokSubscription } from "./acp/grok.ts";
 import { museAccount } from "./acp/muse.ts";
 
 const scratchDirs: string[] = [];
@@ -57,7 +58,7 @@ describe("claude account", () => {
 
   it("reads email, else the org name, from auth status", async () => {
     expect(await status('{"loggedIn":true,"authMethod":"claude.ai","email":"me@example.com","orgName":"Org"}'))
-      .toEqual({ signedIn: true, account: "me@example.com" });
+      .toEqual({ signedIn: true, account: "me@example.com", identity: createHash("sha256").update("me@example.com").digest("hex") });
     expect(await status('{"loggedIn":true,"orgName":"Acme Org"}')).toEqual({ signedIn: true, account: "Acme Org" });
   });
 
@@ -91,8 +92,10 @@ describe("grok account", () => {
     const home = scratch();
     writeJson(join(home, "auth.json"), { "https://auth.x.ai::1": entry({ email: "grok@example.com", first_name: "G" }) });
     expect(grokAccount({ GROK_HOME: home })).toBe("grok@example.com");
+    expect(grokSubscription({ GROK_HOME: home })).toBe("grok@example.com");
     writeJson(join(home, "auth.json"), { "https://auth.x.ai::1": entry({ first_name: "Gro", last_name: "K" }) });
     expect(grokAccount({ GROK_HOME: home })).toBe("Gro K");
+    expect(grokSubscription({ GROK_HOME: home })).toBeUndefined();
   });
 
   it("stays unknown for two different people or a signed-out entry", () => {

@@ -44,6 +44,9 @@ export function transcriptIdleAfterOnboarding(messages: PreviewBot["messages"]):
   return messages.every(isIgnoredOnboardingCard);
 }
 
+const withoutBoldMarks = (text: string) =>
+  text.replace(/\*\*(?=\S)(.+?)(?<=\S)\*\*/g, "$1").replace(/(?<![\p{L}\p{N}_])__(?=[^\s_])(.+?)(?<=[^\s_])__(?![\p{L}\p{N}_])/gu, "$1");
+
 function messagePreview(last: PreviewBot["messages"][number], translate: Translate, showToolCalls: boolean): string {
   if (!isShownMessage(last)) return "";
   if (last.kind === "options" && last.card) {
@@ -55,7 +58,7 @@ function messagePreview(last: PreviewBot["messages"][number], translate: Transla
   if (last.kind === "screen") return showToolCalls ? translate("chrome.screenFrame") : "";
   if (last.kind === "note" && last.text) return notePreview(parsePaneNote(last.text), translate);
   if (last.kind === "launch" && last.text) return last.text.split("\n", 1)[0] ?? "";
-  return attachedFilePreview(last.text ?? "");
+  return withoutBoldMarks(attachedFilePreview(last.text ?? ""));
 }
 
 export function conversationPreview(

@@ -1,5 +1,5 @@
 {
-  "build": "da92037e8aab4bb83648ba0eb027ce5d7f06ebf3",
+  "build": "258df9c25ab5edba9f66cded972cf027f15f76c3",
   "stills": {
     "glass-waves": "b829132e55097c4c",
     "samurai-ink": "7de9c594bc513e11",
@@ -10,7 +10,9 @@
     "lagoon": "8263f7b55fb39c5e",
     "lagoon-night": "d6d3adb751f395b8",
     "snow": "6e7aaed106767d92",
-    "snow-night": "409b4b39d74b0b79"
+    "snow-night": "409b4b39d74b0b79",
+    "astra": "ba60f3c081eb1ba4",
+    "astra-dark": "659c69ebb6b666a6"
   },
   "widths": {
     "360": {
@@ -23,7 +25,9 @@
       "lagoon": 0.002,
       "lagoon-night": 0.003,
       "snow": 0.003,
-      "snow-night": 0.007
+      "snow-night": 0.007,
+      "astra": 0.003,
+      "astra-dark": 0.0036
     },
     "375": {
       "glass-waves": 0.003,
@@ -35,7 +39,9 @@
       "lagoon": 0.002,
       "lagoon-night": 0.002,
       "snow": 0.005,
-      "snow-night": 0.007
+      "snow-night": 0.007,
+      "astra": 0.0031,
+      "astra-dark": 0.0039
     },
     "390": {
       "glass-waves": 0.003,
@@ -47,7 +53,9 @@
       "lagoon": 0.002,
       "lagoon-night": 0.002,
       "snow": 0.005,
-      "snow-night": 0.015
+      "snow-night": 0.015,
+      "astra": 0.0031,
+      "astra-dark": 0.0042
     },
     "393": {
       "glass-waves": 0.003,
@@ -59,7 +67,9 @@
       "lagoon": 0.002,
       "lagoon-night": 0.002,
       "snow": 0.004,
-      "snow-night": 0.015
+      "snow-night": 0.015,
+      "astra": 0.0033,
+      "astra-dark": 0.0043
     },
     "412": {
       "glass-waves": 0.003,
@@ -71,7 +81,9 @@
       "lagoon": 0.002,
       "lagoon-night": 0.002,
       "snow": 0.003,
-      "snow-night": 0.007
+      "snow-night": 0.007,
+      "astra": 0.0036,
+      "astra-dark": 0.0048
     },
     "430": {
       "glass-waves": 0.003,
@@ -83,7 +95,9 @@
       "lagoon": 0.002,
       "lagoon-night": 0.002,
       "snow": 0.006,
-      "snow-night": 0.017
+      "snow-night": 0.017,
+      "astra": 0.0038,
+      "astra-dark": 0.0052
     },
     "900x1000": {
       "glass-waves": 0.031,
@@ -95,7 +109,9 @@
       "lagoon": 0.002,
       "lagoon-night": 0.001,
       "snow": 0.006,
-      "snow-night": 0.023
+      "snow-night": 0.023,
+      "astra": 0.009,
+      "astra-dark": 0.0107
     }
   }
 }

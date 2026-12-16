@@ -83,7 +83,7 @@ export function useLoadedJoinedRooms(): JoinedView[] {
 }
 
 /** undefined while loading, null once this PC no longer holds the room. `beforeOlder` runs just before a page of older rows lands. */
-export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObject<(() => void) | null>): JoinedRoomDetail | null | undefined {
+export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObject<(() => void) | null>, failedOlder?: RefObject<(() => void) | null>): JoinedRoomDetail | null | undefined {
   const preview = useChatPreview();
   const summaries = useLoadedJoinedRooms();
   const summary = summaries.find((room) => room.roomId === roomId);
@@ -103,15 +103,18 @@ export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObje
           const entries: JoinedEntry[] = Array.isArray(body.room.entries) ? body.room.entries : [];
           const seq = entries[0]?.seq;
           if (oldest.current?.roomId === roomId && seq !== undefined && seq < (oldest.current.seq ?? 0)) beforeOlder?.current?.();
+          else failedOlder?.current?.();
           oldest.current = { roomId, seq };
           lastDetail = { roomId, detail: { ...body.room, entries: entries.slice(-200), hasMore: body.room.hasMore === true || entries.length > 200 } };
           setRoom({ roomId, detail: body.room });
-        } else if (status === 404) {
+        } else {
+          failedOlder?.current?.();
+          if (status !== 404) return;
           lastDetail = { roomId, detail: null };
           setRoom(lastDetail);
         }
       } catch {
-        // keep what is on screen; the next frame reloads
+        if (alive && load === loadsHere) failedOlder?.current?.();
       }
     };
     void load();
@@ -122,6 +125,6 @@ export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObje
       alive = false;
       stop();
     };
-  }, [roomId, limit, beforeOlder, preview]);
+  }, [roomId, limit, beforeOlder, failedOlder, preview]);
   return room?.roomId === roomId ? room.detail : preview ? empty : undefined;
 }

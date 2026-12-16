@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
 import type { api } from "@/state/store";
@@ -35,6 +35,10 @@ function serve(routes: Record<string, Route>) {
   });
 }
 
+const pcs = (...devices: object[]) => vi.stubGlobal("fetch", vi.fn(async () => Response.json({ devices })));
+
+beforeEach(() => pcs());
+
 afterEach(() => {
   request.mockReset();
   vi.restoreAllMocks();
@@ -55,6 +59,10 @@ async function renderView(props: object = {}) {
 const click = (target: Element) => target.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 const button = (host: Element, name: string) =>
   [...host.querySelectorAll("button")].find((candidate) => candidate.textContent === name || candidate.getAttribute("aria-label") === name)!;
+
+const rows = (host: Element) => [...host.querySelectorAll("[data-your-pcs] [data-account-row]")];
+const names = (host: Element) => [...host.querySelectorAll("[data-your-pcs] [data-device-name]")].map((name) => name.textContent);
+const reachRow = (host: Element) => host.querySelector("[data-reach] [data-reach-row]")!;
 
 function type(input: HTMLInputElement, value: string) {
   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
@@ -78,7 +86,7 @@ describe("PhoneAccessSettings", () => {
     serve({ "GET /api/phone-relay/status": () => status({ configured: false, enabled: false, state: "off", host: null }) });
     const off = await renderView();
     expect(off.host.textContent).toContain("Not available on this PC yet. Use Tailscale below.");
-    expect(off.host.querySelector<HTMLButtonElement>('[role="switch"]')?.disabled).toBe(true);
+    expect(off.host.querySelector('[role="switch"]')).toBeNull();
     await act(async () => off.root.unmount());
 
     request.mockRejectedValue(new Error("not found"));
@@ -88,23 +96,23 @@ describe("PhoneAccessSettings", () => {
   });
 
   it.each([
-    ["en", "This Mac", "Not available on this Mac yet. Use Tailscale below."],
-    ["ko", "이 Mac", "이 Mac에서는 아직 사용할 수 없어요. 아래 Tailscale을 사용하세요."],
-  ])("names this computer a Mac on a Mac in %s", async (locale, title, unavailable) => {
+    ["en", "This Mac", "Let my devices use this Mac", "Not available on this Mac yet. Use Tailscale below."],
+    ["ko", "이 Mac", "내 기기에서 이 Mac 사용하기", "이 Mac에서는 아직 사용할 수 없어요. 아래 Tailscale을 사용하세요."],
+  ])("names this computer a Mac on a Mac in %s", async (locale, here, reach, unavailable) => {
     localStorage.setItem("omb-locale", locale);
     vi.stubGlobal("ogb", { platform: "darwin" });
     serve({ "GET /api/phone-relay/status": () => status({ configured: false, enabled: false, state: "off", host: null }) });
     const { host, root } = await renderView();
-    expect(host.querySelector("[data-this-pc]")?.textContent).toContain(title);
-    expect(host.textContent).toContain(unavailable);
-    expect(host.textContent).not.toContain("PC");
+    expect(names(host)).toEqual([here]);
+    expect(reachRow(host).textContent).toContain(reach + unavailable);
+    expect(host.textContent).not.toMatch(/this PC|이 PC/i);
     await act(async () => root.unmount());
   });
 
   it.each([
-    ["en", "setup code"],
-    ["ko", "설정 코드"],
-  ])("with no relay, the switch goes to the other ways to connect, never a setup code, in %s", async (locale, copy) => {
+    ["en", "setup code", "Set Up Tailscale"],
+    ["ko", "설정 코드", "Tailscale 설정하기"],
+  ])("with no relay, one button in the switch's place offers Tailscale, never a setup code, in %s", async (locale, copy, offer) => {
     localStorage.setItem("omb-locale", locale);
     const onNoRelay = vi.fn();
     const setup = vi.fn();
@@ -114,13 +122,12 @@ describe("PhoneAccessSettings", () => {
       "POST /api/phone-relay/setup": setup,
     });
     const { host, root } = await renderView({ onNoRelay });
-    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
-    await act(async () => click(toggle));
+    expect([...reachRow(host).querySelectorAll("button")].map((control) => control.textContent)).toEqual([offer]);
+    await act(async () => click(button(host, offer)));
     expect(onNoRelay).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(document.querySelector("input")).toBeNull();
     expect(document.body.textContent?.toLowerCase()).not.toContain(copy);
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
     expect(setup).not.toHaveBeenCalled();
     await act(async () => root.unmount());
   });
@@ -135,15 +142,15 @@ describe("PhoneAccessSettings", () => {
     const { host, root } = await renderView({ onNoRelay });
     expect(host.textContent).not.toContain("Sign in with Google to turn this on.");
     expect(host.textContent).toContain("Not available on this PC yet. Use Tailscale below.");
-    await act(async () => click(host.querySelector<HTMLButtonElement>('[role="switch"]')!));
+    await act(async () => click(button(host, "Set Up Tailscale")));
     expect(onNoRelay).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
   });
 
 
   it.each([
-    ["en", "Connect to this PC from your devices?", "Turn On", "Open on any device"],
-    ["ko", "내 기기에서 이 PC에 연결할까요?", "켜기", "다른 기기에서 열기"],
+    ["en", "Connect to this PC from your devices?", "Turn On", "Point your phone's camera at the code."],
+    ["ko", "내 기기에서 이 PC에 연결할까요?", "켜기", "휴대폰 카메라로 코드를 비추세요."],
   ])("with a relay to join, the switch asks once, joins with Google and shows the QR, in %s", async (locale, ask, turnOn, open) => {
     localStorage.setItem("omb-locale", locale);
     const onNoRelay = vi.fn();
@@ -203,9 +210,8 @@ describe("PhoneAccessSettings", () => {
     vi.stubGlobal("ogb", { googleAccount: { signIn, finish: vi.fn(async () => {}), cancel: vi.fn(), signOut: vi.fn() } });
     serve({ "GET /api/phone-relay/status": joinable, "GET /api/google-account": () => ({ state: "signed-out" }) });
     const { host, root } = await renderView();
-    expect(host.querySelector('[role="switch"]')).toBeNull();
     expect(host.textContent).toContain("Sign in with Google to turn this on.");
-    await act(async () => click(button(host, "Sign In")));
+    await act(async () => click(button(host, "Let my devices use this PC")));
     await act(async () => click(button(document.body, "Turn On")));
     expect(signIn).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
@@ -233,8 +239,8 @@ describe("PhoneAccessSettings", () => {
     await act(async () => type(host.querySelector<HTMLInputElement>('input[aria-label="Setup Code"]')!, CODE));
     await act(async () => click(button(host, "Set Up")));
     expect(setup).toHaveBeenCalledWith({ method: "POST", body: JSON.stringify({ code: CODE }) });
-    expect(host.querySelector("[data-phone-access-setup]")).toBeNull();
-    expect(host.textContent).toContain("Connecting to the relay...");
+    expect(host.textContent).toContain("Connecting...");
+    await vi.waitFor(() => expect(host.querySelector("[data-phone-access-setup]")).toBeNull());
     await act(async () => root.unmount());
   });
 
@@ -296,7 +302,7 @@ describe("PhoneAccessSettings", () => {
     await act(async () => type(host.querySelector<HTMLInputElement>('input[aria-label="Setup Code"]')!, CODE));
     await act(async () => click(button(host, "Set Up")));
     expect(enroll).toHaveBeenCalledWith({ method: "POST", body: JSON.stringify({ invite: CODE }) });
-    expect(host.querySelector('input[aria-label="Setup Code"]')).toBeNull();
+    await vi.waitFor(() => expect(host.querySelector('input[aria-label="Setup Code"]')).toBeNull());
     await act(async () => root.unmount());
   });
 
@@ -327,7 +333,7 @@ describe("PhoneAccessSettings", () => {
       "GET /api/phone/devices": () => ({ phones: [] }),
     });
     const { host, root } = await renderView();
-    expect(host.querySelector("[data-phone-access-state]")?.textContent).toMatch(/^Relay unreachable, retrying in (9|10)s$/);
+    expect(host.querySelector("[data-phone-access-state]")?.textContent).toMatch(/^Can't connect\. Trying again in (9|10)s$/);
     expect(host.querySelector("[data-phone-access-error]")?.textContent).toBe("connection to relay closed");
     await act(async () => root.unmount());
   });
@@ -342,9 +348,9 @@ describe("PhoneAccessSettings", () => {
       await act(() => vi.advanceTimersByTimeAsync(60_000));
       relay = status({ state: "reconnecting", lastError: "connection to relay closed", nextRetryAt: Date.now() + 9_500 });
       await act(() => vi.advanceTimersByTimeAsync(3_000));
-      expect(state()).toBe("Relay unreachable, retrying in 7s");
+      expect(state()).toBe("Can't connect. Trying again in 7s");
       await act(() => vi.advanceTimersByTimeAsync(1_000));
-      expect(state()).toBe("Relay unreachable, retrying in 6s");
+      expect(state()).toBe("Can't connect. Trying again in 6s");
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();
@@ -385,7 +391,7 @@ describe("PhoneAccessSettings", () => {
     await act(async () => warned.root.unmount());
   });
 
-  it("tells two phones with one name apart by when they paired, before either is removed", async () => {
+  it("tells two phones with one name apart by when they were added, before either is removed", async () => {
     const first = Date.UTC(2026, 9, 1, 9, 5);
     const second = Date.UTC(2026, 9, 1, 18, 40);
     serve({
@@ -400,16 +406,33 @@ describe("PhoneAccessSettings", () => {
     });
     const { host, root } = await renderView();
     const at = (ms: number) => new Date(ms).toLocaleString("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    expect(host.textContent).toContain(`Paired ${at(first)} · Last used ${at(second)}`);
-    expect(host.textContent).toContain(`Paired ${at(second)} · Last used ${at(second)}`);
+    expect(host.textContent).toContain(`Added ${at(first)} · Last used ${at(second)}`);
+    expect(host.textContent).toContain(`Added ${at(second)} · Last used ${at(second)}`);
     const labels = [...host.querySelectorAll("button[aria-label^='Remove']")].map((each) => each.getAttribute("aria-label"));
     expect(new Set(labels).size).toBe(3);
     expect(labels).toContain("Remove Pixel");
-    expect(host.textContent).toContain(`Paired ${new Date(first).toLocaleDateString("en", { month: "short", day: "numeric" })} · Last used`);
+    expect(rows(host)[3]?.textContent).toBe(`PixelLast used ${new Date(first).toLocaleDateString("en", { month: "short", day: "numeric" })}Remove`);
     await act(async () => root.unmount());
   });
 
-  it("lists paired phones and removes one", async () => {
+  it.each([
+    ["en", ["today", "yesterday", "3 days ago", "Sep 1", "today"], (when: string) => `Last used ${when}`],
+    ["ko", ["오늘", "어제", "3일 전", "9월 1일", "오늘"], (when: string) => `${when} 사용`],
+  ])("says when each phone was last used by the day, in %s", async (locale, when, line) => {
+    localStorage.setItem("omb-locale", locale);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 10, 12) });
+    const seen = [new Date(2026, 9, 10, 0, 5), new Date(2026, 9, 9, 23, 55), new Date(2026, 9, 7, 8), new Date(2026, 8, 1), new Date(2026, 9, 10, 23)];
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/phone/devices": () => ({ phones: seen.map((at, id) => ({ id: String(id), name: `Phone ${id}`, createdAt: 0, lastSeenAt: at.getTime() })) }) });
+    const { host, root } = await renderView();
+    try {
+      expect(rows(host).slice(1, -1).map((row) => row.querySelector(".usage-email")?.textContent)).toEqual(when.map(line));
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it("lists phones and removes one", async () => {
     const remove = vi.fn(() => ({ ok: true }));
     serve({
       "GET /api/phone-relay/status": () => status(),
@@ -446,7 +469,7 @@ describe("This PC", () => {
     });
     serve({ "GET /api/phone-relay/status": () => relay, "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }), "PUT /api/phone-relay": put });
     const { host, root } = await renderView();
-    expect(host.textContent).toContain("Connect from my devices");
+    expect(host.textContent).toContain("Let my devices use this PC");
     expect(host.textContent).toContain(EMAIL);
     const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
     await act(async () => click(toggle));
@@ -468,11 +491,12 @@ describe("This PC", () => {
     await act(async () => root.unmount());
   });
 
-  it("paints the switch row before the status answers", async () => {
+  it("paints the card and the switch's row before the status answers, with no switch yet", async () => {
     serve({ "GET /api/phone-relay/status": () => new Promise(() => {}), "GET /api/google-account": signedIn });
     const { host, root } = await renderView();
-    expect(host.querySelector("[data-this-pc]")?.textContent).toContain("Connect from my devices");
-    expect(host.querySelector('[role="switch"][aria-checked="false"]')).toBeNull();
+    expect(host.querySelector("[data-reach]")?.textContent).toContain("Use Wink on your phone and other computers");
+    expect(reachRow(host).textContent).toContain("Let my devices use this PC");
+    expect(host.querySelector('[role="switch"], [data-add-device]')).toBeNull();
     expect(host.textContent).not.toContain("Not available on this PC yet.");
     await act(async () => root.unmount());
   });
@@ -496,12 +520,11 @@ describe("This PC", () => {
       "GET /api/phone/devices": () => new Promise((resolve) => { answer = resolve; }),
     });
     const { host, root } = await renderView();
-    const list = () => [...host.querySelectorAll("[data-signed-in] [data-account-row]")];
-    expect(list().map((row) => row.querySelector("[data-device-name]")?.textContent)).toEqual(["Pixel"]);
-    const first = list()[0];
+    expect(names(host)).toEqual(["This PC", "Pixel", "Add a Device"]);
+    const first = rows(host)[1];
     await act(async () => answer({ phones: [{ ...pixel, lastSeenAt: Date.UTC(2026, 9, 9) }] }));
-    expect(list()[0]).toBe(first);
-    expect(list()[0]?.textContent).toContain("Oct 9");
+    expect(rows(host)[1]).toBe(first);
+    expect(rows(host)[1]?.textContent).toContain("Oct 9");
     expect(JSON.parse(localStorage.getItem("omb-phone-relay")!).phones[0].lastSeenAt).toBe(Date.UTC(2026, 9, 9));
     await act(async () => root.unmount());
   });
@@ -510,10 +533,18 @@ describe("This PC", () => {
     localStorage.setItem("omb-phone-relay", JSON.stringify({ status: status() }));
     serve({ "GET /api/phone-relay/status": () => new Promise(() => {}), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => new Promise(() => {}) });
     const { host, root } = await renderView();
-    const list = [...host.querySelectorAll("[data-signed-in] [data-account-row]")];
-    expect(list).toHaveLength(1);
-    expect(list[0]!.textContent!.trim()).toBe("");
-    expect(host.querySelector("[data-signed-in] .animate-pulse")).toBeNull();
+    expect(rows(host)).toHaveLength(3);
+    expect(rows(host)[1]!.textContent!.trim()).toBe("");
+    expect(host.querySelector("[data-your-pcs] .animate-pulse")).toBeNull();
+    expect(host.querySelector("[data-relay-qr]")).toBeNull();
+    expect(button(host, "Show QR Code").disabled).toBe(true);
+    await act(async () => root.unmount());
+  });
+
+  it("shows the code when the phone list cannot load", async () => {
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => Promise.reject(new Error("timeout")) });
+    const { host, root } = await renderView();
+    expect(host.querySelector("[data-relay-qr]")).not.toBeNull();
     await act(async () => root.unmount());
   });
 
@@ -523,7 +554,7 @@ describe("This PC", () => {
     await warmRelay();
     serve({ "GET /api/phone-relay/status": () => new Promise(() => {}), "GET /api/google-account": () => new Promise(() => {}), "GET /api/phone/devices": () => new Promise(() => {}) });
     const { host, root } = await renderView();
-    expect(host.querySelector("[data-signed-in]")?.textContent).toContain("Pixel");
+    expect(names(host)).toContain("Pixel");
     await act(async () => root.unmount());
   });
 
@@ -545,15 +576,21 @@ describe("This PC", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
-  it("shows the link and code off this PC, with Code under them and the switch left to the PC by name", async () => {
+  it("shows the QR and link off this PC too, and says On and where to change it, with no switch", async () => {
     serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }), "GET /api/phone-relay/code": () => ({ code: "ABC123" }) });
-    const { host, root } = await renderView({ onPc: "Do this on Desk PC.", codeRow: createElement("div", { "data-code-row": "" }) });
-    const pc = host.querySelector("[data-this-pc]")!;
-    expect([...pc.querySelectorAll("[data-relay-qr], [data-relay-link], [data-code-row]")].map((node) => node.hasAttribute("data-code-row"))).toEqual([false, false, true]);
-    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
-    expect(toggle.getAttribute("aria-checked")).toBe("true");
-    expect(toggle.disabled).toBe(true);
-    expect(pc.textContent).toContain("Do this on Desk PC.");
+    const { host, root } = await renderView({ onPc: "Do this on Desk PC." });
+    expect(host.querySelectorAll("[data-add-device] :is([data-relay-qr], [data-relay-link])")).toHaveLength(2);
+    expect(host.querySelector('[role="switch"]')).toBeNull();
+    expect(reachRow(host).textContent).toBe("Let my devices use this PCDo this on Desk PC.On");
+    await act(async () => root.unmount());
+  });
+
+  it("off this PC and off, says once where to turn it on, with no button that could do nothing", async () => {
+    serve({ "GET /api/phone-relay/status": () => status({ enabled: false, state: "off", host: null }), "GET /api/google-account": signedIn });
+    const { host, root } = await renderView({ onPc: "Do this on Desk PC." });
+    expect(reachRow(host).textContent).toBe("Let my devices use this PCDo this on Desk PC.Off");
+    expect(host.textContent!.match(/Do this on/g)).toHaveLength(1);
+    expect(host.querySelector("button")).toBeNull();
     await act(async () => root.unmount());
   });
 
@@ -566,11 +603,14 @@ describe("This PC", () => {
     await act(async () => root.unmount());
   });
 
-  it("not available offers tailscale", async () => {
+  it("not available offers the Tailscale steps with one button, not a dead switch", async () => {
+    const onNoRelay = vi.fn();
     serve({ "GET /api/phone-relay/status": () => status({ available: false, configured: false, enabled: false, state: "off", host: null }), "GET /api/google-account": signedIn });
-    const { host, root } = await renderView();
-    expect(host.textContent).toContain("Not available on this PC yet. Use Tailscale below.");
-    expect(host.textContent).not.toContain("for this account");
+    const { host, root } = await renderView({ onNoRelay });
+    expect(reachRow(host).textContent).toBe("Let my devices use this PCNot available on this PC yet. Use Tailscale below.Set Up Tailscale");
+    expect(host.querySelector('[role="switch"]')).toBeNull();
+    await act(async () => click(button(host, "Set Up Tailscale")));
+    expect(onNoRelay).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
   });
 
@@ -584,22 +624,21 @@ describe("This PC", () => {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
     serve({ "GET /api/phone-relay/status": () => status({ host }), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }) });
     const view = await renderView();
-    expect(view.host.textContent).toContain("Open on any device");
-    expect(view.host.querySelector("[data-relay-link]")?.textContent).toBe(shown);
-    expect(view.host.textContent).toContain("Paste it in any browser or scan with a phone. Continue with Google.");
+    expect(view.host.querySelector("[data-relay-link]")?.textContent).toBe(`On a computer, open ${shown}`);
     await act(async () => click(button(view.host, "Copy Link")));
     expect(writeText).toHaveBeenCalledWith(copied);
     await act(async () => view.root.unmount());
   });
 
-  it("signed out shows Sign In in the switch's place", async () => {
+  it("signed out keeps the switch, which starts the sign-in by itself", async () => {
     const signIn = vi.fn(async () => ({ ok: true as const, email: EMAIL }));
     vi.stubGlobal("ogb", { googleAccount: { signIn, finish: vi.fn(async () => {}), cancel: vi.fn(), signOut: vi.fn() } });
     serve({ "GET /api/phone-relay/status": () => status({ enabled: false, state: "off", host: null }), "GET /api/google-account": () => ({ state: "signed-out" }) });
     const { host, root } = await renderView();
-    expect(host.querySelector('[role="switch"]')).toBeNull();
-    expect(host.textContent).toContain("Sign in with Google to turn this on.");
-    await act(async () => click(button(host, "Sign In")));
+    expect(button(host, "Let my devices use this PC").getAttribute("aria-checked")).toBe("false");
+    expect(reachRow(host).textContent).toContain("Sign in with Google to turn this on.");
+    expect(button(host, "Sign In")).toBeUndefined();
+    await act(async () => click(button(host, "Let my devices use this PC")));
     await act(async () => click(button(document.body, "Turn On")));
     expect(signIn).toHaveBeenCalledTimes(1);
     await act(async () => root.unmount());
@@ -655,10 +694,12 @@ describe("This PC", () => {
     vi.stubGlobal("ogb", { googleAccount: { signIn, finish: vi.fn(async () => {}), cancel: vi.fn(), signOut: vi.fn() } });
     serve({ "GET /api/phone-relay/status": () => status({ enabled: false, state: "off", host: null }), "GET /api/google-account": () => ({ state: "signed-out" }) });
     const { host, root } = await renderView();
-    await act(async () => click(button(host, "Sign In")));
+    const toggle = button(host, "Let my devices use this PC");
+    await act(async () => click(toggle));
     await act(async () => click(button(document.body, "Turn On")));
-    expect(host.textContent).toContain("Waiting for Google…");
-    expect(button(host, "Sign In").disabled).toBe(false);
+    expect(reachRow(host).textContent).toContain("Waiting for Google…");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(toggle.disabled).toBe(false);
     await act(async () => finish({ ok: false, error: "drive-permission-missing" }));
     expect(host.textContent).not.toContain("Waiting for Google…");
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Tick the Google Drive box on Google's page, then sign in again.");
@@ -666,7 +707,7 @@ describe("This PC", () => {
     vi.unstubAllGlobals();
   });
 
-  describe("signing in from the This PC row", () => {
+  describe("signing in from the switch", () => {
     let google = "signed-out";
     const setUp = (result: { ok: true; email: string } | { ok: false; error: string }) => {
       google = "signed-out";
@@ -690,7 +731,7 @@ describe("This PC", () => {
     it("asks first, then signs in, then turns on without a second dialog", async () => {
       const { signIn, finish, put } = setUp({ ok: true, email: EMAIL });
       const { host, root } = await renderView();
-      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(host, "Let my devices use this PC")));
       expect(dialog()?.textContent).toContain("Connect to this PC from your devices?");
       expect(dialog()?.textContent).toContain("Then open app.getwink.dev on your phone or another PC and sign in with this Google account.");
       expect(signIn).not.toHaveBeenCalled();
@@ -711,7 +752,7 @@ describe("This PC", () => {
       const { finish, put } = setUp({ ok: true, email: EMAIL });
       put.mockImplementation(() => status({ base: DOOR, ...answer }));
       const { host, root } = await renderView();
-      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(host, "Let my devices use this PC")));
       await act(async () => click(button(document.body, "Turn On")));
       expect(put).toHaveBeenCalledTimes(1);
       expect(host.querySelector("[data-phone-access-setup]")).not.toBeNull();
@@ -736,7 +777,7 @@ describe("This PC", () => {
         },
       });
       const { host, root } = await renderView({ onNoRelay });
-      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(host, "Let my devices use this PC")));
       await act(async () => click(button(document.body, "Turn On")));
       expect(signIn).toHaveBeenCalledExactlyOnceWith({ hold: true });
       expect(finish).toHaveBeenCalledExactlyOnceWith(null);
@@ -759,7 +800,7 @@ describe("This PC", () => {
         "POST /api/phone-relay/google-enroll": enroll,
       });
       const { host, root } = await renderView();
-      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(host, "Let my devices use this PC")));
       await act(async () => click(button(document.body, "Turn On")));
       if (step === "joining") await act(async () => signed({ ok: true, email: EMAIL }));
       await act(async () => root.unmount());
@@ -780,7 +821,7 @@ describe("This PC", () => {
         "PUT /api/phone-relay": put,
       });
       const { host, root } = await renderView();
-      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(host, "Let my devices use this PC")));
       await act(async () => click(button(document.body, "Turn On")));
       expect(signIn).toHaveBeenCalledTimes(1);
       expect(put).toHaveBeenCalledTimes(1);
@@ -820,9 +861,8 @@ describe("This PC", () => {
       expect(signIn).toHaveBeenCalledExactlyOnceWith({ hold: true });
       expect(enroll).toHaveBeenCalledTimes(1);
       expect(enroll.mock.invocationCallOrder[0]).toBeGreaterThan(signIn.mock.invocationCallOrder[0]!);
-      const row = host.querySelector("[data-this-pc]")?.textContent ?? "";
-      expect(row).not.toContain("Sign in with Google to turn this on.");
-      expect(row).not.toContain("Not available on this PC yet.");
+      expect(host.textContent).not.toContain("Sign in with Google to turn this on.");
+      expect(host.textContent).not.toContain("Not available on this PC yet.");
       try {
         expect(finish).not.toHaveBeenCalled();
         relay = status({ host: DOOR_HOST, base: DOOR, state: "certifying" });
@@ -846,7 +886,7 @@ describe("This PC", () => {
         "GET /api/phone/devices": () => ({ phones: [] }),
       });
       const { host, root } = await renderView();
-      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(host, "Let my devices use this PC")));
       expect(dialog()?.textContent).toContain("open this PC's link from here");
       expect(dialog()?.textContent).not.toContain("app.getwink.dev");
       await act(async () => root.unmount());
@@ -855,7 +895,7 @@ describe("This PC", () => {
     it("cancel signs nobody in and leaves it off", async () => {
       const { signIn, put } = setUp({ ok: true, email: EMAIL });
       const { host, root } = await renderView();
-      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(host, "Let my devices use this PC")));
       await act(async () => click(button(document.body, "Cancel")));
       expect(dialog()).toBeNull();
       expect(signIn).not.toHaveBeenCalled();
@@ -877,23 +917,13 @@ describe("This PC", () => {
     it("a failed sign-in stays off with the error", async () => {
       const { put } = setUp({ ok: false, error: "drive-permission-missing" });
       const { host, root } = await renderView();
-      await act(async () => click(button(host, "Sign In")));
+      await act(async () => click(button(host, "Let my devices use this PC")));
       await act(async () => click(button(document.body, "Turn On")));
       expect(put).not.toHaveBeenCalled();
       expect(dialog()).toBeNull();
       expect(host.querySelector('[role="alert"]')?.textContent).toBe("Tick the Google Drive box on Google's page, then sign in again.");
       await act(async () => root.unmount());
     });
-  });
-
-  it("keeps the switch off for an account the relay does not take", async () => {
-    serve({ "GET /api/phone-relay/status": () => status({ available: false, configured: false, enabled: false, state: "off", host: null }), "GET /api/google-account": signedIn });
-    const { host, root } = await renderView();
-    expect(host.textContent).toContain("Not available on this PC yet. Use Tailscale below.");
-    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"]')!;
-    expect(toggle.disabled).toBe(true);
-    expect(toggle.getAttribute("aria-checked")).toBe("false");
-    await act(async () => root.unmount());
   });
 
   it("keeps the switch when signed out without the desktop sign-in", async () => {
@@ -921,7 +951,7 @@ describe("This PC", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     expect(host.textContent).not.toContain("Not available on this PC yet.");
     expect(host.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
-    expect(host.querySelector("[data-signed-in]")?.textContent).toContain("iPhone");
+    expect(names(host)).toContain("iPhone");
     await act(async () => root.unmount());
     vi.useRealTimers();
   });
@@ -934,10 +964,37 @@ describe("This PC", () => {
     await act(async () => root.unmount());
   });
 
-  it("your pcs above signed in", async () => {
-    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }) });
-    const { host, root } = await renderView({ pcs: createElement("section", { "data-your-pcs": "" }) });
-    expect([...host.querySelectorAll("section")].map((section) => section.getAttributeNames().find((name) => name.startsWith("data-")))).toEqual(["data-this-pc", "data-your-pcs", "data-signed-in"]);
+  it.each([
+    ["off", status({ enabled: false, state: "off", host: null }), [], "Turn this on, then scan one code with your phone."],
+    ["on with nobody", status(), [], "Scan one code. Your bots and chats are right there."],
+    ["on with a phone", status(), [{ id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) }], undefined],
+  ])("keeps the switch in the top card, with one line on what to do next: %s", async (_name, relay, phones, line) => {
+    localStorage.setItem("omb-phone-relay", JSON.stringify({ status: relay, phones }));
+    serve({ "GET /api/phone-relay/status": () => relay, "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones }) });
+    const { host, root } = await renderView();
+    const card = host.querySelector("section")!;
+    expect(card.querySelector("h3")?.textContent).toBe("Use Wink on your phone and other computers");
+    expect(card.querySelector("[data-reach-line]")?.textContent).toBe(line);
+    expect(reachRow(card).textContent).toBe(`Let my devices use this PC${EMAIL}`);
+    expect([...host.querySelectorAll('[role="switch"]')]).toEqual([reachRow(card).querySelector(`[aria-checked="${relay.enabled}"]`)]);
+    expect(names(host).at(-1)).toBe(relay.enabled ? "Add a Device" : "This PC");
+    await act(async () => root.unmount());
+  });
+
+  it("keeps every device in one list: this PC, the other PCs, phones and browsers, then Add a Device", async () => {
+    pcs(
+      { deviceId: "a", name: "Desk PC", host: "desk.wink.test", current: true, offline: false },
+      { deviceId: "b", name: "Den", host: "den.wink.test", current: false, offline: false },
+      { deviceId: "c", name: "Laptop", host: "laptop.wink.test", current: false, offline: true, laptop: true },
+    );
+    const phone = (id: string, name: string) => ({ id, name, createdAt: Date.UTC(2026, 9, 1), lastSeenAt: Date.UTC(2026, 9, 1) });
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [phone("p1", "iPhone"), phone("p2", "iPad"), phone("p3", "Windows PC")] }) });
+    const { host, root } = await renderView();
+    expect([...host.querySelectorAll("section")].map((section) => section.getAttributeNames().find((name) => name.startsWith("data-")))).toEqual(["data-reach", "data-your-pcs"]);
+    expect(names(host)).toEqual(["Desk PC", "Den", "Laptop", "iPhone", "iPad", "Windows PC", "Add a Device"]);
+    const icons = ["monitor", "monitor", "laptop", "smartphone", "tablet", "globe"];
+    expect(rows(host).slice(0, -1).map((row, index) => Boolean(row.querySelector(`.lucide-${icons[index]}`)))).toEqual(icons.map(() => true));
+    expect(rows(host).at(-1)?.textContent).toBe("Add a DeviceShow QR Code");
     await act(async () => root.unmount());
   });
 
@@ -956,52 +1013,129 @@ describe("This PC", () => {
     }
   });
 
-  it("shows this PC's address as a QR when connected, and the devices signed in to it", async () => {
+  it("opens the code by itself in the list's last row until the first device signs in, then folds it behind one button", async () => {
+    vi.useFakeTimers();
+    let phones: object[] = [];
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones }) });
+    const { host, root } = await renderView();
+    const card = host.querySelector("[data-your-pcs] [data-add-device]")!;
+    const url = () => card.querySelector("[data-relay-qr]")?.getAttribute("data-url");
+    try {
+      expect(rows(host).at(-1)?.contains(card.querySelector("[data-relay-qr]"))).toBe(true);
+      expect(url()).toBe(`https://${HOST}/`);
+      expect([...card.querySelectorAll("li")].map((step) => step.textContent)).toEqual(["1Point your phone's camera at the code.", `2Sign in as ${EMAIL}.`]);
+      expect(button(card, "Show QR Code")).toBeUndefined();
+      phones = [{ id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) }];
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(names(host)).toEqual(["This PC", "iPhone", "Add a Device"]);
+      expect(rows(host).at(-1)?.textContent).toBe("Add a DeviceShow QR Code");
+      expect(button(host, "Remove iPhone")).toBeDefined();
+      const show = button(card, "Show QR Code");
+      expect(show.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => click(show));
+      expect(document.getElementById(show.getAttribute("aria-controls")!)?.contains(card.querySelector("[data-relay-qr]"))).toBe(true);
+      expect(url()).toBe(`https://${HOST}/`);
+      expect(button(card, "Copy Link")).toBeDefined();
+      expect(show.textContent).toBe("Hide QR Code");
+    } finally {
+      await act(async () => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([["the switch", false], ["Show QR Code", true]])("brings the code into view once %s opened it", async (_name, had) => {
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const phones = had ? [{ id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) }] : [];
+    const before = had ? status() : status({ enabled: false, state: "off", host: null });
+    localStorage.setItem("omb-phone-relay", JSON.stringify({ status: before, phones }));
+    serve({ "GET /api/phone-relay/status": () => before, "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones }), "PUT /api/phone-relay": () => status() });
+    const { host, root } = await renderView();
+    await act(async () => click(button(host, had ? "Show QR Code" : "Let my devices use this PC")));
+    if (!had) await act(async () => click(button(dialog()!, "Turn On")));
+    const opened = Object.assign(new Event("animationend", { bubbles: true }), { animationName: "fold-open" });
+    await act(async () => host.querySelector("[data-relay-qr]")!.closest('[data-fold="opening"]')!.dispatchEvent(opened));
+    expect(reveal.mock.contexts).toEqual([host.querySelector("[data-add-device]")]);
+    await act(async () => root.unmount());
+  });
+
+  it("opens at its top when the PC was on already", async () => {
+    const reveal = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }) });
+    const { host, root } = await renderView();
+    const opened = Object.assign(new Event("animationend", { bubbles: true }), { animationName: "fold-open" });
+    await act(async () => host.querySelector("[data-add-device]")!.closest('[data-fold="opening"]')!.dispatchEvent(opened));
+    expect(host.querySelector("[data-relay-qr]")).not.toBeNull();
+    expect(reveal).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+  });
+
+  it("turned on again, waits for the devices from before, so the code never flashes by", async () => {
+    const iphone = { id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) };
+    const off = status({ enabled: false, state: "off", host: null });
+    localStorage.setItem("omb-phone-relay", JSON.stringify({ status: off, phones: [] }));
+    let answer: (body: { phones: [typeof iphone] }) => void = () => {};
+    serve({ "GET /api/phone-relay/status": () => off, "GET /api/google-account": signedIn, "GET /api/phone/devices": () => new Promise((resolve) => { answer = resolve; }), "PUT /api/phone-relay": () => status() });
+    const { host, root } = await renderView();
+    const toggle = button(host, "Let my devices use this PC");
+    await act(async () => click(toggle));
+    await act(async () => click(button(dialog()!, "Turn On")));
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(reachRow(host).textContent).toBe("Let my devices use this PCConnecting...");
+    expect(names(host)).toEqual(["This PC"]);
+    await act(async () => answer({ phones: [iphone] }));
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(names(host)).toEqual(["This PC", "iPhone", "Add a Device"]);
+    expect(host.querySelector("[data-relay-qr], [data-code-pending]")).toBeNull();
+    expect(button(host, "Show QR Code").disabled).toBe(false);
+    await act(async () => root.unmount());
+  });
+
+  it("keeps Add a Device while this PC reconnects, with why under the switch and nothing to open", async () => {
     serve({
-      "GET /api/phone-relay/status": () => status(),
+      "GET /api/phone-relay/status": () => status({ state: "reconnecting" }),
       "GET /api/google-account": signedIn,
       "GET /api/phone/devices": () => ({ phones: [{ id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) }] }),
     });
     const { host, root } = await renderView();
-    expect(host.querySelector("[data-relay-qr]")?.getAttribute("data-url")).toBe(`https://${HOST}/`);
-    expect(host.textContent).toContain("Open on any device");
-    expect(button(host, "Copy Link")).toBeDefined();
-    expect(host.textContent).toContain("Signed in to this PC");
-    expect(button(host, "Remove iPhone")).toBeDefined();
+    expect(reachRow(host).textContent).toBe("Let my devices use this PCConnecting...");
+    expect(rows(host).at(-1)?.textContent).toBe("Add a DeviceShow QR Code");
+    expect(button(host, "Show QR Code")!.hasAttribute("disabled")).toBe(true);
     await act(async () => root.unmount());
   });
 
   it.each([
-    ["en", ["This PC", "Connect from my devices", "Open on any device", "Paste it in any browser or scan with a phone. Continue with Google.", "Signed in to this PC"]],
-    ["ko", ["이 PC", "내 기기에서 연결", "다른 기기에서 열기", "아무 브라우저에 붙여넣거나 휴대폰으로 스캔하세요. Google로 계속하세요.", "이 PC에 로그인한 기기"]],
-  ])("labels the page in %s", async (locale, labels) => {
+    ["en", ["Scan one code. Your bots and chats are right there.", `Sign in as ${EMAIL}.`, "On a computer, open abcd….wink.test", "Your devices", "This PC", "Let my devices use this PC", "Add a Device"],
+      ["Turn this on, then scan one code with your phone.", "Your other PCs show up here once you sign in to Wink on them with the same Google account."]],
+    ["ko", ["코드 하나만 스캔하면 내 봇과 채팅이 그대로 보여요.", `${EMAIL} 계정으로 로그인하세요.`, "컴퓨터에서는 abcd….wink.test 주소를 여세요", "내 기기", "이 PC", "내 기기에서 이 PC 사용하기", "기기 추가"],
+      ["아래 스위치를 켜고 휴대폰으로 코드 하나만 스캔하세요.", "다른 PC의 Wink에서 같은 Google 계정으로 로그인하면 여기에 나타나요."]],
+  ])("labels the page on and off in %s", async (locale, on, off) => {
     localStorage.setItem("omb-locale", locale);
-    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }) });
-    const { host, root } = await renderView();
-    for (const label of labels) expect(host.textContent).toContain(label);
-    await act(async () => root.unmount());
+    for (const [relay, shown, hidden] of [[status(), on, off], [status({ enabled: false, state: "off", host: null }), off, on.slice(0, 3)]] as const) {
+      resetRelay();
+      localStorage.setItem("omb-phone-relay", JSON.stringify({ status: relay, phones: [] }));
+      serve({ "GET /api/phone-relay/status": () => relay, "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }) });
+      const { host, root } = await renderView();
+      for (const label of shown) expect(host.textContent).toContain(label);
+      for (const label of hidden) expect(host.textContent).not.toContain(label);
+      await act(async () => root.unmount());
+    }
   });
   describe("short code", () => {
     const DOOR = "abcdefghijklmnop.app.getwink.dev";
 
-    it.each([
-      ["en", "Code", "Copy", "Or type this code at app.getwink.dev on any device."],
-      ["ko", "코드", "복사", "또는 아무 기기에서 app.getwink.dev에 이 코드를 입력하세요."],
-    ])("shows this PC's code beside the QR with its own Copy on app.getwink.dev, in %s", async (locale, label, copy, hint) => {
-      localStorage.setItem("omb-locale", locale);
+    it("hands this PC's code to the other ways on app.getwink.dev, and keeps it off the card", async () => {
+      const onOpenCode = vi.fn();
       serve({
         "GET /api/phone-relay/status": () => status({ host: DOOR }),
         "GET /api/phone-relay/code": () => ({ code: "ABCDEF" }),
         "GET /api/google-account": signedIn,
         "GET /api/phone/devices": () => ({ phones: [] }),
       });
-      const { host, root } = await renderView();
-      await vi.waitFor(() => expect(host.querySelector("[data-open-code] [data-room-code-text]")?.textContent).toBe("ABCDEF"));
-      const box = host.querySelector("[data-open-code]")!;
-      expect(box.closest("[data-account-row]")?.querySelector("[data-relay-qr]")).not.toBeNull();
-      expect(box.textContent).toContain(label);
-      expect(box.textContent).toContain(hint);
-      expect(button(box, copy)).toBeDefined();
+      const { host, root } = await renderView({ onOpenCode });
+      await vi.waitFor(() => expect(onOpenCode).toHaveBeenLastCalledWith("ABCDEF"));
+      expect(host.querySelector("[data-relay-qr]")).not.toBeNull();
+      expect(host.textContent).not.toContain("ABCDEF");
       await act(async () => root.unmount());
     });
 
@@ -1011,9 +1145,10 @@ describe("This PC", () => {
       { on: "not connected yet", relay: status({ host: DOOR, state: "reconnecting" }) },
     ])("asks for no code on $on", async ({ relay }) => {
       serve({ "GET /api/phone-relay/status": () => relay, "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }) });
-      const { host, root } = await renderView();
+      const onOpenCode = vi.fn();
+      const { root } = await renderView({ onOpenCode });
       expect(request.mock.calls.map(([path]) => path)).not.toContain("/api/phone-relay/code");
-      expect(host.querySelector("[data-open-code]")).toBeNull();
+      expect(onOpenCode).toHaveBeenCalledExactlyOnceWith(null);
       await act(async () => root.unmount());
     });
   });

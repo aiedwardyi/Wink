@@ -125,8 +125,8 @@ interface Drag { key: string; id: number; x0: number; y0: number; hold?: ReturnT
 interface Landing { key: string; at: Map<string, number>; look: { scale: string; boxShadow: string; backgroundColor: string; color: string } }
 
 /** Up and Down walk the rail's tabs, Home and End jump to its ends; Enter opens one, so walking past a tab never loads it. */
-export function railKeyDown(event: KeyboardEvent<HTMLElement>) {
-  const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+export function railKeyDown(event: KeyboardEvent<HTMLElement>, horizontal = false) {
+  const step = event.key === (horizontal ? "ArrowLeft" : "ArrowUp") ? -1 : event.key === (horizontal ? "ArrowRight" : "ArrowDown") ? 1 : 0;
   if ((!step && event.key !== "Home" && event.key !== "End") || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
   const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]'));
   const at = items.findIndex((item) => item === event.target);

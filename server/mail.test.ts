@@ -17,6 +17,17 @@ function reply(text: string, taskId = "task", threadId = bot.threadId) {
   return store.appendMessage(threadId, { role: "bot", kind: "activity", text, comm: { groupId: "dm", withBotId: "peer", withName: "Peer", withColor: "blue", peer: "reply", taskId, mailKey: `${taskId}:reply:${threadId}`, state: "done" } });
 }
 
+it("keeps the furthest room mail acknowledgment when a shorter prompt starts last", () => {
+  const row = reply("x".repeat(10500));
+  const small = mailForTurn(store, bot.threadId, [], 10000);
+  const large = mailForTurn(store, bot.threadId);
+  expect(small[0].upto).toBeLessThan(large[0].upto);
+  markMailRead(store, bot.threadId, large, "first");
+  markMailRead(store, bot.threadId, small, "last");
+  expect(store.row(bot.threadId, row.id)?.comm?.read).toMatchObject({ turnId: "first", upto: 10500 });
+  expect(unreadMail(store, bot.threadId)).toEqual([]);
+});
+
 it("keeps unread replies across user boundaries and duplicate publication", () => {
   store.appendMessage(bot.threadId, { role: "user", kind: "text", text: "u0" });
   const first = reply("r1", "one");

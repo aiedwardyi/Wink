@@ -15,15 +15,20 @@ describe("KeyboardShortcuts", () => {
   });
 
   it.each([
-    ["en", "Point at the screen and ask"],
-    ["ko", "화면을 가리켜 질문하기"],
-  ] as const)("lists the global window shortcut only on Windows in %s", (locale, label) => {
+    ["en", "Point at the screen and ask", "Right click"],
+    ["en", "Mark an area", "Hold right button and drag"],
+    ["ko", "화면을 가리켜 질문하기", "마우스 오른쪽 클릭"],
+    ["ko", "영역 표시하기", "마우스 오른쪽 버튼을 누르고 드래그"],
+  ] as const)("lists Alt and the mouse gesture only on Windows in %s for %s", (locale, label, gesture) => {
     persistPreference(locale);
     const render = () => renderToStaticMarkup(createElement(I18nProvider, null, createElement(KeyboardShortcuts)));
     vi.stubGlobal("ogb", { platform: "win32" });
-    const html = render();
-    expect(html).toContain(label);
-    expect(html).toContain('aria-label="Alt + `"');
+    const host = document.createElement("div");
+    host.innerHTML = render();
+    const combo = [...host.querySelectorAll("dt")].find((row) => row.textContent === label)?.nextElementSibling;
+    expect(combo?.getAttribute("aria-label")).toBe(`Alt + ${gesture}`);
+    expect(combo?.textContent).toContain(gesture);
+    expect([...combo!.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(["Alt"]);
     vi.stubGlobal("ogb", { platform: "darwin" });
     expect(render()).not.toContain(label);
   });

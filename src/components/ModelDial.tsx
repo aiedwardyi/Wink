@@ -1,6 +1,11 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type Ref } from "react";
 import { ArrowDown, ArrowUp, Lock, Square } from "lucide-react";
-import dialSilk from "@/assets/dial-silk.jpg";
+import dialWave from "@/assets/astra-dial.webp";
+import darkDialWave from "@/assets/astra-dark-dial.webp";
+import dialTall from "@/assets/astra-dial-tall.webp";
+import darkDialTall from "@/assets/astra-dark-dial-tall.webp";
+import { startScene, type SceneHost } from "@/scenes/scene-host";
+import { useWaveReady } from "./use-wave-ready";
 import type { ModelSelection } from "@/state/store";
 import { pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerRow } from "@/lib/cross-model-picker";
 import { effortHeat } from "@/lib/effort-heat";
@@ -128,7 +133,7 @@ const faceWarm = { done: false };
 
 // A face's first open pays its first style, layout and code warm-up (about twice a later open); desktop pays it once per page at idle,
 // on a hidden face the picker mounts for one frame. True while that face should be mounted.
-export function useDialWarm(enabled: boolean, open: boolean, usesSilk: boolean): boolean {
+export function useDialWarm(enabled: boolean, open: boolean, surface: ModelDialProps["surface"]): boolean {
   const desktop = useMatch(DIAL_QUERY, enabled);
   const [warm, setWarm] = useState(false);
   useEffect(() => {
@@ -140,10 +145,11 @@ export function useDialWarm(enabled: boolean, open: boolean, usesSilk: boolean):
         if (faceWarm.done || document.querySelector("[data-model-picker-content]")) return;
         faceWarm.done = true;
         // Hidden CSS backgrounds fetch without decoding. Warm the cache without retaining the image.
-        if (usesSilk) {
-          const silk = new Image();
-          silk.src = dialSilk;
-          silk.decode().catch(() => undefined);
+        if (surface === "silk" || surface === "astra-dark") {
+          const still = new Image();
+          const tall = window.matchMedia("(max-aspect-ratio: 135/152)").matches;
+          still.src = surface === "silk" ? (tall ? dialTall : dialWave) : (tall ? darkDialTall : darkDialWave);
+          still.decode().catch(() => undefined);
         }
         setWarm(true);
       }, { timeout: 3000 });
@@ -152,7 +158,7 @@ export function useDialWarm(enabled: boolean, open: boolean, usesSilk: boolean):
       clearTimeout(timer);
       if (idle) window.cancelIdleCallback(idle);
     };
-  }, [desktop, open, usesSilk]);
+  }, [desktop, open, surface]);
   useEffect(() => {
     if (!warm) return;
     const frame = requestAnimationFrame(() => setWarm(false));
@@ -163,7 +169,29 @@ export function useDialWarm(enabled: boolean, open: boolean, usesSilk: boolean):
 
 export type ModelDialHandle = { key: (event: ReactKeyboardEvent) => boolean };
 
+function DialWave({ surface, open }: { surface: "silk" | "astra-dark"; open: boolean }) {
+  const layer = useRef<HTMLDivElement>(null);
+  const ready = useWaveReady(open);
+  useEffect(() => {
+    const el = layer.current;
+    if (!el || !open || !ready) return;
+    let live = true;
+    let host: SceneHost | undefined;
+    void import("@/scenes/astra-wave").then(({ default: wave }) => {
+      if (!live) return;
+      host = startScene(el, wave);
+      host.emit({ name: "loop" });
+    });
+    return () => {
+      live = false;
+      host?.stop();
+    };
+  }, [ready, open]);
+  return <div ref={layer} data-dial-wave={surface} aria-hidden />;
+}
+
 type ModelDialProps = {
+  open?: boolean;
   surface: "silk" | "atelier" | "sage" | "astra-dark" | undefined;
   rows: PickerRow[];
   draft: ModelSelection;
@@ -197,7 +225,7 @@ function Odometer({ value, int, dec }: { value: number | undefined; int: number;
   );
 }
 
-export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
+export function ModelDial({ open = false, surface, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
   const { t } = useI18n();
   const phone = useMatch(`${PHONE_DIAL_QUERY}, ${NARROW_DIAL_QUERY}`, true);
   const models = pickerModels(rows);
@@ -488,6 +516,7 @@ export function ModelDial({ surface, rows, draft, canCommit, onDraft, onSave, ha
 
   return (
     <div ref={stageRef} className="model-dial" data-light={surface === "silk" || undefined} data-clear-face={surface}>
+      {(surface === "silk" || surface === "astra-dark") && <DialWave surface={surface} open={open} />}
       <div ref={stage} className="dial-stage" style={stageStyle} data-max={max || undefined} data-phone={phone || undefined}>
         {sized && <>
         <div className="dial-layer dial-scene" aria-hidden>

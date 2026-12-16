@@ -61,7 +61,38 @@ it("does not arm the shortcut on other platforms", () => {
   expect(target).not.toHaveBeenCalled();
 });
 
-const request = { type: "send", botId: "one", threadId: "chat", session: "s", sendId: "q", question: "Why?", image: new Uint8Array([1, 2]) } as const;
+const request = { type: "send", botId: "one", threadId: "chat", session: "s", sendId: "q", question: "Why?", images: [new Uint8Array([1, 2])] } as const;
+const area = [new Uint8Array([1, 2]), new Uint8Array([3, 4]), new Uint8Array([5, 6])];
+
+it("sends the original area parts in order then the window in one message", async () => {
+  const names = ["left.png", "right.png", "window.png"];
+  const upload = vi.fn(async (_url: string, _options: RequestInit) => Response.json({ path: names.shift(), mime: "image/png", bytes: 2 }));
+  vi.stubGlobal("fetch", upload);
+  render(bot);
+  await ask({ ...request, images: area });
+  expect(upload.mock.calls.map(([, options]) => options.body)).toEqual(area);
+  expect(dispatch).toHaveBeenCalledOnce();
+  const [message] = dispatch.mock.calls[0];
+  if (message.type !== "send") throw new Error();
+  expect(splitAttachedImages(message.text).images).toEqual(["left.png", "right.png", "window.png"]);
+});
+
+it("sends nothing when the second part fails", async () => {
+  const upload = vi.fn().mockResolvedValueOnce(Response.json({ path: "left.png", mime: "image/png", bytes: 2 })).mockRejectedValueOnce(new Error());
+  vi.stubGlobal("fetch", upload);
+  render(bot);
+  await ask({ ...request, images: area });
+  expect(upload).toHaveBeenCalledTimes(2);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(reply).toHaveBeenCalledWith("s", { type: "sendError", sendId: "q" });
+});
+
+it("never sends the window description without its pictures", async () => {
+  render(bot);
+  await ask({ ...request, images: [], spot: { title: "Report", text: "" } });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(reply).toHaveBeenCalledWith("s", { type: "sendError", sendId: "q" });
+});
 
 it.each([
   ["en", "Window: Report", "Pointed at: "],
@@ -93,7 +124,7 @@ it("sends through the chat with one upload, confirms receipt and keeps a follow-
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
   expect(needsPointFlush("chat")).toBe(true);
   expect(needsPointFlush("another")).toBe(false);
-  await ask({ ...request, image: undefined, question: "Next?", sendId: "next" });
+  await ask({ ...request, images: undefined, question: "Next?", sendId: "next" });
   expect(upload).toHaveBeenCalledOnce();
   const next = dispatch.mock.calls[1][0];
   expect(next).toMatchObject({ type: "send", botId: "one", threadId: "chat", text: "Next?" });
@@ -106,12 +137,14 @@ it("sends through the chat with one upload, confirms receipt and keeps a follow-
 });
 
 it("reports upload failure and never sends after escape during upload", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValueOnce(Response.json({ path: "p", mime: "image/png", bytes: 1 })));
+  const upload = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValueOnce(Response.json({ path: "p", mime: "image/png", bytes: 1 }));
+  vi.stubGlobal("fetch", upload);
   render(bot);
   await ask(request);
   expect(reply).toHaveBeenCalledWith("s", { type: "sendError", sendId: "q" });
-  const uploading = ask(request);
+  const uploading = ask({ ...request, images: area });
   ask({ type: "close", session: "s" });
   await uploading;
+  expect(upload).toHaveBeenCalledTimes(2);
   expect(dispatch).not.toHaveBeenCalled();
 });

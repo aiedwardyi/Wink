@@ -12,7 +12,7 @@ import { KeepGoing, KEEP_GOING_INTERVAL_MS } from "./keep-going.ts";
 import { LimitWaits, modelWeek } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
 import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS } from "./pane-wake.ts";
-import type { RateLimitsReport } from "./rate-limits-store.ts";
+import { liveRateLimits, type RateLimitsReport } from "./rate-limits-store.ts";
 import type { JsonObject } from "./schema.ts";
 import { createUsageRefresh } from "./usage-refresh.ts";
 
@@ -211,7 +211,7 @@ function wiring(driverKind: string, rateLimitsByInstance: Map<string, RateLimits
   const routeAt = source.indexOf("const previous = rateLimitsByInstance.get(instanceId);", source.indexOf("/^\\/api\\/usage\\/(refresh|check)"));
   const route = source.slice(routeAt, source.indexOf("const newest = rateLimitsByInstance.get(instanceId);", routeAt));
   const scope = { registry: { get: () => ({ driverKind }) }, instanceConfigs: () => ({ claude: { config: {}, environment: { CLAUDE_CONFIG_DIR: dir } } }), cfg: {}, accounts: { snapshot: [] },
-    refreshUsage, z, rateLimitsByInstance, scheduleSaveRateLimits: () => {}, DATA_DIR: dir, usageBoard: { recordReport: () => {}, touch: () => {} } };
+    refreshUsage, z, liveRateLimits, rateLimitsByInstance, scheduleSaveRateLimits: () => {}, DATA_DIR: dir, usageBoard: { recordReport: () => {}, touch: () => {} } };
   const compile = (javascript: string, ...names: string[]) => new Function(...Object.keys(scope), ...names, javascript).bind(null, ...Object.values(scope));
   return {
     usage: compile(`return (${usage})(row);`, "row") as ConstructorParameters<typeof LimitWaits>[0]["usage"],

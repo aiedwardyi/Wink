@@ -752,9 +752,9 @@ describe("account lifecycle", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const signedOut = vi.fn(async () => { order.push("mark"); throw new Error("fixture"); });
     const event = { type: "runtime.error", message: "Claude is not signed in.", setup: true, signIn: true, signedOut: true, providerInstanceId: "account" };
-    const run = new Function("event", "unreadTurns", "store", "pushMessage", "bot", "runtimeErrorTool", "accounts", "accountRuntime", "INCOMPLETE_LOG_MESSAGE", "refreshCodexPromo", "usageBoard", javascript);
+    const run = new Function("event", "unreadTurns", "store", "pushMessage", "bot", "runtimeErrorTool", "accounts", "accountRuntime", "INCOMPLETE_LOG_MESSAGE", "refreshCodexPromo", "usageBoard", "roomThreadId", javascript);
     let row: { tool: ReturnType<typeof runtimeErrorTool> } | undefined;
-    run(event, { start() {} }, { messagesFor: () => [], rowMark: () => ({ count: 0 }) }, (value: typeof row) => { order.push("row"); row = value; }, null, runtimeErrorTool, new Map([["account", {}]]), { signedOut }, "incomplete fixture", refreshCodexPromo, { touch() {} });
+    run(event, { start() {} }, { messagesFor: () => [], rowMark: () => ({ count: 0 }) }, (value: typeof row) => { order.push("row"); row = value; }, null, runtimeErrorTool, new Map([["account", {}]]), { signedOut }, "incomplete fixture", refreshCodexPromo, { touch() {} }, "chat");
     await Promise.resolve();
     expect(order).toEqual(["row", "mark"]);
     expect(row?.tool).toMatchObject({ signIn: true, accountId: "account" });
@@ -1891,4 +1891,21 @@ describe("sign-out review threads", () => {
     await press;
     expect(f.controller.busy).toBe(false);
   });
+});
+
+it("checks automatic Main inside AccountService after both queues, preserving a manual winner", async () => {
+  const changed = vi.fn();
+  const f = await fixture(changed);
+  const one = await f.add();
+  const two = await f.add();
+  changed.mockClear();
+  const setDefault = f.accounts.setDefault.bind(f.accounts);
+  vi.spyOn(f.accounts, "setDefault").mockImplementationOnce((base, id, guard) => {
+    void setDefault(base, two.id);
+    return setDefault(base, id, guard);
+  });
+  await expect(f.controller.useForBots(one.id, () => f.accounts.isDefault("claude"))).rejects.toThrow("no longer current");
+  expect(f.accounts.defaultFor("claude")).toBe(two.id);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(changed.mock.calls[0][0].to.id).toBe(two.id);
 });

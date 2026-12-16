@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { autoVerdict } from "../auto-approve.ts";
+import { RoomReplies, taggedQuestion } from "./question-replies.ts";
 import { groupResponders } from "../group-responders.ts";
 import { DATA_DIR, detailedRepliesEnabled } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
@@ -20,6 +21,7 @@ import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts"
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
 import { askNote, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
+import { voteInstruction } from "./verdict.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
@@ -154,8 +156,8 @@ describe("a group turn's reply line", () => {
   const room = fn("runClaimedGroupMemberTurn");
   const sent = property("text", "accountNote.text");
   // the text a local or hosted room member's turn sends, from runClaimedGroupMemberTurn itself
-  function roomTurnText(authority?: string, cfg: object = {}): string {
-    const deps = { roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
+  function roomTurnText(authority?: string, cfg: object = {}, member = false): string {
+    const deps = { member, voteInstruction, roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
     return new Function(...Object.keys(deps), `${js(declared(room, "text").getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
   }
   // the current message a 1:1-engine turn sends, from startClaimedTurn itself
@@ -171,6 +173,13 @@ describe("a group turn's reply line", () => {
     new Function(...Object.keys(deps), `return ${js(`(${wiring.initializer.getText(index)})`).trim().replace(/;$/, "")};`)(...Object.values(deps))("bot", "task-1", "prompt", "typed", () => {}, false, false);
     return started[0]!;
   }
+
+  it("adds the vote line for parallel respondents, beside the group's own line", () => {
+    const longer = { features: { detailedReplies: true } };
+    expect(roomTurnText(undefined, {}, true)).toBe(`${roomTurnText()}\n\n${voteInstruction}`);
+    expect(roomTurnText(undefined, longer, true)).toBe(`${roomTurnText(undefined, longer)}\n\n${voteInstruction}`);
+    expect(voteInstruction).toContain("For any other question or request, answer as usual with no choice line.");
+  });
 
   it("ends a local group's turn", () => {
     expect(roomTurnText()).toBe(`Edward: hi\n\n(Reply to the conversation above as "Wink".)\n\n${GROUP_REPLY_LINE}`);
@@ -381,7 +390,7 @@ describe("a teammate's line in a shared bot group", () => {
     const writeChatError = vi.fn(() => false);
     const enqueueDrainedRoomTurn = load("enqueueDrainedRoomTurn", { ...shared, hostedTurnRefused, writeChatError, terminalBridgeAccess: {} });
     const startGroupTurn = load("startGroupTurn", {
-      ...shared, hostSend, peopleOnlyRoom, groupResponders, mentionedBots, roomResponders, rootForStart: () => null, noteTalked: vi.fn(),
+      ...shared, hostSend, peopleOnlyRoom, groupResponders, taggedQuestion, mentionedBots, roomResponders, rootForStart: () => null, noteTalked: vi.fn(),
       resumePaneWakes: vi.fn(), taskPacketForWrite: () => null, seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }), persistTaskPacket: vi.fn(),
     });
     const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
@@ -472,12 +481,14 @@ describe("a teammate's line in a shared bot group", () => {
       configure, store, undefined, enqueueDrainedRoomTurn, endAsk,
     );
     const noop = () => {};
+    const roomReplies = new RoomReplies(store, noop);
     drain = load("drainQueuedSends", {
-      store, drainSteeredMessages, continueQueuedDrainIfIdle, enqueueDrainedRoomTurn, botHasActiveTurn, drainPeerUserReplies: noop,
+      roomReplies, store, drainSteeredMessages, continueQueuedDrainIfIdle, enqueueDrainedRoomTurn, botHasActiveTurn, drainPeerUserReplies: noop,
       startTurn: noop, terminalBridgeAccess: {}, taskResumes: { settled: noop, blocksQueuedSend: () => false }, roomLanes: { free: () => false },
       myRoomBotTurns: { drain: noop }, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop,
     });
     const side = {
+      roomReplies,
       replacedCompletions: new WeakSet(),
       bus: { subscribe: (listener: (typeof listeners)[number]) => listeners.push(listener) }, store, drainQueuedSends: drain,
       peerTurnSource: new Map(), settlePeerUserReplies: noop, settledGroupSpeakers: new Map(), settleMail: () => false, turnRegistry: { settle: noop },
@@ -593,6 +604,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const pushMessage = vi.fn();
     const scope = {
       event: { type: "request.opened", requestType: "permission", requestId: "r1", threadId: group.threadId, tool: "Bash", summary: "npm run build", ...event },
+      member: undefined, roomThreadId: event.threadId ?? group.threadId,
       bot: undefined, group: store.group(group.id), speaker: { botId: wink }, store, teammateAskTurn, readOnlyAskTurn, readOnlyTurnThreads, failTeammateAskTurn, autoVerdict, ASK_DENY_NOTE, pushMessage,
       isUnattended: () => false, turnCwdByThread: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, appendDecision: vi.fn(), DATA_DIR,
     };

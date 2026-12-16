@@ -90,3 +90,6 @@
 [data-mobile-devices] [data-team-room-code] > span:empty { display: none; }
 [data-mobile-devices] [data-room-code-text] { font-size: 18px; font-weight: 600; letter-spacing: 2px; text-align: left; }
 [data-mobile-devices] [data-team-room-code] button { font-size: 14px; min-height: 38px; }
+
+/* Four devices and Add a Device fit the 860 px dialog without scrolling. */
+[data-phone-settings]:not([data-mobile-devices]) [data-your-pcs] [data-account-row] { padding-bottom: 10px; }

@@ -1288,6 +1288,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         if (!stdin || stdin.destroyed || !stdin.writable) {
           throw new Error("agy stdin is not writable");
         }
+        if (turn.canContinue && !turn.canContinue()) throw new Error("turn setup cancelled");
         stdin.write(stdinLine, (writeError) => {
           if (writeError) {
             emit({
@@ -1299,6 +1300,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             killCliTree(child);
           }
         });
+        turn.onPromptSent?.();
         stdin.end();
       } catch (error) {
         try {

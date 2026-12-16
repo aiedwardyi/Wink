@@ -63,7 +63,7 @@ function rig(target: "bot" | "group") {
   const roomStart = find(roomTurn, (node) => ts.isVariableStatement(node)
     && node.declarationList.declarations.some((declaration) => declaration.name.getText(parsed) === "messagesAtStart"));
   const roomFallback = find(roomTurn, (node) => ts.isIfStatement(node)
-    && node.expression.getText(parsed) === "store.group(group.id)?.busyBotId === bot.id")!;
+    && node.expression.getText(parsed) === "!member && store.group(group.id)?.busyBotId === bot.id")!;
   const memoryPass = { onTurn: vi.fn() };
   const deps: Record<string, unknown> = {
     runtimeErrorTool, accounts: new Map(), refreshCodexPromo: () => {}, usageBoard: { touch() {} },
@@ -74,6 +74,7 @@ function rig(target: "bot" | "group") {
     capturePictures: () => undefined,
     turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
     memoryPass, memorySleep: { onTurn() {} }, summaryBuild: { onSettled() {} }, ownNoteEngine: () => true,
+    roomThreadId: "thread-1", member: undefined,
     threadId: "thread-1", stopScreenPoller: () => {}, activeVpsThreads: new Map(), groupSpeakers: new Map(),
     onRoomLane: () => false, lane: false, roomTurnLines: new Map(), turnEndStamp,
     pushMessage: (message: Omit<Message, "id" | "at">) => messages.push({ id: `message-${messages.length}`, at: 1, ...message }),

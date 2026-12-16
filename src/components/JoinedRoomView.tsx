@@ -13,7 +13,8 @@ import { takeNoteHome } from "@/lib/notes-home";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
-import { joinedJobLines, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
+import { joinedActivity } from "@/lib/activity-pages";
+import { roomByName, type GroupJobsInput } from "@/lib/group-jobs";
 import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPictureUrl, setJoinedNotice, workingLine } from "@/lib/team-rooms";
 import { shouldClearSelectedUnread, useStore } from "@/state/store";
 
@@ -40,9 +41,11 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const { state, dispatch } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const [limit, setLimit] = useState(PAGE);
+  const [exhausted, setExhausted] = useState<number>();
   const beforeOlder = useRef<(() => void) | null>(null);
-  const paging = useRef<number | null>(null);
-  const room = useJoinedRoom(roomId, limit, beforeOlder);
+  const failedOlder = useRef<(() => void) | null>(null);
+  const paging = useRef<{ first: number; onFail?: () => void } | null>(null);
+  const room = useJoinedRoom(roomId, limit, beforeOlder, failedOlder);
   const entries = room?.entries;
   const hostBots = room?.state?.bots;
   const teamBots = room?.state?.teamBots;
@@ -50,17 +53,31 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const bots = useMemo(() => (teamBots?.length ? [...(hostBots ?? []), ...teamBots] : hostBots), [hostBots, teamBots]);
   const myBots = room?.myBots;
   const first = entries?.[0]?.seq;
-  const loadOlder = useCallback((beforeCommit: () => void) => {
-    // Held per oldest row, so a scroll before the bigger page lands asks once; nothing more stops it.
-    if (first === undefined || paging.current === first) return;
-    paging.current = first;
+  const loadOlder = useCallback((beforeCommit: () => void, onFail?: () => void) => {
+    if (first === undefined) return onFail?.();
+    if (paging.current?.first === first) {
+      if (onFail) paging.current.onFail = onFail;
+      return;
+    }
+    const page = paging.current = { first, onFail };
+    const finish = (loaded: boolean) => {
+      if (paging.current !== page) return;
+      paging.current = beforeOlder.current = failedOlder.current = null;
+      if (loaded) beforeCommit();
+      else page.onFail?.();
+    };
     void request(`${joinedRoomBase(roomId)}/older`, { method: "POST", body: JSON.stringify({ before: first }) })
       .then(({ more }) => {
-        if (!more) return;
-        beforeOlder.current = beforeCommit;
+        if (paging.current !== page) return;
+        if (!more) {
+          setExhausted(first);
+          return finish(false);
+        }
+        beforeOlder.current = () => finish(true);
+        failedOlder.current = () => finish(false);
         setLimit((shown) => shown + PAGE);
       })
-      .catch(() => { paging.current = null; });
+      .catch(() => finish(false));
   }, [roomId, first]);
   const meId = room?.me.id;
   const meHost = room?.me.host;
@@ -102,7 +119,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, portrait: bot.portrait, label: workingLine(bot.name, asker, work.step) }] : [];
   });
   const chain = status === null ? room?.botChain : undefined;
-  const jumpRef = useRef<((id: string) => void) | null>(null);
+  const jumpRef = useRef<((id: string | null) => void) | null>(null);
   const live = phase === "live";
   // An older host sends no list, and an offline one says nothing about who is here.
   const online = live && room?.online?.length ? room.online : undefined;
@@ -118,10 +135,11 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   }), [bots, people, host, meId, meHost, room?.working, myBots, online, live]);
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
-    lines: joinedJobLines(entries ?? []),
-    needs: new Set(room?.waiting),
+    ...joinedActivity(base, entries ?? [], room?.hasMore),
+    answers: room?.state?.answers,
+    needs: new Set([...(room?.waiting ?? []), ...(myBots ?? []).filter(bot => bot.waiting).map(bot => bot.id)]),
     heard: entries?.at(-1)?.at,
-  }), [readMembers, entries, room?.waiting]);
+  }), [readMembers, entries, room?.waiting, myBots, base, room?.hasMore, room?.state?.answers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
@@ -169,7 +187,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         jumpRef={jumpRef}
         lines={lines}
         loading={room === undefined}
-        hasMore={Boolean(room?.hasMore)}
+        hasMore={Boolean(room?.hasMore && first !== exhausted)}
         loadOlder={loadOlder}
         mine={(line) => roomAuthorIsMine(line.author, room?.me)}
         base={base}
@@ -224,7 +242,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
               offline={phase !== "live"}
               status={myTurns.flatMap((bot) => bot.waiting ? [{ id: bot.id, text: t("teamRoom.botBusy", { name: bot.name }) }] : bot.error ? [{ id: bot.id, text: t("teamRoom.botFailed", { name: bot.name }), failed: true }] : [])}
               onStop={stoppable ? () => void request(`${base}/stop`, { method: "POST" }).catch(() => {}) : undefined}
-              onSend={() => sceneSend.current?.()}
+              onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }}
               chain={chain}
               readOnly={readOnly}
               call={call}

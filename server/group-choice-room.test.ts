@@ -13,6 +13,7 @@ import { closeAsksDb, configureRoomAsks, type HostedGroup } from "./rooms/asks.t
 import { addPerson, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
 import { doorEntry } from "./rooms/door-streams.ts";
 import { roomFile, saveRoomFile } from "./rooms/files.ts";
+import { taggedQuestion } from "./rooms/question-replies.ts";
 import { addJoinedEntries, closeJoinedDb, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./rooms/joined.ts";
 import { MyRoomBotTurns, type MyRoomBotDeps } from "./rooms/my-room-bots.ts";
 import { hostSend, hostedSend, teamBotSend } from "./rooms/send.ts";
@@ -53,7 +54,7 @@ function fixture(names = ["Unit1", "Unit2", "Unit3"], steer = vi.fn(async () => 
   const nop = () => { };
   const startGroupTurn = load("startGroupTurn", {
     store, hostSend, peopleOnlyRoom: () => false, roomSetupPending: () => false, rootForStart: () => null, noteTalked: nop,
-    mentionedBots, roomResponders, groupResponders, resumePaneWakes: nop, taskPacketForWrite: () => null,
+    mentionedBots, roomResponders, groupResponders, taggedQuestion, resumePaneWakes: nop, taskPacketForWrite: () => null,
     seedTaskResumePacket: () => ({ instructionId: "i" }), persistTaskPacket: nop,
     beginGroupTurnOperation: () => ({ cancelled: false, instructionId: "i" }), finishGroupTurnOperation: nop,
     groupQueues: queue, roomTurnStillAssigned: load("roomTurnStillAssigned", { store }),

@@ -15,8 +15,7 @@ import { shownModelSelection, type Bot as DirectoryBot, type Message } from "@/s
 import type { PaneNote } from "../../shared/pane-note";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import { sameModelSelection } from "../../shared/model-selection";
-import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot, workerJobs } from "@/lib/group-jobs";
-import { termElapsed } from "@/lib/terminal-skin";
+import { roomBotPc, roomBotReachable, type GroupJobsInput, type GroupJobsSource, type JobBot } from "@/lib/group-jobs";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
 import { openWorkerCount } from "@/lib/worker-status";
 import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
@@ -398,9 +397,6 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   }, [onClose, phone]);
   const listed = source ? listedFor(source) : [];
   const count = openWorkerCount(listed, source?.livePanes);
-  const read = source?.jobs?.read;
-  const jobs = useMemo(() => read ? workerJobs(read()) : [], [read]);
-  const empty = source?.jobs ? "groupJobs.empty" : "terminal.workersEmpty";
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
       <div className="verify-watch-bar show-frame-bar">
@@ -410,12 +406,11 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
           {count > 0 && <p>{t(count === 1 ? "workers.countOne" : "workers.countMany", { count })}</p>}
         </div>
       </div>
-      {jobs.length > 0 && source?.jobs && <GroupJobEntries jobs={jobs} onJump={source.jobs.onJump} onClose={onClose} />}
       {listed.length > 0
         ? <WorkerEntries inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
-        : source && !jobs.length && (
+        : source && (
           <div className="show-workers-empty">
-            <p><span aria-hidden><Bot size={14} /></span>{t(empty, { name: source.name })}</p>
+            <p><span aria-hidden><Bot size={14} /></span>{t("terminal.workersEmpty", { name: source.name })}</p>
             <i aria-hidden /><i aria-hidden /><i aria-hidden />
           </div>
         )}
@@ -563,7 +558,7 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
                 )}
               </span>
               {bot.unreachablePc !== undefined
-                ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
+                ? <WorkerStatus state="failed" label={t("groupJobs.cantReach", { name: bot.unreachablePc })} />
                 : <WorkerStatus state={bot.busy ? "working" : "ended"} label={bot.busy ? undefined : t("show.idle")} />}
             </div>
           </li>
@@ -572,73 +567,6 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
     </div>
   );
 });
-
-const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", cancelled: "ended", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
-const JOB_LABEL = { queued: "groupJobs.queued", working: "workers.working", waiting: "groupJobs.needsSomeone", done: "workers.done", failed: "groupJobs.couldntFinish", cancelled: "groupJobs.cancelled", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;
-
-/** A group's bot jobs: a tap lands on the ask, or on a finished job's answer. A live row names no ask, so it has no tap. */
-function GroupJobEntries({ jobs, onJump, onClose }: { jobs: GroupJob[]; onJump: (messageId: string) => void; onClose: () => void }) {
-  const { t } = useI18n();
-  const ticking = jobs.some((job) => job.state === "working");
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!ticking) return;
-    setNow(Date.now());
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [ticking]);
-  return (
-    <ul data-group-jobs className="min-h-0 shrink-0 overflow-y-auto">
-      {jobs.map((job) => {
-        const target = job.askId && (job.state === "done" && job.answerId ? job.answerId : job.askId);
-        const minutes = Math.max(0, Math.floor((now - job.since) / 60_000));
-        const meta = [
-          job.asker === undefined ? "" : job.asker === null ? t("groupJobs.forYou") : t("groupJobs.for", { name: job.asker }),
-          // the status already names the PC it can't reach, and a phone row has no room for both
-          job.state === "unreachable" ? "" : job.pc === null ? t("groupJobs.onYourPc") : t("groupJobs.onPc", { name: job.pc }),
-          job.state === "working" ? (job.step ? t(`activity.${job.step}`) : termElapsed(now - job.since))
-            : job.state === "done" && job.took !== undefined ? termElapsed(job.took)
-            : job.state === "cancelled" && job.stoppedBy !== undefined ? (job.stoppedBy === null ? t("askEnd.youStopped") : t("askEnd.stoppedBy", { name: job.stoppedBy }))
-            : job.state === "failed" && job.failReason ? t(`askEnd.reason.${job.failReason}`)
-            : job.state === "unreachable" ? (minutes ? t("groupJobs.lastUpdate", { count: minutes }) : t("groupJobs.lastUpdateNow"))
-            : "",
-          job.state === "done" && !job.answerId ? t("groupJobs.noAnswer") : "",
-        ].filter(Boolean).join(" · ");
-        const row = (
-          <>
-            <WorkerMark provider={null} />
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-medium text-ink">{job.bot}</span>
-              <span data-job-meta className="truncate text-[12.5px] text-ink-secondary">{meta}</span>
-            </span>
-            <WorkerStatus state={JOB_MARK[job.state]} label={t(JOB_LABEL[job.state], { name: job.pc ?? "" })} />
-          </>
-        );
-        return (
-          <li key={job.id}>
-            {target ? (
-              <button
-                type="button"
-                data-group-job={job.id}
-                data-job-state={job.state}
-                data-job-target={target}
-                onClick={() => {
-                  onJump(target);
-                  onClose();
-                }}
-                className={cn(ENTRY_CLASS, "px-3 hover:bg-raised/50")}
-              >
-                {row}
-              </button>
-            ) : (
-              <div data-group-job={job.id} data-job-state={job.state} className={cn(ENTRY_CLASS, "px-3")}>{row}</div>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
-}
 
 /** A terminal header's chip for its listed panes. Opens the worker list. */
 export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPanes, waitForLive = false, onOpenTerminalPane, onOpenTerminal, hotkeyOf, className }: { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; endedPanes?: ReadonlySet<string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; hotkeyOf?: (sessionId: string | null) => number | undefined; className?: string }) {

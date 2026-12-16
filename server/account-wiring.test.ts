@@ -4,6 +4,8 @@ import { join } from "node:path";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { liveRateLimits } from "./rate-limits-store.ts";
+
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const source = read("./index.ts");
 function section(from: string, to: string, text = source): string {
@@ -81,12 +83,14 @@ it("records one committed Main change through the lifecycle callback", async () 
   const hook = section("  onMainChanged: (change) =>", "\n});");
   const s = await wired("acct_studio");
   const accountNotices = { mainChanged: vi.fn() };
+  const limitWaits = { reconcile: vi.fn() };
   const recordMain = vi.spyOn(s.usageBoard, "recordMain");
-  const { onMainChanged } = await compile(`return { ${hook} };`)({ accountNotices, usageBoard: s.usageBoard });
+  const { onMainChanged } = await compile(`return { ${hook} };`)({ accountNotices, usageBoard: s.usageBoard, limitWaits });
   const change = { base: "claude", engine: "claude", from: { id: "claude", generation: 0 }, to: { id: "acct_studio", generation: 3 }, seq: 7 };
   onMainChanged(change);
   expect(accountNotices.mainChanged).toHaveBeenCalledExactlyOnceWith(change);
   expect(recordMain).toHaveBeenCalledExactlyOnceWith(change);
+  expect(limitWaits.reconcile).toHaveBeenCalledOnce();
   const board = await s.usageBoard.read();
   expect(board.engines[0]).toMatchObject({ mainId: "acct_studio" });
   expect(board.engines[0].events).toMatchObject([{ kind: "main", from: "claude", to: "acct_studio" }]);
@@ -96,7 +100,7 @@ it("does not record a failed or no-op Main change", async () => {
   expect(count(source, "usageBoard.recordMain(")).toBe(1);
   expect(section("  onMainChanged: (change) =>", "\n});")).toContain("usageBoard.recordMain(change)");
   const s = await wired();
-  const { onMainChanged } = await compile(`return { ${section("  onMainChanged: (change) =>", "\n});")} };`)({ accountNotices: { mainChanged() {} }, usageBoard: s.usageBoard });
+  const { onMainChanged } = await compile(`return { ${section("  onMainChanged: (change) =>", "\n});")} };`)({ accountNotices: { mainChanged() {} }, usageBoard: s.usageBoard, limitWaits: { reconcile() {} } });
   const change = { base: "claude", engine: "claude", from: { id: "claude", generation: 0 }, to: { id: "acct_studio", generation: 3 }, seq: 2 };
   onMainChanged(change);
   onMainChanged(change);
@@ -106,7 +110,7 @@ it("does not record a failed or no-op Main change", async () => {
 
 it("tracks room and continuation turns on their captured accounts", async () => {
   const oneToOne = section("      accountNote.commit();\n      markPaneMailRead", "\n      if (currentTurnEpoch(turnKey) !== epoch) return;");
-  const room = section("        accountNote.commit();\n        releaseStarting();", "\n      })\n      .catch((err) => {");
+  const room = section("          accountNote.commit();", "\n      })\n      .catch((err) => {");
   for (const block of [oneToOne, room]) expect(block).toContain("boardTurnStarted(bot.id, threadId, started.turnId);");
   const settle = section("  if (event.turnId) {\n    if (settleMail(", "\n  drainQueuedSends();");
   expect(settle).toContain("usageBoard.turnSettled(event.turnId, event.ok);");
@@ -119,7 +123,7 @@ it("tracks room and continuation turns on their captured accounts", async () => 
   expect(await busy()).toEqual([["claude", 0], ["acct_studio", 1]]);
 
   const settled = compile(`${settle}`);
-  const scope = { event: { threadId: "room-1", turnId: "turn-room", ok: true }, replacedCompletions: new WeakSet(), settleMail: () => false, store: {}, paneWake: {}, sourceBotId: "atlas", turnRegistry: { settle() {} }, importGate: { settled() {} }, usageBoard: s.usageBoard };
+  const scope = { roomThreadId: "room-1", event: { threadId: "room-1", turnId: "turn-room", ok: true }, replacedCompletions: new WeakSet(), settleMail: () => false, store: {}, paneWake: {}, sourceBotId: "atlas", turnRegistry: { settle() {} }, importGate: { settled() {} }, usageBoard: s.usageBoard };
   await settled(scope);
   expect(await busy()).toEqual([["claude", 0], ["acct_studio", 0]]);
 
@@ -148,7 +152,7 @@ it("settles a stalled board turn when the watchdog releases it", async () => {
   s.usageBoard.turnStarted({ turnId: "stalled", botId: "atlas", accountId: "claude", generation: 0 });
   const release = section("      if (turnDispatchedAt.get(turn.threadId) !== stalledDispatch", "\n      const group = store.groupByThread(turn.threadId);");
   const turnRegistry = { get: () => ({}), settle: vi.fn() };
-  const scope = { ...s, turn: { threadId: "thread", botId: "atlas" }, stalledTurnId: "stalled", turnRegistry,
+  const scope = { ...s, turn: { threadId: "thread", botId: "atlas" }, stalledTurnId: "stalled", turnRegistry, member: undefined,
     turnDispatchedAt: new Map([["thread", 2]]), stalledDispatch: 1, watchdog: { watching: () => false },
     providerReload: { settled: vi.fn() }, workerTurns: { settled() {} }, settleMail: () => false,
   };
@@ -219,7 +223,7 @@ it("records each quota update path exactly once", async () => {
   const rateLimitsByInstance = new Map();
   const event = section(`  if (event.type === "account.rate-limits.updated" && event.providerInstanceId) {`, "\n  }\n");
   const onEvent = compile(`${event}\n  }`);
-  const scope = { rateLimitsByInstance, scheduleSaveRateLimits: vi.fn(), saveRateLimits: vi.fn(), DATA_DIR: "", usageBoard };
+  const scope = { rateLimitsByInstance, liveRateLimits, scheduleSaveRateLimits: vi.fn(), saveRateLimits: vi.fn(), DATA_DIR: "", usageBoard };
   const updated = (observedAt: string, usedPercent: number) => ({ type: "account.rate-limits.updated", providerInstanceId: "acct_studio", windows: report(usedPercent).windows, observedAt, createdAt: observedAt });
   await onEvent({ ...scope, event: updated("2026-11-05T10:00:00.000Z", 40) });
   await onEvent({ ...scope, event: updated("2026-11-05T09:00:00.000Z", 10) });

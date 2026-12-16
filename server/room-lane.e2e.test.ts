@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { voteInstruction } from "./rooms/verdict.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -86,6 +87,8 @@ beforeAll(async () => {
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({
     instances: {
       claude: instance({ FAKE_CLAUDE_DUMP: dump }),
+      train: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("train", "**Train**\nIt arrives early.") }),
+      bus: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("bus", "**Bus**\nIt costs less.") }),
       toBee: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-bee", "@Bee over to you") }),
       toAce: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-ace", "@Ace back to you") }),
       toAstra: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-astra", "@Astra your turn") }),
@@ -336,6 +339,27 @@ describe("room lane", () => {
     const lines = (await groupOf(room.id)).messages.filter((message: any) => message.role === "bot" && message.kind === "text");
     expect(lines.map((message: any) => message.text)).toEqual(["@Bee over to you", "@Ace back to you", "@Bee over to you"]);
   }, 90_000);
+
+  it("holds two tagged answers open together and settles one ballot on their room", async () => {
+    const east = await newBot("train", "East");
+    const west = await newBot("bus", "West");
+    const room = await newRoom("Travel", [east.id, west.id]);
+    await post(room.id, "@East @West Train or Bus? hold:travel");
+    try {
+      await poll(() => sent("hold:travel").length).toBe(2);
+      expect(sent("hold:travel").every(prompt => prompt.text.includes(voteInstruction))).toBe(true);
+    } finally {
+      open("travel");
+    }
+    await poll(async () => (await groupOf(room.id)).working).toBe(false);
+    const { messages } = await groupOf(room.id);
+    expect(replies(messages)).toBe(2);
+    const cards = messages.flatMap((row: any) => row.verdict ?? []);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].votes).toEqual(expect.arrayContaining([
+      { respondentId: east.id, answerId: "train" }, { respondentId: west.id, answerId: "bus" },
+    ]));
+  }, 45_000);
 
   it("runs a four-turn chain from one message, the lead answering twice", async () => {
     const lead = await newBot("toAstra", "Lead");

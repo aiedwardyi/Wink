@@ -14,8 +14,9 @@ export function modelChanges(transcript: readonly Message[], t: Translate, insta
   let previous: Message["turnModel"];
   let unknown = false;
   for (const row of transcript) {
-    if (row.kind !== "text" || row.placeholder || row.steered || row.quick || row.summarized) continue;
-    if (row.role === "bot") {
+    const handoff = row.tool?.usageWait && row.turnModel;
+    if ((!handoff && row.kind !== "text") || row.placeholder || row.steered || row.quick || row.summarized) continue;
+    if (!handoff && row.role === "bot") {
       if (unknown) previous = undefined;
       continue;
     }

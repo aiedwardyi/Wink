@@ -178,8 +178,10 @@ describe("ModelDial", () => {
     expect(dial.closest("[data-look]")?.getAttribute("data-look")).toBe("astra-dark");
     expect(dial.hasAttribute("data-light")).toBe(false);
     expect(dial.dataset.clearFace).toBe("astra-dark");
+    expect(dial.querySelector("[data-dial-wave]")).not.toBeNull();
     await act(async () => savePickerLook("dark"));
     expect(dial.dataset.clearFace).toBeUndefined();
+    expect(dial.querySelector("[data-dial-wave]")).toBeNull();
     expect(dial.closest("[data-look]")?.getAttribute("data-look")).toBe("dark");
   });
 
@@ -227,6 +229,7 @@ describe("ModelDial", () => {
     const dial = document.querySelector<HTMLElement>(".model-dial")!;
     expect(dial.dataset.clearFace).toBe(auto ? "silk" : skin === "atelier" ? "atelier" : undefined);
     expect(dial.hasAttribute("data-light")).toBe(auto);
+    expect(!!dial.querySelector("[data-dial-wave]")).toBe(auto);
     await act(async () => savePickerLook("light"));
     expect(dial.hasAttribute("data-light")).toBe(true);
     const colors = [...dial.querySelectorAll<HTMLElement>(".dial-chamber, .dial-wedge, .dial-logo, .dial-frame")].map((el) => el.style.getPropertyValue("--c"));

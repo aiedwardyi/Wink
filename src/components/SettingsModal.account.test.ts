@@ -189,7 +189,8 @@ describe("Account settings", () => {
     expect(pane.querySelector("[data-phone-settings]")).not.toBeNull();
     expect(pane.querySelector("#settings-profile-name")).toBeNull();
     expect(pane.querySelector("input")).toBeNull();
-    await act(async () => pane.querySelector<HTMLButtonElement>('[role="switch"]')!.click());
+    expect(pane.querySelector('[role="switch"]')).toBeNull();
+    await act(async () => [...pane.querySelectorAll("button")].find((node) => node.textContent === "Set Up Tailscale")!.click());
     expect(document.querySelector('input[aria-label="Setup Code"]')).toBeNull();
     expect(pane.querySelector('[aria-controls="devices-other"]')?.getAttribute("aria-expanded")).toBe("true");
     expect(pane.querySelector("#devices-tailscale [data-devices-settings]")).not.toBeNull();

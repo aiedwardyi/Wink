@@ -186,6 +186,13 @@ describe("sidebar preview hides tool names when Show tool calls is off", () => {
     expect(roomConversationPreview({ working: true, messages: [] })).toBe("A bot is working…");
   });
 
+  it("shows bold words without their marks", () => {
+    const line = (text: string): Message => ({ id: "b", at: 1, role: "bot", kind: "text", text, from: { botId: "a", name: "Atlas", color: "blue" } });
+    expect(roomConversationPreview({ busyBotId: null, messages: [line("**Train**\nIt is faster.")] })).toBe("Atlas: Train\nIt is faster.");
+    expect(conversationPreview(bot([line("__Done__: **two** of **three**")]))).toBe("Done: two of three");
+    for (const text of ["a * b ** c", "my__own__name", "2 ** 3", "*one*", "____"]) expect(conversationPreview(bot([line(text)]))).toBe(text);
+  });
+
   it("names the teammate on a team room row, and keeps You for the host", () => {
     const line = (id: string, kind: "host" | "person", name: string): Message => ({ id, role: "user", kind: "text", text: `hi from ${name}`, at: 1, author: { kind, id, name }, roomEntryId: id });
     expect(roomConversationPreview({ messages: [line("e1", "person", "Mina")] })).toBe("Mina: hi from Mina");

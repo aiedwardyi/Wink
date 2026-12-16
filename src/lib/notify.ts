@@ -4,6 +4,7 @@
 import { t } from "./i18n";
 import type { Notification } from "../../server/notify.ts";
 import { botNotifyIconPath, type BotAvatarProfileInput } from "../../shared/bot-avatar.ts";
+import { pointShows } from "./point-stream";
 import { roomAlertsOff } from "./room-alerts";
 
 export type NotifyFrame = Notification & { openTerminal?: boolean; terminalSessionId?: string };
@@ -122,6 +123,8 @@ export function showNotification(
 ) {
   const chat = frame.kind === "room" ? frame.botId : group;
   if (chat && roomAlertsOff().includes(chat)) return;
+  // The question box already shows this chat's answer and what it waits for.
+  if (!frame.openTerminal && ["done", "question", "approval"].includes(frame.kind) && pointShows(frame.threadId)) return;
   const native = typeof window !== "undefined" ? window.ogb?.showNotification : undefined;
   if (typeof native === "function") {
     const payload: Parameters<typeof native>[0] = {

@@ -70,6 +70,8 @@ const room = (messages: Message[], hasMore: boolean) =>
   ({
     id: "g",
     threadId: "thread-g",
+    replying: [],
+    replyDrafts: [],
     name: "Room",
     memberIds: [],
     defaultResponder: { kind: "everyone" },

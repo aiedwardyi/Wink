@@ -917,6 +917,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         const startTurnOn = async (targetSessionId: string, fullText: string) => {
           const commandId = uuidv7();
           expectedCommand = commandId;
+          if (turn.canContinue && !turn.canContinue()) throw new Error("turn setup cancelled");
           const request = channel.request(
             "turn/start",
             {
@@ -931,6 +932,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           );
           if (!promptSent) {
             promptSent = true;
+            turn.onPromptSent?.();
             emit({ ...base(threadId, turnId), type: "turn.stage", stage: "prompt-sent" });
           }
           const ack: any = await request;

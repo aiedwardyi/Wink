@@ -334,7 +334,7 @@ describe("side pane", () => {
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, selectedId: "g1" }));
     await act(async () => root.render(createElement(App)));
     await toggle();
-    expect(await onTab("workers")).toBeTruthy();
+    expect(await onTab("activity")).toBeTruthy();
     await act(async () => watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-tab] [data-tab-close]")!.click());
     expect(await onTab("tools")).toBeTruthy();
     expect(toolRows().map(row => [row.dataset.paneTool, row.getAttribute("aria-disabled"), row.title])).toEqual([
@@ -348,7 +348,7 @@ describe("side pane", () => {
     localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ ...chats, groups: [{ ...chats.groups[0], memberIds: ["b1", "b2"], defaultResponder: { kind: "member", botId: "b2" }, busyBotId: "b1" }], selectedId: "g1" }));
     await act(async () => root.render(createElement(App)));
     await toggle();
-    expect(await onTab("workers")).toBeTruthy();
+    expect(await onTab("activity")).toBeTruthy();
     const people = watchPanel()!.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!;
     expect(people.title).toBe("People");
     await act(async () => people.click());

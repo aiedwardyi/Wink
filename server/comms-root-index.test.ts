@@ -106,7 +106,7 @@ it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
     { call: "source.group.id, source.threadId, source.bot.id", kind: "scheduled", root: 'rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id })' },
     { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.hands", "room.chainAsk"] },
     { call: "groupId, threadId, next.id", kind: "inherit", root: "rootId", tail: ["undefined", "undefined", "asked"] },
-    { call: "groupId, threadId, responder.id", kind: "human", root: "rootId" },
+    { call: "groupId, threadId, responder.id", kind: "human", root: "rootId", tail: ["undefined", "undefined", "undefined", "member"] },
     { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
     { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
   ];

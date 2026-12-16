@@ -31,7 +31,7 @@
 - New group: sidebar + menu > New group. Name it, tick bots or add one with + New bot, then Create. Everyone answers unless the message @mentions bots. With no bots ticked it makes a people-only team room.
 - Room Details opens from the faces in the group header. Bots > + Add bot adds a bot to any group, old ones too; Remove takes one out. Drag the header faces (long-press on phone, Alt+Left/Right) to set who answers first.
 - An @mention picks which bot answers. A busy bot waits its turn and then answers; team rooms show "<name> is finishing another task, then answers here."
-- Invite a person: Room Details > People > Invite, then Copy the 6-character code. It works for 7 days and anyone with it can read the whole chat. Needs Settings > Devices > Connect from my devices on. The other person uses + menu > Join with code. A teammate's own bot answers only its owner's @mentions.
+- Invite a person: Room Details > People > Invite, then Copy the 6-character code. It works for 7 days and anyone with it can read the whole chat. Needs Settings > Devices > Let my devices use this PC on. The other person uses + menu > Join with code. A teammate's own bot answers only its owner's @mentions.
 - Translate, team rooms only: on someone else's message, click the translate button beside the bubble (phone: swipe the bubble left). It translates into the app language, English or Korean; Show original undoes it.
 - Pictures and files: attach or drag them onto the room. Team rooms take pictures up to 100 MB and other files up to 1 GB, 50 per message, 100 GB per room. Room bots see posted pictures. Find them later in the side pane's Media tab. In a team room, right-click a file (phone: long-press) > Delete removes it for everyone.
 - Room photo: the photo button in Room Details. On desktop, Settings > General > Room files folder picks where room files are kept.
@@ -83,8 +83,8 @@
 - Sync is under Settings > Account, in the desktop app. Google Sign-in syncs through a folder in the user's own Google Drive. Without Google: Drive Folder > Choose Drive Folder, then pick the same shared folder (one the user's own sync app copies between PCs) on each PC.
 - What syncs: bot profiles, sections and their order, chats, memory and chat pictures. Project folders, computer permissions, routines, keys and engine sign-ins stay on each PC.
 - If a chat changed on two PCs at once, Wink keeps both and the chat says "This chat also changed on another PC. Both versions were kept." A memory file edited on two PCs keeps the other copy beside it as `memory/<name>.conflict-<hash>.md`.
-- The phone's browser reaches a PC running Wink and that PC's chats. Set it up on the PC under Settings > Devices: turn on Connect from my devices (needs Google sign-in), then scan the QR or Copy Link under Open on any device and continue with Google on the phone.
-- Other ways to connect: Code instead of Google > Get Code (for someone without the user's Google account), or Tailscale > Set Up for guided steps. A phone not yet set up shows "Scan the code on your PC". With sync on, the phone can switch between reachable PCs.
+- The phone's browser reaches a PC running Wink and that PC's chats. On the PC, turn on Settings > Devices > Let my devices use this PC (needs Google sign-in), then scan the QR with the phone and sign in with the same Google account. On another computer, open app.getwink.dev in a browser.
+- Other ways to connect: Type a code instead (at app.getwink.dev), Someone without your Google account > Get Code, or Tailscale > Set Up for guided steps. A phone not yet set up shows "Scan the code on your PC". With sync on, the phone can switch between reachable PCs.
 
 ## Keyboard shortcuts
 
@@ -95,6 +95,7 @@ See Settings > Shortcuts on desktop. On a Mac, Alt is Option and Ctrl is Cmd.
 - Alt+I: Toggle Model Index. Alt+Shift+I: Cycle Model Index Tab.
 - Alt+M: Open Model Picker.
 - Alt+W: Toggle Workers. Alt+F: Toggle Folders.
-- Alt+`: Point at the screen and ask, on Windows, also while Wink is in the background. Click any window, type the question beside it and press Enter. The bot open in Wink gets a picture of that window and answers there and in its chat. Esc closes it.
+- On Windows, use Alt + right click to ask about an item. Hold and drag to mark an area. Enter sends your question and screenshots to the current bot. Esc closes the box.
+  Windows에서 Alt + 마우스 오른쪽 클릭으로 질문하세요. 누른 채 드래그하면 영역이 표시됩니다. Enter로 현재 봇에게 질문과 스크린샷을 보내고 Esc로 질문 창을 닫으세요.
 - Ctrl+`: Toggle Terminal.
 - Ctrl+Enter: Queue Message (sends after the running turn).

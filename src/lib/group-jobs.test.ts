@@ -39,38 +39,28 @@ fragile("G2 paging in an unrelated cancelled ask leaves the current room questio
   const expanded = jobs(entries);
   expect(expanded.find((job) => job.askId === "old")?.state).toBe("cancelled");
   const current = expanded.find((job) => job.askId === "j1");
-  expectBehavior("G2", current && { state: current.state, target: current.state === "done" ? current.answerId : current.askId },
-    { state: "waiting", target: "j1" }, { state: "done", target: "j2" });
+  expectBehavior("G2", current && { state: current.state, target: current.answerId ?? current.askId },
+    { state: "waiting", target: "j2" }, { state: "done", target: "j2" });
 });
 
 describe("groupJobs: finished jobs from the rows a turn posted", () => {
-  it("says who asked, whose PC ran it, and links a done job to its answer", () => {
+  it("says who asked and links each reply to its answer", () => {
     const jobs = groupJobs(input([say("a1", 1_000, ada), say("r1", 61_000, pixel, { tie: "a1" }), say("a2", 62_000, ben), say("r2", 70_000, mochi, { tie: "a2" })]));
     expect(shape(jobs)).toEqual([["a2", "Mochi", null, "done", "r2"], ["a1", "Pixel", "Ada", "done", "r1"]]);
-    expect(jobs.map((job) => job.pc)).toEqual([null, "Ada"]);
-    expect(jobs[1]!.took).toBe(60_000);
   });
 
   it("makes no job from a person's line alone, tagged or not", () => {
     expect(groupJobs(input([say("a1", 1, ada), say("a2", 2, ben)]))).toEqual([]);
   });
 
-  it("makes no job from a row with no tie, as rows saved before this update", () => {
+  it("includes an unprompted post without an asker", () => {
     const messages = [hostSays("m1", 1, "@Pixel check the cover"), botSays("r1", 2, own[0]!, "Cover checked."), hostSays("m2", 3, "thanks")];
-    expect(groupJobs(input(hostJobLines(messages, "Ada"), host))).toEqual([]);
+    expect(shape(groupJobs(input(hostJobLines(messages, "Ada"), host)))).toEqual([[undefined, "Pixel", undefined, "done", "r1"]]);
   });
 
-  it("opens the turn's last row, and the last row says how it ended", () => {
+  it("keeps each post in the same turn with its own target", () => {
     const lines = [say("a1", 1, ben), say("r1", 2, pixel, { tie: "a1" }), say("r2", 3, pixel, { tie: "a1" })];
-    expect(shape(groupJobs(input(lines)))).toEqual([["a1", "Pixel", null, "done", "r2"]]);
-    expect(shape(groupJobs(input([...lines, say("e1", 4, pixel, { tie: "a1", end: "failed" })])))).toEqual([["a1", "Pixel", null, "failed", undefined]]);
-  });
-
-  it("orders newest ask first, and lists the 20 newest finished jobs", () => {
-    const lines = Array.from({ length: 25 }, (_, n) => [say("a" + n, n * 2, ben), say("r" + n, n * 2 + 1, pixel, { tie: "a" + n })]).flat();
-    const jobs = groupJobs(input(lines));
-    expect(jobs).toHaveLength(20);
-    expect(jobs[0]!.askId).toBe("a24");
+    expect(shape(groupJobs(input(lines)))).toEqual([["a1", "Pixel", null, "done", "r2"], ["a1", "Pixel", null, "done", "r1"]]);
   });
 
   it("reads how an ask ended from askEnd, and an older host's end lines from their words", () => {
@@ -154,11 +144,11 @@ describe("groupJobs: finished jobs from the rows a turn posted", () => {
 });
 
 describe("groupJobs: live rows from the frame, one per bot", () => {
-  const live = (jobs: GroupJob[]) => jobs.map(({ id, askId, asker, bot, state, pc, since }) => ({ id, askId, asker, bot, state, pc, since }));
+  const live = (jobs: GroupJob[]) => jobs.map(({ id, askId, asker, bot, state, since }) => ({ id, askId, asker, bot, state, since }));
 
-  it("shows a working bot, its PC and when it started, under no ask", () => {
+  it("shows a working bot and when it started, under no ask", () => {
     const jobs = groupJobs(input([say("a1", 1, ada), say("a2", 2, ben)], { working: [{ id: "pixel", since: 5 }] }));
-    expect(live(jobs)).toEqual([{ id: "live:pixel", askId: undefined, asker: undefined, bot: "Pixel", state: "working", pc: "Ada", since: 5 }]);
+    expect(live(jobs)).toEqual([{ id: "live:pixel", askId: undefined, asker: undefined, bot: "Pixel", state: "working", since: 5 }]);
   });
 
   it("keeps a finished job beside its bot's live row, and lists each queued bot once", () => {
@@ -181,18 +171,18 @@ describe("groupJobs: live rows from the frame, one per bot", () => {
 
   it("can't reach a teammate's PC that is off, or the host while this PC can't hear it", () => {
     const off = groupJobs(input([say("a1", 1_000, ada)], { me: { id: "host", host: true }, online: ["p-ada"], heard: 120_000, working: [{ id: "mochi" }] }));
-    expect(off[0]).toMatchObject({ bot: "Mochi", pc: "Ben", state: "unreachable", since: 120_000 });
-    expect(groupJobs(input([say("a1", 1, ben)], { live: false, working: [{ id: "pixel" }] }))[0]).toMatchObject({ pc: "Ada", state: "unreachable" });
+    expect(off[0]).toMatchObject({ bot: "Mochi", state: "unreachable", since: 120_000 });
+    expect(groupJobs(input([say("a1", 1, ben)], { live: false, working: [{ id: "pixel" }] }))[0]).toMatchObject({ state: "unreachable" });
     // this PC's own bots run here whatever the host does
     expect(groupJobs(input([say("a1", 1, ben)], { live: false, working: [{ id: "mochi" }] }))[0]!.state).toBe("working");
     const other = groupJobs(input([say("a1", 1, ben)], { me: { id: "p-ben", host: true }, here: new Set(), live: false, working: [{ id: "pixel" }] }));
-    expect(other[0]).toMatchObject({ pc: "Ada", state: "unreachable" });
+    expect(other[0]).toMatchObject({ state: "unreachable" });
   });
 });
 
 // Gate D's frames and thread rows, from a real app run with stub engines. The window reads each group frame
 // the way src/state/store.tsx does, and the tab reads the group the way GroupView does.
-describe("the Workers tab over the frames the server sent", () => {
+describe("group activity over the frames the server sent", () => {
   const T0 = 1_700_000_000_000;
   const MIN = 60_000;
   const BEN = { kind: "person" as const, id: "p-ben", name: "Ben" };
@@ -225,8 +215,8 @@ describe("the Workers tab over the frames the server sent", () => {
 
   it("D1 shared group, host PC: queued, then working, then Done with its answer", () => {
     const thread = [u("m1", 0, "@Pixel check the cover", { author: ADA, roomEntryId: "e1" }), b("r1", 1, "Cover checked.", { turnLineId: "m1", roomEntryId: "e2" })];
-    expect(tab([IDLE, QUEUED], thread.slice(0, 1))).toEqual(["-:pixel queued -> -"]);
-    expect(tab([IDLE, QUEUED, QUEUED, IDLE, BUSY], thread.slice(0, 1))).toEqual(["-:pixel working -> -"]);
+    expect(tab([IDLE, QUEUED], thread.slice(0, 1))).toEqual(["m1:pixel queued for you -> -"]);
+    expect(tab([IDLE, QUEUED, QUEUED, IDLE, BUSY], thread.slice(0, 1))).toEqual(["m1:pixel working for you -> -"]);
     expect(tab([IDLE, QUEUED, QUEUED, IDLE, BUSY, BUSY, IDLE, IDLE], thread)).toEqual(["m1:pixel done for you -> r1"]);
   });
 
@@ -260,14 +250,14 @@ describe("the Workers tab over the frames the server sent", () => {
     expect(show({ lines: joinedJobLines(entries), me: { id: "p-ben" }, here: new Set() })).toEqual(["j1:pixel cancelled for Ada -> -"]);
   });
 
-  it("D4 joined PC: Ben's own Mochi works with no ask, and Ada's line gets no row", () => {
+  it("D4 joined PC: Ben's own Mochi works on his question, and Ada's line gets no row", () => {
     const entries = [e(1, "j1", BEN, "@Mochi draft the page"), e(2, "j2", ADA, "lunch at 1?")];
-    expect(show({ lines: joinedJobLines(entries), me: { id: "p-ben" }, here: new Set(["mochi"]), working: [{ id: "mochi", since: T0 + 2 * MIN + 1500 }] })).toEqual(["-:mochi working -> -"]);
+    expect(show({ lines: joinedJobLines(entries), me: { id: "p-ben" }, here: new Set(["mochi"]), working: [{ id: "mochi", since: T0 + 2 * MIN + 1500 }] })).toEqual(["j1:mochi working for you -> -"]);
   });
 
   it("D4-host the same on the host PC: Ada's own line gets no row for Ben's bot", () => {
     const thread = [u("m1", 1, "@Mochi draft the page", { author: BEN, roomEntryId: "e1" }), u("m2", 2, "lunch at 1?", { author: ADA, roomEntryId: "e2" })];
-    expect(show({ lines: hostJobLines(thread, "Ada"), working: [{ id: "mochi", since: T0 + 2 * MIN + 1500 }] })).toEqual(["-:mochi working -> -"]);
+    expect(show({ lines: hostJobLines(thread, "Ada"), working: [{ id: "mochi", since: T0 + 2 * MIN + 1500 }] })).toEqual(["m1:mochi working for Ben -> -"]);
   });
 
   it("D5 a routine turn after 'thanks': working with no ask, no row under 'thanks', m1 stays Done", () => {
@@ -286,9 +276,9 @@ describe("the Workers tab over the frames the server sent", () => {
     expect(show({ lines: hostJobLines(thread, "Ada") })).toEqual(["m2:pixel done for you -> r2", "m1:pixel done for you -> r1"]);
   });
 
-  it("C2 an answer that lands after a newer line sits under its own ask; the live row names no ask", () => {
+  it("C2 an answer that lands after a newer line keeps its own ask and the live row names the next one", () => {
     const thread = [u("m1", 0, "@Pixel job one"), u("m2", 1, "@Pixel job two"), b("r1", 2, "One done.", { turnLineId: "m1", turnEnd: true })];
-    expect(show({ lines: hostJobLines(thread, "Ada"), working: [{ id: "pixel", since: T0 + 2 * MIN + 1000 }] })).toEqual(["-:pixel working -> -", "m1:pixel done for you -> r1"]);
+    expect(show({ lines: hostJobLines(thread, "Ada"), working: [{ id: "pixel", since: T0 + 2 * MIN + 1000 }] })).toEqual(["m2:pixel working for you -> -", "m1:pixel done for you -> r1"]);
   });
 
   it("C3 Ben asks Pixel, Pixel hands to Mochi: both rows are for Ben", () => {
@@ -308,8 +298,8 @@ describe("the Workers tab over the frames the server sent", () => {
   it("C5 joined PC: rows tied by turnRootId name the right asker; host offline turns a live row into Can't reach", () => {
     const entries = [e(1, "j1", BEN, "@Pixel job one"), e(2, "j2", PIXEL, "One done.", { turnRootId: "j1" }), e(3, "j3", ADA, "@Pixel job two")];
     const read = (more: Partial<GroupJobsInput>) => show({ lines: joinedJobLines(entries), me: { id: "p-ben" }, here: new Set<string>(), working: [{ id: "pixel", since: T0 + 3 * MIN + 500 }], ...more });
-    expect(read({})).toEqual(["-:pixel working -> -", "j1:pixel done for you -> j2"]);
-    expect(read({ live: false, heard: T0 + 3 * MIN })).toEqual(["-:pixel unreachable -> -", "j1:pixel done for you -> j2"]);
+    expect(read({})).toEqual(["j3:pixel working for Ada -> -", "j1:pixel done for you -> j2"]);
+    expect(read({ live: false, heard: T0 + 3 * MIN })).toEqual(["j3:pixel unreachable for Ada -> -", "j1:pixel done for you -> j2"]);
   });
 
   it("a local turn that says a first line, uses a tool and answers 10 s later: one Working row until the turn ends, then one Done row", () => {
@@ -321,8 +311,8 @@ describe("the Workers tab over the frames the server sent", () => {
     ];
     const answer = botSays("r2", T0 + 12 * SEC, own[0]!, "Here is the plan: three steps.", { turnLineId: "m1" });
     const busy = frame({ busyBotId: "pixel", working: true, hosted: undefined });
-    expect(tab([busy], thread, T0)).toEqual(["-:pixel working -> -"]);
-    expect(tab([busy], [...thread, answer], T0)).toEqual(["-:pixel working -> -"]);
+    expect(tab([busy], thread, T0)).toEqual(["m1:pixel working for you -> -"]);
+    expect(tab([busy], [...thread, answer], T0)).toEqual(["m1:pixel working for you -> -"]);
     expect(tab([busy, frame({ hosted: undefined })], [...thread, { ...answer, turnEnd: true }])).toEqual(["m1:pixel done for you -> r2"]);
   });
 
@@ -346,7 +336,7 @@ describe("the Workers tab over the frames the server sent", () => {
     const text = (nodes: ts.Node[]) => ts.transpileModule(nodes.map((node) => node.getText(parsed)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     const completed = find(parsed, (node) => ts.isCaseClause(node) && node.expression.getText(parsed) === '"turn.completed"' && node.getText(parsed).includes("turnEndStamp(")) as ts.CaseClause;
     const body = completed.statements.length === 1 && ts.isBlock(completed.statements[0]!) ? completed.statements[0].statements : completed.statements;
-    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const end = groupTurn|if \(end\))/.test(node.getText(parsed)));
+    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const end = groupTurn|if \(end && !member\))/.test(node.getText(parsed)));
     const freed = find(completed, (node) => ts.isExpressionStatement(node) && node.getText(parsed).startsWith("store.patchGroup(group.id, { busyBotId: null,"))!;
     const release = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "releaseInterruptedBot")!;
     const rows: Message[] = [];
@@ -367,7 +357,7 @@ describe("the Workers tab over the frames the server sent", () => {
     };
     const deps: Record<string, unknown> = {
       store, group, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
-      stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" },
+      stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", member: undefined,
       summaryBuild: { onSettled() {} },
       groupSpeakers: new Map(), activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false,
     };
@@ -416,7 +406,7 @@ describe("job lines", () => {
       { seq: 1, id: "j1", at: 1, author: ben, text: "hi", replyToId: "j0" },
       { seq: 2, id: "j2", at: 2, author: pixel, text: "hi", turnRootId: "j1" },
       { seq: 3, id: "j3", at: 3, author: pixel, text: "hi", replyToId: "j1" },
-    ] as JoinedEntry[])).toEqual([{ id: "j1", at: 1, author: ben }, { id: "j2", at: 2, author: pixel, tie: "j1" }, { id: "j3", at: 3, author: pixel, tie: "j1" }]);
+    ] as JoinedEntry[])).toEqual([{ id: "j1", at: 1, author: ben, text: "hi", replyToId: "j0" }, { id: "j2", at: 2, author: pixel, tie: "j1", text: "hi" }, { id: "j3", at: 3, author: pixel, tie: "j1", text: "hi" }]);
   });
 
   it("reads the host's thread: people, bot words and errors with their ties, never tool rows", () => {

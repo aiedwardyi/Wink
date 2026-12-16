@@ -25,7 +25,7 @@ function cardSession(origin) {
   return local;
 }
 
-export function createPointCard({ page, labels, submit, open, close, failed }) {
+export function createPointCard({ page, labels, submit, open, close, failed, front }) {
   const url = new URL("/point.html", page.getURL());
   if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) throw new Error("Local window required");
   const face = faceFile(labels.face);
@@ -51,9 +51,12 @@ export function createPointCard({ page, labels, submit, open, close, failed }) {
   view.on("render-process-gone", close);
   const ipc = view.ipc;
   const listeners = new Map();
-  win.once("closed", () => {
+  function mute() {
     // The session can keep the last window's IPC emitter after its renderer exits.
     for (const [channel, handler] of listeners) ipc.off(channel, handler);
+  }
+  win.once("closed", () => {
+    mute();
     close();
   });
 
@@ -67,8 +70,7 @@ export function createPointCard({ page, labels, submit, open, close, failed }) {
   }
   function place() {
     if (!ready || !placement) return;
-    const { above, right } = placement;
-    view.send("point:place", { above, right });
+    view.send("point:place", placement);
   }
   function listen(channel, run) {
     const handler = (event, value) => {
@@ -89,15 +91,19 @@ export function createPointCard({ page, labels, submit, open, close, failed }) {
     place();
     for (const update of queue.splice(0)) post(update);
   });
-  listen("point:size", rect => {
-    if (!placement || ![rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)) return;
+  listen("point:size", box => {
+    if (!placement || ![box.width, box.height].every(Number.isFinite)) return;
+    // The page may not have grown to the window yet, so the cut follows the window, with the page's padding around the box.
+    const [right, bottom] = win.getContentSize();
+    const width = box.width + 40;
+    const height = box.height + 36;
     // Keep the unused transparent part of the animation surface click-through.
     // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- Native window API.
-    win.setShape([{ x: Math.floor(rect.x) - 20, y: Math.floor(rect.y) - 16,
-      width: Math.ceil(rect.width) + 40, height: Math.ceil(rect.height) + 40 }]);
+    win.setShape([{ x: placement.right ? right - width : 0, y: placement.above ? bottom - height : 0, width, height }]);
     if (!shown) {
       shown = true;
       win.show();
+      front(win.getNativeWindowHandle());
       win.focus();
     }
   });
@@ -110,12 +116,23 @@ export function createPointCard({ page, labels, submit, open, close, failed }) {
   return {
     face, post,
     spot(row) {
-      placement = cardBounds(row, screen.screenToDipPoint(row.spot));
-      win.setBounds(placement.bounds);
+      const pointer = screen.screenToDipPoint(row.spot);
+      const { bounds, above, right } = cardBounds(row, pointer);
+      // The box keeps its place above the spot, its shadow needs this much more window below.
+      if (above) bounds.y += 12;
+      placement = { above, right, x: pointer.x - bounds.x };
+      win.setBounds(bounds);
       place();
     },
     destroy() {
-      if (!win.isDestroyed()) win.destroy();
+      if (win.isDestroyed()) return;
+      mute();
+      const end = () => { if (!win.isDestroyed()) win.destroy(); };
+      // Nobody would see the motion, and a dead page would never report its end.
+      if (!win.isVisible() || view.isCrashed()) return end();
+      view.once("render-process-gone", end);
+      listen("point:left", end);
+      view.send("point:leave");
     },
   };
 }

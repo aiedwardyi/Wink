@@ -59,6 +59,7 @@ export interface RoomWorking {
   id: string;
   since: number;
   asker?: string;
+  askId?: string;
   step?: ToolStep;
 }
 

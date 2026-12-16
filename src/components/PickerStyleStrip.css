@@ -172,9 +172,12 @@
   [data-picker-look="astra-dark"] .pss-name span { white-space: normal; }
 }
 
+[data-picker-style="dial"] .pss-mini[data-look="light"],
+[data-picker-look] .pss-mini[data-look="light"] { background: url("../assets/astra-dial.webp") center / 100% 100%; }
+[data-picker-style="dial"] .pss-mini[data-look="astra-dark"],
+[data-picker-look] .pss-mini[data-look="astra-dark"] { background: url("../assets/astra-dark-dial.webp") center / 100% 100%; }
+
 .pss-mini[data-look="astra-dark"] {
-  position: relative;
-  isolation: isolate;
   --pv-line: #687a9d;
 }
 

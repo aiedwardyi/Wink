@@ -215,7 +215,7 @@ const LOG_MAX_BYTES = 8 * 1024 * 1024;
 // glog's line head: month, day and local time, no year.
 const LOG_LINE_TIME = /^[A-Z](\d{2})(\d{2}) (\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/;
 /** A sign-in (its email) or a logout (null), and when agy logged it. */
-type LogEvent = { account: string | null; at: number };
+type LogEvent = { account: string | null; consumer?: boolean; at: number };
 const logResults = new Map<string, { identity: string; last: LogEvent | undefined }>();
 
 /** When a log line was written: the year comes from the log's name, which is when its run started. */
@@ -242,7 +242,10 @@ function logEvent(path: string, stamp: string): LogEvent | undefined {
     let found: RegExpMatchArray | undefined;
     for (const match of text.matchAll(LOG_EVENT)) found = match;
     const index = found?.index ?? 0;
-    if (found) last = { account: found[1] ?? null, at: logLineTime(text.slice(text.lastIndexOf("\n", index) + 1, index), stamp) };
+    if (found) {
+      const consumer = /^\s*authMethod=consumer,\s*quotaProject=\s*$/.test(text.slice(index + found[0].length).split("\n", 1)[0]);
+      last = { account: found[1] ?? null, consumer, at: logLineTime(text.slice(text.lastIndexOf("\n", index) + 1, index), stamp) };
+    }
   }
   logResults.set(path, { identity, last });
   return last;
@@ -322,6 +325,11 @@ function latestLogEvent(env: Record<string, string | undefined>, written = false
 /** agy keeps no account file; its own logs name the email on every sign-in, subscription or Cloud project. */
 export function readAntigravityAccount(env: Record<string, string | undefined> = process.env): string | undefined {
   return latestLogEvent(env)?.account ?? undefined;
+}
+
+export function antigravitySubscription(env: Record<string, string | undefined>) {
+  const last = latestLogEvent(env);
+  return last?.consumer ? last.account : undefined;
 }
 
 /** Sign-in as agy's logs last recorded it, for platforms whose keyring cannot be probed. */

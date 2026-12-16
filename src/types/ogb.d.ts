@@ -21,7 +21,7 @@ declare global {
     | { type: "close"; session: string }
     | { type: "failed" }
     | { type: "open"; session: string; botId: string; threadId: string }
-    | { type: "send"; session: string; botId: string; threadId: string; sendId: string; question: string; spot?: { title: string; text: string }; image?: Uint8Array };
+    | { type: "send"; session: string; botId: string; threadId: string; sendId: string; question: string; spot?: { title: string; text: string }; images?: readonly Uint8Array[] };
   type PointRow = { id: string; text: string; question?: boolean; streaming?: boolean; whole?: number };
   type PointChat = { type: "chat"; rows: PointRow[]; working?: string; needs?: "approval" | "choice" };
   type PointReceipt = { type: "accepted" | "sendError"; sendId: string };
@@ -107,7 +107,7 @@ declare global {
       submit: (text: string) => void;
       open: () => void;
       close: () => void;
-      size: (rect: { x: number; y: number; width: number; height: number }) => void;
+      size: (box: { width: number; height: number }) => void;
     };
     ogb?: {
       platform: NodeJS.Platform;

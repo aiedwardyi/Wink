@@ -84,7 +84,7 @@
 .pane-rail-item[data-ghost] { border-radius: 9px; }
 .show-pane .pane-rail-item[data-selected] { z-index: 1; --rail-face: var(--color-panel); --rail-face-end: var(--color-panel); }
 .show-pane .pane-rail-item[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
-.show-pane:is([data-tab="workers"], [data-tab="map"], [data-people]) .pane-rail-item[data-selected] { --rail-face: var(--tray-well); --rail-face-end: var(--tray-well); }
+.show-pane:is([data-tab="workers"], [data-tab="map"], [data-tab="activity"], [data-people]) .pane-rail-item[data-selected] { --rail-face: var(--tray-well); --rail-face-end: var(--tray-well); }
 .show-pane:not([data-people]):has(> .verify-watch-frame:not([data-kept]) > :is(.verify-watch-bar, .code-bar)) .pane-rail-item[data-selected]:first-child { --rail-face: color-mix(in oklab, var(--tray-plate-top) 75%, var(--tray-plate)); --rail-face-end: color-mix(in oklab, var(--tray-plate-top) 16%, var(--tray-plate)); }
 .show-pane .pane-rail-item[data-selected]::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 -1px; border: 1px solid var(--tray-edge); border-left: 0; border-radius: 0 10px 10px 0; background: linear-gradient(180deg, var(--rail-face), var(--rail-face-end)); box-shadow: inset -1px 0 0 var(--tray-hi); pointer-events: none; }
 .show-pane .pane-rail-item[data-selected]::after { --l: 8px; content: ""; position: absolute; z-index: -1; top: calc(-1 * var(--l)); bottom: calc(-1 * var(--l)); left: -1px; width: calc(var(--l) + 1px); background: radial-gradient(circle at calc(var(--l) + .5px) .5px, transparent calc(var(--l) - .25px), var(--rail-face) calc(var(--l) + .25px)) 0 0 / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--l) + .5px) calc(var(--l) + .5px), transparent calc(var(--l) - .25px), var(--rail-face-end) calc(var(--l) + .25px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat; pointer-events: none; }
@@ -100,6 +100,16 @@
   .show-pane-holder { position: relative; isolation: isolate; display: flex; flex-shrink: 0; gap: 4px; }
   .show-pane-holder::before { content: ""; position: absolute; z-index: -1; inset: -2px; border-radius: 10px; background: color-mix(in oklab, var(--color-inset) 75%, transparent); box-shadow: inset 0 1px 2px var(--tray-socket), 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
 }
+
+.show-pane .show-pane-tab[data-pane-activity] > [role="tab"] { padding-inline: 13px; --label-translate: none; }
+.group-activity { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; padding-bottom: 8px; }
+.group-activity h3 { display: flex; align-items: center; gap: 12px; padding: 15px 16px 5px; color: var(--color-ink-secondary); font-size: 13px; font-weight: 600; }
+.group-activity h3::after { content: ""; flex: 1; height: 1px; background: var(--tray-edge-soft); }
+.group-activity button { outline-offset: -2px; }
+.group-activity [aria-current] { background: color-mix(in oklab, var(--color-accent) 11%, transparent); box-shadow: inset 3px 0 var(--color-accent); }
+.group-activity [aria-disabled] { cursor: default; }
+.activity-empty { display: grid; place-content: center; justify-items: center; gap: 12px; height: 100%; color: var(--color-ink-secondary); font-size: 14px; }
+.activity-empty svg { color: var(--color-accent-text); }
 
 .show-workers > .verify-watch-bar { gap: 12px; height: 64px; padding: 0 16px; }
 .show-workers-crest { display: grid; flex-shrink: 0; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(180deg, color-mix(in oklab, var(--color-accent) 22%, var(--tray-plate-top)), color-mix(in oklab, var(--color-accent) 9%, var(--tray-plate))); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-accent) 32%, transparent), inset 0 1px 0 rgb(255 255 255 / .12), 0 2px 6px -2px var(--tray-shade-deep); color: var(--color-accent-text); }

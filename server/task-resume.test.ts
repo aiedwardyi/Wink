@@ -89,7 +89,7 @@ function interruptRig() {
   const interruptedTurnIds = new Set<string>();
   const liveTurnIdByThread = new Map<string, string>();
   const pendingInterruptThreads = load("pendingInterruptThreads", { PendingTurnInterrupts: recovery.PendingTurnInterrupts, interruptedTurnIds });
-  const deps = { interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} } };
+  const deps = { roomReplies: new Map(), interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} } };
   return {
     interruptedTurnIds,
     liveTurnIdByThread,
@@ -203,6 +203,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     },
   });
   drainQueuedSends = load("drainQueuedSends", {
+    roomReplies: { wake: noop },
     myRoomBotTurns: { drain: noop },
     taskResumes, store, drainPeerUserReplies, drainSteeredMessages, continueQueuedDrainIfIdle, startTurn, botHasActiveTurn,
     startQueuedTurn, writeChatError, terminalBridgeAccess: null, isSendCancelled: () => false,
@@ -267,12 +268,14 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   }).outputText;
   let settle!: (event: { type: string; threadId: string }) => void;
   const deps = {
+    roomReplies: new Map(),
     bus: { subscribe: (fn: typeof settle) => { settle = fn; } }, providerReload: { settled: noop }, replacedCompletions: new WeakSet(),
     workerTurns: { capture() {}, settled() {} }, heldSpawns: { settled: noop }, drainQueuedSends, paneWake, routines: { tick: noop },
     followPendingSyncImports: noop, store, syncMemory: noop, publishSettledTurn: noop,
   };
   new Function(...Object.keys(deps), fold)(...Object.values(deps));
   const deleteDeps = {
+    roomReplies: { active: () => [] },
     bus: { divertedThreads: () => [] },
     botAccounts: { instance: () => undefined },
     registry: { get: () => undefined }, store: { ...store, deleteBot: noop },
@@ -527,7 +530,7 @@ describe("interrupt ownership", () => {
       node.forEachChild(visit);
     }
     visit(room);
-    const javascript = ts.transpileModule(`const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+    const javascript = ts.transpileModule(`const roomThreadId = threadId, slot = threadId; const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     new Function("bindInterruptedTurn", "threadId", "bot", "epoch", "currentTurnEpoch", "isCancelled", "liveTurnIdByThread", "reply", "markMailRead", "store", "roomMail", "accountNote", "releaseStarting", "boardTurnStarted", "turnKey", "askPrs", "closes", "stampShownAsks", "roomContext", `${javascript}\nreturn bind;`)(
       f.bind, threadId, { id: "bot-1" }, 0, () => 1, () => true, f.liveTurnIdByThread, { claim: () => {} }, () => {}, {}, [], { commit: () => {} }, () => {}, () => {}, "bot-1", { closing: () => {} }, { ids: [] }, () => {}, "",
     )({ turnId: "stopped-turn" });

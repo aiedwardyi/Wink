@@ -149,7 +149,7 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
       handoffContext, handoffReferences, ownerSearchOpen: () => true, notOwnerChats: () => new Set(), turnStartedByUser: () => true,
       store, paneDeliveries, planPaneDelivery, task, instance, model, instanceId, threadId: THREAD, bot, summaryBuild: build,
       cfg: {}, accounts: { snapshot: [] }, process: { env: {} }, instanceConfigs: () => ({ [instanceId]: { environment: env } }),
-      text, userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering, priorTaskPacket: undefined, commsDepth: 0,
+      limitWaits: { continuation: () => undefined }, registry: { get: () => undefined }, text, userMessage, skipTranscript, opts: {}, holdNotes: undefined, routineTurn: false, recovering, priorTaskPacket: undefined, commsDepth: 0,
       botId: bot.id, ownsSend: () => current() && store.taskByThread() === task,
       latencySendId: "send", memoryLookup: { ready: () => undefined }, taskPacketForWrite, taskRecordBlock, closeMergedAsks: () => ({ ids: [], shown: (record: unknown) => record, notes: () => [] }), persistTaskPacket: taskPacketForWrite, stampTaskResumePacket: () => undefined,
       unsettledRequest: () => "", lastUserInstruction: () => undefined, taskRows: (rows: Message[]) => rows, decodeInjectId: () => null, logSummaryCall: () => {}, startedTurn,
@@ -352,7 +352,7 @@ describe("native send path", () => {
   it.each([
     ["room Stop", "  if (!lane && store.bot(botId)?.busy)", "\n}"],
     ["chat dispatch failure", '      if (!lane) {\n        store.setActivity(bot.id, "idle");\n        clearSendRunning(bot.id);\n      }\n      opts?.onDispatchError', "\n    } finally {"],
-    ["room dispatch failure", "  if (store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
+    ["room dispatch failure", "  if (!member && store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
     ["chat preparation fails", "    turnStartClaims.delete(botId);", "\n  }\n}"],
     ["a stopped room releases the driver", "    releaseTurnStart();\n    if (lane)", "\n  }\n}"],
   ])("resumes a repaired chat after %s", async (_reason, first, last) => {
@@ -369,7 +369,7 @@ describe("native send path", () => {
       summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(),
       store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: noop, setActivity: idle },
       turnStartClaims: { delete: idle }, releaseTurnStart: idle, botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
-      applyPendingModel, lane: false, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
+      applyPendingModel, lane: false, member: undefined, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
       opts: {}, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
     });
     await Promise.resolve();

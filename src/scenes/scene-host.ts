@@ -51,7 +51,7 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const paused = () => {
     const idle = root.getAttribute("data-orbit-idle");
-    return offscreen || idle === "hidden" || (module.pauseOnBlur && idle === "blur");
+    return offscreen || layer.hasAttribute("data-covered") || idle === "hidden" || (module.pauseOnBlur && idle === "blur");
   };
   const halt = () => {
     if (!on) return;
@@ -118,6 +118,7 @@ export function startScene(layer: HTMLElement, module: SceneModule, root: HTMLEl
   // Same frame as idle-motion's attribute write: the observer runs before the next paint.
   const idle = new MutationObserver(recheck);
   idle.observe(root, { attributes: true, attributeFilter: ["data-orbit-idle"] });
+  if (layer.hasAttribute("data-chat-scene")) idle.observe(layer, { attributes: true, attributeFilter: ["data-covered"] });
   // A theme tile scrolled out of view draws nothing until it is back.
   const view = "IntersectionObserver" in globalThis ? new IntersectionObserver((entries) => {
     offscreen = !entries[entries.length - 1]!.isIntersecting;

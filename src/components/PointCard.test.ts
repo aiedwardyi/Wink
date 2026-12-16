@@ -15,8 +15,9 @@ function mount() {
   const submit = vi.fn();
   const close = vi.fn();
   const open = vi.fn();
+  const size = vi.fn();
   let receive: (update: PointUpdate) => void;
-  vi.stubGlobal("point", { submit, close, open, watch(fn: typeof receive) { receive = fn; return () => {}; } });
+  vi.stubGlobal("point", { submit, close, open, size, watch(fn: typeof receive) { receive = fn; return () => {}; } });
   const target: PointTarget = {
     name: "봇", placeholder: "Message 봇", profile: { name: "봇", color: "blue" },
     botId: "one", threadId: "chat", locale: "en", skin: "wink", title: "Ask", untitled: "Untitled",
@@ -37,7 +38,7 @@ function mount() {
     return event;
   }
   function update(event: PointUpdate) { flushSync(() => receive(event)); }
-  return { host, type, key, update, input, submit, close, open };
+  return { host, type, key, update, input, submit, close, open, size };
 }
 
 it("composition and Shift+Enter do not send, a held Enter sends once", () => {
@@ -112,4 +113,36 @@ it.each(["empty", "typing", "sending", "failed", "answer"])("Esc closes while %s
   if (phase === "answer") update({ type: "accepted", sendId: "q" });
   key("Escape");
   expect(close).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["elsewhere", () => window.dispatchEvent(new Event("blur"))],
+  ["right beside it", () => document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }))],
+])("closes an empty box on a click %s, never words or a chat", (_place, away) => {
+  const { host, type, key, update, close } = mount();
+  host.querySelector("textarea")!.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+  type("Half a question");
+  away();
+  key();
+  away();
+  update({ type: "accepted", sendId: "one" });
+  away();
+  expect(close).not.toHaveBeenCalled();
+  unmount();
+  const empty = mount();
+  empty.type("  ");
+  away();
+  expect(empty.close).toHaveBeenCalledOnce();
+});
+
+it.each([["", false], [" without any motion when that is reduced", true]])("gives the window the card's size first, then grows%s", (_name, reduced) => {
+  const steps: string[] = [];
+  vi.stubGlobal("matchMedia", () => ({ matches: reduced }));
+  const animate = vi.spyOn(HTMLElement.prototype, "animate").mockImplementation(() => { steps.push("grow"); return new Animation(); });
+  const { type, key, size } = mount();
+  size.mockImplementation(() => steps.push("size"));
+  type("Grow");
+  key();
+  expect(steps).toEqual(reduced ? ["size"] : ["size", "grow", "grow"]);
+  animate.mockRestore();
 });

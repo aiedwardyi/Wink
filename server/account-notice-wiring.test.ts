@@ -32,7 +32,7 @@ const runTurn = compile(`
   const started = await dispatch(turnPrompt);
   ${delivery}
   return { first, rebuilt: turnPrompt };`);
-const room = section(`    turnRegistry.prepare({ botId: bot.id, threadId, owner: "room", depth: hop`, "\n      .catch((err) => {");
+const room = section(`    turnRegistry.prepare({ botId: bot.id, threadId: roomThreadId, owner: "room", depth: hop`, "\n      .catch((err) => {");
 const runRoom = compile(`${room}.catch(() => {});`);
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -82,6 +82,7 @@ it("delivers a pending note on a room-member turn", async () => {
   let epoch = 2;
   const scope = {
     accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
+    roomThreadId: "room-1", slot: "room-1", member: undefined, keepRoomTurnInstruction: false,
     roomMail: [], selection: { instanceId: "claude" }, isCancelled: () => false, epoch: 1, currentTurnEpoch: () => epoch,
     turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, workerTurns: { capture: vi.fn() }, pendingInterruptThreads: { started: vi.fn() },
     rootForStart, rootId: null, authority: undefined, lane: false, works: false, access: { approval: "ask" }, turnKey: "atlas",

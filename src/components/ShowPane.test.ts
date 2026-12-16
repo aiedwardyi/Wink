@@ -1915,7 +1915,7 @@ it("holds a pressed rail tab still, since the open item's cut lines ride on it, 
 
 it.each<[string, boolean, boolean, WorkerSource]>([
   ["a group's chat", true, false, crew({ readRoster: readCrew })],
-  ["a bot-to-bot channel", false, false, crew()],
+  ["a bot-to-bot channel", false, false, crew({ jobs: undefined })],
   ["a 1:1 chat", false, false, { name: "Atlas", runs: [] }],
   ["a group's chat on a phone", false, true, crew({ readRoster: readCrew })],
 ])("%s gets People: %s", async (_, shown, phone, team) => {
@@ -1924,7 +1924,14 @@ it.each<[string, boolean, boolean, WorkerSource]>([
   await act(async () => root.render(createElement(Fragment, null, createElement(Crew, { team }), createElement(ShowPane, { item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false }))));
   const people = document.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]");
   expect(Boolean(people)).toBe(shown);
-  if (people) expect([people.title, people.getAttribute("aria-selected"), people.parentElement!.previousElementSibling?.className]).toEqual(["People", "false", "pane-rail-rule"]);
+  const activity = document.querySelector<HTMLButtonElement>("[data-pane-activity] > [role=tab]");
+  expect(Boolean(activity)).toBe(Boolean(team.jobs));
+  if (people) {
+    expect([people.title, people.getAttribute("aria-selected")]).toEqual(["People", "false"]);
+    expect(people.parentElement!.previousElementSibling).toBe(activity?.parentElement);
+    expect(activity?.parentElement?.previousElementSibling?.className).toBe("pane-rail-rule");
+  }
+  if (phone) expect(activity?.closest(".show-pane-tabs")).toBeTruthy();
 });
 
 // Tray colors as the browser resolves them: light-dark() by the skin's scheme, color-mix() in oklab, a gradient by its first stop.

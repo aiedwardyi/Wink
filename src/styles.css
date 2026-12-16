@@ -3131,30 +3131,6 @@ html:lang(ko) {
   font-family: "Consolas", "Cascadia Mono", "Malgun Gothic", monospace;
 }
 
-/* The hero's filter belongs to the silk alone, behind the scrolling messages and controls. */
-[data-skin="astra-dark"] [data-orbit-transcript]::before,
-[data-skin="astra-dark"] > [data-mini-thread]::before,
-.model-dial[data-clear-face="astra-dark"]::before,
-:is([data-picker-style="dial"], [data-picker-look]) .pss-mini[data-look="astra-dark"]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  pointer-events: none;
-  background: url("./assets/dial-silk.jpg") center / 100% 100% no-repeat;
-  filter: invert(1) hue-rotate(180deg) brightness(1.5);
-  mix-blend-mode: screen;
-  mask-image: linear-gradient(transparent, #000 28%, #000 63%, transparent 92%);
-}
-
-[data-skin="astra-dark"] [data-orbit-transcript] {
-  background-color: var(--color-app);
-}
-
-[data-skin="astra-dark"] [data-orbit-transcript]::before {
-  opacity: .68;
-}
-
 [data-skin="astra-dark"] [data-orbit-message="user"] [data-orbit-message-content] {
   background: var(--color-bubble-user);
   border: 1px solid #526c9f;
@@ -3162,10 +3138,44 @@ html:lang(ko) {
   color: var(--color-ink);
 }
 
-/* Keep both silk edges in view on narrow threads. */
-[data-skin="astra"] [data-orbit-transcript],
+[data-skin="astra"] [data-chat-scene],
 [data-skin="astra"] > [data-mini-thread] {
-  background: var(--color-app) url("./assets/dial-silk.jpg") center / 100% 100% no-repeat;
+  --wave: url("./assets/astra.webp");
+  --wave-tall: url("./assets/astra-tall.webp");
+}
+
+[data-skin="astra-dark"] [data-chat-scene],
+[data-skin="astra-dark"] > [data-mini-thread] {
+  --wave: url("./assets/astra-dark.webp");
+  --wave-tall: url("./assets/astra-dark-tall.webp");
+}
+
+:is([data-skin="astra"], [data-skin="astra-dark"]) > [data-mini-thread] {
+  background: var(--wave) center / 100% 100%;
+}
+
+@media (orientation: portrait) {
+  :is([data-skin="astra"], [data-skin="astra-dark"]) > [data-mini-thread] { background-image: var(--wave-tall); }
+}
+
+/* Match the shader's vertical scale around y = .53, even with a sidebar beside the chat. */
+[data-dial-wave], main[data-scene="astra"] > [data-chat-scene] {
+  container-type: size;
+  --scene-fallback: none;
+}
+
+[data-dial-wave]::before, main[data-scene="astra"] > [data-chat-scene]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--wave) center 53% / 100% min(100%, 100cqw / 1.35) no-repeat;
+}
+
+@container (aspect-ratio <= 135/152) {
+  [data-dial-wave]::before, main[data-scene="astra"] > [data-chat-scene]::before {
+    background-image: var(--wave-tall);
+    background-size: 100% 100%;
+  }
 }
 
 [data-skin="astra"] > [data-mini-thread] > .bg-bubble-user {
@@ -3176,31 +3186,22 @@ html:lang(ko) {
   background: var(--color-panel);
 }
 
-/* These labels sit outside the solid bubbles. */
-:is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(
-  [data-orbit-note], [data-room-speaker], [data-image-caption],
-  [data-day-separator],
-  [data-run] div.px-3.text-ink-secondary
-) {
+:is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] [data-orbit-note] {
   background-color: var(--color-app);
-}
-
-:is([data-skin="astra"], [data-skin="astra-dark"]) [data-day-separator] {
-  width: fit-content;
-  margin-inline: auto;
-  background-clip: content-box;
 }
 
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-message] button.cursor-default.tabular-nums {
   color: var(--color-ink-secondary);
 }
 
-/* Keep small text and icons legible across the silk. */
+/* Keep small text and icons legible across the wave. */
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(
+  [data-room-speaker], [data-image-caption], [data-day-separator], [data-run] div.px-3.text-ink-secondary,
   [data-worker-run] button, [data-orbit-worker], [data-orbit-message] button.cursor-default.tabular-nums,
   .border-transparent.text-ink-secondary, button[aria-expanded].bg-inset\/25
 ) {
-  text-shadow: 0 0 1px var(--color-app), 0 0 2px var(--color-app), 0 0 4px var(--color-app);
+  text-shadow: 0 0 1px var(--color-app), 0 0 2px var(--color-app), 0 0 4px var(--color-app),
+    0 0 0.5px var(--color-app), 0 0 0.5px var(--color-app);
 }
 
 :is([data-skin="astra"], [data-skin="astra-dark"]) [data-orbit-transcript] :is(

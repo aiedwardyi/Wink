@@ -75,8 +75,11 @@ export function errorSig(text: string): string {
 
 const STOP = new Set("the and for are but not you your with this that from have has had was were will can could would should into onto about when then than there their they them our out off its it's isn't can't don't didn't won't been being which what who how why all any some just also only very more most need needs".split(" "));
 
+/** An error code or a version; a single digit is in too many posts to tell them apart. */
+const NUMBER = /^\d{2,}$/;
+
 function boardWords(text: string): string[] {
-  const words = text.toLowerCase().normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((word) => word.length >= 3 && !STOP.has(word) && !/^\d+$/.test(word));
+  const words = text.toLowerCase().normalize("NFKC").split(/[^\p{L}\p{N}_]+/u).filter((word) => (word.length >= 3 || NUMBER.test(word)) && !STOP.has(word));
   return [...new Set(words)];
 }
 
@@ -159,7 +162,7 @@ export interface BoardSearch {
   projectId?: string;
   errorSig?: string;
   solvedOnly?: boolean;
-  /** Share of the query's words a post must hold; a matching error_sig passes unless sigRanksOnly. */
+  /** Share of the query's words a post must hold, numbers aside; a matching error_sig passes unless sigRanksOnly. */
   minShare?: number;
   sigRanksOnly?: boolean;
   /** Fewest of the query's words a post must hold. */
@@ -459,20 +462,35 @@ export function createBoard(options: BoardOptions) {
 
 export type Board = ReturnType<typeof createBoard>;
 
+/** What the asking bot's own project adds: it settles two equal matches and never hides a better one from another project. */
+const OWN_PROJECT = 0.2;
+
 export function searchBoard(posts: readonly BoardPost[], input: BoardSearch, wordsOf = postWords): BoardPost[] {
-  const words = boardWords(input.query);
   const minShare = input.minShare ?? 0;
-  const scored = posts.flatMap((post) => {
+  const asked = boardWords(input.query);
+  // a time or a date in a held question would sink the share of a true match
+  const counted = minShare ? asked.filter((word) => !NUMBER.test(word)) : asked;
+  const seen = posts.flatMap((post) => {
     if ((input.solvedOnly && (post.status !== "solved" || !post.fix)) || (input.withoutRoom && fromRoom(post))) return [];
     if (input.roomThread !== undefined && !post.source_ref.startsWith(`${ROOM_REF}${input.roomThread}:`)) return [];
-    const sig = Boolean(input.errorSig && post.error_sig === input.errorSig);
-    const held = wordsOf(post);
-    const hits = words.filter((word) => held.has(word)).length;
-    const share = words.length ? hits / words.length : 0;
-    if ((!sig || input.sigRanksOnly) && (hits < (input.minHits ?? 1) || share < minShare)) return [];
-    return [{ post, score: (sig ? 1 : 0) + share, local: Boolean(input.projectId && post.project_id === input.projectId) }];
+    return [{ post, held: wordsOf(post) }];
   });
-  scored.sort((a, b) => Number(b.local) - Number(a.local) || b.score - a.score || b.post.updated_at - a.post.updated_at);
+  // a word few posts have says more than one they all have, and a word none has says nothing
+  const weights = asked.map((word) => {
+    const holding = seen.filter(({ held }) => held.has(word)).length;
+    return holding ? Math.log(1 + seen.length / (1 + holding)) : 0;
+  });
+  const total = weights.reduce((sum, weight) => sum + weight, 0) || 1;
+  const scored = seen.flatMap(({ post, held }) => {
+    const sig = Boolean(input.errorSig && post.error_sig === input.errorSig);
+    const hits = counted.filter((word) => held.has(word)).length;
+    const share = counted.length ? hits / counted.length : 0;
+    if ((!sig || input.sigRanksOnly) && (hits < (input.minHits ?? 1) || share < minShare)) return [];
+    const match = asked.reduce((sum, word, at) => sum + (held.has(word) ? weights[at]! : 0), 0) / total;
+    const own = Boolean(input.projectId && post.project_id === input.projectId);
+    return [{ post, score: (sig ? 1 : 0) + match + (own ? OWN_PROJECT : 0) }];
+  });
+  scored.sort((a, b) => b.score - a.score || b.post.updated_at - a.post.updated_at);
   return scored.slice(0, input.limit ?? SEARCH_SHOWN).map((entry) => entry.post);
 }
 

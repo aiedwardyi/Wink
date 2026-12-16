@@ -159,6 +159,8 @@ export interface Message {
   askedBy?: string;
   /** rooms: the line the bot's turn that posted this row answers. */
   turnLineId?: string;
+  roomReplyId?: string;
+  verdict?: import("../components/VerdictCard").VerdictCardProps;
   /** Team rooms: an ask's line that ended it without an answer. */
   askEnd?: "failed" | "cancelled";
   /** Beside askEnd, from a newer host: "host" or "person:<id>" who stopped it, or why it failed. */
@@ -235,6 +237,8 @@ export interface Group {
   /** True while a member turn or queued room operation is in flight. */
   working?: boolean;
   waitingBotIds?: string[];
+  replying?: { id: string; since: number; slot: string }[];
+  replyDrafts?: Message[];
   /** A team room's live bot handoff: bot lines since a person spoke. */
   botChain?: number;
   workerPermissions?: Message[];

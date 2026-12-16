@@ -81,6 +81,7 @@ it("keeps the CLI's model-specific weekly windows and skips entries that are not
 
 it.each([
   { ...payload, rate_limits_available: false },
+  { ...payload, rate_limits: { seven_day: payload.rate_limits.seven_day } },
   { ...payload, rate_limits: { ...payload.rate_limits, five_hour: { utilization: "35", resets_at: null } } },
   { ...payload, rate_limits: { ...payload.rate_limits, seven_day: { utilization: 82, resets_at: "invalid" } } },
   { ...payload, rate_limits: { five_hour: null, seven_day: null } },
@@ -214,7 +215,18 @@ it("dates an answer from the CLI's saved reading by its save, so a newer reading
   now += 120_000;
   claude.mockResolvedValue(week(92));
   const live = await refresh("claudeAgent", options, previous);
-  expect(live.report).toEqual({ windows: week(92), observedAt: new Date(now).toISOString() });
+  expect(live.report).toEqual({ windows: week(92), singleWindow: true, observedAt: new Date(now).toISOString() });
+});
+
+it("does not turn a future Claude save into evidence of room now", async () => {
+  const now = Date.now();
+  const target = { ...account, home: join(DATA_DIR, "future-reading") };
+  mkdirSync(target.home, { recursive: true });
+  writeFileSync(join(target.home, ".claude.json"), JSON.stringify({
+    cachedUsageUtilization: { fetchedAtMs: now + 1, utilization: payload.rate_limits },
+  }));
+  const probe = createClaudeUsageProbe({ read: async () => windows, now: () => now });
+  expect(await probe("fixture", {}, target)).toBeUndefined();
 });
 
 it("retains the current reading and caption when the CLI read fails", async () => {

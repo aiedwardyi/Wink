@@ -59,6 +59,15 @@ export function grokAccount(env: Record<string, string | undefined>): string | u
   });
 }
 
+export function grokSubscription(env: Record<string, string | undefined>) {
+  try {
+    const entries = grokAccountSchema.parse(JSON.parse(readFileSync(join(grokHome(env), "auth.json"), "utf8")));
+    const emails = new Set(Object.values(entries).filter(entry => entry.key?.trim() || entry.refresh_token?.trim())
+      .map(entry => accountLabel(entry.email)));
+    if (emails.size === 1) return [...emails][0];
+  } catch { return; }
+}
+
 function unquote(raw: string): string {
   const value = raw.trim();
   if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {

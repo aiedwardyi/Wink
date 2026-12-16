@@ -138,6 +138,23 @@ describe("chat scene on a theme pick", () => {
     expect(scenePlayed.mock.calls).toEqual([["snow"]]);
   });
 
+  it("shares one wave and leaves its still in place through the opening paint", async () => {
+    expect(sceneOf("astra")).toBe("astra");
+    expect(sceneOf("astra-dark")).toBe("astra");
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => frames.push(run));
+    await pick("astra");
+    await act(() => frames.shift()!(0));
+    expect(host.querySelector("canvas")).toBeNull();
+    await act(async () => { frames.shift()!(16); });
+    await act(async () => vi.dynamicImportSettled());
+    const canvas = host.querySelector("canvas");
+    expect(canvas).not.toBeNull();
+    await pick("astra-dark");
+    expect(host.querySelector("canvas")).toBe(canvas);
+    expect(offerThemeRow.mock.calls).toEqual([["astra"], ["astra"]]);
+  });
+
   it("plays again when the other tile of the same scene is picked", async () => {
     await pick("lagoon");
     seen.length = 0;

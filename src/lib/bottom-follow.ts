@@ -89,6 +89,10 @@ export function restoreTranscriptScroll(el: TranscriptScroll, before: Transcript
 export type TranscriptAnchor = { attribute: "data-mid" | "data-run"; id: string; top: number };
 
 function rowBox(row: Element): DOMRect | undefined {
+  if (row.hasAttribute("data-team-room-line")) {
+    const box = row.getBoundingClientRect();
+    return box.height ? box : undefined;
+  }
   return [row, ...row.children].map((el) => el.getBoundingClientRect()).filter((box) => box.height > 0).at(-1);
 }
 

@@ -1,4 +1,7 @@
-/** Every app shortcut, written once as Windows names it: key handlers match these, tooltips, the Ctrl+K list and the Shortcuts page show them. */
+export const POINT_ASK = { keys: ["Alt"], mouse: "shortcuts.rightClick" } as const;
+export const POINT_DRAG = { keys: ["Alt"], mouse: "shortcuts.rightDrag" } as const;
+
+/** Shared by key handlers, tooltips, the Ctrl+K list and the Shortcuts page. */
 export const SHORTCUTS = {
   jump: ["Ctrl", "1–9"],
   workerPane: ["Alt", "1–9"],
@@ -16,7 +19,6 @@ export const SHORTCUTS = {
   folders: ["Alt", "F"],
   timeline: ["Alt", "L"],
   terminal: ["Mod", "`"],
-  pointAsk: ["Alt", "`"],
   palette: ["Mod", "K"],
   queue: ["Mod", "Enter"],
 } as const;

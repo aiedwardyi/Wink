@@ -2537,6 +2537,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         for (const group of groups ?? []) {
           noteStreamTail(group.threadId, group.messages?.at(-1)?.id);
+          for (const { slot } of group.replying ?? []) markTurnSignal(slot, "hydrated");
           updateOrigin({ threadId: group.threadId, event: group.busyBotId
             ? { type: "hydrated", turnKey: group.messages?.at(-1)?.id ?? group.threadId, row: turnOriginRow(group.messages ?? []), now: Date.now() }
             : { type: "completed" } });
@@ -2631,6 +2632,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "board":
           window.dispatchEvent(new Event(BOARD_CHANGED_EVENT));
           break;
+        case "devices":
+          window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: frame.reset } }));
+          break;
         case "turn.dispatch":
           if (frame.threadId) {
             liveTurns.current = liveTurnIdAfterDispatch(liveTurns.current, frame.threadId, frame.createdAt);
@@ -2656,8 +2660,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           // a settled assistant bubble replaces the in-flight stream
           const reset = frame.message && streamResetFor(frame.message);
-          if (reset === "reasoning") clearReasoning(frame.threadId);
-          if (reset === "stream") clearStream(frame.threadId);
+          const streamThread = frame.message?.roomReplyId ? `room-reply-${frame.message.roomReplyId}` : frame.threadId;
+          if (reset === "reasoning") clearReasoning(streamThread);
+          if (reset === "stream") clearStream(streamThread);
           if (frame.message?.role === "bot" && frame.message?.kind === "text" && !isVoiceLine(frame.message)) {
             buzzOnReply(frame, stateRef.current, document.visibilityState === "visible");
             // Auto-speak lives HERE rather than in the chat view so a bot

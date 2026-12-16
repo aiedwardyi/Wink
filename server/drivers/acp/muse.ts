@@ -3,6 +3,7 @@
 // ~/.config/muse/auth.json) or META_API_KEY. The generic protocol runtime
 // lives in acp/core.ts; this file is only the per-harness quirks.
 import { execFile, execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
@@ -25,7 +26,7 @@ export const STATIC_MUSE_MODELS: ModelCatalog = {
 const nonBlank = (value: string | undefined): boolean => Boolean(value?.trim());
 const museAuthSchema = z.object({
   providers: z.object({
-    meta: z.object({ access_token: z.string().optional(), api_key: z.string().optional(), storage: z.string().optional() }),
+    meta: z.object({ user_email: z.unknown().optional(), access_token: z.string().optional(), api_key: z.string().optional(), storage: z.string().optional() }),
   }),
 });
 
@@ -49,6 +50,14 @@ export function museAccount(env: Record<string, string | undefined>): string | u
     const parsed = z.object({ providers: z.object({ meta: z.object({ user_email: z.unknown().optional(), user_full_name: z.unknown().optional() }) }) }).safeParse(auth);
     return parsed.success ? accountLabel(parsed.data.providers.meta.user_email, parsed.data.providers.meta.user_full_name) : undefined;
   });
+}
+
+export function museSubscription(env: Record<string, string | undefined>) {
+  if (nonBlank(env.META_API_KEY)) return;
+  try {
+    const meta = museAuthSchema.parse(JSON.parse(readFileSync(museAuthPath(env), "utf8"))).providers.meta;
+    if (!nonBlank(meta.api_key) && (nonBlank(meta.access_token) || meta.storage === "keychain")) return accountLabel(meta.user_email);
+  } catch { return; }
 }
 
 /** Spawn command for this platform. The native Windows launcher is preferred;

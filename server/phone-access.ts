@@ -549,7 +549,7 @@ export class PhoneAccess {
   }
 
   /** Checked against this PC's account now, so a later sign-out or account change ends it. */
-  private owner(id: string): boolean {
+  owner(id: string): boolean {
     return this.phones.owner(id, this.options.google?.sub());
   }
 

@@ -112,17 +112,19 @@ export function PointAsk({ bot, state, dispatch }: { bot?: Bot; state: Chats; di
         return;
       }
       session.current = key;
-      const { sendId, image, question: text, spot } = request;
+      const { sendId, images, question: text, spot } = request;
       const failed = () => window.ogb?.pointReply?.(key, { type: "sendError", sendId });
       const available = () => current.current.connected && current.current.bots.some(row => row.id === botId && row.threadId === threadId);
-      if (!available()) return failed();
+      if (!available() || (spot && !images?.length)) return failed();
       try {
-        const attachment = image && await pasteImageAttachment(new File([new Uint8Array(image)], "window.png", { type: "image/png" }));
-        if (session.current !== key) return;
-        if ((image && !attachment) || !available()) return failed();
         const attachments: Attachment[] = [];
         if (spot) attachments.push(spotWords(spot));
-        if (attachment) attachments.push(attachment);
+        for (const image of images ?? []) {
+          const attachment = await pasteImageAttachment(new File([new Uint8Array(image)], "window.png", { type: "image/png" }));
+          if (session.current !== key) return;
+          if (!attachment || !available()) return failed();
+          attachments.push(attachment);
+        }
         dispatch({
           type: "send", botId, threadId, sendId, text: composeMessage(text, attachments),
           onError: failed, onRejected: failed,

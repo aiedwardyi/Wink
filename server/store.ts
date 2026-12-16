@@ -228,6 +228,8 @@ export interface Message {
   summarized?: boolean;
   replySource?: "summary" | "commentary" | "partial_answer" | "final_answer" | "answer";
   replyTurnId?: string;
+  roomReplyId?: string;
+  verdict?: import("./rooms/verdict.ts").Verdict;
   /** A later answer overlapped enough to hide this row in the chat. */
   restated?: true;
   /** The turn ended before this reply finished; the text is what was on screen. */

@@ -267,10 +267,10 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
   });
 
 
-  it("keeps a building ask with a ref and a parked one out of a typed reply", () => {
-    for (const quiet of [ask(1, { status: "building", ref: "PR #3", changedAt: 0 }), ask(2, { ref: "VM ready", until: NOW + DAY, changedAt: 0 })]) {
-      expect(asksNudge([quiet], NOW, "done", [], true), quiet.id).toBe("");
-    }
+  it("shows the work in progress with its ref and leaves parked work out of a typed reply", () => {
+    const asks = [ask(1, { status: "building", ref: "PR #3", changedAt: 0 }), ask(2, { ref: "VM ready", until: NOW + DAY, changedAt: 0 })];
+    expect(listed(asksNudge(asks, NOW, "done", [], true))).toEqual(["- A1 building: ask number 1 (PR #3)"]);
+    expect(asksNudge(asks, NOW, "done")).toBe("");
   });
 
   it("keeps the verdict nudge on an engine's own ask worded as a question, and spares a filed leftover only while unchecked", () => {
@@ -332,6 +332,26 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
     "treats %j as a status turn",
     (text) => expect(isStatusTurn(text)).toBe(true),
   );
+
+  it("lists every open ask for sprint and timeline questions in either language", () => {
+    const asks = [ask(1), ask(2, { status: "building" }), ask(3, { status: "done" })];
+    for (const text of ["check timeline", "SPRINT", "스프린트는?", "타임라인 확인"]) {
+      expect(asksNudge(asks, NOW, text, [], true), text).toBe(asksBlock(asks, NOW, true));
+    }
+    expect(isStatusTurn("sprinting")).toBe(false);
+  });
+
+  it("shows the newest three building asks only on typed turns and never lists an ask twice", () => {
+    const building = (id: number, changedAt = NOW + id) => ask(id, { status: "building", changedAt });
+    const asks = [building(1, NOW + 6), building(2), building(3), building(4), { ...building(5), ask: "Resize calendar" },
+      building(6, NOW - 4 * DAY), { ...building(7), shown: 0 }];
+    const nudge = asksNudge(asks, NOW, "Resize calendar", [], true);
+    expect(listed(nudge).map(row => row.split(" ")[1])).toEqual(["A6", "A7", "A1", "A5", "A4"]);
+    expect(nudge).toContain("+2 more building");
+    expect(asksNudge([building(1)], NOW, "hi")).toBe("");
+    expect(asksNudge([], NOW, "hi", [], true)).toBe("");
+    expect(listed(asksNudge(asks, NOW, "status", [], true))).toHaveLength(7);
+  });
 
   it.each(["thanks", "fix the login bug", "진행해"])("treats %j as an ordinary turn", (text) => {
     expect(isStatusTurn(text)).toBe(false);
@@ -515,7 +535,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
     });
 
     it("tells every bot the list is whole, how to park, that repeats merge and how to judge an old ask", () => {
-      expect(TASK_ASKS_PROMPT).toContain("Wink lists every open ask in a fresh session and on a status question, otherwise the asks the user's words name and, on a message the user typed, the newest asks waiting on them, and merges a repeat into the ask it matches.");
+      expect(TASK_ASKS_PROMPT).toContain("Wink lists every open ask in a fresh session and on a status question, otherwise the asks the user's words name and, on a message the user typed, the newest asks marked building or waiting on them, and merges a repeat into the ask it matches.");
       expect(TASK_ASKS_PROMPT).toContain("Park an ask with until when it waits on a date.");
       expect(TASK_ASKS_PROMPT).toContain("An ask with no ref, or waiting on the user, and no change in 3 days needs your verdict: build it (helper or time), park it or close it yourself, and ask the user about at most 3 at a time.");
       expect(TASK_ASKS_PROMPT).not.toMatch(/6\+? hours|raise them with the user now/);

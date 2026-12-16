@@ -7,6 +7,9 @@ const ROLL_CAP_MS = 30000;
 
 export type FlowSpec = {
   frag: string;
+  vertex?: string;
+  uniforms?: (gl: WebGLRenderingContext, program: WebGLProgram, api: SceneApi) => (seconds: number) => void;
+  density?: (width: number, height: number) => number;
   colors: Record<string, string>;
   /** Seconds after which every motion in the shader repeats; uT wraps there so it never loses float precision. */
   period: number;
@@ -35,6 +38,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
     let width = 0;
     let height = 0;
     let clock = 0;
+    const dial = api.layer.hasAttribute("data-dial-wave");
     let flow = 0;
     let flowTarget = 0;
     let settleAt = -1;
@@ -44,6 +48,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
     const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
     const U: Record<string, WebGLUniformLocation | null> = {};
     let ready = false;
+    let uniforms: ((seconds: number) => void) | undefined;
     const initialize = () => {
       if (!gl) return;
       const shader = (type: number, src: string) => {
@@ -53,7 +58,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
         return s;
       };
       const prog = gl.createProgram();
-      gl.attachShader(prog, shader(gl.VERTEX_SHADER, VERT));
+      gl.attachShader(prog, shader(gl.VERTEX_SHADER, spec.vertex ?? VERT));
       gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, spec.frag));
       gl.linkProgram(prog);
       if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
@@ -77,6 +82,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
           gl.uniform1i(U.uTex2, 1);
           gl.activeTexture(gl.TEXTURE0);
         }
+        uniforms = spec.uniforms?.(gl, prog, api);
         ready = true;
       } else gl.deleteProgram(prog);
       if (ready) {
@@ -102,21 +108,22 @@ export function flowScene(spec: FlowSpec): SceneModule {
       gl.uniform1f(U.uT, clock);
       gl.uniform1f(U.uFlow, flow);
       // The scene dims under the transcript so timestamps and actions stay readable over it.
-      const col = main?.querySelector("[data-orbit-transcript] > div");
+      const col = U.uLaneX && main?.querySelector("[data-orbit-transcript] > div");
       const lane = col ? api.rectIn(col) : { cx: -1e5, w: 0 };
       gl.uniform1f(U.uLaneX, lane.cx);
       gl.uniform1f(U.uLaneW, lane.w / 2 + 40);
       if (spec.bloom) gl.uniform3f(U.uBloom, bloom.x, bloom.y, bloom.age);
+      uniforms?.(clock);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
     // Layout size: a theme tile shrinks its layer with a transform.
     const resize = () => {
-      const dpr = spec.sharp || spec.backdrop || spec.extra ? Math.min(2, devicePixelRatio || 1) : 1;
       width = Math.max(1, api.layer.clientWidth);
       height = Math.max(1, api.layer.clientHeight);
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
+      const dpr = spec.density?.(width, height) ?? (spec.sharp || spec.backdrop || spec.extra ? Math.min(2, devicePixelRatio || 1) : 1);
+      canvas.width = Math.max(1, Math.round(width * dpr));
+      canvas.height = Math.max(1, Math.round(height * dpr));
       const key = `${width}x${height}@${dpr}`;
       let current = plates?.key === key ? plates : null;
       if (gl && ready && (spec.backdrop || spec.extra) && !current) {
@@ -149,19 +156,22 @@ export function flowScene(spec: FlowSpec): SceneModule {
     };
     const restored = () => {
       initialize();
-      if (ready) resize();
+      if (ready) {
+        resize();
+        if (flowTarget || flow || bloom.age >= 0) api.wake();
+      }
     };
-    if (api.layer.hasAttribute("data-chat-scene")) {
+    if (api.layer.hasAttribute("data-chat-scene") || dial) {
       canvas.addEventListener("webglcontextlost", lost);
       canvas.addEventListener("webglcontextrestored", restored);
     }
-    const sizes = new ResizeObserver(resize);
-    sizes.observe(api.layer);
+    const sizes = gl && new ResizeObserver(resize);
+    sizes?.observe(api.layer);
 
     const roll = (settle: number) => {
       flowTarget = 1;
       settleAt = settle;
-      api.wake();
+      if (ready) api.wake();
     };
     // The part of the reply in view; a reply out of view or gone blooms from the foot of the chat.
     const bloomFrom = (at?: Element) => {
@@ -174,7 +184,8 @@ export function flowScene(spec: FlowSpec): SceneModule {
     live++;
     return {
       frame(t: number, dt: number) {
-        const k = dt / 1000;
+        if (!ready) return false;
+        const k = dial && !width ? 0 : dt / 1000;
         if ((settleAt >= 0 && t >= settleAt) || t >= capAt) {
           flowTarget = 0;
           settleAt = -1;
@@ -189,11 +200,12 @@ export function flowScene(spec: FlowSpec): SceneModule {
         return flowTarget > 0 || flow > 0 || bloom.age >= 0;
       },
       event(event) {
-        if (!ready) return;
+        if (!ready && !gl?.isContextLost()) return;
         if (event.name === "skin" || event.name === "motion") return render();
         if (api.reduced()) return;
         if (event.name === "loop") {
           capAt = Infinity;
+          if (dial) flow = 1;
           roll(-1);
         }
         // A send mid-turn must not end the turn's own roll.
@@ -210,7 +222,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
       dispose() {
         canvas.removeEventListener("webglcontextlost", lost);
         canvas.removeEventListener("webglcontextrestored", restored);
-        sizes.disconnect();
+        sizes?.disconnect();
         if (--live === 0) plates = null;
         gl?.getExtension("WEBGL_lose_context")?.loseContext();
         canvas.remove();

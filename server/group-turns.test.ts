@@ -7,6 +7,9 @@ import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { composeMessage, pasteAttachment } from "../src/lib/composer-attachments.ts";
+import { configureRoomAsks } from "./rooms/asks.ts";
+import { closeRoomsDb, createRoom } from "./rooms/db.ts";
+import { RoomReplies, taggedQuestion, type RoomReply } from "./rooms/question-replies.ts";
 import { groupResponders } from "./group-responders.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { SendSequencer } from "./send-idempotency.ts";
@@ -56,7 +59,7 @@ const groupTurn = (overrides: Record<string, unknown> = {}) => {
     noteTalked: vi.fn(),
     mentionedBots,
     roomResponders,
-    groupResponders,
+    groupResponders, taggedQuestion,
     resumePaneWakes: vi.fn(),
     taskPacketForWrite: () => null,
     seedTaskResumePacket: () => ({ instructionId: "i1" }),
@@ -75,6 +78,34 @@ const groupTurn = (overrides: Record<string, unknown> = {}) => {
   };
   return { start, ran };
 };
+
+it("dispatches named questions once each and hands off only their committed answers", async () => {
+  const roomReplies = new RoomReplies(store, vi.fn());
+  const driver = vi.fn(async (...args: unknown[]) => {
+    const member = args.at(-1) as RoomReply;
+    member.save({ role: "bot", kind: "text", text: member.bot.name + " " + member.questionId });
+    member.finish();
+    return true;
+  });
+  const { start, ran } = groupTurn({
+    roomReplies, runGroupMemberTurn: driver, settleRoomReply: vi.fn(),
+    botOutputRoots: (bot: BotRecord) => [bot.id], botHasActiveTurn: () => false,
+  });
+  const question = `@${kai.name} @${ray.name} Which way?`;
+  const first = start(group.id, question);
+  const second = start(group.id, question);
+  await ran(() => {});
+  expect(driver).toHaveBeenCalledTimes(4);
+  for (const line of [first, second]) {
+    expect(store.messagesFor(group.threadId).filter(row => row.turnLineId === line.id).map(row => row.text))
+      .toEqual([kai.name + " " + line.id, ray.name + " " + line.id]);
+  }
+});
+
+it("leaves bot-authored lines with the ordinary responder", async () => {
+  const { start, ran } = groupTurn();
+  expect(await ran(() => start(group.id, `@${kai.name} @${ray.name} Which way?`, undefined, undefined, undefined, undefined, [], undefined, undefined, undefined, undefined, undefined, false))).toEqual([kai.id, ray.id]);
+});
 
 describe("a reply to a member's line", () => {
   const archivedLine = (name: string) => `${name} is archived and can't respond`;
@@ -188,6 +219,37 @@ describe("a host's line to a person in a shared group", () => {
   };
   beforeEach(() => {
     store.patchGroup(group.id, { hosted: { roomId: "r1" }, defaultResponder: { kind: "everyone" } });
+  });
+
+  it("never resends a rejected hosted reply through the serial loop", async () => {
+    const roomId = createRoom("Discussion").id;
+    store.patchGroup(group.id, { hosted: { roomId } });
+    configureRoomAsks({
+      store, hostName: () => "Host", instance: () => null, dispatch: vi.fn(),
+      stopTurn: vi.fn(async () => {}), endSession: vi.fn(async () => {}),
+    });
+    try {
+      const driver = vi.fn(async (...args: unknown[]) => {
+        if (args[2] === kai.id) return false;
+        const member = args.at(-1) as RoomReply;
+        member.save({ role: "bot", kind: "text", text: "answer" });
+        member.finish();
+        return true;
+      });
+      const broadcast = vi.fn();
+      const { start, ran } = groupTurn({
+        hostSend: (_group: unknown, text: string) => ({ message: store.appendMessage(group.threadId, { role: "user", kind: "text", text }) }),
+        roomReplies: new RoomReplies(store, vi.fn()), runGroupMemberTurn: driver, broadcast, settleRoomReply: vi.fn(),
+        botOutputRoots: (bot: BotRecord) => [bot.id], botHasActiveTurn: () => false,
+      });
+      await ran(() => start(group.id, `@${kai.name} @${ray.name} Which way?`));
+      expect(driver.mock.calls.map(args => args[2]).sort()).toEqual([kai.id, ray.id].sort());
+      expect(store.messagesFor(group.threadId).filter(row => row.roomReplyId).map(row => row.from?.botId)).toEqual([ray.id]);
+      expect(broadcast).not.toHaveBeenCalled();
+    } finally {
+      configureRoomAsks(null);
+      closeRoomsDb();
+    }
   });
 
   it("wakes none of this PC's bots for a tag to a person or a teammate's bot", async () => {
@@ -389,7 +451,7 @@ describe("trashing a bot that is answering in a room", () => {
         return { botId };
       }
     }
-    const ServerBotTrash = load("ServerBotTrash", { BotTrash, store, groupRoutes: { stopMember }, stopBotWork: async () => {}, turnEpochByBot, currentTurnEpoch: (id: string) => turnEpochByBot.get(id) ?? 0 });
+    const ServerBotTrash = load("ServerBotTrash", { BotTrash, store, roomReplies: new RoomReplies(store, vi.fn()), groupRoutes: { stopMember }, stopBotWork: async () => {}, turnEpochByBot, currentTurnEpoch: (id: string) => turnEpochByBot.get(id) ?? 0 });
     new ServerBotTrash().trash(kai.id);
     expect(stopMember).toHaveBeenCalledWith(group.threadId, kai.id);
     expect(order).toEqual(["stop", "trash"]);

@@ -41,12 +41,12 @@ vi.mock("./ChatScene", async (original) => ({ ...(await original<typeof import("
 const { SkinPicker } = await import("./SkinPicker");
 
 let root: Root;
-const featured = ["Glass Waves", "Samurai Ink", "Warp", "Snow Night", "Precision Arcade", "GitHub Dimmed", "Astra Dark", "Terminal", "Astra", "Precision Arcade Light", "Atelier", "Ledger"];
-const lightStart = featured.indexOf("Astra");
+const featured = ["Glass Waves", "Samurai Ink", "Warp", "Snow Night", "Astra Dark", "Astra", "Precision Arcade", "GitHub Dimmed", "Terminal", "Precision Arcade Light", "Atelier", "Ledger"];
+const lightStart = featured.indexOf("Precision Arcade Light");
 const koName: Record<string, string> = { "Glass Waves": "글라스 웨이브", "Lagoon Night": "라군 나이트", "Snow Night": "스노우 나이트", "Neon Grid": "네온 그리드", "Samurai Ink": "사무라이 잉크", "Night Rain": "나이트 레인", Warp: "워프", Circuit: "서킷", Lagoon: "라군", Snow: "스노우", "Precision Arcade": "프리시전 아케이드", "Precision Arcade Light": "프리시전 아케이드 라이트" };
 const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Glass Waves", "Lagoon", "Snow"];
-const allAnimated = ["circuit", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "snow", "snow-night", "warp"];
-const movingOrder = ["glass-waves", "samurai-ink", "warp", "snow-night"];
+const allAnimated = ["astra", "astra-dark", "circuit", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "snow", "snow-night", "warp"];
+const movingOrder = ["glass-waves", "samurai-ink", "warp", "snow-night", "astra-dark", "astra"];
 const animated = [...movingOrder].sort();
 const taggedOld = () => tagged().filter((name) => !scene.includes(name!));
 const sections = () => [...document.querySelectorAll(".grid")].map((grid) => ({
@@ -101,17 +101,17 @@ describe("featured themes", () => {
     for (const skin of SKINS) expect(nextSkin(skin.id)).not.toBe(id);
   });
 
-  it("features Astra Dark as a still dark theme", async () => {
+  it("features Astra Dark with a live wave", async () => {
     await mount("precision-arcade");
-    expect(sections().find((section) => section.title === "Dark")?.skins[2]).toBe("astra-dark");
+    expect(sections().find((section) => section.title === "Animated")?.skins[4]).toBe("astra-dark");
     const tile = tiles().find((button) => button.dataset.skinTile === "astra-dark")!;
-    expect(tile.querySelector("[data-mini-scene]")).toBeNull();
+    expect(tile.querySelector('[data-mini-scene="astra"]')).not.toBeNull();
     await act(async () => tile.click());
     expect(readSkin()).toBe("astra-dark");
     expect(tile.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it.each([["tokyo-night", 7], ["snow", 3]] as const)("keeps %s under More and pins it when saved", async (skin, slot) => {
+  it.each([["tokyo-night", 8], ["snow", 5]] as const)("keeps %s under More and pins it when saved", async (skin, slot) => {
     await mount("precision-arcade");
     expect(tiles().some((tile) => tile.dataset.skinTile === skin)).toBe(false);
     const more = document.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
@@ -125,13 +125,13 @@ describe("featured themes", () => {
     expect(tiles()[slot]?.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("switches between Astra and Messenger as separate still Light themes", async () => {
+  it("switches between Astra and Messenger as separate Light themes", async () => {
     await mount("precision-arcade");
     await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
-    expect(sections().find((section) => section.title === "Light")?.skins).toContain("astra");
+    expect(sections().find((section) => section.title === "Animated")?.skins).toContain("astra");
     for (const id of ["astra", "messenger", "astra"]) {
       const tile = tiles().find((button) => button.dataset.skinTile === id)!;
-      expect(tile.querySelector("[data-mini-scene]")).toBeNull();
+      expect(!!tile.querySelector("[data-mini-scene]")).toBe(id === "astra");
       await act(async () => tile.click());
       expect(tile.getAttribute("aria-pressed")).toBe("true");
       expect(document.documentElement.dataset.skin).toBe(id);
@@ -586,7 +586,7 @@ describe("Moving tiles", () => {
     expect(Object.keys(widths), fix).toEqual(["360", "375", "390", "393", "412", "430", "900x1000"]);
     const over: string[] = [];
     for (const skin of allAnimated) {
-      const file = ["jpg", "png"].map((ext) => join(root, "src/scenes/tiles", `${skin}-tall.${ext}`)).find((path) => existsSync(path));
+      const file = skin.startsWith("astra") ? join(root, "src/assets", `${skin}-tall.webp`) : ["jpg", "png"].map((ext) => join(root, "src/scenes/tiles", `${skin}-tall.${ext}`)).find((path) => existsSync(path));
       expect(file, `${skin} has no still: ${fix}`).toBeDefined();
       expect(createHash("sha256").update(readFileSync(file!)).digest("hex").slice(0, 16), `${skin}'s still changed: ${fix}`).toBe(stills[skin]);
       for (const [width, jump] of Object.entries(widths)) if (!(jump[skin]! <= 0.1)) over.push(`${skin} at ${width}: ${jump[skin]}`);

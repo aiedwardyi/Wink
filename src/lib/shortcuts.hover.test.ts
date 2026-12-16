@@ -26,7 +26,6 @@ const HINTED: Record<ShortcutId, readonly string[] | string> = {
   folders: ["PaneTabs"],
   timeline: ["PaneTabs"],
   terminal: ["PaneTabs"],
-  pointAsk: "the global shortcut has no on-screen control",
   palette: ["Sidebar"],
   queue: "its Send button names it in its own tip text while a turn runs",
 };

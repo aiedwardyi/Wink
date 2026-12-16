@@ -19,15 +19,18 @@ export interface DeviceItem {
   name: string;
   host: string;
   relayHost?: string;
+  directory?: boolean;
   current: boolean;
   offline: boolean;
   checking?: boolean;
   laptop?: boolean;
   presence?: number;
+  /** Its last reading came with CPU and memory, so its row keeps their height until the next one. */
+  measured?: boolean;
 }
 
-const DeviceIcon = ({ device, size, className }: { device: DeviceItem; size: number; className?: string }) =>
-  device.laptop ? <Laptop size={size} className={cn("shrink-0", className)} /> : <Monitor size={size} className={cn("shrink-0", className)} />;
+export const DeviceIcon = ({ device, size, className }: { device?: DeviceItem; size?: number; className?: string }) =>
+  device?.laptop ? <Laptop size={size} className={cn("shrink-0", className)} /> : <Monitor size={size} className={cn("shrink-0", className)} />;
 
 const DEVICES_CHANGE = "orbit-devices-change";
 const SAVED = "omb-devices";
@@ -52,7 +55,7 @@ function savedDevices(): DeviceItem[] | null {
 
 function keepDevices(devices: DeviceItem[]) {
   try {
-    const text = JSON.stringify(devices);
+    const text = JSON.stringify(devices.filter(device => !device.directory));
     if (localStorage.getItem(SAVED) !== text) localStorage.setItem(SAVED, text);
   } catch {
     /* The next open fetches again. */
@@ -128,7 +131,8 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
           ? await api("/api/devices?load=1", { signal: controller.signal }) : await api("/api/devices");
         if (!active() || (!withLoad && request <= applied)) return;
         const late = request <= applied;
-        const devices = rosterOnly(body.devices ?? []);
+        const measured = new Set(withLoad ? Object.keys(body.loads ?? {}) : savedDevices()?.flatMap((device) => (device.measured ? device.deviceId : [])));
+        const devices = rosterOnly(body.devices ?? []).map((device) => ({ ...device, measured: measured.has(device.deviceId) || undefined }));
         const eligible = new Set<string>();
         if (watching) {
           const next = new Map(devices.filter((device) => (includeCurrent || !device.current) && !device.offline && !device.checking)
@@ -169,7 +173,13 @@ export function useDevices(enabled: boolean, watching = false, saved = false, in
       reset();
       void load();
     };
-    const refreshRoster = () => load();
+    const refreshRoster = (event?: Event) => {
+      if (event instanceof CustomEvent && event.detail?.reset) {
+        reset();
+        setRoster(({ devices }) => ({ devices: devices?.filter(device => !device.directory) ?? null, loads: EMPTY_LOADS }));
+      }
+      return load();
+    };
     refresh.current = refreshRoster;
     if (!closed) void load();
     const timer = watching ? window.setInterval(() => { void load(true); }, 1_000) : undefined;

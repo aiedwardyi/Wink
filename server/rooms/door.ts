@@ -177,14 +177,14 @@ function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: strin
 }
 
 /** Whose ask the host's busy bot answers, and the step it is on: the host's own step line, as a fixed word. */
-function busyTurn(group: HostedGroup, busy: string, messages: readonly Message[]): Pick<RoomWorking, "asker" | "step"> {
+function busyTurn(group: HostedGroup, busy: string, messages: readonly Message[]): Pick<RoomWorking, "asker" | "askId" | "step"> {
   const turn = door!.deps.turnLine?.(group.threadId);
   const line = turn?.from.botId === busy && turn.turnLineId ? messages.findLast((message) => message.id === turn.turnLineId) : undefined;
   const author = line?.role === "user" ? line.author : undefined;
   const asker = line?.role !== "user" ? undefined : !author || author.kind === "host" ? "host" : author.kind === "person" ? `person:${author.id}` : undefined;
   const tail = messages.at(-1);
   const step = tail?.kind === "activity" && tail.from?.botId === busy && tail.tool && tail.tool.ok === undefined && !tail.comm ? toolStep(tail.tool.name) : undefined;
-  return { ...(asker ? { asker } : {}), ...(step ? { step } : {}) };
+  return { ...(asker ? { asker } : {}), ...(line?.roomEntryId ? { askId: line.roomEntryId } : {}), ...(step ? { step } : {}) };
 }
 
 export function pushRoomStatus(roomId: string): void {

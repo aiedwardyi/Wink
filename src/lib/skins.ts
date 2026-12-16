@@ -151,7 +151,7 @@ export const SKINS: readonly Skin[] = [
   { id: "servo-gray", name: "Servo Gray" },
   { id: "notebook", name: "Notebook" },
   { id: "messenger", name: "Messenger" },
-  { id: "astra", name: "Astra" },
+  { id: "astra", name: "Astra", animated: true },
   { id: "community", name: "Community" },
   { id: "community-light", name: "Community Light" },
   { id: "code-review", name: "Code Review" },
@@ -181,7 +181,7 @@ export const SKINS: readonly Skin[] = [
   { id: "warp", name: "Warp", nameKey: "settings.skin.warp", animated: true },
   { id: "circuit", name: "Circuit", nameKey: "settings.skin.circuit", animated: true },
   { id: "glass-waves", name: "Glass Waves", nameKey: "settings.skin.glassWaves", animated: true },
-  { id: "astra-dark", name: "Astra Dark" },
+  { id: "astra-dark", name: "Astra Dark", animated: true },
 ];
 
 /** Must match electron/skin-overlay.cjs; skins.test.ts pins it. */

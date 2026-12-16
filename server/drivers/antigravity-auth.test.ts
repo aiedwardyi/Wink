@@ -499,6 +499,14 @@ describe("Antigravity account from agy's logs", () => {
   };
   const signedIn = (email: string, method: string) => `I1119 10:47:13.5 261 server_oauth.go:221] applyAuthResult: email=${email}, authMethod=${method}, quotaProject=\n`;
 
+  it("excludes project billing when selecting a subscription", () => {
+    const email = "fixture@example.test";
+    const subscription = (text: string) => auth.antigravitySubscription(home({ "cli-20261119_100000.log": text }));
+    expect(subscription(signedIn(email, "consumer"))).toBe(email);
+    expect(subscription(signedIn(email, "gcp"))).toBeUndefined();
+    expect(subscription(signedIn(email, "consumer").replace("quotaProject=", "quotaProject=fixture"))).toBeUndefined();
+  });
+
   it.each(["consumer", "gcp"])("reads the email of a %s sign-in", (method) => {
     expect(readAntigravityAccount(home({ "cli-20261119_100000.log": signedIn("ed@example.com", method) }))).toBe("ed@example.com");
   });

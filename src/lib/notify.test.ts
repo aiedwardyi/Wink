@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { showPointThread } from "./point-stream";
 import {
   buildNotificationOptions,
   buildTerminalNotification,
@@ -215,6 +216,29 @@ describe("desktop notifications", () => {
 
     await vi.waitFor(() => expect(showNative).toHaveBeenCalledTimes(2));
     expect(showNative.mock.calls.map(([payload]) => payload.threadId)).toEqual(["thread-2", "thread-3"]);
+  });
+
+  it("stays quiet about the answer the question box is showing", async () => {
+    installNotification("granted");
+    const showNative = vi.fn();
+    vi.stubGlobal("window", { focus: vi.fn(), ogb: { showNotification: showNative } });
+    const hide = showPointThread("thread-1");
+
+    showNotification(frame, vi.fn());
+    showNotification({ ...frame, kind: "question" }, vi.fn());
+    showNotification({ ...frame, kind: "routine-failed" }, vi.fn());
+    showNotification({ ...frame, openTerminal: true }, vi.fn());
+    showNotification({ ...frame, threadId: "thread-2" }, vi.fn());
+    hide();
+    showNotification(frame, vi.fn());
+
+    await vi.waitFor(() => expect(showNative.mock.calls.length).toBeGreaterThan(3));
+    expect(showNative.mock.calls.map(([payload]) => [payload.threadId, payload.title, payload.openTerminal ?? false, payload.body])).toEqual([
+      ["thread-1", "Maus finished", false, "Maus couldn't finish that."],
+      ["thread-1", "Maus finished", true, "All done"],
+      ["thread-2", "Maus finished", false, "All done"],
+      ["thread-1", "Maus finished", false, "All done"],
+    ]);
   });
 
   it("carries the terminal session to the native toast", async () => {

@@ -1,16 +1,18 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import astra from "./astra-wave";
 import circuit from "./circuit";
 import { flowScene } from "./flow";
 import glassWaves from "./glass-waves";
 import nightRain from "./night-rain";
 import samuraiInk from "./samurai-ink";
 import warp from "./warp";
-import type { SceneApi, SceneModule } from "./scene-host";
+import { startScene, type SceneApi, type SceneModule } from "./scene-host";
 
 // Every WebGL call is a no-op; only the link check has to pass.
-const gl = new Proxy({}, { get: (_, key) => (key === "getProgramParameter" ? () => true : () => null) });
+const stub = (key: string | symbol) => key === "canvas" ? { width: 320, height: 200 } : key === "getProgramParameter" ? () => true : () => null;
+const gl = new Proxy({}, { get: (_, key) => stub(key) });
 const getContext = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, "getContext");
 
 let now = 0;
@@ -33,7 +35,7 @@ beforeEach(() => {
   reduced = false;
   wake.mockClear();
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => gl });
+  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: (kind: string) => kind === "webgl" ? gl : null });
   layer = document.createElement("div");
   document.body.append(layer);
 });
@@ -45,7 +47,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([glassWaves, samuraiInk, nightRain])("keeps chat readable on graphics loss and redraws on restoration %#", (module) => {
+it.each([astra, glassWaves, samuraiInk, nightRain])("keeps chat readable on graphics loss and redraws on restoration %#", (module) => {
   scenes = module;
   layer.setAttribute("data-chat-scene", "");
   const scene = start();
@@ -64,7 +66,7 @@ it.each([glassWaves, samuraiInk, nightRain])("keeps chat readable on graphics lo
   expect(late.defaultPrevented).toBe(false);
 });
 
-describe.each([["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", warp], ["circuit", circuit], ["glass waves", glassWaves]] as const)("%s", (_, module) => {
+describe.each([["astra", astra], ["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", warp], ["circuit", circuit], ["glass waves", glassWaves]] as const)("%s", (_, module) => {
   beforeEach(() => void (scenes = module));
 
   it("rests the window in the background, like Snow", () => {
@@ -122,6 +124,66 @@ describe.each([["samurai ink", samuraiInk], ["night rain", nightRain], ["warp", 
     expect(wake).not.toHaveBeenCalled();
     scene.dispose();
   });
+});
+
+// A resize clears an opaque canvas to black, so a chat that is still in view beside a panel or another window has to paint right then.
+it.each([
+  ["beside an open panel", () => layer.setAttribute("data-covered", "true")],
+  ["while another window has the focus", () => document.documentElement.setAttribute("data-orbit-idle", "blur")],
+])("repaints a resting chat at once after a resize or a theme pick %s", (_, rest) => {
+  layer.setAttribute("data-chat-scene", "");
+  rest();
+  let resized = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(run: () => void) { resized = run; }
+    observe() {}
+    disconnect() {}
+  });
+  const paint = vi.fn();
+  const counted = new Proxy({}, { get: (_target, key) => key === "drawArrays" ? paint : stub(key) });
+  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => counted });
+  const host = startScene(layer, astra);
+  resized();
+  expect(paint).toHaveBeenCalledTimes(1);
+  host.emit({ name: "skin" });
+  expect(paint).toHaveBeenCalledTimes(2);
+  host.stop();
+  document.documentElement.removeAttribute("data-orbit-idle");
+});
+
+it("starts the dial at the still, runs a twelve-second wave and follows the face without restarting", () => {
+  scenes = astra;
+  layer.dataset.dialWave = "silk";
+  const values: Record<string, number> = {};
+  const loseContext = vi.fn();
+  const record = new Proxy({}, {
+    get(_, key) {
+      if (key === "getUniformLocation") return (_program: WebGLProgram, name: string) => name;
+      if (key === "uniform1f") return (name: string, value: number) => { values[name] = value; };
+      if (key === "getExtension") return () => ({ loseContext });
+      return stub(key);
+    },
+  });
+  Object.defineProperty(HTMLCanvasElement.prototype, "getContext", { configurable: true, value: () => record });
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private resize: () => void) {}
+    observe() { this.resize(); }
+    disconnect() {}
+  });
+  const scene = start();
+  expect(values).toMatchObject({ dark: 0, dial: 1, shine: 0, phase: 0, px: 0.94 / 200 });
+  scene.event({ name: "loop" });
+  expect(run(scene, 6000)).toBe(true);
+  expect(values.phase).toBeCloseTo(Math.PI);
+  layer.dataset.dialWave = "astra-dark";
+  scene.frame(now, 0);
+  expect(values.dark).toBe(1);
+  expect(values.phase).toBeCloseTo(Math.PI);
+  expect(run(scene, 6000)).toBe(true);
+  expect(values.phase).toBeCloseTo(0);
+  scene.dispose();
+  expect(loseContext).toHaveBeenCalledOnce();
+  expect(layer.childElementCount).toBe(0);
 });
 
 describe("a reply's bloom", () => {

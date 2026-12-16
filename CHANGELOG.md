@@ -2,6 +2,32 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.343] - 2026-12-17
+
+### Added
+- Ask about anything on your screen, on Windows. Hold Alt and right click an item, or drag over an area, type your question and press Enter. The bot you used last answers right there and in its chat.
+- The Folders tab in the side pane. Drag a file from it into the chat.
+- A bar in the chat shows when another model takes over.
+- Group Activity shows who is working and who answered whom. A click takes you to the message.
+- Ask several bots to choose and they answer side by side, with one card for how many agree.
+- When a subscription runs out, the chat goes on with your next sign-in of the same AI, then with the next AI in your Usage order.
+- Astra and Astra Dark have a new moving wave, in chats and behind the model dial.
+
+### Changed
+- Devices has one switch, with every PC, phone and browser of yours in one list under it.
+- Helpers of a bot on Auto start with full access and no second reviewer.
+- A bot sees its newest work in progress with each message you type, so it keeps track by itself.
+- A Forum search shows the best match first, whichever project it comes from.
+
+### Fixed
+- A helper that reports, finishes, waits or stops wakes its bot once, and its row keeps the final state.
+- Replies stay on screen when a tool starts or a message is sent while the bot works.
+- A message the AI already answered is not sent again.
+- Large groups open and scroll faster, and so does their side pane.
+- The daily backup writes chats in small parts, so memory stays low.
+- The ChatGPT and Meta logos show in their real colors.
+- Settings shows your email once.
+
 ## [1.0.335] - 2026-12-15
 
 ### Changed

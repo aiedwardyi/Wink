@@ -270,7 +270,8 @@ describe("unsettled request", () => {
     expect(indexSource).toContain('(opts?.cardContinuation ? "" : text.trim()) || (unsettled ? "" : latestUser?.text) || ""');
     expect(indexSource).toContain("{ recovering, latestUserText: recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn }");
     expect(indexSource).toContain('taskRecordBlock(ownerHandoff ? handoffRecord(taskRecord, userMessage.id) : taskRecord,');
-    expect(indexSource).toContain('{ recovering, latestUserText: ownerHandoff ? "" : recoveryLatestUserText, unsettledRequest: unsettled, allAsks: statusTurn }');
+    expect(indexSource).toContain('{ recovering: recovering || Boolean(continuation), latestUserText: ownerHandoff ? "" : recoveryLatestUserText,');
+    expect(indexSource).toContain('unsettledRequest: continuation && ownerHandoff ? "" : unsettled, allAsks: statusTurn }');
   });
 });
 

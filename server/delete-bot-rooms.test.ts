@@ -113,8 +113,10 @@ describe("deleteBotFully", () => {
 
   it("interrupts a room turn the bot is running before the store forgets the room claim", () => {
     const stop = fn("stopBotWork");
-    const lookup = stop.indexOf("store.groups.filter((g) => g.busyBotId === bot.id)");
+    const lookup = stop.indexOf("roomReplies.active(group.threadId).find(run => run.bot.id === bot.id)");
     expect(lookup).toBeGreaterThan(-1);
+    expect(stop.indexOf("groupRoutes.stopMember(group.threadId, bot.id)")).toBeGreaterThan(lookup);
+    expect(stop.indexOf("group.busyBotId === bot.id")).toBeGreaterThan(lookup);
     expect(stop.indexOf("interruptTurn(group.threadId)")).toBeGreaterThan(lookup);
     const body = fn("deleteBotFully");
     const stopped = body.indexOf("await stopBotWork(bot);");

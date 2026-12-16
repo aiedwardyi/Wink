@@ -76,6 +76,8 @@ type BotChatRouteDeps = {
   releaseInterruptedBot: (botId: string, threadId: string) => void;
   /** The turn on threadId is the bot's room lane turn. */
   onRoomLane?: (botId: string, threadId: string) => boolean;
+  roomReply?: (botId: string, threadId: string) => boolean;
+  stopRoomReply?: (threadId: string, botId: string) => Promise<void>;
   clearUnattended: (botId: string) => void;
   routines: RoutineManager;
   busyResumeThreads: Set<string>;
@@ -681,7 +683,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // a bot busy in a ROOM is running on the room's thread - stopping it
       // from its own chat must reach that turn, not just the 1:1 thread
       // a room on the bot's second lane has its own Stop
-      const busyGroup = store.groups.find((g) => g.busyBotId === bot.id && !deps.onRoomLane?.(bot.id, g.threadId));
+      const busyGroup = store.groups.find((g) => deps.roomReply?.(bot.id, g.threadId) ||
+        g.busyBotId === bot.id && !deps.onRoomLane?.(bot.id, g.threadId));
       if (busyGroup) {
         if (expectedThreadId !== undefined && busyGroup.threadId !== expectedThreadId) {
           return json(res, 409, { error: `this bot is working in channel ${busyGroup.id}` });
@@ -706,6 +709,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       cancelQuickAsks(store, bot.id, [bot.threadId, stoppedThreadId]);
       if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
       store.patchBot(bot.id, { paneWakePaused: true });
+      if (busyGroup && deps.roomReply?.(bot.id, busyGroup.threadId)) {
+        await deps.stopRoomReply?.(busyGroup.threadId, bot.id);
+        return json(res, 200, { ok: true, returned });
+      }
       const dispatched = deps.dispatchedAt(stoppedThreadId);
       const stillStopping = () => latestStop.get(bot) === stop && deps.dispatchedAt(stoppedThreadId) === dispatched &&
         (!bot.activeThreadId || bot.activeThreadId === stoppedThreadId);

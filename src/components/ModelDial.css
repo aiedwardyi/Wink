@@ -183,7 +183,7 @@
 .dial-plane[data-open] .dial-card { --push: calc(clamp(0, var(--k), 1) * 5deg); }
 .dial-card .dial-mark { flex: none; width: 18px; height: 18px; color: var(--dial-mark, #8a8d97); }
 .dial-card-text { display: flex; flex: 1; flex-direction: column; gap: 5px; min-width: 0; }
-.dial-card-name { overflow: hidden; color: var(--dial-card-name, #c9ccd3); font-size: 19px; font-weight: 600; line-height: 1.1; letter-spacing: -.01em; white-space: nowrap; }
+.dial-card-name { overflow: hidden; margin-bottom: -.2em; padding-bottom: .2em; color: var(--dial-card-name, #c9ccd3); font-size: 19px; font-weight: 600; line-height: 1.1; letter-spacing: -.01em; white-space: nowrap; }
 .dial-card-name em { margin-left: 8px; padding: 1px 6px; border: 1px solid var(--dial-em-edge, #ffffff1c); border-radius: 5px; color: var(--ink-2); font: 500 max(10px, var(--cf))/1.4 var(--mono); font-style: normal; letter-spacing: .06em; vertical-align: 3px; }
 .dial-card-line { overflow: hidden; color: var(--ink-3); font: 400 max(11px, var(--cf))/1.2 var(--mono); white-space: nowrap; text-overflow: ellipsis; }
 .dial-card-badge { display: flex; flex: none; min-width: 44px; justify-content: center; padding: 4px 7px; border: 1px solid var(--dial-badge-edge, #ffffff17); border-radius: 7px; color: var(--ink-3); font: 600 max(11px, var(--cf))/1.2 var(--mono); letter-spacing: .04em; }
@@ -457,6 +457,23 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
   }
 }
 
+[data-dial-wave] {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  contain: strict;
+}
+[data-dial-wave] canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+[data-dial-wave="silk"] {
+  --wave: url("../assets/astra-dial.webp");
+  --wave-tall: url("../assets/astra-dial-tall.webp");
+}
+[data-dial-wave="astra-dark"] {
+  --wave: url("../assets/astra-dark-dial.webp");
+  --wave-tall: url("../assets/astra-dark-dial-tall.webp");
+}
+
 @scope (.model-dial[data-clear-face="astra-dark"]) {
   :scope {
     --ink: var(--color-ink);
@@ -536,8 +553,10 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
     --dial-badge-edge: #c9d4ea;
     --dial-kbd-bg: white;
     --dial-near-fade: .97;
-    background: white url("../assets/dial-silk.jpg") center top / 100% 80% no-repeat;
+    background: white;
+    isolation: isolate;
   }
+  .dial-scene { display: none; }
   :where(.dial-stage:not([data-max])) {
     .dial-shock { background: var(--accent); }
     .dial-link { background: var(--accent); }
@@ -546,7 +565,18 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
     .dial-cta { background: color-mix(in srgb, var(--accent) 11%, white); }
   }
   .dial-stage:not([data-phone]) .dial-wheel { mask-image: linear-gradient(#000 calc(var(--stats) - 8px), transparent 0); }
-  .dial-stage:not([data-phone]) .dial-stats { background: white; box-shadow: 0 -8px white, 0 -9px #d7dfed; }
+  /* White under the numbers, gone before the window's edges so the wave runs on beside them. */
+  .dial-stage:not([data-phone]) .dial-stats { isolation: isolate; }
+  .dial-stage:not([data-phone]) .dial-stats::before {
+    content: "";
+    position: absolute;
+    inset: -9px calc(var(--m) * -1) -24px;
+    z-index: -1;
+    border-top: 1px solid #d7dfed;
+    background: white;
+    mask: linear-gradient(90deg, transparent, #000 var(--m) calc(100% - var(--m)), transparent), linear-gradient(#000 calc(100% - 24px), transparent);
+    mask-composite: intersect;
+  }
   .dial-card[aria-hidden="true"] { opacity: .92; background: #f2f6ffde; }
   .dial-card:not([aria-pressed="true"]) :is(.dial-card-line, .dial-card-badge) { color: var(--ink-3); }
   .dial-card[aria-pressed="true"] { background: white; border-color: var(--accent); box-shadow: 0 0 0 6px white; }

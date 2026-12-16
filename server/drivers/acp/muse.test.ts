@@ -4,13 +4,24 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { MuseAgentDriver, STATIC_MUSE_MODELS, classifyMuseError, museDefaultCli, museIsAuthenticated, museSignInCommand, museWslFallbackCli, resolveWslMuseCli, withWslKeySharing } from "./muse.ts";
+import { MuseAgentDriver, STATIC_MUSE_MODELS, classifyMuseError, museDefaultCli, museIsAuthenticated, museSubscription, museSignInCommand, museWslFallbackCli, resolveWslMuseCli, withWslKeySharing } from "./muse.ts";
 import { BUILT_IN_DRIVERS } from "../builtIn.ts";
 import { augmentedPath, resolveCliSpawn } from "../../env-path.ts";
 import { createTempDirs } from "../../testing/cleanup.ts";
 
 const temps = createTempDirs();
 afterAll(() => temps.remove());
+
+it("requires a subscription email and refuses key overrides", () => {
+  const auth = join(temps.make(join(tmpdir(), "omb-muse-login-")), "auth.json");
+  const env = { MUSE_AUTH_PATH: auth };
+  const login = { access_token: "fixture", user_email: "person@example.test" };
+  writeFileSync(auth, JSON.stringify({ providers: { meta: login } }));
+  expect(museSubscription(env)).toBe(login.user_email);
+  expect(museSubscription({ ...env, META_API_KEY: "fixture" })).toBeUndefined();
+  writeFileSync(auth, JSON.stringify({ providers: { meta: { ...login, api_key: "fixture" } } }));
+  expect(museSubscription(env)).toBeUndefined();
+});
 
 describe("Meta Muse driver catalog", () => {
   it("includes Ember from the recorded CLI model list", () => {

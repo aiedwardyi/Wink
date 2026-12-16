@@ -1421,11 +1421,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ? `${promptTurn.system}\n\n${promptTurn.text}`
                 : promptTurn.text;
             check(entry);
+            if (turn.canContinue && !turn.canContinue()) throw new Error("turn setup cancelled");
             state.promptSent = true;
             let stageSent = false;
             entry.onPromptWrite = () => {
               if (stageSent) return;
               stageSent = true;
+              turn.onPromptSent?.();
               emit({ ...base(threadId, turnId), type: "turn.stage", stage: "prompt-sent" });
             };
             let result = await request("session/prompt", {

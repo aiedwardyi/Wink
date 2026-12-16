@@ -11,7 +11,7 @@ export const MAX_STATUS_ASKS_BYTES = 128 * 1024;
 export const ASKS_LIST = "[Wink asks list";
 
 export const TASK_ASKS_PROMPT =
-  "Add each ask the user makes to update_task_state asks in the same turn, counting a yes to something you proposed; open means not started yet. Close it as done or declined as soon as it settles; never drop one. Keep three lists for asks and work only: the plan is the to-do for now, asks marked building are the sprint, and the asks list holds every open ask; never start a separate list file, and keep your other records. Build any summary, status or release from the asks list, not from memory. Never leave work waiting for the user's review without showing it to them. Wink lists every open ask in a fresh session and on a status question, otherwise the asks the user's words name and, on a message the user typed, the newest asks waiting on them, and merges a repeat into the ask it matches. Park an ask with until when it waits on a date. An ask with no ref, or waiting on the user, and no change in 3 days needs your verdict: build it (helper or time), park it or close it yourself, and ask the user about at most 3 at a time.";
+  "Add each ask the user makes to update_task_state asks in the same turn, counting a yes to something you proposed; open means not started yet. Close it as done or declined as soon as it settles; never drop one. Keep three lists for asks and work only: the plan is the to-do for now, asks marked building are the sprint, and the asks list holds every open ask; never start a separate list file, and keep your other records. Build any summary, status or release from the asks list, not from memory. Never leave work waiting for the user's review without showing it to them. Wink lists every open ask in a fresh session and on a status question, otherwise the asks the user's words name and, on a message the user typed, the newest asks marked building or waiting on them, and merges a repeat into the ask it matches. Park an ask with until when it waits on a date. An ask with no ref, or waiting on the user, and no change in 3 days needs your verdict: build it (helper or time), park it or close it yourself, and ask the user about at most 3 at a time.";
 
 /** a sha-256 of an ask's full words */
 export const askKeySchema = z.string().regex(/^[0-9a-f]{64}$/);
@@ -55,7 +55,7 @@ export interface TaskAskUpdate {
   until?: string;
 }
 
-const STATUS_TURN = /\b(summar(y|ies|i[sz]e)|recap|status|stand-?up|morning|brief(ing)?|release|progress|catch me up|where (are|were) we|what(['’]?s| is| are) (left|open|pending|next)|to-?dos?|open items)\b|요약|정리|현황|상태|상황|브리핑|아침|릴리[스즈]|남은|어디까지/i;
+const STATUS_TURN = /\b(summar(y|ies|i[sz]e)|recap|status|sprint|timeline|stand-?up|morning|brief(ing)?|release|progress|catch me up|where (are|were) we|what(['’]?s| is| are) (left|open|pending|next)|to-?dos?|open items)\b|요약|정리|현황|상태|상황|스프린트|타임라인|브리핑|아침|릴리[스즈]|남은|어디까지/i;
 
 export const isStatusTurn = (text: string): boolean => STATUS_TURN.test(text);
 export const isOpenAsk = (ask: TaskAsk): boolean => ask.status !== "done" && ask.status !== "declined";
@@ -211,6 +211,7 @@ const MAX_LISTED_PROMISES = 3;
 export const MORE_PROMISES = "more unchecked promises, each open by ID; a status question lists them:";
 // a waiting ask needs the user, so past the first few an ordinary turn holds the rest for later instead of asking about them all; the least recently shown go first
 const MAX_LISTED_WAITING = 3;
+const MAX_LISTED_BUILDING = 3;
 const byAge = (left: TaskAsk, right: TaskAsk) => left.at - right.at;
 const verdictRows = (due: readonly TaskAsk[]) => {
   const oldest = due.filter(isWaiting).sort((left, right) => (left.shown ?? 0) - (right.shown ?? 0) || byAge(left, right)).slice(0, MAX_LISTED_WAITING);
@@ -343,7 +344,8 @@ function waitingBlock(asks: readonly TaskAsk[], now: number): string {
   ].join("\n");
 }
 
-/** For a turn the record does not ride: every open ask on a status turn, the asks needing a verdict on any other, on a typed one the newest asks waiting on the user, and up to NAMED_MAX asks the message names in NAMED_BYTES; asks from the bot's other chats ride the same way. */
+/** Without a full record, show all open asks on status turns, verdicts and named asks otherwise.
+ * On typed turns also show the newest work in progress and asks waiting on the user. */
 export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, text: string, elsewhere: readonly TaskAsk[] = [], typed = false): string {
   const status = isStatusTurn(text);
   const own = asks ?? [];
@@ -352,8 +354,13 @@ export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, tex
   const left = own.filter((ask) => isOpenAsk(ask) && ask.shown === 0 && !needsVerdict(ask, now));
   // each ask rides one block: what the verdict rows or their budget left out stays nameable, and a named row asks no verdict
   const sent = new Set([...verdict.shown, ...left]);
-  const waiting = typed ? own.filter((ask) => isWaiting(ask) && !isQuestion(ask) && !isPromise(ask) && !sent.has(ask)).sort((left, right) => right.changedAt - left.changedAt) : [];
-  for (const ask of waiting.slice(0, MAX_LISTED_WAITING)) sent.add(ask);
+  const recent = typed ? own.filter(ask => !sent.has(ask) && (ask.status === "building" || isWaiting(ask)))
+    .sort((left, right) => right.changedAt - left.changedAt) : [];
+  const waiting = recent.filter(ask => isWaiting(ask) && !isQuestion(ask) && !isPromise(ask));
+  const building = recent.filter(ask => ask.status === "building");
+  const sprint = building.slice(0, MAX_LISTED_BUILDING);
+  const more = building.length - sprint.length;
+  for (const ask of [...waiting.slice(0, MAX_LISTED_WAITING), ...sprint]) sent.add(ask);
   const mine = new Set(own.filter((ask) => !sent.has(ask)));
   const render = (picked: readonly TaskAsk[]) => {
     const hits = picked.filter((ask) => mine.has(ask));
@@ -375,5 +382,10 @@ export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, tex
       break;
     }
   }
-  return [verdict.text, leftBlock(left, now), waitingBlock(waiting, now), hits].filter(Boolean).join("\n");
+  const work = sprint.length ? [
+    "[Wink sprint - what you're building, newest first]",
+    ...sprint.map(shortLine),
+    ...(more ? ["- +" + more + " more building. A status question lists them all."] : []),
+  ].join("\n") : "";
+  return [verdict.text, leftBlock(left, now), waitingBlock(waiting, now), work, hits].filter(Boolean).join("\n");
 }

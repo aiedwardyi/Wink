@@ -31,11 +31,11 @@ export function registerReplyWake(row: Message): void {
   if (row.comm?.mailKey) replyWakeKeys.add(row.comm.mailKey);
 }
 
-export function unreadMail(store: MailStore, threadId: string): Message[] {
+export function unreadMail(store: MailStore, threadId: string, snapshot?: Message[]): Message[] {
   const bot = store.botByThread(threadId);
   const task = bot && store.taskByThread(bot.id, threadId);
   if (task && !task.mailUnread?.length) return [];
-  const rows = store.activePath(threadId);
+  const rows = snapshot ?? store.activePath(threadId);
   const byId = new Map(rows.map((row) => [row.id, row]));
   const ids = task?.mailUnread ?? (store.groupByThread(threadId) ? rows.filter((row) => row.comm?.mailKey && row.comm.peer === "reply").map((row) => row.id) : []);
   return ids.flatMap((id) => {
@@ -51,11 +51,11 @@ const frame = (store: MailStore, row: Message, text: string) => peerMessagePromp
 );
 const tokens = (text: string) => Math.max(1, Math.ceil(Buffer.byteLength(text, "utf8") / 3)) + 6;
 
-export function mailForTurn(store: MailStore, threadId: string, paneIds: readonly string[] = [], contextWindow = 128_000, usedTokens = 0): MailPart[] {
+export function mailForTurn(store: MailStore, threadId: string, paneIds: readonly string[] = [], contextWindow = 128_000, usedTokens = 0, snapshot?: Message[]): MailPart[] {
   const budget = Math.floor(contextWindow * 0.5);
   let left = Math.max(0, budget - Math.floor(budget * 0.35) - usedTokens);
   const parts: MailPart[] = [];
-  for (const row of unreadMail(store, threadId)) {
+  for (const row of unreadMail(store, threadId, snapshot)) {
     if (paneIds.includes(row.id)) continue;
     const offset = row.comm?.read?.upto ?? 0;
     const part = (row.comm?.read?.part ?? 0) + 1;
@@ -89,6 +89,8 @@ export function markMailRead(store: MailStore, threadId: string, parts: readonly
   for (const part of parts) {
     const row = store.row(threadId, part.id);
     if (!row?.comm?.mailKey || row.comm.peer !== "reply") continue;
+    const read = row.comm.read;
+    if (read?.state === "read" && (read.upto ?? row.text?.length ?? 0) >= part.upto) continue;
     replyWakeKeys.delete(row.comm.mailKey);
     store.patchRow(threadId, row.id, { comm: { ...row.comm, read: { state: "read", via, turnId, upto: part.upto, part: part.part, at: Date.now() } } });
   }

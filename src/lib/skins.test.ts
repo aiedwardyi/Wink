@@ -98,24 +98,20 @@ function skinToken(id: string, name: string): string {
 }
 
 describe("skins", () => {
-  it("shares Messenger's palette and bubbles with Astra and keeps the silk in Astra's thread", () => {
-    expect(SKINS).toContainEqual({ id: "astra", name: "Astra" });
+  it("shares Messenger's palette and bubbles with Astra and keeps the wave in Astra's thread", () => {
+    expect(SKINS).toContainEqual({ id: "astra", name: "Astra", animated: true });
     expect(tokensOf("astra")).toEqual(tokensOf("messenger"));
     for (const [selector] of css.matchAll(/[^{}]*\{/g)) {
       if (selector.includes('[data-skin="messenger"]')) expect(selector).toContain('[data-skin="astra"]');
     }
-    const silk = css.match(/[^{}]+\{[^{}]*dial-silk\.jpg[^{}]*\}/g) ?? [];
-    expect(silk).toHaveLength(2);
     for (const id of ["astra", "astra-dark"]) {
-      const rule = silk.find((block) => block.includes(`[data-skin="${id}"]`));
-      expect(rule).toContain("[data-orbit-transcript]");
-      expect(rule).toContain("[data-mini-thread]");
-      expect(rule).not.toContain('[data-skin="messenger"]');
+      const wave = css.split(`[data-skin="${id}"] > [data-mini-thread] {`)[1]?.split("}")[0];
+      expect(wave).toContain(`./assets/${id}.webp`);
     }
   });
 
   it("uses the dark hero palette with contrasting speech bubbles on Astra Dark", () => {
-    expect(SKINS).toContainEqual({ id: "astra-dark", name: "Astra Dark" });
+    expect(SKINS).toContainEqual({ id: "astra-dark", name: "Astra Dark", animated: true });
     expect(LIGHT_SKIN_IDS.has("astra-dark")).toBe(false);
     const color = (name: string) => skinToken("astra-dark", `--color-${name}`);
     expect(color("app")).toBe("#0b0e19");
@@ -134,11 +130,13 @@ describe("skins", () => {
       .filter(([, selector]) => selector.includes(`[data-skin="${id}"]`));
     const styles = (label: string) => rules.filter(([, selector]) => selector.includes(label)).map(([, , body]) => body).join("\n");
     expect(styles("[data-orbit-note]")).toContain("background-color: var(--color-app);");
-    for (const label of ["[data-worker-run]", "[data-message-hover-actions]", "button.cursor-default.tabular-nums", ".border-transparent.text-ink-secondary", "button[aria-expanded].bg-inset"]) {
+    const words = ["[data-room-speaker]", "[data-image-caption]", "[data-day-separator]", "[data-run] div.px-3.text-ink-secondary"];
+    for (const label of [...words, "[data-worker-run]", "[data-message-hover-actions]", "button.cursor-default.tabular-nums", ".border-transparent.text-ink-secondary", "button[aria-expanded].bg-inset"]) {
       expect.soft(styles(label), label).not.toMatch(/background(?:-color)?:\s*var\(--color-app\)/);
     }
-    for (const label of ["[data-worker-run] button", "[data-orbit-worker]", "button.cursor-default.tabular-nums", ".border-transparent.text-ink-secondary", "button[aria-expanded].bg-inset"]) {
+    for (const label of [...words, "[data-worker-run] button", "[data-orbit-worker]", "button.cursor-default.tabular-nums", ".border-transparent.text-ink-secondary", "button[aria-expanded].bg-inset"]) {
       expect.soft(styles(label), label).toContain("text-shadow: 0 0 1px var(--color-app)");
+      expect.soft(styles(label), label).toContain("0 0 0.5px var(--color-app)");
     }
     for (const icon of ["[data-worker-mark]", "[data-worker-run] svg.text-ink-secondary", "[data-message-hover-actions] svg"]) {
       expect.soft(styles(icon), icon).toContain("filter: drop-shadow(0 0 1px var(--color-app))");

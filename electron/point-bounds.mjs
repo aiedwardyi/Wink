@@ -1,6 +1,6 @@
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
 
-export function cardBounds({ spot, rect, area, scale }, dip) {
+export function cardBounds({ spot, rect, area, scale, marked }, dip) {
   // The monitor origin need not share the scale of the clicked pixel.
   const xAt = x => dip.x + Math.round((x - spot.x) / scale);
   const yAt = y => dip.y + Math.round((y - spot.y) / scale);
@@ -16,8 +16,31 @@ export function cardBounds({ spot, rect, area, scale }, dip) {
   const end = yAt(rect.y + rect.height);
   const roomBelow = bottom - end;
   const roomAbove = start - top;
-  const fallback = Math.max(roomBelow, roomAbove) < Math.min(cap, 300);
-  const above = fallback ? dip.y > (top + bottom) / 2 : roomBelow < Math.min(cap, 360) && roomAbove > roomBelow;
+  if (marked) {
+    const up = spot.y <= rect.y;
+    const alignRight = spot.x > rect.x;
+    const x = clamp(dip.x - (alignRight ? width - 20 : 20), left, right - width);
+    const room = up ? roomAbove : roomBelow;
+    const height = Math.min(cap, Math.max(240, room));
+    if (room >= height) {
+      return { above: up, right: alignRight, bounds: { x, y: up ? start - height : end, width, height } };
+    }
+    const low = xAt(rect.x);
+    const high = xAt(rect.x + rect.width);
+    const side = alignRight ? right - high : low - left;
+    if (side >= width) {
+      return { above: !up, right: !alignRight, bounds: { x: alignRight ? high : low - width,
+        y: clamp(up ? start : end - cap, top, bottom - cap), width, height: cap } };
+    }
+    const opposite = up ? roomBelow : roomAbove;
+    const outside = opposite >= height;
+    const anchor = outside ? (up ? end : start) : dip.y;
+    return { above: !up, right: alignRight, bounds: { x, y: clamp(up ? anchor : anchor - height, top, bottom - height), width, height } };
+  }
+  const preferAbove = roomBelow < Math.min(cap, 360) && roomAbove > roomBelow;
+  const fallback = Math.max(roomBelow, roomAbove) < Math.min(cap, 300) ||
+    Math.abs(dip.y - (preferAbove ? start : end)) > 160;
+  const above = fallback ? dip.y > (top + bottom) / 2 : preferAbove;
   const anchor = fallback ? dip.y + (above ? -18 : 18) : above ? start : end;
   const height = Math.min(cap, Math.max(260, above ? anchor - top : bottom - anchor));
   const y = clamp(above ? anchor - height : anchor, top, bottom - height);

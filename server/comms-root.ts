@@ -82,7 +82,7 @@ export function adoptHumanRoot(threadId: string, messageKey: string): string {
 }
 
 export function callerSnapshot(botId: string, threadId: string): CallerSnapshot | null {
-  const turn = turnRegistry.current(threadId);
+  const turn = turnRegistry.current(threadId, botId);
   if (!turn || turn.botId !== botId) return null;
   return { botId, threadId, turnId: turn.turnId, rootId: liveRoot(turn.rootId), depth: turn.depth };
 }

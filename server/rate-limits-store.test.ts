@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { loadRateLimits, saveRateLimits, type RateLimitsMap } from "./rate-limits-store.ts";
+import { liveRateLimits, loadRateLimits, saveRateLimits, type RateLimitsMap } from "./rate-limits-store.ts";
 
 describe("rate-limits-store", () => {
   let dir: string;
@@ -13,6 +13,18 @@ describe("rate-limits-store", () => {
   });
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("carries only confirmed Claude plan information through a partial live update", () => {
+    const observedAt = new Date().toISOString();
+    const window = { id: "seven_day", usedPercent: 20, resetsAt: null };
+    const event = { provider: "claudeAgent", windows: [window] };
+    const previous = { windows: [window], observedAt, singleWindow: true };
+    expect(liveRateLimits(event, observedAt).singleWindow).toBeUndefined();
+    expect(liveRateLimits(event, observedAt, previous).singleWindow).toBe(true);
+    expect(liveRateLimits({ ...event, provider: "codex" }, observedAt, previous).singleWindow).toBeUndefined();
+    const both = { ...event, windows: [window, { ...window, id: "five_hour" }] };
+    expect(liveRateLimits(both, observedAt, previous).singleWindow).toBeUndefined();
   });
 
   it("roundtrips a report through the file", () => {

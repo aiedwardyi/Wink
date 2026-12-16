@@ -72,7 +72,7 @@ export function createEarlierWindow(messages: Message[], {
   return { start, end, renders: starts };
 }
 
-async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
+export async function fetchOlderPage(threadId: string, before: string, pages = 1): Promise<{ messages: Message[]; hasMore: boolean }> {
   const page = await api(`/api/threads/${threadId}/messages?limit=${MESSAGE_PAGE}&before=${encodeURIComponent(before)}${pages > 1 ? `&pages=${pages}` : ""}`);
   return { messages: Array.isArray(page?.messages) ? page.messages : [], hasMore: page?.hasMore === true };
 }
@@ -306,19 +306,20 @@ export function useJumpWindow(
 }
 
 export function useForwardWindow<W extends { key: string; start: number; end: number | null; expanded?: boolean }>({
-  key, window, shown, startIndex, endIndex, jump, scrollRef, previousScrollTop, setWindow, pauseFollow, renders,
+  key, window, shown, startIndex, endIndex, jump, scrollRef, previousScrollTop, setWindow, pauseFollow, renders, size,
 }: {
   key: string;
   window: W;
   shown: Message[];
   startIndex: number;
   endIndex: number;
-  jump: Pick<ReturnType<typeof useJumpWindow>, "messages" | "forwardFailed" | "newer">;
+  jump?: Pick<ReturnType<typeof useJumpWindow>, "messages" | "forwardFailed" | "newer">;
   scrollRef: React.RefObject<HTMLElement | null>;
   previousScrollTop: React.RefObject<number>;
   setWindow: React.Dispatch<React.SetStateAction<W>>;
   pauseFollow: () => void;
-  renders: (rows: Message[]) => (index: number) => boolean;
+  renders?: (rows: Message[]) => (index: number) => boolean;
+  size?: number;
 }) {
   const anchor = useRef<{ key: string; row: TranscriptAnchor | null } | null>(null);
   const changing = useRef(false);
@@ -335,8 +336,8 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
   }, [key, shown, startIndex, endIndex, scrollRef, previousScrollTop]);
   return (movingDown: boolean, retry = false) => {
     const el = scrollRef.current;
-    if (!el || (!jump.messages && endIndex >= shown.length) || changing.current) return;
-    if (!retry && (jump.forwardFailed || !shouldAdvanceWindow(movingDown, distanceFromTranscriptEdge(el), el.clientHeight))) return;
+    if (!el || (!jump?.messages && endIndex >= shown.length) || changing.current) return;
+    if (!retry && (jump?.forwardFailed || !shouldAdvanceWindow(movingDown, distanceFromTranscriptEdge(el), el.clientHeight))) return;
     const commit = (rows: Message[]) => {
       const now = committed.current;
       if (now.window !== window) {
@@ -347,11 +348,11 @@ export function useForwardWindow<W extends { key: string; start: number; end: nu
       changing.current = true;
       pauseFollow();
       anchor.current = { key, row: captureTranscriptAnchor(el) };
-      const next = advanceWindow(startIndex, endIndex, rows.length, undefined, renders(rows));
+      const next = advanceWindow(startIndex, endIndex, rows.length, size, renders?.(rows));
       setWindow((current) => current === window ? { ...current, ...next, expanded: false } : current);
     };
     if (endIndex < shown.length) commit(shown);
-    else jump.newer(commit);
+    else jump?.newer(commit);
   };
 }
 

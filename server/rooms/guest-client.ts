@@ -125,7 +125,7 @@ const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("stop") }),
   z.object({ kind: z.literal("ended") }),
   // whose ask and the step are fixed words; anything else drops, so no tool name or path ever shows
-  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number(), asker: z.string().regex(/^(?:host|person:[\w-]{1,64})$/).optional().catch(undefined), step: z.enum(TOOL_STEPS).optional().catch(undefined) })).max(200), online: z.array(id).max(1_000), waiting: z.array(id).max(200).optional() }),
+  z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number(), askId: id.optional().catch(undefined), asker: z.string().regex(/^(?:host|person:[\w-]{1,64})$/).optional().catch(undefined), step: z.enum(TOOL_STEPS).optional().catch(undefined) })).max(200), online: z.array(id).max(1_000), waiting: z.array(id).max(200).optional() }),
 ]);
 
 /** `offline` covers a host that is off, unreachable or answering with errors. */
@@ -146,7 +146,7 @@ export interface JoinedView {
   /** This PC's own bots the room still lists, by the host's id. */
   myBots: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: string }>;
   /** Other bots answering now, on the host's PC or a teammate's; only while live. */
-  working: Array<{ id: string; since: number; asker?: string; step?: ToolStep }>;
+  working: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>;
   /** People with the room open now; empty from a host that does not say. */
   online: string[];
   /** Host bots waiting on a person's answer or approval; only while live. */
@@ -221,7 +221,7 @@ interface Sync {
   /** Set per live stream when a deleted file's copy stays, so the count holds and the next stream sends it again. */
   undropped: boolean;
   /** The host's last status frame on this stream. */
-  status?: { working: Array<{ id: string; since: number; asker?: string; step?: ToolStep }>; online: string[]; waiting?: string[] };
+  status?: { working: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>; online: string[]; waiting?: string[] };
   statusConfirmed?: { stream: ClientRequest; working: string };
   statusQueued?: string;
 }

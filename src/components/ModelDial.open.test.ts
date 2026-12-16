@@ -21,7 +21,7 @@ function engine(instanceId: string, driverKind: string, ids: string[]): Instance
 
 function desktop() {
   vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
-    matches: !query.includes("reduce") && query.split(", ").some((part) => !part.startsWith("(max-width")),
+    matches: !query.includes("reduce") && query.split(", ").some((part) => !part.startsWith("(max-")),
     media: query,
     onchange: null,
     addEventListener: () => undefined,
@@ -160,13 +160,14 @@ describe("the dial's idle warm", () => {
   it.each([
     ["precision-arcade-light", "theme", true],
     ["notebook", "light", true],
+    ["astra-dark", "theme", true],
     ["notebook", "theme", true],
     ["precision-arcade-light", "dark", false],
-  ] as const)("decodes silk only at idle for the light dial (%s, %s) and opens even if decoding fails", async (skin, look, silk) => {
+  ] as const)("decodes the wave only at idle (%s, %s) and opens even if decoding fails", async (skin, look, silk) => {
     desktop();
     localStorage.setItem("omb-skin", skin);
     localStorage.setItem("omb-model-picker-look", look);
-    decode.mockRejectedValue(new Error("missing silk"));
+    decode.mockRejectedValue(new Error("missing wave"));
     const render = await picker();
     await render(false);
     await wait(2000);
@@ -174,13 +175,13 @@ describe("the dial's idle warm", () => {
     await runIdle();
     expect(warm()).not.toBeNull();
     expect(decode).toHaveBeenCalledTimes(silk ? 1 : 0);
-    if (silk) expect(decode.mock.contexts[0]).toMatchObject({ src: expect.stringContaining("dial-silk.jpg") });
+    if (silk) expect(decode.mock.contexts[0]).toMatchObject({ src: expect.stringContaining(skin === "astra-dark" ? "astra-dark-dial.webp" : "astra-dial.webp") });
     await paint();
     await act(async () => document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!.click());
     expect(document.querySelectorAll("[data-model-picker-content] .dial-card")).toHaveLength(5);
   });
 
-  it("releases the silk image after decoding even if the picker never opens", async () => {
+  it("releases the wave image after decoding even if the picker never opens", async () => {
     desktop();
     localStorage.setItem("omb-skin", "precision-arcade-light");
     const render = await picker();

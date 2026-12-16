@@ -126,6 +126,33 @@ async function devices(port: number, token: string): Promise<string[]> {
   }
 }
 
+it("serves newly connected PCs only to the signed-in desktop and drops them on sign-out", async () => {
+  const { home } = makeHome();
+  const port = await freePort();
+  const setup = join(home, "directory.mjs");
+  writeFileSync(setup, `
+    globalThis.fetch = async url => url === "https://relay.link.invalid/v1/pcs"
+      ? Response.json([{ label: "aaaaaaaaaaaaaaaa", name: "peer" }])
+      : new Response(null, { status: 404 });
+  `);
+  const token = await start(home, port, { WINK_TEAM_RELAY: "link.invalid", ORBIT_REMOTE_HOST: "peer.tail1234.ts.net" }, setup);
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+  const account = "/api/internal/google-account";
+  const idToken = "e." + Buffer.from(JSON.stringify({ sub: "first", iat: Date.now() / 1000 })).toString("base64url") + ".s";
+  const session = { sub: "first", email: "test@example.invalid", refreshToken: "unused", idToken };
+  expect((await call(port, "PUT", account, headers, session)).status).toBe(200);
+  const list = async (host = "127.0.0.1") => {
+    const reply = await call(port, "GET", "/api/devices", { ...headers, host });
+    expect(reply.status).toBe(200);
+    return JSON.parse(reply.body).devices;
+  };
+  const before = await list();
+  expect(await list()).toContainEqual(expect.objectContaining({ name: "peer", directory: true, offline: false }));
+  expect(await list("peer.tail1234.ts.net")).toEqual(before);
+  expect((await call(port, "DELETE", account, headers)).status).toBe(200);
+  expect(await list()).toEqual(before);
+}, 60_000);
+
 describe("DELETE /api/devices/:id", () => {
   it("leaves the synced device record untouched during 65 seconds of idle load sampling", async () => {
     const { home, sync } = makeHome();

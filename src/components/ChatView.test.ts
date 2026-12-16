@@ -1140,6 +1140,32 @@ describe("ChatView transcript window", () => {
   const button = (host: HTMLElement, label: string) =>
     Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.includes(label));
 
+  it("places one handoff at the limit between replies, including after the next message", async () => {
+    const { host, render, unmount } = await mount();
+    const turnModel = { instanceId: "codex", model: "Second" };
+    const messages: Message[] = [
+      { ...userMsg("one", "one"), turnModel: { instanceId: "claudeAgent", model: "First" } },
+      { id: "partial", parentId: "one", at: 2, role: "bot", kind: "text", text: "Part one" },
+      { id: "limit", parentId: "partial", at: 3, role: "bot", kind: "activity", turnModel,
+        tool: { name: "error: Plan spent", ok: false, usageLimit: { resetsAt: null },
+          usageWait: { id: "wait", ownerDeviceId: "here", state: "finished", resumesAt: null, weekly: false, account: "Codex 1" } } },
+      { id: "rest", parentId: "limit", at: 4, role: "bot", kind: "text", text: "Part two" },
+      { ...userMsg("two", "two"), parentId: "rest", at: 5, turnModel },
+    ];
+    try {
+      for (const length of [3, 5]) {
+        await render({ ...botB, messages: messages.slice(0, length), activeLeafId: messages[length - 1].id });
+        const changes = host.querySelectorAll("[data-model-change]");
+        expect(changes).toHaveLength(1);
+        expect(changes[0].closest("[data-mid]")?.getAttribute("data-mid")).toBe("limit");
+        expect(changes[0].nextElementSibling?.hasAttribute("data-usage-wait")).toBe(true);
+        expect(changes[0].getAttribute("aria-label")).toBe("Context handoff from First to Second");
+      }
+    } finally {
+      await unmount();
+    }
+  });
+
   it.each(["failed", "stopped", "partial", "legacy"])("shows model changes on sends, edits and restored versions after a %s turn", async gap => {
     const { host, render, unmount } = await mount();
     const first = { instanceId: "codex", model: "First", effort: "low" } as const;

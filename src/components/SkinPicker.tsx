@@ -14,6 +14,7 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { trackScreen } from "@/lib/usage-stats";
 import { startScene, type SceneHost } from "@/scenes/scene-host";
 import { sceneOf, type SceneId } from "./ChatScene";
+import { useWaveCovered } from "./use-wave-ready";
 import { startTogether } from "./mini-scene-batch";
 import { Section } from "./SettingsPrimitives";
 import { Fold } from "./Fold";
@@ -26,11 +27,12 @@ const FEATURED_SKIN_IDS: readonly SkinId[] = [
   "astra", "precision-arcade-light", "atelier", "ledger",
 ];
 
-const STILLS = import.meta.glob<string>("../scenes/tiles/*-tall.{jpg,png}", { query: "?no-inline", import: "default", eager: true });
+const STILLS = import.meta.glob<string>(["../scenes/tiles/*-tall.{jpg,png}", "../assets/astra-tall.webp", "../assets/astra-dark-tall.webp"], { query: "?no-inline", import: "default", eager: true });
 
 /** An animated theme's own scene, looping while its tile is visible; a still tile under reduced motion. */
 function MiniScene({ scene }: { scene: SceneId }) {
   const layer = useRef<HTMLDivElement>(null);
+  const covered = useWaveCovered(scene === "astra");
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === "undefined");
   useEffect(() => {
     // Pausing offscreen loops still holds GPU contexts that can evict the first tile when chat starts.
@@ -43,7 +45,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
   useEffect(() => {
     const el = layer.current;
     const tile = el?.closest<HTMLElement>("[data-skin]");
-    if (!visible || !el || !tile) return;
+    if (covered || !visible || !el || !tile) return;
     let live = true;
     let host: SceneHost | undefined;
     // A phone lays the scene out at its still's size; it covers the thread as the still does (scenes.css). Layout sizes: ancestors may be mid-transform.
@@ -56,7 +58,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
     fit.observe(el.parentElement!);
     // A phone's still is the scene's own first canvas, drawn as a canvas in the scene's layer: an image there lands on other subpixels.
     let still: HTMLCanvasElement | undefined;
-    const url = window.matchMedia?.("(orientation: portrait)").matches ? (STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.jpg`] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.png`]) : undefined;
+    const url = window.matchMedia?.("(orientation: portrait)").matches ? (STILLS[`../assets/${tile.dataset.skin}-tall.webp`] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.jpg`] ?? STILLS[`../scenes/tiles/${tile.dataset.skin}-tall.png`]) : undefined;
     if (url) {
       const image = new Image();
       image.src = url;
@@ -107,7 +109,7 @@ function MiniScene({ scene }: { scene: SceneId }) {
       still?.remove();
       delete el.dataset.still;
     };
-  }, [scene, visible]);
+  }, [scene, visible, covered]);
   return <div ref={layer} data-mini-scene={scene} />;
 }
 

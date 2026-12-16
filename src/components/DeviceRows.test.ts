@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
 import type { PcLoad } from "./PcLoadBars";
-import { YourPcs } from "./DeviceRows";
+import { YourDevices } from "./DeviceRows";
 
 const DEVICES = [
   { deviceId: "a", name: "Workstation upstairs by the window", host: "work.wink.test", current: true, offline: false },
@@ -23,52 +23,52 @@ afterEach(() => {
 
 const tick = (ms = 1_000) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 
-async function renderView(devices = DEVICES, loads: Record<string, PcLoad> = {}) {
+async function renderView(devices = DEVICES, loads: Record<string, PcLoad> = {}, props: Partial<Parameters<typeof YourDevices>[0]> = {}) {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json({ devices, ...(url === "/api/devices?load=1" && { loads }) })));
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices, { alone: false, children: null, ...props }))));
   if (Object.keys(loads).length) await tick();
   return { host, root };
 }
 
-const rows = (host: Element) => [...host.querySelectorAll("[data-account-row]")];
+const all = (host: Element) => [...host.querySelectorAll("[data-account-row]")];
+// Every row after this PC's own.
+const rows = (host: Element) => all(host).slice(1);
 
-const nameText = (row: Element, name: string) => {
-  const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-  while (walker.nextNode()) if (walker.currentNode.textContent?.includes(name)) return walker.currentNode;
-  return null;
-};
-
-describe("Your PCs", () => {
-  it("this pc not listed under your pcs", async () => {
-    const { host, root } = await renderView();
-    expect(rows(host).map((row) => row.querySelector("[data-device-name]")?.textContent)).toEqual(["Home", "Laptop", "Den"]);
-    expect(host.textContent).not.toContain("This PC");
+describe("Your devices", () => {
+  it("lists this PC first, then the other PCs, then the rows handed to it", async () => {
+    const { host, root } = await renderView(DEVICES, {}, { children: createElement("div", { "data-account-row": "" }, "iPhone") });
+    expect(host.querySelectorAll("section")).toHaveLength(1);
+    expect(all(host).map((row) => row.textContent)).toEqual([
+      "Workstation upstairs by the windowThis PC", "HomeOnlineOpen", "LaptopOfflineRemove", "DenChecking", "iPhone",
+    ]);
+    expect(all(host)[0]!.querySelector("button")).toBeNull();
     await act(async () => root.unmount());
   });
 
-  it("hides with no other PCs", async () => {
-    const { host, root } = await renderView(DEVICES.slice(0, 1));
-    expect(host.querySelector("[data-your-pcs]")).toBeNull();
-    await act(async () => root.unmount());
+  it("says how other PCs get here only while this PC is the one device", async () => {
+    const line = (host: Element) => host.querySelector("[data-only-this]")?.textContent;
+    for (const [devices, alone, shown] of [[DEVICES.slice(0, 1), true, true], [[], true, true], [DEVICES.slice(0, 1), false, false], [DEVICES, true, false]] as const) {
+      const { host, root } = await renderView([...devices], {}, { alone });
+      expect(line(host)).toBe(shown ? "Your other PCs show up here once you sign in to Wink on them with the same Google account." : undefined);
+      expect(all(host)[0]!.textContent).toContain("This PC");
+      await act(async () => root.unmount());
+      localStorage.clear();
+    }
   });
 
-  it("check only on online pcs, before the name", async () => {
-    const { host, root } = await renderView();
-    expect(rows(host).map((row) => row.querySelectorAll('[aria-label="Online"]').length)).toEqual([1, 0, 0]);
-    const home = rows(host)[0]!;
-    const check = home.querySelector('[aria-label="Online"]')!;
-    expect(check.closest(".usage-control")).toBeNull();
-    expect(check.compareDocumentPosition(nameText(home, "Home")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOfflineRemove", "DenChecking"]);
+  it("tells a laptop from a PC, and only an online one is green", async () => {
+    const { host, root } = await renderView(DEVICES.map((device) => ({ ...device, laptop: device.deviceId === "c" })));
+    expect(all(host).map((row) => Boolean(row.querySelector(".lucide-laptop")))).toEqual([false, false, true, false]);
+    expect(all(host).map((row) => row.querySelector(".text-success")?.textContent)).toEqual([undefined, "Online", undefined, undefined]);
     await act(async () => root.unmount());
   });
 
   it("leaves an offline PC's Remove to this PC when viewed from another device", async () => {
     vi.stubGlobal("location", { hostname: "pc.fixture.invalid" });
     const { host, root } = await renderView();
-    expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOffline", "DenChecking"]);
+    expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOnlineOpen", "LaptopOffline", "DenChecking"]);
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   });
@@ -98,6 +98,43 @@ describe("Your PCs", () => {
       await tick(1);
       expect(home.querySelector("[data-pc-load]")).toBeNull();
       expect(home.querySelector("button")?.disabled).toBe(false);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("keeps the room of a PC's CPU and memory lines until the next reading", async () => {
+    vi.useFakeTimers();
+    const shown = (host: Element) => rows(host).map((row) => (row.querySelector("[data-pc-load]") ? "lines" : row.querySelector("[data-load-room]") ? "room" : ""));
+    const pcs = DEVICES.map((device) => ({ ...device, checking: false }));
+    const first = await renderView(pcs, { b: { cpu: 23, memUsed: 41, memTotal: 100 } });
+    expect(shown(first.host)).toEqual(["lines", "", ""]);
+    await act(async () => first.root.unmount());
+
+    const { host, root } = await renderView(pcs);
+    try {
+      expect(shown(host)).toEqual(["room", "", ""]);
+      await tick();
+      await tick(500);
+      expect(shown(host)).toEqual(["", "", ""]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("folds a PC's first CPU and memory lines in, and out once it goes offline", async () => {
+    vi.useFakeTimers();
+    const { host, root } = await renderView();
+    const fold = () => rows(host)[0]!.querySelector("[data-pc-load]")?.closest("[data-fold]")?.getAttribute("data-fold");
+    const answer = (devices: typeof DEVICES) => vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      Response.json({ devices, ...(url === "/api/devices?load=1" && { loads: { b: { cpu: 23, memUsed: 41, memTotal: 100 } } }) })));
+    try {
+      answer(DEVICES);
+      await tick();
+      expect(fold()).toBe("opening");
+      answer(DEVICES.map((device) => ({ ...device, offline: true })));
+      await tick();
+      expect(fold()).toBe("closing");
     } finally {
       await act(async () => root.unmount());
     }
@@ -160,7 +197,7 @@ describe("Your PCs", () => {
       expect(fetch).toHaveBeenCalledWith("/api/devices?load=1", expect.anything());
       expect(fetch).toHaveBeenCalledTimes(30);
       expect(home!.querySelector("[data-pc-load]")).toBeNull();
-      expect(home!.textContent).toBe("HomeOpen");
+      expect(home!.textContent).toBe("HomeOnlineOpen");
       expect(home!.querySelector("button")?.disabled).toBe(false);
     } finally {
       await act(async () => root.unmount());
@@ -185,14 +222,15 @@ describe("Your PCs", () => {
       vi.mocked(window.fetch).mockImplementation((url) => url === "/api/devices?load=1"
         ? new Promise((resolve) => { answer = resolve; })
         : Promise.resolve(Response.json({ devices: roster() })));
-      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      await tick();
+      await tick(500);
       expect(home!.textContent).toBe("HomeOfflineRemove");
       expect(labels()).toEqual([]);
       expect(answer).toBeUndefined();
 
       offline = false;
       await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
-      expect(home!.textContent).toBe("HomeOpen");
+      expect(home!.textContent).toBe("HomeOnlineOpen");
       expect(home!.querySelector("button")?.disabled).toBe(false);
       expect(answer).toBeDefined();
       await act(async () => answer!(Response.json({ devices: roster(), loads: { b: freshLoad } })));
@@ -202,7 +240,7 @@ describe("Your PCs", () => {
       laptopOnline = true;
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       const [, laptop] = rows(host);
-      expect(laptop!.textContent).toBe("LaptopOpen");
+      expect(laptop!.textContent).toBe("LaptopOnlineOpen");
       await tick();
       expect(answer).toBeDefined();
       await act(async () => answer!(Response.json({ devices: roster(), loads: { b: freshLoad, c: freshLoad } })));
@@ -225,8 +263,8 @@ describe("Your PCs", () => {
   it("speaks Korean", async () => {
     localStorage.setItem("omb-locale", "ko");
     const { host, root } = await renderView();
-    expect(host.textContent).toContain("내 PC");
-    expect(rows(host)[0]?.textContent).toBe("Home열기");
+    expect(host.textContent).toContain("내 기기");
+    expect(rows(host)[0]?.textContent).toBe("Home온라인열기");
     await act(async () => root.unmount());
   });
 
@@ -240,7 +278,7 @@ describe("Your PCs", () => {
     }));
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices))));
     const removeButtons = [...host.querySelectorAll("button")].filter((button) => button.textContent === "Remove");
     expect(removeButtons.map((button) => button.getAttribute("aria-label"))).toEqual(["Remove Laptop"]);
     await act(async () => removeButtons[0]!.click());
@@ -264,7 +302,7 @@ describe("Your PCs", () => {
     }));
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices))));
     const removeLaptop = async () => {
       await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Remove")!.click());
       const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]')!;
@@ -274,7 +312,7 @@ describe("Your PCs", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Laptop is online again, so it stays.");
     code = "no-own-record";
     await removeLaptop();
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Could not remove Laptop. Turn on Connect from my devices or Tailscale on this PC first.");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Could not remove Laptop. Turn on 'Let my devices use this PC' or Tailscale first.");
     gone = true;
     code = "pc-gone";
     await removeLaptop();
@@ -285,7 +323,7 @@ describe("Your PCs", () => {
 
   it.each([
     ["pc-online", "Laptop is online again, so it stays."],
-    ["no-own-record", "Could not remove Laptop. Turn on Connect from my devices or Tailscale on this PC first."],
+    ["no-own-record", "Could not remove Laptop. Turn on 'Let my devices use this PC' or Tailscale first."],
   ])("shows a %s refusal even if the refresh no longer lists that PC", async (code, message) => {
     let refused = false;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
@@ -298,7 +336,7 @@ describe("Your PCs", () => {
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
-      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices))));
       await act(async () => host.querySelector("button")!.click());
       const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]')!;
       await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Remove")!.click());
@@ -336,12 +374,12 @@ describe("Your PCs", () => {
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
-      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices))));
       expect(host.querySelector("[data-pc-load]")).toBeNull();
-      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOfflineRemove", "DenChecking"]);
+      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOnlineOpen", "LaptopOfflineRemove", "DenChecking"]);
       const first = rows(host)[0];
       await act(async () => answer(Response.json({ devices: DEVICES.map((device) => ({ ...device, offline: false, checking: false })) })));
-      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOpen", "LaptopOpen", "DenOpen"]);
+      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOnlineOpen", "LaptopOnlineOpen", "DenOnlineOpen"]);
       expect(rows(host)[0]).toBe(first);
       expect(JSON.parse(localStorage.getItem("omb-devices")!)[2].offline).toBe(false);
     } finally {
@@ -353,9 +391,9 @@ describe("Your PCs", () => {
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
-    expect(rows(host)).toHaveLength(1);
-    expect(rows(host)[0]!.textContent!.trim()).toBe("");
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices))));
+    expect(all(host)).toHaveLength(1);
+    expect(all(host)[0]!.textContent!.trim()).toBe("");
     expect(host.querySelector(".animate-spin, .animate-pulse")).toBeNull();
     await act(async () => root.unmount());
   });
@@ -371,9 +409,9 @@ describe("Your PCs", () => {
     const root = createRoot(host);
     const loadRequests = () => fetch.mock.calls.filter(([path]) => path === "/api/devices?load=1");
     try {
-      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourPcs))));
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices))));
       const [home] = rows(host);
-      expect(home!.textContent).toBe("HomeOpen");
+      expect(home!.textContent).toBe("HomeOnlineOpen");
       await act(async () => { await vi.advanceTimersByTimeAsync(65_000); });
       expect(loadRequests()).toHaveLength(0);
 
@@ -384,7 +422,7 @@ describe("Your PCs", () => {
 
       roster = Response.json({ devices: DEVICES });
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
-      expect(home!.textContent).toBe("HomeOpen");
+      expect(home!.textContent).toBe("HomeOnlineOpen");
       expect(loadRequests()).toHaveLength(0);
       await tick();
       expect(loadRequests()).toHaveLength(1);

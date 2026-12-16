@@ -36,7 +36,7 @@ it("releases a reply handed to a turn the watchdog stopped", async () => {
   handMail(store, bot.threadId, "task", "stalled", "request");
   const noteArrived = vi.fn();
   const deps = {
-    repeats: { settle() {} }, settlePendingToolMessages() {}, store, routineTurnThreads: new Set(), taskPacketForWrite: () => null,
+    roomReplies: { get: () => undefined }, repeats: { settle() {} }, settlePendingToolMessages() {}, store, routineTurnThreads: new Set(), taskPacketForWrite: () => null,
     persistTaskPacket() {}, recordTaskCompletion() {}, registry: { get: () => null }, botAccounts: { instance: () => null }, TURN_STALL_MS: 600_000, stallErrorActivity,
     finalizeDelegationWatch() {}, turnRegistry, importGate: { stop() {} }, turnUsage: new Map(), roomStallCompletions: { stall() {} }, providerReload: { settled() {} },
     settleMail, paneWake: { noteArrived, settled() {} }, groupSpeakers: new Map(), stopScreenPoller() {}, activeVpsThreads: new Map(),

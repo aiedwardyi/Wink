@@ -94,6 +94,27 @@ describe("durable usage waits", () => {
     expect(h.dispatch).not.toHaveBeenCalled();
   });
 
+  it("requires a reading after this chat's last undated refusal across restart", async () => {
+    const h = harness();
+    const first = h.arm(null);
+    h.due();
+    await h.waits.tick();
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    h.state.now += 1_000;
+    h.arm(null, first.id);
+    const before = h.report();
+    h.reopen();
+    h.due();
+    h.usage.mockResolvedValueOnce({ report: before, retryAt: 0 });
+    await h.waits.tick();
+    expect(h.dispatch).toHaveBeenCalledOnce();
+    const after = h.report();
+    h.due();
+    h.usage.mockResolvedValueOnce({ report: after, retryAt: 0 });
+    await h.waits.tick();
+    expect(h.dispatch).toHaveBeenCalledTimes(2);
+  });
+
   it("does one overdue probe after sleep and respects the provider retryAt", async () => {
     const h = harness();
     h.arm(null);
