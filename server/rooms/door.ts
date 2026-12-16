@@ -12,7 +12,7 @@ import { parsePaneNote } from "../../shared/pane-note.ts";
 import { toolStep } from "../../shared/tool-step.ts";
 import { RateLimiter, rateKey } from "../phone-auth.ts";
 import { parseSendId } from "../send-idempotency.ts";
-import { helperJobs, type RoomSeat } from "../helper-jobs.ts";
+import { helperJobs, type HelperEvent, type RoomSeat } from "../helper-jobs.ts";
 import type { HelperStatus } from "../../shared/helper-job.ts";
 import { roomsDatabase } from "./db.ts";
 import type { Message, Store } from "../store.ts";
@@ -197,12 +197,12 @@ export function roomHelpers() {
 }
 
 let expiry: ReturnType<typeof setTimeout> | undefined;
-export function helperReceipt(bot: string, pane: string, run: string, event: "start" | "pulse" | "exit", code?: number, origin?: RoomSeat) {
+export function helperReceipt(bot: string, pane: string, run: string, event: HelperEvent, code?: number, origin?: RoomSeat, replacement?: string) {
   const jobs = roomHelpers();
-  const room = jobs.receipt(bot, pane, run, event, code, origin);
+  const room = jobs.receipt(bot, pane, run, event, code, origin, replacement);
   if (!room) return false;
   pushRoomStatus(room);
-  if (!expiry && event !== "exit") {
+  if (!expiry && jobs.active()) {
     const check = () => {
       expiry = undefined;
       for (const id of jobs.expire()) pushRoomStatus(id);
@@ -216,7 +216,7 @@ export function helperReceipt(bot: string, pane: string, run: string, event: "st
 export function localHelperReport(botId: string, pane: string, text: string) {
   const { status } = parsePaneNote(text);
   if (status !== "done" && status !== "failed") return;
-  if (!door?.deps.store.groups.some(group => !group.hosted && !group.dm && group.memberIds.includes(botId))) return;
+  if (!door?.deps.store.groups.some(group => !group.dm && group.memberIds.includes(botId))) return;
   const room = roomHelpers().localReport(botId, pane, status);
   if (room) pushRoomStatus(room);
 }
@@ -226,7 +226,7 @@ export function sharedHelpers(roomId: string, botId?: string, lookup?: string): 
   const seat: RoomSeat = { roomId, personId: "host", ...(botId ? { botId } : {}) };
   const jobs = roomHelpers();
   const rows = jobs.read(seat, lookup);
-  return !botId && rows.length && localTask(roomId) ? jobs.localView(roomId, rows) : rows;
+  return !botId && rows.length ? jobs.localView(roomId, rows) : rows;
 }
 
 function roomStatus(group: HostedGroup): { working: RoomWorking[]; online: string[]; waiting?: string[]; helpers?: HelperStatus[] } {
@@ -472,7 +472,8 @@ const helperUpdate = z.union([
   z.object({ botId: helperId, lookup: helperId }).strict(),
   z.object({ botId: helperId, jobId: helperId, release: z.string().uuid() }).strict(),
   z.object({ botId: helperId, jobId: helperId, pc: z.string().min(1).max(80), after: helperId.optional(), attempt: z.string().uuid().optional() }).strict(),
-  z.object({ botId: helperId, run: z.string().uuid(), pane: z.string().regex(/^[a-f0-9]{64}$/), event: z.enum(["start", "pulse", "exit"]), code: z.number().int().optional() }).strict(),
+  z.object({ botId: helperId, run: z.string().uuid(), pane: z.string().regex(/^[a-f0-9]{64}$/), event: z.enum(["start", "pulse", "exit", "resume", "failed", "report"]),
+    code: z.number().int().optional(), replacement: z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
 ]);
 
 async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
@@ -491,7 +492,7 @@ async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: st
     const owner = { roomId, personId: person.id, botId: update.botId };
     if ("lookup" in update) return send(res, 200, { helpers: roomHelpers().read(owner, update.lookup) });
     if ("event" in update) {
-      const ok = helperReceipt(update.botId, update.pane, update.run, update.event, update.code, owner);
+      const ok = helperReceipt(update.botId, update.pane, update.run, update.event, update.code, owner, update.replacement);
       return send(res, ok ? 200 : 403, { ok });
     }
     const jobs = roomHelpers();

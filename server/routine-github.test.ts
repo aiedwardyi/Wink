@@ -1,4 +1,4 @@
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -106,6 +106,27 @@ it("shares conditional pages across watches, skips old PRs and catches up once a
   expect(reads).toContain("304 " + repo + "/pulls");
   expect(m.listRoutines()[0].githubError).toBeUndefined();
   await poll(manager());
+  expect(starts).toHaveBeenCalledTimes(2);
+});
+
+it.each(["run", "receipt"])("skips a completed pull request after an older save keeps only the %s", async kept => {
+  const m = manager();
+  watch(m);
+  await poll(m);
+  const done = m.handleRuntimeEvent({ type: "turn.completed", ok: true, threadId: "task",
+    eventId: "done", provider: "fake", createdAt: when(0) }, "bot");
+  expect(done?.status).toBe("completed");
+  const file = join(dir, "home");
+  const disk = JSON.parse(readFileSync(file, "utf8"));
+  delete disk.githubDeliveries;
+  if (kept === "run") disk.routines = m.listRoutines();
+  else disk.runs = [];
+  writeFileSync(file, JSON.stringify(disk));
+  const restored = manager();
+  await poll(restored);
+  expect(starts).toHaveBeenCalledOnce();
+  routes[repo + "/pulls"] = [pull(8)];
+  await poll(restored);
   expect(starts).toHaveBeenCalledTimes(2);
 });
 

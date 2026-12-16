@@ -5,7 +5,7 @@ import { CommsCallers } from "./comms-caller.ts";
 import { _resetCommsRoots, rootForStart } from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
 import { paneNotesForTurn, prepareModelContext, repairModelContext, repairTarget } from "./context-compaction.ts";
-import { _resetPending, discardDelegations, discardOrphanedDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, queueDelegation, recordDelegationReceipt, updateReceipt } from "./delegations.ts";
+import { _resetPending, bindPeerTurn, discardDelegations, discardOrphanedDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, queueDelegation, recordDelegationReceipt, updateReceipt } from "./delegations.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { recoverHandedMail } from "./mail-index.ts";
 import { mailForTurn, markMailRead, markPaneMailRead, settleMail, toolMailResult, unreadMail } from "./mail.ts";
@@ -309,14 +309,8 @@ it.each(["wait", "ask"])("leaves an old %s caller's reply unread after a replace
   expect(parts[0].text).toContain("late answer");
 });
 
-it("turns down a question back only while the bot that asked waits for this reply", async () => {
-  const elsewhere = store.createTask(target.id, "Other work", false)!.threadId;
-  const answering = (turnId: string, threadId: string) => turnRegistry.start(turnId, { botId: target.id, threadId, owner: "peer", depth: 1,
-    rootId: rootForStart(threadId, { kind: "human", messageKey: turnId }) });
-  let handBack: (reply: { replied: boolean; text: string; taskId: string }) => void = () => {};
-  const waiting = vi.fn(() => new Promise<{ replied: boolean; text: string; taskId: string }>((resolve) => { handBack = resolve; }));
-  const route = routes(waiting);
-  const ask = async (asker: BotRecord, threadId: string, asked: BotRecord) => {
+function askThrough(route: ReturnType<typeof routes>) {
+  return async (asker: BotRecord, threadId: string, asked: BotRecord) => {
     const req = new EventEmitter() as IncomingMessage;
     const output = response();
     const pending = route.askBot(req, output.res);
@@ -325,6 +319,45 @@ it("turns down a question back only while the bot that asked waits for this repl
     await pending;
     return output.body();
   };
+}
+
+it.each(["asker", "reply"])("turns down a question back after a busy wait until the %s finishes", async end => {
+  const ask = askThrough(routes());
+  start("asking");
+  store.setActivity(from.id, "working");
+  store.setActivity(target.id, "working");
+  const { taskId } = await ask(from, from.threadId, target);
+  expect(findDelegationReceipt(taskId)?.state).toBe("ready");
+  store.setActivity(target.id, "idle");
+  drainWaitingOn(bus(), bus(), (botId, _message, depth, _thread, _channel, id, _sender, _text, root) => {
+    updateReceipt(id, { state: "running", status: "running" });
+    turnRegistry.start("answering", { botId, threadId: target.threadId, owner: "peer", depth, rootId: root });
+    if (end === "reply") bindPeerTurn(target.threadId, "answering");
+  });
+  try {
+    await flush();
+    expect(findDelegationReceipt(taskId)?.state).toBe("running");
+    const reverse = await ask(target, target.threadId, from);
+    expect(reverse).toEqual({ error: `@${from.name} asked you this and waits for your reply. Write it here instead. It goes to them when you finish.` });
+    if (end === "asker") {
+      turnRegistry.settle("asking");
+      start("replacement");
+    } else {
+      finishDelegatedTurn(bus(), { taskId, toBotId: target.id, sourceThreadId: from.threadId, sourceBotId: from.id, ask: true }, true, "done");
+    }
+    expect(await ask(target, target.threadId, from)).toMatchObject({ taskId: expect.any(String) });
+  } finally {
+    turnRegistry.settle("answering");
+  }
+});
+
+it("turns down a question back only while the bot that asked waits for this reply", async () => {
+  const elsewhere = store.createTask(target.id, "Other work", false)!.threadId;
+  const answering = (turnId: string, threadId: string) => turnRegistry.start(turnId, { botId: target.id, threadId, owner: "peer", depth: 1,
+    rootId: rootForStart(threadId, { kind: "human", messageKey: turnId }) });
+  let handBack: (reply: { replied: boolean; text: string; taskId: string }) => void = () => {};
+  const waiting = vi.fn(() => new Promise<{ replied: boolean; text: string; taskId: string }>((resolve) => { handBack = resolve; }));
+  const ask = askThrough(routes(waiting));
   start("asking");
   answering("answering", target.threadId);
   answering("elsewhere", elsewhere);

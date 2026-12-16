@@ -1560,7 +1560,7 @@ it.skipIf(!PLAYWRIGHT)("pauses chat animations without matching every message wh
 
 it.skipIf(!PLAYWRIGHT)("resizes only the visible chat when the pane opens", async () => {
   const other = { ...bot, id: "two", threadId: "second", name: "Studio" };
-  const chat = await renderScreen(path => screenFor(path.split("=")[1])(), bot, [], [other]);
+  const chat = await renderScreen(path => screenFor(new URLSearchParams(path.split("?")[1]).get("botId")!)(), bot, [], [other]);
   const { chromium } = createRequire(import.meta.url)(PLAYWRIGHT!);
   const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
   try {
@@ -1602,7 +1602,7 @@ it("keeps the assigned clients mounted and leaves the transcript and composer to
     return createElement(BotChat, { bot: selected });
   }
   const fetch = vi.fn(async (path: string) => {
-    const id = path.split("/api/t3/screen?botId=")[1];
+    const id = path.split("/api/t3/screen?botId=")[1]?.split("&")[0];
     return Response.json(id ? { url: `/api/t3/screen/${id}/native%3A${id}/`, threadId: "native:" + id } : {});
   });
   vi.stubGlobal("fetch", fetch);
@@ -2087,6 +2087,30 @@ it("moves the half-typed line into the replacement box after a rewind", async ()
   }
 });
 
+it.each([
+  { box: "a box with a picture moves along", attachments: [{ id: "shot", name: "shot.png" }], moved: true },
+  { box: "another window's plain text stays", attachments: [], moved: false },
+])("after an edit elsewhere $box, before the new page starts", async ({ attachments, moved }) => {
+  let thread = "native";
+  const chat = await renderScreen(() => Response.json({ url: "/api/t3/screen/one/" + thread + "/", threadId: thread }));
+  const boxes = "t3code:composer-drafts:v1", address = "wink:page-draft:bot:one:wink";
+  try {
+    const doc = await loadPage(chat.frame()!, thread, true, false);
+    const from = localStorage.getItem(address)!, to = from.replace(thread, "edited");
+    const save = (prompt: string) => localStorage.setItem(boxes, JSON.stringify({ version: 9, state: { draftsByThreadKey: { [from]: { prompt, attachments }, "other:chat": {} } } }));
+    save("Look at");
+    doc.defaultView!.addEventListener("beforeunload", () => save("Look at this"));
+    thread = "edited";
+    await act(async () => { doc.dispatchEvent(new Event("wink:rewind")); });
+    expect(chat.frame()!.src).toContain("/edited/");
+    expect(JSON.parse(localStorage.getItem(boxes)!).state.draftsByThreadKey).toEqual({ [moved ? to : from]: { prompt: "Look at this", attachments }, "other:chat": {} });
+  } finally {
+    await chat.unmount();
+    localStorage.removeItem(boxes);
+    localStorage.removeItem(address);
+  }
+});
+
 function draftBox(doc: Document, text = "") {
   const box = doc.createElement("div");
   box.dataset.testid = "composer-editor";
@@ -2139,6 +2163,12 @@ it.each([
   { name: "a message that arrived after all", keys: { "omb-drafts": { "bot:one:wink": "Got there" }, "omb-draft-send-ids": { "bot:one:wink": "landed" } }, box: "" },
   { name: "a failed message above newer words", keys: { "omb-drafts": { "bot:one:wink": "And this" },
     "omb-failed-sends": { "bot:one:wink": [leftover, { ...leftover, id: "g", sendId: "landed" }] } }, box: "Never went out\n\nAnd this" },
+  { name: "a failed message with a tag among its words", keys: { "omb-failed-sends": { "bot:one:wink": [
+    { ...leftover, text: 'What is <attached-file path="a.md" />?', requestText: 'What is <attached-file path="a.md" />?' }] } }, box: 'What is <attached-file path="a.md" />?' },
+  { name: "a failed message with its long paste", keys: { "omb-failed-sends": { "bot:one:wink": [
+    { ...leftover, requestText: 'Never went out\n\n<pasted-text index="1">\nline one\n</pasted-text>' }] } }, box: "Never went out\n\nline one" },
+  { name: "a failed reply with its quote", keys: { "omb-failed-sends": { "bot:one:wink": [{ ...leftover, replyToId: "asked" }] } },
+    box: "> Which one, A or B?\n\nNever went out" },
 ])("moves $name from an older version into the box", async ({ keys, box: words }) => {
   for (const [key, value] of Object.entries(keys)) localStorage.setItem(key, JSON.stringify(value));
   const messages: Message[] = [
@@ -2223,6 +2253,40 @@ it.each(["", "Newer draft"])("brings a message typed while signed out, with its 
   }
 });
 
+it("brings refused messages back with their picture, paste and files, above the words typed since", async () => {
+  const id = "bot:one:wink";
+  const files = ['<attached-image path="C:\\home\\attachments\\shot-1.png" />', '<attached-file path="C:\\Work files\\plan.md" name="plan.md" size="4" />'];
+  const typedTag = 'What is <attached-file path="a.md" />?';
+  localStorage.setItem("omb-failed-sends", JSON.stringify({ [id]: [
+    { ...leftover, requestText: [leftover.text, ...files].join("\n\n") },
+    { ...leftover, id: "g", sendId: "second", text: typedTag, requestText: typedTag },
+    { ...leftover, id: "h", sendId: "third", text: "The log", requestText: 'The log\n\n<pasted-text index="1">\nline one\n</pasted-text>\n\n' + files[1].replaceAll("plan", "log") },
+  ] }));
+  localStorage.setItem("omb-drafts", JSON.stringify({ [id]: "And this" }));
+  const chat = await renderScreen();
+  const answer = fetch;
+  vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => path === "/api/attachments/shot-1.png"
+    ? new Response("ok", { headers: { "content-type": "image/png" } }) : answer(path, init));
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const { box, pasted, insertContentAt } = draftBox(doc);
+    await act(async () => { doc.getElementById("root")!.replaceChildren(box); });
+    await vi.waitFor(() => expect(insertContentAt).toHaveBeenCalledOnce());
+    expect(insertContentAt.mock.calls[0][1]).toEqual([
+      { type: "text", text: "Never went out\n\n" + typedTag + "\n\nThe log\n\nline one\n\nAnd this " },
+      { type: "composer-mention", attrs: { path: "C:\\Work files\\plan.md", source: "[plan.md](C:%5CWork%20files%5Cplan.md)" } }, { type: "text", text: " " },
+      { type: "composer-mention", attrs: { path: "C:\\Work files\\log.md", source: "[log.md](C:%5CWork%20files%5Clog.md)" } }, { type: "text", text: " " },
+    ]);
+    expect(pasted.map(({ name, type }) => [name, type])).toEqual([["shot-1.png", "image/png"]]);
+    expect(failedComposerSends(id)).toEqual([]);
+    expect(storedDraft(id)).toBe("");
+  } finally {
+    await chat.unmount();
+    for (const send of failedComposerSends(id)) forgetFailedComposerSend(id, send.id);
+    localStorage.removeItem("omb-drafts");
+  }
+});
+
 it("waits for a file that is still uploading, then moves it along with its words", async () => {
   const id = "bot:one:wink";
   const file = { kind: "file", id: "film", path: "C:\\Work files\\film.mp4", name: "film.mp4", size: 4 };
@@ -2289,7 +2353,7 @@ it("opens a chat by itself once its engine passes another check, with the saved 
     expect(chat.host.textContent).toContain("Saved answer");
     await act(async () => finish(screenResponse()));
     expect(chat.frame()).toBeTruthy();
-    expect(asked).toEqual(["/api/t3/screen?botId=one", "/api/t3/screen?botId=one&recheck=1"]);
+    expect(asked).toEqual(["/api/t3/screen?botId=one&chatId=wink", "/api/t3/screen?botId=one&chatId=wink&recheck=1"]);
   } finally { await chat.unmount(); }
 });
 

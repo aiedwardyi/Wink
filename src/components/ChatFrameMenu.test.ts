@@ -162,7 +162,7 @@ async function mountFrame(options: {
   vi.stubGlobal("EventSource", undefined);
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     if (path.startsWith("/api/t3/screen?botId=")) {
-      const id = decodeURIComponent(path.split("/api/t3/screen?botId=")[1]!);
+      const id = new URLSearchParams(path.split("?")[1]).get("botId")!;
       const tId = id === initialBot.id ? liveThreadId : `native:${id}`;
       return Response.json({ url: `/api/t3/screen/${encodeURIComponent(id)}/${encodeURIComponent(tId)}/`, threadId: tId });
     }

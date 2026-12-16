@@ -11,6 +11,10 @@ const commands = new Set([
 ]);
 const calls = new Set(["invalid_request", "thread_not_sendable", "thread_not_found", "capability_denied"]);
 
+export function uncertainDelivery() {
+  return Object.assign(new Error("T3 delivery uncertain"), { uncertain: true });
+}
+
 export function refusedCommand(type, exit) {
   const failure = exit?.cause?.find?.(entry => entry._tag === "Fail")?.error;
   const { _tag, name } = failure?.cause ?? {};
@@ -29,7 +33,9 @@ export function failedCall(name, text = "no structured result") {
       message = code + ": " + failure.message;
     }
   } catch {}
-  return Object.assign(new Error(name + " failed: " + message), { refused: calls.has(code) });
+  return Object.assign(new Error(name + " failed: " + message), {
+    refused: calls.has(code), uncertain: name === "t3_thread_send" && code === "thread_not_found",
+  });
 }
 
 /**

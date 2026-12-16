@@ -109,12 +109,13 @@ export function screenSocket(screen, res, query, dispose) {
   // One confirmation from the page covers this many results, and the engine has to count the same way.
   const socket = host.access.rpc(ackWindow);
   socket.binaryType = "arraybuffer";
-  let closed = false, detached = false, cancelRefresh;
+  let closed = false, detached = false, cancelRefresh, unsubscribe;
   // Losing the response stream does not cancel work the PC already took.
   // Finish outstanding commands on their original socket, through receipt.
   function detach() {
     if (closed || detached) return;
     detached = true;
+    unsubscribe?.();
     dispose();
     cancelRefresh?.();
     if (!commands) close();
@@ -122,6 +123,7 @@ export function screenSocket(screen, res, query, dispose) {
   function close() {
     if (closed) return;
     closed = true;
+    unsubscribe?.();
     if (!detached) {
       cancelRefresh?.();
       dispose();
@@ -174,6 +176,12 @@ export function screenSocket(screen, res, query, dispose) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
     res.write(":open\n\n");
     connected = true;
+    unsubscribe = screen.writer?.line?.subscribe(rows => {
+      if (ended()) return;
+      const messages = rows.map(row => ({ ...row, threadId }));
+      files.remember(messages);
+      res.write(":waiting " + JSON.stringify(messages) + "\n\n");
+    });
   };
   function link(rows) {
     if (connected && !ended() && rows.length) res.write(":rows " + JSON.stringify(rows) + "\n\n");
@@ -329,8 +337,19 @@ export function screenSocket(screen, res, query, dispose) {
           }
           if (!closed && !signal?.aborted) return prepare?.(payload, res.req?.headers);
         };
-        if (screen.writer && key) cancel = await screen.writer.dispatch(payload, work, () => screen.stopped?.add(key));
-        else if (screen.writer && ["queue.resume", "queued-run.start", "prepared-run.retry"].includes(payload.type)) {
+        const line = screen.writer?.line;
+        const accepted = () => {
+          write({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: { sequence: 0 } } });
+          return answered();
+        };
+        if (screen.writer && key) {
+          const result = await screen.writer.dispatch(payload, work, () => screen.stopped?.add(key),
+            line && (() => line.add(payload, undefined, screen)));
+          if (result?.queued || result?.cancelled) return accepted();
+          cancel = result;
+        } else if (line && payload.type.startsWith("queued-run.") && await screen.writer.run(() => line.command(payload, screen))) {
+          return accepted();
+        } else if (screen.writer && ["queue.resume", "queued-run.start", "prepared-run.retry"].includes(payload.type)) {
           cancel = await screen.writer.resume(work, screen.through);
         } else if (screen.writer && payload.type === "queued-run.edit") await screen.writer.run(work);
         else await work();

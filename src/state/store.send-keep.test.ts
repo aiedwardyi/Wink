@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import type { Bot, Group, Message } from "./store";
 import { retryWaiting } from "./waiting-sends";
-import { unconfirmedSends as waiting } from "@/lib/drafts";
+import { setRoomHolds, unconfirmedSends as waiting } from "@/lib/drafts";
 
 it("keeps connection failures and temporary HTTP failures in line", () => {
   expect(retryWaiting(new TypeError("offline"))).toBe(true);
@@ -122,6 +122,21 @@ function saveCommand(commandId: string, chatId = bot.threadId, botId = bot.id, t
   return key;
 }
 
+it("returns an unanchored room line when a newer message arrived, but honors its own receipt", async () => {
+  const { keepUnconfirmedSend, failedComposerSends } = await import("@/lib/unsent");
+  const { threadId, keep: { draftId } } = sends[1].action;
+  for (const sendId of ["s1", "s2"]) {
+    keepUnconfirmedSend(draftId, { sendId, threadId, text: sendId, requestText: sendId,
+      sending: { groupId: group.id, waiting: true, actedAt: 10 } });
+  }
+  const messages = [sentRow(threadId), { ...sentRow(threadId), id: "later", sendId: "other", at: 20 }];
+  const back = await page(receipt(threadId), { groups: [{ ...group, messages }] });
+  await back.act(async () => back.store().dispatch({ type: "connected", value: true }));
+  await vi.waitFor(() => expect(waiting()).toEqual([]));
+  expect(back.posts).toEqual([]);
+  expect(failedComposerSends(draftId).map(row => row.sendId)).toEqual(["s2"]);
+});
+
 it("waits for this chat's earlier commands, then releases the line even when a Stop leaves a draft", async () => {
   const live = await page(receipt(bot.threadId));
   await live.act(async () => live.store().dispatch({ type: "connected", value: true }));
@@ -173,6 +188,43 @@ it("returns a waiting line when the bot is gone even if its command key remains"
 });
 
 for (const send of sends) {
+  it(`returns a waiting ${send.name} line when the person wrote a newer one before reopening`, async () => {
+    const offline = await page(never);
+    await offline.act(async () => offline.store().dispatch({ type: "connected", value: true }));
+    await offline.act(async () => offline.store().dispatch({ type: "connected", value: false }));
+    await offline.act(async () => offline.store().dispatch(send.action));
+    expect(waiting()).toHaveLength(1);
+
+    const messages = [{ ...sentRow(send.threadId), sendId: "retyped", at: Date.now() + 1000 }];
+    const back = await page(receipt(send.threadId), { bots: [{ ...bot, messages }], groups: [{ ...group, messages }] });
+    await back.act(async () => back.store().dispatch({ type: "connected", value: true }));
+    await vi.waitFor(() => expect(waiting()).toEqual([]));
+    expect(back.posts).toEqual([]);
+    const { failedComposerSends } = await import("@/lib/drafts");
+    expect(failedComposerSends(send.action.keep.draftId)).toMatchObject([{ sendId: "s1", text: "hello" }]);
+  });
+
+  it(`sends a waiting ${send.name} line after a reload when only others wrote meanwhile`, async () => {
+    const offline = await page(never);
+    await offline.act(async () => offline.store().dispatch({ type: "connected", value: true }));
+    await offline.act(async () => offline.store().dispatch({ type: "connected", value: false }));
+    await offline.act(async () => offline.store().dispatch(send.action));
+    expect(waiting()).toHaveLength(1);
+
+    const at = Date.now() + 1000;
+    const messages: Message[] = [
+      { ...sentRow(send.threadId), id: "earlier", sendId: "s0" },
+      { id: "reply", at, role: "bot", kind: "text", text: "Done." },
+      ...(send.name === "room" ? [{ ...sentRow(send.threadId), id: "mate", sendId: undefined, at, author: { kind: "person" as const, id: "p1", name: "Sam" } }] : []),
+    ];
+    const back = await page(receipt(send.threadId), { bots: [{ ...bot, messages }], groups: [{ ...group, messages }] });
+    await back.act(async () => back.store().dispatch({ type: "connected", value: true }));
+    await vi.waitFor(() => expect(waiting()).toEqual([]));
+    expect(back.posts.map(post => post.body.sendId)).toEqual(["s1"]);
+    const { failedComposerSends } = await import("@/lib/drafts");
+    expect(failedComposerSends(send.action.keep.draftId)).toEqual([]);
+  });
+
   it(`waits for the link and the earlier ${send.name} receipt across a reload`, async () => {
     const offline = await page(never);
     await offline.act(async () => offline.store().dispatch({ type: "connected", value: true }));
@@ -223,6 +275,29 @@ for (const send of sends) {
   });
 }
 
+it("puts a lost new chat message in line with its sendId, folder and model, and sends it once", async () => {
+  document.documentElement.dataset.winkChat = "new";
+  try {
+    const lost = await page(never, { bots: [{ ...bot, cwd: "C:/work" }] });
+    await lost.act(async () => lost.store().dispatch({ type: "connected", value: true }));
+    await lost.act(async () => lost.store().dispatch({ ...sends[0].action, onError: vi.fn() } as never));
+    expect(lost.posts).toHaveLength(1);
+
+    const back = await page(receipt(bot.threadId));
+    expect(back.store().state.acceptedSends[bot.threadId]?.map(row => row.kind)).toEqual(["sends-next"]);
+    expect(back.posts).toEqual([]);
+    await back.act(async () => back.store().dispatch({ type: "connected", value: true }));
+    await vi.waitFor(() => expect(waiting()).toEqual([]));
+    expect(back.posts.map(post => post.body)).toMatchObject([{ sendId: "s1", text: "hello", threadId: bot.threadId,
+      waitingFolder: "C:/work", headerSelection: bot.modelSelection }]);
+
+    const later = await page(receipt(bot.threadId));
+    await later.act(async () => later.store().dispatch({ type: "connected", value: true }));
+    await later.settle();
+    expect(later.posts).toEqual([]);
+  } finally { delete document.documentElement.dataset.winkChat; }
+});
+
 it("does not send again a message that reached the PC before the page died", async () => {
   const lost = await page(never);
   await lost.act(async () => lost.store().dispatch({ ...sends[0].action, onError: vi.fn() } as never));
@@ -231,6 +306,62 @@ it("does not send again a message that reached the PC before the page died", asy
   await back.settle();
   expect(back.posts).toEqual([]);
   expect(waiting()).toEqual([]);
+});
+
+it.each([false, true])("keeps a closed room's held line across two opens (full storage: %s)", async full => {
+  const id = "group:g1:t-group";
+  const text = "pick apples";
+  setRoomHolds(localStorage, id, [{ text, requestText: text, sendId: "s1", threadId: group.threadId, revision: 3, attachments: [] }]);
+  if (full) {
+    const store = localStorage;
+    const limit = store.getItem("omb-room-holds")!.length + "omb-room-holds".length + 20;
+    vi.stubGlobal("localStorage", {
+      getItem: store.getItem.bind(store), removeItem: store.removeItem.bind(store),
+      key: store.key.bind(store), get length() { return store.length; },
+      setItem(key: string, value: string) {
+        let size = key.length + value.length;
+        for (let i = 0; i < store.length; i++) {
+          const other = store.key(i)!;
+          if (other !== key) size += other.length + store.getItem(other)!.length;
+        }
+        if (size > limit) throw new DOMException("full", "QuotaExceededError");
+        store.setItem(key, value);
+      },
+    });
+  }
+  for (const first of [true, false]) {
+    const live = await page(receipt(group.threadId));
+    const drafts = await import("@/lib/drafts");
+    expect(live.posts.map(post => post.body.text)).toEqual(first && !full ? [text] : []);
+    expect(drafts.storedDraft(id)).toBe(full ? text : "");
+    expect(drafts.getRoomHolds(localStorage, id)).toEqual([]);
+    expect(drafts.failedComposerSends(id)).toEqual([]);
+    expect(drafts.unconfirmedSends()).toEqual([]);
+  }
+});
+
+it.each(sends)("hands a $name line back when storage has no room for it", async ({ action }) => {
+  const live = await page(receipt(action.threadId));
+  const store = localStorage;
+  vi.stubGlobal("localStorage", { getItem: store.getItem.bind(store), setItem() { throw new DOMException("full", "QuotaExceededError"); } });
+  const onError = vi.fn();
+  await live.act(async () => live.store().dispatch({ ...action, onError }));
+  expect(onError).toHaveBeenCalledOnce();
+  expect(live.posts).toEqual([]);
+});
+
+it("does not send twice if storage refuses to remove the room hold", async () => {
+  const id = "group:g1:t-group";
+  setRoomHolds(localStorage, id, [{ text: "hello", requestText: "hello", sendId: "s1", threadId: group.threadId, revision: 1, attachments: [] }]);
+  const { takeClosedRoomHold } = await import("@/lib/drafts");
+  const store = localStorage;
+  vi.stubGlobal("localStorage", {
+    getItem: store.getItem.bind(store), setItem() { throw new Error("blocked"); },
+  });
+  expect(takeClosedRoomHold(id)).toBeUndefined();
+  vi.unstubAllGlobals();
+  const next = await page(receipt(group.threadId));
+  expect(next.posts.map(post => post.body.sendId)).toEqual(["s1"]);
 });
 
 it("sends a closed room's held line once on load, so a refusal leaves one copy to recover", async () => {

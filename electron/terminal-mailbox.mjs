@@ -29,6 +29,26 @@ function paneGrant(prefix, token, pane, bot, teacher) {
 /** Scoped to one pane/bot/teacher triple so a pane can only post as itself. */
 export const mailboxGrant = (token, pane, bot, teacher) => paneGrant(GRANT_PREFIX, token, pane, bot, teacher);
 
+export async function postHelperRecovery(mailbox, run, event) {
+  const { id: pane, botId: bot } = run;
+  const teacher = run.teacher ?? bot;
+  const grant = paneGrant("orbit-helper-recovery-v1", mailbox.token, pane, bot, teacher);
+  const headers = { authorization: `Bearer ${grant}`, "content-type": "application/json", "x-orbit-helper": "recovery",
+    "x-orbit-pane": pane, "x-orbit-bot": bot, "x-orbit-teacher": teacher };
+  const payload = { event, run: run.helperRun, replacement: run.recovery?.target };
+  if (event === "failed" && run.doneReported) payload.code = 0;
+  if (event === "report") payload.code = run.doneReported ? 0 : 1;
+  const response = await fetch(`${mailbox.url}/api/mailbox`, { method: "POST", headers, body: JSON.stringify(payload), redirect: "error" }).catch(() => null);
+  if (response?.ok) return;
+  if (event === "resume" || !mailbox.profile || response?.status === 403) throw new Error(`Mailbox post failed: ${response?.status ?? "offline"}`);
+  // A handoff cannot be retried after the replacement pane has gone away.
+  const dir = path.join(mailbox.profile, "mailbox-outbox");
+  const temporary = path.join(mailbox.profile, randomUUID() + ".tmp");
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(temporary, JSON.stringify({ url: mailbox.url, headers, payload }));
+  await fs.rename(temporary, path.join(dir, `${Date.now()}-${randomUUID()}.json`));
+}
+
 /** orbit-web's grant: the server also checks the pane is still open. */
 export const paneWebGrant = (token, pane, bot, teacher) => paneGrant(WEB_GRANT_PREFIX, token, pane, bot, teacher);
 

@@ -8,6 +8,7 @@ import { afterEach, expect, it } from "vitest";
 import { testHome } from "../server/testing/test-home.ts";
 import { deliverMailboxOutbox } from "./mailbox-outbox.mjs";
 import { createPaneRuns } from "./pane-runs.mjs";
+import { postHelperRecovery } from "./terminal-mailbox.mjs";
 
 const servers = [];
 afterEach(async () => {
@@ -61,6 +62,26 @@ it("replays a signed helper exit once without retiring a pane or sending a repor
   expect(f.posts).toEqual([payload]);
 });
 
+it("queues only the failed job receipt while the room is unavailable", async () => {
+  const f = await fixture(503);
+  const mail = { url: f.url, profile: f.profile, token: "fixture" };
+  const run = { id: randomUUID(), botId: "bot", helperRun: randomUUID(), recovery: { target: randomUUID() } };
+  await expect(postHelperRecovery(mail, run, "resume")).rejects.toThrow();
+  await postHelperRecovery(mail, run, "failed");
+  const online = await fixture();
+  expect((await deliverMailboxOutbox(f.profile, online.url)).delivered).toBe(1);
+  expect(online.posts).toEqual([{ event: "failed", run: run.helperRun, replacement: run.recovery.target }]);
+});
+
+it("replays a helper report when its room comes back online", async () => {
+  const f = await fixture(503);
+  const run = { id: randomUUID(), botId: "bot", helperRun: randomUUID(), doneReported: true };
+  await postHelperRecovery({ url: f.url, profile: f.profile, token: "fixture" }, run, "report");
+  const online = await fixture();
+  await deliverMailboxOutbox(f.profile, online.url);
+  expect(online.posts).toEqual([{ event: "report", run: run.helperRun, code: 0 }]);
+});
+
 it("replays a short helper's unconfirmed start before its exit", async () => {
   const f = await fixture();
   const payload = { run: randomUUID(), event: "exit", code: 0 };
@@ -77,6 +98,19 @@ it("keeps unacknowledged entries and their IDs for the next delivery", async () 
   const before = await fs.readFile(file, "utf8");
   expect((await deliverMailboxOutbox(f.profile, f.url)).delivered).toBe(0);
   expect(await fs.readFile(file, "utf8")).toBe(before);
+});
+
+it("closes a missing helper when its queued report retires the pane before recovery", async () => {
+  const f = await fixture();
+  const ledger = path.join(f.profile, "pane-runs.json");
+  const helperRun = randomUUID();
+  await fs.writeFile(path.join(f.profile, "mailbox-secret"), "a".repeat(64));
+  await fs.writeFile(ledger, JSON.stringify([{ id: "pane", botId: "bot", state: "running", helperRun }]));
+  const entry = f.entry(Date.now());
+  entry.payload.text = "DONE task branch=none sha=none dirty=none";
+  await f.write(Date.now(), entry);
+  await deliverMailboxOutbox(f.profile, f.url, createPaneRuns(ledger));
+  expect(f.posts).toEqual([entry.payload, { event: "failed", run: helperRun, code: 0 }]);
 });
 
 it("retires only the acknowledged prior report before worker recovery", async () => {

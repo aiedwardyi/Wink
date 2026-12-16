@@ -72,7 +72,7 @@ import { openWhatsNew } from "./whats-new.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.ts";
 import { sharedHelpers, roomHelpers, pushRoomStatus, helperReceipt, localHelperReport } from "./rooms/door.ts";
 import { rememberHelperOrigin, helperOrigin } from "./rooms/helper-origin.ts";
-import { mailboxScope, readMailboxBody } from "./mailbox.ts";
+import { helperRecoveryGrant, mailboxScope, readMailboxBody } from "./mailbox.ts";
 import { ghRun } from "./map-pr.ts";
 import { mapGit } from "./map-git.ts";
 import { openCallIntro } from "./call-intro.ts";
@@ -81,7 +81,7 @@ import { groupTurnCwd } from "./room-cwd.ts";
 import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, laneHandoffNote, laneKey } from "./room-lane.ts";
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed, sharedTurn } from "./rooms/guards.ts";
-import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, handOffRefused, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAskDeps, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
+import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, handOffRefused, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAskDeps, startAsk, teammateAsks, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
 import { askAnswer, askNote, askRoot, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
 import { roomTurnMessages } from "./rooms/turn-images.ts";
 import { dropOwnJoins, ownRoomGroup } from "./rooms/own-room.ts";
@@ -150,7 +150,7 @@ import { codexCredit, codexCreditRows } from "./codex-credit.ts";
 import { createCodexPromoStatus, refreshCodexPromo } from "./codex-promo.ts";
 import { clearCodexPromo } from "../electron/codex-promo.mjs";
 import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
-import { claudeAccounts, codexAccounts } from "./t3/claude.ts";
+import { claudeAccounts, codexAccounts, grokAccounts } from "./t3/claude.ts";
 import { modelPickPatch } from "./pending-model.ts";
 import { createBotCalls } from "./bot-call.ts";
 import { BOARD_DIR, createBoard, projectIdOf } from "./board.ts";
@@ -256,6 +256,7 @@ import {
   drainSteeredMessages,
   hasQueuedSendBefore,
   hasQueuedSends,
+  chatQueue,
   initializeSteerQueue,
   isSendCancelled,
   markSendRunning,
@@ -943,14 +944,14 @@ function askBotAndWait(
   message: string,
   depth: number,
   fromBotId?: string,
-  peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean },
+  peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean },
 ): Promise<AskReply> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
   if (t3 && peer && !peer.channel?.hosted) {
     if (peer.reservation) commit(peer.reservation);
     const pending = t3.ask(targetBotId, message, peer.commsRoot, {
-      commsDepth: depth + 1, unattended: isUnattended(fromBotId), webReader: peer.reader,
+      commsDepth: depth + 1, unattended: isUnattended(fromBotId), webReader: peer.reader, ownerChats: peer.ownerChats,
       transcriptText: peer.transcriptText, ...peerAttribution(peer.sender, peer.channel),
     }).catch(() => ({ replied: false, text: "The bot could not start." }));
     const taskId = peer.taskId;
@@ -989,6 +990,7 @@ function askBotAndWait(
       ...peerAttribution(peer?.sender, peer?.channel),
       onDispatchError,
       commsAsk: true,
+      ownerChats: peer?.ownerChats,
       ...(peer?.reader ? { webReader: true } : {}),
     }).then(() => undefined),
     adopt: () => {
@@ -4377,16 +4379,17 @@ function staleTurnEvent(threadId: string, turnId: string | undefined): boolean {
   return live !== undefined && live !== turnId;
 }
 
-// Only Ask turns need to carry their origin through a handoff.
+// Every turn carries its origin through a handoff, so an Auto bot's unattended
+// work stays unattended on the Ask bot it reaches. An Auto bot's own turn ignores it.
 const unattendedBots = new Set<string>();
 function markUnattended(botId: string) {
-  if (!store.bot(botId)?.autoApprove) unattendedBots.add(botId);
+  unattendedBots.add(botId);
 }
 function clearUnattended(botId: string) {
   unattendedBots.delete(botId);
 }
 function isUnattended(botId?: string | null): boolean {
-  return Boolean(botId && unattendedBots.has(botId) && !store.bot(botId)?.autoApprove);
+  return Boolean(botId && unattendedBots.has(botId));
 }
 let routines: RoutineManager | null = null;
 let botTrash: BotTrash | null = null;
@@ -5499,7 +5502,7 @@ watchSkippedQuestions(store, saveHarnessAsks);
 /** How a drained delegation becomes a real turn on the target. Shared by
  * the settle-time drain and the boot-time drain of what a previous process
  * left queued. */
-const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text, commsDepth, sourceThreadId, channel, taskId, sourceBotId, transcriptText, root, reservation) => {
+const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text, commsDepth, sourceThreadId, channel, taskId, sourceBotId, transcriptText, root, reservation, ownerChats) => {
     // startTurn REJECTS on an ordinary condition — busy target, deleted bot,
     // unavailable provider. Unhandled, that rejection is fatal to the
     // harness (Node's default), which in the packaged app kills the server
@@ -5509,7 +5512,7 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
     updateReceipt(taskId, { state: "running", status: "running" });
     if (t3 && !channel?.hosted) {
       if (reservation) commit(reservation);
-      void t3.ask(toBotId, text, root, { commsDepth, unattended: isUnattended(sourceBotId), transcriptText,
+      void t3.ask(toBotId, text, root, { commsDepth, unattended: isUnattended(sourceBotId), transcriptText, ownerChats,
         ...peerAttribution(store.bot(sourceBotId) ?? undefined, channel),
       }).catch(() => ({ replied: false, text: "The bot could not start." })).then(reply => {
         finishDelegatedTurn(commsBus, { channelId: channel?.id, toBotId, taskId, sourceThreadId, sourceBotId, ask },
@@ -5555,6 +5558,7 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
       commsRoot: root ?? null,
       reservation,
       commsAsk: ask,
+      ownerChats,
       unattended: isUnattended(sourceBotId),
       transcriptText,
       ...peerAttribution(store.bot(sourceBotId) ?? undefined, channel),
@@ -5630,7 +5634,7 @@ startupTiming.mark("boot.panes");
 const paneWake = new PaneWakeScheduler({
   enabled: (botId, threadId) => hasUnreadReplyWake(store, threadId) || paneWakeEnabled(store, botId, threadId),
   paused: (botId) => store.bot(botId)?.paneWakePaused === true,
-  busy: (botId, threadId) => botHasActiveTurn(botId, threadId) || limitWaits.held(botId),
+  busy: (botId, threadId) => botHasActiveTurn(botId, threadId) || hasQueuedSends(botId) || limitWaits.held(botId),
   hasNotes: paneNotesPending,
   closedByBot: async (botId, paneIds) => {
     const closed = await botClosedPanes(terminalBridgeAccess, botId);
@@ -5643,7 +5647,7 @@ const paneWake = new PaneWakeScheduler({
   },
   wake: (botId, threadId, admission) => {
     const credit = admission.reservation ? { commsRoot: admission.rootId, reservation: admission.reservation } : {};
-    startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store, threadId), ...credit }).then(() => undefined).catch((err) => {
+    return startTurn(botId, PANE_WAKE_PROMPT, { threadId, cardContinuation: true, paneNoteWake: true, rootStart: paneWakeStart(store, threadId), ...credit }).then(() => undefined).catch((err) => {
       if (isBusyRejection(err)) paneWake.noteArrived(botId, threadId);
       else {
         console.warn("pane wake failed:", err instanceof Error ? err.message : String(err));
@@ -5732,7 +5736,7 @@ function drainQueuedSends() {
       continueQueuedDrainIfIdle(store, botId, drainQueuedSends, botHasActiveTurn);
       rerunIfIdle();
     });
-  }, (botId) => botHasActiveTurn(botId) || taskResumes.blocksQueuedSend(botId), roomLanes.free);
+  }, (botId) => botHasActiveTurn(botId) || taskResumes.blocksQueuedSend(botId), roomLanes.free, t3?.deliver);
   myRoomBotTurns.drain();
 }
 
@@ -5898,6 +5902,8 @@ export type StartTurnOptions = {
   onDispatchError?: (message: string) => void;
   /** ask_bot's turn: it has onDispatchError too, but keeps the ask turn limit. */
   commsAsk?: boolean;
+  /** Another bot's job whose own turn could search the owner's chats, so this one can too. */
+  ownerChats?: boolean;
   /** Someone else in a room this PC joined asked: no edits or shell, Wink's safe tools only, nothing approved. */
   readOnly?: boolean;
   /** A room this PC joined: true when anyone but this PC's person typed it. Stamped on the user row. */
@@ -7200,7 +7206,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, ownerSearchListed(bot, threadId, notOwnerChats(), readOnly), readOnly, false, importMemory);
       }
       // Search stops short of this turn even when another message folds in first.
-      grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1" && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts), readOnly, autoOwnerTurn(bot, opts)), userMessage.id);
+      grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1" && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts) || opts?.ownerChats === true, readOnly, autoOwnerTurn(bot, opts)), userMessage.id);
       const canMessage = !readOnly && Boolean(integrations.agents);
       // @mentions in the user's message (the composer's tagging UI) become
       // an explicit delegation nudge — the agent still does the ask_bot call
@@ -7464,7 +7470,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             systemUpdate,
             approval,
             ...(readOnly ? { readOnly } : {}),
-            attended: !isUnattended(bot.id),
+            attended: bot.autoApprove || !isUnattended(bot.id),
             integrations,
             cwd,
           });
@@ -7732,6 +7738,15 @@ routines = new RoutineManager({
     activeTurn: botHasActiveTurn(botId, threadId),
     queuedSends: hasQueuedSends(botId),
   }),
+  roomRequesters: (botId, threadId) => {
+    const hosted = store.groupByThread(threadId)?.hosted;
+    return hosted ? teammateAsks(hosted.roomId, threadId, botId).filter((ask) => !askFromHost(ask)).map((ask) => ask.asker.id) : [];
+  },
+  switchedOff: (threadId, people) => {
+    const hosted = store.groupByThread(threadId)?.hosted;
+    const room = hosted ? roomPeople(hosted.roomId, true) : [];
+    return people.some((id) => !room.find((person) => person.id === id)?.works);
+  },
   createTask: (botId, title, activate = false) => {
     const task = store.createTask(botId, title, activate);
     const bot = store.bot(botId);
@@ -8131,7 +8146,12 @@ startupTiming.mark("boot.rooms");
 // comms bus: passed into the visibility helpers in comms-visibility.ts so
 // they can mirror messages + chips without re-deriving SSE plumbing. Same
 // shape every comms entry point uses (ask_bot, delegate_bot).
-const commsBus: CommsBus = { senderBusy: botHasActiveTurn, store, broadcast, deviceId: profileSyncSettings.deviceId, wakeSender: (botId, threadId) => paneWake.noteArrived(botId, threadId), replyUnwoken: (botId, detail) => teamSnags?.record({ event: "reply-unwoken", key: botId, bot: botId, detail }) };
+const commsBus: CommsBus = {
+  senderBusy: botHasActiveTurn, store, broadcast, deviceId: profileSyncSettings.deviceId,
+  beforePeer: (botId, threadId, resume) => paneWake.beforePeer(botId, threadId, resume),
+  wakeSender: (botId, threadId) => paneWake.noteArrived(botId, threadId),
+  replyUnwoken: (botId, detail) => teamSnags?.record({ event: "reply-unwoken", key: botId, bot: botId, detail }),
+};
 
 // approval bus: peer-approval.ts only needs to push cards and broadcast
 // them — its pending map lives in the module so the two respond endpoints
@@ -8719,7 +8739,7 @@ async function runClaimedGroupMemberTurn(
         system: roomSystem,
         hosted: true,
         ...access,
-        attended: !isUnattended(bot.id),
+        attended: bot.autoApprove || !isUnattended(bot.id),
         cwd,
         integrations,
         ...memberTurnSelection(selection, bot.leanStartup),
@@ -9514,6 +9534,7 @@ const internalRoutes = createInternalRoutes({
   answeredLine: (threadId) => roomTurnInstruction.get(threadId),
   turnText: (botId, threadId) => askTexts.last(botId, threadId),
   runDelegatedTurn,
+  ownerSearch: (botId, threadId) => searchGrants.has(`${botId} ${threadId}`),
   resolveCommsCaller: (header) => commsCallers.resolve(header),
   cfg,
   utilityParentPort,
@@ -9653,7 +9674,9 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
     settle: threadId => threadSyncGate.enabled ? syncHold.settle(threadId) : Promise.resolve(),
     schedule: threadId => { if (!threadSyncGate.enabled && threadSyncTarget(threadId)) scheduleThreadUpload(threadId); },
   },
-  writers: privateWriters, occupied: botHasActiveTurn, busyRejection,
+  writers: privateWriters, occupied: botHasActiveTurn, busyRejection, queue: chatQueue,
+  drainQueuedSends: id => continueQueuedDrainIfIdle(store, id, drainQueuedSends, botHasActiveTurn),
+  paneNote: (id, threadId, pane) => paneWake.noteArrived(id, threadId, pane),
   updating: id => providerUpdates.pending(registry.get(sharedIds.get(id) ?? id)?.driverKind ?? ""),
   retainAccount: id => registry.retainChatAccount(id),
   ...chatCards(store, approvalBus, resolveAndSendRoutine),
@@ -9661,6 +9684,8 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
   restoreAccounts: () => startupTiming.waitFor("accounts"),
   claudeAccounts: () => claudeAccounts(cfg, accounts, botAccounts, registry, rateLimitsByInstance),
   codexAccounts: () => codexAccounts(cfg, accounts, botAccounts, registry),
+  grokAccounts: () => grokAccounts(cfg, accounts, botAccounts, registry),
+  gemini: () => cfg.gemini,
   reach: engine => registry.reach(sharedIds.get(engine) ?? engine),
   pick(id, selection) {
     const bot = store.bot(id)!;
@@ -9722,13 +9747,13 @@ const t3: ReturnType<typeof import("./t3/app.mjs").createApp> | undefined =
     store, routines, limitWaits, keepGoing, usageBoard, markUnattended, clearUnattended, resumePaneWakes, workerTurns,
     replyStarted, replySettled, tool: verifyAuto.event,
     busyRejection, routineSourceThread, notify, statsTurns, usageStats,
-    accountGeneration: id => registry.get(id)?.account?.generation ?? 0,
+    instance: id => registry.get(id),
     drain({ id, threadId }, turnId, ok) {
       if (ok) drainDelegations(commsBus, approvalBus, threadId, runDelegatedTurn, id);
       else discardDelegations(commsBus, threadId, id, turnId);
       drainWaitingOn(commsBus, approvalBus, runDelegatedTurn);
+      paneWake.settled(id);
       drainQueuedSends();
-      paneWake.settled();
       drainConnectorResumes();
       drainSecretResumes();
       setTimeout(() => void routines?.tick(), 0);
@@ -9750,7 +9775,7 @@ if (t3) store.onChange(change => {
   }
   if (change.type === "message" && !change.imported && (change.message.kind === "launch" ||
       (change.message.kind === "note" && change.message.workerSessionId))) {
-    t3.launch(change.threadId, clientMessage(change.message));
+    void t3.launch(change.threadId, clientMessage(change.message));
   }
 });
 const botChatRoutes = createBotChatRoutes({
@@ -9875,19 +9900,22 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // itself never starts a turn: a busy teacher has it steered into its live
     // turn, else paneWake may start one once the teacher is idle.
     if (method === "POST" && path === "/api/mailbox") {
-      if (req.headers["x-orbit-helper"] === "1") {
-        const scope = mailboxScope(req.headers, MAILBOX_SECRET);
+      const recovery = req.headers["x-orbit-helper"] === "recovery";
+      if (recovery || req.headers["x-orbit-helper"] === "1") {
+        const scope = mailboxScope(req.headers, MAILBOX_SECRET, recovery ? helperRecoveryGrant : undefined);
         if (!scope.ok) return json(res, 401, { error: "unauthorized" });
         const body = await readMailboxBody(req);
         if (!body.ok) return json(res, body.status, { error: body.error });
-        const receipt = z.object({ run: z.string().uuid(), event: z.enum(["start", "pulse", "exit"]), code: z.number().int().optional() }).strict().safeParse(body.value);
+        const receipt = z.object({ run: z.string().uuid(), event: recovery ? z.enum(["resume", "failed", "report"]) : z.enum(["start", "pulse", "exit"]),
+          code: z.number().int().optional(), replacement: z.string().uuid().optional() }).strict().safeParse(body.value);
         if (!receipt.success) return json(res, 400, { error: "invalid receipt" });
-        const { run, event, code } = receipt.data;
+        const { run, event, code, replacement } = receipt.data;
         const origin = helperOrigin(run, scope.bot, scope.pane);
         if (origin) {
-          const ack = await guestClient.helperPost(scope.bot, origin.thread, { run, event, code, pane: origin.pane });
+          const next = replacement && helperOrigin(run, scope.bot, replacement)?.pane;
+          const ack = await guestClient.helperPost(scope.bot, origin.thread, { run, event, code, pane: origin.pane, replacement: next });
           if (!ack || !("ok" in ack)) return json(res, 503, { error: "unconfirmed receipt" });
-        } else if (!helperReceipt(scope.bot, scope.pane, run, event, code)) return json(res, 403, { error: "unknown run" });
+        } else if (!helperReceipt(scope.bot, scope.pane, run, event, code, undefined, replacement)) return json(res, 403, { error: "unknown run" });
         return json(res, 200, { ok: true });
       }
       const result = await receiveMailboxPost(req, {
@@ -9902,7 +9930,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         },
         refresh: text => refreshCodexPromo(text, usageBoard.touch),
         notify: (source, text) => phonePing(source.id, pingForMailbox(source.name || source.id, text, botNotifyIconPath(source)), { botId: source.id, threadId: source.threadId }),
-        arrived: (scope, source) => { void noteSteer.noteArrived(source.id, source.threadId, scope.pane); },
+        arrived: (scope, source) => {
+          if (!t3?.owns(source.id, { threadId: source.threadId })) void noteSteer.noteArrived(source.id, source.threadId, scope.pane);
+        },
       });
       return json(res, result.status, result.body);
     }
@@ -9916,9 +9946,10 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
     if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
         (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|active-branch|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
-          (path.endsWith("/interrupt") ? t3.writer(path.split("/")[3]!) : t3.owns(path.split("/")[3]!))))) {
+          (path.endsWith("/interrupt") ? t3.canStop(path.split("/")[3]!) : t3.owns(path.split("/")[3]!))))) {
       const owner = relay ? phone?.id
-        : bootToken(req.headers.authorization) ? "desktop" : undefined;
+        : bootToken(req.headers.authorization) ? "desktop"
+        : remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey) ? "remote" : undefined;
       return await t3.handle(req, res, url, owner);
     }
     const verifyRunId = method === "POST" ? verifyDecisionRunId(path) : null;

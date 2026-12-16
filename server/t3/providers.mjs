@@ -1,4 +1,7 @@
-import { sharedIds } from "./instance-ids.ts";
+import { randomUUID } from "node:crypto";
+import { nativeIds, sharedIds } from "./instance-ids.ts";
+import { grokShrinkEnvironment } from "./shrink.cjs";
+import { geminiChatAuth, GEMINI_KEY_SETTINGS } from "../gemini-key-mode.ts";
 import { hostCatalog, recheckProvider } from "../../lab/t3/live/host-catalog.mjs";
 import { reason } from "./reason.mjs";
 import { catalog } from "../../lab/t3/live/models.mjs";
@@ -10,12 +13,14 @@ import { NATIVE_PROMPT_BUDGET_CAP } from "../turn-context.ts";
 // and asks a question before resuming a big one, which stops a turn nobody is there to answer.
 const claudeLimits = { autoCompactWindow: String(NATIVE_PROMPT_BUDGET_CAP + 33_000), idleCompaction: "off" };
 
-export const providerId = row => row.id === "claude" ? "claudeAgent" : row.id;
+export const providerId = row => nativeIds.get(row.id) ?? row.id;
+const selected = (engine, group, row) => engine === "claudeAgent" || row.id === group.main;
 
-export function signedOutSelection(instanceId, { claudeAccounts, codexAccounts }) {
-  const group = instanceId === "codex" ? codexAccounts?.()
-    : instanceId === "claudeAgent" || instanceId === "claude" ? claudeAccounts?.() : undefined;
-  return group && !group.accounts.some(row => row.ready && (instanceId !== "codex" || row.id === group.main));
+export function signedOutSelection(instanceId, { claudeAccounts, codexAccounts, grokAccounts }) {
+  const engine = nativeIds.get(instanceId) ?? instanceId;
+  const group = engine === "codex" ? codexAccounts?.() : engine === "grokAgent" ? grokAccounts?.()
+    : engine === "claudeAgent" ? claudeAccounts?.() : undefined;
+  return group && !group.accounts.some(row => row.ready && selected(engine, group, row));
 }
 
 function ordered({ accounts, main, order = [] }) {
@@ -24,7 +29,8 @@ function ordered({ accounts, main, order = [] }) {
 }
 
 function signedOut(instanceId) {
-  return { instanceId, driverKind: instanceId, displayName: instanceId === "codex" ? "Codex" : "Claude",
+  const names = { codex: "Codex", grokAgent: "Grok", claudeAgent: "Claude", gemini: "Gemini" };
+  return { instanceId, driverKind: instanceId, displayName: names[instanceId],
     snapshot: { state: "unavailable", authenticated: false }, capabilities: {}, models: { default: "", options: [] } };
 }
 
@@ -64,7 +70,7 @@ export async function ensureListed(host, engine) {
   if (!host.recheck) return;
   try {
     await host.reach?.(engine);
-    if (listed()) return;
+    if (listed() && !host.changed?.(engine)) return;
     await host.refresh();
     if (!listed()) await host.recheck(engine);
   } catch (error) {
@@ -75,18 +81,49 @@ export async function ensureListed(host, engine) {
 // How the engine words a check that is still running. One that ended without an answer says "Timed out while checking ...".
 const stillChecking = /^checking\b|not been checked/i;
 
-export function providerSettings(base, save, claude, codex, retainAccount) {
+export function providerSettings(base, save, claude, codex, retainAccount, { grokAccounts, gemini } = {}) {
   const using = new Map();
+  const local = new WeakMap();
   let settings, snapshot, pending;
-  const groups = () => ({ claudeAgent: claude(), ...(codex && { codex: codex() }) });
+  let keyId = "geminiKey", previousKey;
+  function geminiAccount() {
+    const cfg = gemini();
+    const useKey = geminiChatAuth({ gemini: cfg }) === "key";
+    const key = useKey ? cfg?.apiKey?.trim() : undefined;
+    if (key && previousKey && key !== previousKey) keyId = "geminiKey_" + randomUUID();
+    if (key) previousKey = key;
+    const main = useKey ? keyId : "gemini";
+    return { main, accounts: [{ id: main, ready: !useKey || Boolean(key), key }] };
+  }
+  const groups = () => ({
+    claudeAgent: claude(), ...(codex && { codex: codex() }),
+    ...(grokAccounts && { grokAgent: grokAccounts() }), ...(gemini && { gemini: geminiAccount() }),
+  });
 
-  function configure() {
-    const next = { ...base };
+  function configure(connected) {
+    const next = typeof base === "function" ? base() : { ...base };
     for (const [driver, group] of Object.entries(groups())) {
-      next[driver] = { ...base[driver], enabled: false };
+      const template = next[driver];
+      if ((driver === "grokAgent" || driver === "gemini") && !template) continue;
+      next[driver] = { ...template, enabled: false };
       for (const account of group.accounts) {
         const id = providerId(account);
-        if (!account.ready || (id !== driver && !account.home)) continue;
+        if (!account.ready || (id !== driver && !account.home && !account.key)) continue;
+        if (driver === "gemini") {
+          // Publish a key launch only once the private pipe to the preload is open.
+          if (account.key && !connected) continue;
+          next[id] = account.key ? { ...template,
+            config: { ...template.config, commandArgs: [...template.config.commandArgs, "--settings", JSON.stringify(GEMINI_KEY_SETTINGS)] },
+            environment: [...template.environment, { name: "WINK_GEMINI_KEY_ID", value: id, sensitive: false }],
+          } : template;
+          local.set(next[id], { driver, key: account.key });
+          continue;
+        }
+        if (driver === "grokAgent") {
+          next[id] = { ...template, environment: grokShrinkEnvironment(account.home) };
+          local.set(next[id], { driver, home: account.home });
+          continue;
+        }
         next[id] = { driver, enabled: true, config: {
           ...(driver === "codex" ? { setupMode: "existing" } : claudeLimits),
           ...(account.home && { homePath: account.home }),
@@ -97,13 +134,19 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
     // accepted turn settles, but exclude it from new routes immediately.
     for (const id of using.keys()) next[id] = settings[id];
     if (JSON.stringify(next) === JSON.stringify(settings)) return;
-    save(next);
+    const keys = {};
+    for (const [id, entry] of Object.entries(next)) {
+      const key = local.get(entry)?.key;
+      if (key) keys[id] = { key, path: entry.config.commandPath };
+    }
+    const saved = save(next, keys);
+    if (saved?.then) return saved.then(() => { settings = next; });
     settings = next;
   }
 
   const releases = new Set();
   function retain(id) {
-    const drop = retainAccount?.(sharedIds.get(id) ?? id);
+    const drop = retainAccount?.(local.get(settings[id])?.driver === "gemini" ? "antigravity" : sharedIds.get(id) ?? id);
     using.set(id, (using.get(id) ?? 0) + 1);
     const release = () => {
       if (!releases.delete(release)) return;
@@ -119,20 +162,23 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
   function candidates(group, engine, model, effort) {
     return ordered(group).filter(row => {
       const id = providerId(row);
-      return (engine !== "codex" || row.id === group.main) &&
-        settings[id]?.config.homePath === (row.home || undefined) &&
+      const home = local.get(settings[id])?.home ?? settings[id]?.config?.homePath;
+      return selected(engine, group, row) &&
+        home === (row.home || undefined) &&
         snapshot?.native.some(p => p.instanceId === id && p.driverKind === engine && (!model ||
           p.models.options.some(m => m.id === model && (!effort || m.effortLevels?.includes(effort)))));
     });
   }
 
   function route({ engine, model, effort }) {
+    const driver = local.get(settings[engine])?.driver ?? engine;
     const accounts = groups();
-    if (!Object.hasOwn(accounts, engine)) return engine;
-    const available = candidates(accounts[engine], engine, model, effort);
+    if (!Object.hasOwn(accounts, driver)) return engine;
+    const group = driver === engine ? accounts[driver] : { ...accounts[driver], main: engine };
+    const available = candidates(group, driver, model, effort);
     const account = available.find(row => !exhaustedWindow(row.windows)) ?? available[0];
     if (!account) {
-      const ready = accounts[engine].accounts.some(row => (row.ready || row.unanswered) && (engine !== "codex" || row.id === accounts[engine].main));
+      const ready = group.accounts.some(row => (row.ready || row.unanswered) && selected(driver, group, row));
       throw new Refusal(409, ready ? "This account or model is unavailable right now. Try again."
         : "Sign in again in Settings > Connections");
     }
@@ -142,8 +188,7 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
   function screenInstance(engine) {
     const group = groups()[engine];
     if (!group) return settings[engine]?.enabled ? engine : undefined;
-    const available = ordered(group).filter(row => settings[providerId(row)]?.enabled &&
-      (engine !== "codex" || row.id === group.main));
+    const available = ordered(group).filter(row => settings[providerId(row)]?.enabled && selected(engine, group, row));
     const account = available.find(row => !exhaustedWindow(row.windows)) ?? available[0];
     return account && providerId(account);
   }
@@ -151,15 +196,19 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
   function read(config) {
     const providers = config.providers.filter(p => settings[p.instanceId]?.enabled && p.enabled);
     for (const [id, entry] of Object.entries(settings)) {
-      if (entry.enabled && (entry.driver === "claudeAgent" || codex && entry.driver === "codex") &&
+      if (entry.enabled && (entry.driver === "claudeAgent" || codex && entry.driver === "codex" || entry.driver === "acpRegistry") &&
           !providers.some(p => p.instanceId === id && p.driver === entry.driver)) return {};
     }
     if (providers.some(p => p.auth?.status === "unknown" && stillChecking.test(p.message))) return {};
-    return { instances: { config, providers, native: catalog({ ...config, providers }) } };
+    const rows = providers.map(p => {
+      const account = local.get(settings[p.instanceId]);
+      return account ? { ...p, driver: account.driver } : p;
+    });
+    return { instances: { config, providers: rows, native: catalog({ ...config, providers: rows }) } };
   }
 
   function picker(accounts) {
-    const { config, providers } = snapshot;
+    const { providers } = snapshot;
     const visible = providers.filter(p => !Object.hasOwn(accounts, p.driver));
     for (const [driver, group] of Object.entries(accounts)) {
       const chosen = candidates(group, driver)[0];
@@ -167,27 +216,37 @@ export function providerSettings(base, save, claude, codex, retainAccount) {
       const provider = providers.find(p => p.instanceId === providerId(chosen));
       visible.push({ ...provider, instanceId: driver });
     }
-    return catalog({ ...config, providers: visible });
+    return visible;
   }
 
-  configure();
+  configure(false);
   return server => {
     const checks = new Map();
+    let loaded;
     void server.closed?.then(() => { for (const release of releases) release(); });
     async function load() {
-      configure();
+      await configure(true);
       snapshot = await hostCatalog(server, read);
       const accounts = groups();
+      loaded = { grokAgent: accounts.grokAgent?.main, gemini: accounts.gemini?.main };
       api.providers = snapshot.native;
       api.modes = new Map(snapshot.providers.map(p => [p.instanceId, p.supportedRuntimeModes]));
-      api.instances = picker(accounts);
-      api.display = [...api.instances];
+      const visible = picker(accounts);
+      // A saved bot can name a login directly. The picker still shows one Grok entry.
+      const explicit = new Set(accounts.grokAgent?.accounts.filter(row => row.ready && row.id !== "grok").map(row => row.id));
+      const pinned = snapshot.providers.filter(p => p.driver === "grokAgent" && explicit.has(p.instanceId));
+      api.instances = catalog({ ...snapshot.config, providers: [...visible, ...pinned] });
+      api.display = api.instances.filter(p => !explicit.has(p.instanceId));
       for (const engine of Object.keys(accounts)) {
         if (!api.instances.some(p => p.instanceId === engine)) api.display.push(signedOut(engine));
       }
     }
     const api = {
       route, retain, screenInstance, instances: [], providers: [],
+      changed(engine) {
+        const group = engine === "gemini" ? gemini && geminiAccount() : engine === "grokAgent" && grokAccounts?.();
+        return group && (group.main !== loaded?.[engine] || !screenInstance(engine));
+      },
       refresh() {
         const job = (pending ?? Promise.resolve()).then(load);
         pending = job.catch(() => {});

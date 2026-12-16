@@ -13,7 +13,7 @@ export async function sendWindow(frame: HTMLIFrameElement, id: string, text: str
     throw new Error("Chat changed");
   }
   const threadId = decodeURIComponent(thread);
-  const socket = new view.WebSocket(view.location.origin.replace(/^http/, "ws") + "/ws?orchestrationProtocol=2");
+  const socket = Object.assign(new view.WebSocket(view.location.origin.replace(/^http/, "ws") + "/ws?orchestrationProtocol=2"), { page: false });
   const timer = setTimeout(() => socket.close(), 30000);
   const failed = new Error("Chat unavailable");
   const image = { type: "image", name: file.name, mimeType: file.type, sizeBytes: file.size };
@@ -45,6 +45,8 @@ export async function sendWindow(frame: HTMLIFrameElement, id: string, text: str
     if (!/^[\w-]+$/.test(attachmentId) || relativeUrl !== "/api/attachments/upload/" + attachmentId) throw failed;
     const upload = await view.fetch(relativeUrl, { method: "POST", body: file, redirect: "error", signal: AbortSignal.timeout(20000) });
     if (!upload.ok || frame.inert || frame.contentDocument?.defaultView !== view) throw failed;
+    view.document.dispatchEvent(new Event("wink:jump"));
+    view.document.winkLatest?.();
     await call(message(attachmentId));
   } finally {
     clearTimeout(timer);

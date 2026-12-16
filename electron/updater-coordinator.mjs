@@ -259,15 +259,18 @@ export function createUpdaterCoordinator(updater, setState, {
       // Windows NSIS (and any before-quit preventDefault cleanup) must run
       // *before* quitAndInstall spawns the installer. The app quit path
       // calls quitAndInstall only after that cleanup settles.
-      if (typeof quitForInstall === "function") quitForInstall();
-      else updater.quitAndInstall(true, true);
+      if (typeof quitForInstall === "function") return quitForInstall();
+      updater.quitAndInstall(true, true);
     } catch (error) {
       routeError(true, error);
       return;
     }
-    // quitAndInstall is void. If neither a quit nor an updater error arrives,
-    // recover the UI instead of spinning for the lifetime of the process.
-    if (installOperation === operation) {
+    watchInstall(operation);
+  }
+
+  // Time the installer, never the user's answer to a close prompt.
+  function watchInstall(operation = installOperation) {
+    if (operation && installOperation === operation) {
       operation.timer = setTimeout(() => {
         if (installOperation !== operation) return;
         installOperation = null;
@@ -277,5 +280,5 @@ export function createUpdaterCoordinator(updater, setState, {
     }
   }
 
-  return { check, download, install, keep, reset };
+  return { check, download, install, keep, reset, watchInstall };
 }

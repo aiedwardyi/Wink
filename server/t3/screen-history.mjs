@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { setImmediate as yieldToServer } from "node:timers/promises";
 import { transcriptCard } from "../../shared/chat-cards.ts";
 import { visibleText } from "../../shared/chat-text.ts";
+import { peerMessage, peerRow, savedExchanges } from "../../shared/peer-message.ts";
 import { savedLinks } from "./screen-rows.mjs";
 import { savedMessage } from "./screen-media.ts";
-import { messageText, pictureMarkdown } from "./screen-talk.mjs";
+import { botCalls, messageText, pictureMarkdown } from "./screen-talk.mjs";
 import { nativeMessageId } from "./screen-turns.mjs";
 
 const fold = text => text.toLowerCase().replace(/\s+/g, " ").replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/ς/g, "σ");
@@ -142,14 +143,15 @@ function findSaved(rows, input, threadId, saved, query) {
 }
 
 export function visibleEntry(row) {
-  if (row.kind !== "text" && row.kind !== "screen") return transcriptCard(row);
-  return row.kind === "screen" ? row.shown === true && row.role === "bot" && !!pictureMarkdown(row.image, row.text)
-    : row.kind === "text" && !!row.text && !!visibleText(row.text) && !row.summarized && !row.quick && !row.roomEcho &&
-      (row.role === "bot" || row.role === "user");
+  if (row.kind === "screen") return row.shown === true && row.role === "bot" && !!pictureMarkdown(row.image, row.text);
+  if (row.kind !== "text") return peerRow(row) || transcriptCard(row);
+  // A message handed to the queue returns as its own line when its turn comes.
+  return !!row.text && !!visibleText(row.text) && !row.summarized && !row.roomEcho && !(row.quick && row.queueId) &&
+    (row.role === "bot" || row.role === "user");
 }
 
 // Only opaque cursors from this screen can page back through the shared store.
-export function screenHistory(threadId, rows, path = rows, older, linkOlder, liveItems, linkCard) {
+export function screenHistory(threadId, rows, path = rows, older, linkOlder, liveItems, linkCard, linkPeer) {
   // A synced reply belongs after the preceding local message on the active
   // branch. Clocks on two PCs need not agree. Keep the original prefix paged.
   const saved = new Set(rows.map(row => row.id));
@@ -157,13 +159,33 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
   const cards = new Map();
   const before = new Map(), after = new Map();
   let anchor, tail = [], indexed = 0;
+  // The engine's own call shows what it sent and the answer it waited for. Its
+  // item leaves that answer out, so it is the one saved before the call ended.
+  function ownRows() {
+    const own = new Set(), rows = path.filter(peerRow);
+    for (const { bot, message, answered, at, until } of botCalls(liveItems?.() ?? [])) {
+      const open = row => !own.has(row) && row.at <= until && row.comm.withBotId?.startsWith(bot);
+      // The saved row can land just before the engine notes the call.
+      const question = rows.find(row => row.comm.peer === "message" && open(row) && at <= row.at + 60_000 &&
+        (message ?? row.text.trim()) === row.text.trim());
+      if (!question) continue;
+      own.add(question);
+      // A question with a task id got its answer after the call.
+      const answer = answered && !question.comm.taskId &&
+        rows.find(row => row.comm.peer === "reply" && open(row) && row.at >= question.at);
+      if (answer) own.add(answer);
+    }
+    return own;
+  }
   // Local turns append to this path until a sync selects a new one.
   function indexRows() {
+    let own;
     for (; indexed < path.length; indexed++) {
       const row = path[indexed];
       if (!visibleEntry(row)) continue;
       // A picture the new chat already shows is a live row. Weaving it again would show it twice.
       if (row.kind === "screen" && !saved.has(row.id)) continue;
+      if (peerRow(row) && (own ??= ownRows()).has(row)) continue;
       // A local receipt has no engine item. Keep it on the same path as a synced one.
       if (row.kind !== "text" && row.kind !== "screen") saved.add(row.id);
       else searchable.push(row);
@@ -185,7 +207,7 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
       }
     }
   }
-  if (saved.size || path.some(transcriptCard)) indexRows();
+  if (saved.size || path.some(row => peerRow(row) || transcriptCard(row))) indexRows();
   // Keep cursors relative to the newest saved entry. Fetching an older page or
   // searching must not move an outstanding cursor, even on another device.
   const endPosition = older?.end;
@@ -233,14 +255,22 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
   }
   function render(rows, first = 0, positions) {
     const messages = [];
-    const items = rows.map((row, index) => {
+    const { replies, joined } = savedExchanges(rows);
+    const items = rows.flatMap((row, index) => {
+      if (joined.has(row)) return [];
       const position = positions?.[index] ?? first + index;
       const at = new Date(row.at).toISOString();
       const id = "saved-" + row.id;
       const user = row.role === "user";
       const runId = "saved-run-" + row.id;
-      if (row.kind === "screen") {
-        const sentMessage = pictureMarkdown(row.image, row.text);
+      if (row.kind === "screen" || peerRow(row)) {
+        let sentMessage;
+        if (row.kind === "screen") sentMessage = pictureMarkdown(row.image, row.text);
+        else {
+          const alone = row.comm.peer === "reply", reply = replies.get(row);
+          sentMessage = peerMessage(row.comm.withName, alone ? "" : row.text, (alone ? row : reply)?.text).markdown;
+          linkPeer?.(id, { id: row.id, peer: true, reply: reply?.id });
+        }
         const item = { threadId, id, messageId: id, runId, nodeId: null, ordinal: position, status: "completed",
           title: null, startedAt: at, completedAt: at, updatedAt: at, attachments: [], input: {},
           providerThreadId: null, providerTurnId: null, nativeItemRef: null, parentItemId: null,

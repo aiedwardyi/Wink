@@ -82,12 +82,14 @@ test("A33 a corked burst keeps each turn's own instructions and its order", asyn
   }
 });
 
-test("A33 missing context never sends an opaque reference to the provider", async () => {
-  const pipe = harness(() => null);
-  const error = await pipe.write({ method: "turn/start", text: "[wink:" + randomUUID() + "]\nqueued" });
-  assert.deepEqual(pipe.output, []);
-  assert.ok(error);
-});
+for (const missing of [null, false]) for (const turn of [{ method: "turn/start" }, { type: "user" }]) {
+  test("A33 missing context " + missing + " never sends an opaque reference to the provider, " + JSON.stringify(turn), async () => {
+    const pipe = harness(() => missing);
+    const error = await pipe.write({ ...turn, text: "[wink:" + randomUUID() + "]\nqueued" });
+    assert.deepEqual(pipe.output, []);
+    assert.ok(error);
+  });
+}
 
 test("A33 a durable binding rechecks persona, memory, project and quote after restart", () => {
   mkdirSync(scratch, { recursive: true });

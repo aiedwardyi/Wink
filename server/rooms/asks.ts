@@ -291,7 +291,7 @@ export function askAllowsRequest(id: string): boolean {
 export const ASK_DENY_NOTE =
   "Wink: only the host could answer this step, and a teammate's request can't wait for them. Skip it and say so in your reply.";
 
-const teammateAsks = (roomId: string, threadId: string, botId: string) =>
+export const teammateAsks = (roomId: string, threadId: string, botId: string) =>
   roomAsks(roomId, ["running", "stopping"]).filter((ask) => ask.asker.kind === "person" && ask.threadId === threadId && ask.botId === botId);
 
 /** A teammate's request is this bot's live turn on the thread. */

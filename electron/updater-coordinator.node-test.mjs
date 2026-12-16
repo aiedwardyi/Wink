@@ -215,6 +215,17 @@ test("Cancel on a held install quit goes back to the downloaded update, and a re
   assert.equal(getState().status, "installing");
 });
 
+test("the stalled install check starts when cleanup hands off to the installer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { coordinator, getState } = harness({ quitForInstall: () => {} });
+  await coordinator.install();
+  t.mock.timers.tick(180_000);
+  assert.equal(getState().status, "installing");
+  coordinator.watchInstall();
+  t.mock.timers.tick(180_000);
+  assert.equal(getState().status, "error");
+});
+
 test("keep with no install under way changes nothing", () => {
   const { updater, coordinator, states } = harness();
   updater.emit("update-downloaded", { version: "2.0.0" });

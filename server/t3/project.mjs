@@ -229,6 +229,9 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
       if (current().cwd !== cwd) throw new Refusal(409, "Chat changed");
       return transfer;
     },
+    refreshContext() {
+      if (transfer) transfer = handoff(snapshot().messages, store.binding()?.branch);
+    },
     transferred(previous) { if (transfer === previous) transfer = ""; },
     refreshRights(instanceId) {
       screenEngine = instanceId ?? screenEngine;

@@ -177,6 +177,52 @@ describe("message-db", () => {
     expect(read("damaged-leaf", {}, "edited")).toEqual({ leaf: "root", edited: undefined, parent: "root" });
   });
 
+  it("breaks a parent loop left by a skipped message in an old chat", () => {
+    const messages = [msg("a", "one", { parentId: "b" }), { ...msg("b", "", { parentId: "a" }), text: {} }, msg("c", "two", { parentId: "a" })];
+    writeFileSync(legacy("mixed"), JSON.stringify({ messages, activeLeafId: "c" }));
+    const rows = readThread("mixed", legacy("mixed")).messages;
+    expect(rows.map(m => [m.id, m.parentId])).toEqual([["a", null], ["c", "a"]]);
+    closeMessageDb();
+    expect(new Store(selection).activePath("mixed").map(m => m.text)).toEqual(["one", "two"]);
+  });
+
+  it("breaks parent loops on every old branch while keeping the selected path", () => {
+    const messages = [
+      msg("a", "one", { parentId: "b" }), msg("b", "two", { parentId: "a" }),
+      msg("c", "other", { parentId: "d" }), msg("d", "last", { parentId: "c" }),
+    ];
+    writeFileSync(legacy("loops"), JSON.stringify({ messages, activeLeafId: "b" }));
+    const rows = readThread("loops", legacy("loops")).messages;
+    expect(rows.map(m => m.parentId)).toEqual([null, "a", null, "c"]);
+    closeMessageDb();
+    const store = new Store(selection);
+    expect(store.activePath("loops").map(m => m.text)).toEqual(["one", "two"]);
+    expect(store.branchPath("loops", "c").map(m => m.text)).toEqual(["other", "last"]);
+  });
+
+  it("stops at a repeated parent in an already stored chat", () => {
+    replaceThread("cycle", [msg("a", "one", { parentId: "b" }), msg("b", "two", { parentId: "a" }), msg("other", "other")], "b");
+    const store = new Store(selection);
+    // Fail a runaway walk before it can fill the test process.
+    let reads = 0;
+    Object.defineProperty(store.messagesFor("cycle")[0], "parentId", { get() {
+      if (++reads > 2) throw new Error("repeated parent");
+      return "b";
+    } });
+    expect(store.activePath("cycle").map(m => m.text)).toEqual(["one", "two"]);
+  });
+
+  it("keeps a readable first message without a kind after reopening an old chat", () => {
+    const messages = [
+      { id: "r", role: "user", text: "first", parentId: null, at: 1 },
+      msg("a", "one", { parentId: "r" }), msg("b", "two", { parentId: "a" }),
+    ];
+    writeFileSync(legacy("words"), JSON.stringify({ messages, activeLeafId: "b" }));
+    expect(readThread("words", legacy("words")).messages[0]).toMatchObject({ id: "r", kind: "text", text: "first" });
+    closeMessageDb();
+    expect(new Store(selection).activePath("words").map(m => m.text)).toEqual(["first", "one", "two"]);
+  });
+
   it("migrates known legacy transcripts at Store startup so search sees unopened tasks", () => {
     const initial = new Store(selection);
     const bot = initial.createBot({}, { seedMessages: false });

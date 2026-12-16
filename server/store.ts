@@ -68,6 +68,7 @@ import type { RoutineRunCardData } from "../shared/routine-run.ts";
 import type { CallPrefs } from "../shared/live-call.ts";
 import type { VerifyCardData } from "../shared/live-verify.ts";
 import { readContextCompaction, type ContextCompactionV1 } from "../shared/context-compaction.ts";
+import { waitingNoteIds } from "./context-compaction.ts";
 
 export type MausColor =
   | "green"
@@ -812,8 +813,16 @@ function walkPath(messages: readonly Message[], leafId: string | null): Message[
       while (index >= 0 && messages[index]!.id !== id) index--;
       if (index >= 0) row = messages[(at = index)];
     }
-    row ??= (byId ??= new Map(messages.map((m) => [m.id, m]))).get(id);
-    if (!row) break;
+    if (!row) {
+      // Only an out-of-order parent can revisit a row. Keep just the unvisited ids in the fallback map.
+      if (!byId) {
+        byId = new Map(messages.map(m => [m.id, m]));
+        for (const visited of path) byId.delete(visited.id);
+      }
+      row = byId.get(id);
+      if (!row) break;
+      byId.delete(id);
+    }
     path.push(row);
     if (workerEvent(row)) events.push(row);
     id = row.parentId ?? null;
@@ -2346,6 +2355,12 @@ export class Store {
   markPaneNotesDelivered(botId: string, threadId: string, noteId: string | undefined, accepted: readonly string[] = []) {
     const task = this.taskByThread(botId, threadId);
     if (!task) return;
+    if (accepted.length && noteId) {
+      // The mark also passes earlier notes this delivery left out. Past it only held notes still reach the bot.
+      const path = this.activePath(threadId);
+      const later = new Set(path.slice(path.findLastIndex((row) => row.id === noteId) + 1).map((row) => row.id));
+      this.holdPaneNotes(botId, threadId, waitingNoteIds(path, later, task.paneNotesDeliveredId ?? undefined, task.paneNotesPendingIds));
+    }
     let next = noteId ?? task.paneNotesDeliveredId ?? null;
     if (accepted.length && task.paneNotesPendingIds) {
       const sent = new Set(accepted);

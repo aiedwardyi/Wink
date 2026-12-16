@@ -163,10 +163,15 @@ export function usePhoneSwipe(
       offset = dragOffset(dx, id !== null);
       if (!frame) frame = requestAnimationFrame(paint);
     };
-    const onStart = (e: TouchEvent) => {
+    // The frame moves under the finger, so its clientX would subtract the drag a second time.
+    const fingerX = (e: TouchEvent, touch: Touch) => e.currentTarget === el ? touch.clientX : touch.screenX;
+    const onStart = function (this: HTMLElement, e: TouchEvent) {
       const touch = e.touches[0];
+      const view = this.ownerDocument.defaultView!;
+      if (this !== el && (!(e.target instanceof view.Element) || !e.target.closest(".messages-timeline-scroll") ||
+          e.target.closest('button, a, [role="button"], [data-select-mode]'))) return;
       const bubble = e.target instanceof Element && e.target.closest("[data-bubble-swipe]");
-      if (e.touches.length !== 1 || !touch || !isPhone() || bubble || swipeBlocked(e.target, touch.clientX)) {
+      if (e.touches.length !== 1 || !touch || !isPhone() || bubble || swipeBlocked(e.target, touch.clientX, view)) {
         clear();
         return;
       }
@@ -181,8 +186,8 @@ export function usePhoneSwipe(
       stages().forEach((stage) => stage?.getAnimations?.().forEach((animation) => animation.cancel()));
       const ids = latest.current.order();
       const canMove = neighborId(ids, latest.current.botId ?? "", caught < 0 ? 1 : -1) !== null;
-      startX = touch.clientX;
-      drag = { x: touch.clientX - caught * (canMove ? 1 : 3), y: touch.clientY, lastX: touch.clientX, lastT: e.timeStamp, velocity: 0, axis: null, ids };
+      startX = fingerX(e, touch);
+      drag = { x: startX - caught * (canMove ? 1 : 3), y: touch.clientY, lastX: startX, lastT: e.timeStamp, velocity: 0, axis: null, ids };
     };
     const onMove = (e: TouchEvent) => {
       const touch = e.touches[0];
@@ -191,9 +196,10 @@ export function usePhoneSwipe(
         finish(false);
         return;
       }
-      const dx = touch.clientX - drag.x;
+      const x = fingerX(e, touch);
+      const dx = x - drag.x;
       const horizontal = drag.axis === "x";
-      drag.axis ??= lockAxis(touch.clientX - startX, touch.clientY - drag.y);
+      drag.axis ??= lockAxis(x - startX, touch.clientY - drag.y);
       if (drag.axis !== "x") {
         if (drag.axis === "y") {
           drag = null;
@@ -204,8 +210,8 @@ export function usePhoneSwipe(
       }
       if (e.cancelable) e.preventDefault();
       const dt = e.timeStamp - drag.lastT;
-      if (dt > 0) drag.velocity = (touch.clientX - drag.lastX) / dt;
-      drag.lastX = touch.clientX;
+      if (dt > 0) drag.velocity = (x - drag.lastX) / dt;
+      drag.lastX = x;
       drag.lastT = e.timeStamp;
       preview(dx);
       if (horizontal) return;
@@ -254,12 +260,25 @@ export function usePhoneSwipe(
       move("");
       go(target);
     };
-    const onEnd = () => finish(true);
+    const onEnd = (e: TouchEvent) => finish(!e.defaultPrevented);
     const onCancel = () => finish(false);
-    el.addEventListener("touchstart", onStart, { passive: true });
-    el.addEventListener("touchmove", onMove, { passive: false });
-    el.addEventListener("touchend", onEnd);
-    el.addEventListener("touchcancel", onCancel);
+    // Touches inside the chat page never bubble to the stage.
+    const controller = new AbortController();
+    const { signal } = controller;
+    const listen = (node: HTMLElement) => {
+      node.addEventListener("touchstart", onStart, { passive: true, signal });
+      node.addEventListener("touchmove", onMove, { passive: false, signal });
+      node.addEventListener("touchend", onEnd, { signal });
+      node.addEventListener("touchcancel", onCancel, { signal });
+    };
+    const listenToChat = (frame: EventTarget | null) => {
+      if (frame instanceof HTMLIFrameElement && frame.hasAttribute("data-t3-screen") && frame.contentDocument) {
+        listen(frame.contentDocument.documentElement);
+      }
+    };
+    listen(el);
+    el.querySelectorAll("iframe[data-t3-screen]").forEach(listenToChat);
+    el.addEventListener("load", e => listenToChat(e.target), { capture: true, signal });
     const media = window.matchMedia?.(PHONE_QUERY);
     const onResize = () => {
       if (!isPhone() || (drag || animations.length || frame) && (el.clientWidth || window.innerWidth) !== width) clear();
@@ -267,10 +286,7 @@ export function usePhoneSwipe(
     media?.addEventListener?.("change", onResize);
     window.addEventListener("resize", onResize);
     return () => {
-      el.removeEventListener("touchstart", onStart);
-      el.removeEventListener("touchmove", onMove);
-      el.removeEventListener("touchend", onEnd);
-      el.removeEventListener("touchcancel", onCancel);
+      controller.abort();
       media?.removeEventListener?.("change", onResize);
       window.removeEventListener("resize", onResize);
       clear();

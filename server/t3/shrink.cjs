@@ -9,8 +9,9 @@ function variable(name, value) {
   return { name, value: String(value), sensitive: false };
 }
 
-function grokShrinkEnvironment() {
+function grokShrinkEnvironment(home) {
   return [
+    ...(home ? [variable("GROK_HOME", home)] : []),
     variable("GROK_DEBUG_CONTEXT_WINDOW", GROK_WINDOW),
     variable("GROK_AUTO_COMPACT_THRESHOLD_PERCENT", (CAP / GROK_WINDOW) * 100),
   ];

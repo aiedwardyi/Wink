@@ -3232,6 +3232,29 @@ test("a worker busy again after its report stalls after two idle minutes", async
   assert.deepEqual(f.children[0].writes, ["codex go\r"]);
 });
 
+for (const sender of ["bot", "person"]) test(`a busy repaint after DONE stays quiet until new work from the ${sender}`, async t => {
+  const f = stallFixture();
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "W", command: "codex go" });
+  const repaint = text => f.children[0].data("\x1b[2J\x1b[H" + text + "\r\n");
+  repaint("• Working (1s • esc to interrupt)");
+  await f.settle();
+  f.host.attendBot("bot-1", pane.sessionId, "report", "DONE CHECK branch=work sha=123 dirty=0\nPlain: Checked.");
+  await f.advance(60_000);
+  repaint("• Working (61s • esc to interrupt)");
+  repaint("Done");
+  await f.settle();
+  await f.advance(14 * 60_000);
+  assert.deepEqual(f.notes, []);
+  if (sender === "bot") await f.host.sendBot("bot-1", { ...pane, text: "next task\r" });
+  else f.host.write(f.event, pane.sessionId, "next task\r");
+  repaint("Which branch should I use?");
+  await f.settle();
+  await f.advance(121_000);
+  assert.equal(f.notes.length, 1);
+  assert.match(f.notes[0].text, /^STALLED: /);
+});
+
 test("a worker idle after its final report stays quiet", async (t) => {
   const f = stallFixture();
   t.after(() => f.host.dispose());

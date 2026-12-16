@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store, type Message } from "../store.ts";
-import { asksWork, closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
+import { askRequests, asksWork, closeAsksDb, configureRoomAsks, roomAsks, startAsk, type HostedGroup, type RoomAskDeps } from "./asks.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, setPersonWorks, type RoomPerson } from "./db.ts";
 import { copyRoomFile } from "./files.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
@@ -224,6 +224,24 @@ describe("teamBotSend", () => {
     const reply = teamBotSend(group, people.sora, star, "@Wink check the totals", request.id, undefined, [], true);
     expect.soft(reply.requestIds).toEqual([]);
     expect(asksWork(asks())).toBe(false);
+  });
+
+  it("judges a hand-off from a teammate's bot by its owner's own switch, even on the host's request", () => {
+    const request = appendRoomEntry(group.hosted.roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@스타줌 have Wink check the totals" });
+    teamBotSend(group, people.sora, star, "@Wink check the totals", request.id, undefined, [], false);
+    expect(asksWork(asks())).toBe(false);
+    expect(startAsk(asks()[0]!.id, [], false)).toBe(false);
+  });
+
+  it("lets a switched-on teammate's bot hand off the host's request as before", () => {
+    setPersonWorks(group.hosted.roomId, people.sora.id, true);
+    store.patchBot(wink, { autoApprove: true });
+    const request = appendRoomEntry(group.hosted.roomId, { author: { kind: "host", id: "host", name: "Edward" }, text: "@스타줌 have Wink check the totals" });
+    const handoff = teamBotSend(group, people.sora, star, "@Wink check the totals", request.id, undefined, [], false);
+    const [ask] = asks();
+    expect(asksWork([ask!])).toBe(true);
+    expect(startAsk(ask!.id, [], false)).toBe(true);
+    expect(askRequests(ask!)).toEqual([handoff.id]);
   });
 
   it("asks as its owner and as every person its request came from", () => {

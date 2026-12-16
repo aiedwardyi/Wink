@@ -46,6 +46,9 @@ test("a timeline jump shows the same saved cards and pictures as scrolling", asy
     { kind: "connector", connector: { status: "connected", dismissed: true } },
     { kind: "secret", secret: { dismissed: true } },
     { summarized: true },
+    { kind: "activity", tool: { name: "Message to Career" }, comm: { groupId: "pair", withBotId: "b2", withName: "Career", withColor: "", peer: "message" } },
+    { kind: "activity", tool: { name: "Message from Pokkey" }, comm: { groupId: "pair", withBotId: "b3", withName: "Pokkey", withColor: "", peer: "from" } },
+    { role: "user", quick: { state: "asked" } },
   ];
   entries.forEach((entry, i) => Object.assign(rows[6001 + i], entry));
   replaceThread(threadId, rows, "p6099");
@@ -57,10 +60,10 @@ test("a timeline jump shows the same saved cards and pictures as scrolling", asy
   saved.prepend(frame);
   const page = async query => {
     const result = await saved.page(new URLSearchParams({ cursor: frame.historyCursor, ...query }));
-    return result.items.map(({ item }) => item.messageId).filter(id => id >= "saved-p6000" && id <= "saved-p6018");
+    return result.items.map(({ item }) => item.messageId).filter(id => id >= "saved-p6000" && id <= "saved-p6021");
   };
   const scrolled = await page({});
-  assert.deepEqual(scrolled, [6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6018].map(i => "saved-p" + i));
+  assert.deepEqual(scrolled, [6000, 6001, 6002, 6003, 6004, 6005, 6006, 6007, 6008, 6009, 6018, 6020, 6021].map(i => "saved-p" + i));
   const jump = async () => assert.deepEqual(await page({ throughEntryId: "saved-p6000" }), scrolled);
   await t.test("before the timeline arrives", jump);
   assert.ok(await coldTimeline(store, threadId, false));
@@ -73,6 +76,7 @@ test("a timeline jump shows the same saved cards and pictures as scrolling", asy
     assert.ok(reply.positions.includes(rowCursor(threadId, "p6001")));
     assert.ok(reply.positions.includes(rowCursor(threadId, "p6004")));
     assert.ok(!reply.positions.includes(rowCursor(threadId, "p6012")));
+    assert.ok(reply.positions.includes(rowCursor(threadId, "p6018")));
   });
 });
 
@@ -242,7 +246,7 @@ test("a saved page reads older messages by cursor and searches the whole branch"
   function* previous() {
     for (const item of all.slice(0, -128).reverse()) {
       reads++;
-      yield { ...item, quick: true };
+      yield { ...item, summarized: true };
       yield item;
     }
   }
@@ -314,6 +318,95 @@ test("a picture from the old chat stands where it was shown, and a live one is n
   const next = { messages: [row("first")], visibleTurnItems: [entry("first", 0)] };
   again.prepend({ kind: "snapshot", projection: next });
   assert.deepEqual(next.visibleTurnItems.map(e => e.item.text), ["first"]);
+});
+
+test("messages typed while the bot was busy and its fast answers stay in the saved chat", async () => {
+  const typed = { ...row("typed", "and tell me eta"), role: "user", quick: { state: "asked" } };
+  const fast = { ...row("fast", "About ten minutes."), quick: { state: "answer", askId: "typed" } };
+  const handed = { ...row("handed", "brilliant right"), role: "user", quick: { state: "handoff" } };
+  // Its own line joins the chat when the queue reaches it.
+  const queued = { ...row("queued", "later"), role: "user", queueId: "q1", quick: { state: "handoff" } };
+  const path = [row("before"), typed, fast, handed, queued, row("after")];
+  const saved = screenHistory("chat", path, path);
+  const frame = { kind: "snapshot", projection: {} };
+  saved.prepend(frame);
+  assert.deepEqual(frame.projection.messages.map(m => m.text), ["before", "and tell me eta", "About ten minutes.", "brilliant right", "after"]);
+  const result = { totalMatches: 0 };
+  (await saved.find({ query: "tell me eta", index: 0 }))(result);
+  assert.equal(result.match.entryId, "saved-typed");
+});
+
+test("questions to other bots and their answers stay in a saved chat, and one from this chat is not shown twice", () => {
+  const peer = (id, peer, text, more) => ({ id, at: 10, role: "bot", kind: "activity", text, tool: { name: peer, ok: true },
+    comm: { groupId: "pair", withBotId: "b2", withName: "Career", withColor: "", peer, ...more } });
+  const path = [row("before"), peer("ask", "message", "Is it ready?"), peer("told", "reply", "Yes.\nAll of it."),
+    peer("from", "from", ""), row("middle"), peer("late", "reply", "One more thing", { withBotId: "b3", withName: "Pokkey", taskId: "t1" })];
+  const links = [];
+  const open = (rows, items) => {
+    links.length = 0;
+    const saved = screenHistory("chat", rows, rows, undefined, undefined, () => items, undefined, (id, link) => links.push([id, link]));
+    const frame = { kind: "snapshot", projection: {} };
+    saved.prepend(frame);
+    return frame.projection.visibleTurnItems.map(({ item }) => item.output?.sentMessage ?? item.text);
+  };
+  assert.deepEqual(open(path, []), ["before", "**@Career** Is it ready?\n\n> Yes.\n> All of it.", "middle", "**@Pokkey**\n\n> One more thing"]);
+  assert.deepEqual(links, [["saved-ask", { id: "ask", peer: true, reply: "told" }], ["saved-late", { id: "late", peer: true, reply: undefined }]]);
+
+  const call = { type: "dynamic_tool", toolName: "mcp__agents__ask_bot", status: "completed", startedAt: new Date(9).toISOString(),
+    input: { bot_id: "b2", message: "Is it ready?" }, output: "Career replied:\nYes.\nAll of it." };
+  assert.deepEqual(open(path, [call]), ["before", "middle", "**@Pokkey**\n\n> One more thing"]);
+  // The same words from long before that call are an earlier exchange.
+  assert.equal(open(path, [{ ...call, startedAt: new Date(9e6).toISOString() }]).length, 4);
+});
+
+// The store's own row for a question or an answer, and the engine's item for the call it came from.
+const peerRowAt = (id, at, peer, text, comm) => ({ id, at, role: "bot", kind: "activity", text, tool: { name: peer },
+  comm: { groupId: "pair", withBotId: "career-1234", withName: "Career", withColor: "", peer, ...(peer === "reply" && { taskId: id, mailKey: id + ":reply:chat" }), ...comm } });
+const askItem = (from, to, message, more) => ({ type: "dynamic_tool", toolName: "mcp__agents__ask_bot", status: to ? "completed" : "running",
+  startedAt: new Date(from).toISOString(), completedAt: to ? new Date(to).toISOString() : null,
+  input: { bot_id: "career-1234", message }, ...(to && { outputOmitted: true }), ...more });
+const long = "Read this.\r\n" + "word ".repeat(4000);
+const cut = { input: { summary: JSON.stringify({ bot_id: "career-1234", message: long }).slice(0, 159) + "…", truncated: true } };
+function woven(path, items) {
+  const frame = { kind: "snapshot", projection: {} };
+  screenHistory("chat", path, path, undefined, undefined, () => items).prepend(frame);
+  return frame.projection.visibleTurnItems.map(({ item }) => item.output?.sentMessage ?? item.text);
+}
+
+test("a bot's answer already in the chat is not shown again after it is opened", () => {
+  const exchange = (text, answer) => [row("before"), peerRowAt("ask", 11, "message", text.trim()), peerRowAt("told", 19, "reply", answer), row("after")];
+  for (const [name, path, item] of [
+    ["left out", exchange("Ready?", "Yes."), askItem(10, 20, "Ready?")],
+    ["Windows lines", exchange("Ready?", "Yes.\r\nAll of it."), askItem(10, 20, "Ready?", { output: "Career replied:\nYes.\r\nAll of it." })],
+    ["cut question", exchange(long, "Yes."), askItem(10, 20, long, cut)],
+    ["short bot id", exchange("Ready?", "Yes."), askItem(10, 20, "Ready?", { input: { bot_id: "career-1", message: " Ready? " } })],
+    ["still running", exchange("Ready?", "Yes."), askItem(10, 0, "Ready?")],
+  ]) assert.deepEqual(woven(path, [item]), ["before", "after"], name);
+  // A hand-off the engine cut stays a tool row, so its saved question is the only copy.
+  assert.equal(woven(exchange(long, "Yes."), [askItem(10, 20, long, { ...cut, toolName: "mcp__agents__delegate_bot" })]).length, 4);
+});
+
+test("a saved answer or question is hidden only by the one call it came from", () => {
+  const pokkey = { withBotId: "pokkey-5678", withName: "Pokkey" }, later = 3_600_000;
+  const asked = [peerRowAt("ask", 11, "message", "Finished?"), peerRowAt("told", 19, "reply", "Done.")];
+  const done = { output: "Career replied:\nDone." };
+  const other = { input: { bot_id: "pokkey-5678", message: "Finished?" } };
+  const quote = name => "**@" + name + "**\n\n> Done.";
+  for (const [name, path, items, shown] of [
+    ["another bot's later answer", [...asked, peerRowAt("x", later, "reply", "Done.", pokkey)], [askItem(10, 20, "Finished?", done)], [quote("Pokkey")]],
+    ["the same bot's later answer", [...asked, peerRowAt("x", later, "reply", "Done.")], [askItem(10, 20, "Finished?", done)], [quote("Career")]],
+    ["the same question to another bot", [...asked, peerRowAt("x", later, "message", "Finished?", pokkey)], [askItem(10, 20, "Finished?", done)], ["**@Pokkey** Finished?"]],
+    ["a question after a refused one", [peerRowAt("x", later, "message", "Finished?")], [askItem(10, 12, "Finished?", { output: "Couldn't reach that bot: denied by user" })], ["**@Career** Finished?"]],
+    ["an answer after a stopped call", [asked[0], peerRowAt("x", later, "reply", "Done.")], [askItem(10, 20, "Finished?", { status: "interrupted" })], [quote("Career")]],
+    ["an answer the stopped call never got", asked, [askItem(10, 5000, "Finished?", { status: "interrupted", outputOmitted: undefined })], [quote("Career")]],
+    ["a long question whose call was stopped", [peerRowAt("ask", 11, "message", "Read this.")], [askItem(10, 20, long, { ...cut, status: "interrupted" })], ["**@Career** Read this."]],
+    ["an answer the call gave up on", [peerRowAt("ask", 11, "message", "Finished?", { taskId: "x" }), peerRowAt("x", 20, "reply", "Done.")], [askItem(10, 20, "Finished?")], [quote("Career")]],
+    ["two bots asked at once", [asked[0], peerRowAt("b", 12, "message", "Finished?", pokkey), peerRowAt("c", 29, "reply", "Fine.", pokkey), peerRowAt("d", 99, "reply", "Done.")],
+      [askItem(10, 100, "Finished?"), askItem(10, 30, "Finished?", other)], []],
+    ["handed off first, then asked", asked, [askItem(5, 6, "Finished?", { toolName: "mcp__agents__delegate_bot" }), askItem(10, 20, "Finished?")], []],
+    ["asked twice in a minute", [...asked, peerRowAt("b", 31, "message", "Finished?"), peerRowAt("c", 39, "reply", "Done.")],
+      [askItem(10, 20, "Finished?"), askItem(30, 40, "Finished?")], []],
+  ]) assert.deepEqual(woven([row("before"), ...path], items), ["before", ...shown], name);
 });
 
 test("a reply after Resume stays visible when the page adds another turn", () => {

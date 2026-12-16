@@ -101,6 +101,15 @@ test("only a completed matching steer within the original attempt confirms it on
   assert.deepEqual(read(), []);
   p.update([change("pending"), change("completed", { id: "foreign", messageId: "other" })]);
   assert.deepEqual(read(), []);
+  const prior = p.read("reused");
+  const completed = { ...row, rootNodeId: "node-1", status: "completed" };
+  const rejoin = (item, attempt = prior.attempt) => observe({ ...state }, {
+    run: { ...prior.run, activeAttemptId: attempt.id }, attempt, items: [item],
+  });
+  assert.deepEqual(rejoin({ ...completed, id: "other" }), []);
+  assert.deepEqual(rejoin({ ...completed, nodeId: "other" }), []);
+  assert.deepEqual(rejoin(completed, { ...prior.attempt, id: "next", attemptOrdinal: 2 }), []);
+  assert.deepEqual(rejoin(completed), [{ type: "steer-confirmed" }]);
   p.update([change("completed"), change("completed")]);
   assert.deepEqual(read(), [{ type: "steer-confirmed" }]);
   assert.deepEqual(read(), []);

@@ -1,4 +1,4 @@
-// Runs before the unmodified web bundle, inside the chat document only.
+// Runs before the web bundle, inside the chat document only.
 export function connectScreen(route, chatId, assets = "/api/t3/screen") {
   const base = location.pathname.slice(0, -1);
   // The router needs the thread path, but a request for it serves the outer app.
@@ -10,7 +10,31 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
     event.preventDefault();
     location.replace(screen);
   });
+  let waiting = [];
+  document.winkWaiting = (thread, read) => {
+    const refresh = () => read.refreshSelf();
+    document.addEventListener("wink:waiting", refresh);
+    read.addFinalizer(() => document.removeEventListener("wink:waiting", refresh));
+    if (!thread || !waiting.length) return thread;
+    const rows = waiting.filter(row => row.threadId === thread.thread.id && !thread.messages.some(message => message.id === row.messageId));
+    if (!rows.length) return thread;
+    const { id: threadId } = thread.thread;
+    const runs = rows.map(({ runId, messageId, modelSelection, createdAt }, index) => ({
+      id: runId, threadId, userMessageId: messageId, modelSelection, status: "queued",
+      ordinal: (thread.runs.at(-1)?.ordinal ?? 0) + index + 1, requestedAt: createdAt,
+    }));
+    const messages = rows.map(({ messageId, ...row }) => ({
+      ...row, id: messageId, threadId, role: "user", createdBy: "user", creationSource: "web",
+    }));
+    return { ...thread, winkWaiting: true, runs: thread.runs.concat(runs), messages: thread.messages.concat(messages) };
+  };
   const request = window.fetch.bind(window);
+  // Another window can choose a different version while this page is offline.
+  // Ask the host for the current thread without replaying a command.
+  function checkVersion(response) {
+    if (response.status === 403 || response.status === 409) document.dispatchEvent(new Event("wink:rewind"));
+    return response;
+  }
   const path = input => {
     const url = new URL(input, location.href);
     if (url.origin !== location.origin) throw new TypeError("Outside chat");
@@ -27,7 +51,8 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
         else if (after) url += "&after=" + encodeURIComponent(after);
       }
     }
-    return request(input instanceof Request ? new Request(url, input) : url, init);
+    // After a lost link the page asks about its PC here, before it opens its connection.
+    return checkVersion(await request(input instanceof Request ? new Request(url, input) : url, init));
   };
   const link = Object.getOwnPropertyDescriptor(HTMLLinkElement.prototype, "href");
   const open = XMLHttpRequest.prototype.open;
@@ -88,9 +113,15 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
     const makeId = MessageId.rebuild(MessageId.ast).make;
     Object.defineProperty(MessageId, "make", { value(...args) {
       const id = makeId(...args);
-      if (document.winkSendModel) preparing = { id, headerSelection: takeSendModel() };
+      if (document.winkSendModel) {
+        document.winkMessageId = id;
+        preparing = { id, headerSelection: takeSendModel(), after: document.winkSendAfter };
+        delete document.winkSendAfter;
+      }
       return id;
     } });
+    // The receipt can arrive while the editor is still completing startTurn.
+    document.winkSubmitting = () => turns.size > 0;
     const start = command.run;
     command.run = (registry, options) => {
       const { input } = options;
@@ -100,6 +131,7 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
         const turn = Promise.withResolvers();
         if (preparing?.id === id) {
           turn.headerSelection = preparing.headerSelection;
+          turn.after = preparing.after;
           preparing = undefined;
         }
         turns.set(id, turn);
@@ -114,6 +146,7 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
           return yield* fail(new Error(reason?.error?.message ?? reason?.defect ?? document.documentElement.dataset.winkRequestError));
         } finally {
           turns.delete(id);
+          document.dispatchEvent(new Event("wink:submitted"));
         }
       });
     };
@@ -153,6 +186,9 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
     queue = [];
     pending = new Map();
     recover = [];
+    // A window question opens a connection of its own and reports its own result.
+    // Only the page's connection speaks for the link and the unsent lines.
+    page = true;
     constructor(input) {
       super();
       const url = new URL(input);
@@ -195,11 +231,7 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
         method: "POST", headers: { "content-type": "application/json", accept: action === "ws" ? "text/event-stream" : "application/json" },
         signal: this.controller.signal, body: JSON.stringify({ id: this.id, data }),
       });
-      // Another window can choose a different version while this page is offline.
-      // Ask the host for the current thread without replaying a command.
-      if (action === "ws" && (response.status === 403 || response.status === 409)) {
-        document.dispatchEvent(new Event("wink:rewind"));
-      }
+      if (action === "ws") checkVersion(response);
       // A vanished channel (404) needs a new stream. A permanent refusal
       // of this request goes back to the editor before we reconnect.
       if (action === "send" && response.status >= 400 && response.status < 500 &&
@@ -228,12 +260,14 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
           const line = buffer.slice(0, end);
           buffer = buffer.slice(end + 2);
           if (line === ":open") {
-            window.addEventListener("storage", event => this.takeOver(event), { signal: this.controller.signal });
-            this.recover = unanswered();
-            active = this;
-            // The saved composer may already have the next line. Keep it
-            // waiting until earlier page commands have a receipt.
-            connected(!this.recover.length);
+            if (this.page) {
+              window.addEventListener("storage", event => this.takeOver(event), { signal: this.controller.signal });
+              this.recover = unanswered();
+              active = this;
+              // The saved composer may already have the next line. Keep it
+              // waiting until earlier page commands have a receipt.
+              connected(!this.recover.length);
+            }
             this.readyState = 1;
             this.fire(new Event("open"));
           } else if (line === ":rewind") {
@@ -241,6 +275,9 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
           } else if (line === ":renew") {
             // What the page does when it comes back into view: it asks for the thread again on this connection.
             document.dispatchEvent(new Event("visibilitychange"));
+          } else if (line.startsWith(":waiting ") && this.page) {
+            waiting = JSON.parse(line.slice(9));
+            document.dispatchEvent(new Event("wink:waiting"));
           } else if (line.startsWith(":rows ")) {
             const rows = document.winkRows ??= new Map();
             for (const [key, value] of JSON.parse(line.slice(6))) rows.set(key, value);
@@ -318,7 +355,7 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
           return this.enqueue(JSON.stringify(packet));
         }
       }
-      if (text.includes('"message.dispatch"')) {
+      if (this.page && text.includes('"message.dispatch"')) {
         const command = JSON.parse(text);
         const { tag, id, payload } = command;
         if (tag === "orchestration.dispatchCommand" && payload?.type === "message.dispatch") {
@@ -334,6 +371,10 @@ export function connectScreen(route, chatId, assets = "/api/t3/screen") {
             } else {
               const selection = turn ? turn.headerSelection : takeSendModel();
               if (selection) payload.headerSelection = selection;
+            }
+            if (turn?.after && (payload.deliveryIntent === "steer" || payload.dispatchMode?.type === "steer_active")) {
+              delete payload.deliveryIntent;
+              payload.dispatchMode = { type: "queue_after_active" };
             }
             if (payload.headerSelection) text = JSON.stringify(command);
             row.at = previous?.at ?? row.at;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -20,6 +20,7 @@ const { savedPage } = await import("./history.ts");
 const { createWorkerTurns } = await import("../worker-turn.ts");
 const { chatLifecycle } = await import("./lifecycle.ts");
 const { Store } = await import("../store.ts");
+const { paneNoteWaiting } = await import("../pane-wake.ts");
 const { closeMessageDb } = await import("../message-db.ts");
 after(() => { closeMessageDb(); removeTestData(home); });
 
@@ -136,7 +137,7 @@ test("an empty chat opens with Auto and follows a change to Ask without sending"
   const device = await clients(t, client.app);
   client.bots[0].autoApprove = true;
   const local = device("desktop");
-  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one&chatId=thread-one")).text);
   const channel = await connect(local, contract);
   try {
     assert.equal(channel.thread.runtimeMode, "full-access");
@@ -154,7 +155,7 @@ test("one owner thread on desktop, phone and a second PC survives sleep and engi
   const client = await openFixture(t, { context: () => "\nProject note. Memory note." });
   const device = await clients(t, client.app);
   client.bots[0].modelSelection.model = "gpt-5.5";
-  const path = "/api/t3/screen?botId=one";
+  const path = "/api/t3/screen?botId=one&chatId=thread-one";
   assert.equal((await device("unpaired", "none")(path)).status, 403);
   assert.equal(client.engines.length, 0);
   const local = device("desktop");
@@ -229,7 +230,7 @@ test("a chat opened during the account check keeps its model and effort", { time
   const client = await openFixture(t, { catalog: check.promise });
   const local = (await clients(t, client.app))("desktop");
   client.bots[0].modelSelection.effort = "medium";
-  const first = local("/api/t3/screen?botId=one");
+  const first = local("/api/t3/screen?botId=one&chatId=thread-one");
   assert.equal(await Promise.race([first.then(() => "opened"), client.held.then(() => "checking")]), "checking");
   check.resolve();
   const channel = await connect(local, JSON.parse((await first).text));
@@ -245,7 +246,7 @@ test("a chat still opens when the account check fails", { timeout: 90000 }, asyn
   const client = await openFixture(t, { catalog: failed });
   const local = (await clients(t, client.app))("desktop");
   for (let i = 0; i < 2; i++) {
-    const { status, text } = await local("/api/t3/screen?botId=one");
+    const { status, text } = await local("/api/t3/screen?botId=one&chatId=thread-one");
     assert.equal(status, 200, text + client.warnings.join("\n"));
     assert.ok(JSON.parse(text).url, client.warnings.join("\n"));
   }
@@ -256,7 +257,7 @@ test("a chat opens when another chat adds the same folder first", { timeout: 900
   client.bots[0].cwd = join(client.root, "data", "shared");
   await mkdir(client.bots[0].cwd);
   const local = (await clients(t, client.app))("desktop");
-  const { status, text } = await local("/api/t3/screen?botId=one");
+  const { status, text } = await local("/api/t3/screen?botId=one&chatId=thread-one");
   assert.equal(status, 200, client.warnings.join("\n"));
   assert.ok(JSON.parse(text).url, client.warnings.join("\n"));
 });
@@ -264,7 +265,7 @@ test("a chat opens when another chat adds the same folder first", { timeout: 900
 test("a message reaches the bot with the file attached to it", { timeout: 90000 }, async t => {
   const client = await openFixture(t);
   const local = (await clients(t, client.app))("desktop");
-  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one&chatId=thread-one")).text);
   await client.follow("one");
   const channel = await connect(local, contract);
   try {
@@ -298,7 +299,7 @@ const typed = (channel, threadId, text, extra = {}) => channel.rpc("orchestratio
 test("a QR-paired phone can answer and stop until removed", async t => {
   const client = await openFixture(t);
   const phone = (await clients(t, client.app))("phone", "token");
-  const path = "/api/t3/screen?botId=one";
+  const path = "/api/t3/screen?botId=one&chatId=thread-one";
   const opened = await phone(path);
   assert.equal(opened.status, 200);
   const contract = JSON.parse(opened.text);
@@ -334,7 +335,7 @@ async function workingChat(t, text) {
   } });
   const device = await clients(t, client.app);
   const local = device("desktop");
-  const { url, threadId } = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const { url, threadId } = JSON.parse((await local("/api/t3/screen?botId=one&chatId=thread-one")).text);
   await client.follow("one");
   const channel = await connect(local, { url, threadId });
   t.after(channel.close);
@@ -374,12 +375,77 @@ async function recordedDesktop(t, autoApprove = false) {
   client.bots[0].autoApprove = autoApprove;
   const device = await clients(t, client.app);
   const local = device("desktop");
-  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one&chatId=" + savedId)).text);
   const { threadId } = contract;
   await client.follow("one");
   const channel = await connect(local, contract);
   return { store, savedId, client, device, local, threadId, channel };
 }
+
+test("a report withdrawn before its pickup leaves the reply running and waits for the next turn", { timeout: 90000 }, async t => {
+  const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.4" }));
+  const { id, threadId } = store.createBot({ name: "Atlas" }, { seedMessages: false });
+  const ends = [];
+  const client = await openFixture(t, { services: { record: { store },
+    settled: (_bot, _turn, ok, _source, answer) => ends.push([ok, answer?.text]) } });
+  Object.assign(client.bots[0], { id, threadId });
+  const frames = await client.follow(id);
+  const say = async text => assert.equal((await client.request("POST", "bots/" + id + "/messages", { threadId, sendId: randomUUID(), text })).status, 200);
+  const bot = store.bot(id);
+  const asked = Promise.withResolvers();
+  const send = WebSocket.prototype.send;
+  t.mock.method(WebSocket.prototype, "send", function (data) {
+    const { text, dispatchMode } = JSON.parse(data).payload ?? {};
+    if (dispatchMode?.type === "steer_active") {
+      bot.paneWakePaused = true;
+      client.engines[0].stdout.on("data", chunk => { if (chunk.includes(text.slice(6, 42))) asked.resolve(); });
+    }
+    return send.call(this, data);
+  });
+  await say("wait go");
+  await client.until(() => JSON.stringify(frames()).includes("first half"), "the running reply");
+  const note = store.appendMessage(threadId, { role: "bot", kind: "note", text: "Worker finished", workerSessionId: "worker" });
+  await client.app.launch(threadId, note);
+  await asked.promise;
+  // This goes down the same pipe, after the report.
+  await say("more");
+  await client.until(() => ends.length, "the finished reply");
+  assert.deepEqual(ends, [[true, "reply more"]]);
+  bot.paneWakePaused = false;
+  assert.ok(paneNoteWaiting(store, id, threadId));
+  await say("next");
+  await client.until(() => ends.length > 1, "the next reply");
+  assert.deepEqual(ends[1], [true, "reply next"]);
+  assert.deepEqual((await client.trace()).filter(row => row.method?.startsWith("turn/")).map(row => row.text), ["wait go", "more", "next"]);
+});
+
+test("a report waits for the next turn when the engine would stop the reply to deliver it", { timeout: 90000 }, async t => {
+  const modelSelection = { instanceId: "grokAgent", model: "scripted" };
+  const store = new Store(() => modelSelection);
+  const { id, threadId } = store.createBot({ name: "Atlas" }, { seedMessages: false });
+  const ends = [];
+  const client = await openFixture(t, { services: { record: { store },
+    settled: (_bot, _turn, ok, _source, answer) => ends.push([ok, answer?.text]) } });
+  Object.assign(client.bots[0], { id, threadId, modelSelection });
+  const shim = join(client.root, "shim.cjs");
+  const agent = join(import.meta.dirname, "../../lab/t3/runtime/acp.mjs");
+  await writeFile(join(client.root, "bin", "grok.exe"), "");
+  await writeFile(shim, (await readFile(shim, "utf8")).replace('!== "codex.exe"', '!== "grok.exe"')
+    .replace(JSON.stringify(join(client.root, "codex.mjs")), () => JSON.stringify(agent)));
+  const frames = await client.follow(id);
+  const say = async text => assert.equal((await client.request("POST", "bots/" + id + "/messages", { threadId, sendId: randomUUID(), text })).status, 200);
+  await say("trial-continue visibly");
+  await client.until(() => JSON.stringify(frames()).includes("ACP reply"), "the running reply");
+  const note = store.appendMessage(threadId, { role: "bot", kind: "note", text: "Worker finished", workerSessionId: "worker" });
+  await client.app.launch(threadId, note);
+  await client.until(() => ends.length, "the finished reply");
+  assert.deepEqual(ends, [[true, "ACP reply"]]);
+  assert.ok(paneNoteWaiting(store, id, threadId));
+  await say("next");
+  await client.until(() => ends.length > 1, "the next reply");
+  assert.deepEqual(ends[1], [true, "ACP reply"]);
+  assert.deepEqual((await client.trace()).map(row => row.method).filter(method => /prompt|cancel/.test(method)), ["session/prompt", "session/prompt"]);
+});
 
 test("a desktop send during a phone edit follows the edited answer once", { timeout: 90000 }, async t => {
   const { store, savedId, client, device, threadId, channel } = await recordedDesktop(t, true);
@@ -444,7 +510,7 @@ test("a refused desktop edit leaves the same page and its later messages usable"
     assert.equal(denied.status, 502, denied.text);
     assert.equal(client.wire.changed, 1);
     assert.deepEqual(store.activePath(savedId), before);
-    const page = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+    const page = JSON.parse((await local("/api/t3/screen?botId=one&chatId=" + savedId)).text);
     assert.equal(page.threadId, threadId);
     assert.equal((await typed(channel, threadId, "Continue")).exit._tag, "Success");
     await channel.answer("reply Continue");
@@ -519,7 +585,7 @@ test("a held desktop message survives a phone edit after restart", { timeout: 12
   const edit = () => phone("/api/bots/one/messages/" + original.id + "/edit", { text: "Changed" });
   await client.follow("one");
   assert.equal((await edit()).status, 409);
-  const page = JSON.parse((await desktop("/api/t3/screen?botId=one")).text);
+  const page = JSON.parse((await desktop("/api/t3/screen?botId=one&chatId=" + savedId)).text);
   assert.equal(page.threadId, threadId);
   const reopened = await connect(desktop, page);
   try {
@@ -538,7 +604,7 @@ test("Stop leaves a waiting phone message idle until the person resumes it", { t
   const client = await openFixture(t);
   const device = await clients(t, client.app);
   const local = device("desktop"), phone = device("phone", "token");
-  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one&chatId=thread-one")).text);
   const { threadId } = contract;
   await client.follow("one");
   const channel = await connect(local, contract);
@@ -571,7 +637,7 @@ test("Stop leaves a waiting phone message idle until the person resumes it", { t
 test("automatic starts show only public questions live, after reopen and in Find", { timeout: 90000 }, async t => {
   const client = await openFixture(t);
   const local = (await clients(t, client.app))("desktop");
-  const path = "/api/t3/screen?botId=one";
+  const path = "/api/t3/screen?botId=one&chatId=thread-one";
   const contract = JSON.parse((await local(path)).text);
   const { threadId } = contract;
   await client.follow("one");
@@ -593,7 +659,7 @@ test("automatic starts show only public questions live, after reopen and in Find
       await client.app.start("one", text, source);
       await client.idle("one");
     }
-    await live.rpc("orchestration.searchThread", { threadId, query: "reply" });
+    await live.event(e => e.type === "run.updated" && e.payload.ordinal === 8 && e.payload.status === "completed");
     assert.doesNotMatch(JSON.stringify(live.updates), /\[wink:|private /);
     for (const type of ["message.updated", "turn-item.updated"]) {
       const rows = live.updates.filter(e => e.type === type).map(e => e.payload);
@@ -629,7 +695,7 @@ test("engine exit ends a background page reply and the next message resumes once
     settled: (_bot, _id, ok) => ended.push(ok),
   } });
   const local = (await clients(t, client.app))("desktop");
-  const path = "/api/t3/screen?botId=one";
+  const path = "/api/t3/screen?botId=one&chatId=thread-one";
   const contract = JSON.parse((await local(path)).text);
   const { threadId } = contract;
   await client.follow("one");
@@ -674,7 +740,7 @@ test("a bot can start helpers while it answers a message typed in the chat", { t
   } });
   client.bots[0].autoApprove = true;
   const local = (await clients(t, client.app))("desktop");
-  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one&chatId=thread-one")).text);
   await client.follow("one");
   const channel = await connect(local, contract);
   try {
@@ -698,7 +764,7 @@ test("a picture sent in the chat stays in Wink's own copy of it", { timeout: 900
   } };
   const client = await openFixture(t, { services: { media } });
   const local = (await clients(t, client.app))("desktop");
-  const contract = JSON.parse((await local("/api/t3/screen?botId=one")).text);
+  const contract = JSON.parse((await local("/api/t3/screen?botId=one&chatId=thread-one")).text);
   await client.follow("one");
   const channel = await connect(local, contract);
   try {

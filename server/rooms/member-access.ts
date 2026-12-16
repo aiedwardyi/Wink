@@ -36,8 +36,8 @@ export function chainWorks<T extends ChainLine>(line: T, chain: Chain<T>): boole
     if (!bot) return chain.may(who) && !(viaHost && chain.hostOff(who));
     if (entry.turnRootId && entry.replyToId) return false;
     const hosted = chain.hosted(entry);
-    // Legacy replies without a recorded switch only vouch for the sender.
-    if (!entry.requestIds && (!chain.may(who) || (viaHost && chain.hostOff(who)))) return false;
+    // A teammate's bot hands off under its owner's own switch. Legacy replies without a recorded switch only vouch for the sender.
+    if ((!hosted || !entry.requestIds) && (!chain.may(who) || (viaHost && chain.hostOff(who)))) return false;
     if (!hosted && entry.requestIds && (entry.requestIds.length !== 1 || entry.requestIds[0] !== entry.replyToId)) return false;
     const asked = (entry.requestIds ?? [entry.turnRootId ?? entry.replyToId ?? ""]).map((id) => chain.line(id));
     if (!asked.length || asked.some((request) => !request || request.seq >= entry.seq)) return false;

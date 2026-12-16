@@ -4,12 +4,15 @@ import { t } from "@/lib/i18n";
 import { composeMessage, pasteImageAttachment, uploadAttachment, uploadAttachmentFile } from "@/lib/composer-attachments";
 import { clearBotDrafts, returnSendsToComposer, takeQueuedDraft, type ReturnedSend } from "@/lib/drafts";
 import { confirmUnconfirmedSend, keepUnconfirmedSend, onStoredSends, rememberFailedComposerSend, unconfirmedSends, waitForPageCommands } from "@/lib/unsent";
+import { isSentByPerson } from "@/lib/open-question";
 import { forgetPictures, pictures } from "@/lib/waiting-pictures";
 import { forgetAcceptedSend, rememberAcceptedSend } from "@/lib/send-accept";
 import type { Action, AppState } from "./store-types";
 
 type Send = Extract<Action, { type: "send" | "sendGroup" }>;
-export type Waiting = ReturnType<typeof unconfirmedSends>[number] & { controller?: AbortController };
+export type Waiting = ReturnType<typeof unconfirmedSends>[number] & {
+  controller?: AbortController; live?: boolean; previousSendId?: string;
+};
 
 export function reconnecting(state: AppState, threadId?: string) {
   return !!(threadId && state.disconnectedChats?.includes(threadId)) ||
@@ -40,12 +43,12 @@ export function keepSend(action: Send, waiting: boolean, add: SetWaiting, showEr
     },
   };
   if (!keepUnconfirmedSend(draftId, send)) {
-    keep.onStorageFailure?.();
+    (keep.onStorageFailure ?? action.onError)?.();
     showError(new Error(t("errors.request")));
     return true;
   }
   if (!waiting) return false;
-  add(rows => [...rows, { draftId, send }]);
+  add(rows => [...rows, { draftId, send, live: true }]);
   return true;
 }
 
@@ -201,7 +204,9 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
         confirmUnconfirmedSend(draftId, sendId);
         if (send.savedPictures || send.sending.pictures) forgetPictures(send.savedPictures?.key ?? sendId);
       }
-      setWaiting(rows => rows.filter(row => row !== head));
+      // The previous line in this queue can itself become the newest message.
+      setWaiting(rows => rows.filter(row => row !== head).map(row =>
+        !refused && !queued && row.send.threadId === threadId ? { ...row, previousSendId: sendId } : row));
     };
     const putBack = () => {
       refused = true;
@@ -225,6 +230,14 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
       }
       if (owner.messages.some(m => m.sendId === sendId)) return finish(false);
       if (state.pendingQueued[threadId]?.some(m => m.sendId === sendId)) return finish(false, true);
+      if (!head.live && owner.threadId === threadId && actedAt !== undefined) {
+        // Replies and teammates move every chat on. Only a newer line from the person makes this one old.
+        const newest = owner.messages.findLast(isSentByPerson);
+        if (newest && (newest.actedAt ?? newest.at) > actedAt && newest.sendId !== head.previousSendId) {
+          putBack();
+          return finish(false);
+        }
+      }
       if (sending.pictures) {
         const saved = await pictures(send.savedPictures?.key ?? sendId);
         if (signal.aborted) return;

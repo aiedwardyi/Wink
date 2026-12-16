@@ -68,6 +68,7 @@ describe("turn setup", () => {
     ["Ask wake", false, { automationSource: "wake" }, false],
     ["guest wake", true, { automationSource: "wake", guest: {} }, false],
     ["peer", true, { commsDepth: 1 }, false],
+    ["peer whose asker could search", false, { commsDepth: 1, ownerChats: true }, true],
   ] as const)("grants chat search for a %s according to the current turn", (_, autoApprove, opts, open) => {
     const grant = nodes(ts.isExpressionStatement).find((node) => node.getText(source).startsWith("grantSearch(bot.id, threadId, integrations.agents"))!;
     const grantSearch = vi.fn();

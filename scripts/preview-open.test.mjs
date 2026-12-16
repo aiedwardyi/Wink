@@ -41,7 +41,8 @@ vi.mock("../lab/t3/runtime/host.mjs", () => ({
 // oxlint-disable-next-line anti-slop/no-module-mocking -- project only the configured synthetic sign-ins.
 vi.mock("../lab/t3/live/host-catalog.mjs", () => ({
   hostCatalog(_, read) {
-    const providers = Object.entries(settings()).filter(([, p]) => ["codex", "claudeAgent"].includes(p.driver))
+    // Grok and Gemini follow the programs on the PC that runs this.
+    const providers = Object.entries(settings()).filter(([, p]) => p.enabled || ["codex", "claudeAgent"].includes(p.driver))
       .map(([instanceId, p]) => {
         const account = [...codex.accounts, ...claude.accounts].find(a => a.id === instanceId || a.id === "claude" && instanceId === "claudeAgent");
         const ready = account?.ready && !late.has(instanceId);
@@ -218,9 +219,9 @@ it("reads while signed out, sends after sign-in and keeps history on removal", a
 it("opens the chat of an engine that signed in after another one was already listed", async () => {
   await call("instances");
   bot.modelSelection = { instanceId: "claude", model: "sonnet" };
-  expect((await call("screen?botId=bot")).body).toEqual({ unavailable: true });
+  expect((await call("screen?botId=bot&chatId=thread")).body).toEqual({ unavailable: true });
   claude.accounts[0].ready = true;
-  expect((await call("screen?botId=bot&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
+  expect((await call("screen?botId=bot&chatId=thread&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
   expect(rechecks).toEqual([]);
 });
 it("asks an app that gave no answer again, before its chat opens and before a message goes out", async () => {
@@ -228,9 +229,9 @@ it("asks an app that gave no answer again, before its chat opens and before a me
   const answers = () => Object.assign(account, { ready: true, unanswered: false });
   const falls = () => Object.assign(account, { ready: false, unanswered: true });
   falls();
-  expect((await call("screen?botId=bot")).body).toEqual({ unavailable: true });
+  expect((await call("screen?botId=bot&chatId=thread")).body).toEqual({ unavailable: true });
   expect(reach).not.toHaveBeenCalled();
-  expect((await call("screen?botId=bot&recheck=1")).body).toEqual({ unavailable: true });
+  expect((await call("screen?botId=bot&chatId=thread&recheck=1")).body).toEqual({ unavailable: true });
   expect(reach.mock.calls).toEqual([["codex"]]);
   expect(await send("early")).toMatchObject({ status: 409, body: { error: "This account or model is unavailable right now. Try again." } });
   expect(runs).toHaveLength(0);
@@ -239,7 +240,7 @@ it("asks an app that gave no answer again, before its chat opens and before a me
   expect((await send("first")).status).toBe(200);
   expect(reach).toHaveBeenCalledWith("codex");
   falls();
-  expect((await call("screen?botId=bot&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
+  expect((await call("screen?botId=bot&chatId=thread&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
   expect(starts).toEqual(["codex"]);
 
   Object.assign(account, { ready: false, unanswered: false });
@@ -250,9 +251,9 @@ it("checks an engine that ran out of time once more, for its page and for a mess
   claude.accounts[0].ready = true;
   bot.modelSelection = { instanceId: "claude", model: "sonnet" };
   late.add("claudeAgent");
-  expect((await call("screen?botId=bot")).body).toEqual({ unavailable: true });
+  expect((await call("screen?botId=bot&chatId=thread")).body).toEqual({ unavailable: true });
   expect(rechecks).toEqual([]);
-  expect((await call("screen?botId=bot&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
+  expect((await call("screen?botId=bot&chatId=thread&recheck=1")).body.url).toMatch(/^\/api\/t3\/screen\/bot\//);
   expect(rechecks).toEqual(["claudeAgent"]);
   late.add("claudeAgent");
   expect((await send("first")).status).toBe(200);

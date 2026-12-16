@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { HelperStatus } from "../shared/helper-job.ts";
+import { MAILBOX_RECEIPT_WINDOW_MS } from "./mailbox-receipts.ts";
 
 /** Derived from the authenticated connection, never the request body. */
 export interface RoomSeat {
@@ -14,6 +15,7 @@ export interface JobAccess {
 }
 
 type Owner = RoomSeat & { botId: string };
+export type HelperEvent = "start" | "pulse" | "exit" | "resume" | "failed" | "report";
 type Job = HelperStatus & { personId: string; claimed: number };
 const key = /^[a-zA-Z0-9_-]{1,128}$/;
 const fields = "id, personId, botId, pc, state, at, predecessor AS afterId, claimed";
@@ -33,7 +35,9 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     db.exec("ALTER TABLE helper_jobs ADD COLUMN attempt TEXT");
   }
   const find = db.prepare(`SELECT ${fields} FROM helper_jobs WHERE roomId=? AND id=?`);
-  const active = db.prepare(`SELECT ${fields} FROM helper_jobs WHERE roomId=? AND state IN ('queued','working') ORDER BY at DESC, id`);
+  // A silent PC can return after its receipts age out. Keep its claim and accept a later pulse.
+  const active = db.prepare(`SELECT ${fields} FROM helper_jobs WHERE roomId=? AND state IN ('queued','working')
+    AND (claimed=0 OR at>=?) ORDER BY at DESC, id`);
   const recent = db.prepare(`SELECT ${fields} FROM helper_jobs WHERE roomId=? AND state IN ('done','failed') ORDER BY at DESC, id`);
   const insert = db.prepare(`INSERT INTO helper_jobs(roomId,id,personId,botId,pc,state,at,predecessor)
     VALUES(?,?,?,?,?,'queued',?,?) ON CONFLICT(roomId,id) DO UPDATE SET pc=excluded.pc
@@ -113,7 +117,7 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
       if (found) append(found);
       return rows;
     }
-    for (const row of active.iterate(seat.roomId)) append(row);
+    for (const row of active.iterate(seat.roomId, now() - MAILBOX_RECEIPT_WINDOW_MS)) append(row);
     const live = rows.length;
     for (const row of recent.iterate(seat.roomId)) {
       append(row);
@@ -123,7 +127,7 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
   }
   // An interactive helper can report and stay open. Successors still require a confirmed exit.
   const record = db.prepare(`INSERT OR IGNORE INTO local_helper_reports(run,state,at)
-    SELECT run,?,? FROM helper_jobs WHERE personId='host' AND roomId GLOB 'local:*'
+    SELECT run,?,? FROM helper_jobs WHERE personId='host'
     AND botId=? AND pane=? AND state='working' AND run IS NOT NULL
     RETURNING (SELECT roomId FROM helper_jobs WHERE run=local_helper_reports.run) AS roomId`);
   const reports = db.prepare(`SELECT j.id, r.state, r.at FROM helper_jobs j JOIN local_helper_reports r ON j.run=r.run
@@ -144,13 +148,35 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     return rows;
   }
   const byRun = db.prepare("SELECT roomId, personId, botId, id, pane, state FROM helper_jobs WHERE run=?");
+  const reported = db.prepare("SELECT state FROM local_helper_reports WHERE run=?");
+  const report = db.prepare("INSERT OR IGNORE INTO local_helper_reports(run,state,at) VALUES(?,?,?)");
   const bind = db.prepare("UPDATE helper_jobs SET pane=? WHERE run=? AND pane IS NULL");
-  function receipt(botId: string, pane: string, run: string, event: "start" | "pulse" | "exit", code?: number, origin?: RoomSeat) {
+  const restart = db.prepare(`UPDATE helper_jobs SET pane=?, state=?, at=? WHERE run=? AND claimed=1
+    AND state IN ('queued','working') AND (pane IS NULL OR pane=?)`);
+  function receipt(botId: string, pane: string, run: string, event: HelperEvent, code?: number, origin?: RoomSeat, replacement?: string) {
     const row = byRun.get(run) as (Owner & { id: string; pane: string | null; state: string }) | undefined;
     if (origin ? row?.roomId !== origin.roomId || row.personId !== origin.personId : row?.personId !== "host") return;
-    if (!row || row.botId !== botId || !pane || (row.pane && row.pane !== pane) || !allowed(row)) return;
+    if (!row || row.botId !== botId || !pane || !allowed(row)) return;
+    if (event === "resume" || event === "failed") {
+      // A crash can lose the handoff reply after the registry has already taken the new pane.
+      const current = event === "failed" && row.pane === replacement ? replacement : pane;
+      const next = event === "resume" ? replacement : current;
+      if (!next || (event === "resume" && next === pane) || (row.pane && row.pane !== current)) return;
+      if (event === "failed" && (row.state === "failed" || row.state === "done")) return row.roomId;
+      const state = event === "resume" ? "queued" : code === 0 || reported.get(run)?.state === "done" ? "done" : "failed";
+      if (!restart.run(next, state, now(), run, current).changes) return;
+      if (event === "resume") db.prepare("DELETE FROM local_helper_reports WHERE run=?").run(run);
+      connected.delete(handle(row.roomId, row.id));
+      return row.roomId;
+    }
+    if (row.pane && row.pane !== pane) return;
     if (!row.pane && (event !== "start" || !bind.run(pane, run).changes)) return;
-    if (event === "exit") {
+    if (event === "report") {
+      if (code !== 0 && code !== 1) return;
+      if (row.state === "done" || row.state === "failed") return row.roomId;
+      if (row.state !== "working") return;
+      report.run(run, code === 0 ? "done" : "failed", now());
+    } else if (event === "exit") {
       if (code === undefined || !Number.isSafeInteger(code)) return;
       if (row.state !== (code === 0 ? "done" : "failed") && !exited(row, row.id, code)) return;
     } else if (row.state === "working") {

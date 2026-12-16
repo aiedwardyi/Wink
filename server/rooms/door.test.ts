@@ -302,6 +302,31 @@ describe("door routes", () => {
     expect(jobs.reserveRun(owner, "next", "Home", "menu")?.run).toBeTruthy();
   });
 
+  it.each(["done", "failed"] as const)("shares a host helper's %s report without releasing the next job", async state => {
+    const botId = store.createBot().id;
+    const roomId = createRoom("Shared").id;
+    const group = store.createGroup("Shared", [botId], false, undefined, undefined, { roomId }) as HostedGroup;
+    const peer = await joined(group, "Guest");
+    const owner = { roomId, personId: "host", botId };
+    const jobs = roomDoor.roomHelpers();
+    const run = jobs.reserveRun(owner, "first", "Home")!.run!;
+    roomDoor.helperReceipt(botId, "pane", run, "start");
+    const stream = await openStream(roomId, peer.key, 0, false, true);
+    try {
+      roomDoor.localHelperReport(botId, "pane", "BLOCKED check branch=none");
+      expect(roomDoor.sharedHelpers(roomId)[0].state).toBe("working");
+      roomDoor.localHelperReport(botId, "pane", (state === "done" ? "DONE" : "FAIL") + " check branch=none");
+      roomDoor.helperReceipt(botId, "pane", run, "pulse");
+      expect(roomDoor.sharedHelpers(roomId)[0].state).toBe(state);
+      await stream.until(frames => frames.some(f => f.kind === "status" && f.helpers?.some(job => job.state === state)));
+      expect(jobs.reserveRun(owner, "next", "Home", "first")?.run).toBeUndefined();
+      roomDoor.helperReceipt(botId, "pane", run, "failed");
+      expect(jobs.take(owner, "next")).toBe(state === "done");
+    } finally {
+      await shut(stream);
+    }
+  });
+
   it("keeps receipts for 40 concurrent helpers separate from presence updates", async () => {
     const group = peopleRoom();
     const owner = await joined(group, "Mina");

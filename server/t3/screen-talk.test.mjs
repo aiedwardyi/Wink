@@ -152,7 +152,7 @@ test("tool names match the agents source, and a lookalike stays a work row", () 
   const before = stranger.output;
   presentPacket({ _tag: "Chunk", values: [{ kind: "event", sequence: 1, event: { type: "turn-item.updated", payload: stranger } }] }, page);
   assert.equal(stranger.toolName, "mcp__agents__ask_bot");
-  assert.equal(stranger.output, before);
+  assert.deepEqual(stranger.output, before);
   const named = ask({ toolName: "ask_bot", toolSource: undefined, output: "Grok replied:\n144" });
   presentPacket({ _tag: "Chunk", values: [{ kind: "event", sequence: 2, event: { type: "turn-item.updated", payload: named } }] }, page);
   assert.equal(named.toolName, "ask_bot");
@@ -560,4 +560,37 @@ test("repeated peer replies stay with their questions, even when the earlier rep
   first.comm.taskId = a.comm.taskId = "first";
   assert.equal(link([first, second, a, b]).reply, "r2");
   assert.equal(link([first, second, a]).reply, undefined);
+});
+
+test("engine words reach the page scrubbed, live and on reopen, and a key split across two updates shows neither piece", async () => {
+  const key = "sk-ant-api03-" + "A".repeat(40) + "B".repeat(40);
+  const lines = [];
+  const res = Object.assign(new EventEmitter(), { end() {}, write(line) { lines.push(line); } });
+  const socket = { send() {}, close() {}, closed: false };
+  const page = { ...screen(), host: { origin: "http://127.0.0.1:8799", access: { rpc: () => socket } },
+    t3ThreadId: "native", projectId: "project" };
+  const channel = screenSocket(page, res, "?orchestrationProtocol=2", () => {});
+  await channel.receive([JSON.stringify({ _tag: "Request", id: "1", tag: "orchestration.subscribeThread", payload: { threadId: "native" }, headers: [] })]);
+  const event = (sequence, type, payload) => ({ kind: "event", sequence, event: { type, threadId: "native", payload } });
+  const answer = { id: "answer", type: "assistant_message", threadId: "native", status: "running", text: "The key is " + key.slice(0, 17) };
+  const shell = { id: "shell", type: "command_execution", threadId: "native", status: "completed",
+    input: "curl -H 'Authorization: Bearer " + key + "'", output: "printed " + key };
+  const ask = { id: "ask", type: "dynamic_tool", threadId: "native", toolName: "mcp__notes__save", status: "completed",
+    input: { note: "keep " + key }, output: [{ type: "text", text: "saved " + key }] };
+  const send = values => socket.onmessage({ data: JSON.stringify({ _tag: "Chunk", requestId: "1", values }) });
+  send([event(4, "turn-item.updated", answer)]);
+  assert.equal(lines.join("").includes("The key is "), true);
+  assert.equal(lines.join("").includes("sk-ant"), false);
+  send([event(5, "turn-item.updated", { ...answer, status: "completed", text: "The key is " + key + "." }),
+    event(6, "turn-item.updated", shell), event(7, "turn-item.updated", ask),
+    event(8, "message.updated", { id: "said", role: "assistant", text: "Said " + key, streaming: false })]);
+  const reopened = presentPacket({ _tag: "Chunk", values: [{ kind: "snapshot", snapshotSequence: 9, projection: {
+    messages: [{ id: "again", role: "assistant", text: "Again " + key, streaming: false }],
+    turnItems: [{ ...shell, id: "shell-2" }, { ...answer, id: "answer-2", status: "completed", text: key }] } }] }, page);
+  const older = presentHistory({ items: [{ ...shell, id: "shell-3" }, { ...answer, id: "answer-3", status: "completed", text: key }] }, page);
+  const shown = lines.join("") + JSON.stringify(reopened) + JSON.stringify(older);
+  assert.equal(shown.includes("sk-ant"), false);
+  assert.equal(shown.includes("A".repeat(16)), false);
+  assert.equal(shown.match(/«redacted \d+ chars»/g).length, 13);
+  assert.equal(shown.includes("The key is «redacted 93 chars»."), true);
 });

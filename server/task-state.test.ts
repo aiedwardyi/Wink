@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import fs, {
   chmodSync,
   existsSync,
@@ -11,15 +12,17 @@ import fs, {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { isCompletedTaskRecord } from "../shared/task-resume.ts";
 import * as atomic from "./atomic.ts";
+import { createInternalRoutes } from "./internal-routes.ts";
 import {
   assignTaskNextAction,
   deleteTaskResumePacket,
@@ -904,6 +907,35 @@ describe("task state clipping", () => {
     expect(result).not.toHaveProperty("error");
     expect(result.kept).toEqual([{ ref: realpathSync(join(cwd, "brief.md")), label: "Brief" }]);
     expect(result.dropped).toEqual([outsideFile, join(cwd, "repro"), device, join(outside, "gone.md")]);
+  });
+
+  it("keeps a file from any folder on this PC for a bot on Auto, with or without a task folder", () => {
+    const elsewhere = join(outside, "notes.md");
+    const refs = ["brief.md", elsewhere, outside, "\\\\server\\share\\notes.md", join(outside, "gone.md"), `..${sep}outside${sep}notes.md`];
+    const artifacts = refs.map((ref) => ({ ref, label: "L" }));
+    const saved = groundTaskArtifacts(artifacts, cwd, true);
+    expect(saved.kept.map((item) => item.ref)).toEqual([realpathSync(join(cwd, "brief.md")), realpathSync(elsewhere)]);
+    expect(saved.dropped).toEqual(refs.slice(2));
+    expect(groundTaskArtifacts(artifacts, "", true).kept.map((item) => item.ref)).toEqual([realpathSync(elsewhere)]);
+    expect(taskStateNotice([], [refs[4]!], cwd, true)).toBe(`Dropped artifacts that are not files on this PC: ${refs[4]}.`);
+  });
+
+  it.each([[true, 200], [false, 400]])("saves a file without a task folder only for a bot on Auto (%s)", async (autoApprove, code) => {
+    const bot = { id: "bot-1", threadId: "thread-1", autoApprove };
+    const persistTaskPacket = vi.fn((saved: TaskResumePacket) => saved);
+    const routes = createInternalRoutes({
+      store: { bot: () => bot, conversationForBot: () => ({ bot }), taskByThread: () => undefined, groupTaskByThread: () => undefined, pathTail: () => [] },
+      taskPacketForWrite: () => packet({ artifacts: [] }), persistTaskPacket, readOnlyTurn: () => false,
+    } as unknown as Parameters<typeof createInternalRoutes>[0]);
+    const ref = join(outside, "notes.md");
+    let status = 0;
+    const req = new EventEmitter() as IncomingMessage;
+    const pending = routes.taskState(req, { writeHead(value: number) { status = value; }, end() {} } as unknown as ServerResponse);
+    req.emit("data", JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, artifacts: [{ ref, label: "Notes" }] }));
+    req.emit("end");
+    await pending;
+    expect(status).toBe(code);
+    expect(persistTaskPacket.mock.calls.flatMap(([saved]) => saved.artifacts)).toEqual(autoApprove ? [{ ref: realpathSync(ref), label: "Notes" }] : []);
   });
 
   it("saves a mixed update and reports the clip and the drop in one line", () => {

@@ -1,6 +1,5 @@
-/** Copy key and vars for the close prompt, or null when closing loses nothing. */
-export function closePrompt({ workers, botBusy, unsaved }) {
-  if (unsaved) return { key: "close.unsaved" };
+/** Copy key and vars for the close prompt, or null when nothing is running. */
+export function closePrompt({ workers, botBusy }) {
   if (workers > 0 && botBusy) return { key: "close.both" };
   if (workers > 1) return { key: "close.workerMany", vars: { count: workers } };
   if (workers === 1) return { key: "close.workerOne" };
@@ -39,8 +38,9 @@ export function createCloseGuard({ platform, workerCount, botBusy, unsaved, conf
         confirmed = false;
         return "close";
       }
-      const mac = platform === "darwin";
-      const prompt = closePrompt({ workers: mac ? 0 : workerCount(), botBusy: !mac && botBusy(), unsaved: unsaved() });
+      const work = () => platform === "darwin" ? null : closePrompt({ workers: workerCount(), botBusy: botBusy() });
+      const edits = unsaved();
+      const prompt = edits ? { key: "close.unsaved" } : work();
       if (!prompt) return "close";
       event.preventDefault();
       if (asking) return "ignored";
@@ -48,6 +48,8 @@ export function createCloseGuard({ platform, workerCount, botBusy, unsaved, conf
       try {
         reveal?.();
         if (!(await confirm(prompt))) return "keep";
+        const running = edits && work();
+        if (running && !(await confirm(running))) return "keep";
         confirmed = true;
         closeWindow();
         return "close";
@@ -64,12 +66,16 @@ export function createCloseGuard({ platform, workerCount, botBusy, unsaved, conf
     /** `before-quit` (File > Exit, Cmd+Q, the tray, an update restart): with typed text, holds the quit before anything shuts down and asks; Leave quits again, Cancel calls `kept`. True while held. */
     holdQuit(event, quit, kept) {
       if (leaving) return false;
+      if (asking) {
+        event.preventDefault();
+        kept?.();
+        return true;
+      }
       if (!unsaved()) {
         leave();
         return false;
       }
       event.preventDefault();
-      if (asking) return true;
       asking = true;
       reveal?.();
       void (async () => {

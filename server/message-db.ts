@@ -289,10 +289,38 @@ export function threadPageBeforeOn(handle: DatabaseSync, threadId: string, befor
   return { messages: rows.reverse().map(rowToMessage), options: [], activeLeafId: null };
 }
 
+// Walk the selected branch first so cutting a loop keeps every message leading to its leaf.
+function breakParentLoops(messages: Message[], leaf: string | null) {
+  if (!messages.some((row, i) => row.parentId && row.parentId !== messages[i - 1]?.id)) return;
+  const positions = new Map<string, number>();
+  for (let i = 0; i < messages.length; i++) positions.set(messages[i].id, i);
+  const walkedFrom = new Int32Array(messages.length).fill(-1);
+  function walk(start: number) {
+    let i = start;
+    while (walkedFrom[i] === -1) {
+      walkedFrom[i] = start;
+      const row = messages[i];
+      const parent = row.parentId === undefined ? i - 1 : row.parentId === null ? undefined : positions.get(row.parentId);
+      if (parent === undefined || parent < 0) break;
+      // A different walk can share this parent. Only a repeat in this walk closes a loop.
+      if (walkedFrom[parent] === start) {
+        row.parentId = null;
+        break;
+      }
+      i = parent;
+    }
+  }
+  if (leaf) walk(positions.get(leaf)!);
+  for (let i = messages.length - 1; i >= 0; i--) walk(i);
+}
+
 /** An odd row must not hide the chat around it: one without a time borrows it from the row before, damaged extras go and its words stay, and what hung on an unusable row hangs on that row's own parent. */
 function usableRows(rows: Message[], leaf?: string | null): ThreadRows {
-  const usable = (row: Message) => typeof row?.id === "string" && typeof row.role === "string" && typeof row.kind === "string" &&
-    (row.text == null || typeof row.text === "string" || typeof row.text === "number");
+  const usable = (row: Message) => {
+    if (typeof row?.id !== "string" || typeof row.role !== "string") return false;
+    if (row.text == null) return typeof row.kind === "string";
+    return (row.kind == null || typeof row.kind === "string") && (typeof row.text === "string" || typeof row.text === "number");
+  };
   const lost = new Map<string | null | undefined, string | null | undefined>(rows.filter((row) => !usable(row)).map((row) => [row?.id, row?.parentId]));
   const survivor = (id: string | null | undefined) => {
     for (let left = lost.size; left && id && lost.has(id); left--) id = lost.get(id);
@@ -313,10 +341,13 @@ function usableRows(rows: Message[], leaf?: string | null): ThreadRows {
     let parentId = survivor(row.parentId);
     if (parentId === undefined && row.parentId) parentId = last; // the lost row names no parent either
     last = row.id;
-    return redacted({ ...row, at, ...(row.text != null && { text: String(row.text) }), ...(parentId === undefined ? {} : { parentId }) });
+    return redacted({ ...row, at, kind: row.kind ?? "text", ...(row.text != null && { text: String(row.text) }),
+      ...(parentId === undefined ? {} : { parentId }) });
   });
   const head = survivor(leaf);
-  return { messages, activeLeafId: head && messages.some((row) => row.id === head) ? head : null };
+  const activeLeafId = head && messages.some((row) => row.id === head) ? head : null;
+  breakParentLoops(messages, activeLeafId);
+  return { messages, activeLeafId };
 }
 
 function importLegacy(threadId: string, legacyFile: string, mode: "read" | "append"): ThreadRows {

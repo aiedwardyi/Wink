@@ -64,7 +64,7 @@ function fixture() {
       ...bindings(overrides), store, workerTurns: { capture: noop, settled: noop }, keepGoing: { turnStarted: noop },
       limitWaits: { held: () => false, cancel: noop, track: noop, bind: noop, settled: noop }, routines: { handleRuntimeEvent: noop },
       usageBoard: { turnStarted: noop, turnSettled: noop }, usageStats: { capturing: () => false, runtime: noop },
-      accountGeneration: () => 0, clearUnattended: noop, resumePaneWakes: noop, markUnattended: noop,
+      instance: () => null, clearUnattended: noop, resumePaneWakes: noop, markUnattended: noop,
       drain: noop, notify: noop, tool: verifyAuto.event, routineSourceThread: () => null, ...overrides,
     });
     const visible = vi.fn();

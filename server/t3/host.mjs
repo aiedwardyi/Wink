@@ -6,6 +6,7 @@ import { freePort, launchConfigured } from "../../lab/t3/runtime/host.mjs";
 import { verify } from "../../lab/t3/runtime/release.mjs";
 import { chatRuntime } from "./platform.ts";
 import { writeFileAtomic } from "../atomic.ts";
+import { augmentedPath } from "../env-path.ts";
 import { reason } from "./reason.mjs";
 import { geminiShrinkEnvironment, grokShrinkEnvironment } from "./shrink.cjs";
 import { ensureCatalog, providerId, providerSettings } from "./providers.mjs";
@@ -45,6 +46,22 @@ export function startHost(root, mcpServers, claudeAccounts, contexts = new Map()
   return launchHost(root, { mcpServers, claudeAccounts, contexts, options });
 }
 
+export function providerInstances() {
+  const instances = Object.fromEntries([...enabled, ...disabled].map(driver =>
+    [driver, { driver, enabled: enabled.includes(driver), config: driver === "codex" ? { setupMode: "existing" } : {} }]));
+  const dirs = augmentedPath().split(delimiter).filter(isAbsolute);
+  for (const [id, displayName, binary, ...commandArgs] of [
+    ["gemini", "Gemini", "agy", "acp"], ["grokAgent", "Grok", "grok", "agent", "stdio"],
+  ]) {
+    const file = process.platform === "win32" ? binary + ".exe" : binary;
+    const commandPath = dirs.map(dir => join(dir, file)).find(existsSync);
+    if (commandPath) instances[id] = { driver: "acpRegistry", displayName, enabled: true,
+      config: { source: "local", commandPath, commandArgs },
+      environment: id === "grokAgent" ? grokShrinkEnvironment() : geminiShrinkEnvironment() };
+  }
+  return instances;
+}
+
 async function launchHost(root, request) {
   const runtime = chatRuntime();
   if (!runtime) throw new Error("Chat runtime unavailable on this platform");
@@ -57,30 +74,29 @@ async function launchHost(root, request) {
   const userData = join(home, "userdata");
   await mkdir(cwd, { recursive: true });
   await mkdir(userData, { recursive: true });
-  const providerInstances = Object.fromEntries([...enabled, ...disabled].map(driver =>
-    [driver, { driver, enabled: enabled.includes(driver), config: driver === "codex" ? { setupMode: "existing" } : {} }]));
-  for (const [id, displayName, binary, ...commandArgs] of [
-    ["gemini", "Gemini", "agy", "acp"], ["grokAgent", "Grok", "grok", "agent", "stdio"],
-  ]) {
-    const file = process.platform === "win32" ? binary + ".exe" : binary;
-    const commandPath = process.env.PATH.split(delimiter).filter(isAbsolute).map(dir => join(dir, file)).find(existsSync);
-    if (commandPath) providerInstances[id] = { driver: "acpRegistry", displayName, enabled: true,
-      config: { source: "local", commandPath, commandArgs },
-      environment: id === "grokAgent" ? grokShrinkEnvironment() : geminiShrinkEnvironment() };
-  }
   let connect, claudeAccounts, contexts, options;
+  let pickup;
   async function configure() {
     const input = await request;
     ({ claudeAccounts, contexts, options } = input);
-    connect = providerSettings(providerInstances, providerInstances => writeFileAtomic(join(userData, "settings.json"), JSON.stringify({
+    const write = providerInstances => writeFileAtomic(join(userData, "settings.json"), JSON.stringify({
       providerInstances, mcpServers: input.mcpServers, promptSuggestionsEnabled: false, automaticGitFetchInterval: 0,
       defaultRuntimeMode: "approval-required", backgroundCompactionEnabled: true,
       continueThreadsAfterServerUpdate: false,
-    })), claudeAccounts, options.codexAccounts, options.retainAccount);
+    }));
+    let activeKeys = false;
+    function save(instances, keys) {
+      const active = Object.keys(keys).length > 0;
+      if (active || activeKeys) return pickup.geminiKeys(keys).then(() => {
+        activeKeys = active;
+        write(instances);
+      });
+      write(instances);
+    }
+    connect = providerSettings(providerInstances, save, claudeAccounts, options.codexAccounts, options.retainAccount, options);
   }
   const port = await freePort();
   const env = engineEnv(process.env, home, port);
-  let pickup;
   const server = await launchConfigured({
     root, port, env, cwd, executable: binary, browser: true,
     beforeLaunch: configure,

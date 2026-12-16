@@ -1,4 +1,5 @@
 import { notifyRestartedPanes, restartNoteText } from "./pane-runs.mjs";
+import { postHelperRecovery } from "./terminal-mailbox.mjs";
 import { STARTING_MS } from "./terminal-remote.mjs";
 import { resumeSessionReason } from "./worker-session.mjs";
 
@@ -42,8 +43,14 @@ export async function recoverWorkers({ runs, host, mailbox, notePane, warn = () 
     }
     return status === "unexpected menu" ? status : "resume failed";
   };
-  for (const panes of runs.restarted().values()) {
+  const restarted = runs.restarted();
+  for (const panes of restarted.values()) {
     for (const run of panes) {
+      // A second pass after a missed note can still see the original beside its live replacement.
+      if (run.helperRun && run.recovery?.replacement && host.workerResumeStatus(run.recovery.replacement) === "resumed") {
+        results.set(run.id, "resumed");
+        continue;
+      }
       const reason = resumeSessionReason(run);
       if (reason) { if (reason !== "unsupported engine") results.set(run.id, reason); continue; }
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -53,7 +60,8 @@ export async function recoverWorkers({ runs, host, mailbox, notePane, warn = () 
         }
         attempted = true;
         try {
-          const pane = await host.openForBot(run.botId, { label: run.label ?? undefined, cwd: run.cwd, command: run.session.template.executable }, run);
+          const pane = await host.openForBot(run.botId, { label: run.label ?? undefined, cwd: run.cwd, command: run.session.template.executable,
+            ...(run.helperRun ? { helperRun: run.helperRun } : {}) }, run);
           if (!pane.sessionId) { results.set(run.id, "resume held by usage policy"); break; }
           loadingMs = STARTING_MS;
           pending.push(monitor(pane).then(async (status) => {
@@ -73,5 +81,12 @@ export async function recoverWorkers({ runs, host, mailbox, notePane, warn = () 
     }
   }
   await Promise.all(pending);
+  for (const panes of restarted.values()) {
+    for (const run of panes) {
+      if (!run.helperRun || results.get(run.id) === "resumed") continue;
+      try { await postHelperRecovery(await mailbox(), run, "failed"); }
+      catch (error) { warn(error.message); }
+    }
+  }
   await notifyRestartedPanes({ runs, mailbox, notePane, warn, retryMs, tries, kept, noteText: (panes) => recoveryNote(panes, results) });
 }

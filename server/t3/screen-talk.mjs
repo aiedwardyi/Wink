@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { visibleText } from "../../shared/chat-text.ts";
+import { redactSecrets, redactSecretsInText, StreamSecretMasker } from "../redact.ts";
 import { peerLink } from "./screen-rows.mjs";
 import { resolveBotId } from "../delegations.ts";
 import { peerMessage, peerName, sentText } from "../../shared/peer-message.ts";
@@ -130,6 +131,25 @@ function assignSent(item, text) {
   return true;
 }
 
+/** What this chat's own calls to other bots already show. The saved copies of those rows are not drawn again. */
+export function botCalls(items) {
+  const calls = [];
+  for (const item of items) {
+    // A hand-off saves a status line, which the chat does not draw.
+    if (classify(item) !== "ask") continue;
+    const { bot_id, message } = argsOf(item);
+    // A stopped call never shows an answer.
+    const answered = !item.completedAt || finished(item);
+    // The engine cuts a long question. The page reads it again in full once it is answered, here its words are unknown.
+    const cut = answered && item.input?.truncated === true;
+    if (!cut && typeof message !== "string") continue;
+    const bot = cut ? /"bot_id":"([^"]+)/.exec(item.input.summary)?.[1] : bot_id;
+    calls.push({ bot: String(bot ?? "").trim(), message: cut ? undefined : redactSecretsInText(message).trim(), answered,
+      at: Date.parse(item.startedAt), until: item.completedAt ? Date.parse(item.completedAt) : Infinity });
+  }
+  return calls;
+}
+
 function speak(item, screen, kind) {
   const input = argsOf(item);
   const message = typeof input.message === "string" ? input.message.trim() : "";
@@ -192,6 +212,7 @@ function presentMessage(row, screen) {
     row.text = openPictures(row.text, cwdOf(screen));
   }
   const omit = !!original && !row.text && !row.attachments?.length;
+  if (row.type === "assistant_message" || row.role === "assistant") scrub(row, screen);
   if (id && hidden) {
     if (omit) hidden.add(id);
     else hidden.delete(id);
@@ -213,14 +234,33 @@ function presentItem(item, screen) {
     item.title = name.replace(/^mcp__[^_]+__/, "").replace(/_/g, " ");
   }
   const kind = classify(item);
-  if (!kind) return false;
   if (kind === "hide") {
     item.type = HIDDEN;
     return true;
   }
   if (kind === "picture") showPicture(item);
-  else speak(item, screen, kind);
+  else if (kind) speak(item, screen, kind);
+  scrub(item, screen);
   return false;
+}
+
+// The page shows the engine's words as the saved copy keeps them. A text still being
+// written holds back a tail that could be the start of a key, and each update masks
+// only what it adds.
+function scrub(row, screen) {
+  if (typeof row.text === "string" && (row.status === "running" || row.streaming === true)) {
+    let text = screen?.writing?.get(row.id);
+    if (!text || !row.text.startsWith(text.raw)) text = { raw: "", shown: "", masker: new StreamSecretMasker() };
+    text.shown += text.masker.push(row.text.slice(text.raw.length));
+    text.raw = row.text;
+    screen?.writing?.set(row.id, text);
+    row.text = text.shown;
+  } else if (typeof row.text === "string") {
+    screen?.writing?.delete(row.id);
+    row.text = redactSecretsInText(row.text);
+  }
+  if (row.input !== undefined) row.input = redactSecrets(row.input);
+  if (row.output !== undefined) row.output = redactSecrets(row.output);
 }
 
 function filterRows(holder, key, screen) {
@@ -393,6 +433,7 @@ function talkScreen(screen) {
 /** Live frames and one-shot reads, before saved history is woven in beside them. */
 export function presentPacket(packet, screen) {
   if (!packet || typeof packet !== "object") return packet;
+  if (screen) screen.writing ??= new Map();
   const view = talkScreen(screen);
   if (Array.isArray(packet.values)) for (const value of packet.values) presentValue(value, view);
   if (packet.exit?._tag === "Success") presentValue(packet.exit.value, view);

@@ -1,10 +1,14 @@
+import { spawn } from "node:child_process";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
 import { closeMessageDb, scanThreadRows, searchMessages } from "../message-db.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { Store, type Message } from "../store.ts";
 import { asksNudge } from "../task-asks.ts";
-import { bootPaneWakes, paneNoteWaiting, paneWakeChats, PANE_WAKE_PROMPT } from "../pane-wake.ts";
+import { bootPaneWakes, paneNoteWaiting, paneWakeChats, PANE_WAKE_PROMPT, PaneWakeScheduler } from "../pane-wake.ts";
+import { drainWaitingOn, queueDelegation } from "../delegations.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import type { createApp as productionApp } from "./app.mjs";
 import { chatLifecycle } from "./lifecycle.ts";
@@ -42,7 +46,7 @@ async function openT3({ live, onEvent }: EventSink & { live: { prepare(input: Na
 }
 
 const services = {
-  openTools: async () => ({ close() {} }),
+  openTools: async () => ({ bind() {}, close() {} }),
   startHost: async () => {
     const instances = catalog([{ enabled: true, installed: true, driver: "codex", instanceId: "codex",
       status: "ready", auth: { status: "authenticated" }, models: [{ slug: "test", name: "Test", isCustom: false, capabilities: null }] }]);
@@ -62,7 +66,8 @@ afterEach(async () => {
   frames.length = 0;
 });
 
-function fixture(folder = () => DATA_DIR, recall?: string) {
+function fixture(folder = () => DATA_DIR, recall?: string, settled = () => {}, adapters = services,
+  paneNote?: Parameters<typeof productionApp>[0]["paneNote"]) {
   const store = new Store(() => ({ instanceId: "codex", model: "test" }));
   const bot = store.createBot({ name: "Example" }, { seedMessages: false });
   const pull = vi.fn(async () => {});
@@ -79,15 +84,199 @@ function fixture(folder = () => DATA_DIR, recall?: string) {
   const app = application = createApp({
     root: DATA_DIR, record: { store, pull, settle },
     restoreAccounts: async () => {}, context: () => "", pin() {}, lookup: () => ({ ...bot, cwd: folder() }),
-    started() {}, settled() {}, tool() {}, request() {}, prepare,
-    tasks: { notes, input: () => asksNudge([{ id: "A1", ask: "Private marigold", status: "building", at: 1, changedAt: 1 }], 2, "hello", [], true), landed() {} },
+    started() {}, settled, tool() {}, request() {}, prepare, paneNote,
+    tasks: { notes, checkResume: vi.fn(), input: () => asksNudge([{ id: "A1", ask: "Private marigold", status: "building", at: 1, changedAt: 1 }], 2, "hello", [], true), landed() {} },
     claudeAccounts: vi.fn(), codexAccounts: vi.fn(), reach: vi.fn(), pick: vi.fn(),
     answerCard: vi.fn(), respondCard: vi.fn(),
     integrations: vi.fn(), sent() {}, screenSent() {}, screenJoined() {}, hosted: () => false, clientMessage: m => m,
     publish: frame => frames.push(structuredClone(frame)),
-  }, services);
+  }, adapters);
   return { store, bot, app, pull, settle };
 }
+
+async function museHeardReport(pickup: { attach(host: ReturnType<typeof spawn>): void }, text: string) {
+  const host = spawn(process.execPath, ["--require", join(import.meta.dirname, "provider.cjs"), "-e", `
+    const muse = require("node:child_process").spawn(process.execPath,
+      ["-e", "process.stdin.on('data', data => console.log(JSON.stringify({ heard: data.includes('Worker finished') })))",
+        "--", "muse.cmd", "serve", "--trust-workspace"],
+      { windowsHide: true, env: { ...process.env, T3CODE_THREAD_ID: "native" } });
+    muse.stdout.pipe(process.stdout);
+    muse.stdin.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "turn/steer",
+      params: { sessionId: "session", expectedTurnId: "live", input: [{ type: "text", text: process.argv[1] }] } }) + "\\n");
+  `, text], { windowsHide: true });
+  pickup.attach(host);
+  try {
+    for await (const line of createInterface({ input: host.stdout })) {
+      if (!line.startsWith("{")) continue;
+      const { heard, result } = JSON.parse(line);
+      if (result?.turnId === "live") return false;
+      return heard;
+    }
+    throw new Error("Missing Muse receipt");
+  } finally { host.stdin.end(); }
+}
+
+it.each(["person", "wake", "peer", "unconfirmed", "refused", "withdrawn", "earlier note", "hand-off", "Grok",
+  "reconnect", "withdrawn reconnect", "Muse", "withdrawn Muse", "unread Muse"])("delivers a live report once across restart during a %s turn", async mode => {
+  const { threadProjection } = await vi.importActual<any>("../../lab/t3/runtime/projection.mjs");
+  const { createPickup } = await vi.importActual<any>("./pickup.mjs");
+  let projection = threadProjection("native");
+  let reconnect!: (item: object) => void;
+  const commands: any[] = [];
+  const pickup = createPickup(DATA_DIR, { lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "" });
+  const within = { threadId: "native", runId: "live", nodeId: "root" };
+  let sequence = 0;
+  const update = (type: string, payload: object) => projection.update([{ kind: "event", sequence: ++sequence,
+    event: { ...within, type, payload } }]);
+  const host = {
+    ...await services.startHost(), prepareTurn: pickup.prepareTurn, ended: pickup.ended,
+    control(use: (socket: object) => Promise<number>) {
+      const socket = { onopen() {}, onmessage(_event: object) {}, close() {}, send(data: string) {
+        const { payload, id } = JSON.parse(data);
+        commands.push(payload);
+        const exit = mode === "refused" ? { _tag: "Failure" } : { _tag: "Success", value: { sequence } };
+        socket.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: id, exit }) });
+      } };
+      queueMicrotask(() => socket.onopen());
+      return use(socket);
+    },
+    openT3: async ({ live, onEvent }: any) => ({
+      async resume() {}, async close() {}, scope() {},
+      async send(input: NativeSend) {
+        const message = await live.prepare(input);
+        prompts.push(pickup.resolve(message.text.slice(6, 42)) + message.text.slice(44));
+        live.onThread({ threadId: input.threadId, t3ThreadId: "native" }, projection);
+        const run = { id: "live", threadId: "native", userMessageId: input.messageId, rootNodeId: "root",
+          activeAttemptId: "attempt", modelSelection: bot.modelSelection, status: "running" };
+        update("run.created", run);
+        update("run-attempt.created", { id: "attempt", runId: run.id, rootNodeId: "root", attemptOrdinal: 1, status: "running" });
+        reconnect = item => {
+          const { attempt } = projection.read(run.id);
+          projection = threadProjection("native");
+          projection.update([{ kind: "snapshot", snapshotSequence: ++sequence, projection: {
+            thread: { id: "native" }, runs: [run], attempts: [attempt], nodes: [], providerTurns: [], turnItems: [item],
+          } }]);
+          live.onThread({ threadId: input.threadId, t3ThreadId: "native" }, projection);
+        };
+        finish = () => {
+          update("run.updated", { ...run, status: "interrupted" });
+          onEvent({ ...input, type: "interrupted", runId: run.id });
+        };
+        return { delivery: "started", runId: run.id };
+      },
+    }),
+  };
+  if (mode === "Grok") host.providers = [{ instanceId: "codex", driverKind: "acpRegistry" }];
+  const muse = mode.endsWith("Muse");
+  if (muse) host.providers = [{ instanceId: "codex", driverKind: "muse" }];
+  const { app, store, bot } = fixture(undefined, undefined, () => scheduler.settled(id),
+    { ...services, startHost: async () => host }, (...args) => scheduler.noteArrived(...args));
+  const { id, threadId } = bot;
+  const wake = { paneNoteWake: true, cardContinuation: true };
+  const starts: Promise<unknown>[] = [];
+  const scheduler = new PaneWakeScheduler({
+    enabled: () => true, busy: () => !!app.writer(id), hasNotes: () => paneNoteWaiting(store, id, threadId),
+    wake() {
+      const start = app.start(id, PANE_WAKE_PROMPT, wake);
+      starts.push(start);
+      return start;
+    },
+  });
+  const restart = () => {
+    const saved = new Store(() => bot.modelSelection);
+    return bootPaneWakes(paneWakeChats(saved), key => saved.activePathBack(key), "home");
+  };
+  try {
+    await app.start(id, "working", mode === "peer" ? { commsDepth: 1 } : mode === "wake" ? wake : {});
+    const earlier = mode === "earlier note" || mode === "hand-off";
+    if (earlier) store.appendMessage(threadId, { role: "bot", kind: "note", text: "Helper waits", origin: "home" });
+    if (mode === "hand-off") store.appendMessage(threadId, { role: "bot", kind: "activity", text: "Please check",
+      comm: { groupId: "pair", withBotId: "sam", withName: "Sam", withColor: "", peer: "message" } });
+    const note = store.appendMessage(threadId, { role: "bot", kind: "note", text: "Worker finished", workerSessionId: "worker01", origin: "home" });
+    await app.launch(threadId, note);
+    const waits = mode === "peer" || mode === "Grok";
+    expect(commands).toHaveLength(waits ? 0 : 1);
+    expect(restart()).toEqual([{ botId: id, threadId }]);
+    const confirmed = mode === "person" || mode === "wake" || mode === "reconnect" || mode === "Muse";
+    if (!waits && mode !== "refused") {
+      const command = commands[0];
+      expect(command).toMatchObject({ type: "message.dispatch", threadId: "native", modelSelection: bot.modelSelection,
+        dispatchMode: { type: "steer_active", targetRunId: "live" } });
+      expect(command.text).toMatch(/^\[wink:[a-f0-9-]{36}\]\n$/);
+      const owner = store.bot(id)!;
+      const item = { ...within, type: "user_message", inputIntent: "steer",
+        id: "steer", text: command.text, messageId: command.messageId, status: "completed" };
+      update("turn-item.updated", item);
+      if (!muse) update("turn-item.updated", { ...item, status: "pending" });
+      expect(paneNoteWaiting(store, id, threadId)).toBe(true);
+      const withdrawn = mode.startsWith("withdrawn");
+      owner.paneWakePaused = withdrawn;
+      if (mode !== "unread Muse") {
+        const heard = muse ? await museHeardReport(pickup, command.text) :
+          String(pickup.resolve(command.text.slice(6, 42))).includes("Worker finished");
+        expect(heard).toBe(!withdrawn);
+      }
+      owner.paneWakePaused = false;
+      if (!muse || withdrawn) expect(paneNoteWaiting(store, id, threadId)).toBe(true);
+      if (mode.endsWith("reconnect")) reconnect(item);
+      else if (!muse && (confirmed || earlier || withdrawn)) update("turn-item.updated", item);
+      if (confirmed) expect(restart()).toEqual([]);
+    }
+    finish();
+    expect(restart()).toEqual(confirmed ? [] : [{ botId: id, threadId }]);
+    expect(starts).toHaveLength(confirmed ? 0 : 1);
+    if (!confirmed) {
+      await starts[0];
+      expect(prompts.at(-1)?.split("Worker finished")).toHaveLength(earlier ? 1 : 2);
+      expect(prompts.at(-1)?.split("Helper waits")).toHaveLength(earlier ? 2 : 1);
+      finish();
+      expect(starts).toHaveLength(1);
+    }
+    expect(restart()).toEqual([]);
+    expect(store.activePath(threadId).filter(row => row.role === "user").map(row => row.text)).toEqual(mode === "wake" ? [] : ["working"]);
+  } finally { pickup.close(); }
+});
+
+it("starts a waiting report before the next queued bot message", async () => {
+  const starts: Promise<unknown>[] = [];
+  let sent!: (start: Promise<unknown>) => void;
+  const peer = new Promise<unknown>(resolve => { sent = resolve; });
+  const { app, bot, store } = fixture(undefined, undefined, () => drain());
+  const { id, threadId } = bot;
+  const from = store.createBot({ name: "Sender" });
+  const busy = () => !!app.writer(id);
+  const scheduler = new PaneWakeScheduler({
+    enabled: () => true, busy, hasNotes: () => paneNoteWaiting(store, id, threadId),
+    wake() {
+      const start = app.start(id, PANE_WAKE_PROMPT, { paneNoteWake: true, cardContinuation: true });
+      starts.push(start);
+      return start;
+    },
+  });
+  const bus = { store, broadcast() {}, senderBusy: busy,
+    beforePeer: () => scheduler.beforePeer(id, threadId, drain) };
+  function drain() {
+    drainWaitingOn(bus, bus, (target, text, commsDepth) => {
+      const start = app.start(target, text, { commsDepth });
+      starts.push(start);
+      sent(start);
+    });
+  }
+  await app.start(id, "working", { commsDepth: 1 });
+  const row = store.appendMessage(threadId, { role: "bot", kind: "note", text: "Worker finished", workerSessionId: "worker01" });
+  app.launch(threadId, row);
+  scheduler.noteArrived(id, threadId);
+  queueDelegation(bus, from, { toBotId: id, depth: 0, message: "Next question" }, 1, from.threadId, { ready: true });
+  drain();
+  expect(starts).toHaveLength(0);
+  finish();
+  await starts[0];
+  expect(prompts[1]).toContain("Worker finished");
+  expect(prompts[1]).toContain(PANE_WAKE_PROMPT);
+  await peer;
+  expect(prompts[2]).toContain("Next question");
+  expect(prompts).toHaveLength(3);
+});
 
 it("keeps the sprint and recalled facts in the provider input and out of search, the page and sync", async () => {
   const { app, bot } = fixture(undefined, "Recalled persimmon");
@@ -101,7 +290,7 @@ it("keeps the sprint and recalled facts in the provider input and out of search,
   expect(JSON.stringify([frames, await app.page(bot.threadId)])).not.toMatch(/marigold|persimmon/);
 });
 
-it.each(["idle", "working", "follow-up"])("keeps the first helper report pending across restart while %s", async state => {
+it.each(["idle", "working", "follow-up"])("keeps the first helper report pending across a failed wake and restart while %s", async state => {
   const { app, store, bot } = fixture();
   const { id, threadId } = bot;
   await app.start(id, state === "working" ? "working" : "check");
@@ -121,7 +310,7 @@ it.each(["idle", "working", "follow-up"])("keeps the first helper report pending
   expect(wakes(reopened)).toContainEqual({ botId: id, threadId });
   await app.start(id, PANE_WAKE_PROMPT, { paneNoteWake: true, cardContinuation: true });
   expect(prompts.at(-1)).toContain("DONE: verified");
-  expect(wakes(new Store(() => bot.modelSelection))).toEqual([]);
+  expect(wakes(new Store(() => bot.modelSelection))).toContainEqual({ botId: id, threadId });
 });
 
 it("1 reuses a prewritten user row and sends once when its send id differs from its stable id", async () => {

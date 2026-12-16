@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import { botLineResponder, roomResponder, roomResponders, unwrapPastes } from "./room-routing.ts";
+import { botLineResponder, roomResponder, roomResponders, roomWords, unwrapPastes } from "./room-routing.ts";
 
 const wink = { id: "b-wink", name: "Wink" };
 const helper = { id: "b-helper", name: "위키" };
 const bots = [wink, helper];
+
+it("compares a forwarded line without its room tags and keeps other words intact", () => {
+  const members = [...bots, { name: "Wink Kim" }];
+  expect(roomWords("@Wink Kim  Ask @위키\n@everyone again?", members)).toBe("Ask again?");
+  expect(roomWords("@wink Send to me@Wink and @Winkel", members)).toBe("Send to me@Wink and @Winkel");
+  expect(roomWords("@Wink <pasted-text> @위키 </pasted-text>", members)).toBe("<pasted-text> @위키 </pasted-text>");
+});
 
 describe("roomResponder", () => {
   it("wakes the first @bot by position", () => {

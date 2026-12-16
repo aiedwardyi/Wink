@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { peerMessagePrompt } from "./chief-of-staff.ts";
-import { release, type Reservation } from "./comms-root.ts";
+import { release, type CallerSnapshot, type Reservation } from "./comms-root.ts";
 import { findDelegationReceipt, loadDelegationReceipts, recordDelegationReceipt, receiptSnapshot, resetDelegationReceipts } from "./delegation-ledger.ts";
 import { terminalMailState, type MailDestination, type MailState } from "./mail-types.ts";
 import { publishPeerReply, replyDestinations, wakeForPeerReply } from "./peer-reply-publication.ts";
@@ -37,6 +37,8 @@ export interface DelegationItem {
   /** The source depth; the peer runs at depth + 1. */
   depth: number;
   root?: string;
+  /** The turn that asked could search the owner's chats, so the job's turn can too. */
+  ownerChats?: boolean;
 }
 
 interface PendingDelegationItem extends DelegationItem {
@@ -245,6 +247,7 @@ export function _loadPending(): void {
         if (fromBotId) loaded.fromBotId = fromBotId;
         if (typeof item.reason === "string") loaded.reason = item.reason;
         if (typeof item.root === "string") loaded.root = item.root;
+        if (item.ownerChats === true) loaded.ownerChats = true;
         if (typeof item.turnId === "string") loaded.turnId = item.turnId;
         if (typeof item.seq === "number" && Number.isFinite(item.seq)) loaded.seq = item.seq;
         if (item.kind === "ask" || item.kind === "delegation") loaded.kind = item.kind;
@@ -354,6 +357,7 @@ export function drainDelegations(
     transcriptText?: string,
     root?: string,
     reservation?: Reservation,
+    ownerChats?: boolean,
   ) => void | Promise<void>,
   sourceBotId?: string,
   waitingOn?: string,
@@ -413,6 +417,7 @@ function pumpReady(bus: CommsBus, approvalBus: ApprovalBus, runTarget: Parameter
       patchDelegationChip(bus, item.id, { name: `Delegation to @${target.name} waiting - they're busy` });
       continue;
     }
+    if (bus.beforePeer?.(target.id, target.threadId, () => pumpReady(bus, approvalBus, runTarget))) continue;
     dispatchingTargets.add(target.id);
     updateReceipt(item.id, { state: "dispatching", status: "running", target: { botId: target.id, threadId: target.threadId } });
     void processOne(bus, from, threadId, item, runTarget).catch((error) => failQueued(bus, threadId, item, failedLine(error))).finally(() => {
@@ -433,6 +438,14 @@ export function bindPeerTurn(threadId: string, turnId: string): void {
     if (receipt.target?.threadId !== threadId || receipt.state !== "dispatching" && receipt.state !== "running") continue;
     updateReceipt(receipt.id, { state: "running", status: "running", target: { ...receipt.target, turnId } });
   }
+}
+
+export function answeringAskFrom(askerId: string, reply: CallerSnapshot, openAsks: ReadonlySet<string>): boolean {
+  // A queued ask has a sequence number. An inline ask stops waiting when its call returns a task ID.
+  return receiptSnapshot().some(({ id, kind, seq, state, source, target }) =>
+    kind === "ask" && (seq !== undefined || openAsks.has(id)) && (state === "dispatching" || state === "running") &&
+    target?.botId === reply.botId && target.threadId === reply.threadId && (!target.turnId || target.turnId === reply.turnId) &&
+    source?.botId === askerId && turnRegistry.get(source.turnId)?.botId === askerId);
 }
 
 const failedLine = (error: unknown) => `error: delegation failed — ${(error instanceof Error ? error.message : String(error)).slice(0, 120)}`;
@@ -563,18 +576,7 @@ async function processOne(
   from: BotRecord,
   sourceThreadId: string,
   item: PendingDelegationItem,
-  runTarget: (
-    toBotId: string,
-    message: string,
-    commsDepth: number,
-    sourceThreadId: string,
-    channel: GroupRecord | undefined,
-    taskId: string,
-    sourceBotId: string,
-    transcriptText?: string,
-    root?: string,
-    reservation?: Reservation,
-  ) => void | Promise<void>,
+  runTarget: Parameters<typeof drainDelegations>[3],
 ): Promise<void> {
   const sender = from;
   const target = bus.store.bot(item.toBotId);
@@ -590,7 +592,7 @@ async function processOne(
     finishDelegatedTurn(bus, { taskId: item.id, toBotId: target.id, sourceThreadId, sourceBotId: sender.id, channelId: channel.id, ask: true }, true, answer.text);
     return;
   }
-  await runTarget(item.toBotId, delegatedPrompt(sender, item), item.depth + 1, sourceThreadId, channel, item.id, sender.id, `${item.message}${reasonLine(item)}`, item.root, takeReservation(item));
+  await runTarget(item.toBotId, delegatedPrompt(sender, item), item.depth + 1, sourceThreadId, channel, item.id, sender.id, `${item.message}${reasonLine(item)}`, item.root, takeReservation(item), item.ownerChats);
 }
 
 const reasonLine = (item: PendingDelegationItem) => item.reason ? `\n\n[Reason: ${item.reason}]` : "";

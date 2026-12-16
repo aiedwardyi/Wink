@@ -24,7 +24,7 @@ it("lets only the chat on screen take the keyboard and puts the cursor in its me
   vi.stubGlobal("cancelIdleCallback", () => { idle = undefined; });
   vi.stubGlobal("EventSource", undefined);
   vi.stubGlobal("fetch", vi.fn(async (path: string) => {
-    const id = path.split("/api/t3/screen?botId=")[1];
+    const id = path.split("/api/t3/screen?botId=")[1]?.split("&")[0];
     return Response.json(id ? { url: `/api/t3/screen/${id}/native%3A${id}/`, threadId: "native:" + id } : {});
   }));
   function Chat({ selected }: { selected: Bot }) {

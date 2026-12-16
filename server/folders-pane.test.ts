@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { basename, dirname, join } from "node:path";
@@ -10,12 +10,17 @@ import { DATA_DIR } from "./config.ts";
 import { createFoldersPane, pathNames } from "./folders-pane.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
-const disk = vi.hoisted(() => ({ otherDrive: false, badCopy: false, badUpload: false, reads: [] as string[] }));
+const disk = vi.hoisted(() => ({ otherDrive: false, badCopy: false, badUpload: false, reads: [] as string[], made: undefined as ((path: string) => void) | undefined }));
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
   const bin = (path: unknown) => /[\\/]bin[\\/]/.test(String(path));
   return {
     ...fs,
+    mkdir: async (...args: Parameters<typeof fs.mkdir>) => {
+      const made = await fs.mkdir(...args);
+      disk.made?.(String(args[0]));
+      return made;
+    },
     rename: async (from: string, to: string) => {
       if (disk.otherDrive && (bin(from) || bin(to))) throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
       return fs.rename(from, to);
@@ -92,7 +97,7 @@ afterAll(() => new Promise<void>((done) => server.close(() => done())));
 
 beforeEach(() => {
   for (const path of [join(home, "cases"), outside, downloads, join(DATA_DIR, "folders")]) removeTestData(path);
-  Object.assign(disk, { otherDrive: false, badCopy: false, badUpload: false, reads: [] });
+  Object.assign(disk, { otherDrive: false, badCopy: false, badUpload: false, reads: [], made: undefined });
   folder = root;
   put("3_증빙서류/입금 내역/거래 명세서.pdf");
   put("5_작업공간/받은 자료/keep.txt", "keep");
@@ -216,6 +221,21 @@ describe("folders pane copy", () => {
     expect(response.status).toBe(400);
     expect(names("5_작업공간/받은 자료")).toEqual(["keep.txt"]);
     expect(read("5_작업공간/받은 자료/keep.txt")).toBe("keep");
+  });
+
+  it("lands only in the folder it checked when a link on the way is pointed outside during the save", async () => {
+    mkdirSync(join(root, "inside"));
+    symlinkSync(join(root, "inside"), join(root, "link"), "junction");
+    disk.made = (path) => {
+      if (!basename(path).startsWith(".~wink-copy-")) return;
+      disk.made = undefined;
+      unlinkSync(join(root, "link"));
+      symlinkSync(outside, join(root, "link"), "junction");
+    };
+    const copied = await send("link", { name: "묶음", dir: true, dirs: [], files: [{ path: "a.txt", size: 1, modified: 0 }] }, [new Uint8Array([1])]);
+    expect(copied.status).toBe(201);
+    expect(readdirSync(outside)).toEqual(["private"]);
+    expect(readdirSync(join(root, "inside", "묶음"))).toEqual(["a.txt"]);
   });
 
   it("turns away names Windows would refuse", async () => {

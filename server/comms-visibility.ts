@@ -14,6 +14,7 @@ export interface CommsBus {
   deviceId?: string;
   wakeSender?: (botId: string, threadId: string) => void;
   senderBusy?: (botId: string, threadId: string) => boolean;
+  beforePeer?: (botId: string, threadId: string, resume: () => void) => boolean;
   /** A delegated reply that asks its sender something could not wake it. */
   replyUnwoken?: (botId: string, detail: string) => void;
   /** SSE broadcast (kind: "message" envelope). */

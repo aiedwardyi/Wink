@@ -34,7 +34,7 @@ import { ChatAgenticMode, ChatUsage, ChatView } from "./ChatView";
 import { reconnecting } from "@/state/waiting-sends";
 import { forgetPictures } from "@/lib/waiting-pictures";
 import { useReconnectGrace } from "./ReconnectingCue";
-import { botDraftId, draftRevision, getDraftAttachments, linkPageDraft, onDraftAttachments, onDraftCleared, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
+import { botDraftId, draftRevision, getDraftAttachments, linkPageDraft, movePageDraft, onDraftAttachments, onDraftCleared, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
 import { onUploadJobs } from "@/lib/big-upload";
 import { ChatUnavailable } from "./HelperChat";
 import { T3StartScreen } from "./T3StartScreen";
@@ -163,7 +163,12 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     setFailed(value === undefined);
     if (!failed && value && value.url === screen?.url) return;
     // A rewind replaces the frame within this same chat. Keep edits made while the new page was opening.
-    if (doc && screen && value?.url !== screen.url) takeTypedLine(doc, bot);
+    if (doc && screen && value?.url !== screen.url) {
+      takeTypedLine(doc, bot);
+      // A page saves its box when it unloads, and is not told when its frame is removed.
+      doc.defaultView?.dispatchEvent(new Event("beforeunload"));
+    }
+    if (value) movePageDraft(draftId, value.threadId);
     setDoc(undefined);
     setReady(false);
     setScreen(value);

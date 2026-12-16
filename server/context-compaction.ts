@@ -476,6 +476,11 @@ export function wakeNotesPending(newestFirst: Iterable<Message>, deliveredId?: s
   return pendingPaneNotes(newestFirst, new Set(), deliveredId, true, pendingIds).length > 0;
 }
 
+/** Notes no delivery has carried yet. Mail keeps its own receipts. */
+export function waitingNoteIds(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string, pendingIds?: string[]): string[] {
+  return pendingPaneNotes(backwards(messages), excludeIds, deliveredId, false, pendingIds).filter((note) => !note.mail).map((note) => note.id);
+}
+
 interface PendingPaneNote { id: string; text: string; mail?: boolean; permission?: boolean }
 
 function pendingPaneNotes(newestFirst: Iterable<Message>, excludeIds: ReadonlySet<string>, deliveredId?: string, wakeOnly = false, pendingIds?: string[]): PendingPaneNote[] {

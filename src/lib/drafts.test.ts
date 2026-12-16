@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 
 import { composeMessage, pasteAttachment } from "./composer-attachments";
-import { getDraftAttachments } from "./drafts";
+import { setDraft, getDraftAttachments } from "./drafts";
 
 // each import of a fresh module copy stands in for one page load
 const page = async () => {
@@ -52,6 +52,40 @@ it("checks only older versions of this chat and keeps the command if draft stora
   expect(localStorage.getItem(old)).toBeNull();
   expect(localStorage.getItem(next)).not.toBeNull();
   expect(localStorage.getItem(other)).not.toBeNull();
+});
+
+it.each([1, 2])("restores each page message once after a crash (%i equal lines)", async count => {
+  const id = "bot:b:t1";
+  setDraft(localStorage, id, "still typing");
+  const keys = Array.from({ length: count }, (_, at) => {
+    const key = "wink.unanswered:/api/t3/screen/b/current:" + at;
+    const payload = { type: "draft", threadId: "current", messageId: "m" + at, text: "pick apples" };
+    localStorage.setItem(key, JSON.stringify({ at, chatId: "t1", payload }));
+    return key;
+  });
+  const recover = async () => {
+    const drafts = await page();
+    await drafts.restorePageDrafts("b", "t1", "current", async rows => rows.map(() => ({ received: false })));
+    return drafts.storedDraft(id);
+  };
+  const store = localStorage;
+  vi.stubGlobal("localStorage", {
+    getItem: store.getItem.bind(store), setItem: store.setItem.bind(store),
+    key: store.key.bind(store), get length() { return store.length; },
+    removeItem(key: string) {
+      if (key === keys.at(-1)) throw new Error("closed");
+      store.removeItem(key);
+    },
+  });
+  try { await expect(recover()).rejects.toThrow("closed"); } finally { vi.unstubAllGlobals(); }
+  const expected = "still typing" + "\n\npick apples".repeat(count);
+  const reopened = await page();
+  expect(reopened.storedDraft(id)).toBe(expected);
+  const edited = count === 2 ? expected + " today" : expected;
+  if (count === 2) reopened.setDraft(localStorage, id, edited);
+  expect(await recover()).toBe(edited);
+  expect(await recover()).toBe(edited);
+  expect(keys.map(key => localStorage.getItem(key))).toEqual(keys.map(() => null));
 });
 
 it("keeps missing files available to pick again and finishes the other receipts", async () => {

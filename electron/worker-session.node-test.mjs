@@ -234,7 +234,7 @@ test("real Codex finishes a sandboxed read once and sends explicit escalation to
   }
   if (helperRun) {
     assert.deepEqual(helperEvents, ["start", "exit"]);
-    assert.equal(f.read()[0].session, undefined);
+    assert.equal(f.read()[0].helperRun, helperRun);
   }
   t.diagnostic("Model rounds " + requests + ", read through completion " + Math.round(completedAt - sentAt) + " ms, next model call " + Math.round(escalatedAt - sentAt) + " ms, escalation to owner " + Math.round(notes[0]?.at - escalatedAt) + " ms");
   assert.equal(reads, 2);
@@ -436,7 +436,7 @@ test("permission delivery exhaustion preserves the original receipt for adoption
   assert.equal(createPaneRuns(f.file).left()[0].session.permissions.outbox[0]?.messageId, id);
 });
 
-test("registered helper session gets permission events without becoming resumable", { skip: !process.env.WINK_TEST_SHARED }, async t => {
+test("registered helpers keep their session for permission events and restart", async t => {
   const notes = [];
   const f = await fixture(t, "codex", { notePane: async (_, scope, text) => notes.push(text) });
   await f.host.openForBot("bot", { command: "codex task", helperRun: randomUUID() });
@@ -444,8 +444,8 @@ test("registered helper session gets permission events without becoming resumabl
   assert.equal((await f.post(0, start)).status, 200);
   assert.equal((await f.post(0, { ...start, source: "PermissionRequest", turn: randomUUID(), eventId: randomUUID(), started: Date.now(), operation: "a".repeat(64) })).status, 200);
   assert.equal(notes.length, 1);
-  assert.equal(f.read()[0].session, undefined);
-  assert.ok(resumeSessionReason(f.read()[0]));
+  assert.equal(f.read()[0].session.nativeId, start.session_id);
+  assert.equal(resumeSessionReason(f.read()[0]), "no launch template");
 });
 
 function runPermissionHook(f, tool_name, tool_input) {

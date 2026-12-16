@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { openT3 } from "../runtime.mjs";
 import { startServer } from "../runtime/host.mjs";
+import { failedCall } from "../runtime/refusal.mjs";
 import { bindLive } from "./bind.mjs";
 import { catalog } from "./models.mjs";
 
@@ -267,7 +268,7 @@ test("a receipt cannot claim a different native message or launch over a missing
   assert.equal(inputs("t3_thread_send").length, 1);
 });
 
-test("a lost send reply stays uncertain on the original native thread after reopening both stores", async t => {
+test("a send cut before intake keeps its key and order after reopening both stores", async t => {
   const { open, reconnect, state, inputs, live } = durable(t, request.engine);
   state.respond = (name, args, result) => {
     if (name === "t3_thread_send") throw new Error("Lost reply");
@@ -277,11 +278,33 @@ test("a lost send reply stays uncertain on the original native thread after reop
   await assert.rejects(first.send(request), /Lost reply/);
   await first.close();
   reconnect();
+  const key = live.receipts.pending("wink")[0].key;
+  state.respond = undefined;
   const next = await open();
-  await assert.rejects(next.send(request), /uncertain/);
-  assert.equal(live.receipts.pending("wink")[0].key, inputs("t3_thread_send")[0].clientRequestId);
+  await next.send(request);
+  await next.send({ ...request, messageId: "second", text: "next" });
+  const sends = inputs("t3_thread_send");
   assert.equal(inputs("t3_thread_launch").length, 1);
-  assert.equal(inputs("t3_thread_send").length, 1);
+  assert.deepEqual(sends.map(row => row.message), ["ask", "ask", "next"]);
+  assert.deepEqual(sends.slice(0, 2).map(row => row.clientRequestId), [key, key]);
+  assert.deepEqual(live.receipts.pending("wink"), []);
+});
+
+test("a second connection failure keeps the key but a missing engine record ends delivery", async t => {
+  const { open, state, inputs, live } = durable(t, request.engine);
+  const runtime = await open();
+  const missing = failedCall("t3_thread_send", JSON.stringify({ code: "thread_not_found", message: "gone" }));
+  for (const failure of [new Error("Lost reply"), new TypeError("Offline", { cause: { code: "ECONNREFUSED" } }), missing]) {
+    state.respond = (name, args, result) => {
+      if (name === "t3_thread_send") throw failure;
+      return result;
+    };
+    await assert.rejects(runtime.send(request), error => error === failure && !!error.uncertain === (failure === missing));
+  }
+  const [{ key }] = live.receipts.pending("wink");
+  assert.deepEqual(inputs("t3_thread_send").map(row => row.clientRequestId), [key, key, key]);
+  state.respond = undefined;
+  await runtime.send({ ...request, messageId: "second" });
 });
 
 test("the first reconnect rejects foreign scope, changed generation and unvetted configuration before sending", async t => {

@@ -2,7 +2,7 @@ import { Refusal } from "../../lab/t3/chat/chat.ts";
 
 // Hold the same bot across provider preparation, native queue pickup and Stop.
 // A bot frame can arrive before the send RPC returns, including on failure.
-export function chatWriters({ occupied, writers = new Map(), busyRejection, updating }) {
+export function chatWriters({ occupied, writers = new Map(), busyRejection, updating, queue, drainQueuedSends }) {
   const preparing = new Map();
   const native = new Set();
   const waits = new Map();
@@ -35,14 +35,21 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection, upda
     return held.length > 0;
   }
   function idle({ id, threadId }) {
-    if (!native.has(threadId) && !preparing.has(id) && writers.get(id) === threadId) writers.delete(id);
+    if (native.has(threadId) || preparing.has(id) || writers.get(id) !== threadId) return;
+    writers.delete(id);
+    if (queue?.has(id)) queueMicrotask(() => drainQueuedSends(id));
   }
-  async function write(bot, chat, work, recordStop) {
+  async function write(bot, chat, work, recordStop, enqueue) {
     const { id, threadId } = bot;
     const held = writers.get(id);
-    if (held ? held !== threadId : occupied?.(id, threadId)) {
-      throw busyRejection?.("Working in another chat") ?? new Refusal(409, "Working in another chat");
+    const elsewhere = held ? held !== threadId : occupied?.(id, threadId);
+    if (enqueue && (elsewhere || queue?.list(id, threadId).length)) {
+      const receipt = enqueue();
+      // An earlier message that could not start gets its next try first.
+      if (!elsewhere) queueMicrotask(() => drainQueuedSends(id));
+      return receipt;
     }
+    if (elsewhere) throw busyRejection?.("Working in another chat") ?? new Refusal(409, "Working in another chat");
     writers.set(id, threadId);
     preparing.set(id, (preparing.get(id) ?? 0) + 1);
     try {
@@ -104,7 +111,7 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection, upda
           return cancel;
         }));
       },
-      dispatch(payload, work, recordStop) {
+      dispatch(payload, work, recordStop, enqueue) {
         return run(() => write(bot, chat(), async () => {
           prepare?.(bot, {}, chat().snapshot().bots[0].modelSelection, payload.text);
           const prepared = await waitFor(threadId, work, recordStop);
@@ -113,7 +120,7 @@ export function chatWriters({ occupied, writers = new Map(), busyRejection, upda
           claim(key, payload.modelSelection.instanceId, false);
           const pending = held.get(key);
           return () => { if (!pending.confirmed && held.get(key) === pending) release(key); };
-        }, recordStop));
+        }, recordStop, enqueue));
       },
     };
   }

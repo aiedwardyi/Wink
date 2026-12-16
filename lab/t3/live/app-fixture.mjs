@@ -119,7 +119,7 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
       wire.changed++;
       return true;
     }
-    return wire.mode === "lose" && ["message.dispatch", "t3_thread_send"].includes(type) && !!++wire.changed;
+    return ["cut", "lose"].includes(wire.mode) && ["message.dispatch", "t3_thread_send"].includes(type) && !!++wire.changed;
   }
   const Native = globalThis.WebSocket;
   globalThis.WebSocket = class extends Native {
@@ -128,6 +128,11 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
       if (!String(url).includes("wsTicket=")) return;
       sockets.push(this);
       this.addEventListener("message", ({ data }) => {
+        if (Buffer.from(data).includes('"run.updated"') && JSON.parse(Buffer.from(data)).values?.some(
+          frame => frame.event?.type === "run.updated" && frame.event.payload.status === "completed")) {
+          wire.completed = true;
+          changes.emit("change");
+        }
         if (!Buffer.from(data).includes('"synchronized"')) return;
         this.synchronized = true;
         changes.emit("change");
@@ -136,6 +141,7 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
     send(data) {
       const frame = wire.mode && typeof data === "string" && JSON.parse(data);
       if (!frame || !tamper(frame.payload?.type, frame.payload)) return super.send(data);
+      if (wire.mode === "cut") return this.close();
       super.send(JSON.stringify(frame));
       if (wire.mode === "lose") this.close();
     }
@@ -143,7 +149,12 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
   const { fetch } = globalThis;
   globalThis.fetch = async (url, options) => {
     const body = wire.mode && typeof options?.body === "string" && options.body.startsWith("{") && JSON.parse(options.body);
+    if (wire.mode === "missing" && body?.params?.name === "t3_thread_send") {
+      const { threadId } = body.params.arguments;
+      return Response.json({ id: body.id, result: { structuredContent: { threadId } } });
+    }
     if (!body || !tamper(body.params?.name, body.params?.arguments)) return fetch(url, options);
+    if (wire.mode === "cut") throw new TypeError("fetch failed");
     const answer = await fetch(url, { ...options, body: JSON.stringify(body) });
     if (wire.mode === "lose") throw new TypeError("fetch failed");
     return answer;

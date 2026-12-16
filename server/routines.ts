@@ -59,6 +59,8 @@ export interface Routine {
   /** Conversation that created this routine in chat. Calendar/import-created
    * routines intentionally have no source, and older files migrate in place. */
   sourceThreadId?: string;
+  /** Room people whose request made this routine. Its runs nobody tapped wait while any of them is switched off. */
+  requestedBy?: string[];
   /** A bot's one-off wake_me: set without a card, gone once it fires. */
   wake?: true;
   nextRunAt: number | null;
@@ -142,10 +144,25 @@ export interface RoutineInput {
   durationMinutes?: number;
 }
 
+type StoredRoutine = Routine & {
+  schedule: { interval?: Extract<RoutineSchedule, { type: "interval" }> };
+  githubDeliveries?: string[];
+};
+
+function storedRoutine(routine: Routine): StoredRoutine {
+  const { schedule, nextRunAt } = routine;
+  if (schedule.type !== "interval") return routine;
+  // Older schedulers and alarm lists only understand once and daily schedules.
+  return {
+    ...routine, enabled: false,
+    schedule: { type: "once", at: nextRunAt ?? routine.updatedAt, interval: schedule },
+  };
+}
+
 interface RoutineFile {
   version: 1;
   githubDeliveries?: Record<string, string[]>;
-  routines: Routine[];
+  routines: StoredRoutine[];
   runs: RoutineRun[];
   /** Durable commit receipts for cross-file confirmation recovery. */
   routineRequestReceipts?: RoutineRequestReceipt[];
@@ -168,6 +185,10 @@ export interface RoutineManagerOptions {
   emit?: (payload: Record<string, unknown>) => void;
   /** `threadId` is the chat a chat run fires in: another member's turn there holds a room run. */
   botState: (botId: string, threadId?: string) => "ready" | "busy" | "missing";
+  /** The room people a bot's turn in this chat answers for. */
+  roomRequesters?: (botId: string, threadId: string) => string[];
+  /** Whether any of these people has "Can make bots work" off in this chat's room now. */
+  switchedOff?: (threadId: string, people: readonly string[]) => boolean;
   createTask: (botId: string, title: string, activate?: boolean) => { threadId: string } | null;
   startTurn: (
     botId: string,
@@ -346,19 +367,28 @@ export class RoutineManager {
     try {
       const disk = JSON.parse(readFileSync(this.file, "utf8")) as Partial<RoutineFile>;
       this.githubDeliveries = disk.githubDeliveries ?? {};
-      this.routines = Array.isArray(disk.routines)
-        ? disk.routines.map((routine) => ({
-            ...routine,
-            runOn: routine.runOn ?? "maus",
-            sourceThreadId: persistedSourceThreadId.parse(routine.sourceThreadId),
-          }))
-        : [];
       this.runs = Array.isArray(disk.runs)
         ? disk.runs.map((run) => ({
             ...run,
             runOn: run.runOn ?? "maus",
             sourceThreadId: persistedSourceThreadId.parse(run.sourceThreadId),
           }))
+        : [];
+      this.routines = Array.isArray(disk.routines)
+        ? disk.routines.map(({ githubDeliveries, ...routine }) => {
+            // Older saves keep fields on each routine and run, but drop file-level receipts.
+            if (githubDeliveries) this.githubDeliveries[routine.id] = githubDeliveries;
+            if (routine.schedule.type === "github") {
+              this.githubDeliveries[routine.id] ??= this.runs.flatMap(run =>
+                run.routineId === routine.id && run.deliveryId ? [run.deliveryId] : []);
+            }
+            return {
+              ...routine,
+              ...(routine.schedule.interval && { schedule: routine.schedule.interval, enabled: routine.nextRunAt !== null }),
+              runOn: routine.runOn ?? "maus",
+              sourceThreadId: persistedSourceThreadId.parse(routine.sourceThreadId),
+            };
+          })
         : [];
       this.wakeCardsFlagged = disk.wakeCardsFlagged === true;
       this.routineRequestReceipts = Array.isArray(disk.routineRequestReceipts)
@@ -533,12 +563,14 @@ export class RoutineManager {
     const clean = sanitizeInput(input);
     if (this.options.botState(clean.botId) === "missing") throw new Error("That bot no longer exists");
     const at = this.now();
+    const requestedBy = request ? this.options.roomRequesters?.(clean.botId, request.threadId) ?? [] : [];
     const routine: Routine = {
       id: randomUUID(),
       ...clean,
       ...(clean.schedule.type === "github" && { githubFrom: at, githubDevice: this.options.github?.device }),
       // Only chat requests and wakes supply a reporting thread.
       sourceThreadId: request?.threadId ?? wake?.threadId,
+      ...(requestedBy.length ? { requestedBy } : {}),
       ...(wake ? { wake: true as const } : {}),
       nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, at) : null,
       createdAt: at,
@@ -885,7 +917,7 @@ export class RoutineManager {
         if (run.status !== "queued") continue;
         if (run.githubDevice && (run.githubDevice !== this.options.github?.device || !this.options.github.owns(run.botId))) continue;
         const state = this.options.botState(run.botId, firesInChat(run) ? run.sourceThreadId : undefined);
-        if (state === "busy") continue;
+        if (state === "busy" || this.waitsForGuest(run)) continue;
         if (state === "missing") {
           this.failRun(run, "The assigned bot no longer exists");
           continue;
@@ -932,6 +964,12 @@ export class RoutineManager {
     } finally {
       if (dispatch) this.ticking = false;
     }
+  }
+
+  /** A run nobody tapped, of a routine made for room guests, waits as for a busy bot while any of them is switched off. */
+  private waitsForGuest(run: RoutineRun) {
+    const routine = run.triggerSource === "manual" ? undefined : this.routines.find((r) => r.id === run.routineId);
+    return Boolean(routine?.requestedBy && routine.sourceThreadId && this.options.switchedOff?.(routine.sourceThreadId, routine.requestedBy));
   }
 
   /** An interval waits with its latest slot only, so a bot that was busy never runs the earlier ones back to back.
@@ -1198,8 +1236,7 @@ export class RoutineManager {
     }
     writeFileAtomic(this.file, JSON.stringify({
       version: 1,
-      ...(Object.keys(this.githubDeliveries).length && { githubDeliveries: this.githubDeliveries }),
-      routines: this.routines,
+      routines: this.routines.map(routine => ({ ...storedRoutine(routine), githubDeliveries: this.githubDeliveries[routine.id] })),
       runs: this.runs,
       routineRequestReceipts: this.routineRequestReceipts,
       ...(this.wakeCardsFlagged ? { wakeCardsFlagged: true as const } : {}),

@@ -1,9 +1,9 @@
 import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, fsync, ftruncateSync, openSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
+import { open, realpath, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import nodePath, { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
 import { json, readBody } from "./http-helpers.ts";
 
@@ -13,7 +13,17 @@ export const TEXT_MAX = 1_000_000;
 const BODY_MAX = TEXT_MAX * 6 + 1_000;
 
 const saveSchema = z.object({ text: z.string(), baseRevision: z.string().min(1) });
-const flush = promisify(fsync);
+const saving = new Map<string, Promise<void>>();
+
+// Only the active file polls. Keep its validator without accumulating filenames or bytes.
+let lastText: { stamp: string; etag: string } | undefined;
+function stamp(real: string, info: BigIntStats) {
+  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}:${real}`;
+}
+
+export function unchanged(real: string, info: BigIntStats, etag: string | undefined) {
+  return etag && lastText?.etag === etag && lastText.stamp === stamp(real, info);
+}
 
 /** A write under a .git, even a nested one, could plant a hook. */
 export function insideFolder(root: string, real: string, paths: Pick<typeof nodePath, "relative" | "isAbsolute"> = nodePath): boolean {
@@ -21,35 +31,35 @@ export function insideFolder(root: string, real: string, paths: Pick<typeof node
   return inside !== "" && !paths.isAbsolute(inside) && !inside.split(/[\\/]/).some(part => part === ".." || part.toLowerCase() === ".git");
 }
 
-export function ownedFile(folder: string, path: string, write = false) {
-  const root = realpathSync.native(folder);
+export async function ownedFile(folder: string, path: string, write = false) {
+  const root = await realpath(folder);
   const target = resolve(root, path);
-  const real = realpathSync.native(target);
+  const real = await realpath(target);
   const missing = () => Object.assign(new Error("No such file"), { code: "ENOENT" });
   if (!insideFolder(root, real)) throw missing();
-  const before = statSync(real, { bigint: true });
+  const before = await stat(real, { bigint: true });
   if (!before.isFile()) throw missing();
-  const fd = openSync(real, (write ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = await open(real, (write ? constants.O_RDWR : constants.O_RDONLY) | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const info = fstatSync(fd, { bigint: true });
-    const current = () => {
-      if (realpathSync.native(target) !== real) return false;
-      const now = statSync(real, { bigint: true });
+    const info = await file.stat({ bigint: true });
+    const current = async () => {
+      if (await realpath(target) !== real) return false;
+      const now = await stat(real, { bigint: true });
       return now.dev === info.dev && now.ino === info.ino;
     };
-    if (before.dev !== info.dev || before.ino !== info.ino || !current()) throw missing();
-    return { real, fd, size: Number(info.size), current };
+    if (before.dev !== info.dev || before.ino !== info.ino || !await current()) throw missing();
+    return { real, file, info, current };
   } catch (error) {
-    closeSync(fd);
+    await file.close();
     throw error;
   }
 }
 
-export function readTextBytes(fd: number) {
+export async function readTextBytes(file: FileHandle) {
   const bytes = Buffer.allocUnsafe(TEXT_MAX + 1);
   let at = 0;
   while (at < bytes.length) {
-    const n = readSync(fd, bytes, at, bytes.length - at, at);
+    const { bytesRead: n } = await file.read(bytes, at, bytes.length - at, at);
     if (!n) break;
     at += n;
   }
@@ -57,43 +67,51 @@ export function readTextBytes(fd: number) {
 }
 
 /** Null for what the tab cannot edit: too big, binary or not UTF-8. */
-export function textRevision(real: string, bytes: Buffer): string | null {
-  return bytes.length <= TEXT_MAX && !bytes.includes(0) && isUtf8(bytes)
-    ? createHash("sha256").update(real).update("\0").update(bytes).digest("hex") : null;
+export function textRevision(real: string, bytes: Buffer, info?: BigIntStats): string | null {
+  if (bytes.length > TEXT_MAX || bytes.includes(0) || !isUtf8(bytes)) return null;
+  const revision = createHash("sha256").update(real).update("\0").update(bytes).digest("hex");
+  if (info) lastText = { stamp: stamp(real, info), etag: `"${revision}"` };
+  return revision;
 }
 
-function overwrite(fd: number, bytes: Buffer) {
+async function overwrite(file: FileHandle, bytes: Buffer) {
   for (let at = 0; at < bytes.length;) {
-    const n = writeSync(fd, bytes, at, bytes.length - at, at);
+    const { bytesWritten: n } = await file.write(bytes, at, bytes.length - at, at);
     if (!n) throw new Error("Incomplete write");
     at += n;
   }
-  ftruncateSync(fd, bytes.length);
+  await file.truncate(bytes.length);
 }
 
-function replacement(folder: string, path: string) {
-  const { real, fd } = ownedFile(folder, path);
-  try { return { real, conflict: readTextBytes(fd) }; }
-  finally { closeSync(fd); }
+async function replacement(folder: string, path: string) {
+  const { real, file } = await ownedFile(folder, path);
+  try { return { real, conflict: await readTextBytes(file) }; }
+  finally { await file.close(); }
 }
 
 async function saveOver(folder: string, path: string, bytes: Buffer, baseRevision: string) {
-  const { real, fd, current } = ownedFile(folder, path, true);
+  const { real, file, info, current } = await ownedFile(folder, path, true);
+  const key = `${info.dev}:${info.ino}`;
+  const previous = saving.get(key);
+  let done!: () => void;
+  const promise = new Promise<void>(resolve => { done = resolve; });
+  saving.set(key, promise);
   try {
-    const before = readTextBytes(fd);
+    await previous;
+    const before = await readTextBytes(file);
     if (textRevision(real, before) !== baseRevision) return { real, conflict: before };
     // In-place writes keep open handles and permissions. An outside writer cannot be locked across the final check.
     const backup = join(dirname(real), `.edit-${randomUUID()}.bak`);
-    writeFileSync(backup, before, { flag: "wx", mode: 0o600, flush: true });
+    await writeFile(backup, before, { flag: "wx", mode: 0o600, flush: true });
     let keep = false;
     try {
-      if (!current()) return replacement(folder, path);
-      const latest = readTextBytes(fd);
+      if (!await current()) return replacement(folder, path);
+      const latest = await readTextBytes(file);
       if (!latest.equals(before)) return { real, conflict: latest };
       try {
-        overwrite(fd, bytes);
+        await overwrite(file, bytes);
       } catch (error) {
-        try { overwrite(fd, before); }
+        try { await overwrite(file, before); }
         catch (restore) {
           keep = true;
           throw new AggregateError([error, restore], `Could not save or restore the file. Original kept at ${backup}`);
@@ -101,16 +119,19 @@ async function saveOver(folder: string, path: string, bytes: Buffer, baseRevisio
         throw error;
       }
       keep = true;
-      await flush(fd);
+      await file.sync();
       keep = false;
-      if (!current()) return replacement(folder, path);
-      const after = readTextBytes(fd);
-      return { real, conflict: after.equals(bytes) ? null : after };
+      if (!await current()) return replacement(folder, path);
+      const saved = await file.stat({ bigint: true });
+      const after = await readTextBytes(file);
+      return { real, conflict: after.equals(bytes) ? null : after, saved };
     } finally {
-      if (!keep) unlinkSync(backup);
+      if (!keep) await unlink(backup);
     }
   } finally {
-    closeSync(fd);
+    done();
+    if (saving.get(key) === promise) saving.delete(key);
+    await file.close();
   }
 }
 
@@ -130,7 +151,7 @@ export async function saveMapFile(req: IncomingMessage, res: ServerResponse, fol
     throw error;
   }
   const { real, conflict } = result;
-  const revision = textRevision(real, conflict ?? bytes);
+  const revision = textRevision(real, conflict ?? bytes, "saved" in result ? result.saved : undefined);
   if (!conflict) return json(res, 200, { ok: true, revision });
   return revision ? json(res, 409, { error: "conflict", text: conflict.toString(), revision }) : json(res, 415, { error: "Not a text file" });
 }

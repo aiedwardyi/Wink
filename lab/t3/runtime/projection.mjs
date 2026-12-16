@@ -1,5 +1,6 @@
 import { visibleText } from "../../../shared/chat-text.ts";
 import { withActiveTurn } from "./active-turn.mjs";
+import { uncertainDelivery } from "./refusal.mjs";
 
 const confirmedSteer = Symbol("observed steer confirmation");
 const settled = new Set(["completed", "failed", "interrupted", "cancelled", "rolled_back"]);
@@ -107,16 +108,25 @@ export function threadProjection(threadId) {
     const item = items.values().find(row => row.type === "user_message" && row.messageId === messageId);
     const run = runs.get(item?.runId) ?? runs.values().find(row => row.userMessageId === messageId);
     const delivery = { turn_start: "started", steer: "steered" }[item?.inputIntent] ?? "queued";
-    return run && { runId: run.id, delivery };
+    if (!run || run.threadId !== threadId) throw uncertainDelivery();
+    return { runId: run.id, delivery };
+  }
+  function priorDelivery(key) {
+    // MCP adds its client ID, which changes when the app starts again.
+    const matches = id => id === key || id === "wink:" + key ||
+      (id?.startsWith("message:mcp:") && id.endsWith(":thread-send:" + key));
+    const messageId = runs.values().find(run => matches(run.userMessageId))?.userMessageId ??
+      items.values().find(item => item.type === "user_message" && matches(item.messageId))?.messageId;
+    if (messageId) return deliveryFor(messageId);
   }
   function deliveryFor(messageId) {
     const input = [...items.values()].find(item => item.type === "user_message" && item.messageId === messageId);
     const run = runs.get(input?.runId) ?? [...runs.values()].find(row => row.userMessageId === messageId);
-    if (!run || run.threadId !== threadId) throw new Error("Missing T3 delivery");
+    if (!run || run.threadId !== threadId) throw uncertainDelivery();
     const delivery = run.status === "queued" ? "queued" : run.userMessageId !== messageId ? "steered" : "started";
     return { threadId, runId: run.id, messageId, delivery };
   }
-  return { update, read, through, sent, deliveryFor, watchWorkers, items: () => items.values(), run: id => runs.get(id), model: () => model,
+  return { update, read, through, sent, priorDelivery, deliveryFor, watchWorkers, items: () => items.values(), run: id => runs.get(id), model: () => model,
     idle: () => runs.values().every(run => settled.has(run.status)) };
 }
 
@@ -146,9 +156,15 @@ export function observe(state, { run, attempt, items, usage }) {
   const events = [];
   // A steering restart owns the next attempt as its primary input. Only an additional,
   // confirmed input on the existing attempt means that the running provider read it.
-  if (inPlace && attempt && run.userMessageId !== state.messageId && input[confirmedSteer] === true && !state.confirmed) {
-    state.confirmed = true;
-    events.push({ type: "steer-confirmed" });
+  if (inPlace && attempt && run.userMessageId !== state.messageId && !state.confirmed) {
+    // A reconnect replaces the projection between the pending and completed records.
+    const pending = state.pendingSteer;
+    state.pendingSteer = input.status === "pending" ? { id: input.id, nodeId: input.nodeId, attemptId: attempt.id } : undefined;
+    if (input[confirmedSteer] === true || (input.status === "completed" && pending?.attemptId === attempt.id &&
+        pending.id === input.id && pending.nodeId === input.nodeId)) {
+      state.confirmed = true;
+      events.push({ type: "steer-confirmed" });
+    }
   }
   // A provider can finish one answer item and start another in the same attempt.
   // Keep the same ordered text for the live stream and the persisted final row.

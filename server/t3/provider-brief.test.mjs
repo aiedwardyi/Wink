@@ -21,9 +21,10 @@ const adapter = `
     child.stdout.on("data", chunk => output += chunk);
     const closed = once(child, "close");
     for (const step of steps) {
-      if (step.out) {
+      if (step.out || step.unread) {
         const read = once(child.stdout, "data");
-        child.send(JSON.stringify(step.out) + "\\n");
+        if (step.out) child.send(JSON.stringify(step.out) + "\\n");
+        else child.stdin.write(JSON.stringify(step.unread) + "\\n");
         await read;
       } else {
         const sent = once(child, "message");
@@ -144,6 +145,26 @@ test("Muse hides runtime instructions and preserves the saved display text", asy
   assert.equal(data[1].params.displayText, input);
   assert.deepEqual(data[1].params.input, [part("hello")]);
   assert.deepEqual(calls, [owner, [id, "m"], { conversation: "m" }]);
+});
+
+test("a withdrawn report never reaches the provider and leaves the running reply open for the next message", async () => {
+  const turn = { threadId: "thread", expectedTurnId: "turn", input: [part(marker + "\n")] };
+  const next = request("turn/steer", { ...turn, input: [part("more")] }, 8);
+  const read = { jsonrpc: "2.0", id: 7, result: { turnId: "turn" } };
+  const item = { type: "userMessage", id: "report", clientId: "report", content: [] };
+  for (const [args, steer, heard] of [
+    [codex, request("turn/steer", { ...turn, clientUserMessageId: "report" }, 7),
+      [read, { jsonrpc: "2.0", method: "item/completed", params: { threadId: "thread", turnId: "turn", item } }]],
+    [["serve", "--trust-workspace"], request("turn/steer", turn, 7), [read]],
+    [["--resume", randomUUID()], { type: "user", priority: "next", uuid: "report", message: { content: marker + "\n" } },
+      [{ type: "command_lifecycle", command_uuid: "report", state: "started" }]],
+  ]) {
+    const { data, output } = await run([{ unread: steer }, next], args, { extra: false });
+    assert.deepEqual(data, [next]);
+    const lines = output.trim().split("\n").map(line => JSON.parse(line));
+    delete lines[1]?.params.completedAtMs;
+    assert.deepEqual(lines, heard);
+  }
 });
 
 test("ownerless probes and malformed records pass byte for byte", async () => {

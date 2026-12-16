@@ -29,8 +29,8 @@ type Pending = { key: string; kind: string; message: Message };
 
 /** The native session can lose earlier turns even when their rows are still local. */
 export function withEarlierPlans(rows: Message[], previous: string) {
-  const dialogue = rows.filter(row => row.kind === "text" && row.text && !row.summarized && !row.quick && !row.stopped &&
-    !row.roomEcho && !row.origin && !row.from && !row.guest && (row.role === "bot" || typedByHost(row)))
+  const dialogue = rows.filter(row => row.kind === "text" && row.text && !row.summarized && !row.stopped &&
+    (!row.quick || row.role === "user" && !row.queueId) && !row.roomEcho && !row.origin && !row.from && !row.guest && (row.role === "bot" || typedByHost(row)))
     .map(row => row.role === "user" ? { ...row, text: withoutBlocks(row.text!).trim() } : row);
   const quotes = [];
   let left = 12_000;
@@ -54,8 +54,10 @@ export function remoteContext(rows: Message[], local: (row: Message) => boolean)
   for (let i = rows.length - 1; i >= 0 && left > 0 && i >= rows.length - 40; i--) {
     const row = rows[i];
     if (local(row)) break;
-    if (row.kind !== "text" || !row.text || row.summarized || row.quick || row.roomEcho) continue;
-    const line = JSON.stringify({ author: row.from?.name ?? row.role, text: row.text.slice(-left) });
+    // A message handed to the queue is here again as its own line.
+    if (row.kind !== "text" || !row.text || row.summarized || row.roomEcho || row.quick && row.queueId) continue;
+    const author = row.quick?.state === "answer" ? "bot, fast reply" : row.from?.name ?? row.role;
+    const line = JSON.stringify({ author, text: row.text.slice(-left) });
     lines.push(line);
     left -= line.length;
   }
@@ -194,9 +196,19 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
     return read;
   }
 
+  // A replay can extend the selected path, but only a live append can switch branches.
+  function recoveredHead(rows: Message[]) {
+    const current = messages.storedHead(threadId);
+    let head = current;
+    for (const row of rows) {
+      if (!head || row.parentId === head) head = row.id;
+    }
+    return head === current ? undefined : head;
+  }
+
   // Only one outstanding handoff per chat. The receiving receipt and the sync
   // outbox commit with the row. A later .333 edit must win over a replay.
-  function drain() {
+  function drain(live = false) {
     const entry = read.get("pending");
     if (!entry) return;
     const pending: Pending = JSON.parse(String(entry.body));
@@ -207,9 +219,12 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
       : message;
     if (receipt.get(threadId)?.receipt !== key && !(existing && (kind === "message" || JSON.stringify(row) === JSON.stringify(existing)))) {
       const wasCurrent = loaded === version();
-      const head = kind === "message" ? message.id
+      const head = kind === "message" ? (live ? message.id : recoveredHead([message]))
         : kind === "message.deleted" && messages.storedHead(threadId) === message.id ? message.parentId ?? null : undefined;
-      store.recordChat(threadId, [row], head, handle => {
+      // A reply can finish after sync has selected a different prompt.
+      const detached = !wasCurrent && loaded !== undefined && kind === "message" && row.parentId &&
+        row.parentId !== messages.storedHead(threadId) && !store.onActivePath(threadId, [row.parentId]).size;
+      store.recordChat(threadId, [row], detached ? undefined : head, handle => {
         handle.prepare("INSERT OR REPLACE INTO chat_receipts VALUES (?, ?)").run(threadId, key);
       });
       // recordChat commits directly, without the store's live message notification.
@@ -238,7 +253,7 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
           cursor = Number(item.rowid);
         }
         if (missing.length) {
-          store.recordChat(threadId, missing, missing.at(-1)!.id, () => {});
+          store.recordChat(threadId, missing, recoveredHead(missing), () => {});
           schedule?.(threadId);
         }
         if (page.length < pageSize) break;
@@ -269,15 +284,14 @@ export function chatRecord(db: DatabaseSync, destination: Destination) {
         // The saved history walk shares the server with live requests. On a cold
         // disk, fetching 256 tool rows in one call could stall it for 100 ms.
         const source = pending?.source ?? (messages.activePathBackOn(legacy, threadId, undefined, undefined, 32) ?? [])[Symbol.iterator]();
-        // Keep every local turn and its neighboring imports in branch order.
-        // Only the saved prefix before the first local turn can be paged.
+        // Look one page further for a nearby local turn. A discarded turn may never appear.
         const local = visible && localIds(db);
         let shown = 0;
         for (let step = source.next(); !step.done; step = source.next()) {
           const row = step.value;
           add(read, row);
-          if (local?.size) local.delete(row.id);
-          else if (visible?.(read.path.at(-1)!) && ++shown === pageSize && row.parentId) {
+          if (local?.delete(row.id)) shown = 0;
+          else if (visible?.(read.path.at(-1)!) && ++shown === (local?.size ? 2 * pageSize : pageSize) && row.parentId) {
             // The largest rowid bounds the ordinal before we know the number of visible entries.
             older = { visible, source, read, offset: read.path.length, start, version: before };
             break;

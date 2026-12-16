@@ -46,7 +46,7 @@ async function typed(t, start = true, tasks, driver = "claudeAgent", stats) {
       taskByThread: () => task, addTaskUsage: Store.prototype.addTaskUsage, saveBotsSoon() {}, emit() {} },
     workerTurns: { capture() {}, settled() {} }, keepGoing: { turnStarted() {}, rules() {} }, limitWaits,
     usageStats: { capturing: () => false, runtime() {}, sent() {} }, ...stats, usageBoard: { turnStarted() {}, turnSettled() {} },
-    accountGeneration() {}, clearUnattended() {}, resumePaneWakes() {}, drain() {}, notify(note) { alerts.push(note.kind); },
+    instance() {}, clearUnattended() {}, resumePaneWakes() {}, drain() {}, notify(note) { alerts.push(note.kind); },
   });
   hooks.screenJoined = chat => joins.push(chat);
   const starts = threadStarts(bot, hooks, { emit() {} });
@@ -54,7 +54,7 @@ async function typed(t, start = true, tasks, driver = "claudeAgent", stats) {
   const instances = catalog(["claudeAgent", "second"].map(instanceId => ({ instanceId, driver, enabled: true, installed: true,
     status: "ready", auth: { status: "authenticated" }, models: [{ slug: "sonnet", name: "Sonnet", isCustom: false, capabilities: null }] })));
   const resetsAt = Date.now() + 5 * 60 * 60 * 1000;
-  const host = { instances, providers: instances, prepareTurn: (_, text) => ({ text }),
+  const host = { instances, providers: instances, control: tasks?.control, prepareTurn: (_, text) => ({ text }),
     usageLimit(account, message) {
       assert.equal(account, "second");
       return chatUsageLimit("claude", message, [{ name: "five_hour", usedPercent: 100, resetsAt }])?.usageLimit;
@@ -87,41 +87,42 @@ async function typed(t, start = true, tasks, driver = "claudeAgent", stats) {
   return { starts, pending, tools, finishes, joins, bot, chat, screen, activities, alerts, task, limitWaits, resetsAt, snapshot, update, first, prepare, saved: () => savedPage(root, bot.threadId)?.messages ?? [] };
 }
 
-for (const way of ["page", "promotion", "send"]) {
-  test("a " + way + " steer releases a teammate before the private reply", async t => {
-    const { starts, screen, prepare, update, joins } = await typed(t);
+for (const way of ["refused", "queued", "confirmed", "restarted"]) {
+  test("a " + way + " service follow-up only releases the teammate on pickup", async t => {
+    const { starts, joins } = await typed(t, false);
     const replies = [];
     const sends = [];
     const event = (type, extra) => starts.emit({ kind: "runtime", model: run.modelSelection, event: { turnId: "peer", type, ...extra } });
+    const line = { role: "user", kind: "text", id: "private", text: "mine", trialContinuesStream: true };
     const chat = {
       snapshot: () => ({ bots: [{}] }),
       async send(body, page) {
         sends.push({ body, page });
         if (body.sendId === "peer") event("turn.started");
+        else if (way === "refused") throw new Error("Rejected");
+        else if (way === "queued") return { queued: true };
+        else starts.emit({ kind: "message", message: line });
         return {};
       },
     };
     await starts.send(chat, { sendId: "peer", text: "question" }, undefined, { commsDepth: 1 }, reply => replies.push(reply));
-    if (way !== "promotion") event("content.delta", { streamKind: "assistant_text", delta: "shared part" });
-    if (way === "page") await prepare("private", "mine", { deliveryIntent: "steer" });
-    if (way === "promotion") {
-      await prepare("private", "mine", { deliveryIntent: "queue" });
-      update("run.created", { ...run, id: "waiting", userMessageId: "private", status: "queued" });
-      assert.deepEqual(replies, []);
-      await screen.prepare({ type: "queued-message.promote-to-steer", queuedRunId: "waiting", targetRunId: run.id });
+    event("content.delta", { streamKind: "assistant_text", delta: "shared part" });
+    const send = starts.send(chat, { sendId: "private", text: "mine" }, "local");
+    if (way === "refused") await assert.rejects(send, /Rejected/);
+    else await send;
+    assert.equal(sends[1].body.deliver, undefined);
+    assert.equal(sends[1].page, sends[0].page);
+    assert.deepEqual(replies, []);
+    if (way === "confirmed") starts.emit({ kind: "message.patch", message: { ...line, steered: true } });
+    if (way === "restarted") {
+      starts.emit({ kind: "runtime", event: { type: "turn.completed", turnId: "peer", ok: false }, retrying: true });
+      event("turn.started");
     }
-    if (way === "send") {
-      await starts.send(chat, { sendId: "private", text: "mine" }, "local");
-      assert.equal(sends[1].body.deliver, undefined);
-      assert.equal(sends[1].page, sends[0].page);
-    }
-    assert.deepEqual(replies, [way === "promotion" ? { replied: false, text: "Bot is now helping their person." }
-      : { replied: true, text: "shared part" }]);
-    assert.equal(joins.length, 1);
-    event("content.delta", { streamKind: "assistant_text", delta: "private" });
-    starts.emit({ kind: "message", message: { role: "bot", kind: "text", text: "private" } });
+    const joined = way === "confirmed" || way === "restarted";
+    assert.equal(joins.length, joined ? 1 : 0);
+    starts.emit({ kind: "message", message: { role: "bot", kind: "text", text: joined ? "private" : "final" } });
     event("turn.completed", { ok: true });
-    assert.equal(replies.length, 1);
+    assert.deepEqual(replies, [{ replied: true, text: joined ? "shared part" : "final" }]);
   });
 }
 
@@ -294,11 +295,20 @@ test("the sprint stays out of the page, saved rows and steers into an active rep
   assert.doesNotMatch(JSON.stringify(chat.snapshot()), /Private sprint item|update_task_state/);
   const steer = await prepare("extra", "check timeline", { deliveryIntent: "steer" });
   assert.doesNotMatch(steer.read(), /Private sprint item|update_task_state/);
+  function confirm(messageId) {
+    const row = { ...input, id: messageId, messageId, inputIntent: "steer", text: "check timeline" };
+    update("turn-item.updated", { ...row, status: "pending" });
+    update("turn-item.updated", row);
+  }
+  assert.deepEqual(joins, []);
+  confirm("extra");
   assert.deepEqual(joins, [{ id: "bot", threadId: "thread" }]);
   const queued = await prepare("waiting", "check timeline", { deliveryIntent: "queue" });
   update("run.created", { ...run, id: "later", userMessageId: "waiting", status: "queued" });
   assert.equal(joins.length, 1);
   await screen.prepare({ type: "queued-message.promote-to-steer", queuedRunId: "later", targetRunId: run.id });
+  assert.equal(joins.length, 1);
+  confirm("waiting");
   assert.equal(joins.length, 2);
   assert.doesNotMatch(queued.read(), /Private sprint item|update_task_state/);
   assert.equal(tasks.settled.length, 1);
@@ -390,6 +400,51 @@ test("typed chat stays waiting until both open questions have answers", async t 
   snapshot([], "completed");
 });
 
+test("a report joins the page's running model without a user row or a second pickup", async t => {
+  const tasks = taskServices();
+  const rows = [], delivered = [], commands = [];
+  tasks.notes = { owner: () => "Owner", sync: () => [], window: () => 128000,
+    memoryLookup: { ready() {}, take: () => [], settled() {} },
+    accountNotices: { forTurn: () => ({ text: "", commit() {} }) } };
+  Object.assign(tasks.store, { activePath: () => rows, messagesFor: () => rows, botByThread: tasks.store.bot,
+    row: (_, id) => rows.find(row => row.id === id),
+    markPaneNotesDelivered(_id, _thread, key) { delivered.push(key); }, flushSaves() {} });
+  tasks.control = use => {
+    const socket = { close() {}, send(data) {
+      const { id, payload } = JSON.parse(data);
+      commands.push(payload);
+      socket.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: id, exit: { _tag: "Success", value: { sequence: 1 } } }) });
+    } };
+    queueMicrotask(() => socket.onopen());
+    return use(socket);
+  };
+  const f = await typed(t, true, tasks);
+  const before = { id: "before", role: "bot", kind: "note", workerSessionId: "worker", text: "Before pickup" };
+  rows.push(before);
+  f.task.paneNotesPendingIds = [before.id];
+  assert.match(f.first.read(), /Before pickup/);
+  await f.chat.steerNote(before);
+  assert.equal(commands.length, 0);
+  const during = { ...before, id: "during", text: "After pickup" };
+  rows.push(during);
+  f.task.paneNotesPendingIds.push(during.id);
+  await f.chat.steerNote(during);
+  assert.equal(commands.length, 1);
+  const [command] = commands;
+  assert.deepEqual(command.modelSelection, run.modelSelection);
+  assert.deepEqual(command.dispatchMode, { type: "steer_active", targetRunId: run.id });
+  assert.match(command.text, /^\[wink:[a-f0-9-]{36}\]\n$/);
+  const steer = { ...input, id: "hidden", messageId: command.messageId, text: command.text, inputIntent: "steer" };
+  f.update("turn-item.updated", { ...steer, status: "pending" });
+  assert.deepEqual(delivered, []);
+  f.update("turn-item.updated", steer);
+  assert.deepEqual(delivered, [during.id]);
+  f.snapshot([steer], "completed");
+  assert.deepEqual(delivered, [during.id, before.id]);
+  assert.deepEqual(f.saved().filter(row => row.role === "user").map(row => row.text), ["Hello"]);
+  assert.deepEqual(f.joins, []);
+});
+
 test("a late attempt keeps both answers, notices, notes and usage with their own turns", async t => {
   const commits = [];
   let number = 0;
@@ -446,12 +501,16 @@ test("typed chat counts measured tokens once when the attempt finishes after the
 });
 
 for (const limited of [true, false]) test("typed chat " + (limited ? "starts one five-hour wait" : "reports ordinary failure without waiting"), async t => {
-  const { limitWaits, resetsAt, snapshot, saved } = await typed(t);
+  const { bot, limitWaits, resetsAt, snapshot, saved } = await typed(t, false);
+  bot.modelSelection = { instanceId: "claude", model: "sonnet", mode: "automatic" };
+  snapshot();
   const message = limited ? "Usage limit reached" : "Could not open the folder";
   const error = { ...item, id: "error", type: "error", failure: { message } };
   snapshot([answer, error], "failed");
   snapshot([answer, error], "failed");
-  assert.deepEqual(limitWaits.store.all().map(wait => [wait.state, wait.resetsAt]), limited ? [["waiting", resetsAt]] : []);
+  const restored = new LimitWaits({ file: limitWaits.store.file });
+  assert.deepEqual(restored.store.all().map(wait => [wait.state, wait.resetsAt, wait.selection]), limited
+    ? [["waiting", resetsAt, { instanceId: "second", model: "sonnet", mode: "automatic" }]] : []);
   assert.deepEqual(saved().filter(row => row.tool).map(row => row.tool.name), ["error: " + message]);
   assert.equal(saved().find(row => row.tool).tool.usageProvider, limited ? "claudeAgent" : undefined);
 });
@@ -588,6 +647,33 @@ test("a typed page message and its reply count once across duplicate commands an
   const counts = await events();
   assert.deepEqual(counts.filter(row => row.e === "turn").map(row => [row.c, row.stop]), [["desktop", "done"]]);
   assert.deepEqual(counts.filter(row => row.e === "send").map(row => [row.c, row.input]), [["desktop", "typed"]]);
+});
+
+test("a Gemini effort switch keeps the new effort on a live follow-up", async t => {
+  const { screen, update } = await typed(t);
+  const model = "gemini-4-neon";
+  const capabilities = { optionDescriptors: [{ id: "thinking_level", type: "select", options: [{ id: "low" }, { id: "high" }] }] };
+  screen.host.instances = screen.host.providers = catalog([{ instanceId: "gemini", driver: "gemini", installed: true,
+    enabled: true, status: "ready", auth: { status: "authenticated" }, models: [{ slug: model, name: "Neon", isCustom: false, capabilities }] }]);
+  const selection = value => ({ instanceId: "gemini", model, options: [{ id: "thinking_level", value }] });
+  update("run.updated", { ...run, modelSelection: selection("low") });
+  async function send(messageId, effort, mode) {
+    const payload = { type: "message.dispatch", messageId, text: "Next", ...mode,
+      headerSelection: { instanceId: "antigravity", model: model + "-" + effort } };
+    await screen.prepare(payload);
+    return payload;
+  }
+  const queued = { type: "queue_after_active" };
+  assert.deepEqual((await send("queued", "high", { dispatchMode: queued })).modelSelection, selection("high"));
+  for (const mode of [{ deliveryIntent: "steer" }, { dispatchMode: { type: "steer_active", targetRunId: run.id } }]) {
+    const next = await send(mode.deliveryIntent ?? "targeted", "high", mode);
+    assert.deepEqual(next.modelSelection, selection("high"));
+    assert.deepEqual(next.dispatchMode, queued);
+    assert.equal(next.deliveryIntent, undefined);
+  }
+  assert.equal((await send("same", "low", { deliveryIntent: "steer" })).deliveryIntent, "steer");
+  update("run.created", { ...run, id: "waiting", userMessageId: "queued", status: "queued", modelSelection: selection("high") });
+  assert.deepEqual((await send("after", "low", { deliveryIntent: "steer" })).dispatchMode, queued);
 });
 
 test("a switch cannot be steered into the previous answer", async t => {

@@ -25,6 +25,7 @@ const entry = `
   import { replyDraft, unconfirmedSends } from "@/lib/drafts";
   import T3Screen from "@/components/T3Screen";
   import { applySkin } from "@/lib/skins";
+  import { sendWindow } from "@/lib/point-ask";
   import "@/styles.css";
 
   window.EventSource = class { close() {} };
@@ -48,6 +49,7 @@ const entry = `
     };
     window.pick = model => dispatch({ type: "setModel", botId: "one", selection: { instanceId: "codex", model } });
     window.chat = id => dispatch({ type: "select", id });
+    window.ask = text => sendWindow(document.querySelector("iframe"), "one", text, new File([Uint8Array.from(atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="), c => c.charCodeAt(0))], "window.png", { type: "image/png" }));
     React.useEffect(() => { if (!sessionStorage.down) window.link(true); }, []);
     const bot = state.bots.find(b => b.id === state.selectedId) ?? state.bots[0];
     if (stop && bot) return <Composer {...(stop === "group" ? { group, members: [bot] } : { bot: { ...bot, busy: true } })}
@@ -77,7 +79,7 @@ async function startServer(chat) {
       load(id) { if (id === "/check.jsx") return entry; },
       configureServer(server) {
         server.middlewares.use((req, res, next) => {
-          const { chat, uploads, online } = current;
+          const { chat, uploads, online, owner } = current;
           const url = new URL(req.url, "http://localhost");
           if (url.pathname === "/check") {
             res.setHeader("content-type", "text/html");
@@ -98,11 +100,11 @@ async function startServer(chat) {
           }
           if (url.pathname.startsWith("/api/t3/") || url.pathname.endsWith("/messages")) {
             if (!online) return res.destroy();
-            if (url.pathname.endsWith("/ws")) current.stream = res;
-            return chat.app.handle(req, res, url, "remote");
+            if (url.pathname.endsWith(owner === "desktop" ? "/stream" : "/ws")) current.stream = res;
+            return chat.app.handle(req, res, url, owner);
           }
           if (url.pathname.startsWith("/api/")) return res.end(JSON.stringify({
-            instances: [], bots: bots.map((bot, index) => ({ ...bot, cwd: chat.bots[index].cwd })), groups: [], routines: [],
+            instances: [], bots: bots.map((bot, index) => ({ ...bot, threadId: chat.bots[index].threadId, cwd: chat.bots[index].cwd })), groups: [], routines: [],
           }));
           next();
         });
@@ -115,19 +117,20 @@ async function startServer(chat) {
   return server;
 }
 
-async function setup(t, { hasTouch = false, services, savedId } = {}) {
+async function setup(t, { hasTouch = false, services, savedId, owner = "remote" } = {}) {
   await mkdir(scratch, { recursive: true });
   const chat = await openFixture(t, { services: { workspace: () => workspace, ...services } });
   const workspace = chat.bots[0].cwd;
   if (savedId) chat.bots[0].threadId = savedId;
   const posts = [];
   const uploads = [];
-  current = { chat, uploads, online: true };
+  current = { chat, uploads, online: true, owner };
   browser ??= await chromium.launch({ headless: true, args: ["--mute-audio"] });
   vite ??= await startServer(chat);
   const context = await browser.newContext({ hasTouch, viewport: { width: 1440, height: 860 } });
   await context.addInitScript(folder => { window.testFolder = folder; }, chat.bots[0].cwd);
   if (savedId) await context.addInitScript(id => { window.testThread = id; }, savedId);
+  if (owner === "desktop") await context.addInitScript(() => { if (window === top) window.ogb = {}; });
   t.after(() => context.close());
   const page = await context.newPage();
   page.setDefaultTimeout(15000);
@@ -258,6 +261,74 @@ test("opening a chat lets the keyboard finish a Korean syllable before changing 
   assert.equal(await editor.textContent(), "한글!");
   assert.deepEqual(errors, []);
 });
+
+for (const opened of [false, true]) {
+  test("a line typed in one task never goes to the next one " + (opened ? "from an open page" : "while the page loads"), { timeout: 150000 }, async t => {
+    const { chat, page, open, errors } = await setup(t);
+    await chat.follow("one");
+    const release = opened ? () => page.evaluate(() => window.pick("gpt-5.5")) : await holdPage(page);
+    await open();
+    const box = opened ? embeddedBox(page) : savedBox(page);
+    await box.waitFor({ timeout: 60000 });
+    await box.fill("for the first task");
+    const answer = page.waitForResponse("**/api/t3/screen?*", { timeout: 60000 });
+    // The PC opens another task. This window has not heard of it yet.
+    chat.bots[0].threadId = "next-task";
+    await release();
+    await answer;
+    await page.waitForTimeout(500);
+    await page.waitForFunction(() => !document.querySelector("[data-opening-composer]") &&
+      !document.querySelector("iframe")?.contentDocument.querySelector('button[type="submit"]').disabled, undefined, { timeout: 60000 });
+    // The first box gets a refusal. The open page knows its chat is gone and sends nothing.
+    const taken = page.waitForResponse(r => r.request().postData()?.includes("for the first task"), { timeout: opened ? 3000 : 60000 })
+      .then(r => r.ok(), () => false);
+    await page.keyboard.press("Enter");
+    assert.equal(await taken, false, "the other task took the line");
+
+    chat.bots[0].threadId = "thread-one";
+    // An open page sends it when the link is back. The first box got it back.
+    if (!opened) {
+      await page.reload();
+      await embeddedBox(page).getByText("for the first task").waitFor({ timeout: 60000 });
+      await embeddedBox(page).press("Enter");
+    }
+    await chat.until(async () => (await chat.bot("one")).messages.some(row => row.role === "user"), "sent", 60000);
+    const { messages } = await chat.idle("one");
+    assert.deepEqual(messages.filter(row => row.role === "user").map(row => row.text), ["for the first task"]);
+    assert.deepEqual(errors, []);
+  });
+}
+
+for (const taken of [false, true]) {
+  test("a line whose window is lost right after Enter comes back once " + (taken ? "after" : "before") + " the PC takes it", { timeout: 120000 }, async t => {
+    const { page, chat, posts, open, errors } = await setup(t);
+    await chat.follow("one");
+    await holdPage(page);
+    await open();
+    const left = Promise.withResolvers();
+    await page.route("**/bots/one/messages", async route => {
+      if (taken) await route.fetch();
+      left.resolve();
+    });
+    await savedBox(page).fill("typed just before the crash");
+    await savedBox(page).press("Enter");
+    await left.promise;
+    const other = await page.context().newPage();
+    await other.goto(page.url());
+    await other.waitForFunction(() => window.rows?.().length);
+    assert.equal(await other.evaluate(() => window.waiting()), 0);
+    await other.close();
+
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await page.reload();
+    await page.waitForFunction(() => !window.rows().length);
+    const { messages } = await chat.idle("one");
+    assert.deepEqual(messages.filter(row => row.role === "user").map(row => row.text), ["typed just before the crash"]);
+    assert.equal((await chat.starts()).length, 1);
+    assert.equal(new Set(posts.map(post => post.sendId)).size, 1);
+    assert.deepEqual(errors, []);
+  });
+}
 
 test("brief link loss keeps the page steady unless the person sends", { timeout: 120000 }, async t => {
   const { chat, page, open, posts, errors, link } = await setup(t);
@@ -1030,7 +1101,91 @@ test("each header pick during the first reply starts its own answer in order", {
   assert.deepEqual(errors, []);
 });
 
-test("a second Enter during photo upload cannot change the first message's model", { timeout: 120000 }, async t => {
+test("the saved box sends its displayed pick even with an empty waiting line", { timeout: 120000 }, async t => {
+  const { chat, page, open, posts } = await setup(t);
+  await chat.follow("one");
+  const release = await holdPage(page);
+  try {
+    await open();
+    const box = savedBox(page);
+    await box.waitFor();
+    await page.evaluate(() => window.pick("gpt-5.5"));
+    await box.fill("new pick");
+    const posted = page.waitForResponse(r => r.url().endsWith("/bots/one/messages"));
+    await box.press("Enter");
+    assert.ok((await posted).ok());
+    await chat.until(async () => (await chat.starts()).length, "message received");
+    assert.equal(posts[0].headerSelection.model, "gpt-5.5");
+    assert.deepEqual(await chat.starts(), [{ text: "new pick", model: "gpt-5.5" }]);
+  } finally { release(); }
+});
+
+test("a third Enter cannot steer ahead of the same model's waiting line", { timeout: 120000 }, async t => {
+  const { page, chat, box, started, release } = await preparing(t);
+  try {
+    await box.fill("wait first");
+    await box.press("Enter");
+    await started;
+    await box.fill("Plum");
+    await box.press("Enter");
+    await page.waitForFunction(() => window.waiting() === 1);
+  } finally { release(); }
+  await page.waitForFunction(() => window.rows().some(row => row.sending.queued));
+  await box.waitFor();
+  await box.fill("Berry");
+  const third = page.waitForRequest(r => r.url().endsWith("/send") && r.postData()?.includes("Berry"));
+  await box.press("Enter");
+  await third;
+  await page.waitForFunction(() => !document.querySelector("iframe").contentDocument.winkSending);
+  await chat.release("first");
+  const inputs = async () => (await chat.trace()).filter(row => ["turn/start", "turn/steer"].includes(row.method));
+  await chat.until(async () => (await inputs()).length >= 3, "three messages received");
+  await chat.idle("one");
+  assert.deepEqual((await inputs()).map(row => row.text), ["wait first", "Plum", "Berry"]);
+});
+
+test("Enter as the first receipt clears keeps the next pick", { timeout: 120000 }, async t => {
+  const { page, chat, box, started, release } = await preparing(t);
+  try {
+    await box.fill("Apple");
+    await box.press("Enter");
+    await started;
+    await page.evaluate(() => window.pick("gpt-5.5"));
+    await box.fill("Plum");
+    // The saved command disappears before the editor has finished submitting.
+    await box.evaluate(editor => {
+      const socket = window.WebSocket.prototype;
+      const receipt = socket.receipt;
+      socket.receipt = function (packet) {
+        const pending = document.winkSending;
+        const handled = receipt.call(this, packet);
+        if (pending && !document.winkSending) {
+          socket.receipt = receipt;
+          editor.dispatchEvent(new KeyboardEvent("keydown", {
+            key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true,
+          }));
+        }
+        return handled;
+      };
+    });
+  } finally { release(); }
+  await page.waitForFunction(() => {
+    const doc = document.querySelector("iframe").contentDocument;
+    return doc.body.innerText.includes("Still sending your previous message") ||
+      doc.querySelector('[data-testid="composer-editor"]')?.textContent === "";
+  });
+  assert.equal(await box.textContent(), "", "the follow-up left the box");
+  await chat.until(async () => (await chat.starts()).length >= 2, "both messages received");
+  await chat.idle("one");
+  assert.deepEqual(await chat.starts(), [{ text: "Apple", model: "gpt-5.4" }, { text: "Plum", model: "gpt-5.5" }]);
+});
+
+for (const reopen of [false, true]) {
+  test("a follow-up during picture preparation waits for its own model" + (reopen ? " after reopening" : ""),
+    { timeout: 120000 }, t => followDuringUpload(t, reopen));
+}
+
+async function followDuringUpload(t, reopen) {
   const { page, chat, open } = await setup(t);
   await chat.follow("one");
   await open();
@@ -1038,9 +1193,15 @@ test("a second Enter during photo upload cannot change the first message's model
   const box = embeddedBox(page);
   await box.waitFor({ timeout: 45000 });
   const uploading = Promise.withResolvers(), release = Promise.withResolvers();
+  const sent = Promise.withResolvers(), cut = Promise.withResolvers();
   await page.route("**/send", async route => {
-    const tags = route.request().postDataJSON().data.map(raw => JSON.parse(raw).tag);
-    if (tags.includes("attachments.createUploadUrl") || tags.includes("assets.persistChatAttachments")) {
+    const packets = route.request().postDataJSON().data.map(raw => JSON.parse(raw));
+    if (reopen && packets.some(p => p.payload?.type === "message.dispatch")) {
+      sent.resolve();
+      await cut.promise;
+      return route.abort().catch(() => {});
+    }
+    if (packets.some(p => p.tag === "attachments.createUploadUrl" || p.tag === "assets.persistChatAttachments")) {
       uploading.resolve();
       await release.promise;
     }
@@ -1056,15 +1217,32 @@ test("a second Enter during photo upload cannot change the first message's model
     await page.evaluate(() => window.pick("gpt-5.4"));
     await box.fill("follow-up");
     await box.press("Enter");
-  } finally { release.resolve(); }
-  await chat.until(async () => (await chat.starts()).length > 0, "photo received");
+    const warning = "Still sending your previous message";
+    await page.waitForFunction(warning => {
+      const doc = document.querySelector("iframe").contentDocument;
+      return doc.body.innerText.includes(warning) || window.waiting();
+    }, warning);
+    assert.ok(!(await frame.locator("body").innerText()).includes(warning), warning);
+    assert.equal(await box.textContent(), "");
+    assert.deepEqual(await chat.starts(), []);
+    if (reopen) {
+      release.resolve();
+      await sent.promise;
+      const url = page.url();
+      await page.close();
+      const back = await page.context().newPage();
+      await back.route("**/*", r => r.request().url().startsWith(new URL(url).origin + "/") ? r.continue() : r.abort());
+      await back.goto(url);
+    }
+  } finally { release.resolve(); cut.resolve(); }
+  await chat.until(async () => (await chat.starts()).length >= 2, "photo and follow-up received");
   await chat.idle("one");
   const starts = await chat.starts();
-  assert.equal(starts.length, 1);
+  assert.equal(starts.length, 2);
   assert.match(starts[0].text, /^read the photo[\s\S]*Attached image "full\.png"/);
   assert.equal(starts[0].model, "gpt-5.5");
-  assert.equal(await box.textContent(), "follow-up");
-});
+  assert.deepEqual(starts[1], { model: "gpt-5.4", text: "follow-up" });
+}
 
 async function preparing(t, media) {
   const started = Promise.withResolvers();
@@ -1214,6 +1392,35 @@ test("Enter while only the chat stream is down sends once after reconnect", { ti
   await chat.idle("one");
   assert.deepEqual((await chat.starts()).map(row => row.text), ["only chat disconnected"]);
   assert.equal(await box.textContent(), "");
+});
+
+for (const cut of [false, true]) test("the next message goes out at once after a window question that " + (cut ? "failed" : "was sent"),
+  { timeout: 120000 }, async t => {
+  const { page, chat, open, errors } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const box = embeddedBox(page);
+  await box.waitFor({ timeout: 60000 });
+  if (cut) await page.route("**/send", route =>
+    route.request().postData().includes("about this window") ? route.abort() : route.continue());
+  assert.equal(await page.evaluate(() => window.ask("about this window").then(() => true, () => false)), !cut);
+  const asked = cut ? [] : ["about this window"];
+  await chat.until(async () => cut || (await chat.starts()).length, "question");
+  if (!cut) await chat.idle("one");
+  await box.fill("next line");
+  await box.press("Enter");
+  await chat.until(async () => (await page.evaluate(() => window.waiting())) || (await chat.starts()).length > asked.length, "next line", 8000);
+  assert.equal(await page.evaluate(() => window.waiting()), 0, "the next line waits");
+  // The engine adds the picture's path below the question.
+  const sent = async () => (await chat.starts()).map(row => row.text.split("\n")[0]);
+  assert.deepEqual(await sent(), [...asked, "next line"]);
+  await chat.idle("one");
+  // The question already reported its failure, so a reopened chat must not send it.
+  await page.reload();
+  await box.waitFor({ timeout: 60000 });
+  await page.waitForTimeout(1000);
+  assert.deepEqual(await sent(), [...asked, "next line"]);
+  assert.deepEqual(errors, []);
 });
 
 test("a later Enter on a disconnected page waits for the cut command", { timeout: 120000 }, async t => {
@@ -1367,6 +1574,73 @@ for (const where of ["first box", "second window", "first box with a refusal"]) 
     }
   });
 }
+
+test("a paste too long to send comes back in full and the next message goes out", { timeout: 120000 }, async t => {
+  const { chat, page, open, link, posts } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const box = embeddedBox(page);
+  await box.waitFor({ timeout: 60000 });
+  await link(false);
+  const saved = savedBox(page);
+  await saved.waitFor();
+  const paste = "one long line\n".repeat(9300) + "end";
+  await saved.fill("What broke here?");
+  await saved.evaluate((box, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    box.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+  }, paste);
+  await saved.press("Enter");
+  await page.waitForFunction(() => window.rows().length === 1);
+  await saved.fill("the next line");
+  await saved.press("Enter");
+  await page.waitForFunction(() => window.rows().length === 2);
+  assert.deepEqual(posts, []);
+  await link(true);
+  await chat.until(async () => (await chat.starts()).length, "the next message", 15000);
+  await chat.idle("one");
+  assert.deepEqual((await chat.starts()).map(row => row.text), ["the next line"]);
+  assert.equal(posts.length, 2);
+  await page.waitForFunction(paste => {
+    const box = document.querySelector("iframe").contentDocument.querySelector('[data-testid="composer-editor"]');
+    return box?.editor?.getText({ blockSeparator: "\n" }) === "What broke here?\n\n" + paste;
+  }, paste);
+});
+
+test("a refused message comes back with its picture and file above newer words", { timeout: 120000 }, async t => {
+  const { page, open, errors } = await setup(t);
+  await page.route("**/api/instances*", route => route.fulfill({ json: { instances: [{ instanceId: "codex", driverKind: "codex", displayName: "Codex",
+    snapshot: { state: "available", authenticated: true }, models: { default: "gpt-5.4", options: [] }, capabilities: { images: true } }] } }));
+  await page.route("**/api/attachments/*", route => route.fulfill({ contentType: "image/png", body: waitingPhoto.buffer }));
+  const refuse = Promise.withResolvers();
+  await page.route("**/bots/one/messages", async route => {
+    await refuse.promise;
+    return route.fulfill({ status: 413, json: { error: "Too large" } });
+  });
+  const release = await holdPage(page);
+  await open();
+  const box = savedBox(page);
+  await box.fill("look at these");
+  await page.locator('input[type="file"][multiple]').first().setInputFiles([waitingPhoto, { name: "plan.md", mimeType: "text/markdown", buffer: Buffer.from("# plan") }]);
+  await page.waitForFunction(() => {
+    const chips = JSON.parse(localStorage["omb-draft-attachments"] ?? "{}")["bot:one:thread-one"];
+    return chips?.length === 2 && chips.every(chip => chip.kind !== "upload");
+  });
+  const sent = page.waitForRequest("**/bots/one/messages");
+  await box.press("Enter");
+  await sent;
+  await box.fill("and this");
+  refuse.resolve();
+  await page.waitForFunction(() => Object.keys(localStorage).some(key => key.startsWith("omb-failed-sends:") && !JSON.parse(localStorage[key]).send.sending));
+  release();
+  const frame = page.frameLocator("iframe[data-t3-screen]");
+  await page.waitForFunction(() => document.querySelector("iframe")?.contentDocument?.querySelector('[data-testid="composer-editor"]')?.textContent, undefined, { timeout: 60000 });
+  assert.match(await embeddedBox(page).textContent(), /^look at these\s+and this/);
+  await frame.locator("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]").first().waitFor();
+  assert.equal(await frame.locator("[data-composer-mention-chip]").count(), 1);
+  assert.deepEqual(errors, []);
+});
 
 test("a missing picture returns for a new pick without holding the next message", { timeout: 90000 }, async t => {
   const { chat, page, open, posts } = await setup(t);
@@ -1647,8 +1921,10 @@ test("a command cut in flight survives closing the disconnected page", { timeout
   assert.deepEqual(replayed, [cuts[0]]);
   await back.waitForFunction(key => !localStorage.getItem(key), unresolved[0][0]);
   // Reopen with a missing receipt after the PC already accepted this ID.
+  // Put it back while no chat is open: an open one takes it over at once.
+  await back.goto(new URL("/@vite/client", url).href);
   await back.evaluate(([key, value]) => localStorage.setItem(key, value), unresolved[0]);
-  await back.reload();
+  await back.goto(url);
   await embeddedBox(back).waitFor({ timeout: 60000 });
   await back.waitForFunction(key => !localStorage.getItem(key), unresolved[0][0]);
   assert.deepEqual(replayed, [cuts[0]]);
@@ -1704,6 +1980,108 @@ test("after an edit in another window only the undelivered command comes back", 
   await embeddedBox(back).waitFor({ timeout: 60000 });
   assert.equal(await embeddedBox(back).textContent(), "");
   assert.deepEqual((await chat.starts()).map(row => row.text), ["Original", "Changed", "Followup"]);
+});
+
+for (const owner of ["remote", "desktop"]) test("a chat edited elsewhere while the link was down opens its current version in a " + owner + " window", { timeout: 150000 }, async t => {
+  const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.4" }));
+  const { threadId: savedId } = store.createBot({ name: "One" }, { seedMessages: false });
+  const { page, open, chat, link, errors } = await setup(t, { services: { record: { store } }, savedId, owner });
+  await chat.follow("one");
+  await open();
+  const frame = page.frameLocator('iframe[data-t3-screen="one"]');
+  const box = frame.getByTestId("composer-editor");
+  await box.waitFor({ timeout: 60000 });
+  await box.fill("Original");
+  await box.press("Enter");
+  await chat.until(async () => (await chat.starts()).length === 1, "first answer");
+  await chat.idle("one");
+  const asked = frame.locator('[data-message-role="user"]');
+  await asked.filter({ hasText: "Original" }).waitFor();
+  await link(false);
+  current.stream.destroy();
+  const edit = await chat.request("POST", "bots/one/messages/" + store.activePath(savedId)[0].id + "/edit", { text: "Changed" });
+  assert.equal(edit.status, 200, JSON.stringify(edit.body));
+  await chat.idle("one");
+  await link(true);
+  await asked.filter({ hasText: "Changed" }).waitFor({ timeout: 45000 });
+  assert.equal(await asked.count(), 1);
+  assert.deepEqual(errors, []);
+});
+
+for (const missing of [false, true]) {
+  test("a cut waiting send " + (missing ? "returns to the box if its record is gone" : "retries before the next line"), { timeout: 120000 }, async t => {
+    const { page, open, chat, link, posts } = await setup(t);
+    await chat.follow("one");
+    await open();
+    const editor = embeddedBox(page);
+    await editor.waitFor({ timeout: 45000 });
+    await link(false);
+    const box = savedBox(page);
+    for (const line of ["first", "second"]) {
+      await box.fill(line);
+      await box.press("Enter");
+    }
+    await page.waitForFunction(() => window.rows().length === 2);
+    const statuses = [];
+    await page.route("**/api/bots/one/messages", async route => {
+      chat.wire.mode = !statuses.length ? "cut" : missing && statuses.length === 1 ? "missing" : undefined;
+      const response = await route.fetch();
+      statuses.push(response.status());
+      await route.fulfill({ response });
+    });
+    await link(true);
+    await page.waitForFunction(() => window.waiting() === 0, null, { timeout: 45000 });
+    assert.deepEqual(statuses, [502, missing ? 409 : 200, 200]);
+    assert.deepEqual(posts.map(post => post.text), ["first", "first", "second"]);
+    assert.equal(posts[1].sendId, posts[0].sendId);
+    await chat.idle("one");
+    assert.deepEqual((await chat.starts()).map(row => row.text), missing ? ["second"] : ["first", "second"]);
+    assert.equal(await box.isVisible() ? await box.inputValue() : await editor.textContent(), missing ? "first" : "");
+  });
+}
+
+for (const open of [true, false]) test("a picture and its words are in the box of the version edited elsewhere " + (open ? "while the window was open" : "before the window opened"), { timeout: 150000 }, async t => {
+  const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.4" }));
+  const { threadId: savedId } = store.createBot({ name: "One" }, { seedMessages: false });
+  const { page, open: visit, chat, errors } = await setup(t, { services: { record: { store } }, savedId });
+  await chat.follow("one");
+  await visit();
+  const frame = page.frameLocator('iframe[data-t3-screen="one"]');
+  const box = frame.getByTestId("composer-editor");
+  await box.waitFor({ timeout: 60000 });
+  await box.fill("Original");
+  await box.press("Enter");
+  await chat.until(async () => (await chat.starts()).length === 1, "first answer");
+  await chat.idle("one");
+  const asked = frame.locator('[data-message-role="user"]');
+  await asked.filter({ hasText: "Original" }).waitFor();
+  const edit = async () => {
+    const { status, body } = await chat.request("POST", "bots/one/messages/" + store.activePath(savedId)[0].id + "/edit", { text: "Changed" });
+    assert.equal(status, 200, JSON.stringify(body));
+    await chat.idle("one");
+  };
+  await frame.locator('form input[type="file"][multiple]').setInputFiles(waitingPhoto);
+  const pictures = frame.locator("[data-chat-composer-expanded-image], [data-chat-composer-resting-images]");
+  await pictures.first().waitFor();
+  await box.pressSequentially("not sent");
+  if (open) {
+    const release = await holdPage(page);
+    const opening = page.waitForRequest("**/api/t3/screen?*");
+    await edit();
+    await opening;
+    // The page saves its box a moment after the last key.
+    await box.pressSequentially(" yet");
+    release();
+  } else {
+    await page.waitForFunction(() => localStorage.getItem("t3code:composer-drafts:v1")?.includes("not sent"));
+    await page.goto("about:blank");
+    await edit();
+    await visit();
+  }
+  await asked.filter({ hasText: "Changed" }).waitFor({ timeout: 45000 });
+  await pictures.first().waitFor();
+  assert.equal((await box.textContent()).trim(), open ? "not sent yet" : "not sent");
+  assert.deepEqual(errors, []);
 });
 
 test("changed working folder returns the original line without a turn", { timeout: 120000 }, async t => {

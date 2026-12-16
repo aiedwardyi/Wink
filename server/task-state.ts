@@ -678,10 +678,15 @@ function clipText(text: string, max: number): string {
 
 const NETWORK_PATH = /^[\\/]{2}/;
 
-function groundedTaskArtifact(cwd: string, ref: string): string | null {
+function groundedTaskArtifact(cwd: string, ref: string, anywhere: boolean): string | null {
   // a share can block the event loop, so refuse before any fs call
   if (NETWORK_PATH.test(ref)) return null;
   try {
+    if (anywhere && isAbsolute(ref)) {
+      const file = realpathSync(ref);
+      return !NETWORK_PATH.test(file) && statSync(file).isFile() ? file : null;
+    }
+    if (!cwd) return null;
     const root = realpathSync(cwd);
     const candidate = realpathSync(resolve(root, ref));
     const fromRoot = relative(root, candidate);
@@ -692,13 +697,13 @@ function groundedTaskArtifact(cwd: string, ref: string): string | null {
   }
 }
 
-/** Keeps the artifacts that are files inside the task folder, resolved to their real path. */
-export function groundTaskArtifacts(artifacts: TaskArtifact[], cwd: string) {
+/** Keeps the artifacts that are files inside the task folder, or `anywhere` on this PC, resolved to their real path. */
+export function groundTaskArtifacts(artifacts: TaskArtifact[], cwd: string, anywhere = false) {
   const kept: TaskArtifact[] = [];
   const dropped: string[] = [];
   for (const artifact of artifacts) {
     if (artifact.ref.length > LIMITS.ref) { dropped.push(artifact.ref); continue; }
-    const ref = groundedTaskArtifact(cwd, artifact.ref);
+    const ref = groundedTaskArtifact(cwd, artifact.ref, anywhere);
     if (ref) kept.push({ ref, label: artifact.label });
     else dropped.push(artifact.ref);
   }
@@ -706,9 +711,9 @@ export function groundTaskArtifacts(artifacts: TaskArtifact[], cwd: string) {
 }
 
 /** One line for the bot when an update saved with something clipped or dropped. Empty on a clean save. */
-export function taskStateNotice(clipped: string[], dropped: string[], cwd: string): string {
+export function taskStateNotice(clipped: string[], dropped: string[], cwd: string, anywhere = false): string {
   const parts: string[] = [];
   if (clipped.length) parts.push(`Clipped to fit: ${clipped.join(", ")}.`);
-  if (dropped.length) parts.push(`Dropped artifacts that are not files inside ${cwd}: ${dropped.join(", ")}.`);
+  if (dropped.length) parts.push(`Dropped artifacts that are not files ${anywhere ? "on this PC" : `inside ${cwd}`}: ${dropped.join(", ")}.`);
   return parts.join(" ");
 }

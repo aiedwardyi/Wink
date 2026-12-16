@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Message } from "../store.ts";
-import type { claudeAccounts, codexAccounts } from "./claude.ts";
+import type { claudeAccounts, codexAccounts, grokAccounts } from "./claude.ts";
 import type { ModelSelection } from "../contracts.ts";
 import type { StartTurnOptions } from "../index.ts";
 import type { StartedTurn } from "../send-receipt.ts";
@@ -16,6 +16,9 @@ export function createApp(options: {
   workspace?: (id: string) => string;
   root: string;
   record?: ChatRecord;
+  paneNote?: (botId: string, threadId: string, paneId?: string) => void;
+  queue?: typeof import("../steer-queue.ts").chatQueue;
+  drainQueuedSends?: (botId: string) => void;
   writers?: Map<string, string>;
   retainAccount?: (id: string) => () => void;
   occupied?: (id: string, threadId: string) => boolean;
@@ -26,6 +29,8 @@ export function createApp(options: {
   restoreAccounts: () => Promise<unknown>;
   claudeAccounts: () => ReturnType<typeof claudeAccounts>;
   codexAccounts: () => ReturnType<typeof codexAccounts>;
+  grokAccounts?: () => ReturnType<typeof grokAccounts>;
+  gemini?: () => import("../config.ts").AppConfig["gemini"];
   reach: (engine: string) => Promise<void>;
   pick: (id: string, selection: ModelSelection) => void;
   copiedHistory?: (threadId: string) => Message[];
@@ -51,7 +56,9 @@ export function createApp(options: {
   interrupt: (threadId: string, turnId?: string) => Promise<boolean>;
   ask: (botId: string, text: string, root?: string | null, source?: StartTurnOptions) => Promise<{ text: string; replied: boolean }>;
   reply: (threadId: string, id: string, from: { botId: string; name: string; color: string }, text: string) => void;
-  launch: (threadId: string, row: object) => void;
+  launch: (threadId: string, row: object) => Promise<void> | undefined;
+  canStop: (botId: string) => boolean;
+  deliver: import("../steer-queue.ts").DeliverChat;
   handle: (req: IncomingMessage, res: ServerResponse, url: URL, owner?: string) => Promise<void>;
   messageLookup: (method: string, url: URL) => boolean;
   prepareHistory: (threadId: string) => Promise<void>;

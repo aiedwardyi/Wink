@@ -9,21 +9,38 @@ import { insideFolder, TEXT_MAX } from "./map-save.ts";
 import { listenLocal } from "./phone-relay/testing/net.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
-const disk = vi.hoisted(() => ({ backup: vi.fn(), write: vi.fn(), flush: vi.fn(), sending: new Array<{ destroyed: boolean }>() }));
+const disk = vi.hoisted(() => ({ sync: vi.fn(), read: vi.fn(), backup: vi.fn(), write: vi.fn(), flush: vi.fn(), sending: new Array<{ destroyed: boolean }>() }));
 vi.mock("node:fs", async (original) => {
   const fs = await original<typeof import("node:fs")>();
   return {
     ...fs,
-    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => {
-      fs.writeFileSync(...args);
-      if (String(args[0]).endsWith(".bak")) disk.backup();
-    },
-    writeSync: (...args: Parameters<typeof fs.writeSync>) => { disk.write(); return fs.writeSync(...args); },
-    fsync: (...args: Parameters<typeof fs.fsync>) => { disk.flush(); fs.fsync(...args); },
+    readSync: (...args: Parameters<typeof fs.readSync>) => { disk.sync(); disk.read(); return fs.readSync(...args); },
+    writeFileSync: (...args: Parameters<typeof fs.writeFileSync>) => { disk.sync(); fs.writeFileSync(...args); },
     createReadStream: (...args: Parameters<typeof fs.createReadStream>) => {
       const stream = fs.createReadStream(...args);
       disk.sending.push(stream);
       return stream;
+    },
+  };
+});
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    writeFile: async (...args: Parameters<typeof fs.writeFile>) => {
+      await fs.writeFile(...args);
+      if (String(args[0]).endsWith(".bak")) disk.backup();
+    },
+    open: async (...args: Parameters<typeof fs.open>) => {
+      const file = await fs.open(...args);
+      const read = file.read.bind(file);
+      const write = file.write.bind(file);
+      const sync = file.sync.bind(file);
+      vi.spyOn(file, "read").mockImplementation((...args) => { disk.read(); return read(...args); });
+      vi.spyOn(file, "write").mockImplementation((...args) => { disk.write(); return write(...args); });
+      vi.spyOn(file, "sync").mockImplementation(() => { disk.flush(); return sync(); });
+      return file;
     },
   };
 });
@@ -96,6 +113,35 @@ async function serve(cwd: string, local = true, host?: string) {
   return { base, read, save, leave, answered: () => answered };
 }
 
+it("checks an unchanged Code file without reading its contents", async () => {
+  const root = folder();
+  const path = join(root, "src", "app.ts");
+  writeFileSync(path, "a".repeat(850_000));
+  const { read } = await serve(root);
+  const headers = { "if-none-match": `"${(await read()).revision}"` };
+  disk.read.mockClear();
+  expect((await read("src/app.ts", headers)).status).toBe(304);
+  expect(disk.read).not.toHaveBeenCalled();
+  writeFileSync(path, "b".repeat(850_000));
+  expect((await read("src/app.ts", headers)).status).toBe(200);
+  expect(disk.read).toHaveBeenCalled();
+});
+
+it("reads and saves Code files without synchronous disk I/O", async () => {
+  const { read, save } = await serve(folder());
+  disk.sync.mockClear();
+  expect((await save("mine", (await read()).revision)).status).toBe(200);
+  expect(disk.sync).not.toHaveBeenCalled();
+});
+
+it("only lets one simultaneous save replace the version both opened", async () => {
+  const { read, save } = await serve(folder());
+  const { revision } = await read();
+  const results = await Promise.all([save("one", revision), save("two", revision)]);
+  expect(results.map(result => result.status).sort()).toEqual([200, 409]);
+  expect(results.find(result => result.status === 409)?.body?.text).toBe((await read()).text);
+});
+
 it("rejects a save after a directory junction switches to an identical file", async () => {
   const root = folder();
   const link = join(root, "current");
@@ -124,8 +170,10 @@ it("saves over the version it opened and answers with the next one", async () =>
   expect(readFileSync(path, "utf8")).toBe("const title = 2;\n");
   // the file itself, not a copy renamed over it
   expect(statSync(path, { bigint: true }).ino).toBe(ino);
-  expect(await read()).toMatchObject({ text: "const title = 2;\n", revision: saved.body!.revision });
+  disk.read.mockClear();
   expect((await read("src/app.ts", { "if-none-match": `"${saved.body!.revision}"` })).status).toBe(304);
+  expect(disk.read).not.toHaveBeenCalled();
+  expect(await read()).toMatchObject({ text: "const title = 2;\n", revision: saved.body!.revision });
   expect((await save("const title = 3;\n", saved.body!.revision)).status).toBe(200);
   expect(readdirSync(join(root, "src"))).toEqual(["app.ts"]);
 });

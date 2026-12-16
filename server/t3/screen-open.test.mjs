@@ -114,7 +114,7 @@ test("a fresh screen reuses the binding it just opened", async () => {
   let repeats = 0;
   const chat = { screen: async () => ({ t3ThreadId: "native", reconnect() { repeats++; } }) };
   const response = { setHeader() {}, writeHead() {}, end() {} };
-  await screenRoute({ method: "GET" }, response, new URL("http://localhost/api/t3/screen?botId=one"),
+  await screenRoute({ method: "GET" }, response, new URL("http://localhost/api/t3/screen?botId=one&chatId=one"),
     "owner", () => ({ threadId: "one" }), () => ({ chat, run: fn => fn() }));
   assert.equal(repeats, 0);
 });
@@ -174,7 +174,7 @@ test("the first open shares a still-starting engine with startup", async t => {
   try {
     app.warm();
     const response = { setHeader() {}, writeHead(status) { this.status = status; }, end() {} };
-    const request = app.handle({ method: "GET", headers: {} }, response, new URL("http://localhost/api/t3/screen?botId=one"), "owner");
+    const request = app.handle({ method: "GET", headers: {} }, response, new URL("http://localhost/api/t3/screen?botId=one&chatId=thread"), "owner");
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(launches, 1);
     assert.equal(response.status, undefined);
@@ -196,7 +196,7 @@ test("a signed-out owner gets saved history without waiting for engine startup",
   });
   try {
     const response = { setHeader() {}, writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
-    await app.handle({ method: "GET", headers: {} }, response, new URL("http://localhost/api/t3/screen?botId=one"), "owner");
+    await app.handle({ method: "GET", headers: {} }, response, new URL("http://localhost/api/t3/screen?botId=one&chatId=thread"), "owner");
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, { unavailable: true });
   } finally { await app.close(); }

@@ -347,7 +347,7 @@ export function createWorkerHostClient({ root, runtimeRoot = path.join(root, "ru
       if (!peer || handles.has(id)) return;
       const connection = peer;
       orphans.add(id);
-      void connection.request("kill", [{ id }], 60_000).then(() => connection.request("forget", [{ id }])).then(() => orphans.delete(id), () => {});
+      return connection.request("kill", [{ id }], 60_000).then(() => connection.request("forget", [{ id }])).then(() => orphans.delete(id), () => false);
     },
     state: () => ({ connected: Boolean(peer), stalled, fault, host, panes: handles.size }),
     close() {

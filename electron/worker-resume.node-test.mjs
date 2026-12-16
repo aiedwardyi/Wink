@@ -3,11 +3,14 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 
 import { createPaneRuns, restartNoteText } from "./pane-runs.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
 import { adoptWorkers } from "./worker-host-adopt.mjs";
+import { helperJobs } from "../server/helper-jobs.ts";
+import { helperRecoveryGrant, mailboxScope } from "../server/mailbox.ts";
 import { RESUME_NUDGE } from "../server/worker-resume.ts";
 
 const recovery = await import("./worker-resume.mjs").catch(() => null);
@@ -50,7 +53,200 @@ function fixture(t, rows = [record()]) {
   return { file, runs, host, launched, notes, waits, closed, options };
 }
 
+function groupFixture(t, engine, failure) {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  const owner = { roomId: "local:group", personId: "host", botId: "bot" };
+  const access = { member: () => true, owns: () => true };
+  const initial = helperJobs(db, access);
+  const { run } = initial.reserveRun(owner, "first", "Home");
+  const row = record(engine, { helperRun: run });
+  if (failure === "no id") row.session.nativeId = null;
+  initial.receipt("bot", row.id, run, "start");
+  initial.reserve(owner, "next", "Home", "first");
+  const jobs = helperJobs(db, access);
+  const f = fixture(t, [row]);
+  const events = [], writes = [];
+  const mailbox = async () => ({ url: "http://fixture", token: "fixture", binDir: ROOT });
+  t.mock.method(globalThis, "fetch", async (_url, { headers, body }) => {
+    const scope = mailboxScope(headers, "fixture", helperRecoveryGrant);
+    assert.equal(scope.ok, true);
+    assert.equal(mailboxScope(headers, "fixture").ok, false);
+    const { run, event, code, replacement } = JSON.parse(body);
+    const room = jobs.receipt(scope.bot, scope.pane, run, event, code, undefined, replacement);
+    events.push(event);
+    if (failure === "lost reply" && event === "resume") throw Error("offline");
+    return new Response(null, { status: room ? 200 : 403 });
+  });
+  const sender = { id: 1, send() {} };
+  const host = createTerminalHost({ authorize() {}, owner: () => sender, resolveCwd: async () => ROOT,
+    paneRuns: f.runs, platform: "win32", env: {}, mailbox, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
+    workerLaunch: async ({ resume }) => {
+      if (failure === "refused") throw Error("Worker account is unavailable or signed out");
+      return { kind: "managed", executable: engine, args: [resume.nativeId, NUDGE], environment: {},
+        account: { id: engine, generation: 0 }, session: { ...resume, launchGeneration: randomUUID() } };
+    },
+    loadPty: () => ({ spawn(_shell, _args, { env }) {
+      return { onData() {}, onExit() {}, resize() {}, kill() {}, write(text) {
+        const pane = env.ORBIT_PANE;
+        const script = Buffer.from(text.split("-EncodedCommand ")[1], "base64").toString("utf16le");
+        assert.ok(script.includes(run) && script.includes(row.session.nativeId));
+        assert.equal(jobs.receipt("bot", row.id, run, "exit", 0), undefined);
+        assert.equal(jobs.receipt("bot", pane, run, "start"), owner.roomId);
+        writes.push(pane);
+        if (failure !== "unconfirmed") host.captureWorkerSession(`Bearer ${env.ORBIT_SESSION_AUTH}`, { pane, launchGeneration: env.ORBIT_SESSION_GENERATION,
+          session_id: row.session.nativeId, cwd: ROOT, transcript_path: null, source: "resume" });
+      } };
+    } }),
+  });
+  t.after(() => host.dispose());
+  return { ...f, jobs, row, owner, sender, events, writes, options: { ...f.options, host, mailbox } };
+}
+
+for (const [status, state] of [["DONE", "done"], ["FAIL", "failed"]]) {
+  test(`a running pane forwards its ${status} report but keeps the next helper queued`, async t => {
+    const f = groupFixture(t, "codex");
+    await recovery.recoverWorkers(f.options);
+    const [pane] = f.writes;
+    const report = word => f.options.host.attendBot("bot", pane, "report", word + " task branch=none");
+    report("BLOCKED");
+    f.options.host.attendBot("bot", pane, "report", "FAIL BUILD");
+    assert.deepEqual(f.events, ["resume"]);
+    report(status);
+    assert.deepEqual(f.events, ["resume", "report"]);
+    assert.equal(f.jobs.localView(f.owner.roomId, f.jobs.read(f.owner, "first"))[0].state, state);
+    assert.equal(f.jobs.take(f.owner, "next"), false);
+  });
+}
+
+for (const done of [true, false]) {
+  test(`closing a group helper ${done ? "after DONE" : "without a report"} settles its job`, async t => {
+    const f = groupFixture(t, "codex");
+    await recovery.recoverWorkers(f.options);
+    const [pane] = f.writes;
+    if (done) f.jobs.localReport("bot", pane, "done");
+    assert.equal(f.jobs.take(f.owner, "next"), false);
+    if (done) await f.options.host.close({ sender: f.sender }, pane);
+    else await f.options.host.closeForBot("bot", pane);
+    assert.equal(f.jobs.read(f.owner, "first")[0].state, done ? "done" : "failed");
+    assert.equal(f.jobs.take(f.owner, "next"), done);
+  });
+
+  test(`a missing group helper ${done ? "after DONE" : "with a saved exit"} settles on restart`, async t => {
+    const f = groupFixture(t, "codex");
+    if (done) {
+      Object.assign(f.runs.left()[0], { state: "reported", doneReported: true });
+    }
+    const client = { left: () => "none", ended: () => done ? new Map() : new Map([[f.row.id, 1]]), prewarm() {} };
+    await adoptWorkers({ ...f.options, client, recover: kept => recovery.recoverWorkers({ ...f.options, kept }) });
+    assert.equal(f.jobs.read(f.owner, "first")[0].state, done ? "done" : "failed");
+    assert.equal(f.jobs.take(f.owner, "next"), done);
+    assert.deepEqual(f.writes, []);
+  });
+}
+
+test("a missed restart note cannot fail a group helper that already resumed", async t => {
+  const f = groupFixture(t, "codex");
+  await recovery.recoverWorkers({ ...f.options, tries: 1, notePane: async () => { throw Error("offline"); } });
+  await recovery.recoverWorkers(f.options);
+  assert.equal(f.writes.length, 1);
+  assert.deepEqual(f.events, ["resume"]);
+  assert.equal(f.jobs.read(f.owner, "first")[0].state, "working");
+  assert.equal(f.notes[0].text, "RESUMED: codex (codex).");
+});
+
+test("a live group helper reattaches without changing its job or starting another command", async t => {
+  const f = groupFixture(t, "codex");
+  const { id, helperRun } = f.row;
+  const client = { left: () => "kept", prewarm: async () => true,
+    panes: async () => [{ id, cols: 80, rows: 24, start: 1, mark: { kind: "C", value: id + ";work" } }],
+    attach: () => ({ pty: { onData() {}, onExit() {}, onError() {}, kill() {} }, replayed: Promise.resolve() }) };
+  await adoptWorkers({ client, runs: f.runs, host: f.options.host, mailbox: f.options.mailbox, wait: () => new Promise(() => {}),
+    recover: kept => recovery.recoverWorkers({ ...f.options, kept }) });
+  assert.match(f.notes[0].text, /^KEPT RUNNING:/);
+  assert.deepEqual(f.events, []);
+  assert.deepEqual(f.writes, []);
+  assert.equal(f.jobs.receipt("bot", id, helperRun, "exit", 0), f.owner.roomId);
+});
+
+test("a kept helper without a shell mark is not known to have exited", async t => {
+  const f = groupFixture(t, "codex");
+  const { id, helperRun } = f.row;
+  const client = { left: () => "kept", prewarm: async () => true,
+    panes: async () => [{ id, cols: 80, rows: 24, start: 1 }],
+    attach: () => ({ pty: { onData() {}, onExit() {}, onError() {}, kill() {} }, replayed: Promise.resolve() }) };
+  await adoptWorkers({ ...f.options, client, wait: () => new Promise(() => {}) });
+  assert.deepEqual(f.events, []);
+  assert.equal(f.jobs.receipt("bot", id, helperRun, "pulse"), f.owner.roomId);
+  assert.equal(f.jobs.read(f.owner, "first")[0].state, "working");
+});
+
+for (const failure of ["no id", "refused", "lost reply", "unconfirmed"]) {
+  test(`group helper recovery with ${failure} ends the job and keeps restart guidance`, async t => {
+    const f = groupFixture(t, "codex", failure);
+    await recovery.recoverWorkers(f.options);
+    assert.equal(f.jobs.read(f.owner, "first")[0].state, "failed");
+    assert.equal(f.jobs.take(f.owner, "next"), false);
+    assert.equal(f.writes.length, failure === "unconfirmed" ? 1 : 0);
+    assert.equal(f.events.at(-1), "failed");
+    assert.match(f.notes[0].text, /^RESTARTED:.*FRESH/s);
+  });
+}
+
 for (const engine of ["claude", "codex"]) {
+  test(`a resumed ${engine} helper's job accepts only its new pane's receipts`, async t => {
+    const f = groupFixture(t, engine);
+    await recovery.recoverWorkers(f.options);
+    await recovery.recoverWorkers(f.options);
+    assert.deepEqual(f.events, ["resume"]);
+    assert.equal(f.writes.length, 1);
+    const [pane] = f.writes;
+    const { helperRun } = f.row;
+    const [saved] = createPaneRuns(f.file).left();
+    assert.equal(saved.id, pane);
+    assert.equal(saved.helperRun, helperRun);
+    assert.equal(saved.session.source, "resume");
+    assert.equal(f.jobs.receipt("bot", f.row.id, helperRun, "exit", 1), undefined);
+    assert.equal(f.jobs.read(f.owner, "first")[0].state, "working");
+    assert.equal(f.jobs.receipt("bot", pane, helperRun, "exit", 0), f.owner.roomId);
+    assert.equal(f.jobs.take(f.owner, "next"), true);
+    assert.deepEqual(f.notes.map(note => note.text), [`RESUMED: ${engine} (${engine}).`]);
+  });
+
+  test(`a group ${engine} helper resumes once after losing its host`, async t => {
+    const f = fixture(t, []);
+    const nativeId = randomUUID();
+    const helperRun = randomUUID();
+    const row = record(engine);
+    let env;
+    const host = createTerminalHost({ owner: () => ({ id: 1, send() {} }), resolveCwd: async () => ROOT,
+      paneRuns: f.runs, platform: "win32", env: {}, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
+      mailbox: async () => ({ token: "fixture", binDir: ROOT }),
+      workerLaunch: async () => ({ kind: "managed", executable: engine, args: ["task"], environment: {},
+        account: { id: engine, generation: 0 }, session: { engine, launchGeneration: randomUUID(), nativeId: null, template: row.session.template } }),
+      loadPty: () => ({ spawn(_shell, _args, options) {
+        env = options.env;
+        return { onData() {}, onExit() {}, write() {}, resize() {}, kill() {} };
+      } }),
+    });
+    t.after(() => host.dispose());
+    const { sessionId } = await host.openForBot("bot", { command: engine + " task", label: engine, helperRun });
+    const captured = host.captureWorkerSession(`Bearer ${env.ORBIT_SESSION_AUTH}`, { pane: sessionId, launchGeneration: env.ORBIT_SESSION_GENERATION,
+      session_id: nativeId, cwd: ROOT, transcript_path: null, source: "startup" });
+    const runs = createPaneRuns(f.file);
+    const launched = [];
+    const options = { ...f.options, runs, host: { ...f.host, async openForBot(_bot, input, run) {
+      if (!runs.claim(run.id)) throw Error("already claimed");
+      launched.push(run.session.nativeId);
+      return { sessionId: randomUUID() };
+    } } };
+    await recovery.recoverWorkers(options);
+    await recovery.recoverWorkers(options);
+    assert.deepEqual(launched, [nativeId], f.notes[0]?.text);
+    assert.equal(captured, true);
+    assert.deepEqual(f.notes.map(note => note.text), [`RESUMED: ${engine} (${engine}).`]);
+  });
+
   test(`two ${engine} panes in one cwd resume their own ids in stagger order and notify their teacher once`, async (t) => {
     assert.ok(recovery);
     const rows = [record(engine, { label: "ONE" }), record(engine, { label: "TWO" })];

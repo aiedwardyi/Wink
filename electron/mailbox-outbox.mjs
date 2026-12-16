@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import { constants } from "node:fs";
 import path from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
+import { postHelperRecovery, readMailboxSecret } from "./terminal-mailbox.mjs";
 
 const WEEK = 7 * 86_400_000;
 // Node omits libuv's Windows exclusive-sharing flag from its public constants.
@@ -59,6 +60,11 @@ function valid(entry) {
     return localUrl(entry.url) && payload?.event === "exit" && Number.isSafeInteger(payload.code)
       && /^[a-f0-9-]{36}$/.test(payload.run) && Object.keys(payload).length === 3;
   }
+  if (lower["x-orbit-helper"] === "recovery") {
+    return localUrl(entry.url) && (payload?.event === "failed" || payload?.event === "report" && (payload.code === 0 || payload.code === 1))
+      && /^[a-f0-9-]{36}$/.test(payload.run)
+      && (payload.replacement === undefined || /^[a-f0-9-]{36}$/.test(payload.replacement));
+  }
   return typeof payload?.text === "string" && /^[a-f0-9-]{36}$/.test(payload.messageId)
     && Number.isSafeInteger(payload.sentAt) && payload.sentAt >= Date.now() - WEEK && payload.queued === true;
 }
@@ -107,7 +113,7 @@ async function drain(profile, url, budgetMs) {
       if (report) {
         const retired = await new Promise(resolve => {
           parentPort.once("message", resolve);
-          parentPort.postMessage({ type: "retire", report });
+          parentPort.postMessage({ type: "retire", report, doneReported: /^\s*DONE\b/.test(entry.payload.text) });
         });
         if (!retired) continue;
         reports.push(report);
@@ -132,6 +138,10 @@ export function deliverMailboxOutbox(profile, url, runs, { budgetMs = 10_000 } =
       const report = value.report;
       try {
         const prior = runs?.restarted().get(report.bot)?.find(run => run.id === report.pane && (run.teacher ?? run.botId) === report.teacher);
+        if (prior?.helperRun) {
+          const token = await readMailboxSecret(profile);
+          if (token) await postHelperRecovery({ url, profile, token }, { ...prior, doneReported: value.doneReported }, "failed").catch(() => {});
+        }
         const retired = !prior || await runs.closed(prior.id);
         worker.postMessage(Boolean(retired));
       } catch { worker.postMessage(false); }

@@ -8,7 +8,7 @@ import { projectFor } from "./runtime/folders.mjs";
 import { startServer } from "./runtime/host.mjs";
 import { createLink } from "./runtime/link.mjs";
 import { observe } from "./runtime/projection.mjs";
-import { releaseRefused } from "./runtime/refusal.mjs";
+import { releaseRefused, uncertainDelivery } from "./runtime/refusal.mjs";
 import { hasQueued, isQueued, sendWithModel, steered } from "./runtime/send.mjs";
 import { session } from "./runtime/session.mjs";
 import { subscribe } from "./runtime/subscribe.mjs";
@@ -296,12 +296,17 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
       throw new Error("Cannot steer without a matching T3 selection");
     }
     const message = live ? await prepareMessage(live, request) : request.text;
+    let sent;
     if (live) {
       const reserved = await live.receipts.reserve(request);
       if (!validId(reserved?.key)) throw new Error("Invalid T3 reservation");
       if (reserved.state === "accepted") return receipt(reserved.receipt);
-      if (reserved.state !== "new") throw new Error("T3 delivery uncertain");
-      clientRequestId = attempt.key = reserved.key;
+      clientRequestId = reserved.key;
+      // A failed retry must never release the key of a send that might already be running.
+      if (reserved.state === "new") attempt.key = reserved.key;
+      else if (reserved.state === "uncertain" && live.resume && thread.id) {
+        sent = thread.projection.priorDelivery(reserved.key);
+      } else throw uncertainDelivery();
     }
     ready();
     const rights = live?.rights?.(messageId, engine);
@@ -314,12 +319,23 @@ export async function openT3({ root, onEvent, browser = false, live = undefined 
     const matching = sameSelection(thread.selection, modelSelection) && (!now || sameSelection(now, modelSelection));
     // Until the engine confirms a switch, its model is unknown and the next message has to name its own.
     if (!matching) thread.selection = undefined;
-    const sent = runtimeMode !== "approval-required"
-      ? await ownerMessage(thread, clientRequestId, message, mode, modelSelection, runtimeMode)
-      : matching ? await call("t3_thread_send", { threadId: thread.id, message, mode, clientRequestId })
-      : await sendWithModel(server, thread, { key: clientRequestId, text: message, mode, modelSelection },
-        async () => link?.ready());
-    if (!validId(sent.messageId) || sent.threadId !== thread.id) throw new Error("Unexpected T3 send result");
+    if (!sent) {
+      try {
+        sent = runtimeMode !== "approval-required"
+          ? await ownerMessage(thread, clientRequestId, message, mode, modelSelection, runtimeMode)
+          : matching ? await call("t3_thread_send", { threadId: thread.id, message, mode, clientRequestId })
+          : await sendWithModel(server, thread, { key: clientRequestId, text: message, mode, modelSelection },
+            async () => link?.ready());
+      } catch (error) {
+        // The reply can finish under its old input as soon as we resume publishing.
+        if (mode === "steer" && live?.resume) sent = thread.projection.priorDelivery(clientRequestId);
+        if (!sent) throw error;
+      }
+    }
+    if (!validId(sent?.messageId) || sent.threadId !== thread.id || !validId(sent.runId)) {
+      if (live && !attempt.key) throw uncertainDelivery();
+      throw new Error("Unexpected T3 send result");
+    }
     const result = receipt(sent);
     const { runId, delivery } = result;
     // A waiting message takes its model along, so only one that started settles the thread's model.

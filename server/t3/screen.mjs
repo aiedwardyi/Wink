@@ -13,7 +13,14 @@ import { engineAsk, fillTalk, presentHistory, talkHoles } from "./screen-talk.mj
 import { z } from "zod";
 
 const screens = new WeakMap();
-const assets = "/api/t3/screen/assets/words1";
+export const currentScreen = chat => screens.get(chat);
+
+export function screenConnected(chat) {
+  const screen = currentScreen(chat);
+  return !screen?.stale && screen?.channels.size > 0;
+}
+
+const assets = "/api/t3/screen/assets/words2";
 // Pictures added to a message that still waits come inside the command itself.
 const limits = { "/ws": 1e4, "/send": 1e8 };
 const connect = z.object({ id: z.string().uuid(), data: z.string().max(4096) });
@@ -65,7 +72,10 @@ async function serve(screen, req, res, path, url, owner) {
       const stream = owner === "desktop" && req.headers["x-chat-stream"];
       const output = stream ? streamChannel(stream, id) : res;
       try {
-        channels.set(key, screenSocket(screen, output, data, () => channels.delete(key)));
+        channels.set(key, screenSocket(screen, output, data, () => {
+          channels.delete(key);
+          screen.checkPeer?.();
+        }));
       } catch (error) {
         if (stream) output.end();
         throw error;
@@ -145,7 +155,13 @@ async function serveAsset(host, res, path) {
   const asset = await get(host, path);
   const type = asset.headers.get("content-type");
   if (!type || type.startsWith("text/html")) throw new Refusal(404, "Unknown chat resource");
-  const bytes = Buffer.from(await asset.arrayBuffer());
+  let bytes = Buffer.from(await asset.arrayBuffer());
+  // The pinned page reads the same thread for queue display and editing.
+  if (path === "/assets/diffRendering-C4CKImKg.js") {
+    bytes = Buffer.from(bytes.toString()
+      .replace("let o=_f(a(t(e)).data);return o===r", "let o=document.winkWaiting(_f(a(t(e)).data),a);return o===r")
+      .replace("canSendNow:n===null", "canSendNow:!e.winkWaiting&&n===null"));
+  }
   res.writeHead(200, { "content-type": type, "cache-control": "private, max-age=31536000, immutable" });
   return res.end(type.startsWith("text/css") ? chatPageCss(bytes.toString()).replaceAll("/assets/", "/api/t3/screen/assets/") : chatAsset(path, bytes));
 }
@@ -192,13 +208,15 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
   }
   const resource = /^\/api\/t3\/screen\/([\w.-]+)\/([\w.%-]+)(\/.*)$/.exec(url.pathname);
   const recheck = !resource && url.searchParams.get("recheck") === "1";
-  if (!resource && (req.method !== "GET" || url.pathname !== "/api/t3/screen" || url.searchParams.size !== (recheck ? 2 : 1))) {
+  if (!resource && (req.method !== "GET" || url.pathname !== "/api/t3/screen" || url.searchParams.size !== (recheck ? 3 : 2))) {
     throw new Refusal(404, "Unknown chat route");
   }
   const id = resource?.[1] ?? url.searchParams.get("botId");
   const bot = id && lookup(id);
   if (!bot) throw new Refusal(404, "Chat not found");
-  const { chat, run } = await getChat(bot);
+  // The window can still show the task this bot had before.
+  if (!resource && url.searchParams.get("chatId") !== bot.threadId) throw new Refusal(409, "Chat changed");
+  const { chat, run, starts } = await getChat(bot);
   // The check can take a while. A model picked meanwhile opens its page without waiting for it.
   if (recheck) await chat.recheck?.();
   // The open page's writer orders sends with edits. Routing its connection
@@ -220,7 +238,7 @@ export async function screenRoute(req, res, url, owner, lookup, getChat, current
         for (const channel of helper.channels.values()) channel.close();
       }
       const history = historyScope(scope.t3ThreadId, (id, params) => scope.host.access.history(id, params));
-      screens.set(chat, Object.assign(scope, { history, channels: new Map() }));
+      screens.set(chat, Object.assign(scope, { history, channels: new Map(), checkPeer: starts?.checkPeer }));
     } else if (!resource || !open.host) {
       await open.reconnect?.();
     }

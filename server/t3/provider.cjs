@@ -3,8 +3,11 @@ const { ChildProcess } = require("node:child_process");
 const { museShrinkArgs } = require("./shrink.cjs");
 const { randomUUID } = require("node:crypto");
 const { createInterface } = require("node:readline");
-const { BroadcastChannel, isMainThread } = require("node:worker_threads");
+const { BroadcastChannel, isMainThread, getEnvironmentData, setEnvironmentData } = require("node:worker_threads");
 delete process.env.NODE_OPTIONS;
+
+// The preload keeps keys out of provider settings and every other child's environment.
+const keySlot = "wink-gemini-keys";
 
 // Provider workers can start after the queue was saved. Resolve the opaque
 // reference on the host only when the adapter actually writes the turn.
@@ -22,7 +25,8 @@ function answer({ request, id, instructions }) {
   return true;
 }
 bridge.onmessage = ({ data }) => {
-  if (data.told && isMainThread) tell(data.told);
+  if (data.geminiKeys) setEnvironmentData(keySlot, data.geminiKeys);
+  else if (data.told && isMainThread) tell(data.told);
   else if (data.pickup && isMainThread) ask(data.request, data.id);
   else if (!data.pickup) answer(data);
 };
@@ -38,6 +42,12 @@ if (isMainThread) {
   const lines = createInterface({ input: process.stdin });
   lines.on("line", line => {
     const data = JSON.parse(line);
+    if (data.geminiKeys) {
+      setEnvironmentData(keySlot, data.geminiKeys);
+      bridge.postMessage(data);
+      process.stdout.write("wink:gemini-ready\n");
+      return;
+    }
     if (data.request && !answer(data)) bridge.postMessage(data);
   });
   lines.on("close", () => process.emit("SIGTERM"));
@@ -177,9 +187,10 @@ function engineFor({ args = [], envPairs = [] } = {}) {
 }
 
 // Echoes can cross pipe chunks, including the final line without a newline.
+// Returns a way to add whole lines of our own to what the engine reads.
 function watch(stream, read) {
   const push = stream.push;
-  let pending;
+  let pending, ended;
   function forward(bytes) {
     if (!read && !bytes.includes("[wink-context:")) return push.call(stream, bytes);
     const text = bytes.toString();
@@ -194,6 +205,7 @@ function watch(stream, read) {
     if (data === null) {
       if (pending) forward(pending);
       pending = undefined;
+      ended = true;
       return push.call(this, null);
     }
     const chunk = pending ? Buffer.concat([pending, data]) : data;
@@ -201,6 +213,19 @@ function watch(stream, read) {
     pending = end < chunk.length ? chunk.subarray(end) : undefined;
     return !end || forward(chunk.subarray(0, end));
   };
+  return line => ended || push.call(stream, Buffer.from(JSON.stringify(line) + "\n"));
+}
+
+// A withdrawn report is not written, so nothing would tell the engine that its steer was read.
+// It holds the running reply for that, and answers a refusal by starting another reply.
+function steerRead({ id, method, params, type, priority, uuid }) {
+  if (type === "user" && priority === "next") return [{ type: "command_lifecycle", command_uuid: uuid, state: "started" }];
+  if (method !== "turn/steer") return;
+  const { threadId, expectedTurnId: turnId, clientUserMessageId: clientId } = params;
+  const lines = [{ jsonrpc: "2.0", id, result: { turnId } }];
+  if (clientId) lines.push({ jsonrpc: "2.0", method: "item/completed", params: { threadId, turnId, completedAtMs: Date.now(),
+    item: { type: "userMessage", id: clientId, clientId, content: [] } } });
+  return lines;
 }
 
 const turns = ["turn/start", "turn/steer", "session/prompt"];
@@ -215,7 +240,9 @@ async function expand(message, conversation) {
   if (!match) return;
   const id = match[1];
   const text = await pickup(conversation ? id + ":" + encode(conversation) : id);
-  if (text == null) throw new Error("Provider context unavailable");
+  const read = text === false && steerRead(message);
+  if (read) return read;
+  if (typeof text !== "string") throw new Error("Provider context unavailable");
   target[key] = target[key].replace(match[0], () => text
     ? "[wink-context:" + id + "]" + text + "[end-wink:" + id + "]" + (match[2] ?? "")
     : "");
@@ -224,13 +251,22 @@ async function expand(message, conversation) {
 
 const spawn = ChildProcess.prototype.spawn;
 ChildProcess.prototype.spawn = function (options) {
+  const marker = options?.envPairs?.find(pair => pair.startsWith("WINK_GEMINI_KEY_ID="));
+  if (marker) {
+    const entry = getEnvironmentData(keySlot)?.[marker.slice("WINK_GEMINI_KEY_ID=".length)];
+    options = { ...options, envPairs: options.envPairs.filter(pair => pair !== marker && !/^GEMINI_API_KEY=/i.test(pair)) };
+    if (options.args.includes("acp")) {
+      if (!entry?.key || entry.path !== options.file) throw new Error("Chat engine unavailable");
+      options.envPairs.push("GEMINI_API_KEY=" + entry.key);
+    }
+  }
   const museServe = options?.args?.includes("serve") && options.args.some(arg => /muse/i.test(String(arg)));
   const next = museServe ? { ...options, args: [...options.args, ...museShrinkArgs()] } : options;
   const result = spawn.call(this, { ...next, windowsHide: true });
   if (!this.stdin) return result;
   const engine = engineFor(options);
   const output = this.stdout;
-  let watching = false;
+  let say;
   // The writable queue keeps asynchronous pickups in the order of corked writes.
   const write = this.stdin._write;
   this.stdin._writev = null;
@@ -242,13 +278,14 @@ ChildProcess.prototype.spawn = function (options) {
     try { message = JSON.parse(chunk.toString()); } catch { return write.call(this, chunk, encoding, done); }
     const turn = reference && (turns.includes(message?.method) || message?.type === "user");
     if (!message || !edit && !turn) return write.call(this, chunk, encoding, done);
-    if (!watching && output) {
-      watch(output, engine?.read);
-      watching = true;
-    }
+    if (!say && output) say = watch(output, engine?.read);
     const send = async () => {
       const changed = edit && await engine.edit(message);
       const expanded = turn && await expand(message, engine?.conversation(message));
+      if (Array.isArray(expanded)) {
+        expanded.forEach(say);
+        return done();
+      }
       if (!changed && !expanded) return write.call(this, chunk, encoding, done);
       write.call(this, Buffer.from(JSON.stringify(message) + "\n"), "buffer", done);
     };

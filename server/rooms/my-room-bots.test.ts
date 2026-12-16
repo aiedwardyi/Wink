@@ -717,11 +717,13 @@ describe("a room bot's @ to this PC's bot", () => {
     expect((await start(answer))[5]).toBe(true);
   });
 
-  it("uses the starter's permission after a verified relay, independent of the relay owner's switch", async () => {
+  it("judges a verified relay by its owner's own switch as well as the starter's", async () => {
     const request = line({ kind: "host", id: "host", name: "Edward" }, "@Mini check the plan", now());
     setJoinedWorks(ROOM, "host", true);
     const answer = line(mini, "@Pete-Coder check it", { ...now(), replyToId: request.id, requestIds: [request.id] });
-    expect((await start(answer))[5]).toBe(false);
+    expect((await start(answer))[5]).toBe(true);
+    setJoinedWorks(ROOM, "p2", true);
+    expect((await start(line(mini, "@Pete-Coder check it", { ...now(), replyToId: request.id, requestIds: [request.id] })))[5]).toBe(false);
   });
 
   it("works for whoever started the request when they and the bot's owner can make bots work here", async () => {

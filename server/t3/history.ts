@@ -19,12 +19,14 @@ type Frame = { kind: string; message?: Row; event?: { type: string; streamKind?:
 function linkWorkerNotes({ store, threadId }: Destination, row: Row) {
   const head = store.activeLeaf(threadId);
   if (!head || head === row.parentId || head === row.id) return;
-  for (const note of store.activePathBack(threadId)) {
-    if (note.kind !== "note" || !note.workerSessionId) return;
-    if (note.parentId === row.parentId) {
-      row.parentId = head;
-      return;
-    }
+  let noted = false;
+  for (const { kind, parentId } of store.activePathBack(threadId)) {
+    // An edited message starts another branch.
+    if (kind === "text") return;
+    noted ||= kind === "note";
+    if (parentId !== row.parentId) continue;
+    if (noted) row.parentId = head;
+    return;
   }
 }
 
@@ -120,7 +122,8 @@ function createHistory(root: string, destination?: Destination) {
       frame.message = saved;
       db.exec("BEGIN IMMEDIATE");
       try {
-        save.run(saved.id, JSON.stringify(saved));
+        // A patch to shared history doesn't put that row in the local session.
+        if (!copy || kind === "message" || lookup.get(saved.id)) save.run(saved.id, JSON.stringify(saved));
         if (copy) put.run("pending", JSON.stringify({ key: randomUUID(), kind, message: saved }));
         if (frame.kind === "message" && !saved.from) {
           if (saved.role === "user") {
@@ -131,7 +134,7 @@ function createHistory(root: string, destination?: Destination) {
       } finally {
         if (db.isTransaction) db.exec("ROLLBACK");
       }
-      copy?.drain();
+      copy?.drain(true);
     } else if (event?.type === "turn.started" && read("partial") === null) {
       put.run("partial", '""');
     } else if (event?.type === "content.delta" && event.delta && (!event.streamKind || event.streamKind === "assistant_text")) {
@@ -192,9 +195,21 @@ function createHistory(root: string, destination?: Destination) {
     const own = localIds(db);
     return own.size ? messages.filter(row => !own.has(row.id) || !local(row)) : messages;
   }
+  function offBranch(rows: Row[]) {
+    const own = localIds(db);
+    for (let i = rows.length - 1; i >= 0 && own.size; i--) {
+      const row = rows[i];
+      if (own.delete(row.id) && row.kind === "text" && !local(row)) return true;
+    }
+    for (const id of own) {
+      const row: Row = JSON.parse(String(lookup.get(id)!.body));
+      if (row.kind === "text" && !row.summarized) return true;
+    }
+    return false;
+  }
   const keep = (id: string, tag = "") => { put.run("file:" + id, JSON.stringify(tag)); };
   const known = (id: string) => read("file:" + id) !== null;
-  return { record, recover, repair: async () => copy?.repair(), refresh: copy?.refresh, local, earlier,
+  return { record, recover, repair: async () => copy?.repair(), refresh: copy?.refresh, local, earlier, offBranch,
     older: copy?.older, versions: copy?.versions, paged: copy?.paged, readPath: copy?.readPath,
     message, react, selection: () => read("selection"),
     binding: () => read("binding"),

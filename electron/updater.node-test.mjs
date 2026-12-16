@@ -7,6 +7,7 @@ import test from "node:test";
 import vm from "node:vm";
 
 import { callQuitAndInstall } from "./app-quit.mjs";
+import { createCloseGuard } from "./close-guard.mjs";
 import { translate } from "./i18n.mjs";
 import * as updateChannel from "./update-channel.mjs";
 import { createUpdaterCoordinator, isNewerVersion } from "./updater-coordinator.mjs";
@@ -144,7 +145,7 @@ function launch(t, { platform = "win32", running = "1.0.192", channelFile, versi
       isPackaged: true,
       getVersion: () => running,
       getPath: (name) => (name === "logs" ? path.join(userData, "logs") : userData),
-      quit: () => h.quits.push("quit"),
+      quit: () => h.beforeQuit ? h.beforeQuit() : h.quits.push("quit"),
       setUserTasks: (tasks) => h.tasks.push(JSON.parse(JSON.stringify(tasks))),
     },
     dialog: {
@@ -181,13 +182,47 @@ function launch(t, { platform = "win32", running = "1.0.192", channelFile, versi
     .replace(/^import .*;\r?\n/gm, "")
     .replace("const require = createRequire(import.meta.url);", "")
     .replace(/^export /gm, "");
-  h.api = vm.runInContext(`${source}\n({ startUpdater, switchUpdateChannel, updaterBridge, consumePendingUpdateInstall, onUpdaterFailure })`, context);
+  h.api = vm.runInContext(`${source}\n({ startUpdater, switchUpdateChannel, updaterBridge, consumePendingUpdateInstall, keepDownloadedUpdate, onUpdaterFailure })`, context);
   const win = { isDestroyed: () => false, webContents: { send() {} } };
   for (const next of early) h.api.switchUpdateChannel(next);
   h.api.startUpdater(win, (key, vars) => translate("en", key, vars), () => stopped);
   h.timerList = () => h.timers.map(({ kind, ms }) => `${kind} ${ms}`);
   h.status = () => h.api.updaterBridge.state().status;
   return h;
+}
+
+for (const overlap of [true, false]) {
+  test(`Cancel leaves an ordinary Windows quit with no install after a ${overlap ? "competing close" : "long restart prompt"}`, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const h = launch(t, { versions: { "orbit-releases": "1.0.193" } });
+    const answer = deferred();
+    let dirty = true;
+    const guard = createCloseGuard({
+      platform: "win32", workerCount: () => 0, botBusy: () => false,
+      unsaved: () => dirty, confirm: () => answer.promise,
+    });
+    const event = { preventDefault() {} };
+    h.beforeQuit = () => {
+      if (!guard.holdQuit(event, h.beforeQuit, h.api.keepDownloadedUpdate)) {
+        h.quits.push(h.api.consumePendingUpdateInstall() ? "install" : "quit");
+      }
+    };
+    await h.api.updaterBridge.download();
+    const feed = deferred();
+    h.updater.checkHold = feed.promise;
+    const restart = h.api.updaterBridge.install();
+    await flush();
+    if (overlap) void guard.handleClose(event, h.beforeQuit);
+    feed.resolve();
+    await flush();
+    if (!overlap) t.mock.timers.tick(180_000);
+    answer.resolve(false);
+    await restart;
+    await flush();
+    dirty = false;
+    h.beforeQuit();
+    assert.deepEqual([h.status(), h.quits], ["downloaded", ["quit"]]);
+  });
 }
 
 const STARTUP = [

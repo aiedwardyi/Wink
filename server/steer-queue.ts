@@ -23,7 +23,15 @@ export interface SteerStore {
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): Message | null;
 }
 
+const chatSend = z.object({
+  payload: z.record(z.string(), z.unknown()),
+  page: z.string().optional(),
+});
+
+export type DeliverChat = (botId: string, threadId: string, item: SteerItem) => void;
+
 interface SteerItem {
+  chat?: z.infer<typeof chatSend>;
   kind?: "steer";
   messageId: string;
   seq: number;
@@ -98,6 +106,7 @@ const savedQueueSchema = z.array(z.object({
   items: z.array(z.object({
     messageId: z.string(),
     seq: z.number().int().nonnegative(),
+    chat: chatSend.optional(),
     text: z.string(),
     prompt: z.string(),
     replyToId: z.string().optional(),
@@ -264,7 +273,7 @@ export function queueSteeredMessage(
   botId: string,
   threadId: string,
   text: string,
-  options: { prompt?: string; replyToId?: string; sendId?: string; after?: boolean; syncUntil?: number; call?: CallTag; answersCard?: string; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null } = {},
+  options: { chat?: SteerItem["chat"]; prompt?: string; replyToId?: string; sendId?: string; after?: boolean; syncUntil?: number; call?: CallTag; answersCard?: string; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null } = {},
 ): QueuedSteer {
   if (options.sendId && cancelledSendIds.has(options.sendId)) {
     return { id: options.sendId, skipped: true, cancelled: true };
@@ -278,6 +287,7 @@ export function queueSteeredMessage(
     seq: (queueSeq += 1),
     text,
     prompt: options.prompt ?? text,
+    chat: options.chat,
     replyToId: options.replyToId,
     sendId: options.sendId,
     pasted: sendPastes(options.sendId),
@@ -300,6 +310,44 @@ export function queueSteeredMessage(
   }
   return { id };
 }
+
+export const chatQueue = {
+  has: hasQueuedSends,
+  add: queueSteeredMessage,
+  cancel: cancelSteeredMessage,
+  take: withQueuedSend,
+  list(botId: string, threadId: string) {
+    return queues.get(entryKey(botId, threadId))?.items.filter((item): item is SteerItem =>
+      !isRoomItem(item) && !!item.chat && !isSendCancelled(item.sendId)) ?? [];
+  },
+  change(botId: string, threadId: string, id: string, update: Partial<SteerItem>, before?: string | null) {
+    const key = entryKey(botId, threadId);
+    const entry = queues.get(key);
+    if (!entry || promoting.has(id) || (before && promoting.has(before))) return false;
+    const line = this.list(botId, threadId);
+    const at = line.findIndex(row => row.messageId === id);
+    if (at < 0) return false;
+    const [item] = line.splice(at, 1);
+    const to = before === undefined ? at : before === null ? line.length : line.findIndex(row => row.messageId === before);
+    if (to < 0) return false;
+    line.splice(to, 0, { ...item!, ...update });
+    let index = 0;
+    const items = entry.items.map(row => {
+      if (isRoomItem(row) || !row.chat || isSendCancelled(row.sendId)) return row;
+      const next = line[index++]!;
+      // Pickup removes the original object after the engine acknowledges it.
+      return next === row ? row : { ...next, seq: row.seq };
+    });
+    queues.set(key, { ...entry, items });
+    try {
+      saveQueuedSends();
+    } catch (error) {
+      queues.set(key, entry);
+      throw error;
+    }
+    return true;
+  },
+};
 
 /** Hold a room member's turn until the bot is idle. Same member + thread
  * coalesces to one participation so two room lines while busy cannot
@@ -397,6 +445,7 @@ export function drainSteeredMessages(
   run: DrainRun,
   hasActiveTurn?: HasActiveTurn,
   laneFree?: HasActiveTurn,
+  deliver?: DeliverChat,
 ): void {
   const draining = new Set<string>();
   const promotingBots = new Set(promoting.values());
@@ -414,7 +463,14 @@ export function drainSteeredMessages(
     const laneItem = entry.items.every(isRoomItem) && entry.items.some((item) => isRoomItem(item) && !item.hands) && laneFree?.(entry.botId);
     if ((busy && !laneItem) || draining.has(entry.botId) || promotingBots.has(entry.botId)) continue;
     const first = entry.items.find((item) => !isRoomItem(item) && !isSendCancelled(item.sendId));
-    if (first && !isRoomItem(first) && syncHold.waiting(entry.threadId, first.syncUntil)) continue;
+    if (first && !isRoomItem(first)) {
+      if (syncHold.waiting(entry.threadId, first.syncUntil)) continue;
+      if (first.chat) {
+        draining.add(entry.botId);
+        deliver?.(entry.botId, entry.threadId, first);
+        continue;
+      }
+    }
     // committed to draining: the entry leaves the map before anything runs,
     // so a settle racing another settle can never fire the same queue twice
     queues.delete(key);
@@ -710,7 +766,7 @@ export function cancelQueuedSends(botId: string): ReturnedSend[] {
   for (const [key, entry] of queues) {
     if (entry.botId !== botId) continue;
     const items = entry.items.filter((item) => {
-      if (isRoomItem(item)) return true;
+      if (isRoomItem(item) || item.chat) return true;
       if (!isSendCancelled(item.sendId)) returned.push({ ...item, threadId: entry.threadId });
       if (item.sendId) rememberCancelledSend(item.sendId);
       rememberCancelledSend(item.messageId);

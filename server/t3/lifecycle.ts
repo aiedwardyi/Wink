@@ -1,10 +1,10 @@
 import { sharedIds } from "./instance-ids.ts";
 import { isLoopbackHost } from "../http-helpers.ts";
-import type { ModelSelection, RuntimeEvent } from "../contracts.ts";
+import type { ModelSelection, ProviderInstance, RuntimeEvent } from "../contracts.ts";
 import type { StartTurnOptions } from "../index.ts";
 import type { KeepGoing } from "../keep-going.ts";
 import type { LimitWaits } from "../limit-wait.ts";
-import type { Message, Store } from "../store.ts";
+import type { Message, RowMark, Store } from "../store.ts";
 import type { createUsageBoard } from "../usage-board.ts";
 import type { createUsageStats, TurnFacts } from "../usage-stats.ts";
 import type { VerifyAutoTurn } from "../verify-auto.ts";
@@ -20,6 +20,7 @@ import { isRecoveringPacket } from "../task-recovery-flush.ts";
 import { recordTaskInstruction, seedTaskResumePacket } from "../task-state-fold.ts";
 import { autoOwnerTurn, taskRecordBlock, turnStartedByUser } from "../turn-context.ts";
 import { turnRegistry } from "../turn-registry.ts";
+import { turnAddedMessage } from "../turn-reply.ts";
 
 type Chat = { id: string; threadId: string };
 type Instruction = Pick<Message, "id" | "at">;
@@ -65,7 +66,7 @@ type Services = {
   usageBoard: ReturnType<typeof createUsageBoard>;
   usageStats: ReturnType<typeof createUsageStats>;
   statsTurns: Map<string, TurnFacts>;
-  accountGeneration(id: string): number;
+  instance(id: string): ProviderInstance | null;
   markUnattended(id: string): void;
   clearUnattended(id: string): void;
   resumePaneWakes(id: string): void;
@@ -79,11 +80,11 @@ type Services = {
 // event into the old bus would append a second answer and start its queue.
 export function chatLifecycle(deps: Services) {
   const { store, limitWaits, routines, usageStats, usageBoard } = deps;
-  const turns = new Map<string, { threadId: string; startedAt: number; facts?: TurnFacts; overlapped?: boolean; joined?: boolean }>();
+  const turns = new Map<string, { threadId: string; startedAt: number; mark?: RowMark; facts?: TurnFacts; overlapped?: boolean; joined?: boolean }>();
   const notes = deps.notes && { ...deps.notes, store,
     window: (id: string, threadId: string, instanceId: string, model: string) =>
       deps.notes!.window(id, threadId, sharedIds.get(instanceId) ?? instanceId, model),
-    through: new Map<string, { id: string; at: number }>(), taken: new Map<string, (event: RuntimeEvent) => void>() };
+    through: new Map<string, { id: string; at: number }>(), taken: new Map<string, { ids: string[]; settle(event: RuntimeEvent): void }>() };
   // Pick up the current record only when the engine takes this message. An edit or
   // cancellation in the queue must never replace the running turn's instruction.
   function taskInput({ id, threadId }: Chat, source: StartTurnOptions, message: Instruction & { text: string }, fresh: boolean) {
@@ -92,7 +93,7 @@ export function chatLifecycle(deps: Services) {
     const typed = turnStartedByUser(source) && !source.peerSender && !source.unattended && !source.guest && !source.groupReply;
     const bot = store.bot(id)!;
     const auto = !source.peerSender && !source.groupReply && autoOwnerTurn(bot, source);
-    deps.grantSearch?.(id, threadId, ownerSearchOpen(bot, threadId, excluded, typed, !!(source.readOnly || source.webReader), auto), message.id);
+    deps.grantSearch?.(id, threadId, ownerSearchOpen(bot, threadId, excluded, typed || source.ownerChats === true, !!(source.readOnly || source.webReader), auto), message.id);
     if (source.guest || source.groupReply) return;
     const prior = deps.taskPacketForWrite(threadId);
     const staged = stageTaskInstruction(prior, id, threadId, message.text, message,
@@ -122,9 +123,6 @@ export function chatLifecycle(deps: Services) {
     if (!source.limitWaitId && (source.keepGoingWake || source.paneNoteWake) && limitWaits.held(id)) {
       throw deps.busyRejection("Waiting for usage reset");
     }
-    if (source.limitWaitId && !limitWaits.canDispatch(source.limitWaitId, model)) {
-      throw new Error("Usage wait cancelled before dispatch");
-    }
     if (source.automationSource && source.rootStart?.kind === "scheduled" && routines.checkCancelled(source.rootStart.fireKey)) {
       throw new Error("Routine cancelled before dispatch");
     }
@@ -145,8 +143,22 @@ export function chatLifecycle(deps: Services) {
     };
   }
 
+  function waitSelection(id: string, model: ModelSelection, instanceId: string): ModelSelection {
+    const saved = store.bot(id)?.modelSelection;
+    const engine = sharedIds.get(model.instanceId) ?? model.instanceId;
+    const mode = model.mode ?? (saved?.instanceId === engine ? saved.mode : undefined);
+    return { ...model, instanceId, mode };
+  }
+  function checkResume(id: string, waitId: string, model: ModelSelection, provider: string) {
+    const selection = waitSelection(id, model, sharedIds.get(provider) ?? provider);
+    if (!limitWaits.canDispatch(waitId, selection)) throw new Error("Usage wait cancelled before dispatch");
+  }
+
   function started({ id, threadId }: Chat, turnId: string, source: StartTurnOptions, event: Event<"turn.started">, model: ModelSelection, runtimeMode?: string) {
-    deps.workerTurns.capture(id, threadId, { instanceId: model.instanceId, driverKind: event.provider },
+    const provider = event.providerInstanceId ?? model.instanceId;
+    const accountId = sharedIds.get(provider) ?? provider;
+    const instance = deps.instance(accountId);
+    deps.workerTurns.capture(id, threadId, instance ?? { instanceId: accountId, driverKind: event.provider },
       { approval: runtimeMode === "full-access" ? "auto" : "ask" }, () => store.bot(id)?.autoApprove === true);
     const typed = turnStartedByUser(source);
     const depth = source.commsDepth ?? 0;
@@ -170,9 +182,9 @@ export function chatLifecycle(deps: Services) {
     store.setActivity(id, "working", threadId);
     if (source.wakeChatRunId && store.bot(id)?.threadId !== threadId) routines.commitWakeChat(source.wakeChatRunId, threadId);
     if (source.automationSource) routines.handleRuntimeEvent(event, id);
-    else if (source.limitWaitId || ["codex", "claudeAgent"].includes(model.instanceId)) {
+    else if (source.limitWaitId || ["codex", "claudeAgent"].includes(instance?.driverKind ?? event.provider)) {
       const { unattended, keepGoingWake, paneNoteWake } = source;
-      limitWaits.track(id, threadId, model, source.limitWaitId, { unattended, keepGoingWake, paneNoteWake });
+      limitWaits.track(id, threadId, waitSelection(id, model, accountId), source.limitWaitId, { unattended, keepGoingWake, paneNoteWake });
       limitWaits.bind(threadId, turnId);
     }
     const now = Date.now();
@@ -181,11 +193,9 @@ export function chatLifecycle(deps: Services) {
       c: source.call ? "voice" : typed ? undefined : "system",
       surface: source.automationSource ? "routine" : "chat", model: model.model, effort: model.effort, startedAt: now,
     } : undefined;
-    turns.set(turnId, { threadId, startedAt: now, facts });
+    turns.set(turnId, { threadId, startedAt: now, facts, mark: store.rowMark?.(threadId) });
     if (facts) deps.statsTurns.set(threadId, facts);
-    const provider = event.providerInstanceId ?? model.instanceId;
-    const accountId = provider === "claudeAgent" ? "claude" : provider;
-    usageBoard.turnStarted({ turnId, botId: id, accountId, generation: deps.accountGeneration(accountId) });
+    usageBoard.turnStarted({ turnId, botId: id, accountId, generation: instance?.account?.generation ?? 0 });
     usageStats.runtime(event);
   }
 
@@ -226,23 +236,30 @@ export function chatLifecycle(deps: Services) {
     const key = JSON.stringify([threadId, messageId]);
     const taken = notes?.taken.get(key);
     notes?.taken.delete(key);
-    taken?.(item || event);
+    taken?.settle(item || event);
     let run: RoutineRun | null = null;
     if (source.automationSource) {
       if (ok && item) routines.handleRuntimeEvent(item, id);
       run = routines.handleRuntimeEvent(event, id, answer?.id);
     }
     const bot = store.bot(id);
+    const interrupted = !!answer?.stopped || event.stopReason === "interrupted" || event.stopReason === "cancelled";
+    // Going idle can evict the transcript before a count-based mark is read.
+    const addedMessage = !interrupted && (
+      (answer && turnAddedMessage([answer], 0)) ||
+      (error && turnAddedMessage([error], 0)) ||
+      (turn?.mark && turnAddedMessage(store.rowsSince(threadId, turn.mark), 0))
+    );
     if (!remaining && bot?.activeThreadId === threadId) store.setActivity(id, "idle");
     if (startedAt !== undefined) deps.replySettled({
       botId: id, notesFor: id, threadId, turnId, startedAt, ok, superseded, depth: source.commsDepth ?? 0,
       routine: Boolean(source.cardContinuation && source.automationSource), reply: answer?.text ?? "",
-      interrupted: !!answer?.stopped || event.stopReason === "interrupted" || event.stopReason === "cancelled",
+      interrupted,
     });
     const destination = run && deps.routineSourceThread(run) || threadId;
-    if (bot && text && !store.groupByThread(destination)) {
+    if (bot && addedMessage && !store.groupByThread(destination)) {
       store.patchBot(id, { unread: true }, { soon: true });
-      if (ok) deps.notify(buildNotification("done", bot, destination, text, { paneNoteTurn: source.paneNoteWake && !turn?.joined }),
+      if (ok && text) deps.notify(buildNotification("done", bot, destination, text, { paneNoteTurn: source.paneNoteWake && !turn?.joined }),
         startedAt === undefined ? undefined : Date.now() - startedAt, run);
     }
     deps.drain(chat, turnId, ok);
@@ -257,5 +274,5 @@ export function chatLifecycle(deps: Services) {
     deps.resumePaneWakes(id);
     deps.keepGoing.turnStarted(id, threadId, true);
   }
-  return { prepare, started, request, tool: deps.tool, settled, screenSent, screenJoined, tasks: { input: taskInput, landed: deps.saveLandedCloses, ...notes && { notes } } };
+  return { prepare, started, request, tool: deps.tool, settled, screenSent, screenJoined, tasks: { input: taskInput, checkResume, landed: deps.saveLandedCloses, ...notes && { notes } } };
 }

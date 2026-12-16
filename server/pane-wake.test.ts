@@ -33,6 +33,40 @@ describe("PaneWakeScheduler", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("starts an unconfirmed report on settlement and drops one already taken", () => {
+    const { state, scheduler, wake } = harness({ busy: true });
+    scheduler.noteArrived("bot", "thread");
+    state.busy = false;
+    scheduler.settled("bot");
+    expect(wake).toHaveBeenCalledOnce();
+    state.hasNotes = false;
+    scheduler.noteArrived("other", "chat");
+    scheduler.settled("other");
+    expect(wake).toHaveBeenCalledOnce();
+  });
+
+  it.each(["paused", "disabled", "delivered", "held", "closed", "denied"])("releases a queued peer when a wake is %s", async reason => {
+    const { state, scheduler, closed, wake } = harness({}, () => reason === "denied" ? null : PANE_ONLY);
+    scheduler.noteArrived("bot", "thread", "pane");
+    state.enabled = reason !== "disabled";
+    state.hasNotes = reason !== "delivered";
+    state.paused = reason === "paused";
+    state.busy = reason === "held";
+    if (reason === "closed") closed.add("pane");
+    const peer = vi.fn();
+    const drain = () => { if (!scheduler.beforePeer("bot", "thread", drain)) peer(); };
+    drain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(peer).toHaveBeenCalledTimes(1);
+    expect(wake).not.toHaveBeenCalled();
+    if (reason === "held") {
+      state.busy = false;
+      scheduler.settled();
+      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+      expect(wake).toHaveBeenCalledOnce();
+    }
+  });
+
   it("holds pending and later notes after an explicit pause without delivering them", async () => {
     const { state, wake, scheduler } = harness({ busy: true });
     scheduler.noteArrived("teacher", "t1");

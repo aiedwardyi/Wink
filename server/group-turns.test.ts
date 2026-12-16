@@ -7,6 +7,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { composeMessage, pasteAttachment } from "../src/lib/composer-attachments.ts";
+import { autoVerdict } from "./auto-approve.ts";
 import { rootForStart } from "./comms-root.ts";
 import { _resetPending, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn } from "./delegations.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
@@ -69,6 +70,47 @@ it("keeps a stopped sender out but lets a fresh unattended turn wake the bot onc
   mention();
   mention();
   expect(enqueueDrainedRoomTurn).toHaveBeenCalledExactlyOnceWith(ray.id, group.threadId, expect.objectContaining({ unattended: true, hop: 1 }));
+});
+
+it("hands an Auto bot's unattended work to an Ask bot as unattended", () => {
+  store.patchBot(kai.id, { autoApprove: true });
+  const unattendedBots = new Set<string>();
+  const markUnattended = load("markUnattended", { store, unattendedBots });
+  const isUnattended = load("isUnattended", { store, unattendedBots });
+  const turnRegistry = new TurnRegistry();
+  const enqueueDrainedRoomTurn = vi.fn();
+  const post = load("routeGroupPost", { store, turnRegistry, stoppedSenders: new WeakMap(), groupPostChain, groupMentionTargets,
+    isUnattended, staleTurnEvent: () => false, ROOT_TURNS: 1, enqueueDrainedRoomTurn });
+  turnRegistry.start("routine", { botId: kai.id, threadId: kai.threadId, owner: "user" as const, depth: 0 });
+  markUnattended(kai.id);
+  post(group, kai, { text: "@" + ray.name + " review this" }, kai.threadId);
+  expect(enqueueDrainedRoomTurn).toHaveBeenCalledWith(ray.id, group.threadId, expect.objectContaining({ unattended: true }));
+  markUnattended(ray.id);
+  expect(isUnattended(ray.id)).toBe(true);
+});
+
+it("lets an Auto bot handed unattended work answer its own requests without a question", async () => {
+  store.patchBot(ray.id, { autoApprove: true });
+  const unattendedBots = new Set<string>();
+  load("markUnattended", { store, unattendedBots })(ray.id);
+  let fold: ts.CaseClause | undefined;
+  const walk = (node: ts.Node) => {
+    if (ts.isCaseClause(node) && node.expression.getText(index) === '"request.opened"') fold = node;
+    ts.forEachChild(node, walk);
+  };
+  walk(index);
+  const respondToRequest = vi.fn(async () => "delivered");
+  const pushMessage = vi.fn();
+  const scope = {
+    event: { type: "request.opened", requestType: "permission", requestId: "r1", threadId: ray.threadId, tool: "Bash", summary: "npm test" },
+    bot: store.bot(ray.id), group: undefined, speaker: undefined, store, readOnlyTurnThreads: new Set(), autoVerdict, pushMessage,
+    isUnattended: load("isUnattended", { store, unattendedBots }), turnCwdByThread: new Map(), appendDecision: vi.fn(), DATA_DIR: "",
+    botAccounts: { instance: () => ({ adapter: { respondToRequest } }) },
+  };
+  const code = ts.transpileModule(`switch (event.type) { ${fold!.getText(index)} }`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  new Function(...Object.keys(scope), code)(...Object.values(scope));
+  await vi.waitFor(() => expect(respondToRequest).toHaveBeenCalledWith(ray.threadId, "r1", { behavior: "allow" }));
+  expect(pushMessage).toHaveBeenCalledWith(expect.objectContaining({ tool: expect.objectContaining({ approval: true, ok: true }) }));
 });
 
 it("routes live mentions without reading group history and looks up only missing speakers", () => {
@@ -165,7 +207,7 @@ const groupTurn = (overrides: Record<string, unknown> = {}) => {
 describe("one answer per member for the same group message", () => {
   afterEach(_resetPending);
 
-  const ask = async (from: BotRecord, to: BotRecord, askBotAndWait: () => Promise<{ replied: boolean; text: string }>, fromThreadId = group.threadId) => {
+  const ask = async (from: BotRecord, to: BotRecord, askBotAndWait: () => Promise<{ replied: boolean; text: string }>, message = "One word each", fromThreadId = group.threadId) => {
     const bus = { store, broadcast: vi.fn() };
     const routes = createInternalRoutes({
       store, commsBus: bus, approvalBus: bus, readOnlyTurn: () => false, askBotAndWait,
@@ -175,13 +217,13 @@ describe("one answer per member for the same group message", () => {
     const res = new ServerResponse(req);
     const end = vi.spyOn(res, "end").mockReturnValue(res);
     const pending = routes.askBot(req, res);
-    req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId, toBotId: to.id, message: "Your word?" }));
+    req.emit("data", JSON.stringify({ fromBotId: from.id, fromThreadId, toBotId: to.id, message }));
     req.emit("end");
     await pending;
     return JSON.parse(String(end.mock.calls[0]![0]));
   };
 
-  async function round(members: BotRecord[], script: (bot: BotRecord) => Promise<void>) {
+  async function round(members: BotRecord[], script: (bot: BotRecord) => Promise<void>, message = "One word each") {
     store.patchGroup(group.id, { memberIds: members.map((bot) => bot.id), defaultResponder: { kind: "everyone" } });
     const failures: unknown[] = [];
     const runGroupMemberTurn = load("runGroupMemberTurn", {
@@ -212,10 +254,24 @@ describe("one answer per member for the same group message", () => {
       beginGroupTurnOperation: (_group: string, _thread: string, instructionId: string) => ({ cancelled: false, instructionId }),
     });
     const mark = store.rowMark(group.threadId);
-    await ran(() => start(group.id, "One word each"));
+    await ran(() => start(group.id, message));
     expect(failures).toEqual([]);
     return store.rowsSince(group.threadId, mark).filter((row) => row.role === "bot" && row.kind === "text").map((row) => row.text);
   }
+
+  it("keeps a named member's turn after a teammate asks a different question", async () => {
+    const lines = await round([kai, ray], async bot => {
+      if (bot.id === kai.id) await ask(bot, ray, async () => ({ replied: true, text: "1.0.340" }), "Which version?");
+    }, `@${kai.name} write the note. @${ray.name} list the open bugs.`);
+    expect(lines).toEqual(["1.0.340", "direct " + kai.name, "direct " + ray.name]);
+  });
+
+  it("shows a forwarded question's answer once without the group mentions", async () => {
+    const lines = await round([kai, ray], async bot => {
+      if (bot.id === kai.id) await ask(bot, ray, async () => ({ replied: true, text: "BLUE" }));
+    }, `@${kai.name} @${ray.name} One word each`);
+    expect(lines).toEqual(["BLUE", "direct " + kai.name]);
+  });
 
   it("counts the second bot's saved answer even with another user line waiting", async () => {
     const lines = await round([kai, ray], async (bot) => {
@@ -237,13 +293,24 @@ describe("one answer per member for the same group message", () => {
     expect(lines).toEqual([kai, ray, zed].map((bot) => "direct " + bot.name));
   });
 
-  async function queuedAsk() {
+  it("delivers each follow-up even after the teammate already answered the group", async () => {
+    const run = vi.fn().mockResolvedValueOnce({ replied: true, text: "Fix line 4" }).mockResolvedValueOnce({ replied: true, text: "Good now" });
+    const lines = await round([ray, kai], async bot => {
+      if (bot.id !== kai.id) return;
+      expect((await ask(bot, ray, run, "Review my draft")).text).toBe("Fix line 4");
+      expect((await ask(bot, ray, run, "Check my edit")).text).toBe("Good now");
+    });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(lines).toEqual(["direct " + ray.name, "Fix line 4", "Good now", "direct " + kai.name]);
+  });
+
+  async function queuedAsk(question = "One word each") {
     let pending = "";
     const lines = await round([kai, ray], async (bot) => {
       if (bot.id === kai.id) {
         store.patchBot(ray.id, { busy: true });
         try {
-          pending = (await ask(bot, ray, async () => ({ replied: true, text: "unexpected" }))).taskId;
+          pending = (await ask(bot, ray, async () => ({ replied: true, text: "unexpected" }), question)).taskId;
         } finally {
           store.patchBot(ray.id, { busy: false });
         }
@@ -253,6 +320,19 @@ describe("one answer per member for the same group message", () => {
     expect(pending).toBeTruthy();
     return pending;
   }
+
+  it("delivers a different queued question even after the member answered the group", async () => {
+    const pending = await queuedAsk("Check my edit");
+    const bus = { store, broadcast: vi.fn() };
+    const run = vi.fn();
+    drainWaitingOn(bus, bus, run);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(run).toHaveBeenCalledOnce();
+    expect(run.mock.calls[0]![7]).toBe("Check my edit");
+    finishDelegatedTurn(bus, { taskId: pending, toBotId: ray.id, sourceBotId: kai.id, sourceThreadId: group.threadId, ask: true }, true, "Good now");
+    expect(findDelegationReceipt(pending)?.result).toBe("Good now");
+    expect(store.messagesFor(group.threadId).some(row => row.text === "Good now")).toBe(true);
+  });
 
   it("reuses a direct answer when a queued question is ready to run", async () => {
     const pending = await queuedAsk();
@@ -276,7 +356,7 @@ describe("one answer per member for the same group message", () => {
     turnRegistry.start("private", { botId: kai.id, threadId, owner: "user", depth: 0, rootId });
     try {
       for (const text of ["first", "second"]) {
-        expect(await ask(kai, ray, async () => ({ replied: true, text }), threadId)).toMatchObject({ text, replied: true });
+        expect(await ask(kai, ray, async () => ({ replied: true, text }), text, threadId)).toMatchObject({ text, replied: true });
       }
     } finally {
       turnRegistry.settle("private");

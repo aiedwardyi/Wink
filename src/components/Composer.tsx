@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Square, TerminalSquare, User, Users, X } from "lucide-react";
-import { useStore, visibleMessages, type Bot, type Group, type Message, api } from "@/state/store";
+import { useStore, visibleMessages, shownModelSelection, type Bot, type Group, type Message, api } from "@/state/store";
+import { newChat } from "@/lib/chat-mode";
 import { cn } from "@/lib/cn";
 import "./OpeningComposer.css";
 import { folderFilePath, folderRowDrop, projectFolder } from "@/lib/folder-row-drop";
@@ -1106,7 +1107,9 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         after,
-        keep,
+        // The last waiting row can clear before the page takes back the box.
+        // This line still belongs to the pick visible here at Enter.
+        keep: newChat ? { ...keep, headerSelection: shownModelSelection(bot) } : keep,
         onError: () => restoreDraft(sentDraft),
       });
     }

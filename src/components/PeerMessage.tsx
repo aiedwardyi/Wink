@@ -3,7 +3,7 @@ import { cn } from "@/lib/cn";
 import { localizeServerLine } from "@/lib/activity-runs";
 import { useI18n, type Translate } from "@/lib/i18n";
 import type { Message } from "@/state/store";
-import { peerMessage, peerReply } from "../../shared/peer-message";
+import { peerMessage } from "../../shared/peer-message";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { messageMenuProps, type MessageMenuRequest } from "./MessageMenu";
 import { ReactionChips } from "./Reactions";
@@ -42,31 +42,6 @@ export function PeerMessageBody({ text, short = false }: { text: string; short?:
   );
 }
 
-/** Pair only rows in the mounted window so a reply on its own is never lost. */
-export function savedExchanges(messages: Message[]) {
-  const byBot = new Map<string, Message[]>();
-  const replies = new Map<Message, Message>();
-  const joined = new Set<Message>();
-  for (const row of messages) {
-    if (!row.comm?.peer || row.kind !== "activity") continue;
-    const key = row.comm.withBotId || row.comm.withName;
-    const list = byBot.get(key) ?? [];
-    list.push(row);
-    byBot.set(key, list);
-  }
-  for (const list of byBot.values()) {
-    for (const row of list) {
-      if (row.comm?.peer !== "message" || !row.text?.trim()) continue;
-      const reply = peerReply(list, row);
-      if (reply?.text?.trim() && !joined.has(reply)) {
-        replies.set(row, reply);
-        joined.add(reply);
-      }
-    }
-  }
-  return { replies, joined };
-}
-
 export function SentItem({ message, children }: { message: Message; children: ReactNode }) {
   return <div data-timeline-row-kind="sent-message" data-wink-peer={message.comm?.peer ? "" : undefined}>
     <div>
@@ -80,7 +55,9 @@ export function SentItem({ message, children }: { message: Message; children: Re
 export function SentMessage({ message, reply, threadId, onMessageMenu }: {
   message: Message; reply?: Message; threadId: string; onMessageMenu: (menu: MessageMenuRequest) => void;
 }) {
-  const body = peerMessage(message.comm!.withName, message.text!, reply?.text);
+  const alone = message.comm!.peer === "reply";
+  const answer = alone ? message : reply;
+  const body = peerMessage(message.comm!.withName, alone ? "" : message.text!, answer?.text);
   const menu = (row: Message) => messageMenuProps({
     threadId, message: row, copyText: row.text!, user: false, pinned: false, canPin: false,
   }, onMessageMenu);
@@ -90,11 +67,11 @@ export function SentMessage({ message, reply, threadId, onMessageMenu }: {
   return <SentItem message={message}>
     <div tabIndex={-1} {...menu(message)}>
       <ChatMarkdown text={body.question} threadId={threadId} />
-      {reactions(message)}
+      {!alone && reactions(message)}
     </div>
-    {reply && body.reply && <blockquote data-mid={reply.id} data-wink-peer="" tabIndex={-1} {...menu(reply)}>
+    {answer && body.reply && <blockquote data-mid={answer.id} data-wink-peer="" tabIndex={-1} {...menu(answer)}>
       <ChatMarkdown text={body.reply} threadId={threadId} />
-      {reactions(reply)}
+      {reactions(answer)}
     </blockquote>}
   </SentItem>;
 }

@@ -7,6 +7,7 @@ export const historyRows = `CASE kind
   WHEN 'text' THEN 1
   WHEN 'screen' THEN 1
   WHEN 'activity' THEN activity_card(role, json_extract(json, '$.tool.name'), json_extract(json, '$.tool.usageLimit'))
+    OR COALESCE(json_extract(json, '$.comm.peer') IN ('message', 'reply'), 0)
   ELSE transcript_card(json)
 END`;
 

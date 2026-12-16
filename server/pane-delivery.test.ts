@@ -276,6 +276,28 @@ it("remembers unsent reports across restart and only delivers rows on the active
   expect(planPaneDelivery(reopened.activePath(threadId), new Set(), task, 4096).ids).toEqual([]);
 });
 
+it.each(["nothing", "a message", "a delivered note"])("keeps an earlier note waiting when a later report is confirmed on its own before %s", after => {
+  const store = new Store(() => ({ instanceId: "codex", model: "test" }));
+  const { id, threadId } = store.createBot();
+  const task = store.taskByThread(id, threadId)!;
+  const waiting = () => planPaneDelivery(store.activePath(threadId), new Set(), task, 8192).ids;
+  const read = store.appendMessage(threadId, worker("read"));
+  store.markPaneNotesDelivered(id, threadId, read.id);
+  const earlier = store.appendMessage(threadId, worker("earlier"));
+  const report = store.appendMessage(threadId, worker("report"));
+  store.holdPaneNotes(id, threadId, [report.id]);
+  if (after === "a message") store.appendMessage(threadId, { role: "user", kind: "text", text: "Continue" });
+  if (after === "a delivered note") store.markPaneNotesDelivered(id, threadId, store.appendMessage(threadId, worker("newest")).id);
+  store.markPaneNotesDelivered(id, threadId, report.id, [report.id]);
+  const left = after === "a delivered note" ? [] : [earlier.id];
+  expect(paneNoteWaiting(store, id, threadId)).toBe(left.length > 0);
+  expect(waiting()).toEqual(left);
+  store.markPaneNotesDelivered(id, threadId, left.at(-1), left);
+  expect(paneNoteWaiting(store, id, threadId)).toBe(false);
+  expect(waiting()).toEqual([]);
+  expect(task.paneNotesPendingIds).toBeUndefined();
+});
+
 it("keeps failed or stopped sends retryable and ignores late results and duplicate acknowledgements", async () => {
   const markPaneNotesDelivered = vi.fn();
   const turns = new PaneDeliveries({ markPaneNotesDelivered });

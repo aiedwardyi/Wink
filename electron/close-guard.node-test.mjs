@@ -68,6 +68,23 @@ test("text only the window holds asks first", async () => {
   assert.equal(await f.close(), "close");
 });
 
+test("confirming an unsaved edit still warns about the work closing would stop", async () => {
+  const f = fixture({ unsaved: true, workers: 1, bot: true });
+  f.state.hold = true;
+  const first = f.close();
+  f.state.hold = false;
+  f.state.answer = false;
+  f.state.release(true);
+  assert.equal(await first, "keep");
+  assert.deepEqual(f.state.prompts, [{ key: "close.unsaved" }, { key: "close.both" }]);
+  assert.equal(f.state.closes, 0);
+  f.state.answer = true;
+  f.state.bot = false;
+  assert.equal(await f.close(), "close");
+  assert.deepEqual(f.state.prompts.slice(2), [{ key: "close.unsaved" }, { key: "close.workerOne" }]);
+  assert.equal(f.state.closes, 1);
+});
+
 test("Cancel keeps the window and asks again next time", async () => {
   const f = fixture({ workers: 1, answer: false });
   assert.equal(await f.close(), "keep");

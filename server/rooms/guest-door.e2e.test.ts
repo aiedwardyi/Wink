@@ -262,6 +262,33 @@ async function joinedTeam(name = "Mina") {
 }
 
 describe("teammate and the real door", () => {
+  it.each(["done", "failed"] as const)("shares a teammate helper's %s report while its pane stays open", async state => {
+    const { sharedHelpers } = await import("./door.ts");
+    const { setMyRoomBotTurn } = await import("./joined.ts");
+    const { c, roomId } = await joinedTeam();
+    const added = await c.addBot(roomId, "desk", "Helper", "white");
+    if (!added.ok) throw new Error(added.error);
+    const { id } = added.value;
+    await vi.waitFor(() => expect(c.room(roomId)?.state?.teamBots).toContainEqual(expect.objectContaining({ id })));
+    setMyRoomBotTurn(roomId, id, "shared", 1);
+    const post = (body: object) => c.helperPost("desk", "shared", body);
+    const job = await post({ jobId: "first", pc: "Home" });
+    if (!job || !("run" in job)) throw new Error("Missing helper");
+    const receipt = { run: job.run, pane: "a".repeat(64) };
+    expect(await post({ ...receipt, event: "start" })).toEqual({ ok: true });
+    const report = { ...receipt, event: "report", code: state === "done" ? 0 : 1 };
+    expect(await post({ ...report, pane: "b".repeat(64) })).toBeUndefined();
+    expect(sharedHelpers(roomId)[0].state).toBe("working");
+    expect(await post(report)).toEqual({ ok: true });
+    expect(await post({ ...receipt, event: "pulse" })).toEqual({ ok: true });
+    expect(sharedHelpers(roomId)[0].state).toBe(state);
+    await vi.waitFor(() => expect(c.helperRows("desk", "shared")?.[0]?.state).toBe(state));
+    expect(await post({ jobId: "next", pc: "Home", after: "first" })).toMatchObject({ helpers: [{ state: "queued" }] });
+    expect(await post({ ...receipt, event: "failed" })).toEqual({ ok: true });
+    expect(await post(report)).toEqual({ ok: true });
+    expect(sharedHelpers(roomId).find(row => row.id === "first")?.state).toBe(state);
+  });
+
   it("recovers a joined helper after the relay loses the reservation reply", async () => {
     const { callTool } = await import("../drivers/terminal-proxy.ts");
     const { setMyRoomBotTurn } = await import("./joined.ts");
@@ -302,8 +329,13 @@ describe("teammate and the real door", () => {
     expect((await launch()).content[0].text).toContain("No new launch");
     expect(opens).toEqual([lost]);
     const origin = helperOrigin(lost!, "desk", "pane")!;
+    const replacement = helperOrigin(lost!, "desk", "replacement")!.pane;
+    const receipt = { run: lost, pane: origin.pane };
+    expect(await c.helperPost("desk", origin.thread, { ...receipt, event: "start" })).toEqual({ ok: true });
+    expect(await c.helperPost("desk", origin.thread, { ...receipt, event: "resume", replacement })).toEqual({ ok: true });
+    expect(await c.helperPost("desk", origin.thread, { ...receipt, event: "exit", code: 0 })).toBeUndefined();
     for (const event of ["start", "exit"]) {
-      expect(await c.helperPost("desk", origin.thread, { run: lost, pane: origin.pane, event, code: 1 })).toEqual({ ok: true });
+      expect(await c.helperPost("desk", origin.thread, { run: lost, pane: replacement, event, code: 1 })).toEqual({ ok: true });
     }
     await vi.waitFor(() => expect(c.helperRows("desk", "shared")?.[0]?.state).toBe("failed"));
   });

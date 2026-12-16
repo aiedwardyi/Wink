@@ -29,7 +29,7 @@ function fixture(t, instanceId, engine, driver, configure) {
   const bot = store.createBot({ name: "Example" }, { seedMessages: false });
   const { id, threadId } = bot;
   const sessions = new Map(), calls = [];
-  let parent, failure, replay;
+  let parent, failure, replay, finish;
   const reply = text => "Answer to " + text;
   async function openT3({ live, onEvent }) {
     live.onProject("project");
@@ -64,7 +64,8 @@ function fixture(t, instanceId, engine, driver, configure) {
         const turn = { ...scope, messageId, t3MessageId: messageId, runId, attemptId: "attempt", attemptOrdinal: 1 };
         live.onProjection({ run: { ...data, threadId: key, id: runId, activeAttemptId: turn.attemptId, userMessageId: messageId },
           attempt: { ...data, id: turn.attemptId, runId, attemptOrdinal: 1 }, items: [] }, turn);
-        onEvent({ ...turn, type: "done", text: reply(input.text) });
+        finish = () => onEvent({ ...turn, type: "done", text: reply(input.text) });
+        if (fail !== "working") finish();
         if (fail === "accepted") throw new Error("Lost reply");
         return receipt;
       },
@@ -86,6 +87,7 @@ function fixture(t, instanceId, engine, driver, configure) {
   return { bot, store, calls, request, path: () => store.activePath(threadId), send: text => app.start(id, text),
     edit: (row, text) => request("/messages/" + row.id + "/edit", { text }),
     failNext(mode) { failure = mode; },
+    finish() { finish(); },
     replayAnswer() {
       const { live, scope, runId } = parent;
       const threadId = scope.t3ThreadId;
@@ -122,7 +124,7 @@ function fixture(t, instanceId, engine, driver, configure) {
       await app.close();
       app = undefined;
       const chat = await createChat({ ...options, bot, screenOnly, host: startHost(), emit() {}, bind() {}, imported() {} });
-      t.after(() => chat.close());
+      app = chat;
       return chat;
     } };
 }
@@ -301,6 +303,178 @@ test("regeneration drops the replaced answer and simultaneous edits send once", 
   assert.equal(f.calls.at(-1).effort, "high");
 });
 
+function transcript(screen, messages = []) {
+  const frame = { kind: "snapshot", projection: { messages } };
+  screen.saved.prepend(frame);
+  return frame.projection.messages.map(row => row.text);
+}
+
+test("reactions and other patches keep older replies on the page after restart", async t => {
+  const f = fixture(t, "codex", "codex", "codex");
+  const { threadId } = f.bot;
+  f.store.appendMessage(threadId, { role: "user", kind: "text", text: "When?" });
+  const reply = f.store.appendMessage(threadId, { role: "bot", kind: "text", text: "Thursday" });
+  const other = { ...reply, id: randomUUID(), parentId: reply.id, text: "At noon" };
+  f.store.applySyncChanges(f.bot.id, threadId, [
+    { kind: "row", value: other, rowId: other.id, cursor: 1, conflict: false },
+    { kind: "head", value: other.id, rowId: "", cursor: 2, conflict: false },
+  ]);
+  const chat = await f.reopenChat(true);
+  assert.deepEqual(transcript(await chat.screen()), ["When?", "Thursday", "At noon"]);
+  chat.react(reply.id, "👍", "user");
+  chat.card({ ...other, text: "At noon sharp" });
+  for (let i = 0; i < 2; i++) {
+    f.store.threads.delete(threadId);
+    closeMessageDb();
+    const reopened = await f.reopenChat(true);
+    assert.deepEqual(transcript(await reopened.screen()), ["When?", "Thursday", "At noon sharp"]);
+    assert.deepEqual(reopened.snapshot().bots[0].messages[1].reactions, [{ emoji: "👍", by: "user" }]);
+  }
+});
+
+function remoteEdit(f) {
+  const { id, threadId } = f.bot;
+  const [prompt, reply] = f.path();
+  const friday = { ...prompt, id: randomUUID(), text: "Friday" };
+  const answer = { ...reply, id: randomUUID(), parentId: friday.id, text: "Answer to Friday" };
+  f.store.applySyncChanges(id, threadId, [
+    { kind: "row", value: friday, rowId: friday.id, cursor: 1, conflict: false },
+    { kind: "row", value: answer, rowId: answer.id, cursor: 2, conflict: false },
+    { kind: "head", value: answer.id, rowId: "", cursor: 3, conflict: false },
+  ]);
+}
+
+for (const state of ["open", "closed"]) test("a remote edit replaces the local conversation while " + state, async t => {
+  const f = fixture(t, "codex", "codex", "codex");
+  await f.send("Monday");
+  const monday = f.calls[0].key;
+  const local = f.path();
+  const visible = screen => transcript(screen, screen.t3ThreadId === monday ? local : []);
+  if (state === "open") {
+    const chat = await f.reopenChat(true);
+    const screen = await chat.screen();
+    assert.deepEqual(visible(screen), ["Monday", "Answer to Monday"]);
+    const rewind = t.mock.fn();
+    screen.channels = new Map([["page", { rewind }]]);
+    remoteEdit(f);
+    await chat.refreshHistory();
+    assert.equal(rewind.mock.callCount(), 1);
+    const selected = await chat.screen();
+    assert.deepEqual(visible(selected), ["Friday", "Answer to Friday"]);
+    const payload = { type: "message.dispatch", messageId: randomUUID(), threadId: selected.t3ThreadId, text: "Continue" };
+    await selected.prepare(payload);
+    assert.match(payload.text, /Answer to Friday/);
+    assert.doesNotMatch(payload.text, /Monday/);
+  } else {
+    remoteEdit(f);
+  }
+  for (let i = 0; i < 2; i++) {
+    const chat = await f.reopenChat(true);
+    assert.deepEqual(visible(await chat.screen()), ["Friday", "Answer to Friday"]);
+  }
+  await f.restart();
+  await f.send("Continue");
+  assert.match(f.calls.at(-1).history, /Answer to Friday/);
+  assert.doesNotMatch(f.calls.at(-1).history, /Monday/);
+});
+
+test("a remote edit lets a running answer finish on its own branch", async t => {
+  const f = fixture(t, "codex", "codex", "codex");
+  await f.send("Monday");
+  const [monday] = f.path();
+  const chat = await f.reopenChat();
+  const screen = await chat.screen();
+  f.failNext("working");
+  await chat.send({ threadId: f.bot.threadId, sendId: randomUUID(), text: "What time?" }, "desktop");
+  remoteEdit(f);
+  await chat.refreshHistory();
+  assert.ok(chat.snapshot().bots[0].busy);
+  assert.ok(!screen.stale);
+  f.finish();
+  await chat.refreshHistory();
+  assert.equal(f.store.branchPath(f.bot.threadId, monday.id).at(-1).text, "Answer to What time?");
+  assert.deepEqual(transcript(await chat.screen()), ["Friday", "Answer to Friday"]);
+});
+
+test("a send that pulls a remote edit goes to the selected conversation", async t => {
+  let pull;
+  const f = fixture(t, "codex", "codex", "codex", store => ({ record: { store, pull: () => pull?.() } }));
+  await f.send("Monday");
+  const chat = await f.reopenChat(true);
+  const screen = await chat.screen();
+  const payload = { type: "message.dispatch", messageId: randomUUID(), threadId: screen.t3ThreadId, text: "Continue" };
+  pull = () => remoteEdit(f);
+  await screen.prepare(payload);
+  pull = undefined;
+  assert.notEqual(payload.threadId, screen.t3ThreadId);
+  assert.equal(payload.threadId, (await chat.screen()).t3ThreadId);
+  assert.match(payload.text, /Answer to Friday/);
+  assert.doesNotMatch(payload.text, /Monday/);
+});
+
+function savedVersions(f) {
+  const { threadId } = f.bot;
+  const original = f.store.appendMessage(threadId, { role: "user", kind: "text", text: "Original" });
+  f.store.appendMessage(threadId, { role: "bot", kind: "text", text: "Answer to Original" });
+  const edited = f.store.branchMessage(threadId, original.id, "Edited");
+  f.store.appendMessage(threadId, { role: "bot", kind: "text", text: "Answer to Edited" });
+  return { original, edited };
+}
+
+test("prompt versions saved before upgrade have arrows on both opens", async t => {
+  const f = fixture(t, "codex", "codex", "codex");
+  const { original, edited } = savedVersions(f);
+  const versions = [original.id, edited.id];
+  for (let i = 0; i < 2; i++) {
+    const chat = await f.reopenChat(true);
+    const screen = await chat.screen();
+    assert.deepEqual(transcript(screen), ["Edited", "Answer to Edited"]);
+    assert.deepEqual(screen.links.get("saved-" + edited.id)?.versions, versions);
+    if (i) {
+      await chat.switchBranch(original.id);
+      const previous = await chat.screen();
+      assert.deepEqual(transcript(previous), ["Original", "Answer to Original"]);
+      assert.deepEqual(previous.links.get("saved-" + original.id)?.versions, versions);
+    }
+  }
+});
+
+for (const branch of ["selected", "discarded"]) test("the first page does not wait for a distant local reply on the " + branch + " branch", async t => {
+  let reads = 0;
+  const f = fixture(t, "codex", "codex", "codex", store => ({ record: { store, clientMessage(row) { reads++; return row; } } }));
+  const { threadId } = f.bot;
+  await f.send("Early");
+  const local = f.path();
+  withMessageTransaction(() => {
+    let parentId = branch === "selected" ? local.at(-1).id : null;
+    for (let i = 0; i < 3000; i++) {
+      const id = randomUUID();
+      insertMessage(threadId, { id, parentId, at: i, role: "bot", kind: "text", text: "Saved " + i });
+      parentId = id;
+    }
+    setActiveLeaf(threadId, parentId);
+  });
+  f.store.threads.delete(threadId);
+  for (let i = 0; i < 2; i++) {
+    reads = 0;
+    const chat = await f.reopenChat(true);
+    const screen = await chat.screen();
+    const frame = { kind: "snapshot", projection: { messages: screen.t3ThreadId === f.calls[0].key ? local : [] } };
+    screen.saved.prepend(frame);
+    assert.ok(reads < 300, "converted " + reads + " rows before the first page");
+    assert.equal(frame.projection.messages.length, 64);
+    assert.equal(frame.projection.messages.at(-1).text, "Saved 2999");
+    const rows = frame.projection.messages;
+    let cursor = frame.historyCursor;
+    while (cursor) {
+      const page = await screen.saved.page(new URLSearchParams({ cursor }));
+      rows.unshift(...page.messages);
+      cursor = page.nextCursor;
+    }
+    assert.deepEqual(rows.map(row => row.text), f.path().map(row => row.text));
+  }
+});
+
 test("the page gets both version IDs while peer questions only see the selected path", async t => {
   const f = fixture(t, "codex", "codex", "codex");
   await f.send("Original");
@@ -409,16 +583,20 @@ test("editing and returning to the original version preserve the task goal, plan
   check();
 });
 
-test("a version on an older page still has its arrows and can return to the first prompt", async t => {
+for (const source of ["local edits", "upgrade"]) test("a version on an older page keeps its arrows after " + source, async t => {
   const f = fixture(t, "codex", "codex", "codex");
-  await f.send("Original");
-  const [original] = f.path();
-  assert.equal((await f.edit(original, "Edited")).status, 200);
-  const [edited] = f.path();
-  // Both versions now precede the current engine session.
-  for (const messageId of [original.id, edited.id]) {
-    assert.equal((await f.request("/active-branch", { messageId })).status, 200);
+  let original;
+  if (source === "upgrade") original = savedVersions(f).original;
+  else {
+    await f.send("Original");
+    [original] = f.path();
+    assert.equal((await f.edit(original, "Edited")).status, 200);
+    // Both versions now precede the current engine session.
+    for (const messageId of [original.id, f.path()[0].id]) {
+      assert.equal((await f.request("/active-branch", { messageId })).status, 200);
+    }
   }
+  const [edited] = f.path();
   for (let i = 0; i < 400; i++) f.store.appendMessage(f.bot.threadId, { kind: "text", role: "bot", text: "Later " + i });
   const chat = await f.reopenChat(true);
   const current = await chat.screen();

@@ -120,14 +120,22 @@ export function draftPastes(store: Store, id: string): PasteSpan[] {
   return typeof text === "string" && isSpans(draft.pasted) ? draft.pasted.filter(([a, b]) => a >= 0 && a < b && b <= text.length) : [];
 }
 
-export function setDraft(store: Store, id: string, text: string, pasted: PasteSpan[] = []): boolean {
+function restoredCommands(draft: unknown): string[] {
+  if (!draft || typeof draft !== "object" || !("restored" in draft) || !isIdList(draft.restored)) return [];
+  return draft.restored ?? [];
+}
+
+export function setDraft(store: Store, id: string, text: string, pasted: PasteSpan[] = [], commands?: string[]): boolean {
   if (!store) return false;
   const drafts = read(store, KEY);
   const mentionIds = mentionPicks(id);
-  // an emptied composer drops its entry rather than storing "" forever
-  if (text) drafts[id] = pasted.length ? { text, mentionIds, pasted } : mentionIds ? { text, mentionIds } : text;
-  else delete drafts[id];
   try {
+    // Keep the command keys with the words through edits until the originals are gone.
+    const restored = restoredCommands(drafts[id]).filter(key => store.getItem(key));
+    if (commands) restored.push(...commands);
+    if (restored.length) drafts[id] = { text, mentionIds, pasted, restored };
+    else if (text) drafts[id] = pasted.length ? { text, mentionIds, pasted } : mentionIds ? { text, mentionIds } : text;
+    else delete drafts[id];
     store.setItem(KEY, JSON.stringify(drafts));
     return true;
   } catch {
@@ -240,18 +248,19 @@ export function takeClosedRoomHold(id: string): PersistedRoomHold | undefined {
   const store = getStore();
   const [next, ...rest] = getRoomHolds(store, id);
   if (!next || next.requestText.includes("<attached-image ")) return undefined;
-  setRoomHolds(store, id, rest);
-  return next;
+  if (setRoomHolds(store, id, rest)) return next;
 }
 
-export function setRoomHolds(store: Store, id: string, holds: readonly PersistedRoomHold[]): void {
+export function setRoomHolds(store: Store, id: string, holds: readonly PersistedRoomHold[]): boolean {
+  if (!store) return false;
   const all = read(store, ROOM_HOLDS_KEY);
   if (holds.length) all[id] = holds;
   else delete all[id];
   try {
-    store?.setItem(ROOM_HOLDS_KEY, JSON.stringify(all));
+    store.setItem(ROOM_HOLDS_KEY, JSON.stringify(all));
+    return true;
   } catch {
-    /* quota / private mode — the hold stays in component state */
+    return false;
   }
 }
 
@@ -429,12 +438,12 @@ export function restoreComposerDraft(id: string, draft: DraftRestore): void {
 
 // A send still has a durable home. Publish the replacement only when
 // both its chips and its words fit. Otherwise leave the original in place.
-function saveReturnedDraft(id: string, draft: DraftRestore): boolean {
+function saveReturnedDraft(id: string, draft: DraftRestore, commands?: string[]): boolean {
   const store = getStore();
   const before = getDraftAttachments(store, id);
   const changed = draft.attachments.length || before.length;
   if (changed && !setDraftAttachments(store, id, draft.attachments)) return false;
-  if (!setDraft(store, id, draft.text, draft.pastes)) {
+  if (!setDraft(store, id, draft.text, draft.pastes, commands)) {
     if (changed) setDraftAttachments(store, id, before);
     return false;
   }
@@ -465,12 +474,13 @@ export async function restorePageDrafts(botId: string, chatId: string, version: 
   })));
   if (!results) return;
   const id = botDraftId(botId, chatId);
+  const restored = new Set(restoredCommands(read(store, KEY)[id]));
   const attachments = getDraftAttachments(store, id);
   const pending = [];
   for (const [index, row] of rows.entries()) {
     if (!store.getItem(row.key)) continue;
     const result = results[index];
-    if (result?.received) {
+    if (result?.received || restored.has(row.key)) {
       retirePageCommand(store, row.key);
       continue;
     }
@@ -490,7 +500,7 @@ export async function restorePageDrafts(botId: string, chatId: string, version: 
   if (!pending.length) return;
   const text = [getDraft(store, id), ...pending.map(row => row.text)].filter(Boolean).join("\n\n");
   const pastes = draftPastes(store, id);
-  const saved = saveReturnedDraft(id, { text, attachments, pastes });
+  const saved = saveReturnedDraft(id, { text, attachments, pastes }, pending.map(row => row.key));
   if (saved) markDraftEdited(id);
   for (const row of pending) retirePageCommand(store, row.key, !saved);
 }
@@ -709,7 +719,28 @@ export function linkPageDraft(id: string, doc: Document, threadId: string) {
   return () => { openPages.delete(id); };
 }
 
+/** An edit gives a chat a new address. A box saved at the old one moves along before its page starts. */
+export function movePageDraft(id: string, threadId: string) {
+  try {
+    const from = localStorage.getItem(pageKey(id)) ?? "";
+    const to = from.split(":")[0] + ":" + threadId;
+    const saved = JSON.parse(localStorage.getItem(pageDrafts) ?? "null");
+    const drafts = saved?.version === 9 && saved.state?.draftsByThreadKey;
+    // Plain text has its own way to the new page. Left here, it is what another window typed.
+    if (from === to || !drafts?.[from] || drafts[to] || plainText(drafts[from])) return;
+    drafts[to] = drafts[from];
+    delete drafts[from];
+    localStorage.setItem(pageDrafts, JSON.stringify(saved));
+    localStorage.setItem(pageKey(id), to);
+  } catch { /* The page can still open without storage. */ }
+}
+
 // The first box can take plain text. Leave chips and their captions together on the page.
+function plainText(draft?: Record<string, unknown>) {
+  const { prompt, ...rest } = draft ?? {};
+  return typeof prompt === "string" && !prompt.includes("](") && Object.values(rest).every(v => Array.isArray(v) && !v.length) ? prompt : "";
+}
+
 function takePageDraft(store: Store, id: string) {
   // During a reconnect the live editor can be ahead of its autosave.
   if (!store || !id.startsWith("bot:") || openPages.has(id)) return "";
@@ -717,11 +748,8 @@ function takePageDraft(store: Store, id: string) {
     const key = store.getItem(pageKey(id));
     if (!key) return "";
     const saved = JSON.parse(store.getItem(pageDrafts) ?? "null");
-    const draft = saved?.version === 9 && saved.state?.draftsByThreadKey?.[key];
-    const text = draft?.prompt;
-    if (typeof text !== "string" || !text || text.includes("](") ||
-        Object.entries(draft).some(([k, v]) => k !== "prompt" && !(Array.isArray(v) && !v.length)) ||
-        getDraftAttachments(store, id).length || !setDraft(store, id, text)) return "";
+    const text = plainText(saved?.version === 9 && saved.state?.draftsByThreadKey?.[key]);
+    if (!text || getDraftAttachments(store, id).length || !setDraft(store, id, text)) return "";
     delete saved.state.draftsByThreadKey[key];
     store.setItem(pageDrafts, JSON.stringify(saved));
     return text;

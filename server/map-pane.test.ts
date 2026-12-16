@@ -749,6 +749,21 @@ it("revisions survive a preserved timestamp copy followed by an empty folder", a
   expect(new Set([first, copied, last].map(data => data.workers[0].revision)).size).toBe(3);
 });
 
+it("does not carry a plain folder's file history into Git", async () => {
+  const { root, git } = plain();
+  const map = await open([{ sessionId: "pane-p", cwd: root }]);
+  await map.until(data => !data.workers[0].git);
+  const old = new Date("2020-01-01T00:00:00Z");
+  const file = join(root, "notes.md");
+  writeFileSync(file, "notes");
+  utimesSync(file, new Date(), old);
+  await map.until(data => data.workers[0].editedAt > 0);
+  git("init", "-q");
+  const repo = await map.until(data => data.workers[0].git);
+  map.close();
+  expect(repo.workers[0].files).toMatchObject([{ path: "notes.md", editedAt: old.getTime() }]);
+});
+
 it("switches a folder to git once it becomes a repo after Map first read it", async () => {
   const { root, git } = plain();
   writeFileSync(join(root, "a.md"), "a\n");

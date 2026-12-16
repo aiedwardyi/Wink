@@ -32,9 +32,10 @@ const answer = row => row.type === "assistant_message" && (row.phase !== "commen
 
 // The engine subscription keeps recording even when the page is asleep. A run typed in
 // the screen never passes through Wink's own send, so its start and end come from here.
-export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, cancelled) {
+export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, cancelled, joined) {
   const runs = new Set();
   const submitted = new Set();
+  const steering = new Set();
   const queued = new Map();
   const live = new Map();
   const promoted = new Map();
@@ -91,6 +92,11 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
     const run = id && thread?.run(id);
     function matches(selection) {
       if (selection?.model !== choice.model) return false;
+      if (choice.instanceId === "gemini" && choice.effort) {
+        const provider = host.providers.find(row => row.instanceId === selection.instanceId);
+        const model = provider?.models.options.find(row => row.id === choice.model);
+        if (!selection.options?.some(option => option.id === model?.effortOptionId && option.value === choice.effort)) return false;
+      }
       return selection.instanceId === choice.instanceId ||
         host.providers.find(row => row.instanceId === selection.instanceId)?.driverKind === choice.instanceId;
     }
@@ -142,6 +148,12 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
         if (!recorded(row)) changed.add(row.runId);
         if (run?.userMessageId && run.userMessageId !== row.messageId) {
           submitted.delete(row.messageId);
+          // A steer is initially marked completed before the provider sees it.
+          if (row.inputIntent === "steer" && row.status === "pending") steering.add(row.id);
+          else if (steering.delete(row.id) && row.status === "completed") {
+            const state = { threadId: run.threadId, runId: run.id, messageId: row.messageId, delivery: "steered" };
+            if (observeRun(state, projection.read(run.id)).some(event => event.type === "steer-confirmed")) joined?.(run.id);
+          }
           if (live.get(run.id)?.run.userMessageId !== row.messageId) page?.release(row.messageId);
         }
         runs.add(row.runId);
@@ -236,6 +248,7 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
       const watching = live.get(runId);
       if (watching) {
         if (watching.run.userMessageId !== run.userMessageId) {
+          if (store.isNative(run.userMessageId)) joined?.(run.id);
           page?.claim(run.userMessageId, run.providerInstanceId ?? run.modelSelection.instanceId);
           page?.release(watching.run.userMessageId);
           watching.run = run;
@@ -294,7 +307,7 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
     // The next projection will reclaim any waiting messages.
     page?.close();
   }
-  return { track, observe, exited, queueHeld, controls, decorate, steerTarget, ownerInput, promote, promotedRun: id => promoted.get(id),
+  return { track, observe, exited, queueHeld, controls, decorate, steerTarget, target, ownerInput, promote, promotedRun: id => promoted.get(id),
     items: () => thread?.items?.() ?? [], read: id => thread?.read(id),
     through: async sequence => thread?.through(sequence), promoted: id => promoted.delete(id),
     busy: () => live.size > 0, queuedCount: () => queued.size };

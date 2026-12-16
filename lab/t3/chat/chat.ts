@@ -452,8 +452,9 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     if (live && current && mode === "steer" && !sameModelSelection(current.row.trialSelection, target)) {
       throw new Refusal(409, "Cannot change the model or effort of a live steer");
     }
-    // Keep early events with the original request until its receipt identifies the run.
-    const signature = JSON.stringify([key, target, mode, current?.row.id, current?.attemptId, messages.at(-1)?.id]);
+    // An explicit queue request stays the same when the running reply finishes.
+    const signature = JSON.stringify(deliver === "after" ? [key, target] :
+      [key, target, mode, current?.row.id, current?.attemptId, messages.at(-1)?.id]);
     const pending = unacknowledged.get(sendId);
     if (pending && pending.signature !== signature) {
       throw new Refusal(409, "Previous delivery unconfirmed. The chat has changed.");
@@ -661,6 +662,7 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
       return dispatch(body, requester, undefined, display);
     },
     knows: (sendId: string) => receipts.has(sendId),
+    activeRun: () => active?.runId,
     get profile() { return profiles.find(item => item.instanceId === selected.instanceId)!; },
     snapshot(page?: string) {
       const pending = [...queued.values()].filter(item => !item.hidden && (!live?.connection || item.requester === page));

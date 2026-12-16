@@ -5,7 +5,7 @@
 import { noteMemoryFrame, noteMemorySnapshot } from "@/lib/memory-clean-events";
 import { forgetMemory } from "@/lib/memory-last";
 import { newChat } from "@/lib/chat-mode";
-import { earlierPageCommands } from "@/lib/unsent";
+import { adoptSend, earlierPageCommands, holdSend } from "@/lib/unsent";
 import { DeliverWaiting, forgetBotDrafts, forgetQueuedCopy, keepSend, reconnecting, refreshWaiting, retryWaiting, returnWaiting, showWaiting, takeWaiting, useQueuedReceipts, useWaitingWindows, type Waiting } from "./waiting-sends";
 import { fetchResponse, request, responseBody } from "@/lib/api-request";
 import { createErrorBanner } from "@/lib/error-banner";
@@ -1620,7 +1620,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const behind = action.keep.behind ?? (action.type === "send" && threadId ? earlierPageCommands(action.botId, threadId) : undefined);
         const wait = !!behind || reconnecting(stateRef.current, threadId) || !!action.keep.savedPictures ||
           refreshWaiting(waitingRef.current).some(row => row.send.threadId === threadId);
-        const bot = wait && action.type === "send" ? stateRef.current.bots.find(row => row.id === action.botId) : undefined;
+        const bot = action.type === "send" ? stateRef.current.bots.find(row => row.id === action.botId) : undefined;
         const pinned = bot?.tasks?.find(task => task.threadId === threadId)?.cwd;
         const folder = bot && (pinned === undefined ? bot.cwd ?? bot.rememberedProjectCwd ?? null : pinned);
         const keep = { ...action.keep, behind, headerSelection: bot && newChat ? shownModelSelection(bot) : action.keep.headerSelection };
@@ -1878,6 +1878,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               postingBotSends.current.delete(sendId);
               if (!retainDraft) takeQueuedDraft(sendId);
             });
+          if (keep && !keep.onPosted) holdSend(sendId, sending);
           void holdReload(sending);
           break;
         }
@@ -2345,7 +2346,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           landTyping([stopped?.threadId, stopped?.workingThreadId, ...stateRef.current.groups.filter((group) => group.busyBotId === action.botId).map((group) => group.threadId)]);
           const release = () => rawDispatch({ type: "stopReleased", botId: action.botId, until: action.until! });
           window.setTimeout(release, STOP_HOLD_MS);
-          const interrupting = api(`/api/bots/${action.botId}/interrupt`, { method: "POST", ...(action.switchThreadId ? { body: JSON.stringify({ threadId: action.switchThreadId, requireSettled: true }) } : {}) })
+          const interrupting = api(`/api/bots/${action.botId}/interrupt`, { method: "POST", body: JSON.stringify({ ...(action.switchThreadId && { threadId: action.switchThreadId, requireSettled: true }), turnId: newChat && stopped && isCurrentTurnEvent(liveTurns.current, stopped.workingThreadId ?? stopped.threadId) ? liveTurns.current[stopped.workingThreadId ?? stopped.threadId] : undefined }) })
             .then((body) => {
               const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string; pasted?: Message["pasted"] }> =
                 Array.isArray(body?.returned) ? body.returned : [];
@@ -2483,7 +2484,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         mentionIds,
         actedAt: at,
         waited: true,
-        keep: { draftId, text, pasted: hold.pasted },
+        keep: { draftId, text, pasted: hold.pasted, onStorageFailure: () => returnSendsToComposer(draftId, threadId, [hold]) },
         onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, mentionIds, attachments, pasted: hold.pasted }),
       });
     }
@@ -2500,7 +2501,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const fresh = stateRef.current;
     for (const { draftId, send } of abandonedSends) {
       const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds } = send;
-      if (sending.waiting || sending.queued || (newChat && sending.botId)) continue;
+      if (sending.waiting || sending.queued) continue;
+      if (newChat && sending.botId) {
+        adoptSend(sendId, () => setWaiting(refreshWaiting));
+        continue;
+      }
       const owner = sending.groupId
         ? fresh.groups.find((group) => group.id === sending.groupId)
         : fresh.bots.find((bot) => bot.id === sending.botId);

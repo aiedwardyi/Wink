@@ -26,7 +26,7 @@ function persona(bot, groupName, budget) {
   let result = groupName === undefined
     ? `You are ${name}, a personal bot in Wink.`
     : `You are ${name}, a bot in the room "${groupName}" in Wink. Reply as yourself.`;
-  if (result.length > budget) throw new RangeError("Request and identity exceed T3 message limit");
+  if (result.length > budget) throw Object.assign(new RangeError("Request and identity exceed T3 message limit"), { status: 413 });
   const role = bot.title && ` Role: ${label(bot.title)}.`;
   const about = bot.description && ` About: ${label(bot.description)}`;
   for (const part of [role, about]) {

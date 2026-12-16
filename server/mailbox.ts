@@ -82,6 +82,7 @@ const paneGrant = (prefix: string): PaneGrant => (token, pane, bot, teacher) =>
   `${mailboxKeyId(token)}.${createHmac("sha256", token).update(`${prefix}:${pane}:${bot}:${teacher}`).digest("base64url")}`;
 
 export const mailboxGrant = paneGrant(MAILBOX_GRANT_PREFIX);
+export const helperRecoveryGrant = paneGrant("orbit-helper-recovery-v1");
 export const permissionGrant = (id: string, state: string, text: string) => paneGrant(`orbit-permission-v1:${id}:${state}:${text}`);
 /** orbit-web's grant: same key and scope as the mailbox's, never valid there. */
 export const paneWebGrant = paneGrant(PANE_WEB_GRANT_PREFIX);

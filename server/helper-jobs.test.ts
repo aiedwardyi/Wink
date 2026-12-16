@@ -9,6 +9,65 @@ import { helperJobs } from "./helper-jobs.ts";
 const host = { roomId: "work", personId: "host", botId: "pixel" };
 const guest = { roomId: "work", personId: "ben", botId: "mochi" };
 
+it.each([host, guest])("moves only the lost pane's job to its replacement for $personId", owner => {
+  const db = new DatabaseSync(":memory:");
+  const access = { member: () => true, owns: () => true };
+  const origin = owner === guest ? guest : undefined;
+  try {
+    const jobs = helperJobs(db, access);
+    const run = jobs.reserveRun(owner, "first", "Home")!.run!;
+    jobs.reserve(owner, "next", "Home", "first");
+    jobs.receipt(owner.botId, "old", run, "start", undefined, origin);
+    jobs.receipt(owner.botId, "old", run, "report", 0, origin);
+    const reopened = helperJobs(db, access);
+    const shown = () => reopened.localView(owner.roomId, reopened.read(owner, "first"))[0].state;
+    expect(shown()).toBe("done");
+    const handoff = (pane: string, seat = origin, bot = owner.botId) => reopened.receipt(bot, pane, run, "resume", undefined, seat, "new");
+    expect(handoff("old", { ...owner, personId: "other" })).toBeUndefined();
+    expect(handoff("old", origin, "other")).toBeUndefined();
+    expect(handoff("other-pc")).toBeUndefined();
+    expect(reopened.receipt(owner.botId, "other-pc", run, "failed", undefined, origin)).toBeUndefined();
+    expect(handoff("old")).toBe(owner.roomId);
+    expect(handoff("old")).toBeUndefined();
+    expect(reopened.receipt(owner.botId, "new", run, "start", undefined, origin)).toBe(owner.roomId);
+    expect(reopened.receipt(owner.botId, "old", run, "exit", 0, origin)).toBeUndefined();
+    expect(reopened.receipt(owner.botId, "old", run, "failed", undefined, origin)).toBeUndefined();
+    expect(reopened.receipt(owner.botId, "old", run, "report", 0, origin)).toBeUndefined();
+    expect(shown()).toBe("working");
+    expect(reopened.read(owner, "first")[0].state).toBe("working");
+    expect(reopened.take(owner, "next")).toBe(false);
+    expect(reopened.receipt(owner.botId, "new", run, "exit", 0, origin)).toBe(owner.roomId);
+    expect(reopened.read(owner, "first")[0].state).toBe("done");
+    expect(reopened.take(owner, "next")).toBe(true);
+    expect(handoff("new")).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
+it.each(["before start", "before resume", "during resume", "after resume"])("settles a lost helper %s as failed", when => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    const jobs = helperJobs(db, { member: () => true, owns: () => true });
+    const run = jobs.reserveRun(host, "first", "Home")!.run!;
+    jobs.reserve(host, "next", "Home", "first");
+    if (when !== "before start") jobs.receipt(host.botId, "old", run, "start");
+    if (when.includes("resume") && when !== "before resume") jobs.receipt(host.botId, "old", run, "resume", undefined, undefined, "new");
+    if (when === "after resume") {
+      jobs.receipt(host.botId, "new", run, "start");
+      jobs.receipt(host.botId, "new", run, "exit", 1);
+    } else {
+      expect(jobs.receipt(host.botId, "old", run, "failed", undefined, undefined, when === "during resume" ? "new" : undefined)).toBe(host.roomId);
+    }
+    expect(jobs.active()).toBe(0);
+    expect(jobs.read(host, "first")[0].state).toBe("failed");
+    expect(jobs.take(host, "next")).toBe(false);
+    expect(jobs.receipt(host.botId, "old", run, "start")).toBeUndefined();
+  } finally {
+    db.close();
+  }
+});
+
 it("moves only an unclaimed reservation to another PC and preserves the chain", () => {
   const db = new DatabaseSync(":memory:");
   try {
@@ -75,6 +134,29 @@ it("reopens without replaying a claim and measures initialization and ordinary r
   } finally {
     db.close();
     unlinkSync(file);
+  }
+});
+
+it("removes old unreachable rows from the list without failing a helper that reconnects", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    let now = 1;
+    const open = () => helperJobs(db, { member: () => true, owns: () => true }, () => now);
+    const jobs = open();
+    for (let i = 0; i < 30; i++) {
+      jobs.reserve(host, "lost" + i, "Home");
+      jobs.take(host, "lost" + i, "run" + i);
+      if (i) jobs.receipt(host.botId, "pane" + i, "run" + i, "start");
+    }
+    jobs.reserve(host, "next", "Home", "lost1");
+    now += 60 * 86_400_000;
+    const reopened = open();
+    expect(reopened.read(guest).map(row => row.id)).toEqual(["next"]);
+    expect(reopened.take(host, "next")).toBe(false);
+    expect(reopened.receipt(host.botId, "pane1", "run1", "pulse")).toBe(host.roomId);
+    expect(reopened.read(guest)[0]).toMatchObject({ id: "lost1", state: "working" });
+  } finally {
+    db.close();
   }
 });
 

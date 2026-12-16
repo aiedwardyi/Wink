@@ -145,7 +145,7 @@ function measure() {
 const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
 const failures = [];
 async function compare(bot, messages, { width, locale, light, solo }) {
-  const screen = await api("/api/t3/screen?botId=" + bot.id);
+  const screen = await api("/api/t3/screen?botId=" + bot.id + "&chatId=" + bot.threadId);
   const data = example(bot, messages, screen.threadId);
   const phone = width === 390;
   const page = await browser.newPage({ viewport: { width, height: phone ? 844 : 900 }, isMobile: phone, hasTouch: phone,

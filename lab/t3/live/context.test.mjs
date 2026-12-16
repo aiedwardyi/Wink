@@ -164,7 +164,7 @@ test("drops optional context before the ask and refuses an impossible fit", asyn
   assert.deepEqual(turn, { instructions: identity, text });
   assert.equal(contextMessage(turn).length, 120_000);
   assert.ok(contextMessage(turn).endsWith(text));
-  await assert.rejects(prepare({ ...personal, text: text + "!" }), /limit/);
+  await assert.rejects(prepare({ ...personal, text: text + "!" }), { message: /limit/, status: 413 });
 });
 
 test("invalid scopes never fall back to private recall", async () => {

@@ -7,15 +7,23 @@ import type { RateLimitsMap } from "../rate-limits-store.ts";
 const signedIn = (row: ReturnType<AccountService["list"]>[number], accounts: AccountService): boolean =>
   row.state === "ready" && !row.userSignedOut && !accounts.drains[row.id];
 
-export function codexAccounts(cfg: AppConfig, accounts: AccountService, bots: BotAccounts, registry: ProviderRegistry) {
-  const main = bots.routedAccount("codex") ?? "codex";
-  const rows = accounts.list().filter(row => row.of === "codex" && row.driverKind === "codex");
+function mainAccounts(cfg: AppConfig, accounts: AccountService, bots: BotAccounts, registry: ProviderRegistry, of: "codex" | "grok") {
+  const main = bots.routedAccount(of) ?? of;
+  const rows = accounts.list().filter(row => row.of === of && row.driverKind === (of === "grok" ? "grokAgent" : "codex"));
   return { main, accounts: rows.map(row => ({
     id: row.id,
-    home: row.existing ? instanceConfigs(cfg).codex?.environment?.CODEX_HOME : accounts.get(row.id)?.home,
+    home: row.existing ? instanceConfigs(cfg)[of]?.environment?.[of === "grok" ? "GROK_HOME" : "CODEX_HOME"] : accounts.get(row.id)?.home,
     ready: signedIn(row, accounts) && registry.accountAvailable(row.id),
     unanswered: signedIn(row, accounts) && registry.unanswered(row.id),
   })) };
+}
+
+export function codexAccounts(cfg: AppConfig, accounts: AccountService, bots: BotAccounts, registry: ProviderRegistry) {
+  return mainAccounts(cfg, accounts, bots, registry, "codex");
+}
+
+export function grokAccounts(cfg: AppConfig, accounts: AccountService, bots: BotAccounts, registry: ProviderRegistry) {
+  return mainAccounts(cfg, accounts, bots, registry, "grok");
 }
 
 export function claudeAccounts(cfg: AppConfig, accounts: AccountService, bots: BotAccounts, registry: ProviderRegistry, limits: RateLimitsMap) {

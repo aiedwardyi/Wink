@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Refusal } from "../../lab/t3/chat/chat.ts";
-import { personMessage } from "./pickup.mjs";
+import { personMessage, wakePickup } from "./pickup.mjs";
 import { questionText } from "./peer-questions.mjs";
 
 const autoModes = ["full-access", "auto", "auto-accept-edits"];
@@ -26,8 +26,9 @@ export function threadStarts(bot, options, stream) {
     return { depth, runtimeMode };
   }
 
-  function joined() {
-    if (active?.source.commsDepth && active.resolve) {
+  function joined(service) {
+    if (service && active) active.followUp = undefined;
+    if (service && active?.source.commsDepth && active.resolve) {
       const text = active.answer?.text?.trim() || active.partial?.trim();
       active.resolve({ replied: !!text, text: text || bot.name + " is now helping their person." });
       active.resolve = undefined;
@@ -65,6 +66,10 @@ export function threadStarts(bot, options, stream) {
       options.started(bot, entry.registryId, entry.source, event, frame.model, frame.runtimeMode);
     }
     const decision = event?.type === "request.opened" || event?.type === "request.resolved";
+    if (active?.source.commsDepth && frame.message?.role === "user" && frame.message.trialContinuesStream) {
+      if (frame.kind === "message") active.followUp = frame.message.id;
+      if (frame.kind === "message.patch" && frame.message.steered && frame.message.id === active.followUp) joined(true);
+    }
     if (frame.kind === "bot") currentModel = frame.bot.modelSelection;
     if (!frame.native && event?.type === "turn.started") {
       if (active?.retrying) {
@@ -74,11 +79,10 @@ export function threadStarts(bot, options, stream) {
         const item = pending.get(event.turnId);
         pending.delete(event.turnId);
         active = { id: event.turnId, original: event.turnId, registryId: randomUUID(), source: item?.source ?? {},
-          resolve: item?.resolve, internal: !!item };
+          resolve: item?.resolve, wake: item?.wake, internal: !!item };
         options.started(bot, active.registryId, active.source, event, frame.model ?? currentModel,
           frame.runtimeMode ?? dispatchModes.get(event.turnId));
         dispatchModes.delete(event.turnId);
-        item?.accepted?.(active.registryId);
       }
     }
     if (frame.kind === "queue.cancelled") {
@@ -95,14 +99,18 @@ export function threadStarts(bot, options, stream) {
       }
       const open = turn.requests ?? requests;
       if (event.type === "turn.completed") open.clear();
-      if (frame.retrying) turn.retrying = true;
-      else if (event.type === "turn.completed") {
+      if (frame.retrying) {
+        if (turn.followUp) joined(true);
+        turn.retrying = true;
+      } else if (event.type === "turn.completed") {
         if (frame.native) native.delete(turn.id);
         else active = undefined;
         const answer = event.ok && turn.answer?.text;
         turn.resolve?.({ replied: Boolean(answer), text: answer || "The bot did not reply." });
         // A limit can leave a partial transcript without the user having pressed Stop.
         const reply = frame.native && turn.error?.tool?.usageLimit && turn.answer?.stopped ? undefined : turn.answer;
+        // A started receipt can precede pickup of the hidden wake prompt.
+        if (turn.wake?.taken || event.promptAccepted || event.ok) turn.wake?.accepted(turn.registryId);
         options.settled(bot, turn.registryId, event.ok, turn.source, reply, { ...event, turnId: turn.original }, turn.error, frame.inputId);
       } else if (event.itemType === "tool" && (event.type === "item.started" || event.type === "item.completed")) {
         options.tool?.({ ...event, threadId: bot.threadId, turnId: turn.registryId });
@@ -138,7 +146,6 @@ export function threadStarts(bot, options, stream) {
       try {
         // A peer turn started on the service page. Steer through that same owner.
         const takeover = active?.source.commsDepth && !body.deliver;
-        if (takeover) joined();
         const input = active?.internal && !takeover ? { ...body, deliver: "after" } : body;
         receipt = await chat.send(input, takeover ? internal : page, call ? { call } : undefined);
         return receipt;
@@ -152,9 +159,11 @@ export function threadStarts(bot, options, stream) {
     const typed = !input && !source.cardContinuation && personMessage(source) && source.userMessage?.text === body.text;
     const display = { typed, hidden: source.cardContinuation, text: source.peerSender ? questionText(source.peerSender, visible) : visible,
       from: source.peerSender, comm: source.peerComm, call: source.call };
-    pending.set(sendId, { source, resolve, accepted: input?.accepted });
+    const wake = input?.accepted && { accepted: input.accepted };
+    pending.set(sendId, { source, resolve, wake });
     try {
-      const receipt = await chat.send({ ...body, pasted: source.userMessage?.pasted, text: input?.text ?? body.text, deliver: "after" }, internal, display);
+      const send = () => chat.send({ ...body, pasted: source.userMessage?.pasted, text: input?.text ?? body.text, deliver: "after" }, internal, display);
+      const receipt = await (wake ? wakePickup.run(wake, send) : send());
       if (receipt.cancelled) cancel(sendId, "The queued turn was cancelled.");
       return source.cardContinuation ? { threadId: bot.threadId } : receipt;
     } catch (error) {
@@ -166,6 +175,7 @@ export function threadStarts(bot, options, stream) {
 
   return {
     emit, send, rights, checkPeer, joined,
+    acceptsNotes: () => !active || personMessage(active.source) || active.source.paneNoteWake || active.source.keepGoingWake,
     requester: page => active?.requester ?? (active?.internal ? internal : page),
     nativeRun: () => [...native.keys()].at(-1),
     async interrupt(chat, turnId) {

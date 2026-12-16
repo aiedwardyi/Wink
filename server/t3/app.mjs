@@ -15,12 +15,13 @@ import { phoneMessage, threadStarts } from "./starts.mjs";
 import { savedPage } from "./history.ts";
 import { chatWriters } from "./writers.mjs";
 import { postedCard } from "../../shared/chat-cards.ts";
-import { screenRoute } from "./screen.mjs";
+import { waitingLine, sendWaiting } from "./waiting.mjs";
+import { currentScreen, screenConnected, screenRoute } from "./screen.mjs";
 import { parseCallTag } from "../live-call.ts";
 import { isVoiceLine } from "../../shared/live-call.ts";
 import { ensureCatalog, signedOutSelection } from "./providers.mjs";
 
-function channel() {
+function channel(hasScreen) {
   const listeners = new Map();
   const prefix = randomUUID();
   let sequence = 0;
@@ -54,7 +55,7 @@ function channel() {
     write({ kind: "hello", resumed: false, cursor: cursor(), now: Date.now() });
     chat.replay(write, starts.requester(page));
   }
-  return { emit, events, cursor, connected: () => listeners.size > 0, close() { for (const res of listeners.keys()) if (!ended(res)) res.end(); } };
+  return { emit, events, cursor, connected: () => listeners.size > 0 || hasScreen(), close() { for (const res of listeners.keys()) if (!ended(res)) res.end(); } };
 }
 
 function turns(bot) {
@@ -89,12 +90,12 @@ export function createApp(options, services = { openTools, startHost }) {
   const stoppedSends = new StoppedSends();
   const pressOf = ({ threadId }, { sendId, actedAt, sendSeq }) => JSON.stringify([threadId, sendId, actedAt, sendSeq]);
   async function writeOrReturn(bot, chat, work, press, returned) {
-    if (!takenBack.has(press)) {
+    if (!takenBack.has(press?.key)) {
       try {
-        return await write(bot, chat, work);
+        return await write(bot, chat, work, undefined, press?.enqueue);
       } catch (error) {
         if (!error?.stopped) throw error;
-        if (press) takenBack.add(press);
+        if (press) takenBack.add(press.key);
       }
     }
     returned?.("The queued turn was cancelled.");
@@ -134,7 +135,8 @@ export function createApp(options, services = { openTools, startHost }) {
     return running;
   }
   async function open(bot, existing, screenOnly) {
-    const stream = channel();
+    const stream = channel(() => screenConnected(chat));
+    let activeTurn;
     let commands = Promise.resolve();
     function run(job) {
       const result = commands.then(job);
@@ -153,12 +155,15 @@ export function createApp(options, services = { openTools, startHost }) {
     const chat = await createChat({ ...options, copiedHistory, bot, engine: engine.get, getHost: engine.current, sending, page, screenOnly,
       omit: existing?.id, imported: stream.emit, bind: (...args) => tools.bind(...args), rights: starts.rights, screenJoined: starts.joined,
       emit(frame, page, runId) {
+        if (!frame.native && frame.event?.type === "turn.started") activeTurn = frame.event.turnId;
+        if (!frame.native && frame.event?.type === "turn.completed") activeTurn = undefined;
         if ((frame.kind === "bot" && !frame.bot.busy) ||
             (frame.event?.type === "turn.completed" && !frame.retrying && !chat.snapshot().bots[0].busy)) idle(bot);
         starts.emit(frame, page, runId);
       } });
+    if (options.queue) page.line = waitingLine(bot, chat, options, stoppedSends);
     return {
-      chat, stream, starts, run,
+      chat, stream, starts, run, line: page.line, currentTurn: () => starts.nativeRun() ?? activeTurn,
       async close() {
         stream.close();
         await commands;
@@ -212,16 +217,20 @@ export function createApp(options, services = { openTools, startHost }) {
   }
   async function dispatch(bot, body, { source, resolve, page, phone, call }) {
     if (source?.webReader || source?.readOnly) throw new Refusal(403, "This chat cannot run a read-only turn");
-    const { chat, starts, run } = await getChat(bot, source?.userMessage);
+    const { chat, starts, run, line } = await getChat(bot, source?.userMessage);
     await chat.waitForProject?.();
     if (closing) throw new Refusal(409, "Chat unavailable");
-    const press = pressOf(bot, body);
+    const enqueue = () => {
+      if (stoppedSends.has(bot.threadId, body.sendId)) return { cancelled: true, unsent: true, threadId: bot.threadId };
+      return line.add(body, page);
+    };
+    const press = { key: pressOf(bot, body), enqueue: !source && line && enqueue };
     const returned = reason => {
       resolve?.({ replied: false, text: reason });
       source?.onDispatchError?.(reason);
     };
     // The next message may already hold the line.
-    if (takenBack.has(press)) return writeOrReturn(bot, chat, undefined, press, returned);
+    if (takenBack.has(press.key)) return writeOrReturn(bot, chat, undefined, press, returned);
     return run(async () => {
       await server();
       await chat.recheck?.(body.headerSelection);
@@ -264,11 +273,11 @@ export function createApp(options, services = { openTools, startHost }) {
   async function interrupt(threadId, turnId) {
     const session = await chats.get(threadId);
     if (!session) return false;
-    // A message that waits for an update holds this chat's line of commands, and so may the next one. Stop takes the first back and waits behind neither.
-    const held = waiting(threadId);
-    const returned = !turnId && stopWaiting(threadId);
-    const stop = () => session.starts.interrupt(session.chat, turnId);
-    return held ? await stop() || returned : session.run(stop);
+    // A message that waits for an update holds this chat's line of commands. Stop ends a running reply without waiting behind it, and takes it back only when nothing runs.
+    const target = turnId ?? session.currentTurn();
+    if (!target) return stopWaiting(threadId);
+    const stop = () => session.starts.interrupt(session.chat, target);
+    return waiting(threadId) ? stop() : session.run(stop);
   }
   async function route(req, res, url, owner) {
     const { method, headers } = req;
@@ -306,7 +315,7 @@ export function createApp(options, services = { openTools, startHost }) {
     }
     const { threadId } = bot;
     const reading = method === "GET" && thread && match[3] === "/messages";
-    const { chat, stream, run, starts } = await getChat(bot, undefined, reading);
+    const { chat, stream, run, starts, currentTurn } = await getChat(bot, undefined, reading);
     const current = () => stopping ? writer(id) : options.lookup(id, thread)?.threadId;
     if (closing || current() !== threadId) throw new Refusal(409, "Chat changed");
     const action = match?.[3] ?? "";
@@ -335,7 +344,10 @@ export function createApp(options, services = { openTools, startHost }) {
       if (thread && action === "/turns") return json(res, 200, turns(current));
     }
     if (!match) throw new Refusal(404, "Unknown chat route");
+    // A second window's send may finish preparing while Stop waits for the command queue.
+    const turn = stopping && currentTurn();
     const nativeRun = stopping && starts.nativeRun();
+    const message = stopping && !nativeRun && chat.snapshot().bots[0].trialMessage;
     const body = await readBody(req, 512000);
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Refusal(400, "Expected JSON");
     const legacy = !url.pathname.startsWith("/api/t3/");
@@ -343,7 +355,13 @@ export function createApp(options, services = { openTools, startHost }) {
     // Remember the ID before waiting behind the send in the chat's write queue.
     if (cancel && !chat.knows(cancel[1])) stoppedSends.add(threadId, cancel[1]);
     const held = waiting(threadId);
-    const returned = stopping && (body.threadId ?? threadId) === threadId && stopWaiting(threadId);
+    const returned = stopping && !turn && !message && !body.turnId && !headers["x-trial-message"] &&
+      (body.threadId ?? threadId) === threadId && stopWaiting(threadId);
+    if (stopping && method === "POST" && (body.threadId ?? threadId) === threadId) {
+      const target = headers["x-trial-message"];
+      const matches = target ? target === chat.snapshot().bots[0].trialMessage : legacy && turn && (body.turnId ?? turn) === turn;
+      if (returned || (matches && turn === currentTurn())) chat.pausePaneWakes();
+    }
     if (!thread && method === "POST" && action === "/messages") {
       const input = legacy ? { ...phoneMessage(body, threadId), waitingFolder: body.waitingFolder, headerSelection: body.headerSelection } : body;
       const tag = legacy && parseCallTag(body.call);
@@ -355,7 +373,10 @@ export function createApp(options, services = { openTools, startHost }) {
     // Nor does an answer to the turn that is running.
     const line = held && ["/respond", "/interrupt"].includes(action) ? job => job() : run;
     const result = await line(async () => {
-      if (returned && !chat.snapshot().bots[0].busy) return { stopped: true, returned: [] };
+      if (returned) return { stopped: true, returned: [] };
+      if (stopping && legacy && !headers["x-trial-message"] && (turn !== currentTurn() || (body.turnId ?? turn) !== turn)) {
+        return { stopped: false, returned: [] };
+      }
       if (!thread && (method === "PATCH" && body.modelSelection || method === "POST" && action.endsWith("/edit"))) await server();
       if (closing || current() !== threadId) throw new Refusal(409, "Chat changed");
       if (method === "POST" && action === "/respond") {
@@ -369,12 +390,12 @@ export function createApp(options, services = { openTools, startHost }) {
       if (!thread) {
         if (method === "PATCH" && !action) return chat.patch(body);
         if (method === "POST" && action === "/interrupt") {
-          if (legacy && !headers["x-trial-message"] && nativeRun) {
-            if (body.threadId !== undefined && body.threadId !== threadId) throw new Refusal(409, "Wrong thread");
-            return { stopped: await starts.interrupt(chat, nativeRun), returned: [] };
-          }
-          const target = headers["x-trial-message"] ?? (legacy && chat.snapshot().bots[0].trialMessage);
-          return chat.stop(target, body, false, page);
+          if (!legacy || headers["x-trial-message"]) return chat.stop(headers["x-trial-message"], body, false, page);
+          if (body.threadId !== undefined && body.threadId !== threadId) throw new Refusal(409, "Wrong thread");
+          if (nativeRun) return { stopped: await starts.interrupt(chat, nativeRun), returned: [] };
+          if (!message || message !== chat.snapshot().bots[0].trialMessage) return { stopped: false, returned: [] };
+          delete body.turnId;
+          return chat.stop(message, body, false, page);
         }
         if (method === "POST" && action === "/active-branch") {
           await chat.beforeSend?.();
@@ -395,8 +416,66 @@ export function createApp(options, services = { openTools, startHost }) {
     if (!res.writableEnded) json(res, 200, result);
   }
 
+  function pending(bot) {
+    return bot && options.queue?.list(bot.id, bot.threadId).length;
+  }
+  function canStop(id) {
+    return Boolean(writer(id) || pending(options.lookup(id)));
+  }
+  async function deliver(id, threadId, item) {
+    if (closing) return;
+    const bot = options.lookup(threadId, true);
+    if (bot?.id !== id) return;
+    let session;
+    try {
+      await options.queue.take(id, threadId, item.messageId, item.sendId, async () => {
+        session = await getChat(bot);
+        const { run, chat, starts } = session;
+        const { page, payload } = item.chat;
+        if (closing) throw new Refusal(409, "Closing");
+        if (page) {
+          await run(async () => {
+            await server();
+            const choice = chat.checkChoice(payload.headerSelection);
+            await chat.beforeSend();
+            if (closing || options.lookup(threadId, true)?.id !== id) throw new Refusal(409, "Chat changed");
+            const { cardId, answered, waitingFolder, ...input } = payload;
+            await write(bot, chat, () => sending.run({ choice, text: input.text },
+              () => starts.send(chat, { ...input, deliver: "after" }, page)));
+          });
+        } else {
+          const screen = await run(() => currentScreen(chat) ?? chat.screen());
+          await sendWaiting(screen, payload);
+        }
+        return { ok: true };
+      });
+      session.line.changed();
+      // A window opened during the wait has a placeholder even for a native message.
+      options.publish?.({ kind: "queue.cancelled", botId: id, sends: [{ threadId, queueId: item.messageId }] });
+      if (!closing && options.queue.has(id)) options.drainQueuedSends(id);
+    } catch (error) {
+      if (!closing) console.warn("Queued message could not start", reason(error));
+    }
+  }
   async function handle(req, res, url, owner) {
     try {
+      const action = owner && !closing && /^\/api\/(?:t3\/)?bots\/([\w.-]+)\/(interrupt|queue\/([\w.-]+))$/.exec(url.pathname);
+      if (action && (action[3] ? req.method === "DELETE" : req.method === "POST")) {
+        const bot = options.lookup(action[1]);
+        if (pending(bot) && (action[3] || writer(bot.id) !== bot.threadId)) {
+          const { line, chat } = await getChat(bot);
+          const items = line.list();
+          const cancel = item => line.cancel(item, currentScreen(chat));
+          const body = await readBody(req, 512000);
+          if (body?.threadId !== undefined && body.threadId !== bot.threadId) throw new Refusal(409, "Wrong thread");
+          if (action[3]) {
+            const item = items.find(row => row.messageId === action[3] || row.sendId === action[3]);
+            return json(res, 200, item ? cancel(item) : { cancelled: false });
+          }
+          const returned = items.map(item => cancel(item).send).filter(Boolean);
+          return json(res, 200, { stopped: returned.length > 0, returned });
+        }
+      }
       await route(req, res, url, owner);
     } catch (error) {
       if (res.headersSent) return res.end();
@@ -404,7 +483,7 @@ export function createApp(options, services = { openTools, startHost }) {
       if (error.status === 409) return json(res, 409, { error: error.message });
       if ([400, 413].includes(error.status)) return json(res, error.status, { error: "Invalid body" });
       console.warn("Wink chat failed", reason(error));
-      json(res, 502, { error: "Chat engine unavailable" });
+      json(res, error.uncertain ? 409 : 502, { error: "Chat engine unavailable" });
     }
   }
   async function close() {
@@ -421,12 +500,19 @@ export function createApp(options, services = { openTools, startHost }) {
   }
   function launch(threadId, row) {
     if (closing) return;
-    // A screen send does not carry pending notes in its prompt.
-    if (options.record && isWakeNote(row)) {
-      const bot = options.lookup(threadId, true);
-      if (bot) options.record.store.holdPaneNotes(bot.id, threadId, [row.id]);
+    // Keep the row eligible across user rows and restarts until the provider takes it.
+    const store = options.record?.store;
+    const bot = store && isWakeNote(row) && options.lookup(threadId, true);
+    if (bot) {
+      store.holdPaneNotes(bot.id, threadId, [row.id]);
+      store.flushSaves();
+      // Reserve the fallback before mailbox attention or a concurrent turn end.
+      options.paneNote?.(bot.id, threadId, row.workerSessionId);
     }
-    void chats.get(threadId)?.then(({ chat }) => chat.launch(row)).catch(() => {});
+    return chats.get(threadId)?.then(({ chat, starts }) => {
+      chat.launch(row);
+      if (bot && starts.acceptsNotes()) return chat.steerNote(row);
+    }).catch(() => {}); // A refused or unavailable steer leaves the wake armed.
   }
   function reply(threadId, id, from, text) {
     if (closing) return;
@@ -434,7 +520,7 @@ export function createApp(options, services = { openTools, startHost }) {
     if (bot) void getChat(bot, { id }).then(({ chat }) => chat.peerReply(id, from, text))
       .catch(error => console.warn("Could not show peer reply", error.name));
   }
-  return { handle, start, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, prepareHistory, page, close, writer,
+  return { handle, start, canStop, deliver, owns, assertLegacy, interrupt, ask, reply, launch, react, messageLookup, prepareHistory, page, close, writer,
     warm, card, refresh: id => tools?.refresh(id),
     refreshRights(id) {
       if (closing) return;

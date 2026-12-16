@@ -72,6 +72,49 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("releases clean text after the last tab and editor close", async () => {
+  const drafts = await app();
+  const first = await open(drafts);
+  const second = await open(drafts);
+  const unwatch = drafts.watchFileText(src, () => {});
+  await first.close();
+  unwatch();
+  expect(drafts.fileText(src)).toBe(disk);
+  await second.close();
+  expect(drafts.fileText(src)).toBe("");
+  await open(drafts);
+  expect(drafts.fileText(src)).toBe(disk);
+});
+
+it("drops closed files even when the editor leaves before the read finishes", async () => {
+  const drafts = await app();
+  disk = "x".repeat(128 * 1024);
+  let retained = 0;
+  for (let n = 0; n < 128; n++) {
+    const path = src + n;
+    const unwatch = drafts.watchFileText(path, () => {});
+    const reading = drafts.readDisk(path);
+    if (n % 2) await reading;
+    unwatch();
+    await reading;
+    retained += drafts.fileText(path).length;
+  }
+  expect(retained).toBe(0);
+});
+
+it("keeps a closed draft through a failed save and releases it after success", async () => {
+  const drafts = await app();
+  const tab = await open(drafts);
+  await act(async () => drafts.editFile(src, "unsaved"));
+  await tab.close();
+  answer = method => method === "PUT" ? Response.json({}, { status: 403 }) : null;
+  await drafts.saveDraft(src);
+  expect([drafts.fileText(src), leaveAsks()]).toEqual(["unsaved", true]);
+  answer = () => null;
+  await drafts.saveDraft(src);
+  expect([disk, drafts.fileText(src), leaveAsks()]).toEqual(["unsaved", "", false]);
+});
+
 it("saves over the version it opened, and the next save over that one", async () => {
   const drafts = await app();
   const { state } = await open(drafts);

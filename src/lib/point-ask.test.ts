@@ -52,7 +52,7 @@ function chat(upload = true) {
       queueMicrotask(() => this.onmessage?.({ data: JSON.stringify(reply) }));
     }
   }
-  const view = { WebSocket: Socket, fetch, location: new URL("http://127.0.0.1:8799/local/current") };
+  const view = { WebSocket: Socket, fetch, document, location: new URL("http://127.0.0.1:8799/local/current") };
   const frame = document.createElement("iframe");
   Object.defineProperty(frame, "contentDocument", { value: { defaultView: view } });
   frame.src = "http://127.0.0.1:8799/api/t3/screen/b/current/";

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -8,7 +9,7 @@ import { toldInstructions } from "./told.mjs";
 import { chatFolder, history } from "./history.ts";
 import { withEarlierPlans } from "./record.ts";
 import { closedAskNotes } from "../ask-user.ts";
-import { routineCardsSinceLastUserTurn } from "../context-compaction.ts";
+import { holdWorkerNotes, routineCardsSinceLastUserTurn } from "../context-compaction.ts";
 import { callLinesSinceLastUserTurn } from "../live-call.ts";
 import { mailForTurn, markMailRead, markPaneMailRead } from "../mail.ts";
 import { roomEchoesSinceLastUserTurn, roomEchoesTaken } from "../one-mind.ts";
@@ -54,6 +55,7 @@ export function providerNotes(notes, bot, source, message, { driver, instanceId,
   const account = notes.accountNotices.forTurn(id);
   // A pane wake already has both parts in its private message.
   const window = notes.window(id, threadId, instanceId, model) ?? 128_000;
+  if (source.commsDepth || source.peerSender) holdWorkerNotes(rows, skip, task.paneNotesDeliveredId, task.paneNotesPendingIds);
   const pane = source.paneNoteWake ? undefined : planPaneDelivery(rows, skip, task, window);
   const mail = pane ? mailForTurn(store, threadId, pane.ids, window, pane.tokens) : [];
   const recall = mayRecall(bot, source) && supportsWorkspaceFiles(driver)
@@ -68,7 +70,7 @@ export function providerNotes(notes, bot, source, message, { driver, instanceId,
     ...notes.sync(threadId), ...recall,
   ].filter(Boolean);
   const tip = rows.at(-1)?.id;
-  notes.taken.set(JSON.stringify([threadId, message.id]), event => {
+  function settle(event) {
     roomEchoesTaken(store, event);
     quickAnswersTaken(store, event);
     if (event.type === "item.completed" || event.ok || event.promptAccepted) {
@@ -83,9 +85,12 @@ export function providerNotes(notes, bot, source, message, { driver, instanceId,
       if (recall.length) memoryLookup.accepted(id, threadId);
     } else if (recall.length) memoryLookup.release(id, threadId);
     void memoryLookup.settled(id, threadId, session);
-  });
+  }
+  notes.taken.set(JSON.stringify([threadId, message.id]), { ids: pane?.ids ?? [], settle });
   return lines.length ? "\n\n" + lines.join("\n\n") : "";
 }
+
+export const wakePickup = new AsyncLocalStorage();
 
 // The engine reuses the pending map across restarts, including after a failed turn.
 const failedInputs = new WeakMap();
@@ -131,13 +136,16 @@ export function createPickup(root, { lookup, context, record, museServers, owner
       // An equal-length message can still be queued after a restart.
       if (!insert.run(id, ...scope).changes) alias.run(id, find.get(...scope).id);
     }
-    internal.set(id, { botId, threadId, cwd, replyToId, text: hidden ? text : undefined, previous, task, delivery });
+    const wake = hidden && !delivery?.liveNote ? wakePickup.getStore() : undefined;
+    internal.set(id, { botId, threadId, cwd, replyToId, text: hidden ? text : undefined, previous, task, delivery, wake });
     return { text: "[wink:" + id + "]\n" + (hidden ? "" : text) };
   }
 
   function resolve(id, conversation) {
     const input = internal.get(id) ?? retries.get(id) ?? read.get(id, id);
     if (!input) return;
+    // Withdrawn, not missing: the running reply goes on without this report.
+    if (input.delivery?.liveNote && !input.delivery.liveNote()) return false;
     const bot = lookup(input.threadId, true);
     if (!bot || bot.id !== input.botId || bot.threadId !== input.threadId || bot.cwd !== input.cwd) return;
     const same = input.rendered !== undefined && input.conversation === conversation;
@@ -172,6 +180,8 @@ export function createPickup(root, { lookup, context, record, museServers, owner
       ? prefix + quote + input.text
       : prefix + (instructions ? "[Now reply to the user's latest message:]\n" : "") + quote;
     internal.set(id, input);
+    if (input.wake) input.wake.taken = true;
+    input.delivery?.pickedUp?.();
     return input.rendered;
   }
 
@@ -189,6 +199,10 @@ export function createPickup(root, { lookup, context, record, museServers, owner
     const matches = input => input.threadId === chat && (!turnKey || !input.turnKey || input.turnKey === turnKey);
     for (const [id, input] of retries) if (matches(input)) retries.delete(id);
     for (const [id, input] of internal) {
+      if (input.delivery?.liveNote) {
+        if (input.threadId === chat && input.delivery.turnKey === turnKey) internal.delete(id);
+        continue;
+      }
       if (!matches(input) || input.rendered === undefined) continue;
       internal.delete(id);
       if (ok) input.delivery?.accepted?.();
@@ -200,9 +214,29 @@ export function createPickup(root, { lookup, context, record, museServers, owner
     }
   }
 
+  let input, updated;
+  function send(packet) {
+    // Readline also splits on literal Unicode line and paragraph separators.
+    input.write(JSON.stringify(packet).replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029") + "\n");
+  }
+  function geminiKeys(keys) {
+    if (!input.writable) throw new Error("Chat engine unavailable");
+    updated = Promise.withResolvers();
+    send({ geminiKeys: keys });
+    return updated.promise;
+  }
+
   function attach(child) {
-    child.stdin.on("error", () => {});
+    input = child.stdin;
+    const unavailable = () => updated?.reject(new Error("Chat engine unavailable"));
+    input.on("error", unavailable);
+    child.stdout.once("close", unavailable);
     createInterface({ input: child.stdout }).on("line", line => {
+      if (line === "wink:gemini-ready") {
+        updated?.resolve();
+        updated = undefined;
+        return;
+      }
       if (line.startsWith("wink:told:")) {
         try {
           const { conversation, was } = JSON.parse(Buffer.from(line.slice(10), "base64url"));
@@ -221,10 +255,8 @@ export function createPickup(root, { lookup, context, record, museServers, owner
         else if (key === "brief") instructions = brief(data);
         else instructions = resolve(key, data && Buffer.from(data, "base64url").toString());
       } catch { /* A missing binding or unavailable project must fail the turn. */ }
-      // Readline also splits on literal Unicode line and paragraph separators.
-      const reply = JSON.stringify({ request, id, instructions: instructions ?? null });
-      child.stdin.write(reply.replaceAll("\u2028", "\\u2028").replaceAll("\u2029", "\\u2029") + "\n");
+      send({ request, id, instructions: instructions ?? null });
     });
   }
-  return { prepareTurn, resolve, ended, cancelled, attach, close() { if (db.isOpen) db.close(); } };
+  return { prepareTurn, resolve, ended, cancelled, attach, geminiKeys, close() { if (db.isOpen) db.close(); } };
 }

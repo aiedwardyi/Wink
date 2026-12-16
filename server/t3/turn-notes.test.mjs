@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test from "node:test";
 import { catalog } from "../../lab/t3/live/models.mjs";
 import { threadProjection } from "../../lab/t3/runtime/projection.mjs";
 import { KeepGoing, KEEP_GOING_INTERVAL_MS, KEEP_GOING_RULES, keepGoingPrompt } from "../keep-going.ts";
 import { RECALL_HEADER } from "../memory-lookup.ts";
+import { PaneWakeScheduler, paneNoteWaiting } from "../pane-wake.ts";
+import { Store } from "../store.ts";
 import { chatMentions } from "../../shared/chat-mentions.ts";
 import { TeamReports } from "../team-reports.ts";
 import { TEAM_REPORT_RULE } from "../team-report-intent.ts";
@@ -17,7 +20,7 @@ import { chatLifecycle } from "./lifecycle.ts";
 import { createPickup } from "./pickup.mjs";
 import { nativeMessageId } from "./screen-turns.mjs";
 
-function fixture(t, rows = [], withNotes = true, { conversation, report } = {}) {
+function fixture(t, rows = [], withNotes = true, { conversation, report, route, canDispatch } = {}) {
   const root = mkdtempSync(join(tmpdir(), "turn-notes-"));
   const id = "bot", threadId = "thread";
   const bot = { id, threadId, activeThreadId: threadId, name: "Bot", cwd: root, modelSelection: { instanceId: "codex", model: "one" } };
@@ -26,11 +29,12 @@ function fixture(t, rows = [], withNotes = true, { conversation, report } = {}) 
     bot: key => key === id ? bot : undefined, botByThread: () => bot, taskByThread: () => task, groupByThread() {},
     activePath: () => rows, messagesFor: () => rows, row: (_, key) => rows.find(row => row.id === key),
     patchRow: (_, key, patch) => Object.assign(store.row(threadId, key), patch),
-    markPaneNotesDelivered(_id, _thread, key) { task.paneNotesDeliveredId = key; },
+    markPaneNotesDelivered: Store.prototype.markPaneNotesDelivered, holdPaneNotes: Store.prototype.holdPaneNotes,
+    saveBotsSoon() {}, flushSaves() {},
     setActivity(_, state) { bot.busy = state !== "idle"; },
-    otherChatAsks: () => [], settleTaskPacket() {}, patchBot() {}, addTaskUsage() {},
+    otherChatAsks: () => [], settleTaskPacket() {}, patchBot(_, patch) { Object.assign(bot, patch); }, addTaskUsage() {},
   };
-  const turns = [], recall = [], sent = [], published = [];
+  const turns = [], recall = [], sent = [], published = [], stopped = [];
   let packet = seedTaskResumePacket({ botId: id, threadId, messageId: "goal", text: "Build", now: 1, turnsAtWrite: 0 });
   packet.plan.push({ step: "Test the export", status: "pending" });
   let now = Date.now(), app, finish;
@@ -51,15 +55,16 @@ function fixture(t, rows = [], withNotes = true, { conversation, report } = {}) 
     memoryLookup: { ready() {}, take(...args) { recall.push(args); return ["Remember cobalt"]; },
       accepted() { recall.push("accepted"); }, release() { recall.push("released"); }, async settled() {} },
   };
-  const hooks = chatLifecycle({
+  const services = ({
     store, keepGoing, notes: withNotes ? notes : undefined, taskPacketForWrite: () => packet, persistTaskPacket: next => packet = next,
     notOwnerChats: () => new Set(), closeMergedAsks: () => ({ ids: [], shown: p => p, notes: () => [] }),
     closing() {}, stampShownAsks() {}, saveLandedCloses() {}, replyStarted() {}, replySettled() {}, tool() {},
     workerTurns: { capture() {}, settled() {} }, routines: { handleRuntimeEvent() {} },
-    limitWaits: { held: () => false, track() {}, bind() {}, cancel() {}, settled() {} },
+    limitWaits: { held: () => false, canDispatch, track() {}, bind() {}, cancel() {}, settled() {} },
     usageStats: { capturing: () => false, runtime() {}, sent() {} }, usageBoard: { turnStarted() {}, turnSettled() {} },
-    accountGeneration() {}, clearUnattended() {}, markUnattended() {}, resumePaneWakes() {}, drain() {}, notify() {},
+    instance() {}, clearUnattended() {}, markUnattended() {}, resumePaneWakes() {}, drain() {}, notify() {},
   });
+  const hooks = chatLifecycle(services);
   const options = { ...hooks, root, lookup: () => bot, context: () => keepGoing.rules(id, threadId), pin() {}, restoreAccounts() {},
     publish(frame) {
       published.push(frame);
@@ -70,15 +75,17 @@ function fixture(t, rows = [], withNotes = true, { conversation, report } = {}) 
     auth: { status: "authenticated" }, models: ["one", "two"].map(slug => ({ slug, name: slug, isCustom: false, capabilities: null })) }]);
   app = createApp(options, {
     openTools: () => ({ bind() {}, close() {} }),
-    startHost: () => ({ instances, providers: instances, prepareTurn: pickup.prepareTurn, ended: pickup.ended, close() {},
+    startHost: () => ({ instances, route, providers: route ? ["first", "second"].map(instanceId => ({ ...instances[0], instanceId })) : instances,
+      prepareTurn: pickup.prepareTurn, ended: pickup.ended, close() {}, refresh: () => options.refresh?.(),
       openT3: async ({ live, onEvent }) => {
         let scope;
         return { resume: () => scope, scope: () => scope, close() {},
+          async stop({ messageId }) { stopped.push(messageId); return []; },
           async send(request) {
             const { messageId, engine } = request;
             const { text } = await live.prepare(request);
             sent.push(text);
-            turns.push(pickup.resolve(text.slice(6, 42), conversation));
+            if (!options.deferPickup) turns.push(pickup.resolve(text.slice(6, 42), conversation));
             scope = { threadId, messageId, t3MessageId: messageId, t3ThreadId: "native", projectId: "project",
               runId: "run-" + messageId, attemptId: "attempt-" + messageId, attemptOrdinal: 1 };
             finish = (ok = true) => {
@@ -94,10 +101,149 @@ function fixture(t, rows = [], withNotes = true, { conversation, report } = {}) 
       } }),
   });
   t.after(async () => { await app.close(); pickup.close(); rmSync(root, { recursive: true, force: true }); });
-  return { app, bot, rows, notes, turns, sent, published, recall, keepGoing, wake, options, pickup, instances, packet: () => packet,
+  async function post(action, body, headers = {}) {
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), { method: "POST", headers });
+    const res = { setHeader() {}, writeHead(status) { this.status = status; }, end(text) { this.body = JSON.parse(text); } };
+    await app.handle(req, res, new URL("/api/bots/bot/" + action, "http://localhost"), "desktop");
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body;
+  }
+  return { app, bot, rows, notes, turns, sent, published, recall, keepGoing, wake, options, pickup, instances, post, stopped, services, packet: () => packet,
     send: async (text = "Go", source) => { await app.start(id, text, source); return turns.at(-1); },
     reply: ok => finish(ok), tick() { now += KEEP_GOING_INTERVAL_MS; keepGoing.tick(); } };
 }
+
+test("a limit handoff checks the routed login before sending the continuation", async t => {
+  let main = "second";
+  const f = fixture(t, [], false, {
+    route: () => main,
+    canDispatch: (id, selection) => id === "wait" && selection.instanceId === "second" && selection.mode === "automatic",
+  });
+  f.bot.modelSelection.mode = "automatic";
+  const resume = () => f.send("continue", { limitWaitId: "wait", cardContinuation: true });
+  await resume();
+  f.reply();
+  main = "first";
+  await assert.rejects(resume, /cancelled/);
+  assert.equal(f.sent.length, 1);
+});
+
+for (const page of [undefined, "waiting"]) test("Stop leaves the next request alone after the " + (page ?? "phone") + " reply finishes", async t => {
+  const f = fixture(t);
+  await f.post("messages", { sendId: "first", text: "First" }, page ? { "x-trial-page": page } : {});
+  const checking = Promise.withResolvers(), ready = Promise.withResolvers();
+  f.options.refresh = () => { checking.resolve(); return ready.promise; };
+  const next = f.post("messages", { sendId: "next", text: "Next", deliver: "after" }, { "x-trial-page": "other" });
+  await checking.promise;
+  const stop = f.post("interrupt", {});
+  await new Promise(setImmediate);
+  f.reply();
+  ready.resolve();
+  assert.equal((await next).ok, true);
+  const result = await stop;
+  f.reply();
+  assert.deepEqual(f.stopped, []);
+  assert.equal(result.stopped, false);
+  assert.deepEqual(f.rows.filter(row => row.role === "bot").map(row => row.text), ["Finished.", "Finished."]);
+});
+
+test("a delayed Stop from another window applies only to the displayed reply", async t => {
+  const f = fixture(t);
+  await f.post("messages", { sendId: "first", text: "First" });
+  f.reply();
+  await f.post("messages", { sendId: "next", text: "Next" });
+  assert.equal((await f.post("interrupt", { turnId: "first" })).stopped, false);
+  assert.ok(!f.bot.paneWakePaused);
+  assert.deepEqual(f.stopped, []);
+  assert.equal((await f.post("interrupt", { turnId: "next" })).stopped, true);
+  assert.deepEqual(f.stopped, ["next"]);
+});
+
+test("Stop holds a finished helper's report for the next user message and later helpers wake normally", async t => {
+  const f = fixture(t);
+  const { store } = f.services;
+  store.activePathBack = () => f.rows.toReversed();
+  const wakes = [];
+  const scheduler = new PaneWakeScheduler({
+    enabled: () => true, busy: () => f.bot.busy, paused: () => f.bot.paneWakePaused,
+    hasNotes: thread => paneNoteWaiting(store, "bot", thread), wake: () => wakes.push("wake"),
+  });
+  f.services.resumePaneWakes = id => {
+    if (!f.bot.paneWakePaused) return;
+    store.patchBot(id, { paneWakePaused: false });
+    scheduler.noteArrived(id, "thread");
+  };
+  async function report(id) {
+    const row = { id, workerSessionId: id, kind: "note", role: "bot", text: "Report " + id, at: Date.now() };
+    f.rows.push(row);
+    await f.app.launch("thread", row);
+    scheduler.settled("bot");
+  }
+  await f.post("messages", { sendId: "first", text: "Start" });
+  f.options.record = { store };
+  f.options.paneNote = (...args) => scheduler.noteArrived(...args);
+  assert.equal((await f.post("interrupt", {})).stopped, true);
+  await report("one");
+  assert.deepEqual(wakes, []);
+  assert.equal(paneNoteWaiting(store, "bot", "thread"), true);
+  assert.equal((await f.send("Continue")).split("Report one").length, 2);
+  f.reply();
+  scheduler.settled("bot");
+  assert.deepEqual(wakes, []);
+  assert.equal(paneNoteWaiting(store, "bot", "thread"), false);
+  await report("two");
+  assert.deepEqual(wakes, ["wake"]);
+});
+
+test("page Stop pauses helper wakes only for the running reply", async t => {
+  const f = fixture(t);
+  await withPageReply(f, async (page, run) => {
+    await page.prepare({ type: "run.interrupt", runId: "old" });
+    assert.ok(!f.bot.paneWakePaused);
+    await page.prepare({ type: "run.interrupt", runId: run.id });
+    assert.equal(f.bot.paneWakePaused, true);
+    f.bot.paneWakePaused = false;
+    const stop = { type: "thread.stop" };
+    await page.prepare(stop);
+    assert.deepEqual(stop, { type: "run.interrupt", runId: run.id, holdQueue: true });
+    assert.equal(f.bot.paneWakePaused, true);
+  });
+});
+
+for (const retry of ["message", "wake"]) test("a wake that fails before pickup leaves the report and both kinds of mail for the next " + retry, async t => {
+  const mail = (id, wake) => ({ id, role: "bot", kind: "activity", at: 2, text: "Reply " + id,
+    comm: { withBotId: "other", withName: "Other", mailKey: id, peer: "reply", wake } });
+  const f = fixture(t, [{ id: "note", role: "bot", kind: "note", text: "Worker finished", at: 1 },
+    mail("folded", true), mail("separate", false)]);
+  const { store } = f.services;
+  store.holdPaneNotes("bot", "thread", ["note"]);
+  const wake = { paneNoteWake: true, cardContinuation: true };
+  f.options.deferPickup = true;
+  await f.send("Wake", wake);
+  f.reply(false);
+  const pending = store.taskByThread().paneNotesPendingIds;
+  const read = f.rows.filter(row => row.comm?.read).map(row => row.id);
+  f.options.deferPickup = false;
+  const prompt = retry === "wake" ? await f.send("Wake", wake) : await f.send("Continue");
+  f.reply();
+  assert.deepEqual(pending, ["note"]);
+  assert.deepEqual(read, []);
+  for (const line of ["Worker finished", "Reply folded", "Reply separate"]) assert.equal(prompt.split(line).length, 2, line);
+  assert.equal(store.taskByThread().paneNotesPendingIds, undefined);
+  assert.deepEqual(f.rows.filter(row => row.comm?.read).map(row => row.id), ["folded", "separate"]);
+  assert.doesNotMatch(await f.send("Again"), /Worker finished|Reply folded|Reply separate/);
+  f.reply();
+});
+
+for (const proof of ["pickup", "success"]) test("a wake with " + proof + " delivers its report even without the other signal", async t => {
+  const f = fixture(t, [{ id: "note", role: "bot", kind: "note", text: "Worker finished", at: 1 }]);
+  f.options.deferPickup = true;
+  await f.send("Wake", { paneNoteWake: true, cardContinuation: true });
+  assert.equal(f.services.store.taskByThread().paneNotesDeliveredId, undefined);
+  if (proof === "pickup") assert.match(f.pickup.resolve(f.sent[0].slice(6, 42)), /Worker finished/);
+  f.reply(proof === "success");
+  assert.equal(f.services.store.taskByThread().paneNotesDeliveredId, "note");
+});
 
 test("a late service reply settles only its own notes, including on retry", async t => {
   const f = fixture(t, [], false, { conversation: "thread" });
@@ -159,8 +305,7 @@ test("only a person's report request or retry carries the note into private prov
   assert.ok(!JSON.stringify([f.sent, f.published, f.rows]).includes(TEAM_REPORT_RULE));
 });
 
-test("the page keeps a report note private even when steering a reply", async t => {
-  const f = reporting(t);
+async function withPageReply(f, check) {
   const host = { instances: f.instances, providers: f.instances, prepareTurn: f.pickup.prepareTurn,
     openT3: async ({ live }) => ({ resume() {
       const scope = { threadId: "thread", t3ThreadId: "native" };
@@ -171,10 +316,20 @@ test("the page keeps a report note private even when steering a reply", async t 
   const chat = await createChat({ ...f.options, bot: f.bot, host, bind() {}, emit() {} });
   try {
     const page = await chat.screen();
+    await page.prepare({ type: "message.dispatch", messageId: "first", text: "Start" });
     const run = { id: "run", userMessageId: "first", threadId: "native", modelSelection: f.bot.modelSelection, status: "running" };
     projection.update([{ kind: "snapshot", snapshotSequence: 1, projection: {
-      thread: { id: "native" }, runs: [run], attempts: [], nodes: [], providerTurns: [], turnItems: [],
+      thread: { id: "native" }, runs: [run], attempts: [], nodes: [], providerTurns: [],
+      turnItems: [{ id: "user", threadId: "native", type: "user_message", runId: run.id, messageId: "first", text: "Start", ordinal: 1 }],
     } }]);
+    assert.equal(chat.snapshot().bots[0].busy, true);
+    await check(page, run);
+  } finally { await chat.close(); }
+}
+
+test("the page keeps a report note private even when steering a reply", async t => {
+  const f = reporting(t);
+  await withPageReply(f, async (page, run) => {
     for (const mode of ["queue", "steer"]) {
       const payload = { type: "message.dispatch", messageId: mode, text: "에디에게 보내",
         ...(mode === "steer" && { dispatchMode: { type: "steer_active", targetRunId: run.id } }) };
@@ -182,7 +337,7 @@ test("the page keeps a report note private even when steering a reply", async t 
       assert.equal(payload.text.slice(44), "에디에게 보내");
       assert.ok(f.pickup.resolve(payload.text.slice(6, 42)).includes(TEAM_REPORT_RULE), mode);
     }
-  } finally { await chat.close(); }
+  });
 });
 
 test("a skill follows only its triggering message into private provider input", async t => {
@@ -328,6 +483,19 @@ test("Agentic Mode sends the next approved step after a reply and stops when swi
   f.tick();
   assert.equal(f.turns.length, 2);
   assert.ok(!(await f.send()).includes(KEEP_GOING_RULES));
+  f.reply();
+});
+
+for (const taskBlock of [false, true]) test("a peer question leaves worker reports for the following wake, task block " + taskBlock, async t => {
+  const f = fixture(t, [{ id: "worker", role: "bot", kind: "note", at: 1, text: "Worker finished" }]);
+  if (taskBlock) f.options.tasks.input = () => "Task context";
+  const question = await f.send("Question", { commsDepth: 1, peerSender: { botId: "other", name: "Other" } });
+  assert.doesNotMatch(question, /Worker finished/);
+  f.reply();
+  const wake = await f.send("Wake", { paneNoteWake: true, cardContinuation: true });
+  assert.equal(wake.split("Worker finished").length, 2);
+  f.reply();
+  assert.doesNotMatch(await f.send(), /Worker finished/);
   f.reply();
 });
 

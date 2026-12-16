@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, createReadStream, existsSync, fstatSync, watch, type FSWatcher } from "node:fs";
+import { createReadStream, existsSync, watch, type FSWatcher } from "node:fs";
+import type { FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { pipeline } from "node:stream";
@@ -15,7 +16,7 @@ import { z } from "zod";
 import { watchMapPanes } from "./map-events.ts";
 import { createMapFlow, type MapGh } from "./map-pr.ts";
 import { mapBotSelf, mapGitRefs } from "./map-bot-self.ts";
-import { ownedFile, readTextBytes, saveMapFile, textRevision, TEXT_MAX } from "./map-save.ts";
+import { ownedFile, readTextBytes, saveMapFile, textRevision, TEXT_MAX, unchanged } from "./map-save.ts";
 import { coldLoad, coldPaneReason, coldSendIds, coldWriteRows } from "./cold-thread.ts";
 import { storedHead } from "./message-db.ts";
 import { mediaType } from "./linked-files.ts";
@@ -153,7 +154,7 @@ export function createMapPane(deps: MapPaneDeps) {
     };
     const schedule = (record: WatchedPane, path?: string) => {
       if (closed) return;
-      if (path) { record.path = path; record.heard.set(path, Date.now()); }
+      if (path && record.base) { record.path = path; record.heard.set(path, Date.now()); }
       clearTimeout(record.timer);
       record.timer = setTimeout(() => { record.timer = undefined; void refresh(record); }, 65);
     };
@@ -278,10 +279,11 @@ export function createMapPane(deps: MapPaneDeps) {
       let file: string | undefined;
       if (project) {
         try {
-          const opened = ownedFile(project, path);
+          const opened = await ownedFile(project, path);
           file = opened.real;
-          closeSync(opened.fd);
+          await opened.file.close();
         } catch { /* The file read reports the error. */ }
+        if (res.destroyed) return;
       }
       return live(res, botId, url.searchParams.get("helpers") === "1", local, file);
     }
@@ -313,7 +315,7 @@ export function createMapPane(deps: MapPaneDeps) {
       if (!folder || !path) return json(res, 404, { error: "No such file" });
       if (saves) return await saveMapFile(req, res, folder, path);
       const sha = url.searchParams.get("sha");
-      let fd: number | undefined;
+      let file: FileHandle | undefined;
       try {
         if (sha !== null) {
           if (!owner) throw new Error("no worker");
@@ -328,9 +330,14 @@ export function createMapPane(deps: MapPaneDeps) {
           return void res.end(blob);
         }
         if (res.destroyed) return;
-        const opened = ownedFile(folder, path);
-        const { real, size } = opened;
-        fd = opened.fd;
+        const opened = await ownedFile(folder, path);
+        const { real, info } = opened;
+        file = opened.file;
+        if (res.destroyed) return;
+        const tag = req.headers["if-none-match"];
+        if (tag && unchanged(real, info, tag)) {
+          return void res.writeHead(304, { etag: tag, "cache-control": "no-store" }).end();
+        }
         const media = mediaType(real);
         const drawn = media === "application/pdf" || media?.startsWith("image/") ? media : null;
         const headers = {
@@ -338,21 +345,20 @@ export function createMapPane(deps: MapPaneDeps) {
           "cache-control": "no-store", "x-content-type-options": "nosniff", "content-security-policy": "sandbox",
           ...local && { "x-file-path": encodeURIComponent(real) },
         };
-        const sample = drawn || size > TEXT_MAX ? null : readTextBytes(fd);
+        const sample = drawn || info.size > TEXT_MAX ? null : await readTextBytes(file);
         const bytes = sample && sample.length <= TEXT_MAX ? sample : null;
         // Only text the tab can edit has a revision, bound to the file and the bytes sent.
-        const revision = bytes && textRevision(real, bytes);
+        const revision = bytes && textRevision(real, bytes, info);
         const etag = revision && `"${revision}"`;
-        if (etag && req.headers["if-none-match"] === etag) return void res.writeHead(304, { etag, "cache-control": "no-store" }).end();
-        const length = bytes?.length ?? fstatSync(fd).size;
+        const length = bytes?.length ?? (await file.stat()).size;
         res.writeHead(200, { ...headers, "content-length": length, ...etag && { etag } });
         if (bytes || !length) return void res.end(bytes);
-        const stream = createReadStream(real, { fd, start: 0, end: length - 1 });
-        fd = undefined;
+        const stream = createReadStream(real, { fd: file, start: 0, end: length - 1 });
+        file = undefined;
         pipeline(stream, res, () => {});
         return;
       } catch { return json(res, 404, { error: "No such file" }); }
-      finally { if (fd !== undefined) closeSync(fd); }
+      finally { await file?.close(); }
     }
     if (route === "repo") {
       if (!record) return json(res, 404, { error: "No such worker" });

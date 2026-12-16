@@ -23,7 +23,7 @@ export interface FailedComposerSend {
 }
 /** Where an unanswered send goes and the stamps it went with, so sending it again draws it where it was. */
 export interface UnconfirmedSend {
-  behind?: string | string[];
+  behind?: string | string[] | { botId: string; chatId: string; messageId?: string };
   headerSelection?: import("../../server/contracts.ts").ModelSelection;
   folder?: string | null;
   attachments?: Attachment[];
@@ -203,6 +203,21 @@ export function confirmUnconfirmedSend(draftId: string, sendId: string) {
   remove(draftId, sendId, true);
 }
 
+// The window that posts a line holds its key until the PC answers.
+export function holdSend(sendId: string, sending: Promise<unknown>) {
+  void navigator.locks?.request(SENDING_PREFIX + sendId, () => sending);
+}
+
+// A line that is still here after its window is gone waits to be sent again.
+export function adoptSend(sendId: string, adopted: () => void) {
+  function adopt() {
+    const row = unconfirmedSends().find(row => row.send.sendId === sendId);
+    if (row && keepUnconfirmedSend(row.draftId, { ...row.send, sending: { ...row.send.sending, waiting: true } })) adopted();
+  }
+  if (navigator.locks?.request) void navigator.locks.request(SENDING_PREFIX + sendId, adopt);
+  else adopt();
+}
+
 export function unconfirmedSends(): { draftId: string; send: Posting }[] {
   return rows().flatMap(({ draftId, send }) => send.sending ? [{ draftId, send: { ...send, sending: send.sending } }] : []);
 }
@@ -259,6 +274,20 @@ export function earlierPageCommands(botId: string, chatId: string) {
 }
 
 const receipts = new Set<() => void>();
+const submitting = new Set<string>();
+
+// A picture already has a message ID while its command ID is still unknown.
+// Hold the same lock as the waiting line so another window cannot pass it.
+export function holdPageSend(botId: string, chatId: string, messageId: string | undefined, done: Promise<void>) {
+  const id = messageId ?? chatId;
+  submitting.add(id);
+  void navigator.locks?.request("wink-waiting:" + chatId, () => done);
+  void done.then(() => {
+    submitting.delete(id);
+    for (const notify of receipts) notify();
+  });
+  return { botId, chatId, messageId };
+}
 
 export function retirePageCommand(store: Storage, key: string, keepDraft = false) {
   if (keepDraft) {
@@ -275,12 +304,21 @@ export function retirePageCommand(store: Storage, key: string, keepDraft = false
   for (const notify of receipts) notify();
 }
 
-export function waitForPageCommands(behind: string | string[], resume: () => void) {
-  const keys = Array.isArray(behind) ? behind : [behind];
-  const pending = () => keys.some(key => pageDraft.safeParse(read(getStore(), key)).data?.payload.type === "message.dispatch");
+export function waitForPageCommands(behind: NonNullable<UnconfirmedSend["behind"]>, resume: () => void) {
+  const keys = typeof behind === "string" ? [behind] : behind;
+  function pending() {
+    const store = getStore();
+    if (Array.isArray(keys)) {
+      return keys.some(key => pageDraft.safeParse(read(store, key)).data?.payload.type === "message.dispatch");
+    }
+    // After reopening, the upload may have become a saved command.
+    const { botId, chatId, messageId } = keys;
+    return submitting.has(messageId ?? chatId) || store && pageRows(store, botId, chatId)
+      .some(row => row.type === "message.dispatch" && (!messageId || row.messageId === messageId));
+  }
   if (!pending()) return;
   function check(event?: Event & { key?: string | null }) {
-    if (event?.key && !keys.includes(event.key)) return;
+    if (event?.key && Array.isArray(keys) && !keys.includes(event.key)) return;
     if (!pending()) resume();
   }
   receipts.add(check);

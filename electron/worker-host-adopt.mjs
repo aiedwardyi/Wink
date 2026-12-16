@@ -1,3 +1,5 @@
+import { postHelperRecovery } from "./terminal-mailbox.mjs";
+
 const SLICE_MS = 8;
 const PIECE = 16 * 1024;
 const RETRY_MS = 30_000;
@@ -79,10 +81,23 @@ export function keptNoteText({ running = [], finished = [], unreachable = [] }) 
  */
 export async function adoptWorkers({ client, runs, host, mailbox = async () => null, botNames = async () => null, recover = async () => {}, warn = () => {}, pacer = createReplayPacer(), wait = sleep, retryMs = RETRY_MS, unknownBotMs = UNKNOWN_BOT_MS, replayMs = REPLAY_MS }) {
   const records = new Map();
+  const finish = async (run, mail) => {
+    if (!run.helperRun) return;
+    try { await postHelperRecovery(mail ?? await mailbox(), run, "failed"); }
+    catch (error) { warn(error.message); }
+  };
+  const closed = async run => {
+    await finish(run);
+    runs.closed(run.id);
+  };
+  const drop = async (run, mail) => {
+    const stopped = client.drop(run.id);
+    if (run.helperRun && await stopped) await finish(run, mail);
+  };
   for (const run of runs.left()) {
     // A pane that ran in the app ended with it: no worker host can hand it back, so it never waits for one.
     if (!run.local) records.set(run.id, run);
-    else if (run.state !== "running") runs.closed(run.id);
+    else if (run.state !== "running") await closed(run);
   }
   const groups = new Map();
   const group = (run) => {
@@ -108,7 +123,7 @@ export async function adoptWorkers({ client, runs, host, mailbox = async () => n
       warn(`worker host pane ${run.id.slice(0, 8)} not taken back`);
       return null;
     }
-    return Promise.race([outcome, wait(replayMs).then(() => "late")]).then((result) => {
+    return Promise.race([outcome, wait(replayMs).then(() => "late")]).then(async (result) => {
       if (result === "late" || !result) {
         runs.held(run.id);
         return warn(`worker host pane ${run.id.slice(0, 8)} did not finish its replay`);
@@ -116,6 +131,7 @@ export async function adoptWorkers({ client, runs, host, mailbox = async () => n
       // A quiet screen after a report is not an end: only the command's own end closes the pane.
       const finished = result.exitCode !== null || !result.running;
       if (!finished) return group(run).running.push(run);
+      await finish(run, mail);
       group(run).finished.push({ run, reported: result.reported, exitCode: result.exitCode });
       if (result.reported) group(run).close.push(run.id);
     });
@@ -128,7 +144,8 @@ export async function adoptWorkers({ client, runs, host, mailbox = async () => n
       const run = records.get(pane.id);
       records.delete(pane.id);
       // A pane with no record, or one its bot closed while the host was out of reach, belongs to nobody: it never becomes a row.
-      if (!run || !runs.has(run.id)) client.drop(pane.id);
+      if (!run) client.drop(pane.id);
+      else if (!runs.has(run.id)) taken.push(drop(run, mail));
       else if (names && !Object.hasOwn(names, run.botId)) {
         runs.held(run.id);
         strangers.push([run, pane]);
@@ -139,7 +156,7 @@ export async function adoptWorkers({ client, runs, host, mailbox = async () => n
     if (strangers.length) void wait(unknownBotMs).then(async () => {
       const [mail, names] = await Promise.all([Promise.resolve().then(mailbox).catch(() => null), Promise.resolve().then(botNames).catch(() => null)]);
       await Promise.all(strangers.map(([run, pane]) => {
-        if (!runs.has(run.id)) return client.drop(pane.id);
+        if (!runs.has(run.id)) return drop(run, mail);
         if (!names || Object.hasOwn(names, run.botId)) return take(run, pane, mail);
         client.drop(run.id);
         return runs.closed(run.id);
@@ -170,11 +187,11 @@ export async function adoptWorkers({ client, runs, host, mailbox = async () => n
     for (const run of records.values()) {
       if (ended.has(run.id)) {
         group(run).finished.push({ run, reported: run.state === "reported", exitCode: ended.get(run.id), gone: true });
-        runs.closed(run.id);
+        await closed(run);
         continue;
       }
       runs.released(run.id);
-      if (run.state !== "running") runs.closed(run.id);
+      if (run.state !== "running" || !runs.has(run.id)) await closed(run);
     }
     return report();
   }

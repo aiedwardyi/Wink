@@ -4,9 +4,9 @@ import { File, Paperclip } from "lucide-react";
 import { pickedMention, sectionPeers } from "../../shared/chat-mentions";
 import { request } from "@/lib/api-request";
 import { folderFilePath, projectFolder, screenRowDrop } from "@/lib/folder-row-drop";
-import { appendPastedText, attachmentImageUrl, fitsOneSend, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
+import { appendPastedText, attachmentImageUrl, fitsOneSend, sentAttachments, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
 import { reconnecting } from "@/state/waiting-sends";
-import { earlierPageCommands } from "@/lib/unsent";
+import { earlierPageCommands, holdPageSend, unconfirmedSends } from "@/lib/unsent";
 import { useI18n } from "@/lib/i18n";
 import { botDraftId, discardReplyDraft, failedComposerSends, forgetFailedComposerSend, getDraftAttachments, mentionPicks, replyDraft, restoredSendId, setDraft, setDraftAttachments, storedDraft } from "@/lib/drafts";
 import { useStore, type Bot } from "@/state/store";
@@ -16,7 +16,10 @@ import { quoteText } from "./ChatFrameActions";
 declare global {
   interface Document {
     winkSendModel?: Bot["modelSelection"];
+    winkSendAfter?: boolean;
     winkSending?: string;
+    winkSubmitting?: () => boolean;
+    winkMessageId?: string;
   }
 }
 
@@ -71,19 +74,33 @@ export function takeTypedLine(doc: Document, bot: Bot, send?: (text: string, dra
 }
 
 /** The first line of the message an unsent reply belongs to, as a quote above the reply. */
-function replyQuote(bot: Bot) {
-  const text = bot.messages.find(message => message.id === replyDraft(bot.threadId))?.text ?? "";
+function replyQuote(bot: Bot, replyToId = replyDraft(bot.threadId)) {
+  const text = bot.messages.find(message => message.id === replyToId)?.text ?? "";
   return quoteText(splitAttachedImages(text).display);
 }
 
+/** Messages that failed to send, each with its files. A tag still among the words is not a file. */
+function failedSends(bot: Bot) {
+  return failedComposerSends(botDraftId(bot.id, bot.threadId))
+    .filter(send => !send.returned && !send.savedPictures && send.threadId === bot.threadId && !arrived(bot, send.sendId))
+    .map(send => {
+      const words = send.requestText.includes("<pasted-text ") ? splitAttachedImages(send.requestText).display : send.text;
+      return {
+        id: send.id,
+        text: replyQuote(bot, send.replyToId ?? "") + words,
+        files: sentAttachments(send.requestText).filter(({ tags }) => !tags.some(tag => words.includes(tag))).map(({ attachment }) => attachment),
+      };
+    });
+}
+
 // Words that were typed or failed to send before this chat opened here move into
-// its empty box, which saves them from then on. A draft with attachments moves below.
+// its empty box, which saves them from then on. Anything with attachments moves below.
 function previousDraft(bot: Bot) {
   const { threadId } = bot;
   const id = botDraftId(bot.id, threadId);
   const typed = storedDraft(id);
-  if (getDraftAttachments(localStorage, id).length) return;
-  const unsent = failedComposerSends(id).filter(send => !send.returned && !send.savedPictures && send.threadId === threadId && !arrived(bot, send.sendId));
+  const unsent = failedSends(bot);
+  if (getDraftAttachments(localStorage, id).length || unsent.some(send => send.files.length)) return;
   const text = [...unsent.map(send => send.text), arrived(bot, restoredSendId(id)) ? "" : replyQuote(bot) + typed]
     .filter(part => part.trim()).join("\n\n");
   if (!text) return;
@@ -111,13 +128,14 @@ function unfolded(text: string, pastes: PasteAttachment[]) {
 }
 
 async function readPictures(items: ImageAttachment[], signal: AbortSignal) {
-  const pictures = new Map<string, ArrayBuffer>();
-  for (const item of items) {
-    const url = attachmentImageUrl(item.path);
+  const pictures = new Map<string, { data: ArrayBuffer; type: string }>();
+  for (const { path, mime } of items) {
+    const url = attachmentImageUrl(path);
     if (!url) continue;
     try {
       const response = await fetch(url, { signal });
-      if (response.ok) pictures.set(item.id, await response.arrayBuffer());
+      // A message that failed to send names only the path of its picture.
+      if (response.ok) pictures.set(path, { data: await response.arrayBuffer(), type: mime || response.headers.get("content-type") || "" });
     } catch { /* It goes along as a link. */ }
   }
   return pictures;
@@ -135,12 +153,17 @@ function previousAttachments(doc: Document, bot: Bot) {
 function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSignal) {
   const typed = storedDraft(id);
   const saved = getDraftAttachments(localStorage, id);
-  if (!saved.length || saved.some(item => item.kind === "upload") || mentionPicks(id) || arrived(bot, restoredSendId(id))) return;
+  const unsent = failedSends(bot);
+  const attached = [...unsent.flatMap(send => send.files), ...saved];
+  const landed = arrived(bot, restoredSendId(id));
+  if (!attached.length || saved.length && (saved.some(item => item.kind === "upload") || mentionPicks(id) || landed)) return;
 
-  const quote = replyQuote(bot);
-  const pastes = saved.filter(item => item.kind === "paste");
-  const images = saved.filter(item => item.kind === "image");
-  const files = saved.filter(item => item.kind === "image" || item.kind === "file");
+  const text = [...unsent.map(send => send.text), landed ? "" : replyQuote(bot) + unfolded(typed, saved.filter(item => item.kind === "paste"))]
+    .filter(part => part.trim()).join("\n\n");
+  const images = attached.filter(item => item.kind === "image");
+  const files = attached.filter(item => item.kind === "image" || item.kind === "file");
+  const stored = () => JSON.stringify([storedDraft(id), getDraftAttachments(localStorage, id), mentionPicks(id), failedSends(bot)]);
+  const before = stored();
   void readPictures(images, signal).then(pictures => {
     if (signal.aborted) return;
     const observer = new MutationObserver(move);
@@ -154,8 +177,7 @@ function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSigna
       if (!box?.editor || !view) return;
       observer.disconnect();
       // Another window can change this draft while its pictures are read.
-      if (!box.editor.isEmpty || storedDraft(id) !== typed || mentionPicks(id) ||
-        JSON.stringify(getDraftAttachments(localStorage, id)) !== JSON.stringify(saved)) return;
+      if (!box.editor.isEmpty || stored() !== before) return;
 
       // Closing the sending window can leave the page's original pictures
       // in the editor even though the caption went away on Enter.
@@ -165,13 +187,12 @@ function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSigna
 
       const clipboardData = new view.DataTransfer();
       for (const image of images) {
-        const data = pictures.get(image.id);
-        if (data) clipboardData.items.add(new view.File([data], image.name, { type: image.mime }));
+        const picture = pictures.get(image.path);
+        if (picture) clipboardData.items.add(new view.File([picture.data], image.name, { type: picture.type }));
       }
       const pasted = present || pictures.size > 0 &&
         !box.dispatchEvent(new view.ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData }));
-      const links = files.filter(item => item.kind !== "image" || !present && (!pasted || !pictures.has(item.id)));
-      const text = quote + unfolded(typed, pastes);
+      const links = files.filter(item => item.kind !== "image" || !present && (!pasted || !pictures.has(item.path)));
       const nodes: object[] = text ? [{ type: "text", text: links.length && !/\s$/.test(text) ? text + " " : text }] : [];
       for (const { name, path } of links) {
         const source = "[" + name.replace(/[\\[\]]/g, "\\$&") + "](" +
@@ -179,6 +200,7 @@ function moveAttachments(doc: Document, id: string, bot: Bot, signal: AbortSigna
         nodes.push(...mentionNodes(path, source));
       }
       if (nodes.length && !box.editor.commands.insertContentAt({ from: 1, to: 1 }, nodes)) return;
+      for (const send of unsent) forgetFailedComposerSend(id, send.id);
       setDraft(localStorage, id, "");
       discardReplyDraft(id, bot.threadId);
       setDraftAttachments(localStorage, id, []);
@@ -206,7 +228,34 @@ function mentionAtCursor(doc: Document) {
   if (query != null) return { ...input, query };
 }
 
-function controls(doc: Document, sendOffline: (event: Event, composing: boolean) => void) {
+// The editor can be busy before a picture has a command and after the PC
+// has accepted it. A later line belongs to the waiting composer in both cases.
+function submitting(doc: Document) {
+  return doc.winkSubmitting?.() || doc.querySelector(submit)?.getAttribute("aria-busy") === "true";
+}
+
+// The waiting composer replaces these controls. Keep watching the original
+// form until it finishes, even if attachment preparation fails before dispatch.
+function submissionFinished(doc: Document) {
+  return new Promise<void>(resolve => {
+    const observer = new MutationObserver(check);
+    function finish() {
+      observer.disconnect();
+      doc.removeEventListener("wink:submitted", check);
+      doc.defaultView?.removeEventListener("pagehide", finish);
+      resolve();
+    }
+    function check() {
+      if (!submitting(doc)) finish();
+    }
+    observer.observe(doc.querySelector("[data-chat-composer-form]") ?? doc.body,
+      { subtree: true, childList: true, attributeFilter: ["aria-busy"] });
+    doc.addEventListener("wink:submitted", check);
+    doc.defaultView?.addEventListener("pagehide", finish);
+  });
+}
+
+function controls(doc: Document, onSend: (event: Event, composing: boolean) => void) {
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
   // The Enter which commits a syllable can arrive just after compositionend.
@@ -229,7 +278,7 @@ function controls(doc: Document, sendOffline: (event: Event, composing: boolean)
   doc.addEventListener("keydown", event => {
     if (event.key === "Enter" && !event.shiftKey && !event.altKey && (event.target as Element).closest?.(editor) &&
         !doc.querySelector("[data-composer-command-drawer]")) {
-      sendOffline(event, composing || !!ended || event.isComposing || event.keyCode === 229 || event.repeat);
+      onSend(event, composing || !!ended || event.isComposing || event.keyCode === 229 || event.repeat);
     }
     if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
         !["Tab", "Enter"].includes(event.key) || !(event.target as Element).closest?.(editor)) return;
@@ -238,7 +287,7 @@ function controls(doc: Document, sendOffline: (event: Event, composing: boolean)
   doc.addEventListener("click", event => {
     const target = event.target as Element;
     if (target.closest?.(submit)) {
-      return sendOffline(event, composing);
+      return onSend(event, composing);
     }
     if (target.closest?.(picker)) return model(event);
     if (target.closest?.("[data-composer-mention-chip]")?.textContent?.includes("\u2063@")) {
@@ -278,12 +327,16 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
 
   const { state, dispatch } = useStore();
   const offline = reconnecting(state, bot.threadId);
-  const sendOffline = useEffectEvent((event: Event, composing: boolean) => {
-    const behind = earlierPageCommands(bot.id, bot.threadId);
-    if (!offline && !behind) {
+  const onSend = useEffectEvent((event: Event, composing: boolean) => {
+    const commands = earlierPageCommands(bot.id, bot.threadId);
+    const busy = submitting(doc);
+    if (!offline && !commands && !busy) {
       // Saving the pick and preparing attachments can both outlast the next pick. The page also
       // sends on an Enter that just ended a syllable, so no press may leave an older pick behind.
       doc.winkSendModel = bot.pendingModelSelection ?? bot.modelSelection;
+      // The page may already offer Steer while the PC still has our
+      // waiting line queued. Keep this Enter behind it until pickup.
+      doc.winkSendAfter = unconfirmedSends().some(({ send }) => send.threadId === bot.threadId && send.sending.queued);
       return;
     }
     event.stopImmediatePropagation();
@@ -291,24 +344,26 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
     event.preventDefault();
     takeTypedLine(doc, bot, (text, draftId) => {
       let saved = true;
-      dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, keep: { draftId, text, behind, onStorageFailure: () => { saved = false; } } });
+      const behind = commands ?? (busy ? holdPageSend(bot.id, bot.threadId, doc.winkMessageId, submissionFinished(doc)) : undefined);
+      dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text,
+        keep: { draftId, text, behind, onStorageFailure: () => { saved = false; } } });
       return saved;
     });
   });
-  useLayoutEffect(() => controls(doc, sendOffline), [doc]);
+  useLayoutEffect(() => controls(doc, onSend), [doc]);
   // When the previous send or the link is holding the editor, the next
   // click belongs to the waiting line. Leave Stop and the empty box alone.
   useLayoutEffect(() => {
     const form = doc.querySelector("[data-chat-composer-form]");
     if (!form) return;
     function check() {
-      if (!offline && !doc.winkSending) return;
+      if (!offline && !doc.winkSending && !submitting(doc)) return;
       const button = doc.querySelector<HTMLButtonElement>(submit);
       if (!button?.disabled || !doc.querySelector(editor)?.textContent?.trim()) return;
       button.disabled = false;
     }
     const observer = new MutationObserver(check);
-    observer.observe(form, { subtree: true, childList: true, characterData: true, attributeFilter: ["disabled"] });
+    observer.observe(form, { subtree: true, childList: true, characterData: true, attributeFilter: ["disabled", "aria-busy"] });
     check();
     return () => observer.disconnect();
   }, [doc, offline]);

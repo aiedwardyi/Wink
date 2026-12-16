@@ -195,17 +195,84 @@ test("a switch the engine refuses can be sent again, and is answered once", limi
   assert.ok(!chat.warnings.join("\n").includes(secret));
 });
 
-test("a send whose answer was lost is never sent twice", limits, async t => {
-  const chat = await openFixture(t);
-  await chat.follow("one");
-  ok(await chat.send("one", "first"));
-  await chat.idle("one");
-  ok(await chat.pick("one", "gpt-5.5"));
-  chat.wire.mode = "lose";
-  const line = { sendId: "lost" };
-  assert.equal((await chat.send("one", "unknown", line)).status, 502);
-  chat.wire.mode = undefined;
-  assert.equal((await chat.send("one", "unknown", line)).status, 502);
-  assert.equal(chat.wire.changed, 1);
-  assert.ok((await chat.starts()).filter(row => row.text === "unknown").length <= 1);
-});
+for (const mode of ["cut", "lose"]) {
+  const when = mode === "cut" ? "before" : "after";
+  test(`a steer survives a cut ${when} intake`, limits, async t => {
+    const chat = await openFixture(t);
+    const frames = await chat.follow("one");
+    ok(await chat.send("one", "hold"));
+    await chat.until(() => streamed(frames) === "reply ", "held reply");
+    const line = { sendId: "lost" };
+    chat.wire.mode = mode;
+    const first = await chat.send("one", "change", line);
+    assert.equal(chat.wire.changed, 1);
+    chat.wire.mode = undefined;
+    if (first.status === 200) {
+      assert.equal(mode, "lose");
+      await chat.idle("one");
+    } else assert.equal(first.status, 502);
+    ok(await chat.send("one", "change", line));
+    const bot = await chat.idle("one");
+    assert.deepEqual(texts(bot).filter(([role]) => role === "user"), [["user", "hold"], ["user", "change"]]);
+    assert.deepEqual((await chat.trace()).filter(row => row.method === "turn/steer").map(row => row.text), ["change"]);
+    assert.deepEqual((await chat.starts()).map(row => row.text), ["hold"]);
+  });
+
+  test(`a waiting send cut ${when} intake can retry after the reply finishes`, limits, async t => {
+    const chat = await openFixture(t);
+    const frames = await chat.follow("one");
+    ok(await chat.send("one", "wait finish"));
+    await chat.until(() => streamed(frames).includes("first half"), "held reply");
+    const line = { sendId: "lost", deliver: "after" };
+    chat.wire.mode = mode;
+    assert.equal((await chat.send("one", "second", line)).status, 502);
+    chat.wire.mode = undefined;
+    await chat.release("finish");
+    await chat.idle("one");
+    ok(await chat.send("one", "second", line));
+    assert.deepEqual(texts(await chat.idle("one")).slice(2), [["user", "second"], ["bot", "reply second"]]);
+    assert.deepEqual((await chat.starts()).map(row => row.text), ["wait finish", "second"]);
+  });
+
+  test(`a model change during a reply survives a cut ${when} intake`, limits, async t => {
+    const chat = await openFixture(t);
+    const frames = await chat.follow("one");
+    ok(await chat.send("one", "wait finish"));
+    await chat.until(() => streamed(frames).includes("first half"), "held reply");
+    ok(await chat.pick("one", "gpt-5.5"));
+    const line = { sendId: "lost", deliver: "after" };
+    chat.wire.mode = mode;
+    assert.equal((await chat.send("one", "second", line)).status, 502);
+    assert.equal(chat.wire.changed, 1);
+    chat.wire.mode = undefined;
+    assert.equal(ok(await chat.send("one", "second", line)).queued, true);
+    ok(await chat.send("one", "third", { deliver: "after" }));
+    await chat.release("finish");
+    assert.deepEqual(texts(await chat.idle("one")).slice(2), [["user", "second"], ["bot", "reply second"],
+      ["user", "third"], ["bot", "reply third"]]);
+    assert.deepEqual(await chat.starts(), [{ text: "wait finish", model: "gpt-5.4" },
+      { text: "second", model: "gpt-5.5" }, { text: "third", model: "gpt-5.5" }]);
+  });
+
+  for (const restart of [false, true]) {
+    test(`first send interrupted ${when} intake${restart ? " across restart" : ""}`, limits, async t => {
+      const chat = await openFixture(t);
+      await chat.follow("one");
+      const line = { sendId: "lost" };
+      chat.wire.mode = mode;
+      assert.equal((await chat.send("one", "first", line)).status, 502);
+      assert.equal(chat.wire.changed, 1);
+      chat.wire.mode = undefined;
+      if (restart && mode === "lose") await chat.until(() => chat.wire.completed, "first reply finished");
+      if (restart) {
+        await chat.restart();
+        await chat.follow("one");
+      }
+      ok(await chat.send("one", "first", line));
+      ok(await chat.send("one", "second", { deliver: "after" }));
+      assert.deepEqual(texts(await chat.idle("one")), [["user", "first"], ["bot", "reply first"],
+        ["user", "second"], ["bot", "reply second"]]);
+      assert.deepEqual((await chat.starts()).map(row => row.text), ["first", "second"]);
+    });
+  }
+}

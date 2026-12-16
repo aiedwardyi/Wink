@@ -84,6 +84,27 @@ afterEach(() => {
 });
 
 describe("nextOccurrence", () => {
+  it("lets older versions skip intervals and restores their original slots after an old save", async () => {
+    const h = harness(1_000_000);
+    const input = { name: "Check", prompt: "Check now", botId: "b", schedule: { type: "interval", minutes: 2 } } as const;
+    const active = h.manager.create(input);
+    const paused = h.manager.create({ ...input, enabled: false });
+    const file = h.options.file!;
+    const { version, routines, runs } = JSON.parse(readFileSync(file, "utf8"));
+    for (const routine of routines) {
+      expect(routine.schedule.type).toBe("once");
+      expect(routine.enabled).toBe(false);
+    }
+    writeFileSync(file, JSON.stringify({ version, routines, runs }));
+    h.setNow(1_130_000);
+    const restored = new RoutineManager(h.options);
+    expect(restored.listRoutines()).toEqual(h.manager.listRoutines());
+    await restored.tick();
+    expect(restored.listRuns()).toMatchObject([{ routineId: active.id, scheduledFor: 1_120_000 }]);
+    writeFileSync(file, JSON.stringify({ version, routines: [active, paused], runs }));
+    expect(new RoutineManager(h.options).listRoutines()).toEqual([active, paused]);
+  });
+
   it("keeps a one-minute interval on its original cadence across late ticks and restarts", async () => {
     const h = harness(1_000_000);
     const input = { name: "Check", prompt: "Check now", botId: "b", schedule: { type: "interval", minutes: 1 } } as const;
@@ -1295,5 +1316,44 @@ describe("routine server wiring", () => {
   it("ticks routines only after a drained room turn claims its bot", () => {
     expect(index).toContain("setTimeout(() => void routines?.tick(), 0);");
     expect(index).not.toMatch(/^\s*void routines\?\.tick\(\);\s*$/m);
+  });
+});
+
+describe("a routine made for a room guest", () => {
+  const input = { name: "Report", prompt: "Post the report", botId: "maus-1", schedule: { type: "interval", minutes: 5 } } as const;
+
+  it("waits while the guest it was made for is switched off and runs again once they are back on", async () => {
+    const h = harness();
+    let off = false;
+    Object.assign(h.options, { roomRequesters: () => ["guest-1"], switchedOff: (_threadId: string, people: readonly string[]) => off && people.includes("guest-1") });
+    const routine = h.manager.create(input, { threadId: "room-thread" });
+    off = true;
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+    expect(h.started).toEqual([]);
+    expect(h.manager.listRoutines()).toEqual([expect.objectContaining({ id: routine.id, enabled: true })]);
+    off = false;
+    await h.manager.tick();
+    expect(h.started).toEqual([expect.objectContaining({ botId: "maus-1", threadId: "room-thread" })]);
+  });
+
+  it("runs as before for a switched-on guest, for the host's own routine and for the host's Run now", async () => {
+    const h = harness();
+    const off = new Set<string>();
+    Object.assign(h.options, {
+      roomRequesters: (_botId: string, threadId: string) => (threadId === "guest-room" ? ["guest-1"] : []),
+      switchedOff: (_threadId: string, people: readonly string[]) => people.some((id) => off.has(id)),
+    });
+    const guest = h.manager.create(input, { threadId: "guest-room" });
+    h.manager.create({ ...input, name: "Mine" }, { threadId: "host-room" });
+    h.setNow(guest.nextRunAt!);
+    await h.manager.tick();
+    expect(h.started.map((run) => run.threadId).sort()).toEqual(["guest-room", "host-room"]);
+    const tapped = harness();
+    Object.assign(tapped.options, { roomRequesters: () => ["guest-1"], switchedOff: () => true });
+    const later = tapped.manager.create(input, { threadId: "guest-room" });
+    tapped.manager.runNow(later.id, { threadId: "guest-room" });
+    await tapped.manager.tick();
+    expect(tapped.started).toEqual([expect.objectContaining({ threadId: "guest-room" })]);
   });
 });

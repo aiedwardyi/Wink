@@ -1,7 +1,7 @@
 // Unsaved text of the files open in the pane, one draft per file, kept outside the editor so a closed or reopened tab
 // shares it. It lives only in this window: while any file has some, Reload, closing and quitting ask first.
 // A file's reads and saves take turns, so a read sent before a save never lands after it.
-import { useMemo, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { z } from "zod";
 
 import { fetchResponse, responseBody } from "./api-request";
@@ -46,12 +46,14 @@ interface Slot {
   turn: Promise<void>;
   waiting?: Promise<void>;
   state: FileState;
+  views: Set<() => void>;
   hears: Set<() => void>;
 }
 
 const savedSchema = z.object({ revision: z.string().min(1) });
 const theirsSchema = z.object({ text: z.string(), revision: z.string().min(1) });
 
+const reading: FileState = { kind: "reading", dirty: false, changed: false, mine: false, path: null, error: null };
 const slots = new Map<string, Slot>();
 let release: (() => void) | undefined;
 const listeners = new Set<() => void>();
@@ -86,11 +88,14 @@ export function withEnds(raw: string, text: string): string {
 function slot(src: string): Slot {
   let found = slots.get(src);
   if (!found) {
-    const state: FileState = { kind: "reading", dirty: false, changed: false, mine: false, path: null, error: null };
-    found = { src, draft: null, other: false, failed: false, path: null, error: null, turn: Promise.resolve(), state, hears: new Set() };
+    found = { src, draft: null, other: false, failed: false, path: null, error: null, turn: Promise.resolve(), state: reading, views: new Set(), hears: new Set() };
     slots.set(src, found);
   }
   return found;
+}
+
+function forget(s: Slot) {
+  if (!s.views.size && !s.hears.size && s.draft === null && slots.get(s.src) === s) slots.delete(s.src);
 }
 
 function publish(s: Slot) {
@@ -103,6 +108,8 @@ function publish(s: Slot) {
   const { error } = s;
   if (kind === state.kind && dirty === state.dirty && changed === state.changed && mine === state.mine && s.path === state.path && error === state.error) return;
   s.state = { kind, dirty, changed, mine, path: s.path, error };
+  if (state.dirty && !dirty) forget(s);
+  for (const view of s.views) view();
   for (const listener of listeners) listener();
 }
 
@@ -228,15 +235,15 @@ export function saveDraft(src: string): Promise<void> {
 
 /** The text the editor shows. */
 export function fileText(src: string): string {
-  const s = slot(src);
-  return s.draft ?? s.base?.text ?? "";
+  const s = slots.get(src);
+  return s?.draft ?? s?.base?.text ?? "";
 }
 
 /** Hears text the editor did not type itself. */
 export function watchFileText(src: string, hear: () => void): () => void {
-  const { hears } = slot(src);
-  hears.add(hear);
-  return () => { hears.delete(hear); };
+  const s = slot(src);
+  s.hears.add(hear);
+  return () => { s.hears.delete(hear); forget(s); };
 }
 
 export function editFile(src: string, text: string) {
@@ -276,13 +283,18 @@ export function keepMine(src: string) {
 }
 
 export function useFileState(src: string): FileState {
-  const state = () => slot(src).state;
-  return useSyncExternalStore(subscribe, state, state);
+  const watch = useCallback((view: () => void) => {
+    const s = slot(src);
+    s.views.add(view);
+    return () => { s.views.delete(view); forget(s); };
+  }, [src]);
+  const state = () => slots.get(src)?.state ?? reading;
+  return useSyncExternalStore(watch, state, state);
 }
 
 /** Which of these files hold text not saved yet. */
 export function useDirtyFiles(srcs: readonly string[]): ReadonlySet<string> {
-  const list = () => srcs.filter(src => slot(src).state.dirty).join("\n");
+  const list = () => srcs.filter(src => slots.get(src)?.state.dirty).join("\n");
   const dirty = useSyncExternalStore(subscribe, list, list);
   return useMemo(() => new Set(dirty ? dirty.split("\n") : []), [dirty]);
 }

@@ -5,6 +5,7 @@ import { createWorkerLaunch } from "../worker-launch.ts";
 import { createFixtureHome } from "../testing/test-home.ts";
 import { turnRegistry } from "../turn-registry.ts";
 import { rootForStart } from "../comms-root.ts";
+import type { Message } from "../store.ts";
 
 const chat = { id: "bot", threadId: "thread" };
 const model = { instanceId: "codex", model: "current" };
@@ -13,7 +14,7 @@ const start = { type: "turn.started", provider: "codex", threadId: "thread", tur
 const complete = { ...start, type: "turn.completed", ok: true, usage: { input: 17, output: 6 } } as const;
 const reply = { role: "bot", kind: "text", id: "answer", at: 1, text: "Done" } as const;
 
-it("grants search on typed messages and owner Auto turns, excluding peer and read-only turns", () => {
+it("grants search on typed messages, owner Auto turns and asks from a bot that had it, never to guests or read-only turns", () => {
   const excluded = new Set<string>();
   const grantSearch = vi.fn();
   const bot = { ...chat, autoApprove: false };
@@ -40,8 +41,11 @@ it("grants search on typed messages and owner Auto turns, excluding peer and rea
   check({ commsDepth: 1 }, false);
   expect(check({ guest: true }, false)).toBeUndefined();
   expect(check({ groupReply: true }, false)).toBeUndefined();
+  check({ commsDepth: 1, ownerChats: true }, true);
   check({ readOnly: true }, false);
   check({ webReader: true }, false);
+  check({ commsDepth: 1, ownerChats: true, webReader: true }, false);
+  check({ commsDepth: 1, ownerChats: true, readOnly: true }, false);
   excluded.add(chat.threadId);
   expect(check({}, false)).toBeUndefined();
 });
@@ -59,19 +63,21 @@ it.each([["claudeAgent", "claude"], ["grokAgent", "grok"], ["gemini", "antigravi
   },
 );
 
-function services() {
+function services(account = { id: "acct_second", of: "codex", generation: 1, home: "second" }) {
   const bot = { ...chat, name: "Bot", autoApprove: true, notifications: true, activeThreadId: chat.threadId };
   const deps = {
     replyStarted: vi.fn(), replySettled: vi.fn(), tool: vi.fn(),
     workerTurns: createWorkerTurns(),
-    store: { bot: () => bot, botByThread: () => undefined, messagesFor: () => [], taskByThread: () => ({}), setActivity: vi.fn(), patchBot: vi.fn(),
-      groupByThread: () => undefined, addTaskUsage: vi.fn() },
+    instance: (id: string) => id === account.id ? { instanceId: id, driverKind: account.of === "claude" ? "claudeAgent" : "codex", account } : null,
+    store: { bot: () => bot, botByThread: () => undefined, messagesFor: vi.fn(() => []), taskByThread: () => ({}), setActivity: vi.fn(), patchBot: vi.fn(),
+      rowMark: () => ({ after: 100_000 }), rowsSince: vi.fn((): Message[] => []),
+      activePath: vi.fn(() => []), markPaneNotesDelivered: vi.fn(), groupByThread: () => undefined, addTaskUsage: vi.fn() },
     routines: { checkCancelled: vi.fn(() => false), handleRuntimeEvent: vi.fn(), requestWaiting: vi.fn() },
-    limitWaits: { track: vi.fn(), bind: vi.fn(), cancel: vi.fn(), settled: vi.fn(), canDispatch: () => false },
+    limitWaits: { held: () => false, track: vi.fn(), bind: vi.fn(), cancel: vi.fn(), settled: vi.fn(), canDispatch: () => false },
     usageStats: { capturing: () => false, runtime: vi.fn() },
     usageBoard: { turnStarted: vi.fn(), turnSettled: vi.fn() },
     keepGoing: { turnStarted: vi.fn() },
-    clearUnattended: vi.fn(), markUnattended: vi.fn(), resumePaneWakes: vi.fn(), accountGeneration: () => 1,
+    clearUnattended: vi.fn(), markUnattended: vi.fn(), resumePaneWakes: vi.fn(),
     drain: vi.fn(), notify: vi.fn(),
   };
   return { ...deps, hooks: chatLifecycle(deps as unknown as Parameters<typeof chatLifecycle>[0]) };
@@ -84,6 +90,41 @@ it.each(["preparation", "pickup"])("checks a withdrawn wake before %s", stage =>
   const message = { id: "wake", text: "continue", at: 1 };
   expect(() => stage === "preparation" ? hooks.prepare(chat, source, model, message.text)
     : hooks.tasks.input(chat, source, message, false)).toThrow("withdrawn");
+});
+
+it("marks a failed reply unread without sending a completion notification", () => {
+  const { hooks, store, notify } = services();
+  const error = { role: "bot", kind: "activity", id: "failure", at: 2, tool: { ok: false, name: "error: The run failed." } } as const;
+  hooks.started(chat, "failed", {}, start, model);
+  hooks.settled(chat, "failed", false, {}, undefined, { ...complete, ok: false }, error);
+  expect(store.patchBot).toHaveBeenLastCalledWith(chat.id, { unread: true }, { soon: true });
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("marks a card alone unread using only rows added during this turn", () => {
+  const { hooks, store, notify } = services();
+  hooks.started(chat, "card", {}, start, model);
+  store.rowsSince.mockReturnValue([{ role: "bot", kind: "options", id: "card", at: 2,
+    card: { title: "Which?", subtitle: "", options: ["First", "Second"] } }]);
+  hooks.settled(chat, "card", true, {}, undefined, complete);
+  expect(store.patchBot).toHaveBeenLastCalledWith(chat.id, { unread: true }, { soon: true });
+  expect(store.rowsSince).toHaveBeenCalledExactlyOnceWith(chat.threadId, { after: 100_000 });
+  expect(store.messagesFor).not.toHaveBeenCalled();
+  expect(store.activePath).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it.each(["stopped", "interrupted", "cancelled", "quiet wake"])("leaves no unread dot when the turn ends (%s)", reason => {
+  const { hooks, store, notify } = services();
+  const quiet = reason === "quiet wake";
+  const source = quiet ? { keepGoingWake: true, cardContinuation: true } : {};
+  hooks.started(chat, "quiet", source, start, model);
+  store.rowsSince.mockReturnValue(quiet ? [{ ...reply, kind: "activity", tool: { name: "Reading", ok: true } }] : [reply]);
+  const answer: Message | undefined = quiet ? undefined : reason === "stopped" ? { ...reply, stopped: true } : reply;
+  const stopReason = reason === "interrupted" || reason === "cancelled" ? reason : undefined;
+  hooks.settled(chat, "quiet", quiet, source, answer, { ...complete, ok: quiet, stopReason });
+  expect(store.patchBot).not.toHaveBeenCalledWith(chat.id, { unread: true }, { soon: true });
+  expect(notify).not.toHaveBeenCalled();
 });
 
 it("retires the Resume card only when the continuation actually answered", () => {
@@ -102,6 +143,61 @@ it("credits the provider that accepted the message even when the model uses an e
   hooks.started(chat, "routed", {}, { ...start, providerInstanceId: "acct_second" }, model);
   expect(usageBoard.turnStarted).toHaveBeenCalledWith({ turnId: "routed", botId: "bot", accountId: "acct_second", generation: 1 });
   hooks.settled(chat, "routed", true, {}, reply, complete);
+});
+
+type Starts = { emit(frame: unknown): void; send(...args: unknown[]): Promise<unknown> };
+const { threadStarts } = await vi.importActual<{ threadStarts: (...args: unknown[]) => Starts }>("./starts.mjs");
+const { nativeFrame } = await vi.importActual<{ nativeFrame: (...args: unknown[]) => unknown }>("./screen-turns.mjs");
+
+it.each([
+  ["codex", "page", {}],
+  ["claude", "page", {}],
+  ["claude", "base", {}],
+  ["codex", "wake", { keepGoingWake: true, cardContinuation: true }],
+  ["claude", "report", { paneNoteWake: true, cardContinuation: true }],
+  ["codex", "alarm", { automationSource: "schedule" }],
+  ["claude", "peer", { commsDepth: 1 }],
+  ["codex", "phone", undefined],
+] as const)("keeps the %s login that took the %s reply when Main changes", async (of, origin, source) => {
+  const driver = of === "claude" ? "claudeAgent" : "codex";
+  const key = of === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+  const base = createFixtureHome("first-");
+  const second = { id: "acct_second", of, home: createFixtureHome("second-"), generation: 3 };
+  const { hooks, workerTurns, usageBoard } = services(second);
+  const starts = threadStarts(chat, hooks, { emit() {} });
+  const choice = { ...model, instanceId: driver };
+  const providerInstanceId = origin === "base" ? driver : second.id;
+  const run = { id: start.turnId, modelSelection: choice, providerInstanceId };
+  const page = origin === "page" || origin === "base";
+  const emit = (event: typeof start | typeof complete) => starts.emit(page
+    ? nativeFrame(chat.threadId, run, event, driver)
+    : { kind: "runtime", event: { ...event, provider: driver, providerInstanceId } });
+  const mainAccount = vi.fn(() => origin === "base" ? undefined : second);
+  const confirmedModel = vi.fn(() => true);
+  const available = vi.fn((_id: string) => true);
+  const launch = createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
+    bases: () => ({ [of]: { driver, environment: { [key]: base } } }), mainAccount, confirmedModel,
+    available, usage: async (_, account) => ({ line: account?.id }) });
+  if (page) emit(start);
+  else {
+    const session = { snapshot: () => ({ bots: [{ modelSelection: choice }] }), send() {
+      starts.emit({ kind: "bot", bot: { modelSelection: choice } });
+      emit(start);
+      return {};
+    } };
+    await starts.send(session, { sendId: start.turnId, text: "work" }, "phone", source);
+  }
+  try {
+    mainAccount.mockReturnValue(origin === "base" ? second : undefined);
+    const { id, generation, home } = origin === "base" ? { id: of, generation: 0, home: base } : second;
+    const plan = await launch({ botId: chat.id, command: of + " --model current task", environment: {} });
+    expect(plan).toMatchObject({ kind: "managed", account: { id, generation }, environment: { [key]: home }, line: id });
+    expect(confirmedModel).toHaveBeenCalledWith(id, "current");
+    expect(mainAccount).not.toHaveBeenCalled();
+    expect(usageBoard.turnStarted).toHaveBeenCalledWith(expect.objectContaining({ accountId: id, generation }));
+    available.mockImplementation(candidate => candidate !== id);
+    await expect(launch({ botId: chat.id, command: of + " task", environment: {} })).rejects.toThrow("Worker account is unavailable");
+  } finally { emit(complete); }
 });
 
 it.each(["full-access", "approval-required"])("carries the native %s mode to a helper until settlement", async mode => {
@@ -174,5 +270,5 @@ it("refuses cancelled routine and stale usage resumes before sending", () => {
   const { hooks, routines } = services();
   routines.checkCancelled.mockReturnValue(true);
   expect(() => hooks.prepare(chat, { automationSource: "manual", rootStart: { kind: "scheduled", fireKey: "cancelled" } }, model, "run")).toThrow(/cancelled/);
-  expect(() => hooks.prepare(chat, { limitWaitId: "stale", cardContinuation: true }, model, "resume")).toThrow(/cancelled/);
+  expect(() => hooks.tasks.checkResume(chat.id, "stale", model, "acct_second")).toThrow(/cancelled/);
 });

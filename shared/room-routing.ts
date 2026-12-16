@@ -31,7 +31,8 @@ export const HOST_LABELS = ["Host", "호스트"];
 export const EVERYONE_MENTION = { id: "__everyone__", name: "everyone" } as const;
 
 /** Only the typed words address anyone: not a pasted block or an attachment's name. */
-export const typedText = (text: string) => text.replace(/<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi, "");
+const nonTyped = /<pasted-text\b[^>]*>[\s\S]*?(?:<\/pasted-text>|$)|<attached-(?:file|image)\b[^>]*>/gi;
+export const typedText = (text: string) => text.replace(nonTyped, "");
 
 export type RoomRule = { kind: "everyone" } | { kind: "mentions" } | { kind: "member"; botId: string };
 export type RoomReplyTo = { from?: { botId: string }; author?: { kind: string; id: string; owner?: string } };
@@ -57,7 +58,17 @@ export function mentionsAnyone<T extends { name: string; hidden?: boolean; id?: 
   return found.everyone || found.bots.length > 0;
 }
 
-function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false) {
+export function roomWords(text: string, members: readonly { name: string; hidden?: boolean }[]): string {
+  const line = text.normalize("NFC");
+  let words = "", start = 0;
+  if (line.includes("@")) tags(line.replace(nonTyped, block => " ".repeat(block.length)), members, [], [], false, (at, length) => {
+    words += line.slice(start, at);
+    start = at + length;
+  });
+  return (words + line.slice(start)).trim().replace(/\s+/g, " ");
+}
+
+function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false, onTag?: (at: number, length: number) => void) {
   const picked = mentionIds ?? [];
   const candidate = (bot: T) => ({ bot, key: fold(bot.name.trim()), id: bot.id });
   const hidden = includeArchived ? peers.filter((p) => p.hidden && p.name.trim()) : [];
@@ -85,6 +96,7 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     const pickedLive = named[0]?.bot?.hidden && named.find((p) => !p.bot?.hidden && p.id && picked.includes(p.id));
     const first = pickedLive || named[0];
     if (!first) continue;
+    onTag?.(at, first.key.length + 1);
     // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake;
     // a picked person sorts ahead of a bot with the same name, so the tag stays theirs
     const chosen = named.filter((p) => p.key.length === first.key.length && p.id !== undefined && picked.includes(p.id));

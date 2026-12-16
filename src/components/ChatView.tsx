@@ -97,7 +97,8 @@ import { importOfferId } from "@/lib/import-links";
 import { focusComposerOnActivation, shouldFocusComposerOnTranscriptClick } from "@/lib/focus-composer";
 import { MemoryCleanSave } from "./MemoryTidyLine";
 import { MemorySaveRun } from "./MemorySaveChip";
-import { PeerMessageBody, SentItem, SentMessage, commLabel, savedExchanges } from "./PeerMessage";
+import { PeerMessageBody, SentItem, SentMessage, commLabel } from "./PeerMessage";
+import { peerRow, savedExchanges } from "../../shared/peer-message";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
@@ -846,7 +847,7 @@ const MessagesList = memo(function MessagesList({
             case "activity": {
               if (exchanges) {
                 if (exchanges.joined.has(m) || m.comm?.peer === "from") return null;
-                if (m.comm?.peer === "message" && m.text?.trim()) {
+                if (peerRow(m)) {
                   return <SentMessage threadId={bot.threadId} message={m} reply={exchanges.replies.get(m)} onMessageMenu={onMessageMenu} />;
                 }
               }

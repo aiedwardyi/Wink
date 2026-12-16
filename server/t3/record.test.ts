@@ -14,6 +14,7 @@ import { Store, type Message } from "../store.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import { createThreadRoutes } from "../thread-routes.ts";
 import { chatFolder, history, recoverChatRecords } from "./history.ts";
+import { remoteContext, withEarlierPlans } from "./record.ts";
 
 const selection = () => ({ instanceId: "codex", model: "test" });
 const sessions = new Set<{ close(): void }>();
@@ -36,6 +37,17 @@ function fixture() {
 }
 const row = (id: string, role: Message["role"], parentId: string | null = null): Message =>
   ({ id, role, parentId, at: Date.now(), kind: "text", text: "orchard " + id });
+
+it("tells the bot what was said while it was busy, once", () => {
+  const typed: Message = { ...row("typed", "user"), text: "yes do it", quick: { state: "asked" } };
+  const fast: Message = { ...row("fast", "bot"), text: "Starting now.", quick: { state: "answer", askId: "typed" } };
+  const queued: Message = { ...row("queued", "user"), text: "later", queueId: "q1", quick: { state: "handoff" } };
+  const rows = [{ ...row("offer", "bot"), text: "The plan: ship tonight." }, typed, fast, queued, { ...row("line", "user"), text: "later" }];
+  const context = remoteContext(rows, () => false);
+  expect(context).toContain('{"author":"user","text":"yes do it"}\n{"author":"bot, fast reply","text":"Starting now."}');
+  expect(context.split('"later"')).toHaveLength(2);
+  expect(withEarlierPlans(rows, "")).toContain('{"role":"user","text":"yes do it"}');
+});
 
 afterEach(() => {
   for (const session of sessions) close(session);
@@ -98,6 +110,35 @@ it("1 replays an interrupted write once, then leaves a later legacy head alone",
   next.appendMessage(thread, { role: "user", kind: "text", text: "later" });
   await open(next, thread).recover(() => next.activePath(thread));
   expect(next.activePath(thread).map(m => m.text)).toEqual(["orchard saved", "later"]);
+});
+
+it.each(["pending", "backfill"])("saves a %s reply without replacing the newer conversation on either open", async source => {
+  const { store, chat, thread } = fixture();
+  const prompt = store.appendMessage(thread, row("prompt", "user"));
+  const reply = row("reply", "bot", prompt.id);
+  if (source === "pending") {
+    await chat.recover();
+    store.setSyncWriter(() => { throw new Error("interrupted"); });
+    expect(() => chat.record({ kind: "message", message: reply })).toThrow("interrupted");
+  } else {
+    const isolated = history(chatFolder(DATA_DIR, thread));
+    isolated.record({ kind: "message", message: reply });
+    isolated.close();
+  }
+  close(chat);
+  db.closeMessageDb();
+  const legacy = new Store(selection);
+  legacy.appendMessage(thread, { role: "user", kind: "text", text: "later" });
+  legacy.appendMessage(thread, { role: "bot", kind: "text", text: "latest" });
+  for (let i = 0; i < 2; i++) {
+    db.closeMessageDb();
+    const next = new Store(selection);
+    await recoverChatRecords(DATA_DIR, { store: next });
+    const reopened = open(next, thread);
+    expect((await reopened.recover()).map(m => m.text)).toEqual([prompt.text, "later", "latest"]);
+    expect(db.readMessage(thread, reply.id)).toEqual(reply);
+    close(reopened);
+  }
 });
 
 it("1 keeps a newer edit after a crash between the shared commit and its acknowledgement", async () => {

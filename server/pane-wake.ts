@@ -18,7 +18,7 @@ export interface PaneWakeDeps {
   /** A burst was dropped because the bot closed all its panes. */
   skipped?(botId: string, threadId: string): void;
   /** Starts with the admission's own root and reservation, never a re-read. */
-  wake(botId: string, threadId: string, admission: WakeAdmission): void;
+  wake(botId: string, threadId: string, admission: WakeAdmission): void | Promise<unknown>;
   admit?(botId: string, threadId: string): WakeAdmission | null;
 }
 
@@ -108,12 +108,12 @@ interface Pending {
   /** A note with no known pane joined: always wake. */
   unknownPane: boolean;
   notes: number;
-  checking: boolean;
 }
 
 /** One teacher turn per burst of pane notes, only once the bot is idle. */
 export class PaneWakeScheduler {
   private readonly pending = new Map<string, Pending>();
+  private readonly firing = new Map<string, { resume?: () => void }>();
   private readonly deps: PaneWakeDeps;
 
   constructor(deps: PaneWakeDeps) {
@@ -123,7 +123,7 @@ export class PaneWakeScheduler {
   noteArrived(botId: string, threadId: string, paneId?: string): void {
     if (!this.deps.enabled(botId, threadId) || this.deps.paused?.(botId)) return;
     const key = `${botId}\0${threadId}`;
-    const entry = this.pending.get(key) ?? { botId, threadId, timer: null, panes: new Set(), unknownPane: false, notes: 0, checking: false };
+    const entry = this.pending.get(key) ?? { botId, threadId, timer: null, panes: new Set(), unknownPane: false, notes: 0 };
     if (paneId) entry.panes.add(paneId);
     else entry.unknownPane = true;
     entry.notes++;
@@ -131,9 +131,27 @@ export class PaneWakeScheduler {
     this.arm(key, entry);
   }
 
+  /** A ready peer yields through the pane check and asynchronous start.
+   * Re-enter the queue even if the wake was dropped or finished during dispatch. */
+  beforePeer(botId: string, threadId: string, resume: () => void): boolean {
+    const key = `${botId}\0${threadId}`;
+    const entry = this.pending.get(key);
+    if (!entry && !this.firing.has(key)) return false;
+    // The caller already ruled out active turns. A usage hold only blocks wakes.
+    if (this.deps.busy(botId, threadId)) return false;
+    if (entry) this.fire(key, entry);
+    const flight = this.firing.get(key);
+    if (!flight) return false;
+    flight.resume = resume;
+    return true;
+  }
+
   /** Any turn settled: retry every burst that found its bot busy. */
-  settled(): void {
-    for (const [key, entry] of this.pending) this.arm(key, entry);
+  settled(freedBot?: string): void {
+    for (const [key, entry] of this.pending) {
+      if (entry.botId === freedBot && !this.deps.busy(entry.botId, entry.threadId)) this.fire(key, entry);
+      else this.arm(key, entry);
+    }
   }
 
   forgetBot(botId: string): void {
@@ -151,33 +169,38 @@ export class PaneWakeScheduler {
   }
 
   private fire(key: string, entry: Pending): void {
+    if (entry.timer) clearTimeout(entry.timer);
     entry.timer = null;
-    // the check in flight re-arms if it needs to
-    if (entry.checking) return;
+    if (this.firing.has(key)) return;
     const { botId, threadId } = entry;
     if (this.deps.busy(botId, threadId)) return;
     if (!this.deps.enabled(botId, threadId) || this.deps.paused?.(botId) || !this.deps.hasNotes(threadId)) {
       this.pending.delete(key);
       return;
     }
-    if (!entry.unknownPane && entry.panes.size > 0 && this.deps.closedByBot) {
-      void this.check(key, entry, this.deps.closedByBot);
-      return;
-    }
-    this.pending.delete(key);
-    this.wake(entry);
+    const flight: { resume?: () => void } = {};
+    this.firing.set(key, flight);
+    void this.dispatch(key, entry).finally(() => {
+      this.firing.delete(key);
+      const next = this.pending.get(key);
+      if (next && next !== entry) this.arm(key, next);
+      flight.resume?.();
+    });
   }
 
   /** Drops a burst whose panes the bot closed itself; any doubt wakes. */
-  private async check(key: string, entry: Pending, closedByBot: NonNullable<PaneWakeDeps["closedByBot"]>): Promise<void> {
+  private async dispatch(key: string, entry: Pending): Promise<void> {
     const { botId, threadId } = entry;
+    if (entry.unknownPane || !this.deps.closedByBot) {
+      this.pending.delete(key);
+      await this.wake(entry);
+      return;
+    }
     const notes = entry.notes;
-    entry.checking = true;
     let closed = false;
     try {
-      closed = await closedByBot(botId, [...entry.panes]);
+      closed = await this.deps.closedByBot(botId, [...entry.panes]);
     } catch {}
-    entry.checking = false;
     if (this.pending.get(key) !== entry) return;
     if (entry.notes !== notes) return this.arm(key, entry);
     if (entry.timer) clearTimeout(entry.timer);
@@ -186,12 +209,12 @@ export class PaneWakeScheduler {
     this.pending.delete(key);
     if (!this.deps.enabled(botId, threadId) || this.deps.paused?.(botId) || !this.deps.hasNotes(threadId)) return;
     if (closed) return this.deps.skipped?.(botId, threadId);
-    this.wake(entry);
+    await this.wake(entry);
   }
 
-  private wake(entry: Pending): void {
+  private wake(entry: Pending) {
     const { botId, threadId } = entry;
     const admission = this.deps.admit ? this.deps.admit(botId, threadId) : { rootId: null, reservation: null };
-    if (admission) this.deps.wake(botId, threadId, admission);
+    if (admission) return this.deps.wake(botId, threadId, admission);
   }
 }

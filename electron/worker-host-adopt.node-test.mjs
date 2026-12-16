@@ -339,6 +339,33 @@ test("a held pane whose record was closed while the bot list loaded is dropped, 
   }
 });
 
+test("a close while the worker host is unreachable waits for confirmation before ending the group job", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-worker-adopt-"));
+  t.after(() => remove(root));
+  const id = "11111111-aaaa-4bbb-8ccc-000000000001";
+  const file = path.join(root, "pane-runs.json");
+  fs.writeFileSync(file, JSON.stringify([{ id, botId: "bot", state: "running", kept: true, helperRun: id }]));
+  const runs = createPaneRuns(file);
+  const events = [];
+  t.mock.method(globalThis, "fetch", async (_url, { body }) => {
+    events.push(JSON.parse(body).event);
+    return new Response();
+  });
+  let retry, confirm;
+  const client = { left: () => retry ? "kept" : "unknown", state: () => ({}), prewarm: async () => true,
+    panes: async () => [{ id }], drop: () => new Promise(resolve => { confirm = resolve; }) };
+  const done = adoptWorkers({ client, runs, mailbox: async () => ({ url: "http://fixture", token: "fixture" }),
+    wait: () => new Promise(resolve => { retry = resolve; }) });
+  await until(() => retry, 5000);
+  runs.closed(id);
+  retry();
+  await until(() => confirm, 5000);
+  assert.deepEqual(events, []);
+  confirm(true);
+  await done;
+  assert.deepEqual(events, ["failed"]);
+});
+
 test("a host the app cannot reach blocks both adoption and restart until it is gone", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wink-worker-adopt-"));
   try {

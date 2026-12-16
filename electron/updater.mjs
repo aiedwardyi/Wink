@@ -56,6 +56,7 @@ export function keepDownloadedUpdate() {
 
 export function applyPendingUpdateInstall() {
   if (!autoUpdater) throw new Error("updater unavailable");
+  updaterCoordinator?.watchInstall();
   return callQuitAndInstall(autoUpdater);
 }
 
