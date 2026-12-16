@@ -1,25 +1,79 @@
 import { randomUUID } from "node:crypto";
 import { setImmediate as yieldToServer } from "node:timers/promises";
+import { transcriptCard } from "../../shared/chat-cards.ts";
+import { visibleText } from "../../shared/chat-text.ts";
 import { savedLinks } from "./screen-rows.mjs";
 import { savedMessage } from "./screen-media.ts";
-import { pictureMarkdown } from "./screen-talk.mjs";
+import { messageText, pictureMarkdown } from "./screen-talk.mjs";
 import { nativeMessageId } from "./screen-turns.mjs";
 
 const fold = text => text.toLowerCase().replace(/\s+/g, " ").replace(/[’‘]/g, "'").replace(/[“”]/g, '"').replace(/ς/g, "σ");
 const wrap = (index, count) => (index % count + count) % count;
 
+function occurrences(text, query) {
+  text = fold(text);
+  let hits = 0;
+  for (let at = text.indexOf(query); at >= 0; at = text.indexOf(query, at + query.length)) hits++;
+  return hits;
+}
+
+function windowAround(entries, index) {
+  return entries.length <= 17 ? entries :
+    Array.from({ length: 17 }, (_, i) => entries[wrap(index + i - 8, entries.length)]);
+}
+
+// The engine searches its private input. When that changes a match, count
+// what the page actually received, retaining the real jump targets.
+function findMessages(items, questions, input, query) {
+  if (!items) return;
+  // Most searches need no adjustment. Only examine private references first.
+  const message = item => item.messageId && (item.type === "user_message" || item.type === "assistant_message");
+  let changed = false;
+  for (const item of items()) {
+    if (!message(item) || !item.text?.includes("[wink:")) continue;
+    if (occurrences(messageText(item, questions), query) !== occurrences(item.text, query)) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return;
+  const rows = [];
+  for (const item of items()) {
+    if (!message(item)) continue;
+    const count = occurrences(messageText(item, questions), query);
+    if (count) rows.push({ item, count });
+  }
+  const entries = [];
+  let total = 0, start = 0;
+  for (const { item, count } of rows.sort((a, b) => a.item.ordinal - b.item.ordinal)) {
+    const entryId = item.messageId;
+    if (entryId === input.start?.entryId) start = total + Math.min(input.start.occurrence, count - 1);
+    entries.push({ entryId, runId: item.runId, startIndex: total, count });
+    total += count;
+  }
+  return result => {
+    const active = !total ? 0 : input.index == null ? wrap(start + (input.offset ?? 0), total) : Math.min(input.index, total - 1);
+    const index = entries.findIndex(entry => active < entry.startIndex + entry.count);
+    const hit = entries[index];
+    result.totalMatches = total;
+    result.activeIndex = active;
+    result.match = hit ? { entryId: hit.entryId, runId: hit.runId, occurrence: active - hit.startIndex } : null;
+    result.navigation = windowAround(entries, index);
+  };
+}
+
+function savedBody(row) {
+  const text = visibleText(row.text ?? "");
+  return row.role === "user" ? savedMessage(text) : { text, attachments: [] };
+}
+
 // The engine returns at most 17 entries. Use the active path to ask for
 // the right window, then use the engine's actual counts at the visible anchors.
-function findSaved(rows, input, threadId, saved) {
-  if (typeof input.query !== "string" || input.query.length > 200) return;
-  const query = fold(input.query.trim());
-  if (!query) return;
+function findSaved(rows, input, threadId, saved, query) {
   const entries = [], anchors = new Map();
   let count = 0, local = 0, start;
   for (const row of rows) {
-    const text = fold(row.role === "user" ? savedMessage(row.text).text : (row.text ?? ""));
-    let hits = 0;
-    for (let at = text.indexOf(query); at >= 0; at = text.indexOf(query, at + query.length)) hits++;
+    const hits = occurrences(savedBody(row).text, query);
     if (!saved.has(row.id)) {
       anchors.set(row.id, entries.length);
       local += hits;
@@ -83,19 +137,19 @@ function findSaved(rows, input, threadId, saved) {
     result.activeIndex = activeIndex;
     result.match = { entryId, runId, occurrence: activeIndex - startIndex };
     // The page accepts up to 17 adjacent entries and asks again when it leaves that window.
-    result.navigation = navigation.length <= 17 ? navigation :
-      Array.from({ length: 17 }, (_, i) => navigation[wrap(at + i - 8, navigation.length)]);
+    result.navigation = windowAround(navigation, at);
   };
 }
 
 export function visibleEntry(row) {
+  if (row.kind !== "text" && row.kind !== "screen") return transcriptCard(row);
   return row.kind === "screen" ? row.shown === true && row.role === "bot" && !!pictureMarkdown(row.image, row.text)
-    : row.kind === "text" && !!row.text && !row.summarized && !row.quick && !row.roomEcho &&
+    : row.kind === "text" && !!row.text && !!visibleText(row.text) && !row.summarized && !row.quick && !row.roomEcho &&
       (row.role === "bot" || row.role === "user");
 }
 
 // Only opaque cursors from this screen can page back through the shared store.
-export function screenHistory(threadId, rows, path = rows, older, linkOlder, liveItems) {
+export function screenHistory(threadId, rows, path = rows, older, linkOlder, liveItems, linkCard) {
   // A synced reply belongs after the preceding local message on the active
   // branch. Clocks on two PCs need not agree. Keep the original prefix paged.
   const saved = new Set(rows.map(row => row.id));
@@ -109,7 +163,9 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
       if (!visibleEntry(row)) continue;
       // A picture the new chat already shows is a live row. Weaving it again would show it twice.
       if (row.kind === "screen" && !saved.has(row.id)) continue;
-      searchable.push(row);
+      // A local receipt has no engine item. Keep it on the same path as a synced one.
+      if (row.kind !== "text" && row.kind !== "screen") saved.add(row.id);
+      else searchable.push(row);
       if (!saved.has(row.id)) {
         // Resume and other server sends use independent UUIDs. Keep their
         // following imports at the end until the next screen turn anchors them.
@@ -128,7 +184,7 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
       }
     }
   }
-  if (saved.size) indexRows();
+  if (saved.size || path.some(transcriptCard)) indexRows();
   // Keep cursors relative to the newest saved entry. Fetching an older page or
   // searching must not move an outstanding cursor, even on another device.
   const endPosition = older?.end;
@@ -189,7 +245,11 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
           type: "dynamic_tool", toolName: "mcp__t3-code__send_to_user", output: { sentMessage } };
         return { position, visibility: "local", sourceThreadId: threadId, sourceItemId: id, item };
       }
-      const common = { threadId, runId, nodeId: null, ...(user ? savedMessage(row.text) : { text: row.text, attachments: [] }), updatedAt: at };
+      // Give the page a measurable message with its own id and ordinal. The
+      // app draws the card in this row, including on previously unloaded pages.
+      const card = row.kind !== "text";
+      if (card) linkCard?.(row);
+      const common = { threadId, runId, nodeId: null, ...(card ? { text: "\u200b", attachments: [] } : savedBody(row)), updatedAt: at };
       const by = user ? { createdBy: "user", creationSource: "web" } : { createdBy: "agent", creationSource: "provider" };
       messages.push({ ...common, ...by, id, createdAt: at, streaming: false, role: user ? "user" : "assistant" });
       const item = { ...common, id, messageId: id, ordinal: position, status: "completed", title: null,
@@ -271,10 +331,19 @@ export function screenHistory(threadId, rows, path = rows, older, linkOlder, liv
       return end < 0 ? [] : path.slice(0, end).filter(row => row.call)
         .map(({ id, role, kind, text, at, call }) => ({ id, role, kind, text, at, call }));
     },
-    find(input) {
+    find(input, questions) {
+      if (typeof input.query !== "string" || input.query.length > 200) return;
+      const query = fold(input.query.trim());
+      if (!query) return;
       if (tail.length) indexRows();
-      if (older) return warm().then(() => this.find(input));
-      if (searchable.length) return findSaved(past.length ? past.toReversed().concat(searchable) : searchable, input, threadId, saved);
+      if (older) return warm().then(() => this.find(input, questions));
+      const merge = searchable.length ? findSaved(past.length ? past.toReversed().concat(searchable) : searchable, input, threadId, saved, query) : undefined;
+      const correct = findMessages(liveItems, questions, input, query);
+      if (!correct) return merge;
+      return result => {
+        correct(result);
+        merge?.(result);
+      };
     },
     // Imported messages have no engine event sequence. A replay alone misses them.
     requests(frames) {

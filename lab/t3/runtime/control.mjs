@@ -46,17 +46,9 @@ export async function withCommands(socket, use) {
     if (type !== "queued-run.cancel" && type !== "run.interrupt") throw new Error("Invalid Stop command");
     return dispatch({ type, commandId: randomUUID(), threadId, runId, ...(type === "run.interrupt" && { holdQueue: true }) });
   }
-  // Adapted from T3 Code v0.1.16, operations/commands.ts (../T3-LICENSE).
-  function branch(sourceThreadId, targetThreadId, runId, merge) {
-    return dispatch({
-      type: merge ? "thread.merge_back" : "thread.fork",
-      commandId: randomUUID(), createdBy: "user", creationSource: "web",
-      sourceThreadId, targetThreadId, sourcePoint: { type: "run", runId },
-    });
-  }
   try {
     await ready.promise;
-    return await use(command, dispatch, branch);
+    return await use(command, dispatch);
   } finally {
     abort.removeEventListener("abort", fail);
     socket.close();

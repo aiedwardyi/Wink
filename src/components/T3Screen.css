@@ -23,6 +23,19 @@ html, html body, html.dark body {
   font-family: var(--font-sans);
 }
 
+[data-wink-card-row] > :not([data-wink-card]) { display: none !important; }
+[data-wink-card] {
+  --color-app: var(--background);
+  --color-accent: var(--primary);
+  --color-accent-ink: var(--primary-foreground);
+  --color-danger: var(--error);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  width: 100%;
+  min-width: 0;
+  text-align: start;
+}
+
 ::highlight(wink-typing) {
   color: transparent;
   text-shadow: none;

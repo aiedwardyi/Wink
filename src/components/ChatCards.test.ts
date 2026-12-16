@@ -1,15 +1,16 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, Fragment } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { Bot, Message } from "@/state/store";
-import { postedCard } from "../../shared/chat-cards";
+import { postedCard, transcriptCard } from "../../shared/chat-cards";
+import { ChatFrameCards } from "./ChatFrameCards";
 import { ChatCards } from "./ChatCards";
 
 const dispatch = vi.hoisted(() => vi.fn());
-const useStore = vi.hoisted(() => vi.fn(() => ({ state: { instances: [{ snapshot: { account: "plan-owner" } }] } })));
+const useStore = vi.hoisted(() => vi.fn(() => ({ dispatch, state: { routineRuns: [], instances: [{ snapshot: { account: "plan-owner" } }] } })));
 vi.mock("@/state/store", async importOriginal => ({
-  ...await importOriginal<typeof import("@/state/store")>(), useStoreDispatch: () => dispatch, useStore,
+  ...await importOriginal<typeof import("@/state/store")>(), useStoreDispatch: () => dispatch, useOptionalStoreDispatch: () => dispatch, useStore,
 }));
 afterEach(() => { dispatch.mockReset(); useStore.mockClear(); vi.unstubAllGlobals(); });
 
@@ -38,12 +39,20 @@ function render(...rows: Message[]) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
   const root = createRoot(host);
-  onTestFinished(() => act(() => root.unmount()));
-  const show = (...messages: Message[]) => act(() => root.render(createElement(ChatCards, { bot: { ...bot, messages } })));
+  const frame = document.body.appendChild(document.createElement("iframe"));
+  const doc = frame.contentDocument!;
+  onTestFinished(() => { act(() => root.unmount()); frame.remove(); });
+  const show = (...messages: Message[]) => act(() => {
+    const current = { ...bot, messages };
+    doc.winkRows = new Map(messages.filter(transcriptCard).map(card => ["saved-" + card.id, { card }]));
+    doc.body.innerHTML = [...doc.winkRows.keys()].map(id => `<div data-message-role="assistant" data-message-id="${id}"></div>`).join("");
+    root.render(createElement(Fragment, null, createElement(ChatCards, { bot: current }),
+      createElement(ChatFrameCards, { bot: current, doc, threadId: bot.threadId, key: messages.map(row => row.id).join() + doc.winkRows.size })));
+  });
   show(...rows);
   const choices = () => [...host.querySelectorAll<HTMLButtonElement>("[data-pending-approval] button")];
   const button = (label: string) => choices().find(b => b.textContent === label)!;
-  return { host, show, choices, button };
+  return { host, chat: doc.body, show, choices, button };
 }
 
 it("leaves a shown picture out of the strip and keeps a connector", () => {
@@ -59,42 +68,45 @@ it("leaves a shown picture out of the strip and keeps a connector", () => {
   expect(host.textContent).toContain("Gmail");
 });
 
-it("says why Agentic Mode stands still until someone writes again", () => {
+it("keeps each Agentic Mode line in the chat after the next reply", () => {
   const line = (id: string, name: string): Message => ({ id, at: 2, role: "bot", kind: "activity", tool: { name: "error: " + name, ok: false } });
   const asked: Message = { id: "asked", role: "user", kind: "text", text: "Go on", at: 1 };
   const paused = line("paused", "Agentic Mode paused: two tries made no progress");
   const waiting = line("waiting", "Agentic Mode is waiting: Which repo?");
   const failed = line("failed", "spawn failed");
   expect([paused, waiting, failed].map(postedCard)).toEqual([true, true, false]);
-  const { host, show } = render(asked, paused, waiting, failed);
-  const strip = () => host.querySelector("[data-chat-cards]")?.textContent;
-  expect(strip()).toBe("Agentic Mode is waiting: Which repo?");
-  show(asked, paused, failed);
-  expect(strip()).toBe("Agentic Mode paused: two tries made no progress");
+  const { host, chat, show } = render(asked, paused, waiting, failed);
+  expect(host.querySelector("[data-chat-cards]")).toBeNull();
+  expect(chat.textContent).toContain("Agentic Mode is waiting: Which repo?");
+  expect(chat.textContent).toContain("Agentic Mode paused: two tries made no progress");
   show(asked, paused, waiting, { ...asked, id: "answer", role: "bot" });
-  expect(strip()).toBeUndefined();
-  // An empty chat shows it on its start screen.
-  show(paused);
-  expect(strip()).toBeUndefined();
+  expect(chat.querySelectorAll("[data-wink-card]")).toHaveLength(2);
 });
 
-it("shows a limit after the last message, without the account name, until someone writes again", () => {
+it("keeps the limit in the chat without the account name and only retries the latest failure", () => {
   const asked: Message = { id: "asked", role: "user", kind: "text", text: "Go on", at: 1 };
   const limit: Message = { id: "limit", at: 2, role: "bot", kind: "activity",
     tool: { name: "error: You've hit your session limit for plan-owner", ok: false, usageLimit: { resetsAt: null } } };
-  const { host, show } = render(asked);
+  const { host, chat, show } = render(asked);
   // A chat without a limit must not redraw with every change elsewhere in the app.
   expect(useStore).not.toHaveBeenCalled();
   show(asked, limit);
-  expect(host.textContent).toContain("session limit");
-  expect(host.textContent).not.toContain("plan-owner");
+  expect(host.querySelector("[data-chat-cards]")).toBeNull();
+  expect(chat.textContent).toContain("session limit");
+  expect(chat.textContent).not.toContain("plan-owner");
+  const click = (selector: string) => act(() => chat.querySelector<HTMLButtonElement>(selector)!.click());
+  click("[data-all-usage]");
+  expect(dispatch).toHaveBeenLastCalledWith({ type: "toggleAppSettings", open: true, section: "usage" });
+  click("button:not([data-all-usage])");
+  expect(dispatch).toHaveBeenLastCalledWith({ type: "editMessage", botId: bot.id, messageId: asked.id, text: asked.text });
   show(asked, limit, { ...asked, id: "next", at: 3 });
-  expect(host.textContent).not.toContain("session limit");
+  expect(chat.textContent).toContain("session limit");
+  expect(chat.querySelectorAll("button")).toHaveLength(1);
 });
 
 it.each(["schedule_routine", "manage_routine"])("answers %s once and uses the server's settled line", tool => {
   const row = approval(tool);
-  const { host, show, choices, button } = render(row);
+  const { host, chat, show, choices, button } = render(row);
   expect(choices().map(b => b.textContent)).toEqual(["Cancel", "Confirm"]);
   expect(host.textContent?.match(/Read updates/g)).toHaveLength(1);
   const confirm = button("Confirm");
@@ -104,12 +116,13 @@ it.each(["schedule_routine", "manage_routine"])("answers %s once and uses the se
   }));
   show({ ...row, card: { ...row.card!, answered: "allow" } });
   expect(choices()).toHaveLength(0);
-  expect(host.textContent).toContain(tool === "schedule_routine" ? "Routine scheduled" : "Routine updated");
+  expect(host.querySelector("[data-chat-cards]")).toBeNull();
+  expect(chat.textContent).toContain(tool === "schedule_routine" ? "Routine scheduled" : "Routine updated");
 });
 
 it.each(["allow", "deny"])("uses the %s decision from another PC even if this window just tapped", answered => {
   const row = approval("schedule_routine");
-  const { show, host, choices, button } = render(row);
+  const { show, chat, choices, button } = render(row);
   expect(button("Cancel")).toBeTruthy();
   const stale = button("Confirm");
   act(() => button("Cancel").click());
@@ -118,7 +131,7 @@ it.each(["allow", "deny"])("uses the %s decision from another PC even if this wi
   act(() => stale.click());
   expect(dispatch).toHaveBeenCalledTimes(1);
   expect(choices()).toHaveLength(0);
-  expect(host.textContent).toContain(answered === "deny" ? "Cancelled" : "Routine scheduled");
+  expect(chat.textContent).toContain(answered === "deny" ? "Cancelled" : "Routine scheduled");
 });
 
 it.each(["ask_bot", "delegate_bot", "Bash", "custom"])("keeps %s actionable across a later message and retries a failed response", tool => {
@@ -137,22 +150,23 @@ it.each(["ask_bot", "delegate_bot", "Bash", "custom"])("keeps %s actionable acro
 it("moves to the next open request on a remote answer and stops the correct bot", () => {
   const one = approval("schedule_routine");
   const two = approval("Read", "second");
-  const { host, show, button } = render(one, two);
+  const { chat, show, button } = render(one, two);
   expect(button("Confirm")).toBeTruthy();
   show({ ...one, card: { ...one.card!, answered: "deny" } }, two);
-  expect(host.textContent).toContain("Cancelled");
+  expect(chat.textContent).toContain("Cancelled");
   expect(button("Confirm")).toBeUndefined();
   act(() => button("Cancel turn").click());
   expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "interrupt", botId: bot.id });
 });
 
-it("shows the decision on a still-open older card until the next message", () => {
+it("keeps an older decision in its row after another message", () => {
   const row = approval("schedule_routine");
   const later: Message = { id: "later", role: "user", kind: "text", text: "Later", at: 2 };
-  const { host, show } = render(row, later);
+  const { host, chat, show } = render(row, later);
   const answered = { ...row, card: { ...row.card!, answered: "allow" } };
   show(answered, later);
-  expect(host.textContent).toContain("Routine scheduled");
-  show(answered, later, { ...later, id: "next" });
   expect(host.textContent).not.toContain("Routine scheduled");
+  expect(chat.textContent).toContain("Routine scheduled");
+  show(answered, later, { ...later, id: "next" });
+  expect(chat.textContent).toContain("Routine scheduled");
 });

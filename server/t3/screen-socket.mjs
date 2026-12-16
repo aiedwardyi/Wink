@@ -151,8 +151,7 @@ export function screenSocket(screen, res, query, dispose) {
   }
   function write(packet) {
     if (ended()) return;
-    const frame = JSON.stringify(packet).replace(/\[wink:[a-f0-9-]{36}\]\\n/g, "");
-    res.write("data:" + frame + "\n\n");
+    res.write("data:" + JSON.stringify(packet) + "\n\n");
   }
   // The shell scope only knows what the page asked for, and it closes the chat on any other answer.
   const reader = itemReader(frame => socket.send(frame));
@@ -293,7 +292,7 @@ export function screenSocket(screen, res, query, dispose) {
     }
     scope.request(packet);
     const search = tag === "orchestration.searchThread" || tag === "orchestration.searchThreadStream";
-    pending.set(id, { tag, cancel, find: search && await screen.saved?.find(payload) });
+    pending.set(id, { tag, cancel, find: search && await screen.saved?.find(payload, screen.questions) });
     if (tag === "attachments.createUploadUrl" || tag === "assets.persistChatAttachments") uploads.set(id, payload);
     if (!closed) socket.send(JSON.stringify(packet));
   }

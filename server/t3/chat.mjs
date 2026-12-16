@@ -13,7 +13,7 @@ import { mergeHistory, remoteContext, withEarlierPlans } from "./record.ts";
 import { installedPlaybookInstructions } from "../installed-playbooks.ts";
 import { redactSecretsInText } from "../redact.ts";
 import { promptWithReply } from "../replies.ts";
-import { postedCard } from "../../shared/chat-cards.ts";
+import { postedCard, transcriptCard } from "../../shared/chat-cards.ts";
 import { isVoiceLine } from "../../shared/live-call.ts";
 import { sameModelSelection } from "../../shared/model-selection.ts";
 import { createContext } from "../../lab/t3/live/context.mjs";
@@ -207,9 +207,9 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       const runId = pageRows.get(frame.message);
       store.record(frame);
       emit(frame, page, runId);
+      if (screen && frame.message && transcriptCard(frame.message)) showHistory(chat.snapshot().bots[0].messages);
     }, { ...chatOptions, protectOutput: true, takeHistory: true, editPrompts: true, onTurnMessage, rewind,
-      queueHeld: native.queueHeld, resumed: runtime.resumed,
-      replyKey: id => screen?.links.entries().find(([, link]) => link.id === id && !link.peer)?.[0] });
+      queueHeld: native.queueHeld, resumed: runtime.resumed });
     // A pane can report before its chat reopens after a restart.
     if (source) {
       const saved = new Set(chat.snapshot().bots[0].messages.map(row => row.id));
@@ -267,7 +267,8 @@ export async function createChat({ root, host, engine, getHost = () => host, bot
       if (versions) screen.link("saved-" + row.id, { versions });
     }
     function savedRows(id, rows) {
-      return screenHistory(id, store.earlier(rows), rows, store.older?.(), store.binding()?.branch ? linkVersion : undefined, native.items);
+      return screenHistory(id, store.earlier(rows), rows, store.older?.(), store.binding()?.branch ? linkVersion : undefined, native.items,
+        card => screen.link("saved-" + card.id, { card }));
     }
     // Sending and editing use the complete branch. Expanding a saved page is
     // not a sync event and must not publish the older messages as new replies.

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { registerBranches, type Branch } from "./branches.ts";
 import { isEffortLevel, type RuntimeEvent } from "../../../server/contracts.ts";
 import { parsePasted } from "../../../server/send-idempotency.ts";
 import { editBounds, movePastes } from "../../../shared/paste-spans.ts";
@@ -37,7 +36,6 @@ export type RunEvent = {
   project?: (turnId: string, publish: Publish) => void;
 };
 export type OpenT3 = (options: { root: string; onEvent: (event: RunEvent) => void }) => Promise<{
-  branch?: Branch;
   send: (input: Send, requester?: string) => Promise<Receipt>;
   stop: (target: { threadId: string; runId: string; messageId: string; cancelOnly: boolean;
     pending: { runId: string; messageId: string }[] }, requester?: string) => Promise<void | string[]>;
@@ -142,7 +140,6 @@ export type ChatOptions = {
     commit(): void;
     undo(): Promise<void>;
   }>;
-  replyKey?: (id: string) => string | undefined;
   onTurnMessage?: (runId: string, row: Message) => void;
   identity?: { botId: string; threadId: string };
   sidebar?: true;
@@ -603,7 +600,6 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     return { bot: bot() };
   }
 
-  const unregister = runtime.branch && registerBranches(root, bot, runtime.branch, options.replyKey);
   return {
     stop, patch, retry, replay, profiles, refreshQueue,
     worker(row: Message) {
@@ -672,7 +668,6 @@ export async function openChat(openT3: OpenT3, root: string, publish: Publish, o
     },
     async close() {
       closed = true;
-      unregister?.();
       await runtime.close();
     },
   };

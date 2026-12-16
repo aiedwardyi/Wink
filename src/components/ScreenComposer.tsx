@@ -23,7 +23,11 @@ const editor = '[data-testid="composer-editor"]';
 const submit = '[data-chat-composer-form] button[type="submit"], button[data-chat-composer-transition-actions]';
 const filePicker = 'input[type="file"][multiple]';
 const picker = '[data-composer-item-id="slash:model"]';
-const originalHint = "Ask anything. @ files, $ skills, / commands";
+// The page's own words for an empty message box, in each language the app offers.
+const pageHints = new Set([
+  "Ask anything. @ files, $ skills, / commands", "Ask anything...",
+  "무엇이든 물어보세요. @ 파일, $ 스킬, / 명령", "무엇이든 물어보세요...",
+]);
 const fold = (text: string) => text.normalize("NFC").toLowerCase();
 
 export type Editor = HTMLElement & {
@@ -312,7 +316,7 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
       if (box) restore?.(box);
       setSlot(attachmentSlot(box));
       const aria = box?.getAttribute("aria-placeholder");
-      if (box && aria && aria !== hint && (aria === originalHint || aria === box.dataset.winkHint)) {
+      if (box && aria && aria !== hint && (pageHints.has(aria) || aria === box.dataset.winkHint)) {
         box.dataset.winkHint = hint;
         box.setAttribute("aria-placeholder", hint);
       }
@@ -320,8 +324,7 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
       const phone = doc.querySelector<HTMLElement>("[data-chat-composer-transition-prompt].text-placeholder");
       for (const placeholder of [desktop, phone]) {
         if (!placeholder || placeholder.childElementCount || placeholder.textContent === hint) continue;
-        if (placeholder.textContent === (placeholder === phone ? "Ask anything..." : originalHint) ||
-            placeholder.dataset.winkHint === placeholder.textContent) {
+        if (pageHints.has(placeholder.textContent!) || placeholder.dataset.winkHint === placeholder.textContent) {
           placeholder.dataset.winkHint = hint;
           placeholder.textContent = hint;
         }

@@ -276,12 +276,6 @@ const menuItemLabels = () =>
   Array.from(document.querySelectorAll<HTMLElement>('[data-message-menu] [role="menuitem"]:not([data-menu-expand]):not([data-menu-collapse])'))
     .map((el) => el.textContent?.trim());
 
-function expectFork(messageId: string) {
-  expect(fetch).toHaveBeenCalledWith(`/api/bots/${baseBot.id}/branches`, expect.objectContaining({
-    method: "POST", body: JSON.stringify({ threadId: baseBot.threadId, action: "fork", messageId }),
-  }));
-}
-
 describe("message hover actions", () => {
   const actions = "[data-message-hover-actions]";
   const fixture = () => makeFrameHtml({ separateMeta: true, includeStreaming: true })
@@ -358,7 +352,7 @@ describe("message hover actions", () => {
     }));
   });
 
-  it.each(["loaded", "live"])("uses the saved id for reactions, pin, jump and fork on a %s automatic reply", async when => {
+  it.each(["loaded", "live"])("uses the saved id for reactions, pin and jump on a %s automatic reply", async when => {
     const { doc, reactions, patches, flush } = await mountFrame();
     const row = doc.querySelector<HTMLElement>('[data-message-id="saved-b1"]')!;
     const key = "message:provider:answer:text:0";
@@ -368,7 +362,7 @@ describe("message hover actions", () => {
     await act(async () => { doc.dispatchEvent(new Event("wink:rows")); });
     expect(labels(await enter(row))).toContain("More reactions");
     await rightClick(row.querySelector("code")!);
-    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Fork from here", "Copy"]);
+    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Copy"]);
     await act(async () => document.querySelector<HTMLButtonElement>("[data-menu-reaction]")!.click());
     expect(reactions[0].messageId).toBe(savedReply.id);
     expect(row.querySelector("[data-message-reactions]")).toBeTruthy();
@@ -379,9 +373,6 @@ describe("message hover actions", () => {
     row.scrollIntoView = vi.fn();
     await act(async () => Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes(savedReply.text!))!.click());
     expect(row.scrollIntoView).toHaveBeenCalled();
-    await rightClick(row);
-    await act(async () => Array.from(menu()!.querySelectorAll("button")).find(button => button.textContent === "Fork from here")!.click());
-    expectFork(savedReply.id);
   });
 
   it("treats a teammate's incoming prompt as theirs", async () => {
@@ -688,7 +679,7 @@ describe("Acceptance 1: right click on messages opens Wink MessageMenu with matc
       html: makeFrameHtml({ includeStreaming: true }),
     });
 
-    // Bot message (saved): reactions, Pin, Reply, Fork from here, Copy
+    // Bot message (saved): reactions, Pin, Reply, Copy
     const botText = doc.querySelector('[data-message-id="saved-b1"] p')!;
     const botEvent = await rightClick(botText, 80, 90);
     expect(botEvent.defaultPrevented).toBe(true);
@@ -697,13 +688,9 @@ describe("Acceptance 1: right click on messages opens Wink MessageMenu with matc
     expect(menu()!.style.top).toBe("150px");
     expect(Array.from(document.querySelectorAll("[data-menu-reaction]")).map((el) => el.getAttribute("data-menu-reaction")))
       .toEqual([...QUICK_REACTIONS]);
-    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Fork from here", "Copy"]);
+    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Copy"]);
 
-    // Click Fork from here -> calls branches.fork with Wink id
-    const forkBtn = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-message-menu] [role="menuitem"]'))
-      .find((b) => b.textContent?.trim() === "Fork from here")!;
-    await act(async () => { forkBtn.click(); });
-    expectFork("b1");
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-menu-reply]")!.click());
     expect(menu()).toBeNull();
 
     // My own message can be quoted too.
@@ -828,7 +815,7 @@ describe("Acceptance 3: phone long press, ContextMenu key, and Shift+F10", () =>
     await act(async () => { vi.advanceTimersByTime(1); });
     expect(menu()).not.toBeNull();
     expect(menu()!.style.top).toBe("170px");
-    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Fork from here", "Copy", "Select text"]);
+    expect(menuItemLabels()).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
 
     const lift = await fireTouch("touchend", p);
     expect(lift.defaultPrevented).toBe(true);

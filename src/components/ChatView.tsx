@@ -202,6 +202,16 @@ function TaskTimeline({ messages, busy }: { messages: Message[]; busy: boolean }
   );
 }
 
+export function RoutineRow({ bot, message }: { bot: Bot; message: Message }) {
+  const { state, dispatch } = useStore();
+  const threadId = message.routineRun?.executionThreadId;
+  const localRun = state.routineRuns.find(run => run.id === message.routineRun?.runId);
+  return <RoutineRunCard message={message} ringing={Boolean(localRun && isRinging(localRun))}
+    onOpen={hasRoutineExecutionTask(bot.tasks, threadId)
+      ? () => openNotificationTarget(dispatch, { botId: bot.id, threadId }, state)
+      : undefined} />;
+}
+
 /** A failed turn: a real error block with a retry, not a truncated pill.
  *
  * A `setup` error — CLI missing, or installed but not signed in — shows what
@@ -920,24 +930,8 @@ const MessagesList = memo(function MessagesList({
               }
               if (shouldHideOnboardingCard(m)) return null;
               return <OptionCard botId={bot.id} message={m} />;
-            case "routine.run": {
-              const executionThreadId = m.routineRun?.executionThreadId;
-              const canOpen = hasRoutineExecutionTask(bot.tasks, executionThreadId);
-              const localRun = state.routineRuns.find((run) => run.id === m.routineRun?.runId);
-              return (
-                <RoutineRunCard
-                  message={m}
-                  ringing={Boolean(localRun && isRinging(localRun))}
-                  onOpen={canOpen
-                    ? () => openNotificationTarget(
-                        dispatch,
-                        { botId: bot.id, threadId: executionThreadId },
-                        state,
-                      )
-                    : undefined}
-                />
-              );
-            }
+            case "routine.run":
+              return <RoutineRow bot={bot} message={m} />;
             case "activity": {
               // a failed turn is an error, not a tool run — render it as one.
               // bot⇄bot comm chips stay because they link to another conversation.

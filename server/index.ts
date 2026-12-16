@@ -7,7 +7,6 @@ import { chatGuidance } from "./t3/guidance.ts";
 import { chatLifecycle, stageTaskInstruction, type ReplyEnd } from "./t3/lifecycle.ts";
 import { sharedIds } from "./t3/instance-ids.ts";
 import { saveUpload } from "./t3/screen-media.ts";
-import { chatBranch } from "./chat-branches.mjs";
 import { chatCards } from "./t3/cards.ts";
 import { postedCard } from "../shared/chat-cards.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
@@ -9909,8 +9908,6 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       if (remoteCookieAuthorized(req.headers.cookie, credentials.remoteKey)) return json(res, 403, { error: "forbidden" });
       return json(res, 401, { error: "unauthorized" });
     }
-    const branch = t3 && method === "POST" && /^\/api\/bots\/([\w-]+)\/branches$/.exec(path);
-    if (branch) return await chatBranch(req, res, branch[1], DATA_DIR, store, notOwnerChats);
     if (t3 && (path.startsWith("/api/t3/") || t3.messageLookup(method, url) ||
         (/^\/api\/bots\/[\w-]+\/(?:messages(?:\/[\w.-]+\/edit)?|active-branch|interrupt|respond|queue\/[\w.-]+|prewarm)$/.test(path) &&
           (path.endsWith("/interrupt") ? t3.writer(path.split("/")[3]!) : t3.owns(path.split("/")[3]!))))) {

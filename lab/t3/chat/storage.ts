@@ -10,6 +10,9 @@ const draftKeys = new Map([
   ["omb-drafts", "wink-t3-lab-drafts"],
   ["omb-failed-sends", "wink-t3-lab-unsent"],
 ]);
+// Each waiting message has a key of its own under the unsent ones.
+const waiting = "omb-failed-sends:";
+const waitingTab = "wink-t3-lab-unsent:";
 const liveKey = "wink-t3-lab-connected";
 const liveKeys = new Set([...draftKeys.keys(), "omb-draft-send-ids"]);
 type Receipt = { id: string; sendId: string };
@@ -84,28 +87,36 @@ export const connectedDrafts = window.__winkT3Connected === true ? liveDrafts() 
 for (const name of ["localStorage", "sessionStorage"]) {
   const live = name === "localStorage" ? connectedDrafts : undefined;
   const values = live?.values ?? new Map<string, string>();
-  const retained = name === "localStorage" ? draftKeys : new Map<string, string>();
-  if (!live && tab) for (const [key, tabKey] of retained) {
-    const saved = tab.getItem(tabKey);
-    if (saved !== null) values.set(key, saved);
+  const retained = (key: string) => name !== "localStorage" ? undefined
+    : draftKeys.get(key) ?? (key.startsWith(waiting) ? waitingTab + key.slice(waiting.length) : undefined);
+  if (!live && tab && name === "localStorage") {
+    for (const [key, tabKey] of draftKeys) {
+      const saved = tab.getItem(tabKey);
+      if (saved !== null) values.set(key, saved);
+    }
+    for (let i = 0; i < tab.length; i++) {
+      const tabKey = tab.key(i)!;
+      if (tabKey.startsWith(waitingTab)) values.set(waiting + tabKey.slice(waitingTab.length), tab.getItem(tabKey)!);
+    }
   }
   const storage: Storage = {
     get length() { return values.size; },
     key: (index) => [...values.keys()][index] ?? null,
     clear: () => {
+      const keys = [...values.keys()];
       values.clear();
       if (live) live.save();
-      else for (const tabKey of retained.values()) tab?.removeItem(tabKey);
+      else for (const key of keys) { const tabKey = retained(key); if (tabKey) tab?.removeItem(tabKey); }
     },
     getItem: (key) => values.get(key) ?? null,
     setItem: (key, value) => {
-      const tabKey = retained.get(key);
+      const tabKey = retained(key);
       if (!live && tabKey) tab?.setItem(tabKey, String(value));
       values.set(key, String(value));
       if (live && liveKeys.has(key)) live.save();
     },
     removeItem: (key) => {
-      const tabKey = retained.get(key);
+      const tabKey = retained(key);
       if (!live && tabKey) tab?.removeItem(tabKey);
       values.delete(key);
       if (live && liveKeys.has(key)) live.save();

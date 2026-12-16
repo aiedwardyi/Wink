@@ -293,6 +293,42 @@ it("indexes the held path once for 350 peer asks and follows a changed branch wi
   } finally { await chat.close(); }
 });
 
+it("adds a new receipt to the open conversation and settles it in place on a second page", async () => {
+  const { createChat } = await vi.importActual<any>("./chat.mjs");
+  const { store, bot } = fixture();
+  const { threadId } = bot;
+  const host = { ...await services.startHost(), openT3: async (options: Parameters<typeof openT3>[0]) =>
+    ({ ...await openT3(options), resume: async () => ({ t3ThreadId: "native", threadId }) }) };
+  const chat = await createChat({ root: DATA_DIR, bot, host, record: { store },
+    lookup: () => ({ ...bot, cwd: DATA_DIR }), context: () => "", pin() {}, emit() {}, bind() {}, imported() {} });
+  try {
+    const screen = await chat.screen();
+    const refresh = vi.fn(), link = vi.fn();
+    screen.channels = new Map([["page", { refresh, link }]]);
+    const show = () => {
+      const projection = { messages: [] as Message[] };
+      screen.saved.prepend({ kind: "snapshot", projection });
+      return projection.messages.map(row => row.id);
+    };
+    const alarm = { id: "alarm", at: 10, role: "bot", kind: "routine.run",
+      routineRun: { runId: "run", routineId: "daily", routineName: "Daily", status: "running" } };
+    chat.card(alarm);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(show()).toEqual(["saved-alarm"]);
+    const changed = { ...alarm, routineRun: { ...alarm.routineRun, status: "completed" } };
+    chat.card(changed);
+    expect(show()).toEqual(["saved-alarm"]);
+    expect(link.mock.lastCall?.[0]).toMatchObject([["saved-alarm", { card: changed }]]);
+    const request = { id: "choice", at: 11, role: "bot", kind: "options",
+      card: { askUser: true, title: "Choose", subtitle: "Which size?", options: ["Small"] } };
+    chat.card(request);
+    expect(show()).toEqual(["saved-alarm"]);
+    chat.card({ ...request, card: { ...request.card, answered: "Small" } });
+    expect(show()).toEqual(["saved-alarm", "saved-choice"]);
+    expect(store.activePath(threadId).map(row => row.id)).toEqual(["alarm", "choice"]);
+  } finally { await chat.close(); }
+});
+
 it("keeps a page connected while its native reply is running", async () => {
   const { createChat } = await vi.importActual<any>("./chat.mjs");
   const { threadProjection } = await vi.importActual<any>("../../lab/t3/runtime/projection.mjs");

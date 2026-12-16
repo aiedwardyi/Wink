@@ -3,10 +3,9 @@
 // composer keep the native menu. Same dismiss contract as the sidebar menus.
 // On phones a hold opens it, and Select text hands one message back to the
 // phone's own selection.
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
-import { ChatBranches } from "@/lib/chat-branches";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowUp, Copy, GitFork, MessageSquareReply, NotebookPen, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
+import { ArrowUp, Copy, MessageSquareReply, NotebookPen, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
 import { EXTENDED_REACTIONS } from "../../shared/reactions";
 import type { Message } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
@@ -298,7 +297,6 @@ export interface MessageMenuTarget {
   user: boolean;
   pinned: boolean;
   canPin: boolean;
-  canFork?: boolean;
   /** Pin reads as the team room's notice. */
   notice?: boolean;
   queued?: { sendNow?: () => void; cancel: () => void };
@@ -489,7 +487,6 @@ export function MessageMenu({
 }) {
   const { t } = useI18n();
   const { message, copyText, user, pinned, canPin } = target;
-  const branches = useContext(ChatBranches);
   const [expanded, setExpanded] = useState(false);
   useBackLayer(expanded && !closing, () => setExpanded(false));
   const [touch] = useState(isTouchPrimary);
@@ -682,16 +679,6 @@ export function MessageMenu({
         >
           <MessageSquareReply size={16} className="text-ink-secondary" />
           {t("chat.reply")}
-        </button>
-      )}
-      {branches && target.canFork !== false && message.role === "bot" && message.kind === "text" && !message.from && !message.stopped && !message.placeholder && (
-        <button type="button" role="menuitem" className={cn(ROW_CLASS, touch && "min-h-10")}
-          onClick={() => {
-            closeMenu(opener, ref.current, onClose);
-            branches.fork(message.id);
-          }}>
-          <GitFork size={16} className="text-ink-secondary" />
-          {t("chat.forkHere")}
         </button>
       )}
       {onTakeHome && message.kind === "text" && Boolean(message.text?.trim()) && (

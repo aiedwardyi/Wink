@@ -1,5 +1,6 @@
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { visibleText } from "../../shared/chat-text";
 import { isVoiceLine } from "../../shared/live-call";
 import { isShownMessage } from "@/lib/shown-message";
 import { chatMessageId } from "@/lib/chat-message-id";
@@ -31,9 +32,6 @@ function RowEditor({ body, children }: { body: HTMLElement; children: ReactNode 
   }, [body]);
   return <div data-wink-editor>{children}</div>;
 }
-
-// Match the page when a provider echoes the internal turn marker.
-export const visibleText = (text: string) => text.replace(/\[wink:[a-f0-9-]{36}\]\n/g, "");
 
 function extractRowText(row: HTMLElement, savedMsg: Message | undefined, user: boolean): string {
   if (savedMsg?.text) {

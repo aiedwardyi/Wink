@@ -1,8 +1,9 @@
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { visibleText } from "../../shared/chat-text";
 import { chatMessageId } from "@/lib/chat-message-id";
 import { keepMessage, messageList, screenTimeline } from "@/lib/screen-timeline";
-import { ChatFrameActions, ROW, rowMessage, replyAction, copyMessage, visibleText } from "./ChatFrameActions";
+import { ChatFrameActions, ROW, rowMessage, replyAction, copyMessage } from "./ChatFrameActions";
 import { usePresence } from "@/lib/use-presence";
 import { useStore, useStoreDispatch, visibleMessages, type Bot, type Message } from "@/state/store";
 import { MessageVersions } from "./ChatBubble";
@@ -167,7 +168,7 @@ export function ChatFrameMenu({ bot, doc, screenThreadId }: Props) {
     const { message, user, copyText, stored } = result;
     setRequest({ kind: "message", ...point, opener, rowId: opener.dataset.messageId, canReact: stored && !user, target: {
       threadId: bot.threadId, message, copyText, user, pinned: bot.pinnedMessageId === message.id,
-      canPin: stored && message.kind === "text", canFork: stored && message.kind === "text",
+      canPin: stored && message.kind === "text",
     } });
   });
 

@@ -110,11 +110,24 @@ test("a peer's question fills its own incoming bubble on arrival and reopen, nev
   const accepted = new Map([["run", { messageId: "peer", winkId: "sent" }], ["other", { messageId: "wake", winkId: "internal" }]]);
   const saved = id => id === "sent" ? { role: "user", from: sender, text: question } : { role: "user", text: "private" };
   page.questions = peerQuestions(() => accepted, saved);
-  presentHistory({ items: [incoming, wake, typed], messages: [message] }, page);
+  const pageRows = { items: [incoming, wake, typed], messages: [message, { ...message, id: "wake" }] };
+  presentHistory(pageRows, page);
   assert.equal(incoming.text, question);
   assert.equal(message.text, question);
-  assert.equal(wake.text, text);
-  assert.equal(typed.text, text + "Hello");
+  assert.deepEqual(pageRows.items, [incoming, typed]);
+  assert.deepEqual(pageRows.messages, [message]);
+  assert.equal(typed.text, "Hello");
+});
+
+test("a compact timeline skips a private start but keeps a picture without a caption", () => {
+  const page = { questions: peerQuestions(() => new Map(), () => undefined) };
+  const text = "[wink:11111111-1111-4111-8111-111111111111]";
+  const messages = [{ id: "wake", role: "user", text },
+    { id: "photo", role: "user", text: text + "\n", attachments: [{ name: "image.png" }] }];
+  const items = messages.map(m => ({ item: { type: "user_message", messageId: m.id, textOmitted: true } }));
+  const history = presentHistory({ messages, items }, page);
+  assert.deepEqual(history.messages, [{ ...messages[1], text: "" }]);
+  assert.deepEqual(history.items, [items[1]]);
 });
 
 test("a queued delegation shows the question only", () => {
@@ -276,6 +289,24 @@ test("a picture link opens from a folder with spaces or brackets, and a link in 
     `![a](${at("shot.png")}) ![b](${at("그림 1.png")}) ![c](${at("my shot.png")}) ![d](${at("my shot.png")})`);
   const code = "`![a](shot.png)` and\n```md\n![a](shot.png)\n```\n```md\n![still typing](shot.png)";
   assert.equal(openPictures(code, cwd), code);
+});
+
+test("an earlier conversation keeps its messages and unrelated notices without old navigation", () => {
+  const rows = () => [
+    { item: { type: "user_message", text: "First question" } },
+    { item: { type: "assistant_message", text: "First answer" } },
+    { item: { type: "fork", source: { type: "run", threadId: "earlier" } } },
+    { item: { type: "user_message", text: "Next question" } },
+    { item: { type: "system_notice", id: "turn-item:run:1:signal:native-fork-fallback" } },
+    { item: { type: "system_notice", id: "turn-item:run:1:signal:other", message: "Still working" } },
+  ];
+  const projection = { visibleTurnItems: rows() };
+  const page = { items: rows() };
+  presentPacket({ _tag: "Chunk", values: [{ kind: "snapshot", projection }] }, screen());
+  presentHistory(page, screen());
+  for (const items of [projection.visibleTurnItems, page.items]) {
+    assert.deepEqual(items.map(({ item }) => item.text ?? item.message), ["First question", "First answer", "Next question", "Still working"]);
+  }
 });
 
 test("a search result and a shell snapshot are not rewritten", () => {

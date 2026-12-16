@@ -1,5 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef } from "react";
-import { ChatBranches } from "@/lib/chat-branches";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { PanelRightClose, PanelRightOpen } from "lucide-react";
 
 import { cn } from "@/lib/cn";
@@ -17,7 +16,6 @@ export const paneWorkers = (workers?: WorkerSource): "listed" | "tab" | undefine
 
 export function ShowPaneButton({ threadId, map, workers, className, inPane = false }: { threadId: string; map?: "idle" | "live"; workers?: WorkerSource; className?: string; inPane?: boolean }) {
   const { t } = useI18n();
-  const branches = useContext(ChatBranches);
   const paneOpen = usePaneOpen(threadId);
   const watch = useVerifyWatch();
   const ref = useRef<HTMLButtonElement>(null);
@@ -53,8 +51,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
     window.addEventListener("orbit:toggle-worker-menu", onToggle);
     return () => window.removeEventListener("orbit:toggle-worker-menu", onToggle);
   }, [workerTab, inPane, threadId]);
-  return (<>
-    {!inPane && branches?.controls}
+  return (
     <button
       ref={ref}
       type="button"
@@ -73,5 +70,5 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
         </span>
       )}
     </button>
-  </>);
+  );
 }

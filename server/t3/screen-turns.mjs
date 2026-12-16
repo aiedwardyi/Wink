@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { visibleText } from "../../shared/chat-text.ts";
 import { createConsent } from "../../lab/t3/live/consent.mjs";
 import { createEvents, isToolItem } from "../../lab/t3/live/events.mjs";
 import { observe as observeRun } from "../../lab/t3/runtime/projection.mjs";
@@ -21,7 +22,6 @@ export function botSelection(host, { instanceId: engine, model, effort }) {
     ...(option.effortLevels?.includes(effort) && { effort }) }));
 }
 
-export const displayText = text => text.replace(/^\[wink:[a-f0-9-]{36}\]\n/, "");
 export const nativeMessageId = row => createHash("sha256").update(JSON.stringify([row.threadId, row.messageId])).digest("hex");
 
 const active = new Set(["starting", "running", "waiting"]);
@@ -264,7 +264,7 @@ export function nativeTurns(store, publish, lifecycle = () => {}, chat, page, ca
             answer(item) && recorded(item));
           if (index < lastSavedAnswer) continue;
         }
-        const text = [displayText(row.text ?? ""), user && store.attached(row.messageId)].filter(Boolean).join("\n\n") ||
+        const text = [visibleText(row.text ?? ""), user && store.attached(row.messageId)].filter(Boolean).join("\n\n") ||
           (user && row.attachments?.map(file => file.name || file.type || "file").join("\n"));
         if (!text) continue;
         const message = { id: nativeMessageId(row), role: user ? "user" : "bot", kind: "text", at: Date.parse(row.createdAt) || Date.now(), text,

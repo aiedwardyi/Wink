@@ -1,9 +1,10 @@
+import type { Message } from "@/state/store";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 declare global {
   interface Document {
-    winkRows?: Map<string, { id?: string; peer?: boolean; reply?: string; stopped?: true; versions?: string[]; progress?: true }>;
+    winkRows?: Map<string, { id?: string; peer?: boolean; reply?: string; stopped?: true; versions?: string[]; progress?: true; card?: Message }>;
   }
 }
 

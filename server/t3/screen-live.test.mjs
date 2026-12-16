@@ -80,7 +80,7 @@ async function clients(t, app) {
   return client;
 }
 
-async function connect(call, { url, threadId }) {
+async function connect(call, { url, threadId }, compact = false) {
   const document = await call(url);
   assert.equal(document.status, 200);
   const asset = /src="([^"]+\/assets\/index-[\w-]+\.js)"/.exec(document.text)?.[1];
@@ -121,9 +121,9 @@ async function connect(call, { url, threadId }) {
     return receive(result => result.requestId === frame.id);
   }
   await rpc("orchestration.subscribeShell", {});
-  const snapshot = await rpc("orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptTextDeltas: true });
+  const snapshot = await rpc("orchestration.subscribeThread", { threadId, acceptBoundedSnapshot: true, acceptTextDeltas: true, acceptDedupedBodies: compact });
   assert.equal(snapshot.values[0].projection.thread.id, threadId);
-  return { rpc, thread: snapshot.values[0].projection.thread, receive,
+  return { rpc, updates, thread: snapshot.values[0].projection.thread, receive,
     async event(match) {
       if (!updates.some(match)) await receive(() => updates.some(match));
       return updates.find(match);
@@ -568,30 +568,58 @@ test("Stop leaves a waiting phone message idle until the person resumes it", { t
   } finally { channel.close(); }
 });
 
-test("words that waited through an update are on the page, and a private wake is not", { timeout: 90000 }, async t => {
+test("automatic starts show only public questions live, after reopen and in Find", { timeout: 90000 }, async t => {
   const client = await openFixture(t);
   const local = (await clients(t, client.app))("desktop");
   const path = "/api/t3/screen?botId=one";
-  await local(path);
+  const contract = JSON.parse((await local(path)).text);
+  const { threadId } = contract;
   await client.follow("one");
   const waiting = { id: randomUUID(), text: "say it again", role: "user", kind: "text", at: Date.now(), queueId: "held" };
-  for (const [text, source] of [
-    [waiting.text, { userMessage: waiting, excludeMessageIds: [waiting.id] }],
-    ["say it again with a service note", { userMessage: { ...waiting, id: randomUUID() } }],
-    ["check the helper", { cardContinuation: true }],
-  ]) {
-    await client.app.start("one", text, source);
-    await client.idle("one");
-  }
-  const contract = JSON.parse((await local(path)).text);
-  const channel = await connect(local, contract);
+  const peer = { botId: "two", name: "Second", color: "green" };
+  const questions = [waiting.text, waiting.text, "@Second\n\nPublic peer question"];
+  const live = await connect(local, contract, true);
+  try {
+    for (const [text, source] of [
+      [waiting.text, { userMessage: waiting, excludeMessageIds: [waiting.id] }],
+      ["private service note", { userMessage: { ...waiting, id: randomUUID() } }],
+      ["private alarm", { cardContinuation: true, automationSource: "schedule" }],
+      ["private pull request", { cardContinuation: true, automationSource: "github" }],
+      ["private helper report", { cardContinuation: true, commsDepth: 1 }],
+      ["private resume", { cardContinuation: true, onTaskResumed() {} }],
+      ["private continuation", { cardContinuation: true, unattended: true, keepGoingWake: true }],
+      ["private envelope", { peerSender: peer, transcriptText: "Public peer question", commsDepth: 1 }],
+    ]) {
+      await client.app.start("one", text, source);
+      await client.idle("one");
+    }
+    await live.rpc("orchestration.searchThread", { threadId, query: "reply" });
+    assert.doesNotMatch(JSON.stringify(live.updates), /\[wink:|private /);
+    for (const type of ["message.updated", "turn-item.updated"]) {
+      const rows = live.updates.filter(e => e.type === type).map(e => e.payload);
+      const prompts = rows.filter(r => r.role === "user" || r.type === "user_message");
+      assert.equal(prompts.length, questions.length);
+      if (type === "message.updated") assert.deepEqual(prompts.map(r => r.text), questions);
+    }
+    assert.doesNotMatch(JSON.stringify((await client.bot("one")).messages), /\[wink:|private /);
+  } finally { live.close(); }
+
+  await client.restart();
+  const desktop = (await clients(t, client.app))("desktop");
+  await client.follow("one");
+  const channel = await connect(desktop, JSON.parse((await desktop(path)).text));
   try {
     const { values: [{ projection }] } = await channel.rpc("orchestration.subscribeThread",
-      { threadId: contract.threadId, acceptBoundedSnapshot: true, acceptTextDeltas: true });
-    const typed = projection.messages.filter(row => row.role === "user").map(row => row.text);
-    assert.equal(typed.length, 3);
-    assert.equal(typed[0], waiting.text);
-    for (const text of typed.slice(1)) assert.match(text, /^\[wink:[a-f0-9-]{36}\]$/);
+      { threadId, acceptBoundedSnapshot: true, acceptTextDeltas: true });
+    for (const rows of [projection.messages, projection.turnItems, projection.visibleTurnItems.map(row => row.item)]) {
+      assert.deepEqual(rows.filter(r => r.role === "user" || r.type === "user_message").map(r => r.text), questions);
+      assert.doesNotMatch(JSON.stringify(rows), /\[wink:|private /);
+    }
+    // The first waiting message also appears in the reply.
+    for (const [query, hits] of [["wink:", 0], ["Public peer", 1], ["say it again", 3], ["private", 0]]) {
+      const result = await channel.rpc("orchestration.searchThread", { threadId, query });
+      assert.equal(result.exit.value.totalMatches, hits, query);
+    }
   } finally { channel.close(); }
 });
 

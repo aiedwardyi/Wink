@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { visibleText } from "../../shared/chat-text.ts";
 import { peerLink } from "./screen-rows.mjs";
 import { resolveBotId } from "../delegations.ts";
 
@@ -13,7 +14,7 @@ const TAIL = /\n+The user sees\b[\s\S]*$/;
 /** A picture the bot showed, as the chat's own markdown. */
 export function pictureMarkdown(name, caption) {
   if (typeof name !== "string" || !PICTURE_NAME.test(name)) return;
-  const words = typeof caption === "string" ? caption.trim() : "";
+  const words = typeof caption === "string" ? visibleText(caption).trim() : "";
   const alt = words.replace(/[\[\]]/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "image";
   const image = `![${alt}](/api/attachments/${name})`;
   return clip(words ? `${image}\n\n${words}` : image);
@@ -110,6 +111,7 @@ function toolLeaf(item) {
 }
 
 function classify(item) {
+  if (item.type === "fork" || (item.type === "system_notice" && item.id?.endsWith(":signal:native-fork-fallback"))) return "hide";
   const leaf = toolLeaf(item);
   if (!leaf) return;
   if (leaf === "orchestrator_capabilities") return "hide";
@@ -132,7 +134,7 @@ function clip(text) {
 }
 
 function assignSent(item, text) {
-  const sentMessage = clip(text);
+  const sentMessage = clip(visibleText(text));
   if (!sentMessage) return false;
   item.type = "dynamic_tool";
   item.toolName = SEND_TOOL;
@@ -184,22 +186,39 @@ export function openPictures(text, cwd) {
   });
 }
 
-function showQuestion(row, screen) {
-  if (/^\[wink:[a-f0-9-]{36}\]\n?$/.test(row.text)) {
-    // The incoming agent message can lose the marker's trailing newline.
-    const marker = row.text.trimEnd() + "\n";
-    row.text = screen?.questions?.read(row.messageId ?? row.id, marker) ?? row.text;
+// Only an actual question gets a bubble. A wake may have a card of its own.
+// The engine drops the final line break from some copies of the same message.
+export function messageText(row, questions) {
+  const text = row.text ?? "";
+  const words = visibleText(text);
+  if (words || !text || (row.type !== "user_message" && row.role !== "user")) return words;
+  return visibleText(questions?.read(row.messageId ?? row.id, text.trimEnd() + "\n") ?? "");
+}
+
+function presentMessage(row, screen) {
+  // A compact timeline item refers to the message that carried its body.
+  const id = row.messageId ?? row.id;
+  const hidden = screen?.questions?.hidden;
+  if (row.textOmitted) return hidden?.has(id) ?? false;
+  if (typeof row.text !== "string") return false;
+  const original = row.text;
+  row.text = messageText(row, screen?.questions);
+  if (row.type === "assistant_message" || row.role === "assistant") {
+    row.text = openPictures(row.text, cwdOf(screen));
   }
+  const omit = !!original && !row.text && !row.attachments?.length;
+  if (id && hidden) {
+    if (omit) hidden.add(id);
+    else hidden.delete(id);
+  }
+  return omit;
 }
 
 /** Returns true when the row should leave the chat. Talk and pictures stay, rewritten. */
 function presentItem(item, screen) {
   if (!item || typeof item !== "object") return false;
-  if (item.type === "user_message") showQuestion(item, screen);
   if (item.type === "assistant_message") screen?.observeReply?.(item);
-  if (item.type === "assistant_message" && typeof item.text === "string") {
-    item.text = openPictures(item.text, cwdOf(screen));
-  }
+  if (item.type === "user_message" || item.type === "assistant_message") return presentMessage(item, screen);
   // Each engine names our tool servers its own way.
   const builtIn = /^mcp:(?:agents|terminal)$/.test(item.toolSource?.key);
   if (builtIn) item.toolSource.name = "Wink";
@@ -219,15 +238,6 @@ function presentItem(item, screen) {
   return false;
 }
 
-function rewriteMessages(messages, screen) {
-  if (!Array.isArray(messages)) return;
-  const cwd = cwdOf(screen);
-  for (const message of messages) {
-    if (message?.role === "user") showQuestion(message, screen);
-    if (message?.role === "assistant" && typeof message.text === "string") message.text = openPictures(message.text, cwd);
-  }
-}
-
 function filterRows(holder, key, screen) {
   const rows = holder?.[key];
   if (!Array.isArray(rows)) return;
@@ -240,7 +250,9 @@ function filterRows(holder, key, screen) {
 
 function presentProjection(projection, screen) {
   if (!projection || typeof projection !== "object") return;
-  rewriteMessages(projection.messages, screen);
+  if (Array.isArray(projection.messages)) {
+    projection.messages = projection.messages.filter(row => !row || !presentMessage(row, screen));
+  }
   filterRows(projection, "turnItems", screen);
   filterRows(projection, "visibleTurnItems", screen);
   filterRows(projection, "items", screen);
@@ -248,6 +260,11 @@ function presentProjection(projection, screen) {
 
 function presentValue(value, screen) {
   if (!value || typeof value !== "object") return;
+  if (value.kind === "event" && value.event?.type === "message.updated" && value.event.payload) {
+    // Keep the sequence number even when there is no message to display.
+    if (presentMessage(value.event.payload, screen)) value.event.type = HIDDEN;
+    return;
+  }
   if (value.kind === "event" && value.event?.type === "turn-item.updated" && value.event.payload && typeof value.event.payload === "object") {
     if (presentItem(value.event.payload, screen)) value.event.payload.type = HIDDEN;
     return;

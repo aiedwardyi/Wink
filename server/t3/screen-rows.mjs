@@ -95,7 +95,7 @@ export function linkScreen(screen, links) {
   screen.link = (key, value) => {
     if (!key) return;
     const old = screen.links.get(key);
-    if (old && old.id === value.id && old.reply === value.reply && old.peer === value.peer && old.stopped === value.stopped) return;
+    if (old && old.id === value.id && old.reply === value.reply && old.peer === value.peer && old.stopped === value.stopped && old.card === value.card) return;
     screen.links.set(key, value);
     for (const channel of screen.channels?.values() ?? []) channel.link?.([[key, value]]);
   };

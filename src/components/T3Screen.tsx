@@ -11,6 +11,7 @@ import { shareChatStream } from "@/lib/chat-stream";
 import { chatTyping } from "@/lib/chat-typing";
 import { useReplyStyle } from "@/lib/reply-style";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
+import { transcriptCard } from "../../shared/chat-cards";
 import { needsPaidPlan } from "../../shared/model-selection";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
@@ -22,8 +23,8 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useStore, visibleMessages } from "@/state/store";
 import { useChatPreview } from "@/lib/chat-preview";
 import { CallWidgetSlot } from "./CallSlots";
-import { BranchedChat } from "./BranchedChat";
 import { ChatCards } from "./ChatCards";
+import { ChatFrameCards } from "./ChatFrameCards";
 import { ChatFrameCalls } from "./ChatFrameCalls";
 import { ChatFrameMenu, ChatFramePin } from "./ChatFrameMenu";
 import { ChatFrameRing } from "./ChatFrameRing";
@@ -187,6 +188,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [doc, skin, backdrop]);
 
   const messages = visibleMessages(bot);
+  const last = messages.at(-1);
+  const lastCard = last && transcriptCard(last) ? last.id : undefined;
   useLayoutEffect(() => {
     if (doc && screen) return screenReactions(doc, screen.threadId, messages);
   }, [doc, screen, messages]);
@@ -195,6 +198,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (!doc || ready) return;
     const current = saved.current;
     const observer = new MutationObserver(check);
+    let layout = 0;
+    let measured = false;
     // A valid shell can fire load even when the entry module failed.
     const timeout = window.setTimeout(() => {
       if (check()) return;
@@ -202,6 +207,19 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
       setFailed(true);
     }, 30_000);
     function check() {
+      // The editor can arrive before the last receipt. Let the page measure
+      // the card at the end of the list before replacing the saved conversation.
+      if (lastCard && doc && !doc.querySelector('[role="alert"], [data-slot="empty-title"]')) {
+        const card = doc.querySelector<HTMLElement>(`[data-wink-card="saved-${CSS.escape(lastCard)}"] > *`);
+        if (!card && (!doc.querySelector("[data-message-id]") || doc.winkRows?.has("saved-" + lastCard))) return false;
+        if (card?.offsetHeight && !measured) {
+          if (!layout) layout = requestAnimationFrame(() => {
+            measured = true;
+            check();
+          });
+          return true;
+        }
+      }
       // A message can paint before the editor. Keep the focused box until its replacement exists.
       const typing = !!saved.current?.querySelector("[data-orbit-composer]:focus");
       if (doc?.querySelector('[data-testid="composer-editor"], [role="alert"]') || (!typing && doc?.querySelector("[data-message-role]"))) {
@@ -231,12 +249,13 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     if (current) document.addEventListener("selectionchange", check);
     check();
     return () => {
+      cancelAnimationFrame(layout);
       current?.removeEventListener("scroll", check, true);
       document.removeEventListener("selectionchange", check);
       window.clearTimeout(timeout);
       observer.disconnect();
     };
-  }, [active, doc, ready]);
+  }, [active, doc, ready, lastCard]);
 
   useEffect(() => {
     if (ready || failed || screen === null) loaded(bot.threadId);
@@ -291,7 +310,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [shown]);
 
   // The window already has the latest messages while the engine opens the full history.
-  return <BranchedChat bot={bot} active={active}>
+  return <>
     {active && !shown && <div ref={saved} className="col-start-1 row-start-1 row-span-3 flex min-h-0 min-w-0 flex-col">
       {failed && screen && <ChatUnavailable retry={() => setFailed(false)} />}
       <div className="flex min-h-0 flex-1"><ChatView {...props} bot={bot} needsConnection={!offline && screen === null && needsSignIn} /></div>
@@ -301,6 +320,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
       <ChatFramePin bot={bot} doc={doc} screenThreadId={screen?.threadId} />
     </div>}
     {shown && !props.hidden && !preview && <CallWidgetSlot className="col-start-1 row-start-5 px-3 pb-2 md:hidden" />}
+    {doc && screen && <ChatFrameCards bot={bot} doc={doc} threadId={screen.threadId} />}
     {shown && <ChatCards key={bot.threadId} bot={bot} chatDocument={doc} />}
     {shown && video && <MediaViewer image={video} onClose={() => setVideo(undefined)} />}
     {doc && <T3StartScreen doc={doc} bot={bot} shown={shown && !props.hidden} />}
@@ -331,7 +351,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
           setFailed(page === null);
         }} />
     </div>}
-  </BranchedChat>;
+  </>;
 }
 
 // Claude's bot spills out of a box under 17 px, and an image cannot.

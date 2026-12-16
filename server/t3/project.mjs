@@ -238,13 +238,7 @@ export function projectRuntime({ root, folder, store, current, host, engine, bin
     approve: (...args) => runtime.approve(...args),
     open(options) {
       hooks = options;
-      return { send, close, scope: (...args) => runtime?.scope(...args), stop: (...args) => runtime.stop(...args),
-        async branch(...args) {
-          await engine?.();
-          await attach(current());
-          return runtime.branch(...args);
-        },
-      };
+      return { send, close, scope: (...args) => runtime?.scope(...args), stop: (...args) => runtime.stop(...args) };
     },
   };
 }

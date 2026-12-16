@@ -1,3 +1,4 @@
+import { visibleText } from "../../../shared/chat-text.ts";
 import { withActiveTurn } from "./active-turn.mjs";
 
 const confirmedSteer = Symbol("observed steer confirmation");
@@ -115,18 +116,12 @@ export function threadProjection(threadId) {
     const delivery = run.status === "queued" ? "queued" : run.userMessageId !== messageId ? "steered" : "started";
     return { threadId, runId: run.id, messageId, delivery };
   }
-  function replyRun(matches) {
-    const item = items.values().find(row => row.threadId === threadId && row.type === "assistant_message" &&
-      row.status === "completed" && row.phase !== "commentary" && matches(row));
-    const run = runs.get(item?.runId);
-    return run?.status === "completed" ? run : undefined;
-  }
-  return { update, read, replyRun, through, sent, deliveryFor, watchWorkers, items: () => items.values(), run: id => runs.get(id), model: () => model,
+  return { update, read, through, sent, deliveryFor, watchWorkers, items: () => items.values(), run: id => runs.get(id), model: () => model,
     idle: () => runs.values().every(run => settled.has(run.status)) };
 }
 
 // An engine talks, uses a tool and talks on. The parts are separate on screen, so one saved text keeps them apart too.
-export const answerText = parts => parts.map(part => part.text ?? "").reduce((text, part) =>
+export const answerText = parts => parts.map(part => visibleText(part.text ?? "")).reduce((text, part) =>
   text && part && !/\s/.test(text.at(-1) + part[0]) ? text + "\n\n" + part : text + part, "");
 
 export function observe(state, { run, attempt, items, usage }) {

@@ -7,7 +7,6 @@ import { offered } from "./screen-commands.mjs";
 import { screenSocket } from "./screen-socket.mjs";
 import { mentionFiles } from "./screen-composer.mjs";
 import { closeChannel, openStream, streamChannel } from "./screen-stream.mjs";
-import { displayText } from "./screen-turns.mjs";
 import { engineAsk, fillTalk, presentHistory, talkHoles } from "./screen-talk.mjs";
 import { z } from "zod";
 
@@ -116,9 +115,6 @@ async function serve(screen, req, res, path, url, owner) {
     }
     presentHistory(page, screen);
     screen.files?.remember(page.items);
-    for (const row of [...page.items.map(entry => entry.item), ...page.messages ?? []]) {
-      if (row.text) row.text = displayText(row.text);
-    }
     return json(res, 200, page);
   }
   if (!/^\/(?:assets\/[\w.-]+\.[\w]+|favicon\.ico|apple-touch-icon\.png|manifest\.webmanifest)$/.test(path)) throw missing;

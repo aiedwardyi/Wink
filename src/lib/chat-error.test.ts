@@ -16,18 +16,6 @@ vi.mock("@/state/store", async (original) => ({
 }));
 
 describe("chat errors", () => {
-  it("translates fork and merge failures in the chat banner", async () => {
-    const { chatBannerError } = await import("./error-text");
-    try {
-      applyLocale("ko");
-      expect(chatBannerError(new Error("Choose a completed reply in this conversation."))).toBe("이 대화에서 완료된 답변을 선택해 주세요.");
-      expect(chatBannerError(new Error("Could not merge back. Check the source conversation for pending work.")))
-        .toBe("합치지 못했어요. 원래 대화에 남은 작업이 있는지 확인해 주세요.");
-    } finally {
-      applyLocale("en");
-    }
-  });
-
   it("localizes API credit promo failures without raw details", async () => {
     const { chatErrorText } = await import("./error-text");
     for (const line of ["codex_byok_restricted_by_api_credit_promo", "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account."]) {

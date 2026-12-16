@@ -25,6 +25,40 @@ test("the oldest mark uses the completed history read with its original ordinals
   assert.equal(first.hasMoreHistory, false);
 });
 
+test("receipts and notices stay between their neighbors on a different computer and page back in order", async () => {
+  const alarm = { ...row("alarm"), kind: "routine.run", routineRun: { status: "completed", routineName: "Morning" } };
+  const failed = { ...alarm, id: "failed", routineRun: { status: "failed", routineName: "Evening" } };
+  const limit = { ...row("limit"), kind: "activity", tool: { name: "error: session limit", usageLimit: { resetsAt: null } } };
+  const pause = { ...row("pause"), kind: "activity", tool: { name: "error: Agentic Mode paused" } };
+  const rows = [row("start"), alarm, failed, limit, pause, { ...alarm, id: "wake", routineRun: { wake: true } },
+    ...Array.from({ length: 64 }, (_, i) => row("next" + i))];
+  const cards = [];
+  const history = screenHistory("chat", rows, rows, undefined, undefined, undefined, card => cards.push(card));
+  const frame = { kind: "snapshot", projection: {} };
+  history.prepend(frame);
+  assert.deepEqual(cards, []);
+  const page = await history.page(new URLSearchParams({ cursor: frame.historyCursor }));
+  const expected = ["saved-start", "saved-alarm", "saved-failed", "saved-limit", "saved-pause"];
+  assert.deepEqual(page.items.map(({ item }) => item.messageId), expected);
+  assert.deepEqual(page.messages.map(m => m.id), expected);
+  assert.deepEqual(cards, [alarm, failed, limit, pause]);
+});
+
+test("local cards follow their turn and waiting requests take no space until answered", () => {
+  const request = { ...row("question"), kind: "options", card: { requestId: "decision", tool: "ask_bot" } };
+  const alarm = { ...row("alarm"), kind: "routine.run", routineRun: { status: "failed" } };
+  const path = [native("one"), request, alarm, native("two")];
+  function show() {
+    const history = screenHistory("chat", [], path);
+    const projection = { visibleTurnItems: [entry("one", 0), entry("two", 1)] };
+    history.prepend({ kind: "snapshot", projection });
+    return projection.visibleTurnItems.map(({ item }) => item.messageId);
+  }
+  assert.deepEqual(show(), ["one", "saved-alarm", "two"]);
+  request.card.answered = "deny";
+  assert.deepEqual(show(), ["one", "saved-question", "saved-alarm", "two"]);
+});
+
 test("a distant jump reads one bounded window and can continue on both sides without crossing the gap", async () => {
   const all = Array.from({ length: 50_000 }, (_, n) => row("word" + n));
   const history = screenHistory("chat", all);
@@ -213,6 +247,33 @@ function search(history, ids, move) {
   merge(result);
   return result;
 }
+
+test("Find keeps real words and jump targets across private starts and saved replies", () => {
+  const marker = "[wink:11111111-1111-4111-8111-111111111111]";
+  const imported = [row("empty", marker), row("older", "wink: before " + marker)];
+  const messages = [marker, marker, "wink: after " + marker].map((text, ordinal) => ({
+    type: ordinal === 2 ? "assistant_message" : "user_message", text, ordinal,
+    messageId: "m" + ordinal, runId: "r" + ordinal,
+  }));
+  const history = screenHistory("chat", imported, imported, undefined, undefined, () => messages.values());
+  const snapshot = { kind: "snapshot", projection: {} };
+  history.prepend(snapshot);
+  assert.deepEqual(snapshot.projection.messages.map(m => m.text), ["wink: before "]);
+  assert.deepEqual(snapshot.projection.visibleTurnItems.map(r => r.item.text), ["wink: before "]);
+  const questions = { read: id => id === "m1" ? "wink: once, wink: twice" : undefined };
+  const find = move => {
+    const result = { totalMatches: 5 };
+    history.find({ query: "wink:", ...move }, questions)(result);
+    assert.equal(result.totalMatches, 4);
+    assert.deepEqual(result.navigation.map(r => r.entryId), ["saved-older", "m1", "m2"]);
+    return result.match;
+  };
+  const second = find({ index: 2 });
+  assert.deepEqual(second, { entryId: "m1", runId: "r1", occurrence: 1 });
+  const last = find({ start: second, offset: 1 });
+  assert.equal(last.entryId, "m2");
+  assert.equal(find({ start: last, offset: 1 }).entryId, "saved-older");
+});
 
 test("Find follows the visible order through a synced reply in both directions", () => {
   const peer = row("peer", "find Find");

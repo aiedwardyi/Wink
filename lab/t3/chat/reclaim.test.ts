@@ -24,6 +24,8 @@ class Tab extends Map<string, string> {
   getItem(key: string) { return this.get(key) ?? null; }
   setItem(key: string, value: string) { if (this.writable) this.set(key, value); }
   removeItem(key: string) { this.delete(key); }
+  get length() { return this.size; }
+  key(index: number) { return [...this.keys()][index] ?? null; }
 }
 
 const code = buildSync({
@@ -44,7 +46,7 @@ function open(tab = new Tab(), connected: unknown = true) {
     async ack() { return Response.json({ acknowledged: acks.at(-1) }); },
   };
   const page = {
-    sessionStorage: tab, __winkT3Connected: connected, crypto, Response, Headers,
+    sessionStorage: tab, __winkT3Connected: connected, crypto, performance, Response, Headers,
     module: { exports: {} }, require: createRequire(import.meta.url),
     async fetch(url: string, init?: RequestInit) {
       calls.push(url);

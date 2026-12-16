@@ -555,7 +555,7 @@ it("ignores closed mobile menus, but clears the frame for an open menu", async (
   } finally { await chat.unmount(); }
 });
 
-it("keeps the saved limit and its reset time on the open chat until the next message", async () => {
+it("keeps the saved limit and its reset time in its own row across the next message", async () => {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone === "UTC" ? "Asia/Seoul" : "UTC";
   const messages: Message[] = [
     { id: "first", at: 1, role: "user", kind: "text", text: "Hello" },
@@ -564,12 +564,25 @@ it("keeps the saved limit and its reset time on the open chat until the next mes
   ];
   const chat = await renderScreen(screenResponse, { ...bot, messages });
   try {
-    await loadPage(chat.frame()!);
-    const details = () => chat.host.querySelector("[data-chat-cards] [data-engine-details-body]")?.textContent;
+    const doc = await loadPage(chat.frame()!);
+    // The editor can mount before there are any measured messages.
+    expect(chat.frame()!.classList.contains("invisible")).toBe(true);
+    expect(chat.host.querySelector("[data-usage-wait]")).toBeTruthy();
+    const row = '<div data-timeline-row-kind="message" data-timeline-row-id="saved-limit"><div data-message-role="assistant" data-message-id="saved-limit"></div></div>';
+    doc.winkRows = new Map([["saved-limit", { card: messages[1] }]]);
+    await timeline(doc, row + composer);
+    expect(chat.frame()!.classList.contains("invisible")).toBe(false);
+    expect(doc.querySelectorAll("[data-wink-card]")).toHaveLength(1);
+    expect(chat.host.querySelector("[data-chat-cards]")).toBeNull();
+    const details = () => doc.querySelector("[data-wink-card] [data-engine-details-body]")?.textContent;
     expect(details()).toContain("session limit");
     expect(details()).toContain("Jan");
     await chat.render({ ...bot, messages: [...messages, { id: "next", parentId: "limit", at: 3, role: "user", kind: "text", text: "Again" }] });
+    expect(details()).toContain("Jan");
+    await timeline(doc, composer);
     expect(details()).toBeUndefined();
+    await timeline(doc, row + composer);
+    expect(details()).toContain("Jan");
   } finally { await chat.unmount(); }
 });
 
@@ -594,10 +607,13 @@ it("keeps the verified first reply's import links separate from the empty chat",
   ];
   const chat = await renderScreen(screenResponse, { ...bot, messages });
   try {
-    await loadPage(chat.frame()!);
-    expect(chat.host.querySelector("[data-chat-cards]")?.textContent).toContain("ChatGPT");
+    const doc = await loadPage(chat.frame()!);
+    await timeline(doc, '<div data-message-role="assistant" data-message-id="saved-offer">Offer</div>' + composer);
+    expect(chat.host.querySelector("[data-chat-cards]")).toBeNull();
+    expect(doc.querySelector("[data-wink-card]")?.textContent).toContain("ChatGPT");
     expect(chat.host.querySelector("[data-chat-start]")).toBeNull();
     await chat.render({ ...bot, messages: [messages[0], { ...messages[1], text: "Other" }] });
+    expect(doc.querySelector("[data-wink-card]")).toBeNull();
     expect(chat.host.querySelector("[data-chat-cards]")).toBeNull();
   } finally { await chat.unmount(); }
 });
@@ -980,21 +996,24 @@ it("bot chips do not open a file preview, and ordinary file chips still work", a
   } finally { await chat.unmount(); }
 });
 
-it("uses the bot hint only for an empty ordinary composer", async () => {
+it.each([
+  ["en", "Ask anything. @ files, $ skills, / commands", "Ask anything..."],
+  ["ko", "무엇이든 물어보세요. @ 파일, $ 스킬, / 명령", "무엇이든 물어보세요..."],
+])("uses the bot hint only for an empty ordinary composer on a page in %s", async (_, pageHint, pagePrompt) => {
   const chat = await renderScreen();
   try {
     const doc = await loadPage(chat.frame()!);
     const box = doc.querySelector("textarea")!;
-    box.setAttribute("aria-placeholder", "Ask anything. @ files, $ skills, / commands");
+    box.setAttribute("aria-placeholder", pageHint);
     const hint = doc.querySelector("#root")!.appendChild(doc.createElement("div"));
     hint.className = "text-placeholder";
-    hint.textContent = "Ask anything. @ files, $ skills, / commands";
+    hint.textContent = pageHint;
     await vi.waitFor(() => expect(hint.textContent).toBe("Message Notebook, or @ a bot for help"));
     expect(box.getAttribute("aria-placeholder")).toBe(hint.textContent);
     const collapsed = doc.body.appendChild(doc.createElement("button"));
     collapsed.dataset.chatComposerTransitionPrompt = "true";
     collapsed.className = "text-placeholder";
-    collapsed.textContent = "Ask anything...";
+    collapsed.textContent = pagePrompt;
     await vi.waitFor(() => expect(collapsed.textContent).toBe(hint.textContent));
     expect(catalogs.ko["composer.placeholderAt"]).toBe("{name}에게 메시지 보내기, 또는 @로 봇에게 도움 요청");
     hint.textContent = "Choose an option above";
@@ -2236,33 +2255,6 @@ it.each(["codex", "claude"])("opens a %s chat again as soon as an account it can
     ready = true;
     await chat.replaceAccounts([account(engine, codex), account("second", true)]);
     expect(chat.frame()).toBeTruthy();
-  } finally { await chat.unmount(); }
-});
-
-it("forks a saved reply from the page and offers merge only in its child", async () => {
-  const messages: Message[] = [{ id: "reply", at: 1, role: "bot", kind: "text", text: "A reply" }];
-  const chat = await renderScreen(screenResponse, { ...bot, messages });
-  try {
-    const doc = await loadPage(chat.frame()!);
-    expect(chat.host.querySelector('[aria-label="Conversation forks"]')).toBeNull();
-    await timeline(doc, '<div data-message-role="assistant" data-message-id="saved-reply"><p data-assistant-citation-source>A reply</p></div>');
-    const post = vi.fn(async () => Response.json({ threadId: "child" }));
-    vi.stubGlobal("fetch", post);
-    await act(async () => { doc.querySelector("p")!.dispatchEvent(new doc.defaultView!.MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
-    const fork = [...document.querySelectorAll<HTMLButtonElement>('[data-message-menu] [role="menuitem"]')].find(b => b.textContent === "Fork from here");
-    expect(fork).toBeTruthy();
-    await act(async () => fork!.click());
-    expect(post).toHaveBeenCalledWith("/api/bots/one/branches", expect.objectContaining({
-      body: JSON.stringify({ threadId: "wink", action: "fork", messageId: "reply" }),
-    }));
-    await chat.render({ ...bot, tasks: [{ title: "Fork", threadId: "wink", createdAt: 1, forkedFrom: { threadId: "parent", messageId: "reply" } }] });
-    await act(async () => chat.host.querySelector<HTMLButtonElement>('[aria-label="Conversation forks"]')!.click());
-    const merge = [...chat.host.querySelectorAll("button")].find(b => b.textContent === "Merge back");
-    expect(merge).toBeTruthy();
-    await act(async () => merge!.click());
-    expect(post).toHaveBeenCalledWith("/api/bots/one/branches", expect.objectContaining({
-      body: JSON.stringify({ threadId: "wink", action: "merge" }),
-    }));
   } finally { await chat.unmount(); }
 });
 
