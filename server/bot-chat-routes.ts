@@ -76,7 +76,6 @@ type BotChatRouteDeps = {
   releaseInterruptedBot: (botId: string, threadId: string) => void;
   /** The turn on threadId is the bot's room lane turn. */
   onRoomLane?: (botId: string, threadId: string) => boolean;
-  beginOwnerSteer?: (botId: string, threadId: string, ownsReply: () => boolean) => (() => void) | undefined;
   clearUnattended: (botId: string) => void;
   routines: RoutineManager;
   busyResumeThreads: Set<string>;
@@ -152,7 +151,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     markThreadInterrupted,
     flushInterruptedTask,
     releaseInterruptedBot,
-    beginOwnerSteer,
     clearUnattended,
     routines,
     busyResumeThreads,
@@ -212,8 +210,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     let steered = false;
     let dropped = false;
     let recorded = false;
-    let consumed = false;
-    let ownerJoined: (() => void) | undefined;
     let callRow: Message | undefined;
     // the note on a covered send promises it a reply, so a late drop requeues it like a call
     const requeues = Boolean(call) || Boolean(covered);
@@ -229,8 +225,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // Reactions count only once the model took them in; an engine
       // that cannot tell leaves them to the next turn's prompt.
       const consumable = adapter.capabilities.steerConsumed === true;
-      ownerJoined = beginOwnerSteer?.(bot.id, threadId, ownsReply);
-      consumed = !consumable;
       // a queued send counts itself; a quick ask row still reads as asked here
       const pressure = await queuePressure?.note(bot.id, threadId, queueId ? undefined : { text, at: ask?.at ?? Date.now() }) ?? null;
       if (!ownsReply()) {
@@ -247,20 +241,21 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         ...(pressure ? [pressure.text] : []),
         consumable ? composeUserTurnPrompt(text, turnOpts) : promptWithReply(text, replyTo, turnOpts.userName),
       ].join("\n\n");
-      peerInput = beginPeerUserReply(bot.id, threadId, prompt);
+      peerInput = beginPeerUserReply(bot.id, threadId, prompt, consumable ? "pending" : "taken");
       const reactions = consumable ? userTurnReactionKeys(turnOpts) : [];
       steered = !moved && await adapter
         .steer(threadId, peerInput?.prompt ?? prompt, (taken) => {
           pressure?.settle(taken);
-          if (taken) {
-            store.addReactionsDelivered(bot.id, threadId, reactions);
-            consumed = true;
-            if (recorded) ownerJoined?.();
+          // A dropped ask or call already has a queue owner. Never retry it twice.
+          if (!taken && recorded && (ask || callRow)) {
+            peerInput?.cancel();
+            if (ask) requeueDroppedAsk(store, bot.id, threadId, ask, drainQueuedSends);
+            else if (callRow) requeueDroppedCall(store, bot.id, threadId, callRow, drainQueuedSends);
+            return;
           }
-          // a drop after the ask was recorded as delivered goes once down the queue
-          else if (ask && recorded) requeueDroppedAsk(store, bot.id, threadId, ask, drainQueuedSends);
-          else if (callRow) requeueDroppedCall(store, bot.id, threadId, callRow, drainQueuedSends);
+          if (taken) store.addReactionsDelivered(bot.id, threadId, reactions);
           else dropped = true;
+          if (peerInput?.consumed(taken)) drainQueuedSends();
         }, { fromUser: true, peerTurn: hasPeerWatch(threadId) })
         .catch(() => false);
       // an engine that cannot tell took the note with the line
@@ -321,7 +316,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (requeues) callRow = message;
       if (covered) takeLine(store, threadId, bot.id, message);
       peerInput?.accept(message);
-      if (consumed && !dropped) ownerJoined?.();
       cancelUsageWait?.(bot.id, undefined, true);
       markChatLatency({ sendId, threadId, userMessageId: message.id }, "queue.decided");
       return { ok: true as const, steered: true as const, threadId, message };

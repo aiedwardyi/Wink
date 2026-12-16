@@ -3931,6 +3931,7 @@ function playbookSession(botId: string): string {
   return JSON.stringify([botId, threadId, instanceId, cursor]);
 }
 const workerLaunch = createWorkerLaunch({
+  botAuto: id => store.bot(id)?.autoApprove === true,
   resumeAccount: createResumeAccount(registry, accounts, () => instanceConfigs(cfg)), mainAccount: (of) => botAccounts.mainAccount(of),
   enabled: () => accounts.snapshot.length > 0, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
   bases: () => instanceConfigs(cfg), usage: spawnUsage, nameOf: (id, engine) => accountNames.nameOf(id, engine),
@@ -4235,7 +4236,10 @@ bus.subscribe((event: RuntimeEvent) => {
     lane: onRoomLane,
     adopt: (botId, threadId, turnId) => {
       const instance = event.providerInstanceId ? providerReload.started(threadId, event.providerInstanceId) : null;
-      if (instance) workerTurns.capture(botId, threadId, instance);
+      if (instance) {
+        const auto = () => store.bot(botId)?.autoApprove === true;
+        workerTurns.capture(botId, threadId, instance, { approval: auto() ? "auto" : "ask" }, auto);
+      }
       turnRegistry.start(turnId, { botId, threadId, owner: "user", depth: 0, rootId: rootForStart(threadId, { kind: "inherit-thread" }) });
       store.setActivity(botId, "working", threadId);
       dispatchedThreads.set(botId, threadId);
@@ -6681,9 +6685,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // turn's replies. Synchronous through the busy flip, so nothing slips past.
   // a failed check rides again wherever the record does, so a new session hears it
   const askNotes = closes.notes(rewound || fresh || recycled || compactedThisTurn || resumeSessionUnseeded(seedInputs) || recovering || Boolean(unsettled));
-  const foldedOwners: Array<() => boolean> = [];
   const folded = ownsSend()
-    ? foldPeerQueuedSends(store, bot.id, threadId, claimMark, instance.adapter.capabilities.queueing === true, foldedOwners)
+    ? foldPeerQueuedSends(store, bot.id, threadId, claimMark, instance.adapter.capabilities.queueing === true)
     : [];
   if (folded.length) {
     for (const message of store.activePath(threadId).slice(-folded.length)) rootId = adoptHumanRoot(threadId, message.sendId ?? message.id);
@@ -7196,7 +7199,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         // Sends during the setup awaits had no provider turn to steer, so they queued; they join here.
         const late: string[] = [];
         const foldLate = (steering = live.adapter.capabilities.queueing === true) => {
-          const queued = foldPeerQueuedSends(store, bot.id, threadId, claimMark, steering, foldedOwners);
+          const queued = foldPeerQueuedSends(store, bot.id, threadId, claimMark, steering);
           if (!queued.length) return 0;
           for (const message of store.pathTail(threadId, queued.length)) rootId = adoptHumanRoot(threadId, message.sendId ?? message.id);
           late.push(...queued);
@@ -7433,9 +7436,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const captureWorkerTurn = () => {
           // the bot's own turn keeps its worker capture, as on the host's lane
           if (lane) return;
-          workerTurns.capture(bot.id, threadId, live, input,
-            () => ownsSend() && store.bot(bot.id)?.autoApprove === true && !isUnattended(bot.id),
-            { typed: turnStartedByUser(opts), foldedOwners, ownerChat: !notOwnerChats().has(threadId), opts });
+          workerTurns.capture(bot.id, threadId, live, input, () => ownsSend() && store.bot(bot.id)?.autoApprove === true);
         };
         const checkDispatch = (turnId?: string) => {
           if (!ownsSend() || (turnId && (interruptedTurnIds.has(turnId) || runningTurnIdByThread.get(threadId) !== turnId))) {
@@ -9559,7 +9560,6 @@ const botChatRoutes = createBotChatRoutes({
   flushInterruptedTask,
   releaseInterruptedBot,
   onRoomLane,
-  beginOwnerSteer: workerTurns.beginOwnerSteer,
   clearUnattended,
   routines: routines!,
   busyResumeThreads,

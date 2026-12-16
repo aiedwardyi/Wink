@@ -93,7 +93,44 @@ describe("queued send through the message POST", () => {
     h.drain();
     expect(h.messages.at(-1)).toMatchObject({ sendId, sentAfterId: "peer" });
   });
-  it.each([true, false])("splits the user's live reply or follows its original row (marked: %s)", async (marked) => {
+  it.each(["claude", "codex", "dropped"])("does not replay plain answers from a seven-message handoff (%s)", async mode => {
+    const callbacks: Array<(taken: boolean) => void> = [];
+    const steer = vi.fn(async (...args: unknown[]) => {
+      callbacks.push(args[2] as (taken: boolean) => void);
+      return true;
+    });
+    const adapter = { capabilities: { queueing: true, steerConsumed: mode !== "codex" }, steer };
+    const h = harness(steer, true, { instanceForBot: () => ({ adapter }) });
+    Object.assign(h.store, { addReactionsDelivered: vi.fn() });
+    const end = watchPeerTurn(h.bot.threadId);
+    const lines = ["Which monitor?", "Use the left one", "Go", "Check tests", "Check status", "Check docs", "Summarize"];
+    try {
+      for (const text of lines) await h.post({ text });
+      expect(callbacks).toHaveLength(7);
+      if (mode !== "codex") callbacks.forEach((ack, index) => ack(mode !== "dropped" || index !== 2));
+      const tagged = steer.mock.calls.flatMap(([, prompt], index) => {
+        if (index === 0 || index === 2) return [];
+        const tag = (prompt as string).match(/<user\d+>/)![0];
+        return [tag + "Confirmed " + index + tag.replace("<", "</")];
+      });
+      const reply = { provider: mode, eventId: "reply", createdAt: new Date().toISOString(), threadId: h.bot.threadId,
+        type: "item.completed", itemType: "assistant_text",
+        text: ["The left monitor.", ...(mode === "dropped" ? [] : ["Going ahead."]), ...tagged].join("\n") } as RuntimeEvent;
+      peerUserRuntime(reply);
+      persistPeerUserReply(h.store, reply);
+      end();
+      h.bot.busy = false;
+      const follow = vi.fn(async (_bot: string, prompt: string) => prompt);
+      for (let i = 0; i < 3; i++) {
+        drainPeerUserReplies(h.store, follow, () => false);
+        await new Promise<void>(resolve => setImmediate(resolve));
+      }
+      expect(follow.mock.calls.map(([, prompt]) => prompt)).toEqual(mode === "dropped" ? ["Go"] : []);
+      expect(h.messages.filter(row => row.role === "user").map(row => row.text)).toEqual(lines);
+    } finally { end(); }
+  });
+
+  it.each([true, false])("does not retry an accepted steer with or without a tagged answer (marked: %s)", async (marked) => {
     const h = harness();
     const end = watchPeerTurn(h.bot.threadId);
     try {
@@ -114,7 +151,7 @@ describe("queued send through the message POST", () => {
         expect(h.messages.map((message) => message.text)).toEqual(["User question", "Short answer."]);
         expect(follow).not.toHaveBeenCalled();
       } else {
-        expect(follow).toHaveBeenCalledExactlyOnceWith(h.bot.id, "User question", expect.objectContaining({ userMessage: receipt.body.message }));
+        expect(follow).not.toHaveBeenCalled();
         expect(h.messages.map((message) => message.text)).toEqual(["User question"]);
       }
     } finally { end(); }

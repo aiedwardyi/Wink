@@ -192,7 +192,13 @@ for (const [platform, flag, replacement] of [
   });
 }
 
-test("owner Auto leaves a forced native PowerShell permission request pending", { skip: process.platform !== "win32" }, async t => {
+test("Auto installs only the original session start hook and sends no permission notes", () => {
+  const args = codexSessionArgs(HOME, "win32", false);
+  assert.match(args.join(" "), /hooks\.SessionStart=/);
+  assert.doesNotMatch(args.join(" "), /PermissionRequest|PreModelRequest|Stop|Interrupt/);
+});
+
+for (const approval of ["auto", "ask"]) test(`PowerShell launches ${approval} with permission hooks only for Ask`, { skip: process.platform !== "win32" }, async t => {
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { randomUUID } = await import("node:crypto");
   const { createPaneRuns } = await import("./pane-runs.mjs");
@@ -200,7 +206,7 @@ test("owner Auto leaves a forced native PowerShell permission request pending", 
   const dir = mkdtempSync(path.join(os.tmpdir(), "worker-permission-"));
   const file = path.join(dir, "runs.json");
   const turns = captures.createWorkerTurns();
-  turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval: "auto" }, () => true);
+  turns.capture("bot", "thread", { instanceId: "codex", driverKind: "codex" }, { approval }, () => true);
   const note = Promise.withResolvers();
   const prepare = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: turns.resolveWorkerTurn });
   const f = fixture(prepare, {
@@ -217,8 +223,15 @@ test("owner Auto leaves a forced native PowerShell permission request pending", 
   const authorization = "Bearer " + auth;
   assert.equal(f.host.captureWorkerSession(authorization, start), true);
   const writes = child.writes.slice();
-  assert.match(writes[0], /approvals_reviewer=.*auto_review/);
-  assert.match(writes[0], /sandbox_mode=.*workspace-write/);
+  assert.match(writes[0], /hooks.SessionStart=/);
+  if (approval === "auto") {
+    assert.match(writes[0], /approval_policy=''never''/);
+    assert.match(writes[0], /sandbox_mode=''danger-full-access''/);
+    assert.doesNotMatch(writes[0], /approvals_reviewer|auto_review|workspace-write|hooks\.(PermissionRequest|PreModelRequest|Stop|Interrupt)=/);
+    return;
+  }
+  assert.match(writes[0], /approvals_reviewer=''user''/);
+  assert.match(writes[0], /hooks.PermissionRequest=/);
   const command = "Get-Content -LiteralPath '../sibling project/card.md'; Get-ChildItem -Name '../sibling project'; git -C '../sibling project' status --short";
   const hook = { ...start, hook_event_name: "PermissionRequest", turn_id: randomUUID(), tool_name: "shell_command", tool_input: { command } };
   // Capture the hook body in memory instead of opening a bridge socket.
@@ -409,7 +422,9 @@ for (const shell of ["powershell.exe", path.join(process.env.ProgramFiles ?? "C:
     const results = JSON.parse(output).map(({ sent, received }) => ({ sent: JSON.parse(sent), received: JSON.parse(received) }));
     Object.keys(commands).forEach((label, i) => assert.deepEqual(results[i].received, results[i].sent.slice(ECHO.length), label));
     assert.ok(results[0].received.includes(path.join(BIN, "claude-session.json")));
-    assert.deepEqual(results.at(-2).received.slice(0, 6), ["read sibling files and git status", "--no-daemon", "-c", "approvals_reviewer='auto_review'", "-c", "sandbox_mode='workspace-write'"]);
+    const auto = results.at(-2).received;
+    assert.deepEqual(auto.slice(0, 6), ["read sibling files and git status", "-c", "approval_policy='never'", "-c", "sandbox_mode='danger-full-access'", "--no-daemon"]);
+    assert.doesNotMatch(auto.join(" "), /approvals_reviewer|auto_review|workspace-write|hooks\.PermissionRequest/);
     assert.deepEqual(results.at(-1).received.slice(0, 8), ["explain -a never", "-c", "approval_policy='on-request'", "-c", "approvals_reviewer='user'", "-c", "sandbox_mode='read-only'", "--no-daemon"]);
   });
 }

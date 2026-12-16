@@ -24,22 +24,6 @@ try {
     $fields.eventId = [Guid]::NewGuid().ToString()
     $fields.started = ([DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime).ToUnixTimeMilliseconds()
     if ($fields.source -eq 'PermissionRequest') {
-      # Codex fires this hook before automatic review too. Only the turn context names the reviewer.
-      try {
-        $stream = [IO.File]::Open($hook.transcript_path, 'Open', 'Read', [IO.FileShare]'ReadWrite, Delete')
-        $reader = [IO.StreamReader]::new($stream)
-        try {
-          $reviewer = $null
-          while ($null -ne ($line = $reader.ReadLine())) {
-            if (-not $line.Contains('"turn_context"') -or -not $line.Contains($hook.turn_id)) { continue }
-            $row = $line | ConvertFrom-Json
-            if ($row.type -ceq 'turn_context' -and $row.payload.turn_id -ceq $hook.turn_id) {
-              $reviewer = $row.payload.approvals_reviewer
-            }
-          }
-          if ($reviewer -ceq 'auto_review') { exit 0 }
-        } finally { $reader.Dispose() }
-      } catch {} # Keep notifying when the current turn cannot be verified.
       $operation = ConvertTo-Json -InputObject $hook.tool_input -Depth 64 -Compress
       $bytes = [Text.Encoding]::UTF8.GetBytes([string]$hook.tool_name + [char]0 + $operation)
       $fields.operation = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
@@ -97,14 +81,18 @@ export function claudeSessionArgs(args, dir) {
   return args;
 }
 
-export function codexSessionArgs(dir, platform) {
+export function codexSessionArgs(dir, platform, permissions = true) {
   // Windows PowerShell 5.1 strips embedded double quotes from native arguments, so these values use only single quotes.
   const command = `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ${quoteWindows(path.join(dir, "orbit-session.ps1").replace(/\\/g, "/"))}`;
+  const hook = { async: false, command, timeout: 15, type: "command" };
   // Trust only this declaration in the invocation layer, never all discovered hooks.
+  const identity = { event_name: "session_start", hooks: [hook], matcher: "startup|resume" };
+  const hash = `sha256:${createHash("sha256").update(JSON.stringify(identity)).digest("hex")}`;
   const source = platform === "win32" ? "C:\\<session-flags>\\config.toml" : "/<session-flags>/config.toml";
-  const args = [], states = [];
-  for (const [event, event_name, matcher] of [
-    ["SessionStart", "session_start", "startup|resume"],
+  const key = `${source}:session_start:0:0`;
+  const args = ["-c", `hooks.SessionStart=[{matcher='startup|resume',hooks=[{type='command',command='''${command}''',timeout=15}]}]`];
+  const states = [`'${key}'={enabled=true,trusted_hash='${hash}'}`];
+  if (permissions) for (const [event, event_name, matcher] of [
     ["PermissionRequest", "permission_request", ".*"],
     ["PreModelRequest", "pre_model_request", null],
     ["Stop", "stop", null],

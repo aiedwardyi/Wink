@@ -134,7 +134,7 @@ export function NoteReport({ note, settled = false }: { note: PaneNote; settled?
   );
 }
 
-/** A worker run's one transcript row; its notes fold in and open on tap. */
+/** A worker run's one transcript row. An open pane goes straight to its terminal; a closed one has none, so its report folds open. */
 export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded, onToggle }: ShownRun & { live: boolean | null; onOpenTerminalPane?: (sessionId: string) => void; open?: boolean; onToggle?: () => void }) {
   const { t } = useI18n();
   const [localOpen, setLocalOpen] = useState(false);
@@ -146,26 +146,20 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
     <div data-worker-run={run.id} className="flex w-full flex-col">
       <button
         type="button"
-        onClick={onToggle ?? (() => setLocalOpen((v) => !v))}
-        aria-expanded={open}
+        onClick={jump ? () => onOpenTerminalPane?.(jump) : onToggle ?? (() => setLocalOpen((v) => !v))}
+        aria-expanded={jump ? undefined : open}
         className="group flex w-full border-b border-hairline/40 py-0.5 text-left text-[13px]"
       >
         {/* A rounded fill on the button itself would curl the divider at its corners. */}
         <span className="flex w-full min-w-0 items-center gap-2.5 rounded-xl px-3 py-1.5 group-hover:bg-raised/50">
           <WorkerLine run={run} state={state} />
-          <ChevronDown size={12} aria-hidden className={cn("shrink-0 text-ink-secondary transition-transform", open && "rotate-180")} />
+          {!jump && <ChevronDown size={12} aria-hidden className={cn("shrink-0 text-ink-secondary transition-transform", open && "rotate-180")} />}
         </span>
       </button>
-      <Fold open={open}>
+      <Fold open={open && !jump}>
         {/* pane text is untrusted; plain text only, never markdown */}
         <div data-orbit-worker className="flex flex-col gap-2 border-b border-hairline/40 py-2 pl-11.5 pr-3 text-[12.5px] leading-relaxed text-ink-secondary">
-          {run.folder && (jump ? (
-            <button type="button" onClick={() => onOpenTerminalPane?.(jump)} className="self-start text-left underline-offset-2 hover:text-ink hover:underline">
-              {t(where, { folder: run.folder })}
-            </button>
-          ) : (
-            <div>{t(where, { folder: run.folder })}</div>
-          ))}
+          {run.folder && <div>{t(where, { folder: run.folder })}</div>}
           {run.notes.map(({ id, note }, index) => (
             <div key={id} className="whitespace-pre-wrap break-words">
               <NoteReport note={note} settled={state === "ended" || run.notes.slice(index + 1).some((later) => later.note.status)} />

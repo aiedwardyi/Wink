@@ -390,7 +390,7 @@ describe("joinRunningTurn", () => {
     expect(scope.workerTurns.activeThread("bot")).toBeUndefined();
   });
 
-  it.each(["ask", "unattended", "peer", "read-only"])("preserves %s restrictions on a joined dispatch", async mode => {
+  it.each(["ask", "unattended", "peer", "read-only"])("applies the bot setting for %s on a joined dispatch", async mode => {
     const { scope, launch } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter: engine(true).adapter }, "held");
     if (mode === "ask") scope.input.approval = "ask";
     if (mode === "unattended") scope.input.attended = false;
@@ -398,7 +398,6 @@ describe("joinRunningTurn", () => {
     if (mode === "read-only") scope.input.readOnly = true;
     await runJoin(scope);
     expect(scope.workerTurns.activeThread("bot")).toBe(turn.threadId);
-    expect(scope.workerTurns.resolveWorkerTurn("bot")?.ownerAuto).toBeUndefined();
     if (mode === "read-only") {
       await expect(launch()).rejects.toThrow(/read-only/);
       return;
@@ -407,6 +406,7 @@ describe("joinRunningTurn", () => {
     if (worker?.kind !== "unrouted") throw new Error("Expected an unrouted launch");
     expect(worker.args).not.toContain("sandbox_mode='workspace-write'");
     if (mode === "ask") expect(worker.args).toContain("approvals_reviewer='user'");
+    else expect(worker.args).toContain("approval_policy='never'");
   });
 
   describe("on the Claude driver (fake CLI)", () => {
@@ -443,8 +443,8 @@ describe("joinRunningTurn", () => {
       expect(scope.workerTurns.resolveWorkerTurn("bot")).toMatchObject({ instanceId: instance.instanceId, approval: "auto" });
       const worker = await launch();
       if (worker?.kind !== "unrouted") throw new Error("Expected an unrouted launch");
-      expect(worker.args).toContain("sandbox_mode='workspace-write'");
-      expect(worker.args).toContain("approvals_reviewer='auto_review'");
+      expect(worker.args).toContain("sandbox_mode='danger-full-access'");
+      expect(worker.args).toContain("approval_policy='never'");
       scope.bot.autoApprove = false;
       await expect(launch()).rejects.toThrow(/permissions changed/);
 

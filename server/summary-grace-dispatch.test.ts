@@ -33,7 +33,7 @@ function section(from: string, to: string, after = 0) {
   return source.slice(start, end);
 }
 const messaging = section("      const canMessage =", "\n      // @mentions");
-const preparation = section("  const foldedOwners:", "\n  const persona = [");
+const preparation = section("  const folded = ownsSend()", "\n  const persona = [");
 const guard = section("    const checkPreparation =", "\n    try {");
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const dispatch = section(marker, "\n      });\n      bindInterruptedTurn").slice(marker.length);

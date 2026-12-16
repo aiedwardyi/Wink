@@ -2,7 +2,7 @@ import { UserTagScanner, unwrapUserTags } from "../shared/user-tags.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
-import { foldQueuedSends, isSendCancelled } from "./steer-queue.ts";
+import { foldQueuedSends } from "./steer-queue.ts";
 import type { Message, Store } from "./store.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
@@ -11,6 +11,8 @@ interface UserInput {
   prompt: string;
   message?: Message;
   answered: boolean;
+  // Tags route the reply. Only the adapter knows whether it took the input.
+  delivery?: "pending" | "taken" | "dropped" | "folded";
   starting?: boolean;
 }
 
@@ -36,16 +38,20 @@ function splitText(text: string): { peer: string; users: Array<{ id: number; tex
 
 export const peerReplyText = (text: string): string => splitText(text).peer;
 
-export function beginPeerUserReply(botId: string, threadId: string, prompt: string) {
+export function beginPeerUserReply(botId: string, threadId: string, prompt: string, delivery?: UserInput["delivery"]) {
   if (!hasPeerWatch(threadId)) return undefined;
   const turn = turns.get(threadId) ?? { turnId: liveTurns.get(threadId), ready: false, inputs: new Map<number, UserInput>() };
   const id = ++nextInput;
-  const input: UserInput = { botId, prompt, answered: false };
+  const input: UserInput = { botId, prompt, delivery, answered: false };
   turn.inputs.set(id, input);
   turns.set(threadId, turn);
   return {
     prompt: `${prompt}\n\nFor this reply only, answer in <user${id}>one short line</user${id}>; keep the peer answer outside. Never use that tag in later turns.`,
     accept: (message: Message) => { input.message = message; },
+    consumed: (taken: boolean) => {
+      input.delivery = taken ? "taken" : "dropped";
+      return turn.ready && !!input.message;
+    },
     cancel: () => {
       turn.inputs.delete(id);
       if (!turn.inputs.size && turns.get(threadId) === turn) turns.delete(threadId);
@@ -53,20 +59,13 @@ export function beginPeerUserReply(botId: string, threadId: string, prompt: stri
   };
 }
 
-export function foldPeerQueuedSends(
-  store: Store, botId: string, threadId: string, since: number, steering: boolean, owners?: Array<() => boolean>,
-): string[] {
+export function foldPeerQueuedSends(store: Store, botId: string, threadId: string, since: number, steering: boolean): string[] {
   if (hasPeerWatch(threadId) && !steering) return [];
   const rows: Message[] = [];
   const prompts = foldQueuedSends(store, botId, threadId, since, rows, steering);
   return prompts.map((prompt, index) => {
-    const row = rows[index]!;
-    if (owners) {
-      const { sendId, queueId } = row;
-      owners.push(() => !isSendCancelled(sendId) && !isSendCancelled(queueId));
-    }
-    const input = beginPeerUserReply(botId, threadId, prompt);
-    if (input) input.accept(row);
+    const input = beginPeerUserReply(botId, threadId, prompt, "folded");
+    if (input) input.accept(rows[index]!);
     return input?.prompt ?? prompt;
   });
 }
@@ -99,6 +98,9 @@ export function peerUserRuntime(event: RuntimeEvent): RuntimeEvent | null {
   }
   const turn = splitTurn(event);
   if (!turn) return event;
+  if (event.type === "turn.completed" && (event.promptAccepted || event.ok)) {
+    for (const input of turn.inputs.values()) if (input.delivery === "folded") input.delivery = "taken";
+  }
   if (event.type === "content.delta" && event.streamKind === "assistant_text") return null;
   if (event.type !== "item.completed" || event.itemType !== "assistant_text") return event;
   const text = event.summarized ? "" : splitText(event.text).users
@@ -148,11 +150,11 @@ export function drainPeerUserReplies(store: Pick<Store, "bot" | "taskByThread" |
     if (!turn.ready) continue;
     for (const [id, input] of turn.inputs) {
       const bot = store.bot(input.botId);
-      if (input.answered || !input.message || !bot || !store.taskByThread(input.botId, threadId)) {
+      if (input.answered || input.delivery === "taken" || !input.message || !bot || !store.taskByThread(input.botId, threadId)) {
         turn.inputs.delete(id);
         continue;
       }
-      if (input.starting || started.has(bot.id) || busy(bot.id, threadId)) continue;
+      if (input.delivery === "pending" || input.starting || started.has(bot.id) || busy(bot.id, threadId)) continue;
       input.starting = true;
       started.add(bot.id);
       const message = input.message;

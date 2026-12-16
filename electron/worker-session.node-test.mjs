@@ -456,64 +456,30 @@ function runPermissionHook(f, tool_name, tool_input) {
   });
 }
 
-for (const [approval_policy, reviewer] of [["never", "auto_review"], ["on-request", "auto_review"], ["on-request", "user"], ["on-request", null]]) {
-  test(`Codex command review with ${approval_policy} and ${reviewer ?? "no matching turn"}`, { skip: process.platform !== "win32" }, async t => {
-    const { workerRuns } = await import("../src/lib/worker-runs.ts");
-    const rows = [], notes = [];
-    const f = await permissionFixture(t, {
-      notePane: async (_, { pane }, text, fetch, identity, workerPermission) => {
-        notes.push(text.split(":")[0]);
-        rows.push({ id: identity.messageId, at: rows.length, role: "bot", kind: "note", workerSessionId: pane,
-          workerPermission, text: `[pane ${pane.slice(0, 8)}] [Check] ${text}` });
-      },
-    });
-    rows.push({ id: "launch", at: 0, role: "bot", kind: "launch", text: `Launched Check\nLabel: Check\nSession: ${f.ask.pane}` });
-    const context = (turn_id, approvals_reviewer) => JSON.stringify({ type: "turn_context", payload: { turn_id, approval_policy, approvals_reviewer } });
-    fs.writeFileSync(f.ask.transcript_path, [
-      context(randomUUID(), reviewer === "auto_review" ? "user" : "auto_review"),
-      ...(reviewer ? [context(f.ask.turn, reviewer)] : []),
-      JSON.stringify({ type: "response_item", payload: { type: "function_call", name: "exec_command" } }),
-    ].join("\n") + "\n");
-    const state = () => workerRuns(rows)[0].state;
-    const states = [state()];
-    await runPermissionHook(f, "Bash", { command: "Get-Location", description: "Check the folder" });
-    states.push(state());
-    await f.send({ ...f.next, started: Date.now() + 1 });
-    states.push(state());
-    assert.deepEqual({ states, notes }, reviewer === "auto_review"
-      ? { states: ["working", "working", "working"], notes: [] }
-      : { states: ["working", "waiting", "working"], notes: ["PERMISSION", "PERMISSION CLOSED"] });
+test("Ask permission hooks reach the chat without reading the worker transcript", { skip: process.platform !== "win32" }, async t => {
+  const { receiveMailboxPost } = await import("../server/mailbox-delivery.ts");
+  const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
+  const { Readable } = await import("node:stream");
+  const rows = [], arrivals = [];
+  const mail = { token: randomUUID(), url: "http://127.0.0.1" };
+  const receipts = createMailboxReceipts(Promise.resolve([]));
+  const deliver = async (_, { headers, body }) => {
+    const req = Object.assign(Readable.from([Buffer.from(body)]), { headers });
+    const result = await receiveMailboxPost(req, { secret: mail.token, receipts, origin: "local", label: async () => null,
+      store: { bots: [{ id: "bot", threadId: "chat" }], appendMessage(_, row) { rows.push(row); return { id: randomUUID() }; } },
+      refresh() {}, notify() {}, attention: async () => {}, arrived: () => arrivals.push(1) });
+    return { status: result.status, ok: result.status === 200 };
+  };
+  const f = await permissionFixture(t, {
+    notePane: (_, scope, text, fetch, identity, permission) => postPaneNote(mail, scope, text, deliver, identity, permission),
   });
-}
-
-for (const reviewer of ["auto_review", "user"]) {
-  test(`Codex requests reviewed by ${reviewer} reach the chat only when they need the user`, { skip: process.platform !== "win32" }, async t => {
-    const { receiveMailboxPost } = await import("../server/mailbox-delivery.ts");
-    const { createMailboxReceipts } = await import("../server/mailbox-receipts.ts");
-    const { Readable } = await import("node:stream");
-    const rows = [], arrivals = [];
-    const mail = { token: randomUUID(), url: "http://127.0.0.1" };
-    const receipts = createMailboxReceipts(Promise.resolve([]));
-    const deliver = async (_, { headers, body }) => {
-      const req = Object.assign(Readable.from([Buffer.from(body)]), { headers });
-      const result = await receiveMailboxPost(req, { secret: mail.token, receipts, origin: "local", label: async () => null,
-        store: { bots: [{ id: "bot", threadId: "chat" }], appendMessage(_, row) { rows.push(row); return { id: randomUUID() }; } },
-        refresh() {}, notify() {}, attention: async () => {}, arrived: () => arrivals.push(1) });
-      return { status: result.status, ok: result.status === 200 };
-    };
-    const f = await permissionFixture(t, {
-      notePane: (_, scope, text, fetch, identity, permission) => postPaneNote(mail, scope, text, deliver, identity, permission),
-    });
-    fs.writeFileSync(f.ask.transcript_path, JSON.stringify({ type: "turn_context", payload: { turn_id: f.ask.turn, approval_policy: "on-request", approvals_reviewer: reviewer } }) + "\n");
-    for (const command of ["Get-Location", "Get-Date", "Get-Host"]) {
-      await runPermissionHook(f, "Bash", { command });
-      await f.send({ ...f.next, eventId: randomUUID(), started: Date.now() + 1 });
-    }
-    assert.deepEqual({ saved: rows.map(row => row.workerPermission), arrivals: arrivals.length }, reviewer === "auto_review"
-      ? { saved: [], arrivals: 0 }
-      : { saved: ["open", "closed", "open", "closed", "open", "closed"], arrivals: 3 });
-  });
-}
+  for (const command of ["Get-Location", "Get-Date", "Get-Host"]) {
+    await runPermissionHook(f, "Bash", { command });
+    await f.send({ ...f.next, eventId: randomUUID(), started: Date.now() + 1 });
+  }
+  assert.deepEqual(rows.map(row => row.workerPermission), ["open", "closed", "open", "closed", "open", "closed"]);
+  assert.equal(arrivals.length, 3);
+});
 
 test("permission hook hashes missing names and non-command patch input", { skip: process.platform !== "win32" }, async t => {
   const f = await permissionFixture(t);

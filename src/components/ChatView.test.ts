@@ -516,7 +516,7 @@ describe("ChatView worker rows", () => {
     }
   });
 
-  it("jumps to an open pane and ends a closed one with no report", async () => {
+  it("goes straight to an open pane's terminal and folds open only a closed one", async () => {
     stubDom();
     const pane = (sessionId: string) => ({ sessionId, generation: 1, label: null, cwd: "C:\\repo", main: false, exited: false });
     vi.stubGlobal("ogb", { platform: "win32", terminal: { readBot: vi.fn(async () => ({ panes: [pane("p1")] })) } });
@@ -527,10 +527,10 @@ describe("ChatView worker rows", () => {
     const { host, unmount } = await mountChat(current, onOpenTerminalPane);
     try {
       expect(states(host).slice(0, 2)).toEqual(["working", "ended"]);
+      expect(rows(host).slice(0, 2).map((row) => Boolean(row.querySelector(".lucide-chevron-down")))).toEqual([false, true]);
       await act(async () => { rows(host)[0]!.click(); });
-      const open = Array.from(host.querySelectorAll<HTMLButtonElement>("[data-orbit-worker] button")).find((b) => b.textContent === "Running in C:\\repo")!;
-      await act(async () => { open.click(); });
       expect(onOpenTerminalPane).toHaveBeenCalledWith("p1");
+      expect(host.querySelector("[data-orbit-worker]")).toBeNull();
       await act(async () => { rows(host)[1]!.click(); });
       expect(host.textContent).toContain("Ran in C:\\repo");
       expect(onOpenTerminalPane).toHaveBeenCalledTimes(1);

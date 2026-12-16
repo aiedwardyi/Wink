@@ -166,6 +166,41 @@ describe("peer user replies", () => {
     expect(start.mock.calls[1]![2].userMessage).toEqual(second.message);
   });
 
+  it.each(["codex", "claude", "grok", "antigravity", "muse"])("keeps accepted handoff input separate across two default bots (%s)", provider => {
+    const other = store.createBot();
+    const finish = watchPeerTurn(other.threadId);
+    const start = vi.fn(async () => {});
+    try {
+      for (const target of [bot, other]) {
+        const since = queueMark();
+        queueSteeredMessage(target.id, target.threadId, "Check the monitor");
+        foldPeerQueuedSends(store, target.id, target.threadId, since, true);
+        const scope = { provider, threadId: target.threadId };
+        peerUserRuntime(event({ ...scope, type: "turn.started" }));
+        persistPeerUserReply(store, text("The left one.", scope));
+        peerUserRuntime(event({ ...scope, type: "turn.completed", ok: true }));
+        settlePeerUserReplies(target.threadId, "t1");
+      }
+      drainPeerUserReplies(store, start, () => false);
+      expect(start).not.toHaveBeenCalled();
+    } finally { finish(); }
+  });
+
+  it.each([true, false])("retries folded input only when the prompt was never taken (accepted = %s)", accepted => {
+    const since = queueMark();
+    queueSteeredMessage(bot.id, bot.threadId, "Check the monitor");
+    foldPeerQueuedSends(store, bot.id, bot.threadId, since, true);
+    peerUserRuntime(event({ type: "turn.started" }));
+    if (accepted) persistPeerUserReply(store, text("The left monitor is connected."));
+    peerUserRuntime(event({ type: "turn.completed", ok: accepted, promptAccepted: accepted }));
+    settlePeerUserReplies(bot.threadId, "t1");
+    const start = vi.fn(async () => {});
+    drainPeerUserReplies(store, start, () => false);
+    drainPeerUserReplies(store, start, () => false);
+    expect(start).toHaveBeenCalledTimes(accepted ? 0 : 1);
+    expect(texts().filter(row => row.role === "user")).toHaveLength(1);
+  });
+
   it("marks preparation-folded user input and retains its own identity", () => {
     const since = queueMark();
     queueSteeredMessage(bot.id, bot.threadId, "User question");

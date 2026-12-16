@@ -21,7 +21,10 @@ export function managedWorkerCommand(worker, environment, platform, binDir) {
   if (worker.workerSettings && binDir) args.push("--settings", path.join(binDir, "claude-worker.json"));
   if (worker.session && binDir && platform === "win32") {
     if (worker.session.engine === "claude" && !worker.workerSettings) args = claudeSessionArgs(args, binDir);
-    if (worker.session.engine === "codex") args.push(...codexSessionArgs(binDir, platform));
+    if (worker.session.engine === "codex") {
+      const auto = args.some((arg, i) => arg === "approval_policy='never'" && args[i - 1] === "-c");
+      args.push(...codexSessionArgs(binDir, platform, !auto));
+    }
   }
   const quoted = args.map((arg) => {
     const parts = arg.split(/\u0000(ORBIT_(?:MSG_AUTH|MSG_TOKEN|WEB_AUTH))\u0000/g);
