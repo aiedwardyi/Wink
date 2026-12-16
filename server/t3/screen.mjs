@@ -115,7 +115,8 @@ async function serve(screen, req, res, path, url, owner) {
     const script = "<script>" + share + "(" + connectScreen.toString() + ")(..." + args + ")</script>" +
       `<script type="module">
         import { XS as commands } from "${assets}/assets/collapsible-W_gtMjcM.js";
-        import { rL as gen, qI as exit, _L as promise, JI as fail, vF as MessageId } from "${assets}/assets/diffRendering-C4CKImKg.js";
+        import { rL as gen, qI as exit, _L as promise, JI as fail, vF as MessageId, Fo as composer } from "${assets}/assets/diffRendering-C4CKImKg.js";
+        document.winkComposer = composer;
         document.winkDelivery(commands.startTurn, { gen, exit, promise, fail, MessageId });
       </script>`;
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer",

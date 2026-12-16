@@ -224,7 +224,7 @@ self.addEventListener("notificationclick", (event) => {
   const url = new URL(event.notification.data?.url || "/", self.location.origin).href;
   event.waitUntil(
     Promise.all([handleCall(call), self.clients.matchAll({ type: "window", includeUncontrolled: true })]).then(async ([, windows]) => {
-      const open = windows.find((client) => new URL(client.url).origin === self.location.origin);
+      const open = windows.find((client) => client.frameType === "top-level" && new URL(client.url).origin === self.location.origin);
       if (!open) return self.clients.openWindow(withClickTime(url, t0));
       await open.focus();
       open.postMessage({ type: "orbit-open", url, t0 });

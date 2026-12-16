@@ -9,6 +9,7 @@ import { Readable } from "node:stream";
 import { promisify } from "node:util";
 
 import { scratch } from "../runtime/release.mjs";
+import { resetPathCacheForTests } from "../../../server/env-path.ts";
 
 const lab = join(import.meta.dirname, "../runtime");
 const binary = join(import.meta.dirname, "../../../dist-native/chat/t3-0.1.16-win32-x64/t3.exe");
@@ -107,6 +108,7 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
   await writeFile(join(root, "shim.cjs"), shim(root, process.execPath));
   await provider(root);
   Object.assign(process.env, folders, { PATH: join(root, "bin"), WINK_TEST_SHIM: join(root, "shim.cjs").replaceAll("\\", "/") });
+  resetPathCacheForTests();
   if (ttl) process.env.WINK_TEST_TTL = ttl;
 
   // Records each chat's event socket so a test can cut it while the engine keeps running.
@@ -227,6 +229,7 @@ export async function openFixture(t, { ttl, catalog, folderTaken, context = () =
     delete globalThis.winkTestFolderTaken;
     console.warn = warn;
     for (const key of restored) if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+    resetPathCacheForTests();
   });
   let sends = 0;
   return {

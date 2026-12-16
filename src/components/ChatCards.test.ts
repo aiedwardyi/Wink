@@ -46,7 +46,7 @@ function render(...rows: Message[]) {
     const current = { ...bot, messages };
     doc.winkRows = new Map(messages.filter(transcriptCard).map(card => ["saved-" + card.id, { card }]));
     doc.body.innerHTML = [...doc.winkRows.keys()].map(id => `<div data-message-role="assistant" data-message-id="${id}"></div>`).join("");
-    root.render(createElement(Fragment, null, createElement(ChatCards, { bot: current }),
+    root.render(createElement(Fragment, null, createElement(ChatCards, { bot: current, chatDocument: doc }),
       createElement(ChatFrameCards, { bot: current, doc, threadId: bot.threadId, key: messages.map(row => row.id).join() + doc.winkRows.size })));
   });
   show(...rows);
@@ -54,6 +54,31 @@ function render(...rows: Message[]) {
   const button = (label: string) => choices().find(b => b.textContent === label)!;
   return { host, chat: doc.body, show, choices, button };
 }
+
+const question: Message = { id: "ask", at: 1, role: "bot", kind: "options",
+  card: { askUser: true, title: "Choose", subtitle: "Which day?", options: ["Monday", "Friday"] } };
+
+it("folds the pinned question on typing, lets the person reopen it and dismisses it for this bot", () => {
+  const { host, chat } = render(question);
+  const control = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+  expect(control("Fold question")).toBeTruthy();
+  const editor = chat.appendChild(document.createElement("div"));
+  editor.dataset.testid = "composer-editor";
+  editor.textContent = "Checking";
+  act(() => { editor.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(control("Expand question")).toBeTruthy();
+  act(() => control("Expand question")!.click());
+  act(() => control("Fold question")!.click());
+  act(() => control("Dismiss question")!.click());
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "dismissCard", botId: bot.id, messageId: question.id });
+});
+
+it("folds a waiting question when the chat moves on", () => {
+  const ask = { ...question, id: "another" };
+  const { host, show } = render(ask);
+  show(ask, { id: "next", at: 2, role: "bot", kind: "text", text: "More details" });
+  expect(host.querySelector("[data-question-row]")).toBeTruthy();
+});
 
 it("leaves a shown picture out of the strip and keeps a connector", () => {
   const picture: Message = { id: "pic", role: "bot", kind: "screen", at: 2, image: "shot.png", text: "Purple hills", shown: true };

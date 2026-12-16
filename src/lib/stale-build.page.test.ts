@@ -60,6 +60,25 @@ async function foreground() {
 }
 
 describe("useStaleBuildReload", () => {
+  it("waits for the chat frame's editor to lose focus before reloading", async () => {
+    await mount(false);
+    const frame = document.createElement("iframe");
+    frame.dataset.t3Screen = "one";
+    document.body.append(frame);
+    const doc = frame.contentDocument!;
+    doc.body.innerHTML = '<div contenteditable="true" tabindex="0"></div><textarea></textarea><button></button>';
+    frame.focus();
+    doc.querySelector("div")!.focus();
+    expect(document.activeElement).toBe(frame);
+    await foreground();
+    expect(reload).not.toHaveBeenCalled();
+    doc.querySelector("textarea")!.focus();
+    await new Promise(done => setTimeout(done, 0)); // runs after the check the blur queued
+    expect(reload).not.toHaveBeenCalled();
+    doc.querySelector("button")!.focus();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+
   it("waits while a view is open and reloads once it closes", async () => {
     const render = await mount(true);
     await foreground();

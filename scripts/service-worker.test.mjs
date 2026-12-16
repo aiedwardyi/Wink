@@ -241,13 +241,22 @@ describe("service worker", () => {
     ]);
   });
 
-  it("sends the tap time with the target to an open window", async () => {
-    const posted = [];
-    const page = { url: "https://home.tail1234.ts.net/", focus: async () => {}, postMessage: (message) => posted.push(message) };
-    const { listeners, opened, now } = worker("home.tail1234.ts.net", undefined, [page]);
-    await click(listeners, "/?bot=b1&thread=t-new");
+  it.each(["", "answer"])("delivers a tap (%s) to the first app window even after typing in a chat frame", async (action) => {
+    const url = "https://home.tail1234.ts.net/";
+    const client = (frameType) => ({ url, frameType, focus: vi.fn(), postMessage: vi.fn() });
+    const frame = client("nested");
+    const page = client("top-level");
+    const other = client("top-level");
+    const { listeners, opened, now } = worker("home.tail1234.ts.net", undefined, [frame, page, other]);
+    const target = "?bot=b1&thread=t-new" + (action ? "&call=Sign+in" : "");
+    await click(listeners, "/" + target, { action, data: action ? { call: "c1" } : {} });
     expect(opened).toEqual([]);
-    expect(posted).toEqual([{ type: "orbit-open", url: "https://home.tail1234.ts.net/?bot=b1&thread=t-new", t0: now }]);
+    expect(page.focus).toHaveBeenCalledOnce();
+    expect(page.postMessage).toHaveBeenCalledWith({ type: "orbit-open", url: url + target, t0: now });
+    for (const skipped of [frame, other]) {
+      expect(skipped.focus).not.toHaveBeenCalled();
+      expect(skipped.postMessage).not.toHaveBeenCalled();
+    }
   });
 
   it("drops the tap time from the offline page address and keeps retry working", async () => {
@@ -296,7 +305,7 @@ describe("service worker", () => {
         setTimeout() {},
       });
     }
-    const shown = { url: location.href, focus: async () => {}, postMessage: (data) => serviceWorker.onmessage({ data }) };
+    const shown = { url: location.href, frameType: "top-level", focus: async () => {}, postMessage: (data) => serviceWorker.onmessage({ data }) };
     const { listeners, now } = worker(RELAY, undefined, [shown]);
     await click(listeners, "/?bot=b1&thread=t-new");
     expect(location.assign).toHaveBeenCalledExactlyOnceWith(`https://${RELAY}/?bot=b1&thread=t-new&t0=${now}`);

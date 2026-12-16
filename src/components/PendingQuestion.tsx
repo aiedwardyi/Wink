@@ -6,7 +6,7 @@
 // it never takes the composer over: the bot keeps working, and typing a reply
 // answers it only when it has no choices. A sideways swipe hides the row here;
 // the bot still waits, and a count on the composer brings it back.
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, X } from "lucide-react";
 import type { Message } from "@/state/store";
@@ -81,6 +81,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   attached = 0,
   replying = false,
   movedOn = false,
+  desktopCard,
   onPick,
   onDismiss,
 }: {
@@ -100,6 +101,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
   replying?: boolean;
   /** the person sent a message, or the asker replied, after the question */
   movedOn?: boolean;
+  desktopCard?: (controls: ReactNode) => ReactNode;
   onPick: (choice: string) => void;
   onDismiss: () => void;
 }) {
@@ -385,7 +387,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
         </div>
       </Fold>
       <Fold open={!folded || peek === "on"} instant={peek !== "off"} soft={phone} className={cn(lifted && "min-h-0")}>
-        <div
+        {!phone && desktopCard ? desktopCard(controls(true)) : <div
           ref={fitCard}
           role="region"
           data-tall={lifted || undefined}
@@ -433,7 +435,7 @@ export const PendingQuestionPanel = memo(function PendingQuestionPanel({
                 : <AskChoices options={card.options} onPick={onPick} className={cn(lifted && "max-h-[40dvh] overflow-y-auto")} />}
             </div>
           </div>
-        </div>
+        </div>}
       </Fold>
     </>
   );
@@ -468,7 +470,7 @@ function fitChoices(card: HTMLDivElement | null) {
     const line = parseFloat(getComputedStyle(body).lineHeight) || LINE;
     const phone = isPhone();
     // the tray's own cap (30dvh on a phone) is below what three lines and the choices need, and would read as no room
-    if (choices && pane) pane.style.maxHeight = phone ? "none" : "";
+    if (choices && pane) pane.style.maxHeight = phone && !pane.hasAttribute("data-chat-cards") ? "none" : "";
     // the last fit's snap would be read back as the window's own height
     body.style.maxHeight = "";
     if (choices) {

@@ -1,4 +1,4 @@
-export type Pictures = { file: File; inline: boolean }[];
+export type Pictures = { id?: string; file: File; inline: boolean }[];
 
 // A picked file can disappear on reload. Keep the bytes until receipt or dismissal.
 export function pictures(id: string, value?: Pictures | null): Promise<Pictures> {

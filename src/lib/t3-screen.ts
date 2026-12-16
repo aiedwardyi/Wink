@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { useBackLayer } from "./use-back-layer";
 import { onChatLanguageChange, workHeading } from "./chat-language";
 import { progressFolds } from "./chat-progress";
 import { messageList, screenTimeline } from "./screen-timeline";
@@ -6,6 +8,7 @@ import { chatSendFeedback } from "./chat-send-feedback";
 import { forwardChatShortcuts } from "./chat-shortcuts";
 import { shouldFocusComposerOnTranscriptClick } from "./focus-composer";
 import { request } from "./api-request";
+import { forgetPictures, pictures, type Pictures } from "./waiting-pictures";
 import { restorePageDrafts } from "./drafts";
 import { fileOpen, openFile, type FileHands } from "./open-file";
 import { decodeHref, localFilePath } from "../../shared/markdown-file-target";
@@ -13,6 +16,107 @@ import { chatPageCss } from "../../shared/chat-page-css";
 import styles from "../components/T3Screen.css?inline";
 
 const pageStyles = chatPageCss(styles);
+
+export function useChatMediaBack(doc: Document | undefined) {
+  const [close, setClose] = useState<HTMLButtonElement | null>(null);
+  useBackLayer(!!doc && !!close, () => close?.click());
+  useEffect(() => {
+    if (!doc) return;
+    // Picture and video previews share a portal and a localized close button.
+    const button = () => doc.querySelector<HTMLButtonElement>('[role="dialog"][class*="--media-width:"] > button');
+    const observer = new MutationObserver(() => setClose(button()));
+    observer.observe(doc.body, { childList: true });
+    setClose(button());
+    return () => {
+      observer.disconnect();
+      button()?.click();
+      setClose(null);
+    };
+  }, [doc]);
+}
+
+type PageFile = { id: string; file: File | null };
+type PageDraft = { prompt: string; images: PageFile[]; files: PageFile[] };
+type PageImage = { type: "image"; id: string; file: File; name: string; mimeType: string; sizeBytes: number; previewUrl: string };
+type Composer = {
+  getComposerDraft(key: string): PageDraft | undefined;
+  setPrompt(key: string, prompt: string): void;
+  addImages(key: string, images: PageImage[], options: { allowDuplicates: boolean }): void;
+  clearComposerContent(key: string): void;
+};
+
+declare global {
+  interface Document {
+    winkComposer?: { getState(): Composer; subscribe(save: () => void): () => void };
+  }
+}
+
+export function pageComposer(doc: Document) {
+  const [, environment, thread] = doc.location.pathname.split("/");
+  if (!doc.winkComposer || !environment || !thread) return;
+  const key = environment + ":" + decodeURIComponent(thread);
+  const store = doc.winkComposer.getState();
+  const draft = store.getComposerDraft(key);
+  return { key, store, draft };
+}
+
+const draftPick = (key: string) => "draft:" + key;
+
+export async function savePageFiles(key: string, draft: PageDraft, sendId: string) {
+  const picks = [...draft.images, ...draft.files];
+  const saved = picks.some(pick => !pick.file) ? await pictures(draftPick(key)) : [];
+  const files = picks.map(pick => {
+    const file = pick.file ?? saved.find(item => item.id === pick.id)?.file;
+    if (!file) throw new Error();
+    return { file, inline: true };
+  });
+  await pictures(sendId, files);
+  return files.map(({ file }) => file.name);
+}
+
+export function keepPageFiles(doc: Document, failed: () => void) {
+  const page = pageComposer(doc);
+  if (!page || !doc.winkComposer) return;
+  const { key, store } = page;
+  const id = draftPick(key);
+  let closed = false;
+  let previous = page.draft;
+  let saved: Pictures = [];
+  function save() {
+    const draft = store.getComposerDraft(key);
+    // The page can publish an empty list while the first read is still in flight.
+    if (!draft?.images.length && !draft?.files.length && !previous?.images.length && !previous?.files.length) return;
+    if (draft?.images === previous?.images && draft?.files === previous?.files) return;
+    previous = draft;
+    saved = [...(draft?.images ?? []), ...(draft?.files ?? [])].flatMap(pick => {
+      const file = pick.file ?? saved.find(item => item.id === pick.id)?.file;
+      return file ? [{ id: pick.id, file, inline: draft?.images.includes(pick) ?? false }] : [];
+    });
+    if (saved.length) void pictures(id, saved).catch(failed);
+    else forgetPictures(id);
+  }
+  const unsubscribe = doc.winkComposer.subscribe(save);
+  void pictures(id).then(files => {
+    if (closed || previous !== page.draft) return;
+    saved = files;
+    const images = files.flatMap(({ id, file, inline }) =>
+      !id || !inline || previous?.images.some(image => image.id === id) ? [] : [{
+        type: "image" as const, id, file, name: file.name, mimeType: file.type,
+        sizeBytes: file.size, previewUrl: URL.createObjectURL(file),
+      }]);
+    if (images.length) {
+      const prompt = store.getComposerDraft(key)?.prompt ?? "";
+      // Picking before typing can leave only the caption in the page autosave.
+      const missing = images.filter(image => !prompt.includes("/image/image_" + image.id + ")"));
+      if (missing.length) {
+        const tags = missing.map(({ name, id }) => "![" + name.replace(/[\\[\]]/g, "\\$&") + "](t3-context://v1/image/image_" + id + ")");
+        store.setPrompt(key, [...tags, prompt].join(" "));
+      }
+      store.addImages(key, images, { allowDuplicates: true });
+    }
+  }).catch(failed);
+  return () => { closed = true; unsubscribe(); };
+}
 
 // Changing Work Steps resizes several virtual rows in separate layout passes.
 // Hold the first visible message (or the bottom) until the list catches up.

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { request } from "@/lib/api-request";
 import { t } from "@/lib/i18n";
-import { composeMessage, pasteImageAttachment, uploadAttachment, uploadAttachmentFile } from "@/lib/composer-attachments";
+import { startUpload } from "@/lib/big-upload";
+import { composeMessage, fileAttachment, isImageFile, pasteImageAttachment, uploadAttachment, uploadAttachmentFile } from "@/lib/composer-attachments";
 import { clearBotDrafts, returnSendsToComposer, takeQueuedDraft, type ReturnedSend } from "@/lib/drafts";
 import { confirmUnconfirmedSend, keepUnconfirmedSend, onStoredSends, rememberFailedComposerSend, unconfirmedSends, waitForPageCommands } from "@/lib/unsent";
 import { isSentByPerson } from "@/lib/open-question";
@@ -243,8 +244,11 @@ export function DeliverWaiting({ state, head, setWaiting, dispatch, showError }:
         if (signal.aborted) return;
         if (!saved.length) throw new Error(t("composer.uploadFailed"));
         send.savedPictures ??= { names: saved.map(p => p.file.name), uploaded: false };
-        const files = await Promise.all(saved.map(item => pasteImageAttachment(item.file, item.inline,
-          file => uploadAttachmentFile(file, false, signal))));
+        const files = await Promise.all(saved.map(async ({ file, inline }) => {
+          if (isImageFile(file)) return pasteImageAttachment(file, inline, image => uploadAttachmentFile(image, false, signal));
+          const result = await startUpload(file, { signal });
+          return fileAttachment(result.name, result.path, result.size, result.type);
+        }));
         if (signal.aborted || first()?.sendId !== sendId) return;
         if (files.some(file => !file)) throw new Error(t("composer.uploadFailed"));
         send.requestText = composeMessage(send.requestText, files.filter(file => file !== null));

@@ -142,6 +142,11 @@ export function watchUiBuild(page: UiBuildPage) {
 const TEXT_FIELD =
   'textarea, input:not([type]), input[type="text"], input[type="search"], input[type="email"], input[type="url"], input[type="password"], input[type="tel"], input[type="number"], input[type="date"], input[type="time"], input[type="datetime-local"], input[type="month"], input[type="week"], select';
 
+function focusedDocument() {
+  const active = document.activeElement;
+  return active instanceof HTMLIFrameElement && active.hasAttribute("data-t3-screen") ? active.contentDocument ?? document : document;
+}
+
 function browserPage(): UiBuildPage {
   return {
     ownHtml: () => document.head.innerHTML,
@@ -151,20 +156,26 @@ function browserPage(): UiBuildPage {
       return res.text();
     },
     typing: () => {
-      const active = document.activeElement;
-      return active instanceof HTMLElement && (active.matches(TEXT_FIELD) || active.isContentEditable);
+      const doc = focusedDocument();
+      const active = doc.activeElement;
+      return !!doc.defaultView && active instanceof doc.defaultView.HTMLElement && (active.matches(TEXT_FIELD) || active.isContentEditable);
     },
     visible: () => document.visibilityState === "visible",
     held: reloadHeld,
     onSettle: (settle) => {
-      // focus has not landed on the next field yet while focusout runs
-      const afterBlur = () => setTimeout(settle, 0);
-      document.addEventListener("focusout", afterBlur);
-      document.addEventListener("visibilitychange", settle);
-      const stopHeld = onHoldReleased(settle);
+      const controller = new AbortController();
+      // Focus can land in another document, whose focusout never reaches this one.
+      const listen = () => focusedDocument().addEventListener("focusout", afterBlur, { signal: controller.signal });
+      const check = () => {
+        listen();
+        settle();
+      };
+      const afterBlur = () => setTimeout(check, 0);
+      listen();
+      document.addEventListener("visibilitychange", check, { signal: controller.signal });
+      const stopHeld = onHoldReleased(check);
       return () => {
-        document.removeEventListener("focusout", afterBlur);
-        document.removeEventListener("visibilitychange", settle);
+        controller.abort();
         stopHeld();
       };
     },

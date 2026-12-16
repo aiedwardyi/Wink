@@ -15,7 +15,9 @@ import { discardReplyDraft, failedComposerSends, forgetFailedComposerSend, reply
 import { addFolderFile } from "@/lib/folder-row-drop";
 import { catalogs } from "@/lib/i18n-catalog";
 import { IMPORT_OFFER } from "@/lib/import-links";
-import { stayInThread, themeScreen } from "@/lib/t3-screen";
+import { confirmUnconfirmedSend, unconfirmedSends } from "@/lib/unsent";
+import * as localFiles from "@/lib/waiting-pictures";
+import { keepPageFiles, stayInThread, themeScreen } from "@/lib/t3-screen";
 import { shownCards } from "./ChatCards";
 import { sceneColumn } from "@/scenes/scene-host";
 import { StoreProvider, useStore, type Bot, type InstanceInfo, type Message } from "@/state/store";
@@ -131,12 +133,14 @@ async function renderScreen(fetchScreen: (path: string) => Response | Promise<Re
     }
     return Response.json({});
   });
+  let connect!: (value: boolean) => Promise<void>;
   let steps!: (showToolCalls: boolean) => Promise<void>;
   let flush!: () => Promise<void>;
   let replacePeers!: (next: Bot[]) => Promise<void>;
   let replaceAccounts!: (next: InstanceInfo[]) => Promise<void>;
   function Chat({ current, hidden }: { current: Bot; hidden: boolean }) {
     const { dispatch, flushBotPatches } = useStore();
+    connect = value => act(async () => { dispatch({ type: "connected", value }); });
     steps = showToolCalls => act(async () => { dispatch({ type: "configStatus", config: { features: { showToolCalls } } as never }); });
     flush = () => flushBotPatches(current.id);
     replaceAccounts = next => act(async () => { dispatch({ type: "instances", instances: next }); });
@@ -153,7 +157,7 @@ async function renderScreen(fetchScreen: (path: string) => Response | Promise<Re
   const root = createRoot(host);
   const render = (current: Bot, hidden = false) => act(async () => root.render(createElement(StoreProvider, null, createElement(Chat, { current, hidden }))));
   await render(first);
-  return { host, render, patch, replacePeers, replaceAccounts, flush, steps, frame: () => host.querySelector("iframe"), unmount: () => act(async () => root.unmount()) };
+  return { host, render, patch, connect, replacePeers, replaceAccounts, flush, steps, frame: () => host.querySelector("iframe"), unmount: () => act(async () => root.unmount()) };
 }
 
 // Give the frame a real document with the parts Wink looks for.
@@ -540,6 +544,44 @@ it("clears the empty chat on switching to a saved thread, even while the new pag
   } finally { await chat.unmount(); }
 });
 
+
+it("gives the chat preview one Back step and closes it when the chat is hidden", async () => {
+  const chat = await renderScreen();
+  const layers: WindowEventMap["orbit:back-layer"]["detail"][] = [];
+  const record = (event: WindowEventMap["orbit:back-layer"]) => layers.push(event.detail);
+  window.addEventListener("orbit:back-layer", record);
+  try {
+    const doc = await loadPage(chat.frame()!);
+    await timeline(doc, '<div data-message-role="user"></div>' + composer);
+    await act(async () => { doc.body.insertAdjacentHTML("beforeend", '<div role="dialog" data-open><button></button></div>'); });
+    expect(layers).toHaveLength(0);
+    const open = async (media: string) => {
+      const portal = doc.createElement("div");
+      portal.innerHTML = `<div role="dialog" data-open class="[--media-width:92vw]">
+        <h2></h2><button></button><div><${media}></${media}></div></div>`;
+      portal.querySelector("button")!.onclick = () => portal.remove();
+      await act(async () => { doc.body.append(portal); });
+      expect(layers.at(-1)?.close).toBeTypeOf("function");
+      return portal;
+    };
+    const picture = await open("img");
+    await act(async () => layers.at(-1)!.close!());
+    expect(picture.isConnected).toBe(false);
+    expect(layers[1]).toEqual({ key: layers[0].key });
+    const clip = await open("video");
+    await act(async () => clip.querySelector("button")!.click());
+    expect(layers[3]).toEqual({ key: layers[2].key });
+    const last = await open("img");
+    await chat.render(bot, true);
+    expect(last.isConnected).toBe(false);
+    await chat.render(bot);
+    expect(layers).toHaveLength(6);
+    expect(layers[5]).toEqual({ key: layers[4].key });
+  } finally {
+    window.removeEventListener("orbit:back-layer", record);
+    await chat.unmount();
+  }
+});
 
 it("ignores closed mobile menus, but clears the frame for an open menu", async () => {
   const chat = await renderScreen();
@@ -1816,6 +1858,32 @@ it("keeps the saved conversation under an open menu and while reading older mess
   }
 });
 
+it.each([true, false])("keeps the focused page through reconnect only on phones (%s)", async phone => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: phone && query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {},
+  }));
+  const chat = await renderScreen();
+  document.body.append(chat.host);
+  try {
+    const doc = await loadPage(chat.frame()!);
+    const box = doc.querySelector("textarea")!;
+    await act(async () => box.focus());
+    expect(doc.activeElement).toBe(box);
+    vi.useFakeTimers();
+    await chat.connect(true);
+    await chat.connect(false);
+    await act(async () => { vi.advanceTimersByTime(5000); });
+    expect(doc.documentElement.inert).toBe(!phone);
+    await chat.connect(true);
+    expect(doc.documentElement.inert).toBe(false);
+    if (phone) expect(doc.activeElement).toBe(box);
+  } finally {
+    vi.useRealTimers();
+    await chat.unmount();
+    chat.host.remove();
+  }
+});
+
 it.each([true, false])("continues typing in the phone editor only when the saved box had focus (%s)", async typing => {
   const chat = await renderScreen();
   document.body.append(chat.host);
@@ -2108,6 +2176,85 @@ it.each([
     await chat.unmount();
     localStorage.removeItem(boxes);
     localStorage.removeItem(address);
+  }
+});
+
+it("restores only missing phone photos and drops the saved copy when the last pick is removed", async () => {
+  const first = new File(["small"], "small.png");
+  const second = new File(["large"], "large.png");
+  let draft = { prompt: "caption", images: [{ id: "small", file: first }], files: [] };
+  const addImages = vi.fn();
+  const store = { getComposerDraft: () => draft, setPrompt: vi.fn(), addImages, clearComposerContent: vi.fn() };
+  const doc = document.implementation.createHTMLDocument();
+  Object.defineProperty(doc, "location", { value: new URL("/lab/native", location.href) });
+  let changed!: () => void;
+  doc.winkComposer = { getState: () => store, subscribe(save) { changed = save; return vi.fn(); } };
+  const saved = vi.spyOn(localFiles, "pictures").mockResolvedValue([
+    { id: "small", file: first, inline: true }, { id: "large", file: second, inline: true },
+  ]);
+  const drop = vi.spyOn(localFiles, "forgetPictures").mockImplementation(() => {});
+  const preview = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:photo");
+  const stop = keepPageFiles(doc, vi.fn());
+  try {
+    await Promise.resolve();
+    expect(addImages).toHaveBeenCalledWith("lab:native", [expect.objectContaining({ id: "large", file: second })], { allowDuplicates: true });
+    expect(store.setPrompt).toHaveBeenCalledWith("lab:native", "![large.png](t3-context://v1/image/image_large) caption");
+    draft = { ...draft, prompt: draft.prompt + "!" };
+    changed();
+    expect(saved).toHaveBeenCalledTimes(1);
+    draft = { ...draft, images: [] };
+    changed();
+    expect(drop).toHaveBeenCalledWith("draft:lab:native");
+  } finally {
+    stop?.();
+    saved.mockRestore();
+    drop.mockRestore();
+    preview.mockRestore();
+  }
+});
+
+it.each(["photo.png", "file.pdf"])("keeps a phone attachment until the offline send is saved once (%s)", async name => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("max-width"), media: query, addEventListener() {}, removeEventListener() {},
+  }));
+  const chat = await renderScreen();
+  const file = new File(["bytes"], name);
+  const pick = { id: "pick", file };
+  const image = name.endsWith(".png");
+  const draft = { prompt: "caption", images: image ? [pick] : [], files: image ? [] : [pick] };
+  const clear = vi.fn();
+  let finish!: () => void;
+  const save = vi.spyOn(localFiles, "pictures").mockImplementation(id => id.startsWith("draft:") ? Promise.resolve([]) : new Promise(resolve => { finish = () => resolve([]); }));
+  try {
+    const doc = await loadPage(chat.frame()!, "native", true, false);
+    const form = doc.createElement("form");
+    form.dataset.chatComposerForm = "";
+    form.onsubmit = event => event.preventDefault();
+    const { box } = draftBox(doc, draft.prompt);
+    Object.assign(box, { editor: { isEmpty: false, getText: () => draft.prompt, commands: { clearContent: vi.fn() } } });
+    const button = doc.createElement("button");
+    button.type = "submit";
+    form.append(box, button);
+    const store = { getComposerDraft: () => draft, clearComposerContent: clear };
+    Object.assign(doc, { winkComposer: { getState: () => store, subscribe: () => () => {} } });
+    doc.documentElement.dataset.winkDisconnected = "true";
+    await act(async () => {
+      doc.dispatchEvent(new Event("wink:connection"));
+      doc.getElementById("root")!.append(form);
+    });
+    save.mockClear();
+    await act(async () => { button.click(); button.click(); });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][1]?.[0].file).toBe(file);
+    expect(clear).not.toHaveBeenCalled();
+    await act(async () => finish());
+    expect(clear).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledWith("lab:native");
+    expect(unconfirmedSends().map(({ send }) => send.text)).toEqual(["caption"]);
+  } finally {
+    await chat.unmount();
+    save.mockRestore();
+    for (const { draftId, send } of unconfirmedSends()) confirmUnconfirmedSend(draftId, send.sendId);
   }
 });
 

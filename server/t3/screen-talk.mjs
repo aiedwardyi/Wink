@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { visibleText } from "../../shared/chat-text.ts";
 import { redactSecrets, redactSecretsInText, StreamSecretMasker } from "../redact.ts";
+import { savedMessage } from "./screen-media.ts";
 import { peerLink } from "./screen-rows.mjs";
 import { resolveBotId } from "../delegations.ts";
 import { peerMessage, peerName, sentText } from "../../shared/peer-message.ts";
@@ -210,6 +211,8 @@ function presentMessage(row, screen) {
   row.text = messageText(row, screen?.questions);
   if (row.type === "assistant_message" || row.role === "assistant") {
     row.text = openPictures(row.text, cwdOf(screen));
+  } else if (id?.startsWith("wink:") && !row.attachments?.length && row.text.includes("<attached-")) {
+    Object.assign(row, savedMessage(row.text));
   }
   const omit = !!original && !row.text && !row.attachments?.length;
   if (row.type === "assistant_message" || row.role === "assistant") scrub(row, screen);
@@ -263,24 +266,33 @@ function scrub(row, screen) {
   if (row.output !== undefined) row.output = redactSecrets(row.output);
 }
 
-function filterRows(holder, key, screen) {
+function filterRows(holder, key, screen, pictures) {
   const rows = holder?.[key];
   if (!Array.isArray(rows)) return;
   holder[key] = rows.filter(row => {
     const item = row && typeof row === "object" && row.item && typeof row.item === "object" ? row.item
       : row && typeof row === "object" && typeof row.type === "string" ? row : null;
+    if (item?.type === "user_message" && item.textOmitted && !item.attachments?.length && pictures?.has(item.messageId)) {
+      item.attachments = pictures.get(item.messageId);
+    }
     return !item || !presentItem(item, screen);
   });
 }
 
 function presentProjection(projection, screen) {
   if (!projection || typeof projection !== "object") return;
+  let pictures;
   if (Array.isArray(projection.messages)) {
-    projection.messages = projection.messages.filter(row => !row || !presentMessage(row, screen));
+    projection.messages = projection.messages.filter(row => {
+      if (!row) return true;
+      if (presentMessage(row, screen)) return false;
+      if (row.attachments?.[0]?.id?.startsWith("wink-")) (pictures ??= new Map()).set(row.id, row.attachments);
+      return true;
+    });
   }
-  filterRows(projection, "turnItems", screen);
-  filterRows(projection, "visibleTurnItems", screen);
-  filterRows(projection, "items", screen);
+  filterRows(projection, "turnItems", screen, pictures);
+  filterRows(projection, "visibleTurnItems", screen, pictures);
+  filterRows(projection, "items", screen, pictures);
 }
 
 function presentValue(value, screen) {

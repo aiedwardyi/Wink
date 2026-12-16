@@ -1,9 +1,11 @@
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
-import { askUserStatus } from "@/lib/open-question";
+import { askUserStatus, chatMovedOn } from "@/lib/open-question";
 import { useStoreDispatch, visibleMessages, type Bot, type Message } from "@/state/store";
 import { isOpenSecret } from "../../shared/credential-request";
+import { AskUserRecord } from "./AskUserRecord";
 import { PendingApprovalActions, PendingApprovalPanel, pendingApprovals } from "./PendingApproval";
+import { HiddenQuestionDot, PendingQuestionPanel } from "./PendingQuestion";
 import { T3PostedCard } from "./T3PostedCard";
 import { TaskRecoveryCard } from "./TaskRecoveryCard";
 
@@ -71,11 +73,36 @@ function Recovery({ bot, chatDocument }: Props) {
 export function ChatCards(props: Props) {
   return <>
     <Recovery {...props} />
-    <PendingCards bot={props.bot} />
+    <PendingCards {...props} />
   </>;
 }
 
-function PendingCards({ bot }: { bot: Bot }) {
+function Question({ bot, chatDocument, message, rows }: Props & { message: Message; rows: Message[] }) {
+  const dispatch = useStoreDispatch();
+  const [typed, setTyped] = useState("");
+  useLayoutEffect(() => {
+    if (!chatDocument) return;
+    const check = () => {
+      const text = chatDocument.querySelector('[data-testid="composer-editor"]')?.textContent;
+      if (!text) return;
+      setTyped(text);
+      chatDocument.removeEventListener("input", check);
+    };
+    chatDocument.addEventListener("input", check);
+    check();
+    return () => chatDocument.removeEventListener("input", check);
+  }, [chatDocument]);
+  const onPick = (answer: string) => dispatch({ type: "answerCard", botId: bot.id, messageId: message.id, answer });
+  return <div className="relative w-full max-w-[840px] has-[[data-hidden-question]]:min-h-5">
+    <PendingQuestionPanel message={message} askerName={bot.name} count={1}
+      typed={typed} movedOn={chatMovedOn(rows, message)} onPick={onPick}
+      onDismiss={() => dispatch({ type: "dismissCard", botId: bot.id, messageId: message.id })}
+      desktopCard={controls => <AskUserRecord message={message} transcript={rows} askerName={bot.name} onPick={onPick} controls={controls} />} />
+    <HiddenQuestionDot id={message.id} count={1} />
+  </div>;
+}
+
+function PendingCards({ bot, chatDocument }: Props) {
   const dispatch = useStoreDispatch();
   const rows = visibleMessages(bot);
   const approvals = useMemo(() => pendingApprovals(rows), [rows]);
@@ -86,10 +113,12 @@ function PendingCards({ bot }: { bot: Bot }) {
     if (dock.current && pending) dock.current.scrollTop = dock.current.scrollHeight;
   }, [pending?.requestId, cards.length]);
   if (!cards.length && !pending) return null;
-  return <div ref={dock} data-chat-cards className="relative z-10 col-start-1 row-start-2 max-h-[45vh] overflow-y-auto pb-3">
-    <div className={`${CHAT_COLUMN_CLASS} flex flex-col gap-3 px-5 pt-3 max-md:px-3`}>
-      {cards.map(row => <T3PostedCard key={row.id} bot={bot} message={row} rows={rows}
-        onAnswer={answer => dispatch({ type: "answerCard", botId: bot.id, messageId: row.id, answer })} />)}
+  const question = cards.some(row => row.kind === "options");
+  return <div ref={dock} data-chat-cards className={`relative z-10 col-start-1 row-start-2 max-h-[45vh] overflow-y-auto pb-3 ${question ? "max-md:max-h-[30dvh] max-md:pb-0" : ""}`}>
+    <div className={`${CHAT_COLUMN_CLASS} flex flex-col gap-3 px-5 pt-3 max-md:px-3 ${question ? "max-md:pt-0" : ""}`}>
+      {cards.map(row => row.kind === "options"
+        ? <Question key={row.id} bot={bot} message={row} rows={rows} chatDocument={chatDocument} />
+        : <T3PostedCard key={row.id} bot={bot} message={row} rows={rows} />)}
       {pending && <div key={pending.requestId} data-pending-approval className="flex min-h-0 flex-col overflow-hidden rounded-2xl border border-accent/40 bg-card">
         <PendingApprovalPanel pending={pending} count={approvals.length} index={0} />
         <PendingApprovalActions pending={pending} threadId={bot.threadId} bot={bot} waitForAnswer

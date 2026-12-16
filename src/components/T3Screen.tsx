@@ -17,7 +17,7 @@ import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { helperLinks } from "@/lib/helper-links";
 import type { PreviewImage } from "@/lib/media-viewer";
-import { chatScreen, collectDrafts, mountScreen, setWorkSteps, stayInThread, themeScreen } from "@/lib/t3-screen";
+import { chatScreen, collectDrafts, mountScreen, setWorkSteps, stayInThread, themeScreen, useChatMediaBack } from "@/lib/t3-screen";
 import { useDevicePixelRatio } from "@/lib/use-device-pixel-ratio";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useStore, visibleMessages } from "@/state/store";
@@ -79,7 +79,7 @@ export default function T3Screen(props: Props) {
     {pages.map(threadId => {
       const active = threadId === bot.threadId;
       const current = active ? bot : state.bots.find(item => item.threadId === threadId);
-      return current && <Thread key={threadId} {...props} bot={current} active={active} backdrop={!!scene || arcade || silk} loaded={loaded} sceneSend={sceneSend} />;
+      return current && <Thread key={threadId} {...props} bot={current} active={active} phone={phone} backdrop={!!scene || arcade || silk} loaded={loaded} sceneSend={sceneSend} />;
     })}
   </main>;
 }
@@ -90,8 +90,8 @@ function watchFiles(notify: () => void) {
   return () => { stopJobs(); stopDrafts(); };
 }
 
-function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & {
-  active: boolean; backdrop: boolean; loaded: (id: string) => void; sceneSend: ComponentProps<typeof ChatScene>["sendRef"];
+function Thread({ bot, active, phone, backdrop, loaded, sceneSend, ...props }: Props & {
+  active: boolean; phone: boolean; backdrop: boolean; loaded: (id: string) => void; sceneSend: ComponentProps<typeof ChatScene>["sendRef"];
 }) {
   const [screen, setScreen] = useState<Awaited<ReturnType<typeof chatScreen>>>();
   const preview = useChatPreview();
@@ -358,7 +358,8 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [bot.threadId, failed, loaded, ready, screen]);
 
   const offline = reconnecting(state);
-  const expired = useReconnectGrace(offline) && !(doc && hasRichDraft(doc));
+  const typing = phone && doc?.activeElement?.matches('[data-testid="composer-editor"]');
+  const expired = useReconnectGrace(offline) && !typing && !(doc && hasRichDraft(doc));
   // Hand off before mounting the saved box. If storage is full the page
   // remains the only copy, so leave it editable through reconnect.
   const [moved, setMoved] = useState(false);
@@ -421,6 +422,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   }, [doc, shown, props.hidden, style]);
 
   useChatResult(shown ? doc : undefined, bot.threadId);
+  useChatMediaBack(shown && !props.hidden && !preview ? doc : undefined);
   const placeCursor = useEffectEvent(() => {
     if (active && !props.focusComposerBlocked) focusComposerOnActivation();
   });
@@ -455,7 +457,7 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
     {shown && isTerminalSkin(skin) && <div className="col-start-1 row-start-4 min-w-0">
       <TermStatusLine bot={bot} engine={accounts[0]} hidden={props.hidden} cwd={bot.tasks?.find(task => task.threadId === bot.threadId)?.cwd} />
     </div>}
-    {doc && screen && shown && <ScreenComposer key={restores} doc={doc} bot={bot} url={screen.url} />}
+    {doc && screen && shown && <ScreenComposer key={restores} phone={phone} doc={doc} bot={bot} url={screen.url} />}
     {shown && doc && <EngineLogos doc={doc} engine={accounts[0]?.driverKind} />}
     {shown && !props.hidden && doc && screen && <ChatFrameMenu bot={bot} doc={doc} screenThreadId={screen.threadId} />}
     {/* Let the page measure the rail width before revealing a final card. */}

@@ -1,6 +1,6 @@
 // A bot's ask_user question as it reads in the transcript. The pinned one is
 // answered above the composer; an older one still waiting keeps its choices here.
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { Check, CircleHelp, X } from "lucide-react";
 import type { Message } from "@/state/store";
 import { cn } from "@/lib/cn";
@@ -15,6 +15,7 @@ export function AskUserRecord({
   askerName,
   pinned = false,
   onPick,
+  controls,
 }: {
   message: Message;
   /** the chat's messages, to see whether it was answered or asked again */
@@ -24,6 +25,7 @@ export function AskUserRecord({
   pinned?: boolean;
   /** absent on a read-only transcript */
   onPick?: (choice: string) => void;
+  controls?: ReactNode;
 }) {
   const { t } = useI18n();
   const phone = useIsPhone();
@@ -43,6 +45,7 @@ export function AskUserRecord({
         waiting ? "border-accent/40" : "border-hairline/30 opacity-70",
       )}
     >
+      {controls && <div className="float-right ml-2 flex gap-2">{controls}</div>}
       {askerName && <div className="text-[13px] font-semibold text-ink">{t("ask.asks", { name: askerName })}</div>}
       <div className="mt-1 whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">{card.subtitle}</div>
       {waiting && onPick && (phone ? <ChoiceRows options={card.options} details={card.details} onPick={onPick} /> : <AskChoices options={card.options} onPick={onPick} />)}

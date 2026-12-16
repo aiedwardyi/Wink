@@ -1,10 +1,13 @@
-import { useEffectEvent, useId, useLayoutEffect, useState } from "react";
+import { useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { File, Paperclip } from "lucide-react";
 import { pickedMention, sectionPeers } from "../../shared/chat-mentions";
 import { request } from "@/lib/api-request";
 import { folderFilePath, projectFolder, screenRowDrop } from "@/lib/folder-row-drop";
 import { appendPastedText, attachmentImageUrl, fitsOneSend, sentAttachments, splitAttachedImages, type ImageAttachment, type PasteAttachment } from "@/lib/composer-attachments";
+import { holdReload } from "@/lib/reload-hold";
+import { keepPageFiles, pageComposer, savePageFiles } from "@/lib/t3-screen";
+import { forgetPictures } from "@/lib/waiting-pictures";
 import { reconnecting } from "@/state/waiting-sends";
 import { earlierPageCommands, holdPageSend, unconfirmedSends } from "@/lib/unsent";
 import { useI18n } from "@/lib/i18n";
@@ -314,7 +317,7 @@ function attachmentSlot(box: Editor | null) {
 
 type Menu = { drawer: HTMLElement; query: string };
 
-export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url: string }) {
+export function ScreenComposer({ doc, bot, url, phone }: { doc: Document; bot: Bot; url: string; phone: boolean }) {
   const { t } = useI18n();
   const hint = t("composer.placeholderAt", { name: bot.name });
   const attach = t("composer.attach");
@@ -327,9 +330,41 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
 
   const { state, dispatch } = useStore();
   const offline = reconnecting(state, bot.threadId);
+  const saving = useRef(false);
+  const failed = useEffectEvent(() => dispatch({ type: "error", message: t("composer.uploadFailed") }));
+  useLayoutEffect(() => {
+    if (phone) return keepPageFiles(doc, failed);
+  }, [doc, phone]);
   const onSend = useEffectEvent((event: Event, composing: boolean) => {
     const commands = earlierPageCommands(bot.id, bot.threadId);
     const busy = submitting(doc);
+    const page = phone ? pageComposer(doc) : undefined;
+    if (page?.draft && (page.draft.images.length || offline && page.draft.files.length)) {
+      event.stopImmediatePropagation();
+      if (composing) return;
+      event.preventDefault();
+      if (saving.current) return;
+      const { store, key, draft } = page;
+      const box = doc.querySelector<Editor>(editor)?.editor;
+      const text = box?.getText?.({ blockSeparator: "\n" })?.trimEnd() ?? "";
+      const sendId = crypto.randomUUID();
+      const behind = commands ?? (busy ? holdPageSend(bot.id, bot.threadId, doc.winkMessageId, submissionFinished(doc)) : undefined);
+      saving.current = true;
+      void holdReload(savePageFiles(key, draft, sendId).then(names => {
+        const current = store.getComposerDraft(key);
+        if (current?.prompt !== draft.prompt || current.images !== draft.images || current.files !== draft.files) return forgetPictures(sendId);
+        let saved = true;
+        dispatch({ type: "send", botId: bot.id, threadId: bot.threadId, text, sendId,
+          keep: { draftId: botDraftId(bot.id, bot.threadId), text, behind,
+            savedPictures: { names, uploaded: false },
+            onStorageFailure: () => { saved = false; } } });
+        if (!saved) return forgetPictures(sendId);
+        box?.commands.clearContent?.();
+        store.clearComposerContent(key);
+      }, failed))
+        .finally(() => { saving.current = false; });
+      return;
+    }
     if (!offline && !commands && !busy) {
       // Saving the pick and preparing attachments can both outlast the next pick. The page also
       // sends on an Enter that just ended a syllable, so no press may leave an older pick behind.
@@ -359,14 +394,16 @@ export function ScreenComposer({ doc, bot, url }: { doc: Document; bot: Bot; url
     function check() {
       if (!offline && !doc.winkSending && !submitting(doc)) return;
       const button = doc.querySelector<HTMLButtonElement>(submit);
-      if (!button?.disabled || !doc.querySelector(editor)?.textContent?.trim()) return;
+      if (!button?.disabled) return;
+      const draft = phone && pageComposer(doc)?.draft;
+      if (!doc.querySelector(editor)?.textContent?.trim() && !(draft && (draft.images.length || draft.files.length))) return;
       button.disabled = false;
     }
     const observer = new MutationObserver(check);
     observer.observe(form, { subtree: true, childList: true, characterData: true, attributeFilter: ["disabled", "aria-busy"] });
     check();
     return () => observer.disconnect();
-  }, [doc, offline]);
+  }, [doc, offline, phone]);
   const folder = projectFolder(bot);
   useLayoutEffect(() => screenRowDrop(doc, bot.id, path => {
     const input = cursor(doc);

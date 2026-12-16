@@ -11,6 +11,22 @@ import { screenFiles } from "./screen-files.mjs";
 import { screenSocket } from "./screen-socket.mjs";
 import { engineAsk, fillTalk, openPictures, presentHistory, presentPacket } from "./screen-talk.mjs";
 
+test("a photo sent through the saved box looks the same when its live reply opens", () => {
+  const text = 'caption\n\n<attached-image path="uploads/one.png" />';
+  const photo = { type: "user_message", messageId: "wink:picked", text, attachments: [] };
+  const reply = { type: "assistant_message", text };
+  const page = screen();
+  for (const payload of [photo, reply]) {
+    presentPacket({ values: [{ kind: "event", event: { type: "turn-item.updated", payload } }] }, page);
+  }
+  assert.equal(photo.text, "caption");
+  assert.equal(photo.attachments[0].id, "wink-one-png");
+  assert.equal(reply.text, text);
+  const item = { type: "user_message", messageId: "wink:picked", textOmitted: true, attachments: [] };
+  presentHistory({ messages: [{ id: "wink:picked", role: "user", text }], visibleTurnItems: [{ item }] }, page);
+  assert.deepEqual(item.attachments, photo.attachments);
+});
+
 const TAIL = "\n\nThe user sees this reply in the chat, so add only your own take.";
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
 
