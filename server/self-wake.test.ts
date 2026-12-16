@@ -102,6 +102,22 @@ describe("self-wake", () => {
     expect(h.fired).toHaveLength(1);
   });
 
+  it("never stops a woken bot that works for hours, nobody picked a time limit for it", async () => {
+    const h = harness();
+    expect(wake(h, iso(START + 5 * 60_000)).ok).toBe(true);
+    h.setNow(START + 5 * 60_000);
+    await h.manager.tick();
+    const run = h.manager.listRuns()[0]!;
+    h.setNow(START + 4 * 60 * 60_000);
+    await h.manager.tick();
+    expect(h.manager.checkCancelled(run.id)).toBe(false);
+    const event = { eventId: "event", provider: "fake", threadId: "chat-7", turnId: "first", createdAt: iso(START) };
+    h.manager.handleRuntimeEvent({ ...event, type: "turn.started" }, "bot-1");
+    expect(h.manager.listRuns()[0]?.status).toBe("running");
+    h.manager.handleRuntimeEvent({ ...event, type: "turn.completed", ok: true }, "bot-1");
+    expect(h.manager.listRuns()[0]?.status).toBe("completed");
+  });
+
   it("offers a queued wake once after restart and stops offering it once seen", async () => {
     const h = harness();
     expect(wake(h, iso(START + 5 * 60_000)).ok).toBe(true);

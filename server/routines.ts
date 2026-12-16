@@ -261,8 +261,9 @@ function firesInChat(run: RoutineRun): boolean {
   return (run.runOn ?? "maus") === "maus" && run.triggerSource !== "webhook";
 }
 
+/** A wake has no limit: nobody picked one, and a cut mid-work loses what the bot was doing. */
 function expired(run: RoutineRun, now: number): boolean {
-  return (run.status === "running" || run.status === "waiting") &&
+  return !run.wake && (run.status === "running" || run.status === "waiting") &&
     run.startedAt != null && run.durationMinutes != null &&
     now >= run.startedAt + run.durationMinutes * 60_000;
 }
