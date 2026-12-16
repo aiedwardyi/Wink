@@ -42,6 +42,9 @@ function seed() {
     fs.mkdirSync(dir, { recursive: true });
   }
   fs.writeFileSync(path.join(data, "bots.json"), JSON.stringify(bots.map(({ engine, ...bot }) => bot)));
+  // Grok's chat opens only with a saved sign-in. The other engines here answer for themselves.
+  fs.mkdirSync(path.join(env.HOME, ".grok"));
+  fs.writeFileSync(path.join(env.HOME, ".grok", "auth.json"), JSON.stringify({ sample: { key: "sample" } }));
   execFileSync(path.join(env.SystemRoot, "Microsoft.NET/Framework64/v4.0.30319/csc.exe"), [
     "/nologo", "/out:" + path.join(bin, "agy.exe"),
     path.resolve(import.meta.dirname, "../server/testing/window-engine.cs"),

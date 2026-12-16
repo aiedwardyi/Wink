@@ -433,7 +433,10 @@ test("a report waits for the next turn when the engine would stop the reply to d
   await writeFile(shim, (await readFile(shim, "utf8")).replace('!== "codex.exe"', '!== "grok.exe"')
     .replace(JSON.stringify(join(client.root, "codex.mjs")), () => JSON.stringify(agent)));
   const frames = await client.follow(id);
-  const say = async text => assert.equal((await client.request("POST", "bots/" + id + "/messages", { threadId, sendId: randomUUID(), text })).status, 200);
+  const say = async text => {
+    const { status, body } = await client.request("POST", "bots/" + id + "/messages", { threadId, sendId: randomUUID(), text });
+    assert.equal(status, 200, JSON.stringify(body));
+  };
   await say("trial-continue visibly");
   await client.until(() => JSON.stringify(frames()).includes("ACP reply"), "the running reply");
   const note = store.appendMessage(threadId, { role: "bot", kind: "note", text: "Worker finished", workerSessionId: "worker" });

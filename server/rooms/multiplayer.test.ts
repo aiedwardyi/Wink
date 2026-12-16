@@ -631,7 +631,7 @@ describe("a teammate's line in a shared bot group", () => {
     drain = load("drainQueuedSends", {
       store, drainSteeredMessages, continueQueuedDrainIfIdle, enqueueDrainedRoomTurn, botHasActiveTurn, drainPeerUserReplies: noop,
       startTurn: noop, terminalBridgeAccess: {}, taskResumes: { settled: noop, blocksQueuedSend: () => false }, roomLanes: { free: () => false },
-      myRoomBotTurns: { drain: noop }, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop,
+      myRoomBotTurns: { drain: noop }, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop, t3: undefined,
     });
     const side = {
       replacedCompletions: new WeakSet(),

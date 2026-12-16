@@ -317,3 +317,91 @@ it("keeps the saved row if even overwriting it is blocked", async () => {
   expect(drafts.failedComposerSends(id)).toMatchObject([input]);
   expect(store.getItem(drafts.SENDING_PREFIX + "pending")).toContain("important");
 });
+
+// Every window holds its own lock until it is closed.
+function windowLocks() {
+  const open = new Map<string, Promise<void>>();
+  const close: Array<() => void> = [];
+  vi.stubGlobal("navigator", { locks: { async request(name: string, _: unknown, run?: () => void) {
+    if (!run) return void open.set(name, new Promise(resolve => close.push(resolve)));
+    await open.get(name);
+    run();
+  } } });
+  return close;
+}
+
+it("keeps each window's draft apart once its page is open and hands over a closed window's", async () => {
+  const id = "bot:b1:t1";
+  const close = windowLocks();
+  localStorage.setItem("omb-drafts", JSON.stringify({ [id]: "first" }));
+  const one = await page(), two = await page(), next = await page();
+  for (const window of [one, two]) window.ownDraft(id, "t1");
+  two.recoverFailedComposerSend(sent(two, { after: false, text: "second", attachments: [pasteAttachment("AAA")] }));
+  two.rememberReplyDraft("t1", "m7");
+  const draft = (window: typeof one) => [window.storedDraft(id), window.getDraftAttachments(localStorage, id).length, window.restoredSendId(id), window.replyDraft("t1")];
+  for (let i = 0; i < 2; i++) next.adoptDrafts(id, "t1");
+  expect([one, two, next].map(draft)).toEqual([["first", 0, undefined, undefined], ["second", 1, "send-1", "m7"], ["", 0, undefined, undefined]]);
+  close[1]();
+  await vi.waitFor(() => expect(next.storedDraft(id)).toBe("second"));
+  await new Promise(resolve => setTimeout(resolve));
+  expect(draft(next)).toEqual(["second", 1, "send-1", "m7"]);
+  expect(draft(one)).toEqual(["first", 0, undefined, undefined]);
+  // Two drafts in one box are a new message.
+  close[0]();
+  await vi.waitFor(() => expect(draft(next)).toEqual(["first\n\nsecond", 1, undefined, "m7"]));
+  next.clearBotDrafts({ botId: "b1", threadIds: ["t1"] }, () => {});
+  expect(draft(await page())).toEqual(["", 0, undefined, undefined]);
+  expect(Object.keys(localStorage).filter(key => key.includes("#"))).toEqual([]);
+});
+
+it.each(["before", "after"])("restores a closed window's page message once when its copy is taken in %s the check", async when => {
+  const id = "bot:b:t1", key = "wink.unanswered:/api/t3/screen/b/current:1";
+  const close = windowLocks();
+  localStorage.setItem(key, JSON.stringify({ at: 1, chatId: "t1",
+    payload: { type: "draft", threadId: "current", messageId: "m1", text: "pick apples" } }));
+  const recover = (drafts: Awaited<ReturnType<typeof page>>) =>
+    drafts.restorePageDrafts("b", "t1", "current", async rows => rows.map(() => ({ received: false })));
+  const one = await page(), two = await page();
+  one.ownDraft(id, "t1");
+  const store = localStorage;
+  // The window is gone before it can drop the original.
+  vi.stubGlobal("localStorage", { getItem: store.getItem.bind(store), setItem: store.setItem.bind(store),
+    key: store.key.bind(store), get length() { return store.length; }, removeItem() { throw new Error("closed"); } });
+  await expect(recover(one)).rejects.toThrow("closed");
+  vi.stubGlobal("localStorage", store);
+  close[0]();
+  if (when === "after") await recover(two);
+  two.adoptDrafts(id, "t1");
+  await vi.waitFor(() => expect(two.storedDraft(id)).toBe("pick apples"));
+  await recover(two);
+  expect(two.storedDraft(id)).toBe("pick apples");
+  expect(localStorage.getItem(key)).toBeNull();
+});
+
+it("opens a chat when storage takes no writes", async () => {
+  windowLocks();
+  const drafts = await page();
+  vi.stubGlobal("localStorage", { getItem: () => null, removeItem() {}, key: () => null, length: 0, setItem() { throw new Error("blocked"); } });
+  expect(() => drafts.ownDraft("bot:b1:t1", "t1")).not.toThrow();
+});
+
+it("leaves a draft where it is when there is no room for two copies", async () => {
+  const id = "bot:b1:t1";
+  windowLocks();
+  const drafts = await page();
+  drafts.restoreComposerDraft(id, { text: "words", attachments: [pasteAttachment("AAA")] });
+  const store = localStorage;
+  vi.stubGlobal("localStorage", {
+    getItem: store.getItem.bind(store), removeItem: store.removeItem.bind(store),
+    key: store.key.bind(store), length: store.length,
+    setItem(key: string, value: string) {
+      if (key.startsWith("omb-draft-attachments#")) throw new Error("full");
+      store.setItem(key, value);
+    },
+  });
+  drafts.ownDraft(id, "t1");
+  vi.unstubAllGlobals();
+  expect(drafts.storedDraft(id)).toBe("words");
+  expect(drafts.getDraftAttachments(localStorage, id)).toHaveLength(1);
+  expect(Object.keys(localStorage).filter(key => key.includes("#"))).toEqual([]);
+});

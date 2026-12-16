@@ -2084,6 +2084,85 @@ for (const open of [true, false]) test("a picture and its words are in the box o
   assert.deepEqual(errors, []);
 });
 
+// Opens the chat in one more window and leaves other words unsent in each.
+async function twoWindows(page) {
+  const windows = [page, await page.context().newPage()];
+  await windows[1].goto(page.url());
+  for (const [i, window] of windows.entries()) {
+    await embeddedBox(window).waitFor({ timeout: 60000 });
+    await embeddedBox(window).fill("typed in window " + i);
+  }
+  return { windows, link: async value => {
+    current.online = value;
+    await Promise.all(windows.map(window => window.evaluate(([value, rows]) => window.link(value, rows), [value, bots[0].messages])));
+  } };
+}
+
+test("two windows on one chat keep their own words and reply through a lost link", { timeout: 150000 }, async t => {
+  bots[0].messages = [{ id: "answer", role: "bot", kind: "text", text: "An earlier answer", at: 1 }];
+  t.after(() => { bots[0].messages = []; });
+  const { page, open, chat, errors } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const { windows, link } = await twoWindows(page);
+  await link(false);
+  for (const [i, window] of windows.entries()) {
+    await savedBox(window).waitFor();
+    assert.equal(await savedBox(window).inputValue(), "typed in window " + i);
+    await savedBox(window).press("End");
+    await savedBox(window).pressSequentially(" offline");
+  }
+  await page.getByText("An earlier answer").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Reply" }).click();
+  await link(true);
+  for (const window of windows) await savedBox(window).waitFor({ state: "hidden" });
+  assert.deepEqual(await Promise.all(windows.map(window => embeddedBox(window).evaluate(box => box.editor.getText({ blockSeparator: "\n" })))),
+    ["> An earlier answer\n\ntyped in window 0 offline", "typed in window 1 offline"]);
+  assert.deepEqual(errors, []);
+});
+
+test("a closed window's words come back when its chat opens again", { timeout: 150000 }, async t => {
+  const { page, open, chat, errors } = await setup(t);
+  await chat.follow("one");
+  await open();
+  const { windows, link } = await twoWindows(page);
+  await link(false);
+  for (const window of windows) await savedBox(window).waitFor();
+  await windows.pop().close();
+  await link(true);
+  await savedBox(page).waitFor({ state: "hidden" });
+  assert.equal(await embeddedBox(page).textContent(), "typed in window 0");
+  await embeddedBox(page).fill("");
+  await page.waitForFunction(() => !localStorage.getItem("t3code:composer-drafts:v1")?.includes("typed in"));
+  const again = await page.context().newPage();
+  await again.goto(page.url());
+  await embeddedBox(again).getByText("typed in window 1").waitFor({ timeout: 60000 });
+  assert.equal(await embeddedBox(again).textContent(), "typed in window 1");
+  assert.deepEqual(errors, []);
+});
+
+test("two windows on one chat keep their own words when it is edited elsewhere", { timeout: 150000 }, async t => {
+  const store = new Store(() => ({ instanceId: "codex", model: "gpt-5.4" }));
+  const { threadId: savedId } = store.createBot({ name: "One" }, { seedMessages: false });
+  const { page, open, chat, errors } = await setup(t, { services: { record: { store } }, savedId });
+  await chat.follow("one");
+  await open();
+  await embeddedBox(page).waitFor({ timeout: 60000 });
+  await embeddedBox(page).fill("Original");
+  await embeddedBox(page).press("Enter");
+  await chat.until(async () => (await chat.starts()).length === 1, "first answer");
+  await chat.idle("one");
+  const { windows } = await twoWindows(page);
+  const { status, body } = await chat.request("POST", "bots/one/messages/" + store.activePath(savedId)[0].id + "/edit", { text: "Changed" });
+  assert.equal(status, 200, JSON.stringify(body));
+  for (const window of windows) {
+    await window.frameLocator("iframe[data-t3-screen]").locator('[data-message-role="user"]', { hasText: "Changed" }).waitFor({ timeout: 45000 });
+    await savedBox(window).waitFor({ state: "hidden" });
+  }
+  assert.deepEqual(await Promise.all(windows.map(window => embeddedBox(window).textContent())), ["typed in window 0", "typed in window 1"]);
+  assert.deepEqual(errors, []);
+});
+
 test("changed working folder returns the original line without a turn", { timeout: 120000 }, async t => {
   const { page, open, chat, link } = await setup(t);
   await open("?stop=bot");

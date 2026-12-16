@@ -307,6 +307,11 @@ it.each(["sendId", "queueId"] as const)("rechecks a cancelled %s before delayed 
 
 it.each([true, false])("resamples delivery and owner access when a steer falls through (attended = %s)", async attended => {
   const { scope, launch, fold } = fixture();
+  // An Auto bot's own turn always counts as attended.
+  if (!attended) {
+    scope.store.patchBot(scope.bot.id, { autoApprove: false });
+    scope.approval = "ask";
+  }
   fold("late");
   scope.runningTurnIdByThread.set(scope.threadId, "retained");
   scope.live.adapter.steer.mockImplementation(async () => {
@@ -324,7 +329,7 @@ it.each([true, false])("resamples delivery and owner access when a steer falls t
   expect(input.attended).toBe(attended);
   expect(input.text.split("PERMISSION: Review")).toHaveLength(2);
   expect(input.resumeFallback?.text.split("PERMISSION: Review")).toHaveLength(2);
-  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(auto) });
+  await expect(launch()).resolves.toMatchObject({ args: expect.arrayContaining(attended ? auto : ask) });
 });
 
 it.each([0, 1])("keeps the remaining accepted reply when live reply %i is cancelled", async cancelled => {

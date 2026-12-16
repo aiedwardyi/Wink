@@ -18,6 +18,76 @@ const ATTACHMENTS_KEY = "omb-draft-attachments";
 const SEND_IDS_KEY = "omb-draft-send-ids";
 const ROOM_HOLDS_KEY = "omb-room-holds";
 const REPLY_DRAFTS_KEY = "omb-reply-drafts";
+// Once a chat's page has opened here, its draft is this window's own copy. Another window can have
+// the same chat open, and a lost link moves the words of both out of their pages at once.
+const WINDOW = "#wink-window:";
+const ownDrafts = new Set<string>();
+let ownCopy = "";
+const copyOf = (id: string) => ownDrafts.has(id) ? ownCopy : "";
+// A reply's target is stored under the chat alone.
+const draftParts = (id: string, threadId: string) =>
+  [[KEY, id], [ATTACHMENTS_KEY, id], [SEND_IDS_KEY, id], [REPLY_DRAFTS_KEY, threadId]];
+
+/** Whose copies of `key` are stored. The shared one is "". */
+function copies(store: Storage, key: string) {
+  return Array.from({ length: store.length }, (_, i) => store.key(i)!)
+    .filter(item => item === key || item.startsWith(key + WINDOW)).map(item => item.slice(key.length));
+}
+
+function saveEntry(store: Store, key: string, id: string, value: unknown) {
+  const all = read(store, key);
+  if (!value && !(id in all)) return;
+  if (value) all[id] = value;
+  else delete all[id];
+  if (Object.keys(all).length || !key.includes(WINDOW)) store?.setItem(key, JSON.stringify(all));
+  else getStore()?.removeItem(key);
+}
+
+/** Moves a chat's draft to this window's own copy, where no other window writes. */
+export function ownDraft(id: string, threadId: string) {
+  const store = getStore();
+  if (!store || !navigator.locks?.request || ownDrafts.has(id)) return;
+  if (!ownCopy) {
+    ownCopy = WINDOW + crypto.randomUUID();
+    // Held until this window is gone. What it left is then free to take.
+    void navigator.locks.request(ownCopy, () => new Promise(() => {}));
+  }
+  const parts = draftParts(id, threadId);
+  try {
+    for (const [key, entry] of parts) saveEntry(store, key + ownCopy, entry, read(store, key)[entry]);
+    ownDrafts.add(id).add(threadId);
+  } catch { /* There is no room for two copies. This one stays shared. */ }
+  for (const [key, entry] of parts) saveEntry(store, ownDrafts.has(id) ? key : key + ownCopy, entry, undefined);
+}
+
+/** Takes in what a closed window left unsent in this chat. */
+export function adoptDrafts(id: string, threadId: string) {
+  const store = getStore();
+  const controller = new AbortController();
+  const parts = draftParts(id, threadId);
+  const unsent = (copy: string) => parts.some(([key, entry]) => read(store, key + copy)[entry]);
+  for (const copy of new Set(store && parts.flatMap(([key]) => copies(store, key)))) {
+    if (!copy || copy === ownCopy || !unsent(copy)) continue;
+    void navigator.locks?.request(copy, { signal: controller.signal }, () => {
+      // Another window can have taken it first.
+      if (!unsent(copy)) return;
+      const [, , sendId, replyToId] = parts.map(([key, entry]) => read(store, key + copy)[entry]);
+      const text = getDraft(store, id, copy);
+      const draft = {
+        text, requestText: text, replyToId: typeof replyToId === "string" ? replyToId : undefined,
+        mentionIds: mentionPicks(id), pastes: draftPastes(store, id, copy), attachments: getDraftAttachments(store, id, copy),
+      };
+      const commands = restoredCommands(read(store, KEY + copy)[id]);
+      for (const [key, entry] of parts) saveEntry(store, key + copy, entry, undefined);
+      ownDraft(id, threadId);
+      const alone = !storedDraft(id) && !getDraftAttachments(store, id).length;
+      returnSendsToComposer(id, threadId, [draft]);
+      if (alone && typeof sendId === "string") setStoredSendId(store, id, sendId);
+      if (commands.length) setDraft(store, id, getDraft(store, id), draftPastes(store, id), commands);
+    }).catch(() => { /* The chat was left before that window closed. */ });
+  }
+  return () => controller.abort();
+}
 // A task can be unmounted and mounted again while its POST is still in
 // flight. Keep the edit generation outside React so a late failure from the
 // old component cannot overwrite a newer draft created by the new one.
@@ -99,8 +169,8 @@ export function keepMentionPicks(id: string, text: string, members: readonly { i
 }
 
 
-export function getDraft(store: Store, id: string): string {
-  const draft = read(store, KEY)[id];
+export function getDraft(store: Store, id: string, copy = copyOf(id)): string {
+  const draft = read(store, KEY + copy)[id];
   if (!draft || typeof draft !== "object" || !("text" in draft) || typeof draft.text !== "string") {
     mentionPickIds.delete(id);
     return typeof draft === "string" ? draft : "";
@@ -113,8 +183,8 @@ export function getDraft(store: Store, id: string): string {
 }
 
 
-export function draftPastes(store: Store, id: string): PasteSpan[] {
-  const draft = read(store, KEY)[id];
+export function draftPastes(store: Store, id: string, copy = copyOf(id)): PasteSpan[] {
+  const draft = read(store, KEY + copy)[id];
   if (!draft || typeof draft !== "object" || !("text" in draft) || !("pasted" in draft)) return [];
   const text = draft.text;
   return typeof text === "string" && isSpans(draft.pasted) ? draft.pasted.filter(([a, b]) => a >= 0 && a < b && b <= text.length) : [];
@@ -127,24 +197,23 @@ function restoredCommands(draft: unknown): string[] {
 
 export function setDraft(store: Store, id: string, text: string, pasted: PasteSpan[] = [], commands?: string[]): boolean {
   if (!store) return false;
-  const drafts = read(store, KEY);
+  const key = KEY + copyOf(id);
   const mentionIds = mentionPicks(id);
   try {
     // Keep the command keys with the words through edits until the originals are gone.
-    const restored = restoredCommands(drafts[id]).filter(key => store.getItem(key));
+    const restored = restoredCommands(read(store, key)[id]).filter(key => store.getItem(key));
     if (commands) restored.push(...commands);
-    if (restored.length) drafts[id] = { text, mentionIds, pasted, restored };
-    else if (text) drafts[id] = pasted.length ? { text, mentionIds, pasted } : mentionIds ? { text, mentionIds } : text;
-    else delete drafts[id];
-    store.setItem(KEY, JSON.stringify(drafts));
+    // an emptied composer drops its entry rather than storing "" forever
+    saveEntry(store, key, id, restored.length ? { text, mentionIds, pasted, restored }
+      : text && (pasted.length ? { text, mentionIds, pasted } : mentionIds ? { text, mentionIds } : text));
     return true;
   } catch {
     return false;
   }
 }
 
-export function getDraftAttachments(store: Store, id: string): Attachment[] {
-  const attachments = read(store, ATTACHMENTS_KEY)[id];
+export function getDraftAttachments(store: Store, id: string, copy = copyOf(id)): Attachment[] {
+  const attachments = read(store, ATTACHMENTS_KEY + copy)[id];
   return Array.isArray(attachments) ? attachments.filter(isAttachment).map(restoredAttachment) : [];
 }
 
@@ -156,11 +225,8 @@ export function onDraftAttachments(listener: () => void) {
 
 /** False when storage refused the write, so the chips would not outlive a restart. */
 export function setDraftAttachments(store: Store, id: string, attachments: Attachment[]): boolean {
-  const drafts = read(store, ATTACHMENTS_KEY);
-  if (attachments.length) drafts[id] = attachments;
-  else delete drafts[id];
   try {
-    store?.setItem(ATTACHMENTS_KEY, JSON.stringify(drafts));
+    saveEntry(store, ATTACHMENTS_KEY + copyOf(id), id, attachments.length && attachments);
     queueMicrotask(() => attachmentListeners.forEach(listener => listener()));
     return true;
   } catch {
@@ -265,12 +331,8 @@ export function setRoomHolds(store: Store, id: string, holds: readonly Persisted
 }
 
 function storeReplyDraft(threadId: string, messageId: string | undefined): void {
-  const store = getStore();
-  const ids = read(store, REPLY_DRAFTS_KEY);
-  if (messageId) ids[threadId] = messageId;
-  else delete ids[threadId];
   try {
-    store?.setItem(REPLY_DRAFTS_KEY, JSON.stringify(ids));
+    saveEntry(getStore(), REPLY_DRAFTS_KEY + copyOf(threadId), threadId, messageId);
   } catch {
     /* best-effort persistence; the in-memory target still holds this session */
   }
@@ -284,7 +346,7 @@ export function rememberReplyDraft(threadId: string, messageId: string): void {
 export function replyDraft(threadId: string): string | undefined {
   const memory = replyDrafts.get(threadId);
   if (memory) return memory;
-  const stored = read(getStore(), REPLY_DRAFTS_KEY)[threadId];
+  const stored = read(getStore(), REPLY_DRAFTS_KEY + copyOf(threadId))[threadId];
   if (typeof stored !== "string") return undefined;
   replyDrafts.set(threadId, stored);
   return stored;
@@ -401,7 +463,7 @@ export function markDraftEdited(draftId: string): void {
 export function restoredSendId(draftId: string): string | undefined {
   const memory = restoredSendIds.get(draftId);
   if (memory) return memory;
-  const stored = read(getStore(), SEND_IDS_KEY)[draftId];
+  const stored = read(getStore(), SEND_IDS_KEY + copyOf(draftId))[draftId];
   if (typeof stored !== "string") return undefined;
   restoredSendIds.set(draftId, stored);
   return stored;
@@ -418,11 +480,8 @@ export function takeRestoredSendId(draftId: string): string | undefined {
 }
 
 function setStoredSendId(store: Store, draftId: string, sendId: string | undefined): void {
-  const ids = read(store, SEND_IDS_KEY);
-  if (sendId) ids[draftId] = sendId;
-  else delete ids[draftId];
   try {
-    store?.setItem(SEND_IDS_KEY, JSON.stringify(ids));
+    saveEntry(store, SEND_IDS_KEY + copyOf(draftId), draftId, sendId);
   } catch {
     /* best-effort persistence; the in-memory identity still protects this session */
   }
@@ -474,7 +533,7 @@ export async function restorePageDrafts(botId: string, chatId: string, version: 
   })));
   if (!results) return;
   const id = botDraftId(botId, chatId);
-  const restored = new Set(restoredCommands(read(store, KEY)[id]));
+  const restored = new Set(copies(store, KEY).flatMap(copy => restoredCommands(read(store, KEY + copy)[id])));
   const attachments = getDraftAttachments(store, id);
   const pending = [];
   for (const [index, row] of rows.entries()) {
@@ -516,19 +575,16 @@ export function clearBotDrafts({ botId, threadIds }: { botId: string; threadIds:
     if (send.savedPictures || send.sending?.pictures) forgetPictures(send.savedPictures?.key ?? send.sendId);
     takeQueuedDraft(send.sendId);
   });
-  for (const key of [KEY, ATTACHMENTS_KEY, SEND_IDS_KEY]) {
-    const all = read(store, key);
-    const owned = Object.keys(all).filter(matches);
-    for (const id of owned) {
+  for (const key of [KEY, ATTACHMENTS_KEY, SEND_IDS_KEY]) for (const copy of copies(store, key)) {
+    for (const id of Object.keys(read(store, key + copy)).filter(matches)) {
       ids.add(id);
       if (key === ATTACHMENTS_KEY) {
-        for (const chip of getDraftAttachments(store, id)) {
+        for (const chip of getDraftAttachments(store, id, copy)) {
           if (chip.kind === "upload" && chip.localPicture) forgetPictures(chip.localPicture.key);
         }
       }
-      delete all[id];
+      saveEntry(store, key + copy, id, undefined);
     }
-    if (owned.length) store.setItem(key, JSON.stringify(all));
   }
   for (const id of ids) {
     if (id !== legacy) clearReplyDraft(id.slice(legacy.length + 1));

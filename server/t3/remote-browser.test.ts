@@ -45,7 +45,7 @@ async function call(path: string, headers: Record<string, string>, body?: object
   return [res.status, await res.json()];
 }
 const openSendStop = (headers: Record<string, string>) => Promise.all([
-  call("/api/t3/screen?botId=fixture", headers),
+  call("/api/t3/screen?botId=fixture&chatId=fixture-thread", headers),
   call("/api/bots/fixture/messages", headers, ["not a message"]),
   call("/api/t3/bots/fixture/interrupt", headers, { threadId: "fixture-thread" }),
 ]);

@@ -34,7 +34,7 @@ import { ChatAgenticMode, ChatUsage, ChatView } from "./ChatView";
 import { reconnecting } from "@/state/waiting-sends";
 import { forgetPictures } from "@/lib/waiting-pictures";
 import { useReconnectGrace } from "./ReconnectingCue";
-import { botDraftId, draftRevision, getDraftAttachments, linkPageDraft, movePageDraft, onDraftAttachments, onDraftCleared, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
+import { adoptDrafts, botDraftId, draftRevision, getDraftAttachments, linkPageDraft, movePageDraft, onDraftAttachments, onDraftCleared, ownDraft, subscribeToDraftRestores, useFailedComposerSends } from "@/lib/drafts";
 import { onUploadJobs } from "@/lib/big-upload";
 import { ChatUnavailable } from "./HelperChat";
 import { T3StartScreen } from "./T3StartScreen";
@@ -108,8 +108,13 @@ function Thread({ bot, active, backdrop, loaded, sceneSend, ...props }: Props & 
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   useLayoutEffect(() => {
-    if (doc && screen) return linkPageDraft(draftId, doc, screen.threadId);
-  }, [draftId, doc, screen]);
+    if (!doc || !screen) return;
+    ownDraft(draftId, bot.threadId);
+    return linkPageDraft(draftId, doc, screen.threadId);
+  }, [draftId, doc, screen, bot.threadId]);
+  useEffect(() => {
+    if (active) return adoptDrafts(draftId, bot.threadId);
+  }, [active, draftId, bot.threadId]);
   useLayoutEffect(() => {
     if (!doc) return;
     const reload = () => setRetry(n => n + 1);
