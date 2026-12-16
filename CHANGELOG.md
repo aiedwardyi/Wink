@@ -18,11 +18,13 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Helpers of a bot on Auto start with full access and no second reviewer.
 - A bot sees its newest work in progress with each message you type, so it keeps track by itself.
 - A Forum search shows the best match first, whichever project it comes from.
+- Take notes home is no longer in the menu of a group message. The notes you saved stay.
 
 ### Fixed
 - A helper that reports, finishes, waits or stops wakes its bot once, and its row keeps the final state.
 - Replies stay on screen when a tool starts or a message is sent while the bot works.
 - A message the AI already answered is not sent again.
+- A bot that wakes itself up later works until it is done, not only for half an hour.
 - Large groups open and scroll faster, and so does their side pane.
 - The daily backup writes chats in small parts, so memory stays low.
 - The ChatGPT and Meta logos show in their real colors.

@@ -3,6 +3,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { trackedFiles } from "./repo-check.mjs";
 
 const { scripts } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
 
@@ -24,6 +25,12 @@ it("loads the Windows guard before Vitest resolves its config and forks workers"
   const ci = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
   const shard = ci.split("\n").find((line) => line.includes("vitest.mjs run $files"));
   expect(shard).toContain("node --require=./scripts/node-test-windows.cjs ");
+});
+
+it("runs every node test file in one of the test scripts", () => {
+  const commands = Object.values(scripts).join(" ").split(" ");
+  const missing = trackedFiles(/\.node-test\.mjs$/).filter((file) => !commands.includes(file));
+  expect(missing, "add it to a test script in package.json, or GitHub never runs it").toEqual([]);
 });
 
 it("forwards CLI fixture input, output and failure status through hidden pipes", () => {

@@ -9,7 +9,6 @@ import { cn } from "@/lib/cn";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useI18n } from "@/lib/i18n";
 import { useJoinedRoom } from "@/lib/joined-rooms";
-import { takeNoteHome } from "@/lib/notes-home";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
@@ -38,7 +37,7 @@ const NO_RUNS: ShownRun[] = [];
 export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hidden?: boolean }) {
   const preview = useChatPreview();
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const [limit, setLimit] = useState(PAGE);
   const [exhausted, setExhausted] = useState<number>();
@@ -195,7 +194,6 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         people={room?.state?.people}
         hostName={room?.state?.host}
         onReply={selectReply}
-        takeHome={name ? (message) => void takeNoteHome(dispatch, roomId, message.id) : undefined}
         reactionNames={names}
         onReact={room?.canReact ? (message, emoji) => void reactInJoinedRoom(roomId, message.roomEntryId ?? message.id, emoji).catch(() => {}) : undefined}
         notice={{
