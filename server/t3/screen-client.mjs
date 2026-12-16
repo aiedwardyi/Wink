@@ -98,6 +98,9 @@ export function connectScreen(route) {
           if (line === ":open") {
             this.readyState = 1;
             this.fire(new Event("open"));
+          } else if (line === ":renew") {
+            // What the page does when it comes back into view: it asks for the thread again on this connection.
+            document.dispatchEvent(new Event("visibilitychange"));
           } else if (line.startsWith("data:")) {
             this.fire(new MessageEvent("message", { data: line.slice(5) }));
           }

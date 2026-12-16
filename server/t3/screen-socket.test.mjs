@@ -132,8 +132,11 @@ test("a helper streams its own commands and replies but cannot issue commands or
 });
 
 function fixture(cwd, extra, query = "") {
-  const frames = [], replies = [];
-  const res = Object.assign(new EventEmitter(), { end() {}, write(line) { replies.push(JSON.parse(line.slice(5))); } });
+  const frames = [], replies = [], signals = [];
+  const res = Object.assign(new EventEmitter(), { writeHead() {}, end() {}, write(line) {
+    if (line.startsWith("data:")) replies.push(JSON.parse(line.slice(5)));
+    else signals.push(line.trim());
+  } });
   const socket = { send(data) { frames.push(JSON.parse(data)); }, close() { this.closed = true; }, closed: false };
   function rpc(ackWindow) { return Object.assign(socket, { ackWindow }); }
   const screen = { host: { origin: "http://127.0.0.1:8799", providers: [{ instanceId: "one" }], access: { rpc } },
@@ -145,7 +148,7 @@ function fixture(cwd, extra, query = "") {
   function receive(value) {
     socket.onmessage({ data: JSON.stringify({ _tag: "Chunk", requestId: "1", values: [value] }) });
   }
-  return { frames, replies, request, receive, socket, screen, channel, res };
+  return { frames, replies, signals, request, receive, socket, screen, channel, res };
 }
 
 for (const [tag, payload] of [
@@ -374,22 +377,37 @@ test("a file from this chat can be sent again, and one from another chat cannot"
   assert.match(replies.at(-1).exit.cause[0].defect, /Attach it again/);
 });
 
-test("a refresh from another PC waits for the answer to a message on its way", async () => {
+test("a refresh from another PC keeps the connection and waits for the answer to a message on its way", async () => {
   const send = { threadId: "native", commandId: "cmd", type: "message.dispatch", messageId: "m", text: "hi", attachments: [] };
   const fixed = fixture(tmpdir(), { prepare() { fixed.channel.refresh(); } });
+  fixed.socket.onopen();
   await fixed.request("orchestration.dispatchCommand", send);
   assert.equal(fixed.frames.length, 1);
-  assert.equal(fixed.socket.closed, false);
+  assert.deepEqual(fixed.signals, [":open"]);
   fixed.socket.onmessage({ data: JSON.stringify({ _tag: "Exit", requestId: "1", exit: { _tag: "Success", value: { sequence: 1 } } }) });
   assert.equal(fixed.replies[0].exit._tag, "Success");
-  assert.equal(fixed.socket.closed, true);
+  assert.deepEqual(fixed.signals, [":open", ":renew"]);
   const refused = fixture(tmpdir(), { prepare() { refused.channel.refresh(); throw new Refusal(409, "Pick another model"); } });
+  refused.socket.onopen();
   await refused.request("orchestration.dispatchCommand", send);
   assert.equal(refused.replies[0].exit.cause[0].defect, "Pick another model");
-  assert.equal(refused.socket.closed, true);
+  assert.deepEqual(refused.signals, [":open", ":renew"]);
+  // A page that is still connecting gets everything once it asks.
   const idle = fixture();
   idle.channel.refresh();
-  assert.equal(idle.socket.closed, true);
+  assert.deepEqual(idle.signals, []);
+  idle.socket.onopen();
+  idle.channel.refresh();
+  idle.channel.refresh();
+  assert.deepEqual(idle.signals, [":open", ":renew", ":renew"]);
+  for (const { socket } of [fixed, refused, idle]) assert.equal(socket.closed, false);
+});
+
+test("the page can check its connection, so it keeps a working one", async () => {
+  const { request, frames, replies } = fixture();
+  await request("server.probe");
+  assert.equal(frames[0].tag, "server.probe");
+  assert.deepEqual(replies, []);
 });
 
 test("find in chat reaches this chat only", async () => {

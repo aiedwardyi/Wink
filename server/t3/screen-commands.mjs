@@ -1,6 +1,8 @@
 // The engine checks every command against its own thread. Wink only decides which chat the page reaches, and keeps out
 // what it runs itself: access, accounts, settings, terminals and other chats.
 const reads = new Set([
+  // The page asks this when it comes back into view. Refused, it takes its working connection for a broken one.
+  "server.probe",
   "server.getConfig", "subscribeServerConfig", "subscribeServerLifecycle", "server.getProviderRuntimeModeLimits",
   "orchestration.subscribeShell", "orchestration.getOlderSettledThreads", "orchestration.getArchivedShellSnapshot",
 ]);

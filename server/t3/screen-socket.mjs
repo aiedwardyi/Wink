@@ -111,13 +111,17 @@ export function screenSocket(screen, res, query, dispose) {
     socket.close();
     if (!res.destroyed && !res.writableEnded) res.end();
   }
-  // A new connection brings the page what its thread does not have. A command on its way is answered first.
-  let commands = 0, stale = false;
+  // The page asks for its thread again and gets what it does not have. A command on its way is answered first.
+  // Without its connection the page turns messages away, and it waits longer after each one it loses.
+  let connected = false, commands = 0, stale = false;
+  function renew() {
+    if (connected && !ended()) res.write(":renew\n\n");
+  }
   function refresh() {
-    stale = true;
-    if (commands) return;
-    if (screen.writer) cancelRefresh = screen.writer.afterReply(close);
-    else close();
+    stale = commands > 0;
+    if (stale) return;
+    if (screen.writer) cancelRefresh = screen.writer.afterReply(renew);
+    else renew();
   }
   function answered() {
     commands--;
@@ -134,6 +138,7 @@ export function screenSocket(screen, res, query, dispose) {
     if (ended()) return;
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
     res.write(":open\n\n");
+    connected = true;
   };
   function write(packet) {
     if (ended()) return;
