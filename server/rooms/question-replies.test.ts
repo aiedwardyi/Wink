@@ -157,6 +157,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
       member.active = true;
       return dispatch({
         member, slot: member.slot, bot: member.bot, store, groupId: group.id, turnRegistry,
+        cardContinuation: undefined, dispatchedInstructionId: line.id,
         bus: { subscribe(fn: (event: object) => void) { listeners.add(fn); return () => listeners.delete(fn); } },
         instance, providerReload: {
           started(slot: string) { captured.set(slot, member.bot.id); return instance; }, settled: noop,

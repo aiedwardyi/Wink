@@ -10,6 +10,7 @@ import { needsGoogleSignIn, phoneAccessSignInAccount, type GoogleAccountStatus }
 import { api } from "@/state/store";
 import { AddDevice, ReachCard } from "./AddDevice";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { DevicePicture } from "./DevicePicture";
 import { DeviceRow, DevicesSection, PendingRow, ROW_ICON, YourDevices } from "./DeviceRows";
 import { Fold } from "./Fold";
 import { RoomCode } from "./RoomCode";
@@ -44,6 +45,28 @@ interface Phone {
   lastSeenAt: number;
 }
 
+function signIns(phones: Phone[], now: number) {
+  const sorted = [...phones].sort((a, b) => b.lastSeenAt - a.lastSeenAt);
+  const cutoff = now - 7 * 86_400_000;
+  const firstOlder = sorted.findIndex((phone) => phone.lastSeenAt < cutoff);
+  return firstOlder < 0 ? { recent: sorted, older: [] } : { recent: sorted.slice(0, firstOlder), older: sorted.slice(firstOlder) };
+}
+
+function OlderSignIns({ phones, row }: { phones: Phone[]; row: (phone: Phone) => ReactNode }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" aria-expanded={open} aria-controls="older-sign-ins" onClick={() => setOpen(!open)}
+        className="flex w-full items-center gap-3 border-hairline/70 px-3 py-2.5 text-[13px] font-medium leading-5 text-ink-secondary not-first:border-t hover:bg-raised/50 hover:text-ink">
+        <ChevronDown aria-hidden="true" className={cn(ROW_ICON, "transition-transform motion-reduce:transition-none", !open && "-rotate-90")} />
+        {t(open ? "settings.devices.hideOlder" : "settings.devices.showOlder", { count: phones.length })}
+      </button>
+      <Fold open={open} id="older-sign-ins" soft keep>{open && <div className="border-t border-hairline/70">{phones.map(row)}</div>}</Fold>
+    </>
+  );
+}
+
 const STATUS_POLL_MS = 3_000;
 // The sign-in page lists only PCs on its own relay base.
 export const FRONT_DOOR = "app.getwink.dev";
@@ -75,7 +98,8 @@ const onFrontDoor = (relay: RelayStatus | null) => (relay?.host ? relay.host.end
 // PUT answers 200 enabled for a PC with no ticket (enrolling) or a dead one (rejected): that PC is not on.
 const live = (relay: RelayStatus) => relay.enabled && !relay.problem && ["connected", "certifying", "reconnecting"].includes(relay.state);
 // The sign-in page names a device by what it runs on, so any other name is a browser on a computer.
-const phoneIcon = (name: string) => (/ipad|tablet/i.test(name) ? Tablet : /phone|android/i.test(name) ? Smartphone : Globe);
+const phoneKind = (name: string) => /ipad|tablet/i.test(name) ? "tablet" : /phone|android/i.test(name) ? "phone" : "browser";
+const phoneIcon = { tablet: Tablet, phone: Smartphone, browser: Globe };
 type Saved = { status: RelayStatus | null; google: GoogleAccountStatus | null; phones: Phone[] | null };
 const KEY = "omb-phone-relay";
 let last: Saved | null = null;
@@ -555,9 +579,10 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   // The code is up or on its way.
   const ready = connected || (status !== null && live(status));
   const line = settled || (enabled ? !ready : blocked || onPc !== null) ? null : t(enabled || !known ? "settings.devices.addHelp" : "settings.devices.turnOnHelp");
-  const phoneRows = !phones ? <PendingRow sub /> : phones.map((phone) => {
-    const twin = phones.some((other) => other.id !== phone.id && other.name === phone.name);
-    const Icon = phoneIcon(phone.name);
+  const { recent, older } = signIns(!mobile && enabled && phones ? phones : [], now);
+  const phoneRow = (phone: Phone) => {
+    const twin = phones?.some((other) => other.id !== phone.id && other.name === phone.name);
+    const Icon = phoneIcon[phoneKind(phone.name)];
     return (
       <DeviceRow
         key={phone.id}
@@ -571,7 +596,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
         }
       />
     );
-  });
+  };
 
   return (
     <>
@@ -580,14 +605,22 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
         {pcs}
         {enabled ? (
           <DevicesSection title={t("settings.devices.signedInTo", mobilePc)} data-signed-in="">
-            {phones?.length === 0 ? <DeviceRow name={t("settings.devices.noneSignedIn")} /> : phoneRows}
+            {phones?.length === 0 ? <DeviceRow name={t("settings.devices.noneSignedIn")} /> : phones?.map(phoneRow) ?? <PendingRow sub />}
           </DevicesSection>
         ) : null}
       </> : <>
-        <ReachCard line={line} name={reach} sub={sub} control={control}><Fold open={noted} keep>{notes}</Fold></ReachCard>
-        <YourDevices alone={!enabled}>
-          <Fold open={enabled && phones?.length !== 0} keep><div className="border-t border-hairline/70">{phoneRows}</div></Fold>
-          <Fold open={enabled} keep onOpened={() => flipped.current && !settled && revealOnOpen(addRow.current)}>
+        <YourDevices alone={!enabled} header={(here, others) => (
+          <ReachCard line={line} name={reach} sub={sub} control={control}
+            picture={<DevicePicture here={here} others={enabled ? others : []} phones={recent.map(({ id, name }) => ({ id, name, kind: phoneKind(name) }))} />}>
+            <Fold open={noted} keep>{notes}</Fold>
+          </ReachCard>
+        )} />
+        <Fold open={enabled} keep onOpened={() => flipped.current && !settled && revealOnOpen(addRow.current)}>
+          <DevicesSection data-signed-in="" title={t("settings.devices.signedInHere", { pc: t(mac ? "settings.devices.currentMac" : "settings.devices.currentPc") })} hideTitle={!settled}>
+            <Fold open={phones?.length !== 0} keep>
+              {!phones ? <PendingRow sub /> : recent.map(phoneRow)}
+              {older.length > 0 && <OlderSignIns phones={older} row={phoneRow} />}
+            </Fold>
             <AddDevice
               row={addRow}
               // Which shape the row takes hangs on the phones: wait for them, so the code never flashes by.
@@ -599,8 +632,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
               copy={() => void copy()}
               copied={copied}
             />
-          </Fold>
-        </YourDevices>
+          </DevicesSection>
+        </Fold>
       </>}
 
       {mobilePc && enabled && removing && (

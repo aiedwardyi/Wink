@@ -10,13 +10,21 @@ export function cardBounds({ spot, rect, area, scale, marked }, dip) {
   const bottom = top + Math.floor(area.height / scale);
   const width = Math.min(512, right - left);
   const cap = Math.floor((bottom - top) * 0.6);
-  const wide = rect.width / scale > width;
-  const x = clamp((wide ? dip.x - 40 : xAt(rect.x)) - 20, left, right - width);
+  if (!marked) {
+    const alignRight = right - dip.x < 320 && dip.x - left > right - dip.x;
+    const above = bottom - dip.y < 240 && dip.y - top > bottom - dip.y;
+    const w = Math.min(width, (alignRight ? dip.x - left : right - dip.x) + 40);
+    const height = Math.min(cap, (above ? dip.y - top : bottom - dip.y) + 36);
+    // Only the shadow extends past the monitor edge.
+    return { above, right: alignRight, bounds: {
+      x: dip.x - (alignRight ? w - 20 : 20), y: dip.y - (above ? height - 24 : 12), width: w, height,
+    } };
+  }
   const start = yAt(rect.y);
   const end = yAt(rect.y + rect.height);
   const roomBelow = bottom - end;
   const roomAbove = start - top;
-  if (marked) {
+  {
     const up = spot.y <= rect.y;
     const alignRight = spot.x > rect.x;
     const x = clamp(dip.x - (alignRight ? width - 20 : 20), left, right - width);
@@ -37,12 +45,4 @@ export function cardBounds({ spot, rect, area, scale, marked }, dip) {
     const anchor = outside ? (up ? end : start) : dip.y;
     return { above: !up, right: alignRight, bounds: { x, y: clamp(up ? anchor : anchor - height, top, bottom - height), width, height } };
   }
-  const preferAbove = roomBelow < Math.min(cap, 360) && roomAbove > roomBelow;
-  const fallback = Math.max(roomBelow, roomAbove) < Math.min(cap, 300) ||
-    Math.abs(dip.y - (preferAbove ? start : end)) > 160;
-  const above = fallback ? dip.y > (top + bottom) / 2 : preferAbove;
-  const anchor = fallback ? dip.y + (above ? -18 : 18) : above ? start : end;
-  const height = Math.min(cap, Math.max(260, above ? anchor - top : bottom - anchor));
-  const y = clamp(above ? anchor - height : anchor, top, bottom - height);
-  return { bounds: { x, y, width, height }, above, right: xAt(rect.x) - x > width / 2 };
 }

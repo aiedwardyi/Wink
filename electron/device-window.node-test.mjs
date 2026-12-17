@@ -528,6 +528,7 @@ function openDevice({ teamRelay = "wink.test", tailnet = "", request, browse, ex
       windows.push(key);
       return create();
     }, refresh),
+    process: { platform: "win32" }, pointDevicePreferences: () => ({}), watchPointDevice() {},
     deviceWindows: new Map(),
     deviceLinkPages: new WeakMap(),
     devicePairing: new WeakMap(),
@@ -1181,6 +1182,8 @@ test("main process sandboxes PC windows without the app preload", () => {
   assert.ok(open.includes("nodeIntegration: false"));
   assert.ok(open.includes("contextIsolation: true"));
   assert.equal(open.includes("preload"), false);
+  assert.ok(open.includes("pointDevicePreferences(url.href)"));
+  assert.ok(open.includes("watchPointDevice(win, url.href)"));
   assert.equal(open.includes("appAuthorization"), false);
   assert.ok(open.includes("watchDeviceLoad(win.webContents"));
   assert.ok(open.includes("host: url.hostname"));

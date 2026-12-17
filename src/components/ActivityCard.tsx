@@ -43,6 +43,7 @@ function cachedActivity(): ReplyActivity | null {
 
 function keepActivity(activity: ReplyActivity) {
   last = activity;
+  if (activity.localOnly) return;
   try {
     localStorage.setItem(KEY, JSON.stringify(activity));
   } catch {
@@ -113,12 +114,18 @@ export function ActivityCard({ waved }: { waved?: { current: boolean } }) {
   const [stop, setStop] = useState<number | null>(null);
   useEffect(() => {
     let gone = false;
-    void warmActivity().then((body) => {
+    const refresh = () => void warmActivity().then((body) => {
       if (gone) return;
       if (!body) return setFailed(true);
       setFetched(body);
     }).catch(() => { if (!gone) setFailed(true); });
-    return () => { gone = true; };
+    const changed = () => {
+      if (pending) void pending.then(refresh, refresh);
+      else refresh();
+    };
+    refresh();
+    window.addEventListener("orbit:activity-changed", changed);
+    return () => { gone = true; window.removeEventListener("orbit:activity-changed", changed); };
   }, []);
   useLayoutEffect(() => {
     if (waved?.current || reducedMotion()) return;

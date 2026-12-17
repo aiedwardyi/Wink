@@ -4,35 +4,56 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Tasks;
 
 static partial class PointAsk {
     delegate bool VisitWindow(IntPtr window, IntPtr data);
     [DllImport("user32")] static extern bool EnumWindows(VisitWindow visit, IntPtr data);
     [DllImport("user32")] static extern bool IsIconic(IntPtr window);
+    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int length);
+    [DllImport("user32")] static extern int GetWindowLong(IntPtr window, int index);
     [DllImport("dwmapi")] static extern int DwmGetWindowAttribute(IntPtr window, int attr, out int value, int size);
 
-    // Record occlusion with the snapshot, before either overlay can cover the window.
+    static uint Affinity(IntPtr window) {
+        uint affinity;
+        return GetWindowDisplayAffinity(window, out affinity) ? affinity : 0;
+    }
+
+    // Whether the box or the mark of an earlier question would be in a picture of this screen.
+    static bool Remains(Rectangle screen) {
+        bool found = false;
+        EnumWindows((window, data) => {
+            found = Trigger.Owned(window) && IsWindowVisible(window) && Affinity(window) != Trigger.Hidden &&
+                BoundsOf(window).IntersectsWith(screen);
+            return !found;
+        }, IntPtr.Zero);
+        return found;
+    }
+
+    // The windows over this one in the same picture, null when the window itself cannot be in it.
     internal static List<Rectangle> Coverage(IntPtr window, Rectangle bounds) {
-        if (window == IntPtr.Zero || bounds.IsEmpty) return null;
+        if (window == IntPtr.Zero || bounds.IsEmpty || Affinity(window) != 0) return null;
         var covered = new List<Rectangle>();
         bool found = false;
         EnumWindows((other, data) => {
             if (other == window) { found = true; return false; }
-            if (!IsWindowVisible(other) || IsIconic(other)) return true;
+            if (!IsWindowVisible(other) || IsIconic(other) || Affinity(other) == Trigger.Hidden) return true;
+            // Overlays of other programs lie over the whole screen and let every click through.
+            if ((GetWindowLong(other, -20) & 0x80020) == 0x80020 && !Trigger.Owned(other)) return true;
             int cloaked;
             if (DwmGetWindowAttribute(other, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
             var r = BoundsOf(other);
-            if (r.IntersectsWith(bounds)) covered.Add(r);
+            if (r.Width > 0 && r.Height > 0 && r.IntersectsWith(bounds)) covered.Add(r);
             return true;
         }, IntPtr.Zero);
         return found ? covered : null;
     }
 
     static bool SameWindow(IntPtr window, uint process, Rectangle bounds) {
-        uint current, affinity;
+        uint current;
         return GetWindowThreadProcessId(window, out current) != 0 && current == process && BoundsOf(window) == bounds &&
-            (!GetWindowDisplayAffinity(window, out affinity) || affinity == 0);
+            Affinity(window) == 0;
     }
 
     // Print only this window, without any covering windows or its invisible resize border.
@@ -53,11 +74,12 @@ static partial class PointAsk {
         }
     }
 
+    const int PictureBytes = 5 * 1024 * 1024;
     static void AddPart(List<byte[]> pictures, Bitmap source, Rectangle part) {
         byte[] bytes;
         if (part.Size == source.Size && source.PixelFormat == PixelFormat.Format24bppRgb) bytes = Png(source);
         else using (var image = source.Clone(part, PixelFormat.Format24bppRgb)) bytes = Png(image);
-        if (bytes.Length <= 5 * 1024 * 1024) {
+        if (bytes.Length <= PictureBytes) {
             pictures.Add(bytes);
             return;
         }
@@ -84,41 +106,51 @@ static partial class PointAsk {
         }
     }
 
-    static byte[] ContextImage(Bitmap source, Rectangle frame, Rectangle bounds, Point spot, Rectangle area,
+    // The part of the source in one picture, with the area outlined and the spot ringed.
+    static byte[] MarkedImage(Bitmap source, Rectangle frame, Rectangle part, float ratio, Rectangle area, Point? spot,
         float scale, Color accent) {
-        float ratio = Math.Min(1, 1280f / Math.Max(bounds.Width, bounds.Height));
         Func<int, int> px = n => (int)Math.Round(n * ratio);
-        using (var image = new Bitmap(Math.Max(1, px(bounds.Width)), Math.Max(1, px(bounds.Height)), PixelFormat.Format24bppRgb)) {
+        using (var image = new Bitmap(Math.Max(1, px(part.Width)), Math.Max(1, px(part.Height)), PixelFormat.Format24bppRgb)) {
             using (var g = Graphics.FromImage(image)) {
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                g.DrawImage(source, new Rectangle(Point.Empty, image.Size), bounds.X - frame.X, bounds.Y - frame.Y,
-                    bounds.Width, bounds.Height, GraphicsUnit.Pixel);
-                var point = new Point(px(spot.X - bounds.X), px(spot.Y - bounds.Y));
-                var outline = area.IsEmpty ? Rectangle.Empty : new Rectangle(px(area.X - bounds.X), px(area.Y - bounds.Y),
-                    Math.Max(1, px(area.Width)), Math.Max(1, px(area.Height)));
-                Mark(g, point, Math.Max(16, 24 * scale * ratio), outline, accent);
+                g.DrawImage(source, new Rectangle(Point.Empty, image.Size), part.X - frame.X, part.Y - frame.Y,
+                    part.Width, part.Height, GraphicsUnit.Pixel);
+                if (!area.IsEmpty) Mark(g, Point.Empty, 0, new Rectangle(px(area.X - part.X), px(area.Y - part.Y),
+                    Math.Max(1, px(area.Width)), Math.Max(1, px(area.Height))), accent);
+                if (spot != null) Mark(g, new Point(px(spot.Value.X - part.X), px(spot.Value.Y - part.Y)),
+                    Math.Max(16, 24 * scale * ratio), Rectangle.Empty, accent);
             }
             return Png(image);
         }
     }
 
-    internal static List<byte[]> Picture(IntPtr window, uint process, Rectangle bounds, Point spot, float scale, Color accent) {
-        if (!bounds.Contains(spot)) return null;
-        return WindowImage(window, process, bounds, (source, frame) => {
-            bool large = Math.Max(bounds.Width, bounds.Height) > 1920;
-            int width = Math.Min(1920, bounds.Width), height = large ? Math.Min(1440, bounds.Height) : bounds.Height;
-            int x = Math.Max(bounds.Left, Math.Min(spot.X - width / 2, bounds.Right - width));
-            int y = Math.Max(bounds.Top, Math.Min(spot.Y - height / 2, bounds.Bottom - height));
-            var pictures = new List<byte[]>();
-            var crop = new Rectangle(x - frame.X, y - frame.Y, width, height);
-            using (var sharp = source.Clone(crop, source.PixelFormat)) {
-                using (var g = Graphics.FromImage(sharp))
-                    Mark(g, new Point(spot.X - x, spot.Y - y), 24 * scale, Rectangle.Empty, accent);
-                AddPart(pictures, sharp, new Rectangle(Point.Empty, sharp.Size));
-            }
-            if (large) pictures.Add(ContextImage(source, frame, bounds, spot, Rectangle.Empty, scale, accent));
-            return pictures;
-        });
+    internal static bool Shell(IntPtr window) {
+        var name = new StringBuilder(64);
+        GetClassName(window, name, name.Capacity);
+        return Array.IndexOf(new[] { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd" }, name.ToString()) >= 0;
+    }
+
+    // Only the clicked window: cut from the screen while nothing lies over it, printed by itself otherwise.
+    static List<byte[]> WindowPictures(Bitmap image, Rectangle screen, IntPtr window, uint process, Rectangle bounds,
+        List<Rectangle> covered, Point spot, Rectangle item, float scale, Color accent) {
+        if (covered != null && covered.Count == 0 && screen.Contains(bounds))
+            return Picture(image, screen, bounds, spot, item, scale, accent);
+        var printed = Task.Run(() => WindowImage(window, process, bounds, (source, frame) =>
+            Picture(source, frame, bounds, spot, item, scale, accent)));
+        return printed.Wait(4000) ? printed.Result : null;
+    }
+
+    // Two pictures of one click read as two things. A window too wide to stay readable in one gives the part around the spot.
+    internal static List<byte[]> Picture(Bitmap source, Rectangle frame, Rectangle bounds, Point spot, Rectangle item, float scale, Color accent) {
+        if (source == null || source.Size != frame.Size || !frame.Contains(bounds) || !bounds.Contains(spot)) return null;
+        float ratio = Math.Min(1, Math.Max(.8f / scale, 2560f / Math.Max(bounds.Width, bounds.Height)));
+        int most = (int)Math.Round(2560 / ratio);
+        int width = Math.Min(most, bounds.Width), height = Math.Min(most, bounds.Height);
+        var part = new Rectangle(Math.Max(bounds.Left, Math.Min(spot.X - width / 2, bounds.Right - width)),
+            Math.Max(bounds.Top, Math.Min(spot.Y - height / 2, bounds.Bottom - height)), width, height);
+        byte[] png;
+        while ((png = MarkedImage(source, frame, part, ratio, item, spot, scale, accent)).Length > PictureBytes) ratio *= .8f;
+        return new List<byte[]> { png };
     }
 
     static int PartSize(int length) {
@@ -140,14 +172,15 @@ static partial class PointAsk {
             }
         }
         if (coverage == null || !bounds.Contains(rect) || (long)rect.Width * rect.Height * 2 > (long)bounds.Width * bounds.Height ||
-            coverage.Exists(r => r.IntersectsWith(rect)) || !SameWindow(window, process, bounds)) return pictures;
+            coverage.Exists(r => r.IntersectsWith(rect))) return pictures;
+        float ratio = Math.Min(1, 1280f / Math.Max(bounds.Width, bounds.Height));
         if (coverage.Count == 0 && monitor.Contains(bounds)) {
-            pictures.Add(ContextImage(screen, monitor, bounds, Point.Empty, rect, scale, accent));
+            pictures.Add(MarkedImage(screen, monitor, bounds, ratio, rect, null, scale, accent));
         } else {
             var context = Task.Run(() => WindowImage(window, process, bounds, (source, frame) =>
-                ContextImage(source, frame, bounds, Point.Empty, rect, scale, accent)));
+                MarkedImage(source, frame, bounds, ratio, rect, null, scale, accent)));
             try {
-                if (context.Wait(1200) && context.Result != null) pictures.Add(context.Result);
+                if (context.Wait(4000) && context.Result != null) pictures.Add(context.Result);
             } catch (AggregateException) {}
         }
         return pictures;

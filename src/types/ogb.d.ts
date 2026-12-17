@@ -21,7 +21,7 @@ declare global {
     | { type: "close"; session: string }
     | { type: "failed" }
     | { type: "open"; session: string; botId: string; threadId: string }
-    | { type: "send"; session: string; botId: string; threadId: string; sendId: string; question: string; spot?: { title: string; text: string }; images?: readonly Uint8Array[] };
+    | { type: "send"; detached?: boolean; session: string; botId: string; threadId: string; sendId: string; question: string; spot?: { title: string; text: string }; images?: readonly Uint8Array[] };
   type PointRow = { id: string; text: string; question?: boolean; streaming?: boolean; whole?: number };
   type PointChat = { type: "chat"; rows: PointRow[]; working?: string; needs?: "approval" | "choice" };
   type PointReceipt = { type: "accepted" | "sendError"; sendId: string };
@@ -101,6 +101,10 @@ declare global {
   }
 
   interface Window {
+    pointDevice?: Pick<NonNullable<Window["ogb"]>, "onPointAsk" | "pointReply"> & {
+      pointTarget(target: Pick<PointTarget, "botId" | "threadId" | "name" | "title" | "placeholder" | "accent" | "photo"> &
+        Pick<PointTarget["profile"], "color" | "mascotStyle"> | null): void;
+    };
     point: {
       ready: (init: (target: PointTarget) => void) => void;
       watch: (listen: (update: PointUpdate) => void) => () => void;

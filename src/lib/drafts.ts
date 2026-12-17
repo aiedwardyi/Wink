@@ -254,18 +254,19 @@ export function takeClosedRoomHold(id: string): PersistedRoomHold | undefined {
   const store = getStore();
   const [next, ...rest] = getRoomHolds(store, id);
   if (!next || next.requestText.includes("<attached-image ")) return undefined;
-  setRoomHolds(store, id, rest);
-  return next;
+  if (setRoomHolds(store, id, rest)) return next;
 }
 
-export function setRoomHolds(store: Store, id: string, holds: readonly PersistedRoomHold[]): void {
+export function setRoomHolds(store: Store, id: string, holds: readonly PersistedRoomHold[]): boolean {
+  if (!store) return false;
   const all = read(store, ROOM_HOLDS_KEY);
   if (holds.length) all[id] = holds;
   else delete all[id];
   try {
-    store?.setItem(ROOM_HOLDS_KEY, JSON.stringify(all));
+    store.setItem(ROOM_HOLDS_KEY, JSON.stringify(all));
+    return true;
   } catch {
-    /* quota / private mode — the hold stays in component state */
+    return false;
   }
 }
 
@@ -544,13 +545,15 @@ function storedSends(all: Values, id: string): FailedComposerSend[] {
   return Array.isArray(stored) ? stored.filter(isFailedSend) : [];
 }
 
-function writeSends(store: Store, all: Values, id: string, sends: FailedComposerSend[]): void {
+function writeSends(store: Store, all: Values, id: string, sends: FailedComposerSend[]): boolean {
+  if (!store) return false;
   if (sends.length > 0) all[id] = sends;
   else delete all[id];
   try {
-    store?.setItem(FAILED_SENDS_KEY, JSON.stringify(all));
+    store.setItem(FAILED_SENDS_KEY, JSON.stringify(all));
+    return true;
   } catch {
-    /* quota / private mode - the row just doesn't outlive the page */
+    return false;
   }
 }
 
@@ -571,11 +574,11 @@ export function failedComposerSends(id: string): FailedComposerSend[] {
 
 /** Holds a send from its POST until the PC answers. The page's own error handling covers a live page;
  * this copy is for a page the phone throws away first. */
-export function keepUnconfirmedSend(id: string, input: FailedComposerSendInput & { sending: UnconfirmedSend }): void {
+export function keepUnconfirmedSend(id: string, input: FailedComposerSendInput & { sending: UnconfirmedSend }): boolean {
   const store = getStore();
   const all = read(store, FAILED_SENDS_KEY);
   const others = storedSends(all, id).filter((send) => !(send.sending && send.sendId === input.sendId));
-  writeSends(store, all, id, [...others, { ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` }]);
+  return writeSends(store, all, id, [...others, { ...input, id: `${Date.now().toString(36)}-${++failedSendSequence}` }]);
 }
 
 /** The PC answered, or the live page put the send back itself. */

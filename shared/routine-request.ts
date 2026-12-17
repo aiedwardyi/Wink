@@ -41,6 +41,7 @@ export interface RoutineRequestCardData {
   threadId: string;
   createdAt: number;
   operation: RoutineRequestOperation;
+  requestedBy?: string[];
   /** Written after a successful confirmation. Useful for support/debugging. */
   appliedAt?: number;
   resultId?: string;

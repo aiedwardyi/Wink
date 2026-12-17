@@ -69,8 +69,8 @@ function mouse(width: number, height = 900) {
   });
 }
 
-function control({ grokSignedIn = true, dial = true, model = "claude-opus-5-5", open = true, grokLogin = {} as Partial<InstanceInfo> } = {}) {
-  const instances = [
+function control({ grokSignedIn = true, dial = true, model = "claude-opus-5-5", open = true, grokLogin = {} as Partial<InstanceInfo>, engines = undefined as InstanceInfo[] | undefined } = {}) {
+  const instances = engines ?? [
     engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
     engine("codex", "codex", ["gpt-6.2-sol", "gpt-6-luna"]),
     { ...engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn), ...grokLogin },
@@ -204,6 +204,14 @@ describe("ModelDial", () => {
     } finally {
       delete document.documentElement.dataset.skin;
     }
+  });
+
+  it("shows the middle Muse logo in Meta blue and keeps the dial around it in the family color", async () => {
+    media();
+    await mount({ engines: [engine("claude", "museAgent", ["muse-spark-1.3"])], model: "muse-spark-1.3" });
+    const color = (part: string) => document.querySelector<HTMLElement>(`.model-dial ${part}[data-on]`)!.style.getPropertyValue("--c");
+    expect(color(".dial-logo")).toBe("#0081fb");
+    expect([".dial-chamber", ".dial-wedge", ".dial-frame"].map(color)).toEqual(Array(3).fill(modelFamilyAccent("museAgent")));
   });
 
   it("keeps the model family colors and black Claude eyes on the light dial faces", () => {

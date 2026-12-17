@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,7 +10,9 @@ import { STATUS_MAX_BYTES } from "../shared/call-status.ts";
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
 import { CALL_ID, CALL_STYLES, LIVE_MODEL, LIVE_TOOLS, LIVE_URL, VOICE_SAID } from "../shared/live-call.ts";
-import type { AppConfig } from "./config.ts";
+import { DATA_DIR, type AppConfig } from "./config.ts";
+import { geminiKeyCard } from "./gemini-key-mode.ts";
+import { closeMessageDb, storedHead } from "./message-db.ts";
 import { buildBrief, callLinesSinceLastUserTurn, capNotes, chatTail, CHAT_TAIL_TOKENS, createLiveCallRoutes, isCallKeyCard, CALL_PICKS_FILE, LIVE_CALL_FILE, NOTES_MAX_BYTES, parseCallTag, plainNames } from "./live-call.ts";
 import { estimateContextTokens } from "./context-compaction.ts";
 import { queueSteeredMessage, _resetSteerQueue } from "./steer-queue.ts";
@@ -42,9 +44,9 @@ function harness(opts: { key?: string; reply?: () => Response; liveCall?: AppCon
   store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "On it." });
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => opts.reply?.() ?? Response.json({ name: "auth_tokens/abc123" }));
   const cfg: AppConfig = { gemini: { apiKey: "key" in opts ? opts.key : KEY }, liveCall: opts.liveCall };
-  const open = () => createLiveCallRoutes({ cfg, store, dataDir: dir, fetch: fetch as unknown as typeof globalThis.fetch, taskPacket: opts.taskPacket ?? ((threadId) => store.taskPacket(threadId)), ...{ roomTail: opts.roomTail, settled: opts.settled } });
-  let routes = open();
-  const restart = () => { routes = open(); };
+  const open = (store: Store) => createLiveCallRoutes({ cfg, store, dataDir: dir, fetch: fetch as unknown as typeof globalThis.fetch, taskPacket: opts.taskPacket ?? ((threadId) => store.taskPacket(threadId)), ...{ roomTail: opts.roomTail, settled: opts.settled } });
+  let routes = open(store);
+  const restart = (next = store) => { routes = open(next); };
   async function post(route: "token" | "task-context" | "lines" | "end", body: object = {}, botId = bot.id, relay = false) {
     let status = 0;
     let raw = "";
@@ -58,6 +60,24 @@ function harness(opts: { key?: string; reply?: () => Response; liveCall?: AppCon
   return { dir, cfg, store, bot, fetch, post, sent, restart };
 }
 
+function legacyCall(contents: string) {
+  const h = harness({ key: undefined });
+  const { id, threadId, modelSelection } = h.store.createBot();
+  const file = join(DATA_DIR, `messages-${threadId}.json`);
+  writeFileSync(file, contents);
+  const open = () => new Store(() => modelSelection);
+  const start = () => {
+    const store = open();
+    expect(storedHead(threadId)).toBeUndefined();
+    expect(store.loaded(threadId)).toBe(false);
+    h.restart(store);
+    return store;
+  };
+  return { file, threadId, start, open, token: () => h.post("token", {}, id), fetch: h.fetch };
+}
+
+const exclusive = constants.O_RDWR | 0x10000000; // Windows UV_FS_O_EXLOCK
+
 describe("call token", () => {
   // First, so nothing earlier has asked for a same-bot call.
   it("loads the same-bot code only when a same-bot call asks for its voice", async () => {
@@ -66,6 +86,90 @@ describe("call token", () => {
     expect(sameBot.loads).toBe(0);
     expect((await h.post("token", { mode: "bot" })).status).toBe(200);
     expect(sameBot.loads).toBe(1);
+  });
+
+  it("asks for a missing key without loading a cold chat's entire transcript", async () => {
+    const { bot, post, restart, fetch } = harness({ key: undefined });
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    restart(store);
+    expect(store.loaded(bot.threadId)).toBe(false);
+    const first = await post("token", { room: {} });
+    expect(first.status).toBe(409);
+    expect(first.data).toEqual({ error: "Add a Gemini key to call.", cardId: expect.any(String) });
+    expect(store.loaded(bot.threadId)).toBe(false);
+    expect((await post("token")).data).toEqual(first.data);
+    expect(store.loaded(bot.threadId)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("reuses the first open key card on the active branch of a cold chat", async () => {
+    const h = harness({ key: undefined });
+    const { threadId } = h.bot;
+    const other = await h.post("token");
+    h.store.branchMessage(threadId, other.data.cardId, "new branch");
+    const first = await h.post("token");
+    expect(first.data.cardId).not.toBe(other.data.cardId);
+    const secret = h.store.row(threadId, first.data.cardId)!.secret!;
+    h.store.appendMessage(threadId, { role: "bot", kind: "secret", secret: { ...secret, requestKey: "another" } });
+    const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
+    h.restart(store);
+    expect((await h.post("token")).data).toEqual(first.data);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it.runIf(process.platform === "win32").each([
+    { hasCard: true, warm: false },
+    { hasCard: false, warm: false },
+    { hasCard: false, warm: true },
+  ])("preserves a legacy chat after the startup lock clears (existing card $hasCard, warm $warm)", async ({ hasCard, warm }) => {
+    const text = { at: 1, role: "user", kind: "text", text: "earlier" };
+    const middle = hasCard ? { at: 2, role: "bot", kind: "secret", secret: geminiKeyCard("private-request") } : text;
+    const contents = JSON.stringify([{ ...text, id: "first" }, { ...middle, id: "middle" }, { ...text, id: "tail" }]);
+    const h = legacyCall(contents);
+    const lock = openSync(h.file, exclusive);
+    let store: Store;
+    try {
+      expect(() => readFileSync(h.file)).toThrow();
+      store = h.start();
+      if (warm) store.warm(h.threadId);
+    } finally {
+      closeSync(lock);
+    }
+    expect(readFileSync(h.file, "utf8")).toBe(contents);
+    const { status, data } = await h.token();
+    expect(status).toBe(409);
+    expect(data).toEqual({ error: "Add a Gemini key to call.", cardId: hasCard ? "middle" : expect.any(String) });
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(store.row(h.threadId, "tail")?.text).toBe("earlier");
+    closeMessageDb();
+    const path = h.open().activePath(h.threadId);
+    expect(path.map((row) => row.id)).toEqual(["first", "middle", "tail", ...(hasCard ? [] : [data.cardId])]);
+    if (!hasCard) expect(path.at(-1)).toMatchObject({ parentId: "tail", secret: { target: "geminiApiKey" } });
+    expect(readFileSync(`${h.file}.imported`, "utf8")).toBe(contents);
+  });
+
+  it.runIf(process.platform === "win32")("never starts a new root while the legacy chat is still locked", async () => {
+    const h = legacyCall(JSON.stringify([{ id: "first", at: 1, role: "user", kind: "text", text: "earlier" }]));
+    const lock = openSync(h.file, exclusive);
+    try {
+      h.start();
+      await expect(h.token()).rejects.toThrow("Could not read chat history.");
+      expect(storedHead(h.threadId)).toBeUndefined();
+      expect(h.fetch).not.toHaveBeenCalled();
+    } finally {
+      closeSync(lock);
+    }
+    closeMessageDb();
+    expect(h.open().activePath(h.threadId).map((row) => row.id)).toEqual(["first"]);
+  });
+
+  it.each(["{", "{}"])("never starts a new root over an invalid legacy chat (%s)", async (contents) => {
+    const h = legacyCall(contents);
+    h.start();
+    await expect(h.token()).rejects.toThrow("Could not read chat history.");
+    expect(storedHead(h.threadId)).toBeUndefined();
+    expect(h.fetch).not.toHaveBeenCalled();
+    expect(readFileSync(h.file, "utf8")).toBe(contents);
   });
 
   it("gives the voice the live waiting asks and forbids an empty to-do answer", async () => {

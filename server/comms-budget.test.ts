@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CommsCallers } from "./comms-caller.ts";
 import * as roots from "./comms-root.ts";
 import { DATA_DIR } from "./config.ts";
-import { _resetPending, discardDelegations, drainDelegations, drainWaitingOn, finishDelegatedTurn, pendingDelegationInfo, recordDelegationReceipt } from "./delegations.ts";
+import { _loadPending, _resetPending, discardDelegations, drainDelegations, drainWaitingOn, finishDelegatedTurn, pendingDelegationInfo, recordDelegationReceipt } from "./delegations.ts";
 import { resolvePeerComms } from "./peer-approval.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { admitPaneWake, markMailRead, mailForTurn, registerReplyWake, unreadMail } from "./mail.ts";
@@ -44,11 +44,11 @@ function completingAsk() {
 type AskBotAndWait = (...args: never[]) => Promise<{ replied: boolean; text: string; taskId?: string }>;
 const bus = () => ({ store, broadcast: () => {} });
 
-async function call(method: "askBot" | "delegateBot", askBotAndWait: AskBotAndWait = completingAsk(), extra: Record<string, unknown> = {}, callers?: CommsCallers) {
+async function call(method: "askBot" | "delegateBot", askBotAndWait: AskBotAndWait = completingAsk(), extra: Record<string, unknown> = {}, callers?: CommsCallers, deps: Record<string, unknown> = {}) {
   const route = createInternalRoutes({ readOnlyTurn: () => false, store, commsBus: bus(), approvalBus: bus(), MAX_COMMS_DEPTH: 1,
     MAX_WORKSPACE_BOTS: 100, checkedMemberIds: (memberIds: string[]) => ({ ok: true, memberIds }),
     connectorThread: (botId: string, threadId: string) => store.conversationForBot(botId, threadId),
-    delegationWatch: new Map(), askBotAndWait, resolveCommsCaller: callers && ((header: string | string[] | undefined) => callers.resolve(header)),
+    delegationWatch: new Map(), askBotAndWait, resolveCommsCaller: callers && ((header: string | string[] | undefined) => callers.resolve(header)), ...deps,
   } as unknown as Parameters<typeof createInternalRoutes>[0]);
   let body = "";
   const res = { writeHead() {}, getHeader() {}, setHeader() {}, end(value: string) { body = value; } } as unknown as ServerResponse;
@@ -92,6 +92,35 @@ describe("root budget through the ask route", () => {
     }
     expect(askBotAndWait).toHaveBeenCalledTimes(24);
     expect(store.messagesFor(from.threadId).filter((row) => row.tool?.name === PAUSED)).toHaveLength(1);
+  });
+});
+
+describe("the owner's chats across bots", () => {
+  const start = () => startTurn("turn", roots.rootForStart(from.threadId, { kind: "human", messageKey: "send-1" }));
+
+  it.each([[true, true], [false, undefined]])("an ask carries what its asker could search (%s)", async (could, carried) => {
+    start();
+    const askBotAndWait = completingAsk();
+    const ownerSearch = vi.fn(() => could);
+    await call("askBot", askBotAndWait, {}, undefined, { ownerSearch });
+    expect(ownerSearch).toHaveBeenCalledWith(from.id, from.threadId);
+    expect((askBotAndWait.mock.calls[0]![4] as { ownerChats?: boolean }).ownerChats).toBe(carried);
+  });
+
+  it.each(["askBot", "delegateBot"] as const)("a queued %s keeps it until it runs, across a restart", async (method) => {
+    start();
+    if (method === "askBot") store.setActivity(target.id, "working", target.threadId);
+    let could = true;
+    const queued = await call(method, completingAsk(), {}, undefined, { ownerSearch: () => could });
+    expect(queued.taskId).toBeDefined();
+    // the source chat's next turn may be someone else's: what counts is the turn that asked
+    could = false;
+    _loadPending();
+    store.setActivity(target.id, "idle", target.threadId);
+    const run = vi.fn();
+    drainDelegations(bus(), bus() as never, from.threadId, run);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(run.mock.calls[0]!.at(-1)).toBe(true);
   });
 });
 

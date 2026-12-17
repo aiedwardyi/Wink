@@ -95,7 +95,7 @@ See Settings > Shortcuts on desktop. On a Mac, Alt is Option and Ctrl is Cmd.
 - Alt+I: Toggle Model Index. Alt+Shift+I: Cycle Model Index Tab.
 - Alt+M: Open Model Picker.
 - Alt+W: Toggle Workers. Alt+F: Toggle Folders.
-- On Windows, use Alt + right click to ask about an item. Hold and drag to mark an area. Enter sends your question and screenshots to the current bot. Esc closes the box.
-  Windows에서 Alt + 마우스 오른쪽 클릭으로 질문하세요. 누른 채 드래그하면 영역이 표시됩니다. Enter로 현재 봇에게 질문과 스크린샷을 보내고 Esc로 질문 창을 닫으세요.
+- On Windows, Alt + right click opens a question at the pointer. Enter sends the current bot your question and a picture of the window you clicked (the whole screen when you click the desktop). Drag to mark an area instead. The last Wink window you used picks the bot, including a connected PC. Esc closes the box. After you ask, its top bar moves it, and what you type in the app shows there too.
+  Windows에서 Alt + 마우스 오른쪽 클릭으로 포인터 위치에 질문 창을 여세요. Enter로 현재 봇에게 질문과 클릭한 창의 스크린샷을 보냅니다(바탕화면을 클릭하면 전체 화면). 드래그하면 영역을 지정할 수 있어요. 연결된 PC를 포함해 마지막으로 사용한 Wink 창의 봇이 답합니다. Esc로 닫으세요. 질문한 뒤에는 위쪽 바를 끌어 창을 옮길 수 있고, 앱에서 보낸 메시지도 창에 함께 표시됩니다.
 - Ctrl+`: Toggle Terminal.
 - Ctrl+Enter: Queue Message (sends after the running turn).

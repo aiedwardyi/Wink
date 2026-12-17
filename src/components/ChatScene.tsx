@@ -1,11 +1,8 @@
 // The animated backdrop of the scene themes. Each scene is its own lazy chunk,
 // so other themes load and run none of it.
 import { useEffect, useRef, type RefObject } from "react";
-import type { MessageKey } from "@/lib/i18n-catalog";
-import { reducedMotion } from "@/lib/phone-swipe";
 import { SKINS, SKIN_CHANGE_EVENT, type SkinId } from "@/lib/skins";
 import { startScene, type SceneHost, type SceneModule } from "@/scenes/scene-host";
-import { offerThemeRow, scenePlayed } from "./WhatsNew";
 import { useWaveCovered, useWaveReady } from "./use-wave-ready";
 import "@/scenes/scenes.css";
 
@@ -24,7 +21,6 @@ const LOAD: Record<SceneId, () => Promise<{ default: SceneModule }>> = {
   circuit: () => import("@/scenes/circuit"),
   "glass-waves": () => import("@/scenes/glass-waves"),
 };
-export const SCENE_NAME: Record<SceneId, MessageKey> = { astra: "settings.skin.astra", lagoon: "settings.skin.lagoon", snow: "settings.skin.snow", "neon-grid": "settings.skin.neonGrid", "samurai-ink": "settings.skin.samuraiInk", "night-rain": "settings.skin.nightRain", warp: "settings.skin.warp", circuit: "settings.skin.circuit", "glass-waves": "settings.skin.glassWaves" };
 const BUBBLES = '[data-orbit-message="bot"] [data-orbit-message-content]';
 
 export const sceneOf = (skin: SkinId): SceneId | undefined => SCENE_SKINS[skin];
@@ -35,10 +31,7 @@ let applied = globalThis.document?.documentElement.dataset.skin;
 let owed: SceneId | undefined;
 globalThis.window?.addEventListener?.(SKIN_CHANGE_EVENT, () => {
   const skin = SKINS.find(({ id }) => id === document.documentElement.dataset.skin)?.id;
-  if (applied && skin && skin !== applied) {
-    owed = sceneOf(skin);
-    offerThemeRow(owed && !reducedMotion() ? owed : null);
-  }
+  if (applied && skin && skin !== applied) owed = sceneOf(skin);
   applied = skin;
 });
 
@@ -54,7 +47,6 @@ function playOwed(host: SceneHost, scene: SceneId, layer: HTMLElement, turn: { w
     // Snow rests 30s into a turn, and only busy wakes it.
     host.emit({ name: "busy" });
   }
-  if (host.running()) scenePlayed(scene);
 }
 
 type Props = { scene: SceneId; skin: SkinId; working: boolean; threadId: string; hidden: boolean; sendRef: RefObject<(() => void) | null> };
@@ -106,8 +98,6 @@ export function ChatScene({ scene, skin, working, threadId, hidden, sendRef }: P
     if (was.working !== working) {
       const bubbles = was.threadId === threadId ? layer.current.parentElement?.querySelectorAll(BUBBLES) : undefined;
       h.emit(working ? { name: "busy" } : { name: "reply", at: bubbles?.[bubbles.length - 1] });
-      // A turn's own burst in a visible chat is the theme having played.
-      if (!covered && h.running()) scenePlayed(scene);
     }
     playOwed(h, scene, layer.current, turn.current);
   }, [working, threadId, covered, skin, scene]);

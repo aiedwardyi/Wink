@@ -44,6 +44,7 @@ const ENTRY_POINTS = [
   "thread-sync-v2-worker.ts",
   "backup-worker.ts",
   "boot-reads-worker.ts",
+  "history-worker.ts",
   "cold-thread-worker.ts",
   "web-read-pdf-worker.ts",
   "computer-proxy.ts",

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { installPointAsk } from "./point-ask.mjs";
 import { cardBounds } from "./point-bounds.mjs";
+import { watchPointDevice } from "./point-device.mjs";
 
 const labels = { botId: "one", threadId: "chat", name: "봇", title: "봇에게 질문하기", untitled: "제목 없는 창", accent: "#2266aa", face: "" };
 const spot = { type: "spot", spot: { x: 40, y: 100 }, rect: { x: 22, y: 60, width: 140, height: 72 },
@@ -32,6 +33,7 @@ function setup(t, platform = "win32") {
   installPointAsk(win, ipc, null, event => event.sender === win, callbacks => {
     const card = {
       ...callbacks, posts: [], spot: location => { card.location = location; },
+      cover: on => { card.covered = on; },
       post: message => card.posts.push(message), destroy: () => { card.closed = true; },
     };
     cards.push(card);
@@ -106,6 +108,27 @@ test("closing waits for focus to return before destroying the card, opening the 
   assert.ok(cards[1].closed);
 });
 
+test("Esc caught by the helper closes the question, whether or not its box is there", t => {
+  const { choose, cards, click, started } = setup(t);
+  choose();
+  const child = click();
+  child.stderr.emit("data", Buffer.of(27));
+  assert.equal(cards[0].closed, true);
+  assert.deepEqual(child.input.at(-1), { type: "clear" });
+  const next = click();
+  next.line(spot);
+  cards[1].front(Buffer.from([1, 2, 3, 4]));
+  next.stderr.emit("data", Buffer.of(27));
+  assert.deepEqual(next.input.at(-1), { type: "restore" });
+  next.stderr.emit("data", Buffer.of(1));
+  assert.equal(cards[1].closed, true);
+  const last = started.at(-1);
+  last.line({ type: "down" });
+  last.stderr.emit("data", Buffer.of(27));
+  last.line({ type: "click" });
+  assert.equal(cards[2].closed, true, "Esc lost by an app that was busy since the press");
+});
+
 test("a cancelled press discards just its hidden card", t => {
   const { choose, cards, started, click, sent } = setup(t);
   choose();
@@ -120,6 +143,37 @@ test("a cancelled press discards just its hidden card", t => {
   assert.equal(started.length, 3);
   assert.ok(!cards[0].closed);
   assert.deepEqual(sent, []);
+});
+
+test("a press takes the last box and its mark out of the next picture, a press that comes to nothing puts them back", t => {
+  const { choose, cards, started, click } = setup(t);
+  choose();
+  const first = click();
+  first.line(spot);
+  const covered = () => [cards[0].covered, first.input.at(-1).type];
+  for (const end of [
+    next => next.line({ type: "cancel" }),
+    next => next.line({ type: "cancel", retire: true }),
+    next => next.emit("close", 1),
+  ]) {
+    const next = started.at(-1);
+    next.line({ type: "down" });
+    assert.deepEqual(covered(), [true, "cover"]);
+    assert.ok(!cards[0].closed);
+    end(next);
+    assert.deepEqual(covered(), [false, "uncover"]);
+  }
+});
+
+test("a finished press closes the last box without showing it to a picture again", t => {
+  const { choose, cards, click } = setup(t);
+  choose();
+  const first = click();
+  first.line(spot);
+  click();
+  assert.equal(cards[0].covered, true);
+  assert.equal(cards[0].closed, true);
+  assert.deepEqual(first.input.slice(-2).map(row => row.type), ["cover", "clear"]);
 });
 
 test("only a trusted bot parks a helper, a new bot or color uses the same pipe", t => {
@@ -142,15 +196,17 @@ test("only a trusted bot parks a helper, a new bot or color uses the same pipe",
   assert.deepEqual(started[1].input, [started[0].input[1]]);
 });
 
-test("a lost helper waits for focus and starts only once", t => {
+test("a lost helper is replaced at once, a second one in a row waits for focus", t => {
   const { choose, started, win, cards, sent } = setup(t);
   choose();
   started[0].emit("close", 1);
-  choose({ ...labels, botId: "two" });
-  assert.equal(started.length, 1);
-  win.emit("focus");
-  win.emit("focus");
   assert.equal(started.length, 2);
+  started[1].emit("close", 1);
+  choose({ ...labels, botId: "two" });
+  assert.equal(started.length, 2);
+  win.emit("focus", {});
+  win.emit("focus", {});
+  assert.equal(started.length, 3);
   started[0].line({ type: "click" });
   assert.equal(cards.length, 0);
   assert.deepEqual(sent, []);
@@ -177,22 +233,36 @@ test("Mac never listens for clicks", t => {
   assert.equal(win.listenerCount("focus"), 0);
 });
 
-test("another click replaces an open card and discards its pending picture", t => {
-  const { choose, click, sent, cards, win } = setup(t);
+test("Enter survives closing or replacing the box before capture finishes", t => {
+  const { choose, click, sent, cards } = setup(t);
   choose();
   const first = click();
   first.line(spot);
-  cards[0].submit("Wait for image");
+  cards[0].submit("First");
+  choose({ ...labels, botId: "two" });
   const second = click();
-  assert.ok(cards[0].closed && first.ended);
-  assert.equal(win.webContents.getBackgroundThrottling(), true);
   second.line(spot);
-  first.line({ type: "picture", bytes: [png.length] });
-  first.stdout.emit("data", png);
+  cards[1].submit("Second");
+  cards[1].close();
+  for (const child of [second, first]) {
+    const image = Buffer.concat([png, Buffer.of(child === first ? 1 : 2)]);
+    child.line({ type: "picture", bytes: [image.length] });
+    child.stdout.emit("data", image);
+    assert.ok(child.ended);
+  }
+  assert.deepEqual(sent.filter(row => row.type === "send").map(row =>
+    [row.botId, row.question, row.images[0].at(-1)]), [["two", "Second", 2], ["one", "First", 1]]);
+});
+
+test("a capture failure after Enter and close still reaches the chat", t => {
+  const { choose, click, cards, sent } = setup(t);
+  choose();
+  const child = click();
+  child.line(spot);
+  cards[0].submit("Why?");
   cards[0].close();
-  assert.deepEqual(sent, []);
-  assert.ok(!cards[1].closed);
-  assert.equal(win.webContents.getBackgroundThrottling(), false);
+  child.emit("close");
+  assert.deepEqual(sent, [{ type: "failed" }]);
 });
 
 test("another click closes the previous question and ignores its late reply", t => {
@@ -345,7 +415,6 @@ test("escape and page exits discard late pictures, only the main page chooses a 
   choose();
   click();
   started[0].line(spot);
-  cards[0].submit("Why?");
   cards[0].close();
   assert.ok(started[0].ended);
   started[0].line({ type: "picture", bytes: [png.length] });
@@ -357,28 +426,27 @@ test("escape and page exits discard late pictures, only the main page chooses a 
   assert.ok(started.every(child => child.ended));
 });
 
-test("a plain click uses the pointer when its chosen edge is more than 160 pixels away", () => {
-  const dip = { x: 500, y: 705 };
-  const place = distance => cardBounds({ ...spot, spot: dip,
-    rect: { x: 320, y: dip.y - distance, width: 320, height: distance + 12 } }, dip);
-  for (const distance of [24, 160, 161, 305]) {
-    const { above, bounds } = place(distance);
-    assert.equal(above, true);
-    assert.equal(bounds.y + bounds.height, dip.y - (distance > 160 ? 18 : distance));
-  }
+test("only the question box skips the click, and Wink skips item lookup", () => {
+  const helper = readFileSync(new URL("resources/point-ask.cs", import.meta.url), "utf8");
+  assert.ok(!/Progman|WorkerW|Shell_TrayWnd|Shell_SecondaryTrayWnd|GetDesktopWindow|GetShellWindow/.test(helper));
+  assert.ok(!/class Layer|Highlight|Pill/.test(helper));
+  assert.ok(helper.includes("pid != parent"));
 });
 
-test("physical anchors stay inside the monitor at mixed scales and negative origins", () => {
+test("the visible corner follows the pointer across scaled monitors regardless of item", () => {
   for (const scale of [1, 1.25, 1.5, 2]) {
-    for (const x of [0, 1900]) for (const y of [0, 1050]) {
-      const area = { x: -1920, y: -100, width: 1920, height: 1080 };
+    const area = { x: -1920, y: -100, width: 1920, height: 1080 };
+    for (const [x, y] of [[0, 0], [1919, 0], [0, 1079], [1919, 1079], [960, 540]]) {
       const point = { x: area.x + x, y: area.y + y };
       const dip = { x: -1600 + Math.round(x / scale), y: -80 + Math.round(y / scale) };
-      const { bounds, above } = cardBounds({ area, scale, spot: point, rect: { ...point, width: 20, height: 30 } }, dip);
-      assert.ok(bounds.x >= -1600 && bounds.x + bounds.width <= -1600 + 1920 / scale);
-      assert.ok(bounds.y >= -80 && bounds.y + bounds.height <= -80 + 1080 / scale);
-      assert.ok(bounds.height <= 1080 * 0.6 / scale);
-      assert.equal(above, y > 0);
+      for (const rect of [area, spot.rect]) {
+        const { bounds, above, right } = cardBounds({ area, scale, spot: point, rect }, dip);
+        assert.equal(right, x === 1919);
+        assert.equal(above, y === 1079);
+        assert.equal(bounds.x + (right ? bounds.width - 20 : 20), dip.x);
+        assert.equal(bounds.y + (above ? bounds.height - 24 : 12), dip.y);
+        assert.ok(bounds.width <= 512 && bounds.height <= 1080 * 0.6 / scale);
+      }
     }
   }
 });
@@ -410,7 +478,118 @@ test("the native helper reports the click and spot before the marked picture", {
     assert.ok(bounds.x <= pick.spot.x && pick.spot.x < bounds.x + bounds.width);
     assert.ok(bounds.y <= pick.spot.y && pick.spot.y < bounds.y + bounds.height);
   }
-  assert.equal(image.bytes.length, 2);
-  assert.ok(image.bytes.every(size => size > 0));
+  assert.equal(image.bytes.length, 1);
+  assert.ok(image.bytes[0] > 0);
   assert.equal(image.text, "Operating profit");
+});
+
+function device(t) {
+  const href = "https://desk.example/";
+  const sent = [];
+  const frame = { url: href, send: (_channel, row) => sent.push(row) };
+  const ipc = new EventEmitter();
+  const page = Object.assign(new EventEmitter(), {
+    ipc, mainFrame: frame, getURL: () => frame.url, isDestroyed: () => false,
+    getBackgroundThrottling: () => false,
+  });
+  const win = Object.assign(new EventEmitter(), {
+    webContents: page, isMinimized: () => false, show() {}, focus() { win.focused = true; },
+  });
+  const publish = (target = { ...labels, name: "Sky", botId: "sky", placeholder: "Message Sky", color: "blue",
+    face: "/api/attachments/local.png", profile: { avatarUrl: "/api/attachments/local.png" } }, senderFrame = frame) =>
+    ipc.emit("point-device:target", { senderFrame }, target);
+  const reply = (session, update) => ipc.emit("point-device:reply", { senderFrame: frame }, session, update);
+  watchPointDevice(win, href);
+  page.emit("did-navigate", {}, href, 200);
+  win.emit("focus");
+  t.after(() => win.emit("closed"));
+  return { page, win, publish, sent, frame, reply };
+}
+
+test("last used device takes only a submitted question and replies to its own box", t => {
+  const local = setup(t);
+  local.choose();
+  const pc = device(t);
+  pc.publish();
+  local.choose();
+  const child = local.click();
+  child.line(spot);
+  child.line({ type: "picture", bytes: [png.length] });
+  child.stdout.emit("data", png);
+  const card = local.cards[0];
+  assert.equal(card.page, local.win.webContents);
+  assert.equal(card.labels.name, "Sky");
+  assert.equal(card.labels.face, "");
+  assert.equal(card.labels.profile.avatarUrl, undefined);
+  assert.deepEqual(pc.sent, []);
+  card.submit("Explain");
+  const [ask] = pc.sent;
+  assert.equal(ask.botId, "sky");
+  assert.deepEqual(ask.images, [png]);
+  assert.deepEqual(local.sent, []);
+  const receipt = { type: "accepted", sendId: ask.sendId };
+  local.reply(ask.session, receipt);
+  pc.reply(ask.session, { type: "icon", icon: "bad" });
+  pc.reply(ask.session, { type: "chat", rows: [{ text: {} }] });
+  assert.deepEqual(card.posts, []);
+  pc.reply(ask.session, receipt);
+  const chat = { type: "chat", rows: [{ id: "1", text: "Hello" }] };
+  pc.reply(ask.session, chat);
+  assert.deepEqual(card.posts, [receipt, { ...chat, working: undefined, needs: undefined }]);
+  card.open();
+  assert.ok(pc.win.focused);
+  assert.equal(local.win.isMinimized(), true);
+});
+
+for (const why of ["closed", "offline", "older page", "own focus", "wrong address", "child frame", "invalid bot"]) {
+  test("uses this PC after " + why, t => {
+    const local = setup(t);
+    local.choose();
+    const pc = device(t);
+    if (why !== "older page") pc.publish(undefined, why === "child frame" ? { ...pc.frame } : pc.frame);
+    if (why === "closed") pc.win.emit("closed");
+    if (why === "offline") pc.publish(null);
+    if (why === "own focus") local.win.emit("focus");
+    if (why === "wrong address") pc.frame.url += "other";
+    if (why === "invalid bot") pc.publish({ ...labels, placeholder: "Question", color: "blue", botId: "../other" });
+    local.click();
+    assert.equal(local.cards[0].labels.botId, "one");
+  });
+}
+
+test("navigation after Enter cannot take the picture even after returning to the address", t => {
+  const local = setup(t);
+  local.choose();
+  const pc = device(t);
+  pc.publish();
+  const child = local.click();
+  child.line(spot);
+  local.cards[0].submit("Explain");
+  pc.page.emit("did-start-navigation", { isMainFrame: true, isSameDocument: true, url: pc.frame.url + "#other" });
+  pc.publish();
+  child.line({ type: "picture", bytes: [png.length] });
+  child.stdout.emit("data", png);
+  assert.deepEqual(pc.sent, []);
+  assert.deepEqual(local.sent, [{ type: "failed" }]);
+});
+
+test("a device cannot arm the shortcut or take a question meant for another device", t => {
+  const local = setup(t);
+  const first = device(t);
+  first.publish();
+  assert.equal(local.started.length, 0);
+  local.choose();
+  const child = local.click();
+  child.line(spot);
+  local.cards[0].submit("Why?");
+  local.cards[0].close();
+  const other = device(t);
+  other.publish();
+  child.line({ type: "picture", bytes: [png.length] });
+  child.stdout.emit("data", png);
+  assert.equal(first.sent.length, 1);
+  assert.ok(first.sent[0].detached);
+  assert.deepEqual(other.sent, []);
+  local.win.emit("closed");
+  assert.ok(local.started.every(child => child.ended));
 });

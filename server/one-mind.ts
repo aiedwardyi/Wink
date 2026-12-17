@@ -56,7 +56,7 @@ export function ownerSearchListed(bot: Chats, threadId: string, skip: ReadonlySe
   return !readOnly && ownerChats(bot, skip).includes(threadId);
 }
 
-/** A 1:1 turn's search grant: a turn the owner typed in one of their chats, never a teammate bot's ask, a routine, a wake or a resume, nor a read-only turn. */
+/** A writable owner chat can search on a typed turn or a job sent with that permission. */
 export function ownerSearchOpen(bot: Chats, threadId: string, skip: ReadonlySet<string>, typed: boolean, readOnly: boolean): boolean {
   return typed && ownerSearchListed(bot, threadId, skip, readOnly);
 }

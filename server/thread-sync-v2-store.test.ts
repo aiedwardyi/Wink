@@ -191,6 +191,35 @@ afterEach(async () => {
 });
 
 describe("store delta sync", { timeout: 60_000 }, () => {
+  it("does not turn an empty pull into a chat at restart and still imports it when it arrives", async () => {
+    const { DATA_DIR } = await import("./config.ts");
+    const { Store } = await import("./store.ts");
+    const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
+    const store = new Store(() => ({ instanceId: "test", model: "test" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    const folder = temp();
+    const target = { botId: bot.id, botSyncId: "bot" };
+    const boot = () => createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true,
+      target: () => target, bots: () => [target], running: () => false, project: message => message, imported: () => {}, maintenance: () => {},
+    })!;
+    const first = boot();
+    try {
+      await first.pull("thread");
+      expect(store.taskByThread(bot.id, "thread")).toBeUndefined();
+    } finally { await first.close(); }
+    const again = boot();
+    try {
+      expect(store.taskByThread(bot.id, "thread")).toBeUndefined();
+      const remote = pc(folder, "peer");
+      await remote.call("append", { text: "arrived" });
+      await remote.call("flush");
+      await again.pull("thread");
+      expect(store.taskByThread(bot.id, "thread")).toBeDefined();
+      expect(store.messagesFor("thread").map(row => row.text)).toContain("arrived");
+    } finally { await again.close(); }
+  });
+
   it("reads boot state through an index, never a scan of every message", async () => {
     const { DATA_DIR } = await import("./config.ts");
     const { Store } = await import("./store.ts");

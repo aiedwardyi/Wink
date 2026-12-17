@@ -15,6 +15,7 @@ const DEVICES = [
 ];
 
 afterEach(() => {
+  window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: true } }));
   localStorage.clear();
   vi.unstubAllGlobals();
   document.body.innerHTML = "";
@@ -27,7 +28,7 @@ async function renderView(devices = DEVICES, loads: Record<string, PcLoad> = {},
   vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json({ devices, ...(url === "/api/devices?load=1" && { loads }) })));
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices, { alone: false, children: null, ...props }))));
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices, { alone: false, ...props }))));
   if (Object.keys(loads).length) await tick();
   return { host, root };
 }
@@ -36,13 +37,17 @@ const all = (host: Element) => [...host.querySelectorAll("[data-account-row]")];
 // Every row after this PC's own.
 const rows = (host: Element) => all(host).slice(1);
 
-describe("Your devices", () => {
-  it("lists this PC first, then the other PCs, then the rows handed to it", async () => {
-    const { host, root } = await renderView(DEVICES, {}, { children: createElement("div", { "data-account-row": "" }, "iPhone") });
+describe("Your computers", () => {
+  it("puts this PC first, then the computers you can open, with offline ones last", async () => {
+    const office = { ...DEVICES[1]!, deviceId: "e", name: "Office" };
+    const { host, root } = await renderView([DEVICES[2]!, DEVICES[1]!, DEVICES[0]!, DEVICES[3]!, office]);
     expect(host.querySelectorAll("section")).toHaveLength(1);
+    expect(host.querySelector("h3")?.textContent).toBe("Your computers");
     expect(all(host).map((row) => row.textContent)).toEqual([
-      "Workstation upstairs by the windowThis PC", "HomeOnlineOpen", "LaptopOfflineRemove", "DenChecking", "iPhone",
+      "Workstation upstairs by the windowThis PC", "HomeOnlineOpen", "OfficeOnlineOpen", "DenChecking", "LaptopOfflineRemove",
     ]);
+    expect(rows(host).at(-1)?.querySelector("[data-device-name]")?.className).toContain("text-ink-secondary");
+    expect(rows(host).at(-1)?.querySelector("svg")?.getAttribute("class")).toContain("opacity-");
     expect(all(host)[0]!.querySelector("button")).toBeNull();
     await act(async () => root.unmount());
   });
@@ -60,7 +65,7 @@ describe("Your devices", () => {
 
   it("tells a laptop from a PC, and only an online one is green", async () => {
     const { host, root } = await renderView(DEVICES.map((device) => ({ ...device, laptop: device.deviceId === "c" })));
-    expect(all(host).map((row) => Boolean(row.querySelector(".lucide-laptop")))).toEqual([false, false, true, false]);
+    expect(all(host).map((row) => Boolean(row.querySelector(".lucide-laptop")))).toEqual([false, false, false, true]);
     expect(all(host).map((row) => row.querySelector(".text-success")?.textContent)).toEqual([undefined, "Online", undefined, undefined]);
     await act(async () => root.unmount());
   });
@@ -68,7 +73,7 @@ describe("Your devices", () => {
   it("leaves an offline PC's Remove to this PC when viewed from another device", async () => {
     vi.stubGlobal("location", { hostname: "pc.fixture.invalid" });
     const { host, root } = await renderView();
-    expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOnlineOpen", "LaptopOffline", "DenChecking"]);
+    expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOnlineOpen", "DenChecking", "LaptopOffline"]);
     await act(async () => root.unmount());
     vi.unstubAllGlobals();
   });
@@ -77,7 +82,7 @@ describe("Your devices", () => {
     const open = vi.fn().mockResolvedValue(true);
     vi.stubGlobal("ogb", { deviceWindow: { open } });
     const { host, root } = await renderView();
-    const [home, laptop, den] = rows(host);
+    const [home, den, laptop] = rows(host);
     expect(home!.querySelector("button")?.className).toContain("bg-accent");
     expect(laptop!.querySelector("button")?.className).not.toContain("bg-accent");
     expect(den!.querySelector("button")).toBeNull();
@@ -86,7 +91,7 @@ describe("Your devices", () => {
     await act(async () => root.unmount());
   });
 
-  it("expires Settings load while snapshots stall and keeps Open enabled", async () => {
+  it("keeps Settings load while snapshots stall and keeps Open enabled", async () => {
     vi.useFakeTimers();
     const { host, root } = await renderView(DEVICES, { b: { cpu: 91, memUsed: 81, memTotal: 100 } });
     try {
@@ -96,7 +101,7 @@ describe("Your devices", () => {
       await tick(179_999);
       expect(home.querySelector("[data-pc-load]")).not.toBeNull();
       await tick(1);
-      expect(home.querySelector("[data-pc-load]")).toBeNull();
+      expect(home.querySelector("[data-pc-load]")).not.toBeNull();
       expect(home.querySelector("button")?.disabled).toBe(false);
     } finally {
       await act(async () => root.unmount());
@@ -110,6 +115,7 @@ describe("Your devices", () => {
     const first = await renderView(pcs, { b: { cpu: 23, memUsed: 41, memTotal: 100 } });
     expect(shown(first.host)).toEqual(["lines", "", ""]);
     await act(async () => first.root.unmount());
+    window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: true } }));
 
     const { host, root } = await renderView(pcs);
     try {
@@ -125,7 +131,7 @@ describe("Your devices", () => {
   it("folds a PC's first CPU and memory lines in, and out once it goes offline", async () => {
     vi.useFakeTimers();
     const { host, root } = await renderView();
-    const fold = () => rows(host)[0]!.querySelector("[data-pc-load]")?.closest("[data-fold]")?.getAttribute("data-fold");
+    const fold = () => rows(host)[0]!.querySelector("[data-fold]")?.getAttribute("data-fold");
     const answer = (devices: typeof DEVICES) => vi.stubGlobal("fetch", vi.fn(async (url: string) =>
       Response.json({ devices, ...(url === "/api/devices?load=1" && { loads: { b: { cpu: 23, memUsed: 41, memTotal: 100 } } }) })));
     try {
@@ -135,6 +141,7 @@ describe("Your devices", () => {
       answer(DEVICES.map((device) => ({ ...device, offline: true })));
       await tick();
       expect(fold()).toBe("closing");
+      expect(host.querySelector("[data-pc-load]")).toBeNull();
     } finally {
       await act(async () => root.unmount());
     }
@@ -163,7 +170,7 @@ describe("Your devices", () => {
     const { host, root } = await renderView(DEVICES, loads);
     try {
       const meters = (row: Element) => [...row.querySelectorAll("[data-load]")];
-      const [home, laptop, den] = rows(host);
+      const [home, den, laptop] = rows(host);
       expect(meters(home!).map((meter) => meter.getAttribute("aria-label"))).toEqual(["CPU: 37% in use", "Memory: 38% in use"]);
       expect(meters(home!).map((meter) => meter.textContent)).toEqual(["CPU37%", "Memory38%12.0 / 32.0 GB"]);
       expect(home!.querySelector('[data-load="cpu"] svg')?.getAttribute("class")).toContain("text-accent");
@@ -181,7 +188,7 @@ describe("Your devices", () => {
     }
   });
 
-  it("clears load after a failed 30-second refresh and keeps the PC openable", async () => {
+  it("keeps load after a failed 30-second refresh and keeps the PC openable", async () => {
     vi.useFakeTimers();
     const load = { cpu: 91, memUsed: 81, memTotal: 100 };
     const { host, root } = await renderView(DEVICES, { b: load });
@@ -196,8 +203,8 @@ describe("Your devices", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1); });
       expect(fetch).toHaveBeenCalledWith("/api/devices?load=1", expect.anything());
       expect(fetch).toHaveBeenCalledTimes(30);
-      expect(home!.querySelector("[data-pc-load]")).toBeNull();
-      expect(home!.textContent).toBe("HomeOnlineOpen");
+      expect(home!.querySelector("[data-pc-load]")).not.toBeNull();
+      expect(home!.textContent).toContain("HomeOnlineOpen");
       expect(home!.querySelector("button")?.disabled).toBe(false);
     } finally {
       await act(async () => root.unmount());
@@ -263,7 +270,7 @@ describe("Your devices", () => {
   it("speaks Korean", async () => {
     localStorage.setItem("omb-locale", "ko");
     const { host, root } = await renderView();
-    expect(host.textContent).toContain("내 기기");
+    expect(host.textContent).toContain("내 컴퓨터");
     expect(rows(host)[0]?.textContent).toBe("Home온라인열기");
     await act(async () => root.unmount());
   });
@@ -376,7 +383,7 @@ describe("Your devices", () => {
     try {
       await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices))));
       expect(host.querySelector("[data-pc-load]")).toBeNull();
-      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOnlineOpen", "LaptopOfflineRemove", "DenChecking"]);
+      expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOnlineOpen", "DenChecking", "LaptopOfflineRemove"]);
       const first = rows(host)[0];
       await act(async () => answer(Response.json({ devices: DEVICES.map((device) => ({ ...device, offline: false, checking: false })) })));
       expect(rows(host).map((row) => row.textContent)).toEqual(["HomeOnlineOpen", "LaptopOnlineOpen", "DenOnlineOpen"]);

@@ -6,6 +6,7 @@
     "electron/verify-child.mjs",
     "electron/preload.cjs",
     "electron/point-preload.cjs",
+    "electron/point-device-preload.cjs",
     "tools/**/*",
     "test/**/*",
     "**/*.node-test.mjs",

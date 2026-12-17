@@ -30,12 +30,11 @@ static partial class Trigger {
     [DllImport("user32")] static extern short GetAsyncKeyState(int key);
     [DllImport("user32")] static extern int GetSystemMetrics(int index);
     [DllImport("user32")] static extern IntPtr WindowFromPoint(XY point);
-    [DllImport("user32")] static extern IntPtr GetDesktopWindow();
-    [DllImport("user32")] static extern IntPtr GetShellWindow();
-    [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] static extern IntPtr GetProp(IntPtr window, string key);
+    [DllImport("user32")] static extern bool SetProp(IntPtr window, string key, IntPtr value);
+    [DllImport("user32")] static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
     [DllImport("user32")] static extern IntPtr GetAncestor(IntPtr window, int flag);
     [DllImport("user32")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
-    [DllImport("user32", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, [Out] char[] name, int length);
     [DllImport("user32")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int w, int h, int flags);
     struct MouseInput { public XY point; public uint data, flags, time; public IntPtr extra; }
     struct Input { public uint type; public MouseInput mouse; }
@@ -44,19 +43,28 @@ static partial class Trigger {
         if (count != 1 || size != (IntPtr.Size == 8 ? 40 : 28) || input.mouse.flags != 0 || input.type != 0) Environment.Exit(1);
         Line("empty");
     }
-    static void SetForegroundWindow(IntPtr handle) { Line(handle.ToString()); }
+    internal static volatile IntPtr Focused;
+    static void SetForegroundWindow(IntPtr handle) { Line(handle.ToString()); Focused = handle; }
+    static void mouse_event(int flags, int x, int y, int data, IntPtr extra) { Line("mouse " + flags); }
+    static IntPtr GetForegroundWindow() { return GetProp(Focused, "Away") == IntPtr.Zero ? Focused : IntPtr.Zero; }
+    static bool RegisterHotKey(IntPtr window, int id, int mods, int key) { return mods == 0x4000 && key == 0x1b && PickerTest.Register(); }
+    static bool UnregisterHotKey(IntPtr window, int id) { return PickerTest.Unregister(); }
 #else
+    [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32")] static extern bool RegisterHotKey(IntPtr window, int id, int mods, int key);
+    [DllImport("user32")] static extern bool UnregisterHotKey(IntPtr window, int id);
+    [DllImport("user32")] static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
     [DllImport("user32")] static extern uint SendInput(int count, ref Input input, int size);
     [DllImport("user32")] static extern bool SetForegroundWindow(IntPtr handle);
 #endif
     [DllImport("user32")] static extern void keybd_event(byte key, byte scan, int flags, IntPtr extra);
-    [DllImport("user32")] static extern void mouse_event(int flags, int x, int y, int data, IntPtr extra);
+    [DllImport("user32")] static extern bool PostThreadMessage(uint thread, int msg, IntPtr w, IntPtr l);
+    [DllImport("kernel32")] static extern uint GetCurrentThreadId();
 
     const int Pick = 0x8001, Down = 0x8002, Cancel = 0x8004, Begin = 0x8005;
     static readonly Drag drag = new Drag();
     static bool marking;
     static readonly Hook callback = Mouse;
-    static readonly char[] name = new char[64];
     static readonly IntPtr marker = new IntPtr(Gesture.Replay);
     static Gesture gesture;
     static uint parent, pid;
@@ -68,24 +76,27 @@ static partial class Trigger {
     internal static volatile IntPtr Outline, Card;
     internal const int Clear = 0x8003;
 
-    static bool Matches(char[] name, string value, int length) {
-        if (value.Length != length) return false;
-        for (int i = 0; i < length; i++) if (name[i] != value[i]) return false;
-        return true;
-    }
-
     internal static bool Excluded(int x, int y) {
-        pid = 0;
-        window = GetAncestor(WindowFromPoint(new XY { x = x, y = y }), 2);
-        if (window == IntPtr.Zero || window == GetDesktopWindow() || window == GetShellWindow() ||
-            GetWindowThreadProcessId(window, out pid) == 0 || pid == parent) return true;
-        int n = GetClassName(window, name, name.Length);
-        return Shell(name, n);
+        return IsCard(GetAncestor(WindowFromPoint(new XY { x = x, y = y }), 2));
     }
 
-    internal static bool Shell(char[] name, int n) {
-        return n == 0 || Matches(name, "Progman", n) || Matches(name, "WorkerW", n) ||
-            Matches(name, "Shell_TrayWnd", n) || Matches(name, "Shell_SecondaryTrayWnd", n);
+    // The box and the mark both carry the app they belong to, for the next helper to find.
+    internal static void Own(IntPtr handle) { SetProp(handle, "WinkPointCard", new IntPtr(parent)); }
+    internal static bool Owned(IntPtr handle) {
+        var owner = GetProp(handle, "WinkPointCard");
+        return owner != IntPtr.Zero && owner == new IntPtr(parent);
+    }
+
+    // Stays on the screen, only pictures leave it out, from the very next one on.
+    internal const uint Hidden = 0x11;
+    internal static void Cover(IntPtr handle, bool on) {
+        if (handle != IntPtr.Zero) SetWindowDisplayAffinity(handle, on ? Hidden : 0);
+    }
+
+    internal static bool IsCard(IntPtr target) {
+        window = target;
+        GetWindowThreadProcessId(window, out pid);
+        return pid == parent && Owned(window);
     }
 
     struct Rect { public int l, t, r, b; }
@@ -185,10 +196,12 @@ static partial class Trigger {
             line.Length - FrontCommand.Length - 2), out id)) return;
         var handle = new IntPtr(id);
         if (GetWindowThreadProcessId(handle, out owner) == 0 || owner != parent) return;
+        Own(handle);
         Card = handle;
         // Posted, so a mark that is just coming up on top still ends up right below the box.
         if (Outline != IntPtr.Zero) SetWindowPos(Outline, handle, 0, 0, 0, 0, 0x4013);
         Focus(handle);
+        if (GetForegroundWindow() == handle) FreeEscape();
     }
 
     static void Focus(IntPtr handle) {
@@ -201,17 +214,58 @@ static partial class Trigger {
         return shown != IntPtr.Zero && front == shown && owner != 0 && owner == originalOwner;
     }
 
+    static volatile uint escape;
+    static volatile bool escapeFree;
+
+    static void FreeEscape() {
+        escapeFree = true;
+        PostThreadMessage(escape, 0, IntPtr.Zero, IntPtr.Zero);
+    }
+
+    // Once the box has had the keyboard, Esc anywhere else is meant for another app.
+    static void HoldEscape() {
+        PointAsk.WinEvent changed = (hook, code, front, obj, child, thread, time) => { if (front != IntPtr.Zero && front == Card) FreeEscape(); };
+        PointAsk.SetWinEventHook(3, 3, IntPtr.Zero, changed, 0, 0, 0);
+        escape = GetCurrentThreadId();
+        // Only one process can have the key, and the last question may still hold it.
+        using (var turn = new Mutex(false, "WinkPoint" + parent)) {
+            try { turn.WaitOne(); } catch (AbandonedMutexException) {}
+            if (!escapeFree && RegisterHotKey(IntPtr.Zero, 1, 0x4000, 0x1b)) {
+                Msg msg;
+                while (!escapeFree && GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) {
+                    if (msg.message != 0x312) continue;
+                    Tell(27);
+                    // The box has to wait for a busy app, the square does not.
+                    if (Outline != IntPtr.Zero) PostMessage(Outline, Clear, IntPtr.Zero, IntPtr.Zero);
+                }
+                UnregisterHotKey(IntPtr.Zero, 1);
+            }
+            turn.ReleaseMutex();
+        }
+        GC.KeepAlive(changed);
+    }
+
+    // The picture can still be streaming on the other pipe.
+    static void Tell(byte signal) {
+        using (var pipe = Console.OpenStandardError()) pipe.WriteByte(signal);
+    }
+
     static void Listen(StreamReader pipe) {
         string line;
         while ((line = pipe.ReadLine()) != null) {
-            bool restore = line == "{\"type\":\"restore\"}";
-            if (restore) {
+            bool restore = line == "{\"type\":\"restore\"}", cover = line == "{\"type\":\"cover\"}";
+            if (cover || line == "{\"type\":\"uncover\"}") { Cover(Outline, cover); continue; }
+            if (restore || line == "{\"type\":\"return\"}") {
+                FreeEscape();
+                Cover(Outline, true);
                 uint owner;
                 GetWindowThreadProcessId(previous, out owner);
                 if (ShouldRestore(Card, GetForegroundWindow(), previousOwner, owner)) Focus(previous);
-                using (var ack = Console.OpenStandardError()) ack.WriteByte(1);
+                Tell(1);
+                if (!restore) continue;
             }
             if (restore || line == "{\"type\":\"clear\"}") {
+                FreeEscape();
                 if (Outline != IntPtr.Zero && PostMessage(Outline, Clear, IntPtr.Zero, IntPtr.Zero)) return;
                 break;
             }
@@ -219,7 +273,13 @@ static partial class Trigger {
             if (line.StartsWith(FrontCommand, StringComparison.Ordinal)) Front(line);
             else settings = line;
         }
+        if (line == null) GiveBack();
         Environment.Exit(0);
+    }
+
+    // A press that gets no box belongs to the app behind.
+    static void GiveBack() {
+        if (Card == IntPtr.Zero && (gesture.Held || released != 0)) mouse_event(gesture.Held ? 8 : 24, 0, 0, 0, marker);
     }
 
     [STAThread]
@@ -228,9 +288,10 @@ static partial class Trigger {
         var pipe = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
         settings = pipe.ReadLine();
         if (settings == null) return;
+        gesture = new Gesture(GetSystemMetrics(68), GetSystemMetrics(69));
+        AppDomain.CurrentDomain.UnhandledException += delegate { GiveBack(); Environment.Exit(1); };
         new Thread(() => Listen(pipe)) { IsBackground = true }.Start();
         Thread.CurrentThread.Priority = ThreadPriority.Highest;
-        gesture = new Gesture(GetSystemMetrics(68), GetSystemMetrics(69));
         var hook = SetWindowsHookEx(14, callback, GetModuleHandle(null), 0);
         if (hook == IntPtr.Zero) return;
         Line("{\"type\":\"ready\"}");
@@ -243,31 +304,32 @@ static partial class Trigger {
             if (msg.message == Down) {
                 Line("{\"type\":\"down\"}");
                 PrepareDrag();
+                Start();
             } else if (msg.message == Begin && !marking) {
                 marking = true;
                 drag.Start(gesture.StartX, gesture.StartY, window, pid, settings);
             } else if (msg.message == Cancel) {
-                if (marking) {
-                    // An abandoned selection has loaded drawing and must not stay parked.
-                    UnhookWindowsHookEx(hook);
-                    Line("{\"type\":\"cancel\",\"retire\":true}");
-                    drag.Finish(true);
-                    return;
-                }
-                Line("{\"type\":\"cancel\"}");
+                UnhookWindowsHookEx(hook);
+                Line("{\"type\":\"cancel\",\"retire\":true}");
+                drag.Finish(true);
+                return;
             }
         } while (msg.message != Pick || released == 0);
         UnhookWindowsHookEx(hook);
         Thread.CurrentThread.Priority = ThreadPriority.Normal;
         Line("{\"type\":\"click\"}");
+        new Thread(HoldEscape) { IsBackground = true }.Start();
         drag.Finish(!area);
         if (!area) Open(msg.w.ToInt32(), msg.l.ToInt32());
     }
 
-    // Resolving the outline's field types would load drawing while parked.
+    // Resolving the snapshot fields would load drawing while parked.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    static void Start() { PointAsk.Start(window, gesture.StartX, gesture.StartY); }
+
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     static void Open(int x, int y) {
-        PointAsk.Open(window, pid, x, y, settings, released);
+        PointAsk.Open(window, pid, x, y, settings, pid != parent);
     }
 }
 
@@ -293,11 +355,10 @@ static partial class PointAsk {
     [DllImport("dwmapi")] static extern int DwmFlush();
     [DllImport("oleacc")] static extern int AccessibleObjectFromWindow(IntPtr window, uint id, ref Guid iid, out IAccessible item);
 
-    delegate void WinEvent(IntPtr hook, int code, IntPtr window, int obj, int child, int thread, int time);
-    [DllImport("user32")] static extern IntPtr SetWinEventHook(int first, int last, IntPtr module, WinEvent callback, int pid, int thread, int flags);
-    [DllImport("user32")] static extern bool UnhookWinEvent(IntPtr hook);
+    internal delegate void WinEvent(IntPtr hook, int code, IntPtr window, int obj, int child, int thread, int time);
+    [DllImport("user32")] internal static extern IntPtr SetWinEventHook(int first, int last, IntPtr module, WinEvent callback, int pid, int thread, int flags);
 
-    const int Located = 0x8001, Frame = 0x8002, Pending = 0x8004;
+    const int Frame = 0x8002;
     const int Popup = unchecked((int)0x80000000), ToolTopmost = 0x88;
 
     sealed class Hit {
@@ -494,96 +555,6 @@ static partial class PointAsk {
     [DllImport("gdi32")] static extern bool DeleteObject(IntPtr bitmap);
     [DllImport("gdi32")] static extern bool DeleteDC(IntPtr dc);
 
-    sealed class Layer : NativeWindow {
-        public volatile Hit Selection;
-        readonly Stopwatch motion = new Stopwatch();
-        bool fading, scheduled;
-        byte alpha, start;
-        IntPtr bitmap, hook;
-        Rectangle bounds;
-
-        public Layer(IntPtr hook) {
-            this.hook = hook;
-            // Per-pixel alpha, click-through, never activated.
-            CreateHandle(new CreateParams { Style = Popup, ExStyle = ToolTopmost | 0x08080020 });
-        }
-
-        public void Paint(Rectangle bounds, Action<Graphics> draw) {
-            this.bounds = bounds;
-            using (var image = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppPArgb)) {
-                using (var g = Graphics.FromImage(image)) {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                    g.TranslateTransform(-bounds.X, -bounds.Y);
-                    draw(g);
-                }
-                bitmap = image.GetHbitmap(Color.FromArgb(0));
-            }
-        }
-
-        void Present() {
-            var dc = CreateCompatibleDC(IntPtr.Zero);
-            var old = SelectObject(dc, bitmap);
-            try {
-                var origin = Point.Empty;
-                var point = bounds.Location;
-                var size = bounds.Size;
-                int blend = 0x01000000 | alpha << 16;
-                UpdateLayeredWindow(Handle, IntPtr.Zero, ref point, ref size, dc, ref origin, 0, ref blend, 2);
-                // The question box often opens first and stays in front.
-                if (!IsWindowVisible(Handle)) SetWindowPos(Handle, Trigger.Card != IntPtr.Zero ? Trigger.Card : new IntPtr(-1), 0, 0, 0, 0, 0x53);
-            } finally {
-                SelectObject(dc, old);
-                DeleteDC(dc);
-            }
-        }
-
-        void ReleaseBitmap() {
-            if (bitmap != IntPtr.Zero) DeleteObject(bitmap);
-            bitmap = IntPtr.Zero;
-        }
-
-        protected override void WndProc(ref Message m) {
-            switch (m.Msg) {
-                case Pending: case Located:
-                    if (m.Msg == Located && hook != IntPtr.Zero) {
-                        UnhookWinEvent(hook);
-                        hook = IntPtr.Zero;
-                    }
-                    if (fading) return;
-                    ReleaseBitmap();
-                    Highlight(Selection);
-                    if (!motion.IsRunning) motion.Start();
-                    break;
-                case Trigger.Clear:
-                    if (alpha == 0) { ReleaseBitmap(); Application.ExitThread(); return; }
-                    if (bitmap == IntPtr.Zero) Highlight(Selection);
-                    fading = true;
-                    start = alpha;
-                    motion.Restart();
-                    break;
-                case Frame:
-                    scheduled = false;
-                    if (bitmap == IntPtr.Zero) return;
-                    break;
-                default: base.WndProc(ref m); return;
-            }
-            double t = Math.Min(1, motion.Elapsed.TotalMilliseconds / (fading ? 100 : 140));
-            double remaining = Math.Pow(1 - t, 3);
-            alpha = (byte)(fading ? start * remaining : 255 * (1 - remaining));
-            if (!fading || t < 1) Present();
-            if (t == 1) {
-                ReleaseBitmap();
-                if (fading) Application.ExitThread();
-                return;
-            }
-            if (!scheduled) {
-                scheduled = true;
-                Task.Run(() => { DwmFlush(); PostMessage(Handle, Frame, 0, 0); });
-            }
-        }
-    }
-
     static GraphicsPath Round(Rectangle r, int radius) {
         var path = new GraphicsPath();
         int d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
@@ -593,70 +564,6 @@ static partial class PointAsk {
         path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
         path.CloseFigure();
         return path;
-    }
-
-    static int Px(int n) { return (int)Math.Round(n * scale); }
-
-    static void Pill(Graphics g, Rectangle r, int radius, Color color) {
-        var shadow = r;
-        shadow.Offset(0, Px(2));
-        for (int i = Px(8); i >= 0; i--) {
-            int alpha = (int)Math.Round(13 / scale * Math.Exp(-i / (4 * scale)));
-            using (var path = Round(Rectangle.Inflate(shadow, i, i), radius + i))
-            using (var brush = new SolidBrush(Color.FromArgb(alpha, 23, 32, 51))) g.FillPath(brush, path);
-        }
-        using (var path = Round(r, radius))
-        using (var brush = new SolidBrush(color)) g.FillPath(brush, path);
-    }
-
-    static int Measure(string text, Font font) {
-        using (var image = new Bitmap(1, 1))
-        using (var g = Graphics.FromImage(image)) {
-            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            return (int)Math.Ceiling(g.MeasureString(text, font).Width) + 1;
-        }
-    }
-
-    static void Label(Graphics g, string text, Font font, Rectangle r, Brush ink) {
-        using (var format = new StringFormat { FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center,
-            Alignment = StringAlignment.Near, Trimming = StringTrimming.EllipsisCharacter }) g.DrawString(text, font, ink, r, format);
-    }
-
-    static Layer focus;
-    static Color accent, contrast;
-    static Font medium, regular;
-    static float scale;
-    static Rectangle area;
-
-    static void Highlight(Hit selected) {
-        var r = selected.Rect;
-        int app = Math.Min(Px(145), Measure(selected.App, medium));
-        int detail = Math.Min(Px(168), Measure(selected.Name, regular));
-        int w = app + detail + Px(38), h = Px(31), gap = Px(6);
-        int x = Math.Max(area.Left + gap, Math.Min(r.Left, area.Right - w - gap));
-        int y = r.Top - h - gap;
-        if (y < area.Top) y = Math.Min(r.Bottom + gap, area.Bottom - h - gap);
-        var chip = new Rectangle(x, y, w, h);
-        var bounds = Rectangle.Inflate(Rectangle.Union(chip, r), Px(12), Px(12));
-        focus.Paint(bounds, g => {
-            using (var path = Round(r, Px(4)))
-            using (var fill = new SolidBrush(Color.FromArgb(36, accent)))
-            using (var rim = new Pen(Color.FromArgb(110, contrast), 3f * scale))
-            using (var edge = new Pen(accent, 1.25f * scale)) {
-                g.FillPath(fill, path);
-                g.DrawPath(rim, path);
-                g.DrawPath(edge, path);
-            }
-            Pill(g, chip, Px(10), Color.White);
-            var icon = new Rectangle(x + Px(6), y + Px(5), Px(21), Px(21));
-            if (selected.Icon == null) g.DrawIcon(SystemIcons.Application, icon);
-            else g.DrawImage(selected.Icon, icon);
-            x += Px(30);
-            using (var ink = new SolidBrush(Color.FromArgb(28, 30, 35)))
-                Label(g, selected.App, medium, new Rectangle(x, y, app, h), ink);
-            using (var gray = new SolidBrush(Color.FromArgb(93, 97, 105)))
-                Label(g, selected.Name, regular, new Rectangle(x + app, y, detail, h), gray);
-        });
     }
 
     struct MonitorInfo { public int size; public Edges monitor, work; public int flags; }
@@ -678,22 +585,6 @@ static partial class PointAsk {
         } catch (Exception) {}
     }
 
-    static async Task Capture(Hit hit, string title, string icon, Task lookup) {
-        List<byte[]> png = null;
-        string text = "";
-        try {
-            var capture = Task.Run(() => Picture(hit.Window, hit.Process, hit.Bounds, hit.Spot, scale, accent));
-            var read = Task.Run(async () => {
-                await lookup;
-                return hit.Password ? "" : ReadSpot(hit);
-            });
-            if (await Task.WhenAny(capture, Task.Delay(4000)) == capture) png = await capture;
-            if (png != null && await Task.WhenAny(read, Task.Delay(1200)) == read) text = await read;
-        } catch (Exception) {}
-        string name = lookup.Status == TaskStatus.RanToCompletion && !hit.Password ? hit.Name : "";
-        WritePictures(png, title, name, text, hit.App, icon);
-    }
-
     static void WritePictures(List<byte[]> pictures, string title, string name, string text, string app, string icon) {
         if (pictures == null || pictures.Count == 0) { Trigger.Line("{\"type\":\"failed\"}"); return; }
         var bytes = pictures.ConvertAll(p => p.Length);
@@ -702,35 +593,76 @@ static partial class PointAsk {
         Trigger.Output.Flush();
     }
 
-    internal static void Open(IntPtr window, uint pid, int x, int y, string settings, long released) {
+    // The screen as it was on the press. Nothing that opens, closes or moves after it changes the picture.
+    sealed class Shot {
+        public Bitmap Image;
+        public Rectangle Bounds;
+        public List<Rectangle> Covers;
+    }
+    static Task<Shot> shot;
+    static Rectangle screen;
+    static float scale;
+
+    internal static void Start(IntPtr window, int x, int y) {
+        var monitor = MonitorFromPoint(new Point(x, y), 2);
+        var info = new MonitorInfo { size = 40 };
+        if (!GetMonitorInfo(monitor, ref info)) return;
+        var b = info.monitor;
+        screen = Rectangle.FromLTRB(b.Left, b.Top, b.Right, b.Bottom);
+        uint dpi, dy;
+        scale = GetDpiForMonitor(monitor, 0, out dpi, out dy) == 0 ? dpi / 96f : 1;
+        shot = Task.Run(() => {
+            var clock = Stopwatch.StartNew();
+            // The app takes the last box out of pictures on the same press. One that cannot answer must not hold up the new one.
+            while (Remains(screen) && clock.ElapsedMilliseconds < 250) if (DwmFlush() != 0) Thread.Sleep(1);
+            var bounds = BoundsOf(window);
+            return new Shot { Bounds = bounds, Covers = Coverage(window, bounds), Image = Snapshot(screen) };
+        });
+    }
+
+    internal static void Open(IntPtr window, uint pid, int x, int y, string settings, bool external) {
         var point = new Point(x, y);
-        uint current, dpi, dy;
+        if (shot == null) Start(window, x, y);
+        if (!screen.Contains(point)) return;
+        uint current;
         var bounds = BoundsOf(window);
-        if (!bounds.Contains(point) || GetWindowThreadProcessId(window, out current) == 0 || current != pid) return;
         var hit = new Hit { Spot = point, Window = window, Process = pid, Bounds = bounds, Rect = bounds };
+        bool inspect = external && bounds.Contains(point) && GetWindowThreadProcessId(window, out current) != 0 && current == pid;
         var loaded = new ManualResetEvent(false);
         WinEvent document = (source, code, w, obj, child, thread, time) => loaded.Set();
-        var hook = SetWinEventHook(0x105, 0x105, IntPtr.Zero, document, (int)pid, 0, 2);
+        var hook = inspect ? SetWinEventHook(0x105, 0x105, IntPtr.Zero, document, (int)pid, 0, 2) : IntPtr.Zero;
         var lookup = Task.Run(() => {
+            if (!inspect) return "";
             Locate(hit);
-            // A newly enabled document publishes its tree on load.
             if (hit.Loading && hook != IntPtr.Zero && loaded.WaitOne(1200)) {
                 hit.Loading = false;
                 Locate(hit);
             }
+            return hit.Password ? "" : ReadSpot(hit);
         });
-        var monitor = MonitorFromPoint(point, 2);
-        var info = new MonitorInfo { size = 40 };
-        if (!GetMonitorInfo(monitor, ref info)) return;
-        area = Rectangle.FromLTRB(info.work.Left, info.work.Top, info.work.Right, info.work.Bottom);
-        scale = GetDpiForMonitor(monitor, 0, out dpi, out dy) == 0 ? dpi / 96f : 1;
-        int radius = Px(12);
-        // Leave room for one scheduler tick and writing the line.
-        int elapsed = (int)((Stopwatch.GetTimestamp() - released) * 1000 / Stopwatch.Frequency);
-        var rect = lookup.Wait(Math.Max(0, 38 - elapsed)) && hit.Rect != bounds
-            ? hit.Rect : new Rectangle(x - radius, y - radius, radius * 2, radius * 2);
-        Spot(point, rect, area, scale, false);
-        Show(hit, settings, lookup, hook, rect);
+        var seen = shot.Result;
+        // The desktop and the taskbar stand for the whole screen.
+        bool whole = !seen.Bounds.Contains(point) || Shell(window);
+        Spot(point, new Rectangle(point, new Size(1, 1)), screen, scale, false);
+        Task.Run(() => {
+            using (seen.Image) {
+                try {
+                    var labels = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(settings);
+                    var caption = new StringBuilder(256);
+                    GetWindowText(window, caption, caption.Capacity);
+                    if (pid != 0) Describe(hit);
+                    bool found = lookup.Wait(1200);
+                    var item = found && hit.Rect != bounds ? hit.Rect : Rectangle.Empty;
+                    var accent = ColorTranslator.FromHtml(labels["accent"]);
+                    var pictures = whole ? Picture(seen.Image, screen, screen, point, item, scale, accent)
+                        : WindowPictures(seen.Image, screen, window, pid, seen.Bounds, seen.Covers, point, item, scale, accent);
+                    WritePictures(pictures, caption.Length > 0 ? caption.ToString() : labels["untitled"],
+                        found && !hit.Password ? hit.Name : "", found ? lookup.Result : "", hit.App,
+                        hit.Icon == null ? null : Convert.ToBase64String(Png(hit.Icon)));
+                } catch (Exception) { Trigger.Line("{\"type\":\"failed\"}"); }
+            }
+        });
+        Application.Run();
         GC.KeepAlive(document);
     }
 
@@ -738,32 +670,5 @@ static partial class PointAsk {
         int x = point.X, y = point.Y;
         Trigger.Line("{\"type\":\"spot\",\"marked\":" + (marked ? "true" : "false") + ",\"spot\":{\"x\":" + x + ",\"y\":" + y + "},\"rect\":" + Box(rect) +
             ",\"area\":" + Box(area) + ",\"scale\":" + scale.ToString(System.Globalization.CultureInfo.InvariantCulture) + "}");
-    }
-
-    static void Show(Hit hit, string settings, Task lookup, IntPtr hook, Rectangle rect) {
-        var labels = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(settings);
-        accent = ColorTranslator.FromHtml(labels["accent"]);
-        contrast = Contrast(accent);
-        var caption = new StringBuilder(256);
-        GetWindowText(hit.Window, caption, caption.Capacity);
-        string title = caption.Length > 0 ? caption.ToString() : labels["untitled"];
-        regular = new Font("Segoe UI", 14 * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-        medium = new Font("Segoe UI Semibold", 14 * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-        focus = new Layer(hook);
-        Trigger.Outline = focus.Handle;
-        Task.Run(async () => {
-            Describe(hit);
-            var icon = hit.Icon == null ? null : Convert.ToBase64String(Png(hit.Icon));
-            var capture = Capture(hit, title, icon, lookup);
-            if (!lookup.IsCompleted) {
-                focus.Selection = new Hit { Rect = rect, App = hit.App, Icon = hit.Icon };
-                PostMessage(focus.Handle, Pending, 0, 0);
-            }
-            await lookup;
-            focus.Selection = hit;
-            PostMessage(focus.Handle, Located, 0, 0);
-            await capture;
-        });
-        Application.Run();
     }
 }

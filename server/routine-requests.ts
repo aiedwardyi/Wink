@@ -121,6 +121,7 @@ const routineRequestCardDataSchema = z.object({
   threadId: z.string().min(1).max(128),
   createdAt: z.number().int().nonnegative(),
   operation: storedOperationSchema,
+  requestedBy: z.array(z.string().min(1)).optional(),
   appliedAt: z.number().int().nonnegative().optional(),
   resultId: z.string().min(1).max(128).optional(),
 }).strict();
@@ -168,6 +169,7 @@ export interface RoutineRequestStore {
 }
 
 export interface RoutineRequestServiceOptions {
+  roomRequesters?: (botId: string, threadId: string) => string[];
   store: RoutineRequestStore;
   routines: RoutineManager;
   now?: () => number;
@@ -513,7 +515,7 @@ function canonicalValue(value: JsonValue): JsonValue {
  * operation. Recursive key sorting keeps old receipts valid if a future
  * schema refactor changes object construction order. */
 export function routineRequestFingerprint(
-  payload: Pick<RoutineRequestCardData, "version" | "requestId" | "botId" | "threadId" | "operation">,
+  payload: Pick<RoutineRequestCardData, "version" | "requestId" | "botId" | "threadId" | "operation" | "requestedBy">,
   messageId: string,
 ): string {
   const document = parseJson(JSON.stringify({
@@ -524,6 +526,7 @@ export function routineRequestFingerprint(
     botId: payload.botId,
     threadId: payload.threadId,
     operation: payload.operation,
+    requestedBy: payload.requestedBy,
   }));
   return createHash("sha256").update(JSON.stringify(canonicalValue(document))).digest("hex");
 }
@@ -579,6 +582,7 @@ function revalidateOperation(operation: RoutineRequestOperation, manager: Routin
 }
 
 export class RoutineRequestService {
+  private readonly roomRequesters?: RoutineRequestServiceOptions["roomRequesters"];
   private readonly store: RoutineRequestStore;
   private readonly routines: RoutineManager;
   private readonly now: () => number;
@@ -588,6 +592,7 @@ export class RoutineRequestService {
 
   constructor(options: RoutineRequestServiceOptions) {
     this.store = options.store;
+    this.roomRequesters = options.roomRequesters;
     this.routines = options.routines;
     this.now = options.now ?? Date.now;
     this.timeZone = options.timeZone ?? (() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
@@ -604,6 +609,8 @@ export class RoutineRequestService {
       throw new RoutineRequestError(schemaIssue(parsedProposal.error, "Invalid routine proposal"));
     }
     const operation = normalizedOperation(this.routines, parsedProposal.data, at);
+    // The guest's turn may end before the host confirms the card.
+    const requestedBy = operation.action === "create" ? this.roomRequesters?.(botId, threadId) : undefined;
     await this.requireCloudReadiness(operation);
     // The readiness probe is asynchronous. Another request can edit or
     // delete the routine while it is in flight, so re-check the captured
@@ -617,6 +624,7 @@ export class RoutineRequestService {
       botId,
       threadId,
       createdAt: cardAt,
+      ...(requestedBy?.length && { requestedBy }),
       operation,
     };
     const timeZone = this.timeZone();
@@ -863,6 +871,7 @@ export class RoutineRequestService {
           botId: payload.botId,
           threadId: payload.threadId,
           action: "create",
+          requestedBy: payload.requestedBy,
           fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
           fingerprint,
         }).id;

@@ -41,7 +41,7 @@ const receiptSchema = z.object({
   root: z.string().optional(),
   kind: z.enum(["ask", "delegation"]).optional(), deliver: z.enum(["queued", "now"]).optional(),
   state: z.enum(["held", "ready", "approval", "dispatching", "running", "steered", "finishing", "done", "failed", "dropped", "refused", "deferred"]).optional(),
-  source: z.object({ botId: z.string(), threadId: z.string(), turnId: z.string() }).optional(),
+  source: z.object({ botId: z.string(), threadId: z.string(), turnId: z.string(), turnLineId: z.string().optional() }).optional(),
   target: z.object({ botId: z.string(), threadId: z.string().optional(), turnId: z.string().optional() }).optional(),
   seq: z.number().finite().optional(), fallback: z.string().optional(),
   publish: z.array(z.object({ threadId: z.string(), mailKey: z.string(), rowId: z.string().optional(), row: z.custom<NonNullable<DelegationReceipt["publish"]>[number]["row"]>((row) => !!row && typeof row === "object" && (row as { role?: string }).role === "bot").optional() })).optional(),

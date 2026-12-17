@@ -73,45 +73,70 @@ describe("steerUntilTaken", () => {
 });
 
 describe("NoteSteerer", () => {
-  it.each([
+  const EVENTS = [
     "DONE Review branch=local sha=abcd dirty=no", "FAIL Review branch=local sha=abcd dirty=no",
     "BLOCKED Review branch=local sha=abcd dirty=no", "FINISHED: command ended without a report.",
     "EXITED: pane shell ended with code 1", "WAITING: this worker is stuck on an on-screen prompt",
     "PERMISSION: Review the request in the worker.", "STALLED: no screen change for 2 min and no report.",
     "Turn ended",
-  ])("delivers one event after a busy turn even when another note arrives (%s)", async event => {
+  ];
+
+  /** One worker event and one later update reach a busy bot, with the real wake behind them. */
+  async function eventWhileBusy(event: string, canSteer: boolean) {
+    const { bot, store, state, steer, arrive, nextPrefix, note } = harness({
+      wake: () => scheduler.noteArrived(bot.id, bot.threadId),
+    });
+    state.canSteer = canSteer;
+    const woken: string[][] = [];
+    const scheduler = new PaneWakeScheduler({
+      enabled: () => true, busy: () => state.busy,
+      hasNotes: () => paneNoteWaiting(store, bot.id, bot.threadId),
+      wake() {
+        woken.push(nextPrefix());
+        store.markPaneNotesDelivered(bot.id, bot.threadId, store.activePath(bot.threadId).at(-1)!.id);
+      },
+    });
+    store.appendMessage(bot.threadId, { role: "bot", kind: "note", workerSessionId: "abc00001-pane",
+      text: "[pane abc00001] " + event, workerPermission: event.startsWith("PERMISSION:") ? "open" : undefined,
+      queuedReport: event === "Turn ended" ? { sentAt: Date.now(), turnEnded: true } : undefined });
+    await arrive("abc00001-pane");
+    const inTurn = steer.mock.calls.map(([text]) => text);
+    note("[pane abc00002] Another update");
+    await arrive("abc00002-pane");
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(woken).toEqual([]);
+    state.busy = false;
+    state.live = undefined;
+    for (let turn = 0; turn < 2; turn++) {
+      scheduler.settled();
+      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    }
+    return { inTurn, steered: steer.mock.calls.map(([text]) => text), woken, left: nextPrefix() };
+  }
+
+  it.each(EVENTS)("gives a busy bot the event in the turn it is running, and never again (%s)", async event => {
     vi.useFakeTimers();
     try {
-      const { bot, store, state, steer, arrive, nextPrefix, note } = harness({
-        wake: () => scheduler.noteArrived(bot.id, bot.threadId),
-      });
-      const delivered: string[][] = [];
-      const scheduler = new PaneWakeScheduler({
-        enabled: () => true, busy: () => state.busy,
-        hasNotes: () => paneNoteWaiting(store, bot.id, bot.threadId),
-        wake() {
-          delivered.push(nextPrefix());
-          store.markPaneNotesDelivered(bot.id, bot.threadId, store.activePath(bot.threadId).at(-1)!.id);
-        },
-      });
-      store.appendMessage(bot.threadId, { role: "bot", kind: "note", workerSessionId: "abc00001-pane",
-        text: "[pane abc00001] " + event, workerPermission: event.startsWith("PERMISSION:") ? "open" : undefined,
-        queuedReport: event === "Turn ended" ? { sentAt: Date.now(), turnEnded: true } : undefined });
-      await arrive("abc00001-pane");
-      note("[pane abc00002] Another update");
-      await arrive("abc00002-pane");
-      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-      expect.soft(steer).not.toHaveBeenCalled();
-      expect(delivered).toEqual([]);
-      state.busy = false;
-      state.live = undefined;
-      scheduler.settled();
-      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-      scheduler.settled();
-      await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
-      expect(delivered).toHaveLength(1);
-      expect(delivered.flat().filter(line => line.includes(event))).toHaveLength(1);
-      expect(nextPrefix()).toEqual([]);
+      const { inTurn, steered, woken, left } = await eventWhileBusy(event, true);
+      expect(inTurn).toHaveLength(1);
+      expect(inTurn[0]).toContain(event);
+      expect(steered.filter(text => text.includes(event))).toHaveLength(1);
+      expect(steered.filter(text => text.includes("Another update"))).toHaveLength(1);
+      expect(woken).toEqual([]);
+      expect(left).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(EVENTS)("wakes a bot once after its turn when its AI cannot take the event in it (%s)", async event => {
+    vi.useFakeTimers();
+    try {
+      const { steered, woken, left } = await eventWhileBusy(event, false);
+      expect(steered).toEqual([]);
+      expect(woken).toHaveLength(1);
+      expect(woken.flat().filter(line => line.includes(event))).toHaveLength(1);
+      expect(left).toEqual([]);
     } finally {
       vi.useRealTimers();
     }

@@ -1,5 +1,5 @@
 import { useState, type ReactNode, type RefObject } from "react";
-import { Check, Copy, Monitor, Plus, Smartphone } from "lucide-react";
+import { Check, Copy, Plus } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
@@ -10,17 +10,13 @@ import { Fold } from "./Fold";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 
 /** The page's first card: a drawing, one line on what to do next, and the switch that lets the other devices in. */
-export function ReachCard({ line, name, sub, control, children }: { line: string | null; name: string; sub: ReactNode; control: ReactNode; children: ReactNode }) {
+export function ReachCard({ picture, line, name, sub, control, children }: { picture: ReactNode; line: string | null; name: string; sub: ReactNode; control: ReactNode; children: ReactNode }) {
   const { t } = useI18n();
   return (
     <section data-reach="" className="min-w-0 [&>.usage-group]:mt-0!">
       <DevicesGroup label={t("settings.devices.addTitle")}>
         <div className="flex flex-col items-center px-4 py-3 text-center text-balance">
-          <div aria-hidden="true" className="flex items-center gap-2.5 text-ink">
-            <Monitor size={40} strokeWidth={1.5} />
-            <span className="flex gap-1">{[0, 1, 2].map((dot) => <span key={dot} className="size-1 rounded-full bg-ink-secondary" />)}</span>
-            <Smartphone size={34} strokeWidth={1.5} />
-          </div>
+          {picture}
           <h3 className="mt-2 text-[15px] font-semibold leading-5 text-ink">{t("settings.devices.addTitle")}</h3>
           <Fold open={line !== null} keep><p data-reach-line="" className="pt-0.5 text-[13px] leading-5 text-ink-secondary">{line}</p></Fold>
         </div>
@@ -54,7 +50,7 @@ export function AddDevice({ row, qr, ready, settled, email, site, copy, copied }
   const [open, setOpen] = useState(false);
   const steps = [t("settings.devices.stepScan"), email ? t("settings.devices.stepSignIn", { account: email }) : t("settings.devices.stepSignInSame")];
   return (
-    <div ref={row} data-add-device="" className="scroll-mb-3 border-t border-hairline/70">
+    <div ref={row} data-add-device="" className="border-hairline/70 not-first:scroll-mb-3 not-first:border-t">
       <DeviceRow icon={<Plus className={ROW_ICON} />} name={t("settings.devices.add")}
         control={(settled || !ready) && <button type="button" disabled={!qr} aria-expanded={open} aria-controls="devices-add" onClick={() => setOpen(!open)} className={ROW_BUTTON}>
           {t(open ? "settings.devices.hideCode" : "settings.devices.showCode")}

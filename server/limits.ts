@@ -52,6 +52,7 @@ export const KEPT_LIMITS: Limits = {
     "room name must be at most": BODY,
     "section must be at most": BODY,
   },
+  "server/history-scan.ts": { MAX_LINE: "Crash: a transcript without line breaks could exhaust memory while assembling a single record." },
   "server/import-memory-pin.ts": { MAX_PINS: STATE },
   "server/index.ts": {
     MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard; a peer turn cannot ask or delegate another hop.",
@@ -148,7 +149,7 @@ export const PROMPT_WORDING: Limits = {
     "next useful action, at most 300 characters": TOKENS,
     "Current blockers, at most 10": TOKENS,
     "At most 300 characters.": TOKENS,
-    "working folder, at most 20": TOKENS,
+    "this task created, at most 20": TOKENS,
     "file path, at most 500 characters": TOKENS,
     "few words, at most 80 characters": TOKENS,
     "points to, at most 80 characters": TOKENS,

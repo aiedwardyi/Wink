@@ -294,6 +294,7 @@ export interface Task {
   threadId: string;
   title: string;
   createdAt: number;
+  lastMessageAt?: number | null;
   /** what this task has spent, banked once per settled turn */
   usage?: TaskUsage;
   /** folder this task's turns run in, pinned on its first turn; null =
@@ -661,6 +662,7 @@ type MemoryTarget = { line: string } | { cleanup: true };
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
   draftId: string;
+  onStorageFailure?: () => void;
   text: string;
 }
 

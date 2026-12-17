@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { CREDENTIAL_TARGETS, credentialIsConfigured, customCredentialId, customCredentialTarget, isCredentialTargetId, isOpenCredentialRequest, parseCustomService, type CredentialId, type CredentialTargetId } from "../shared/credential-request.ts";
 import { EXTENDED_REACTIONS } from "../shared/reactions.ts";
+import { roomWords } from "../shared/room-routing.ts";
 import type { AskReply } from "./ask-bot.ts";
 import type { watchAskHold } from "./ask-hold.ts";
 import { askUserRequestSchema, postAskUser } from "./ask-user.ts";
@@ -32,6 +33,7 @@ import type { KeepGoing } from "./keep-going.ts";
 import { callApi, callApiRequestSchema, recordKeyUse } from "./key-broker.ts";
 import { buildNotification, type Notification } from "./notify.ts";
 import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
+import { typedByHost } from "./replies.ts";
 import type { RoomFile } from "./rooms/db.ts";
 import type { RoutineRequestService } from "./routine-requests.ts";
 import type { RoutineManager, RoutineRun } from "./routines.ts";
@@ -51,8 +53,10 @@ type InternalRouteDeps = {
   MAX_COMMS_DEPTH: number;
   MAX_WORKSPACE_BOTS: number;
   computerControl: ComputerControl;
-  askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean }) => Promise<AskReply>;
+  askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean }) => Promise<AskReply>;
   runDelegatedTurn?: Parameters<typeof drainDelegations>[3];
+  /** Whether the turn running there may search the owner's chats. A job it hands another bot can do the same. */
+  ownerSearch?: (botId: string, threadId: string) => boolean;
   resolveCommsCaller?: (header: string | string[] | undefined) => { botId: string; threadId: string } | undefined;
   checkedMemberIds: (value: unknown) => { ok: true; memberIds: string[] } | { ok: false; error: string };
   checkedGroupResponder: (value: unknown, memberIds: string[]) => GroupDefaultResponder | null;
@@ -150,6 +154,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
     routineProposalPersistence,
     maybeResumeConnectors,
   } = deps;
+  const connectedApps = (owner: NonNullable<ReturnType<typeof connectorThread>>) => composio.configured(cfg) && owner.bot.composio !== false;
   const hinted = new Map<string, string>();
   const planHint = async (botId: string, threadId: string, plan: ReadonlyArray<{ status: string }>) => {
     const turn = turnRegistry.current(threadId, botId);
@@ -200,11 +205,13 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const current = taskPacketForWrite(body.fromThreadId);
       if (!current) return json(res, 409, { error: "task record is not ready" });
       const taskCwd = task?.cwd ?? groupTask?.pinnedCwd;
-      if (body.artifacts?.length && !taskCwd) {
+      // Auto already reads and writes any file here, so its record can name one.
+      const anywhere = bot.autoApprove === true;
+      if (body.artifacts?.length && !taskCwd && !anywhere) {
         return json(res, 400, { error: "this task has no working folder for artifacts" });
       }
       const folder = taskCwd ?? "";
-      const { kept: artifacts, dropped } = groundTaskArtifacts(body.artifacts ?? [], folder);
+      const { kept: artifacts, dropped } = groundTaskArtifacts(body.artifacts ?? [], folder, anywhere);
 
       const next = structuredClone(current);
       // Dropping the anchor is how the bot claims a field: a later instruction
@@ -262,7 +269,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       const hint = saved && body.plan ? await planHint(bot.id, body.fromThreadId, body.plan) : "";
       return saved
-        ? json(res, 200, { ok: true, updatedAt: saved.updatedAt, nextAction: saved.nextAction, automaticWakesPaused: bot.paneWakePaused === true, notice: [taskStateNotice(clipped, dropped, folder), asks?.note, board?.notice, deps.boardCalls?.ownStuck(bot.id, body.fromThreadId), hint].filter(Boolean).join(" ") })
+        ? json(res, 200, { ok: true, updatedAt: saved.updatedAt, nextAction: saved.nextAction, automaticWakesPaused: bot.paneWakePaused === true, notice: [taskStateNotice(clipped, dropped, folder, anywhere), asks?.note, board?.notice, deps.boardCalls?.ownStuck(bot.id, body.fromThreadId), hint].filter(Boolean).join(" ") })
         : json(res, 409, { error: "task record could not be saved" });
     },
     agents: async (res: ServerResponse, url: URL) => {
@@ -378,7 +385,21 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!connectorThread(from.id, fromThreadId)) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
-      if (!snapshot || !turnRegistry.get(snapshot.turnId)) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
+      const active = snapshot && turnRegistry.get(snapshot.turnId);
+      if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
+      // Capture the sender's access before a possible approval outlives this turn.
+      const ownerChats = !reader && deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined;
+      const instruction = active.turnLineId;
+      const room = instruction && !reader ? store.groupByThread(fromThreadId) : undefined;
+      let turnLineId: string | undefined;
+      if (instruction && room && !room.dm && !room.hosted && room.memberIds.includes(toBotId)) {
+        const line = store.row(fromThreadId, instruction);
+        const members = room.memberIds.flatMap(id => store.bot(id) ?? []);
+        const words = line && typedByHost(line) && line.text && roomWords(line.text, members);
+        if (words && words === roomWords(message, members)) turnLineId = instruction;
+      }
+      const answer = turnLineId && store.groupAnswer(fromThreadId, turnLineId, toBotId);
+      if (answer) return json(res, 200, { botName: target.name, text: answer.text, replied: true, shown: true });
       // Depth stops recursion, the root budget breadth. The claim happens before the
       // approval card so a turn cannot open unbounded cards either.
       const taskId = newId();
@@ -400,7 +421,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           release(reservation);
           return json(res, 200, { busy: true });
         }
-        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, id: taskId, reservation });
+        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined, ownerChats }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, turnLineId, id: taskId, reservation });
         if (!queued.id) return refuse(200, "no such bot");
         if (deps.runDelegatedTurn) drainWaitingOn(commsBus, approvalBus, deps.runDelegatedTurn);
         return json(res, 200, { botName: currentTarget.name, taskId: queued.id, shown: false, text: `@${currentTarget.name} is working on it. Task id: ${queued.id}. Collect the reply with wait_delegation; do not ask again.` });
@@ -442,7 +463,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const channel = getOrCreateChannel(store, currentFrom, currentTarget);
       const sourceChipId = mirrorExchange(commsBus, currentFrom, currentTarget, message, channel, fromThreadId);
       const prefixed = peerMessagePrompt(currentFrom, message, "ask");
-      acceptPeerTask(currentFrom, currentTarget, fromThreadId, "ask", "dispatching", taskId, snapshot.rootId ?? undefined, snapshot.turnId);
+      acceptPeerTask(currentFrom, currentTarget, fromThreadId, "ask", "dispatching", taskId, snapshot.rootId ?? undefined, { turnId: snapshot.turnId, turnLineId });
       const reply = await askBotAndWait(toBotId, prefixed, depth, fromBotId, {
         sender: currentFrom,
         channel,
@@ -451,6 +472,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         taskId,
         commsRoot: snapshot.rootId,
         reservation,
+        ownerChats,
         ...(reader ? { reader: true } : {}),
       });
       // the peer's real reply reaches the channel and this thread when its turn ends
@@ -721,7 +743,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const queued = queueDelegation(
         commsBus,
         from,
-        { toBotId, message, reason, depth, root: snapshot.rootId ?? undefined },
+        { toBotId, message, reason, depth, root: snapshot.rootId ?? undefined, ownerChats: deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined },
         MAX_COMMS_DEPTH,
         fromThreadId,
         { turnId: snapshot.turnId, reservation: credit.reservation },
@@ -927,6 +949,14 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
     },
     connectorMcp: async (req: IncomingMessage, res: ServerResponse) => {
       const body = await readBody(req);
+      // The key is workspace-wide. A bot's own token only counts for a bot that has connected apps on.
+      const caller = deps.resolveCommsCaller?.(req.headers.authorization);
+      if (caller) {
+        const owner = connectorThread(caller.botId, caller.threadId);
+        if (!owner) return json(res, 403, { error: "conversation does not belong to this bot" });
+        if (deps.readOnlyTurn(caller.botId, caller.threadId)) return json(res, 403, { error: readOnlyRefusal("connected apps") });
+        if (!connectedApps(owner)) return json(res, 409, { error: "connected apps are not enabled for this bot" });
+      }
       const upstream = await composio.relayMcp(
         cfg,
         body,
@@ -946,6 +976,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const botId = url.searchParams.get("botId") ?? "";
       const bot = store.bot(botId);
       if (!bot) return json(res, 404, { error: "no such bot" });
+      const source = deps.resolveCommsCaller?.(req.headers.authorization);
+      if (source && source.botId !== botId) return json(res, 403, { error: "this computer belongs to another bot" });
       if (method === "GET") {
         const snapshot = computerControl.snapshot(botId);
         return json(res, 200, { held: snapshot.held, helpOpen: snapshot.helpReason !== null });
@@ -976,10 +1008,10 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         ? [...new Set<string>(body.slugs.map((slug: unknown) => String(slug).toLowerCase()).filter((slug: string) => CONNECTOR_SLUG.test(slug)))]
         : [];
       const owner = connectorThread(botId, threadId);
-      if (!owner) return json(res, 403, { error: "conversation does not belong to this bot" });
+      if (!owner || tokenMismatch(deps.resolveCommsCaller?.(req.headers.authorization), botId, threadId)) return json(res, 403, { error: "conversation does not belong to this bot" });
       if (!/^[\w-]{8,100}$/.test(resumeKey)) return json(res, 400, { error: "invalid resume key" });
       if (!slugs.length || slugs.length > 12) return json(res, 400, { error: "one to twelve valid apps are required" });
-      if (!composio.configured(cfg) || owner.bot.composio === false) {
+      if (!connectedApps(owner)) {
         return json(res, 409, { error: "connected apps are not enabled for this bot" });
       }
       const connectionState: Record<string, { connected?: boolean }> = await composio.connectionStatus(cfg, slugs).catch(() => ({}));

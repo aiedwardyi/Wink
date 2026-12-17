@@ -52,7 +52,7 @@ partial class PickerTest {
     static readonly int pid = Process.GetCurrentProcess().Id;
     static Point location;
     static bool excluded, fronted;
-    static int width;
+    static IntPtr ownWindow;
 
     static void Check(bool ok, string message) {
         if (!ok) throw new Exception(message);
@@ -97,11 +97,6 @@ partial class PickerTest {
         return found;
     }
 
-    static bool Below(IntPtr window, IntPtr other) {
-        while (other != IntPtr.Zero && other != window) other = GetWindow(other, 2);
-        return other != IntPtr.Zero;
-    }
-
     static void Until(Func<bool> done, string message) {
         var clock = Stopwatch.StartNew();
         while (!done()) {
@@ -123,10 +118,9 @@ partial class PickerTest {
             Check(gesture.Handle(up, 10, 20, alt, false, 0) == Decision.Pass, "Stray release");
         }
         foreach (var type in new[] { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "own" }) {
-            bool shell = type == "own" || global::Trigger.Shell(type.ToCharArray(), type.Length);
-            Check(shell && gesture.Handle(down, 10, 20, alt, shell, 0) == Decision.Hold, type);
-            Check(gesture.Handle(up, 10, 20, alt, false, 0) == Decision.Replay, "Own menu");
-            gesture.Handle(down, 10, 20, alt, shell, 0);
+            Check(gesture.Handle(down, 10, 20, alt, false, 0) == Decision.Hold, type);
+            Check(gesture.Handle(up, 10, 20, alt, false, 0) == Decision.Click, type);
+            gesture.Handle(down, 10, 20, alt, true, 0);
             Check(gesture.Handle(move, 50, 60, alt, false, 0) == Decision.Begin, type);
             Check(gesture.Handle(up, 50, 60, 0, false, 0) == Decision.Area, "Mark over shell");
         }
@@ -180,9 +174,10 @@ partial class PickerTest {
 
     public static void Trigger() {
         VerifyDesktop();
-        if (marking) { global::Trigger.Mark(location.X, location.Y); return; }
+        Connect();
+        if (marking || holding || broken) { global::Trigger.Mark(location.X, location.Y, !marking); return; }
         if (excluded) {
-            Check(global::Trigger.Excluded(location.X, location.Y), "Target should be excluded");
+            Check(global::Trigger.IsCard(ownWindow), "Target should be excluded");
             global::Trigger.Line("excluded");
             return;
         }
@@ -203,8 +198,16 @@ partial class PickerTest {
             } finally { Marshal.FreeHGlobal(data); }
             return;
         }
-        Check(!global::Trigger.Excluded(location.X, location.Y), "Missing target");
-        if (fronted) Until(() => global::Trigger.Card != IntPtr.Zero, "No box before the click");
+        Check(!(ownWindow == IntPtr.Zero ? global::Trigger.Excluded(location.X, location.Y) : global::Trigger.IsCard(ownWindow)), "Missing target");
+        if (ownWindow != IntPtr.Zero) {
+            PointAsk.Start(ownWindow, location.X, location.Y);
+            var shake = new Drag();
+            shake.Move(location.X + 6, location.Y + 6);
+            shake.Start(location.X, location.Y, ownWindow, 0, "");
+            Until(() => shake.Handle != IntPtr.Zero, "No small mark");
+            shake.Finish(true);
+        }
+        if (fronted) Until(() => global::Trigger.Focused != IntPtr.Zero, "No box before the click");
         long released = Stopwatch.GetTimestamp();
         global::Trigger.Click(location.X, location.Y);
         global::Trigger.Line(released.ToString());
@@ -212,18 +215,22 @@ partial class PickerTest {
 
     class Picker : IDisposable {
         readonly AnonymousPipeServerStream input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable);
+        readonly AnonymousPipeServerStream answers = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
         public readonly AnonymousPipeServerStream output = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
         public readonly Process process;
 
-        public Picker(Point? point, bool trace = false, string accent = "#0e82f7", bool exclude = false, bool mark = false, Form card = null) {
+        public Picker(Point? point, bool trace = false, string accent = "#0e82f7", bool exclude = false, bool mark = false, Form card = null, string mode = "trigger") {
             string file = point.HasValue ? executable : Path.Combine(directory, "point-ask.exe");
             string args = pid.ToString();
-            if (point.HasValue) args += " " + desktop + (exclude ? " exclude " : mark ? " mark " : card != null ? " front " : " trigger ") + point.Value.X + " " + point.Value.Y;
+            if (point.HasValue) args += " " + desktop + (exclude ? " exclude " : mark ? " mark " : card != null ? " front " : " " + mode + " ") + point.Value.X + " " + point.Value.Y;
+            if (ownWindow != IntPtr.Zero) args += " " + ownWindow;
             process = Start(file, args, new Startup {
                 flags = 0x101, input = input.ClientSafePipeHandle.DangerousGetHandle(),
-                output = output.ClientSafePipeHandle.DangerousGetHandle()
+                output = output.ClientSafePipeHandle.DangerousGetHandle(),
+                error = answers.ClientSafePipeHandle.DangerousGetHandle()
             });
             input.DisposeLocalCopyOfClientHandle();
+            answers.DisposeLocalCopyOfClientHandle();
             output.DisposeLocalCopyOfClientHandle();
             try {
                 Write(new { accent, untitled = "Untitled window" });
@@ -245,6 +252,16 @@ partial class PickerTest {
             var bytes = Encoding.UTF8.GetBytes(json.Serialize(value) + "\n");
             input.Write(bytes, 0, bytes.Length);
             input.Flush();
+        }
+
+        public void Return() {
+            Write(new { type = "return" });
+            Answer(1, "No answer to a closed question");
+        }
+
+        public void Answer(int expected, string message) {
+            var answer = Task.Run(() => answers.ReadByte());
+            Check(answer.Wait(5000) && answer.Result == expected, message);
         }
 
         public string Line(string expected) {
@@ -269,6 +286,7 @@ partial class PickerTest {
             input.Dispose();
             if (!process.WaitForExit(1000)) { process.Kill(); process.WaitForExit(); }
             process.Dispose();
+            answers.Dispose();
             output.Dispose();
         }
     }
@@ -292,6 +310,20 @@ partial class PickerTest {
         armed = new EventWaitHandle(false, EventResetMode.ManualReset, desktop + "Arm");
         requested = new EventWaitHandle(false, EventResetMode.ManualReset, desktop + "Request");
         release = new EventWaitHandle(false, EventResetMode.ManualReset, desktop + "Release");
+        key = new Mutex(false, desktop + "Key");
+        taken = new EventWaitHandle(false, EventResetMode.AutoReset, desktop + "Taken");
+    }
+
+    static void CheckReturned(Point point) {
+        foreach (string mode in new[] { "hold", "trigger", "broken" }) {
+            using (var picker = new Picker(point, mode: mode))
+            using (var left = new MemoryStream()) {
+                picker.Line("gesture");
+                if (mode != "broken") picker.Disconnect();
+                Check(Task.Run(() => picker.output.CopyTo(left)).Wait(5000), "Still running: " + mode);
+                Check(Encoding.ASCII.GetString(left.ToArray()).Contains(mode == "trigger" ? "mouse 24" : "mouse 8"), "Press lost: " + mode);
+            }
+        }
     }
 
     static Bitmap Pick(Rectangle target, string name, string text, bool trace = false, string accent = "#0e82f7",
@@ -304,7 +336,6 @@ partial class PickerTest {
         }
         using (var picker = new Picker(point, trace, accent, card: early ? card : null)) {
             string line;
-            Rectangle initial = Rectangle.Empty;
             try {
                 long start = long.Parse(picker.Line("release"));
                 line = picker.Line("click");
@@ -315,21 +346,7 @@ partial class PickerTest {
                 if (trace) Console.WriteLine(line);
                 var spot = json.Deserialize<Selection>(line);
                 Check(spot.type == "spot" && spot.spot == point && spot.rect.Contains(point), "Wrong location " + line);
-                bool fallback = spot.rect.Width < target.Width / 2 && spot.rect.Height <= spot.rect.Width;
-                if (slow) {
-                    Check(fallback && requested.WaitOne(4000), "Missing fallback while blocked " + line);
-                    if (times == null) {
-                        Until(() => {
-                            var first = Window(picker.process, r => r.Contains(spot.rect));
-                            if (first == IntPtr.Zero) return false;
-                            initial = Bounds(first);
-                            return true;
-                        }, "No temporary outline");
-                    }
-                } else if (!fallback) {
-                    Check(target.Contains(spot.rect) && spot.rect.Width >= target.Width - 6 &&
-                        spot.rect.Height >= target.Height - 6, "Wrong selection " + line);
-                }
+                if (slow) Check(requested.WaitOne(4000), "Missing lookup while blocked");
             } finally {
                 armed.Reset();
                 release.Set();
@@ -339,31 +356,17 @@ partial class PickerTest {
             var photo = json.Deserialize<Picture>(line);
             Check(photo.type == "picture" && photo.text == text && photo.name == name, "Wrong text " + line);
             var reader = new BinaryReader(picker.output);
+            Check(photo.bytes.Length == 1, "A click sent " + photo.bytes.Length + " pictures");
             var bytes = reader.ReadBytes(photo.bytes[0]);
-            for (int i = 1; i < photo.bytes.Length; i++)
-                using (var context = Decode(reader.ReadBytes(photo.bytes[i])))
-                    Check(context.Width <= 1280 && context.Height <= 1280, "Context too large");
-            IntPtr layer = IntPtr.Zero;
-            Until(() => {
-                layer = Window(picker.process, r => r != initial && r.Contains(target) && r.Width < target.Width + 500 &&
-                    r.Height < target.Height + 240);
-                return layer != IntPtr.Zero;
-            }, "Missing highlight for " + target);
-            Check((GetWindowLong(layer, -20) & 0x80020) == 0x80020, "Highlight intercepts clicks");
-            if (card != null) {
-                if (!early) {
-                    Check(!Below(layer, card.Handle), "Highlight was never over the box");
-                    picker.Front(card);
-                }
-                Until(() => Below(layer, card.Handle), "Highlight covers the box shown " + (early ? "before" : "after") + " it");
-                Check((GetWindowLong(layer, -20) & 8) != 0, "Highlight fell behind other windows");
-            }
-            picker.Write(new { type = "clear" });
+            Check(Window(picker.process, r => true) == IntPtr.Zero, "Plain click drew a layer");
+            if (card != null && !early) picker.Front(card);
+            // The end of the pipe alone must not repeat a click that got its box.
+            if (!early) picker.Write(new { type = "clear" });
             picker.Disconnect();
             picker.Exit();
             using (var stream = new MemoryStream(bytes))
             using (var image = new Bitmap(stream)) {
-                Check(image.Width <= 1920 && image.Height <= 1920, "Oversize image");
+                Check(image.Width <= 2560 && image.Height <= 2560, "Oversize image");
                 return new Bitmap(image);
             }
         }
@@ -380,7 +383,6 @@ partial class PickerTest {
                 Until(() => Window(fixture, r => r.Location == origin) != IntPtr.Zero, "No fixture");
                 VerifyDesktop();
                 var window = Window(fixture, r => r.Location == origin);
-                width = Bounds(window).Width;
                 if (kind == "wpf") {
                     double dpi = GetDpiForWindow(window) / 96.0;
                     Pick(new Rectangle(origin.X + (int)(60 * dpi), origin.Y + (int)(70 * dpi), (int)(230 * dpi), (int)(56 * dpi)), "Review", "Review").Dispose();
@@ -388,9 +390,8 @@ partial class PickerTest {
                 }
                 if (kind == "framed") {
                     using (var image = Pick(Bounds(FindWindowEx(window, IntPtr.Zero, null, "Save")), "Save", "Save")) {
-                        Check(image.Width < width, "Invisible border in picture");
-                        foreach (int x in new[] { 1, image.Width - 2 })
-                            Check(image.GetPixel(x, image.Height / 2).GetBrightness() > 0.5, "Dark edge in picture at " + x);
+                        Check(image.Width < Bounds(window).Width && image.Width > 400, "Not the window without its invisible border");
+                        Check(image.GetPixel(image.Width / 2, image.Height - 20).ToArgb() == Color.Coral.ToArgb(), "Not the screen at the click");
                     }
                     return;
                 }
@@ -415,8 +416,8 @@ partial class PickerTest {
                         Pick(new Rectangle(origin.X + 60, origin.Y + 70, 200, 40), "Operating profit", "Operating profit", card: card, early: early).Dispose();
                 }
                 using (var image = Pick(new Rectangle(origin.X + 60, origin.Y + 70, 200, 40), "Operating profit", "Operating profit", true)) {
-                    Check(image.Width == Math.Min(width, 1920) && image.GetPixel(500, 120).G > 200,
-                        "Cover in picture or wrong size");
+                    Check(image.Size == new Size(2048, 420) && image.GetPixel(500, 120).G > 200, "Cover in picture or not the whole window");
+                    Check(image.GetPixel(60, 90).B > 200, "Missing item");
                     var ring = Ring(image, window, 160, 90);
                     var mark = image.GetPixel(ring.X, ring.Y);
                     Check(mark.B > 215 && mark.R < 90, "Missing spot");
@@ -511,19 +512,31 @@ partial class PickerTest {
 
     static void Run() {
         VerifyDesktop();
+        Connect();
         Gestures();
         PictureTests();
         json = new JavaScriptSerializer();
+        // Windows hides the first window of a process that was started hidden.
+        using (var first = new Form()) first.Show();
         using (var own = new Form { StartPosition = FormStartPosition.Manual, Location = Screen.PrimaryScreen.Bounds.Location }) {
             own.Show();
+            Check(IsWindowVisible(own.Handle), "No window to point at");
             CheckArea(new Point(own.Left + 30, own.Top + 60));
+            CheckEscape(new Point(own.Left + 30, own.Top + 60));
+            CheckReturned(new Point(own.Left + 30, own.Top + 60));
+            CheckNext(new Point(own.Left + 30, own.Top + 60));
+            own.Controls.Add(new Button { Text = "Private", Bounds = new Rectangle(0, 0, 150, 60) });
+            ownWindow = own.Handle;
+            Pick(Bounds(own.Controls[0].Handle), "", "", card: own).Dispose();
             using (var picker = new Picker(new Point(own.Left + 30, own.Top + 60), exclude: true)) {
-                Check(picker.Line("exclusion") == "excluded", "Main window intercepted");
+                Check(picker.Line("exclusion") == "excluded", "Question box intercepted");
                 picker.Disconnect();
                 picker.Exit();
             }
         }
+        ownWindow = IntPtr.Zero;
         using (var picker = new Picker(null)) {
+            picker.Return();
             foreach (ProcessModule module in picker.process.Modules) {
                 string name = module.ModuleName;
                 Check(!name.StartsWith("System.Drawing.", StringComparison.OrdinalIgnoreCase) &&
@@ -546,7 +559,6 @@ partial class PickerTest {
                 picker.Exit();
             }
         }
-        Connect();
         var displays = Screen.AllScreens;
         Exercise("form", new Point(displays[0].Bounds.Left + 20, displays[0].Bounds.Top + 30));
         if (browser != null) {
@@ -561,10 +573,13 @@ partial class PickerTest {
     [STAThread]
     static int Main(string[] args) {
         try {
-            if (args.Length == 5) {
+            if (args.Length >= 5) {
+                if (args.Length == 6) ownWindow = new IntPtr(long.Parse(args[5]));
                 excluded = args[2] == "exclude";
                 fronted = args[2] == "front";
                 marking = args[2] == "mark";
+                holding = args[2] == "hold";
+                broken = args[2] == "broken";
                 desktop = args[1];
                 VerifyDesktop();
                 location = new Point(int.Parse(args[3]), int.Parse(args[4]));

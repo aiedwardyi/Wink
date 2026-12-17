@@ -103,7 +103,8 @@ function rig(target: "bot" | "group") {
         (deps.turnSummary as ReturnType<typeof turnReply.turnSummaries>).note("thread-1", `turn-${turn}`, full.id, Boolean(message.summarized));
       }
     },
-    settle() {
+    settle(interrupted = false) {
+      deps.verifyDisposition = { interrupted };
       compile([summaries, decision, target === "bot" ? botUnread : groupUnread].filter(Boolean).map((node) => node!.getText(parsed)).join("\n"), deps);
     },
     fail() {
@@ -145,6 +146,19 @@ describe.each(["bot", "group"] as const)("%s turn unread", (target) => {
     r.fail();
     r.settle();
     expect(r.state.unread).toBe(true);
+  });
+
+  it("keeps a stopped reply quiet without clearing an earlier unread dot", () => {
+    const r = rig(target);
+    for (const unread of [false, true]) {
+      r.state.unread = unread;
+      r.start();
+      r.append({ role: "bot", kind: "text", text: "Checking." });
+      r.append({ role: "bot", kind: "text", text: "Partial", stopped: true });
+      r.settle(true);
+      expect(r.state.unread).toBe(unread);
+      if (target === "group") expect(r.state.busyBotId).toBeNull();
+    }
   });
 
   it("preserves unread after an empty turn and a tool-only turn", () => {
@@ -242,17 +256,17 @@ describe.each(["bot", "group"] as const)("%s turn unread", (target) => {
   });
 });
 
-it("marks a final screen unread after its asynchronous persistence", () => {
+it.each([false, true])("checks interruption before marking a final screen unread (stopped %s)", (interrupted) => {
   const r = rig("bot");
   r.start();
-  r.settle();
+  r.settle(interrupted);
   expect(r.state.unread).toBe(false);
   r.screen();
-  expect(r.state.unread).toBe(true);
+  expect(r.state.unread).toBe(!interrupted);
 });
 
 describe("group unread fallbacks", () => {
-  it.each(["interrupt", "fallback"] as const)("keeps a quiet %s read and a visible reply unread", (finish) => {
+  it.each(["interrupt", "fallback"] as const)("marks only a completed reply unread during %s", (finish) => {
     const r = rig("group");
     r.start(finish === "interrupt");
     r.append({ role: "bot", kind: "activity", tool: { name: "Read", ok: true } });
@@ -262,6 +276,6 @@ describe("group unread fallbacks", () => {
     r.start(finish === "interrupt");
     r.append({ role: "bot", kind: "text", text: "The result is ready." });
     r[finish]();
-    expect(r.state.unread).toBe(true);
+    expect(r.state.unread).toBe(finish !== "interrupt");
   });
 });

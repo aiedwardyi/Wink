@@ -16,7 +16,7 @@ import { engineBadgeText, modelEffortLabel, modelFamilyAccent } from "@/lib/mode
 import { PHONE_QUERY, hapticTick, reducedMotion } from "@/lib/phone-swipe";
 import { useDialTouch } from "@/lib/use-dial-touch";
 import { useI18n } from "@/lib/i18n";
-import { ProviderMark } from "./ProviderIcons";
+import { ProviderMark, brandColor } from "./ProviderIcons";
 import { EngineSetup, EngineSignIn, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
 import { shortcutKeys } from "@/lib/shortcuts";
 import "./ModelDial.css";
@@ -608,7 +608,7 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
           {efforts.length > 0 && <div className="dial-layer dial-spin dial-pointer"><div className="dial-nub" /></div>}
           <div ref={tile} className="dial-tile">
             {rows.map((row, j) => (
-              <div key={row.instance.instanceId} className="dial-logo" data-on={j === lab || undefined} style={{ "--c": accent(row), "--j": j } as CSSProperties}>
+              <div key={row.instance.instanceId} className="dial-logo" data-on={j === lab || undefined} style={{ "--c": brandColor(row.instance.driverKind) ?? accent(row), "--j": j } as CSSProperties}>
                 <ProviderMark driverKind={row.instance.driverKind} size={72} className="dial-mark" />
               </div>
             ))}

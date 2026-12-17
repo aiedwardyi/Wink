@@ -132,6 +132,7 @@ describe("a group's notes chat stays on the PC that took it", { timeout: 300_000
     expect(walk(folder).filter((path) => path.includes(saved.threadId))).toEqual([]);
     expect(await onB()).not.toContain(saved.threadId);
     const notes = await a.api("POST", `/api/bots/${pixel.id}/tasks/${saved.threadId}`);
+    expect(notes.bot.tasks.find((task: any) => task.threadId === mainThread).lastMessageAt).toEqual(expect.any(Number));
     expect(notes.bot.messages.map((row: any) => row.text)).toEqual(["User in Design: SECRET-LINE the launch moves to Friday"]);
   });
 

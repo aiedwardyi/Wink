@@ -37,6 +37,7 @@ let servingAt = 0;
 
 type Statement = { t: number; sql: string; params: string[]; rows?: number; at: string | null; via?: string[]; plan?: string[] };
 type FsRead = { t: number; fs: string; path: string; at: string | null; via: string[] };
+type Mark = { t: number; tick: true } | { t: number; serving: true };
 
 function seed(): void {
   mkdirSync(DATA_DIR, { recursive: true });
@@ -113,13 +114,19 @@ function seed(): void {
   closeMessageDb();
 }
 
-function logged(): Array<Statement | FsRead | { t: number; tick: true }> {
-  // SAFETY: main-sql-spy.ts writes one Statement, fs read or tick per line.
-  return readFileSync(spyLog, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Statement | FsRead | { t: number; tick: true });
+function logged(): Array<Statement | FsRead | Mark> {
+  // SAFETY: main-sql-spy.ts writes one Statement, fs read or mark per line.
+  return readFileSync(spyLog, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Statement | FsRead | Mark);
 }
 
-function statements(): Statement[] {
-  return logged().filter((row): row is Statement => "sql" in row);
+function statements(rows = logged()): Statement[] {
+  return rows.filter((row): row is Statement => "sql" in row);
+}
+
+// Cut by the log's order, not by this process's clock: that one can run ahead of the server's and count the first page's own reads as boot reads.
+function beforeServing(): Statement[] {
+  const rows = logged();
+  return statements(rows.slice(0, rows.findIndex((row) => "serving" in row)));
 }
 
 function plans(rows: Statement[]): Map<string, string[]> {
@@ -245,10 +252,9 @@ beforeAll(async () => {
   child.stderr!.on("data", (chunk) => { stderr += chunk; });
   const end = Date.now() + 90_000;
   for (;;) {
-    const sent = Date.now();
     // the client's own page size: an unpaginated /api/bots reads every chat whole by design
     if ((await harnessFetch(`${base}/api/bots?messages=200`).catch(() => null))?.status === 200) {
-      servingAt = sent;
+      servingAt = logged().find((row) => "serving" in row)!.t;
       break;
     }
     if (child.exitCode !== null || Date.now() > end) throw new Error(`server start: ${stderr.slice(-4000)}`);
@@ -267,11 +273,11 @@ afterAll(async () => {
 
 describe("boot reads of messages.db", () => {
   it("before serving, the main thread reads messages only by key or newest page", () => {
-    expect(scans(statements().filter((row) => row.t < servingAt))).toEqual([]);
+    expect(scans(beforeServing())).toEqual([]);
   });
 
   it("before serving, the main thread walks no chat's tail for pane wakes", () => {
-    const walks = new Set(statements().filter((row) => row.t < servingAt && row.params.includes(teacherThread))
+    const walks = new Set(beforeServing().filter((row) => row.params.includes(teacherThread))
       .map((row) => `main-thread walk of a cold chat before serving: ${row.sql.replace(/\s+/g, " ").trim()} (${[row.at, ...(row.via ?? [])].join(" < ")}). Find the wake in server/boot-reads-worker.ts after paint (ARCH-STARTUP).`));
     expect([...walks]).toEqual([]);
   });
@@ -317,7 +323,7 @@ describe("boot reads of messages.db", () => {
   }, WINDOW_MS + 10_000);
 
   it("reads the first page's cold chat tails and sync change log off the main thread", () => {
-    expect(firstPageReads(logged().filter((row): row is Statement | FsRead => !("tick" in row) && row.t < servingAt + WINDOW_MS))).toEqual([]);
+    expect(firstPageReads(logged().filter((row): row is Statement | FsRead => ("sql" in row || "fs" in row) && row.t < servingAt + WINDOW_MS))).toEqual([]);
   });
 });
 

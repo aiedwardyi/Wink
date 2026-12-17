@@ -80,6 +80,16 @@ describe("groupJobs: finished jobs from the rows a turn posted", () => {
     expect(shape(groupJobs(input(older))).map(([askId, , , state]) => [askId, state])).toEqual([["j3", "cancelled"], ["j1", "failed"]]);
   });
 
+  it("counts a peer answer saved for the group line, leaving unrelated messages out", () => {
+    const comm = { groupId: "pair", withBotId: "pixel", withName: "Pixel", withColor: "blue", peer: "reply" } as const;
+    const rows = [
+      hostSays("m1", 1, "@Pixel check the cover"),
+      botSays("r1", 2, own[0]!, "Looks good", { comm, turnLineId: "m1", turnEnd: true }),
+      botSays("r2", 3, own[0]!, "Unrelated", { comm }),
+    ];
+    expect(shape(groupJobs(input(hostJobLines(rows, "Ada"), host)))).toEqual([["m1", "Pixel", null, "done", "r1"]]);
+  });
+
   it("reads a Stop that kept some words as cancelled; a Stop before any words leaves no job", () => {
     const stopped = [hostSays("m1", 1, "@Pixel check the cover"), botSays("r1", 2, own[0]!, "Checking the co", { turnLineId: "m1", stopped: true })];
     expect(shape(groupJobs(input(hostJobLines(stopped, "Ada"), host)))).toEqual([["m1", "Pixel", null, "cancelled", undefined]]);
@@ -356,7 +366,7 @@ describe("group activity over the frames the server sent", () => {
       setActivity: () => {},
     };
     const deps: Record<string, unknown> = {
-      store, group, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
+      store, group, verifyDisposition: { interrupted: true }, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
       stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", member: undefined,
       summaryBuild: { onSettled() {} },
       groupSpeakers: new Map(), activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false,
@@ -376,6 +386,7 @@ describe("group activity over the frames the server sent", () => {
       stop();
       turnEnds();
     }
+    expect(group).not.toHaveProperty("unread", true);
     return { rows, published: published! };
   };
 

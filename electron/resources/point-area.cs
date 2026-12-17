@@ -169,6 +169,7 @@ static partial class PointAsk {
             canvas.TranslateTransform(-display.X, -display.Y);
             canvas.CompositingMode = CompositingMode.SourceCopy;
             CreateHandle(new CreateParams { Style = Popup, ExStyle = ToolTopmost | 0x08080020 });
+            Trigger.Own(Handle);
         }
 
         void Border(Brush brush, int w, int h, int inset, int thickness) {
@@ -252,6 +253,7 @@ static partial class PointAsk {
                     motion.Start();
                     break;
                 case Trigger.Clear:
+                    Trigger.Cover(Handle, true);
                     closing = true;
                     from = opacity;
                     motion.Restart();
@@ -289,6 +291,9 @@ static partial class PointAsk {
         int fromX, int fromY, uint operation);
 
     static Bitmap Snapshot(Rectangle screen) {
+#if POINT_TEST
+        return PickerTest.TestScreen(screen.Size);
+#else
         var image = new Bitmap(screen.Width, screen.Height, PixelFormat.Format32bppRgb);
         var source = GetDC(IntPtr.Zero);
         try {
@@ -301,6 +306,7 @@ static partial class PointAsk {
         } finally { ReleaseDC(IntPtr.Zero, source); }
         image.Dispose();
         return null;
+#endif
     }
 
     internal static void MarkArea(Drag drag, int x, int y, IntPtr window, uint pid, string settings) {
@@ -313,29 +319,21 @@ static partial class PointAsk {
         var work = Rectangle.FromLTRB(info.work.Left, info.work.Top, info.work.Right, info.work.Bottom);
         uint dpi, dy;
         float scale = GetDpiForMonitor(monitor, 0, out dpi, out dy) == 0 ? dpi / 96f : 1;
-#if POINT_TEST
-        var snapshot = PickerTest.TestScreen(screen.Size);
-#else
-        var snapshot = Snapshot(screen);
-#endif
-        var bounds = pid == 0 ? Rectangle.Empty : BoundsOf(window);
-        var coverage = Coverage(window, bounds);
+        var seen = shot.Result;
         var caption = new System.Text.StringBuilder(256);
         if (pid != 0) GetWindowText(window, caption, caption.Capacity);
-        bool sent = false;
         using (var layer = new AreaLayer(screen, scale, drag, start, (rect, end) => {
-            sent = true;
             end.X = Math.Min(end.X, screen.Right - 1);
             end.Y = Math.Min(end.Y, screen.Bottom - 1);
             Spot(end, rect, work, scale, true);
             Task.Run(() => {
-                using (snapshot) {
+                using (seen.Image) {
                     try {
                         var labels = new JavaScriptSerializer().Deserialize<Dictionary<string, string>>(settings);
                         var hit = new Hit { Process = pid };
                         if (pid != 0) Describe(hit);
-                        var pictures = AreaPictures(snapshot, screen, rect, window, pid, bounds, scale,
-                            ColorTranslator.FromHtml(labels["accent"]), coverage);
+                        var pictures = AreaPictures(seen.Image, screen, rect, window, pid, seen.Bounds, scale,
+                            ColorTranslator.FromHtml(labels["accent"]), seen.Covers);
                         WritePictures(pictures, caption.Length > 0 ? caption.ToString() : labels["untitled"],
                             "", "", hit.App, hit.Icon == null ? null : Convert.ToBase64String(Png(hit.Icon)));
                     } catch (Exception) { Trigger.Line("{\"type\":\"failed\"}"); }
@@ -345,7 +343,6 @@ static partial class PointAsk {
             drag.Handle = layer.Handle;
             PostMessage(layer.Handle, Drag.Update, 0, 0);
             Application.Run();
-            if (!sent && snapshot != null) snapshot.Dispose();
         }
     }
 }

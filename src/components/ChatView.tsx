@@ -380,7 +380,7 @@ export const NoteMessage = memo(function NoteMessage({ message }: { message: Mes
   const note = parsePaneNote(message.text ?? "");
   const title = noteTitle(note, t, message.noteType);
   // a taken-home line is the whole note, so it shows open
-  if (message.takenHome) return <div data-orbit-note data-taken-home className="w-full max-w-2xl whitespace-pre-wrap break-words rounded-lg border border-hairline/30 bg-inset/25 px-3 py-2 text-[12.5px] leading-relaxed text-ink-secondary">{message.text}</div>;
+  if (message.takenHome) return <div data-orbit-note data-taken-home className="w-full max-w-2xl whitespace-pre-wrap break-words rounded-lg border border-hairline/30 px-3 py-2 text-[12.5px] leading-relaxed text-ink-secondary">{message.text}</div>;
   return (
     <div className="flex w-full flex-col items-start gap-1">
       <button

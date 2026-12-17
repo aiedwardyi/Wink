@@ -3,6 +3,7 @@
 // Each page() below is a fresh page load: new modules, same localStorage.
 import { afterEach, expect, it, vi } from "vitest";
 
+import { setRoomHolds } from "@/lib/drafts";
 import type { Bot, Group, Message } from "./store";
 
 const bot = {
@@ -146,6 +147,52 @@ it("does not send again a message that reached the PC before the page died", asy
   await back.settle();
   expect(back.posts).toEqual([]);
   expect(waiting()).toEqual([]);
+});
+
+it.each([false, true])("keeps a closed room's held line across two opens (full storage: %s)", async full => {
+  const id = "group:g1:t-group";
+  const text = "pick apples";
+  setRoomHolds(localStorage, id, [{ text, requestText: text, sendId: "s1", threadId: group.threadId, revision: 3, attachments: [] }]);
+  if (full) {
+    const store = localStorage;
+    const limit = store.getItem("omb-room-holds")!.length + "omb-room-holds".length + 20;
+    vi.stubGlobal("localStorage", {
+      getItem: store.getItem.bind(store), removeItem: store.removeItem.bind(store),
+      key: store.key.bind(store), get length() { return store.length; },
+      setItem(key: string, value: string) {
+        let size = key.length + value.length;
+        for (let i = 0; i < store.length; i++) {
+          const other = store.key(i)!;
+          if (other !== key) size += other.length + store.getItem(other)!.length;
+        }
+        if (size > limit) throw new DOMException("full", "QuotaExceededError");
+        store.setItem(key, value);
+      },
+    });
+  }
+  for (const first of [true, false]) {
+    const live = await page(receipt(group.threadId));
+    const drafts = await import("@/lib/drafts");
+    expect(live.posts.map(post => post.body.text)).toEqual(first && !full ? [text] : []);
+    expect(drafts.storedDraft(id)).toBe(full ? text : "");
+    expect(drafts.getRoomHolds(localStorage, id)).toEqual([]);
+    expect(drafts.failedComposerSends(id)).toEqual([]);
+    expect(drafts.unconfirmedSends()).toEqual([]);
+  }
+});
+
+it("does not send twice if storage refuses to remove the room hold", async () => {
+  const id = "group:g1:t-group";
+  setRoomHolds(localStorage, id, [{ text: "hello", requestText: "hello", sendId: "s1", threadId: group.threadId, revision: 1, attachments: [] }]);
+  const { takeClosedRoomHold } = await import("@/lib/drafts");
+  const store = localStorage;
+  vi.stubGlobal("localStorage", {
+    getItem: store.getItem.bind(store), setItem() { throw new Error("blocked"); },
+  });
+  expect(takeClosedRoomHold(id)).toBeUndefined();
+  vi.unstubAllGlobals();
+  const next = await page(receipt(group.threadId));
+  expect(next.posts.map(post => post.body.sendId)).toEqual(["s1"]);
 });
 
 it("sends a closed room's held line once on load, so a refusal leaves one copy to recover", async () => {

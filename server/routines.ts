@@ -43,6 +43,7 @@ type RoutineRunStatus =
   | "missed";
 
 export interface Routine {
+  requestedBy?: string[];
   id: string;
   name: string;
   prompt: string;
@@ -136,9 +137,20 @@ export interface RoutineInput {
   durationMinutes?: number;
 }
 
+// A newer scheduler can leave raw intervals as well as paused one-time alarms.
+// Keep the original interval and next slot intact for when it reads the file again.
+type StoredRoutine = Omit<Routine, "schedule"> & { schedule: RoutineSchedule | { type: "interval"; minutes: number } };
+
+function compatibleRoutine(routine: StoredRoutine): Routine {
+  const { schedule } = routine;
+  if (schedule.type !== "interval") return { ...routine, schedule };
+  const paused = { type: "once" as const, at: routine.nextRunAt ?? routine.updatedAt, interval: schedule };
+  return { ...routine, schedule: paused, enabled: false };
+}
+
 interface RoutineFile {
   version: 1;
-  routines: Routine[];
+  routines: StoredRoutine[];
   runs: RoutineRun[];
   /** Durable commit receipts for cross-file confirmation recovery. */
   routineRequestReceipts?: RoutineRequestReceipt[];
@@ -153,6 +165,7 @@ function routineRequestOwnerKey(owner: RoutineRequestOwner): string {
 }
 
 export interface RoutineManagerOptions {
+  switchedOff?: (threadId: string, people: readonly string[]) => boolean;
   file?: string;
   now?: () => number;
   /** Keyed frames only: every payload on this bus is `{ kind, … }`, which
@@ -326,7 +339,7 @@ export class RoutineManager {
       const disk = JSON.parse(readFileSync(this.file, "utf8")) as Partial<RoutineFile>;
       this.routines = Array.isArray(disk.routines)
         ? disk.routines.map((routine) => ({
-            ...routine,
+            ...compatibleRoutine(routine),
             runOn: routine.runOn ?? "maus",
             sourceThreadId: persistedSourceThreadId.parse(routine.sourceThreadId),
           }))
@@ -490,7 +503,7 @@ export class RoutineManager {
     );
   }
 
-  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create">, wake?: { threadId: string }): Routine {
+  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> & { requestedBy?: string[] }, wake?: { threadId: string }): Routine {
     if (request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt) {
@@ -508,6 +521,7 @@ export class RoutineManager {
       // Only a confirmed chat card supplies `request`; the public calendar
       // API cannot choose an arbitrary transcript as a reporting target.
       sourceThreadId: request?.threadId ?? wake?.threadId,
+      ...(request?.requestedBy && { requestedBy: request.requestedBy }),
       ...(wake ? { wake: true as const } : {}),
       nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, at) : null,
       createdAt: at,
@@ -763,6 +777,8 @@ export class RoutineManager {
           this.failRun(run, "The assigned bot no longer exists");
           continue;
         }
+        const routine = run.triggerSource === "manual" ? undefined : this.routines.find((r) => r.id === run.routineId);
+        if (routine?.requestedBy && routine.sourceThreadId && this.options.switchedOff?.(routine.sourceThreadId, routine.requestedBy)) continue;
         if (firesInChat(run)) {
           await this.startChatRun(run);
           continue;

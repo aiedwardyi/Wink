@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Notification, clipboard, desktopCapturer, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, protocol, safeStorage, screen, session, shell, systemPreferences, utilityProcess } from "electron";
+import { pointDevicePreferences, watchPointDevice } from "./point-device.mjs";
 import { installPointAsk } from "./point-ask.mjs";
 import { createPointCard } from "./point-card.mjs";
 import { execFile } from "node:child_process";
@@ -1353,9 +1354,11 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
         contextIsolation: true,
         sandbox: true,
         partition: DEVICE_WINDOW_PARTITION,
+        ...pointDevicePreferences(url.href),
       },
       ...verifyProbe?.windowOptions(),
     });
+    if (process.platform === "win32") watchPointDevice(win, url.href);
     const linkPage = () => deviceLinkPage({
       host: url.host,
       title,

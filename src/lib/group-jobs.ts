@@ -210,7 +210,8 @@ export function hostJobLines(messages: readonly Message[], hostName: string): Jo
       out.push({ id: message.id, at: message.at, author, ...tie, picture: true, ...(own && !ended && !message.shown ? { progress: true as const } : {}) });
       continue;
     }
-    if (message.kind !== "text" || (!message.text?.trim() && !message.roomFiles?.length) || message.placeholder || message.quick || message.comm || message.summarized) continue;
+    const peerAnswer = message.comm?.peer === "reply" && message.turnLineId && message.turnEnd;
+    if (message.kind !== "text" || (!message.text?.trim() && !message.roomFiles?.length) || message.placeholder || message.quick || (message.comm && !peerAnswer) || message.summarized) continue;
     const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text ?? "", author.name) : undefined);
     out.push({
       id: message.id, at: message.at, author, ...tie, ...content(message.text, message.roomFiles),

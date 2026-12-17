@@ -1,5 +1,3 @@
-import { parsePaneNote } from "../shared/pane-note.ts";
-import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
 import { paneNotesForTurn } from "./context-compaction.ts";
 import type { ProviderAdapter } from "./contracts.ts";
 import type { Message } from "./store.ts";
@@ -61,17 +59,7 @@ export class NoteSteerer {
     const turnId = this.deps.liveTurn(botId, threadId);
     if (!turnId) return this.wake(botId, threadId, paneId);
     const deliveredId = this.deps.deliveredId(botId, threadId);
-    const rows = this.deps.messages(threadId);
-    const skip = new Set(this.deps.pendingIds?.(botId, threadId));
-    // A progress update must not advance the watermark past a worker event
-    // that needs its own turn once the current one ends.
-    for (const row of paneNoteWindow(backwards(rows), deliveredId, undefined, skip)) {
-      if (row.kind !== "note" || row.verify || row.roomEcho || !row.text || !isWakeNote(row)) continue;
-      const note = parsePaneNote(row.text);
-      if (row.workerPermission === "open" || row.queuedReport?.turnEnded || note.status || note.alert ||
-        /^EXITED:/.test(note.body)) return this.wake(botId, threadId, paneId);
-    }
-    const { notes, newestId } = paneNotesForTurn(rows, skip, deliveredId, false);
+    const { notes, newestId } = paneNotesForTurn(this.deps.messages(threadId), new Set(this.deps.pendingIds?.(botId, threadId)), deliveredId, false);
     if (!notes.length) return;
     const steered = this.deps.steer(botId, threadId, notes.join("\n\n"));
     if (!steered || !(await steered.catch(() => false))) return this.wake(botId, threadId, paneId);

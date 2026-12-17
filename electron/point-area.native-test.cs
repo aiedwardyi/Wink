@@ -9,14 +9,14 @@ using System.Threading;
 using System.Windows.Forms;
 
 static partial class Trigger {
-    public static void Mark(int x, int y) {
+    public static void Mark(int x, int y, bool held) {
         Excluded(x, y);
         gesture.Handle(0x204, x, y, 1, true, 0);
         PostMessage(IntPtr.Zero, Down, IntPtr.Zero, IntPtr.Zero);
         gesture.Handle(0x200, x + 80, y + 40, 1, false, 0);
         PostMessage(IntPtr.Zero, Begin, IntPtr.Zero, IntPtr.Zero);
         drag.Move(x + 120, y + 60);
-        Click(x + 120, y + 60, true);
+        if (!held) Click(x + 120, y + 60, true);
     }
 
     public static List<double> DragMoves() {
@@ -47,12 +47,104 @@ static partial class Trigger {
 
 partial class PickerTest {
     static string evidence;
-    static bool marking;
+    static bool marking, holding, broken;
 
+    [DllImport("user32")] static extern bool SetWindowDisplayAffinity(IntPtr window, uint affinity);
+    [DllImport("user32")] static extern bool GetWindowDisplayAffinity(IntPtr window, out uint affinity);
+    [DllImport("user32")] static extern int SetWindowLong(IntPtr window, int index, int value);
+    [DllImport("user32")] static extern IntPtr GetProp(IntPtr window, string key);
+    [DllImport("user32")] static extern bool SetProp(IntPtr window, string key, IntPtr value);
+    [DllImport("user32")] static extern void NotifyWinEvent(int code, IntPtr window, int item, int child);
+    [DllImport("user32")] static extern bool PostThreadMessage(int thread, int message, int w, int l);
+    [DllImport("user32")] static extern IntPtr SendMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+    const uint Hidden = 0x11;
+
+    static uint Affinity(IntPtr window) {
+        uint affinity;
+        Check(GetWindowDisplayAffinity(window, out affinity), "Unknown window");
+        return affinity;
+    }
+
+    // Stands in for the real screen: the question box and the mark are black in it until they leave pictures.
     public static Bitmap TestScreen(Size size) {
+        if (broken) throw new OutOfMemoryException();
         var image = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb);
-        using (var g = Graphics.FromImage(image)) g.Clear(Color.Coral);
+        using (var g = Graphics.FromImage(image)) {
+            g.Clear(Color.Coral);
+            EnumWindows((window, data) => {
+                bool own = GetProp(window, "WinkPointCard") != IntPtr.Zero || (GetWindowLong(window, -20) & 0x80020) == 0x80020;
+                if (own && IsWindowVisible(window) && Affinity(window) != Hidden) g.FillRectangle(Brushes.Black, Bounds(window));
+                return true;
+            }, IntPtr.Zero);
+        }
         return image;
+    }
+
+    static List<byte[]> Photos(Picker picker) {
+        var photo = json.Deserialize<Picture>(picker.Line("picture"));
+        Check(photo.type == "picture", "No picture");
+        var reader = new BinaryReader(picker.output);
+        return new List<byte[]>(Array.ConvertAll(photo.bytes, size => reader.ReadBytes(size)));
+    }
+
+    static void CheckClean(byte[] png, string message) {
+        using (var crop = Decode(png)) {
+            for (int y = 0; y < crop.Height; y++)
+                for (int x = 0; x < crop.Width; x++) Check(crop.GetPixel(x, y).ToArgb() == Color.Coral.ToArgb(), message);
+        }
+    }
+
+    // A new question starts while the box and the mark of the last one are still on the screen.
+    static void CheckNext(Point point) {
+        var area = new Rectangle(point, new Size(120, 60));
+        using (var card = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+            Bounds = new Rectangle(point.X + 40, point.Y + 20, 90, 70), TopMost = true })
+        using (var first = new Picker(point, mark: true)) {
+            card.Show();
+            foreach (var step in new[] { "down", "click", "spot" }) first.Line(step);
+            Photos(first);
+            first.Front(card);
+            Check(Take(5000), "Esc kept from a box in front");
+            key.ReleaseMutex();
+            var mark = Window(first.process, r => r == area);
+            Action<bool> cover = on => {
+                SetWindowDisplayAffinity(card.Handle, on ? Hidden : 0);
+                first.Write(new { type = on ? "cover" : "uncover" });
+            };
+            using (var next = new Picker(point, mark: true)) {
+                next.Line("down");
+                // The app is busy for a moment, the picture waits for it.
+                Thread.Sleep(60);
+                cover(true);
+                foreach (var step in new[] { "click", "spot" }) next.Line(step);
+                var pictures = Photos(next);
+                CheckClean(pictures[0], "The last box or mark in the picture");
+                Check(pictures.Count == 2, "The last box or mark took away the second picture");
+                Check(Affinity(mark) == Hidden && IsWindowVisible(mark) && card.Visible, "Gone from the screen too");
+                next.Write(new { type = "clear" });
+                next.Disconnect();
+                next.Exit();
+            }
+            cover(false);
+            Until(() => Affinity(mark) == 0, "A cancelled press keeps the mark out of pictures");
+            // An app that never answers costs the second picture, not the question.
+            using (var next = new Picker(point, mark: true)) {
+                foreach (var step in new[] { "down", "click", "spot" }) next.Line(step);
+                Check(Photos(next).Count == 1, "Box over the area not noticed");
+                next.Write(new { type = "clear" });
+                next.Disconnect();
+                next.Exit();
+            }
+            first.Return();
+            Check(Affinity(mark) == Hidden, "A closed question stays in the next picture");
+            first.Disconnect();
+            first.Exit();
+        }
+        using (var layer = new PointAsk.AreaLayer(new Rectangle(point, new Size(40, 40)), 1, null, point, null)) {
+            Check(Affinity(layer.Handle) == 0, "Mark missing over remote desktop");
+            SendMessage(layer.Handle, global::Trigger.Clear, IntPtr.Zero, IntPtr.Zero);
+            Check(Affinity(layer.Handle) == Hidden, "A fading mark stays in the next picture");
+        }
     }
 
     static void CheckArea(Point point) {
@@ -62,15 +154,68 @@ partial class PickerTest {
             var spot = json.Deserialize<Selection>(picker.Line("spot"));
             Check(spot.marked && spot.rect == new Rectangle(point, new Size(120, 60)) &&
                 spot.spot == new Point(point.X + 120, point.Y + 60), "Wrong release corner");
-            var photo = json.Deserialize<Picture>(picker.Line("picture"));
-            var reader = new BinaryReader(picker.output);
-            using (var crop = Decode(reader.ReadBytes(photo.bytes[0]))) {
+            using (var crop = Decode(Photos(picker)[0])) {
                 Check(crop.Size == spot.rect.Size && crop.GetPixel(1, 1).ToArgb() == Color.Coral.ToArgb(), "Selection in picture");
             }
-            for (int i = 1; i < photo.bytes.Length; i++) reader.ReadBytes(photo.bytes[i]);
             var window = Window(picker.process, r => r == spot.rect);
             Check(window != IntPtr.Zero && (GetWindowLong(window, -20) & 0x80020) == 0x80020, "Selection lost or taking input");
             picker.Write(new { type = "clear" });
+            // Throws when only the end of the process gives it back.
+            key.WaitOne(5000);
+            key.ReleaseMutex();
+            picker.Disconnect();
+            picker.Exit();
+        }
+    }
+
+    // Like the real Esc key: one thread has it at a time, and one that ends gives it back.
+    static Mutex key;
+    static EventWaitHandle taken;
+
+    public static bool Take(int wait = 0) {
+        try { return key.WaitOne(wait); } catch (AbandonedMutexException) { return true; }
+    }
+    public static bool Register() { return Take() && taken.Set(); }
+    public static bool Unregister() { key.ReleaseMutex(); return true; }
+
+    static void Escape(Picker picker, string message) {
+        picker.process.Refresh();
+        foreach (ProcessThread thread in picker.process.Threads) PostThreadMessage(thread.Id, 0x312, 1, 0x1b0000);
+        picker.Answer(27, message);
+    }
+
+    static void CheckEscape(Point point) {
+        taken.Reset();
+        using (var marked = new Picker(point, mark: true)) {
+            Check(taken.WaitOne(5000), "Esc not taken at the release");
+            var mark = IntPtr.Zero;
+            Until(() => (mark = Window(marked.process, r => r.Location == point)) != IntPtr.Zero, "No square");
+            Escape(marked, "Esc lost before the box is there");
+            Until(() => !IsWindowVisible(mark), "The square waits for a busy app");
+        }
+        using (Form box = new Form(), other = new Form())
+        using (var picker = new Picker(point)) {
+            SetProp(box.Handle, "Away", box.Handle);
+            foreach (var step in new[] { "release", "click", "spot" }) picker.Line(step);
+            Photos(picker);
+            picker.Front(box);
+            Escape(picker, "Esc lost on a box without the keyboard");
+            using (var next = new Picker(point)) {
+                foreach (var step in new[] { "release", "click", "spot" }) next.Line(step);
+                Photos(next);
+                taken.Reset();
+                picker.Return();
+                Check(taken.WaitOne(5000), "Esc not handed to the next question");
+                next.Front(box);
+                NotifyWinEvent(3, box.Handle, 0, 0);
+                Check(Take(5000), "Esc kept from the box");
+                key.ReleaseMutex();
+                foreach (var front in new[] { other, box, other }) NotifyWinEvent(3, front.Handle, 0, 0);
+                next.Return();
+                Check(!taken.WaitOne(100), "Esc taken from another window");
+                next.Disconnect();
+                next.Exit();
+            }
             picker.Disconnect();
             picker.Exit();
         }

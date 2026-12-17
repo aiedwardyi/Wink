@@ -62,6 +62,7 @@ function open(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(thread_id);
     CREATE INDEX IF NOT EXISTS messages_thread_at ON messages(thread_id, at);
     CREATE INDEX IF NOT EXISTS messages_options ON messages(thread_id) WHERE kind = 'options';
+    CREATE INDEX IF NOT EXISTS messages_secret ON messages(thread_id) WHERE kind = 'secret';
     CREATE INDEX IF NOT EXISTS messages_handed ON messages(thread_id) WHERE json_extract(json, '$.comm.read.state') = 'handed';
     CREATE INDEX IF NOT EXISTS messages_parent ON messages(thread_id, json_extract(json, '$.parentId'));
     CREATE INDEX IF NOT EXISTS messages_bot_text_at ON messages(at) WHERE role = 'bot' AND kind = 'text';
@@ -194,13 +195,21 @@ export function readThread(threadId: string, legacyFile: string): ThreadRows & {
       .get(threadId) as { active_leaf_id: string | null } | undefined;
     return { messages: rows.map(rowToMessage), activeLeafId: state?.active_leaf_id ?? null, chars: rows.reduce((sum, row) => sum + row.json.length, 0) };
   }
-  const legacy = importLegacy(threadId, legacyFile);
+  const legacy = importLegacy(threadId, legacyFile, "read");
   return { ...legacy, chars: legacy.messages.reduce((sum, message) => sum + JSON.stringify(message).length, 0) };
 }
 
 /** The head Store.thread() would pick without loading the thread, or undefined when it has no rows here; `kept`, while that row exists, stands in for the newest row when no head is stored. */
 export function storedHead(threadId: string, kept?: string | null): string | null | undefined {
   return storedHeadOn(db(), threadId, kept);
+}
+
+/** The first SQLite row hides any pending legacy file, so finish its import before appending. */
+export function headForAppend(threadId: string, legacyFile: string, kept?: string | null): string | null {
+  const head = storedHead(threadId, kept);
+  if (head !== undefined) return head;
+  const { messages } = importLegacy(threadId, legacyFile, "append");
+  return messages.length ? storedHead(threadId, kept) ?? null : null;
 }
 
 function storedHeadOn(handle: DatabaseSync, threadId: string, kept?: string | null): string | null | undefined {
@@ -273,19 +282,22 @@ export function threadPageBeforeOn(handle: DatabaseSync, threadId: string, befor
   return { messages: rows.reverse().map(rowToMessage), options: [], activeLeafId: null };
 }
 
-function importLegacy(threadId: string, legacyFile: string): ThreadRows {
-  let messages: Message[] = [];
+function importLegacy(threadId: string, legacyFile: string, mode: "read" | "append"): ThreadRows {
+  let messages: Message[];
   let activeLeafId: string | null = null;
-  let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(legacyFile, "utf8"));
-  } catch {
-    return { messages, activeLeafId }; // fresh thread
-  }
-  if (Array.isArray(raw)) messages = raw as Message[]; // pre-branching flat file
-  else if (raw && typeof raw === "object") {
-    messages = ((raw as { messages?: Message[] }).messages ?? []) as Message[];
-    activeLeafId = (raw as { activeLeafId?: string | null }).activeLeafId ?? null;
+    const raw: Message[] | ThreadRows = JSON.parse(readFileSync(legacyFile, "utf8"));
+    if (Array.isArray(raw)) messages = raw; // pre-branching flat file
+    else {
+      if (!Array.isArray(raw?.messages)) throw new Error("Invalid chat history.");
+      messages = raw.messages;
+      activeLeafId = raw.activeLeafId ?? null;
+    }
+  } catch (error) {
+    if (mode === "append" && !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw new Error("Could not read chat history.", { cause: error });
+    }
+    return { messages: [], activeLeafId: null };
   }
   const insert = db().prepare(
     "INSERT OR REPLACE INTO messages (thread_id, id, at, role, kind, text, json) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -511,6 +523,11 @@ let storedPath: { threadId: string; key: string; ids: Set<string> } | undefined;
 export function onStoredPath(threadId: string, ids: readonly string[], kept?: string | null): Set<string> {
   const head = storedHead(threadId, kept);
   if (!head) return new Set();
+  const path = storedPathBack(threadId, head);
+  return new Set(ids.filter((id) => path.has(id)));
+}
+
+function storedPathBack(threadId: string, head: string): ReadonlySet<string> {
   const key = `${head}:${threadVersion(threadId)}`;
   if (storedPath?.threadId !== threadId || storedPath.key !== key) {
     const database = db();
@@ -533,8 +550,19 @@ export function onStoredPath(threadId: string, ids: readonly string[], kept?: st
     }
     storedPath = { threadId, key, ids: path };
   }
-  const path = storedPath.ids;
-  return new Set(ids.filter((id) => path.has(id)));
+  return storedPath.ids;
+}
+
+export function firstSecretOnPath(threadId: string, head: string | null, matches: (row: Message) => boolean): Message | undefined {
+  if (!head) return;
+  // SAFETY: This projection selects the stored message JSON.
+  const rows = db().prepare("SELECT json FROM messages WHERE thread_id = ? AND kind = 'secret'").all(threadId) as Array<{ json: string }>;
+  const cards = new Map(rows.map(rowToMessage).filter(matches).map((row) => [row.id, row]));
+  if (!cards.size) return;
+  if (cards.size === 1 && cards.has(head)) return cards.get(head);
+  let first: Message | undefined;
+  for (const id of storedPathBack(threadId, head)) first = cards.get(id) ?? first;
+  return first;
 }
 
 /** The rows messageWindow slices from messagesFor(threadId) around `id`, read by key without loading the thread; null when no stored row has that id. */

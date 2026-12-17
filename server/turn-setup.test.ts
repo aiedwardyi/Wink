@@ -69,6 +69,16 @@ describe("turn setup", () => {
     expect(grantSearch).toHaveBeenCalledWith("b", "t", true, "ask");
   });
 
+  it.each([true, false])("passes on chat search only when the sender had it (%s)", (ownerChats) => {
+    const grant = nodes(ts.isExpressionStatement).find((node) => node.getText(source).startsWith("grantSearch(bot.id, threadId, integrations.agents"))!;
+    const grantSearch = vi.fn();
+    new Function("grantSearch", "bot", "threadId", "integrations", "ownerSearchOpen", "notOwnerChats", "turnStartedByUser", "opts", "readOnly", "userMessage", grant.getText(source))(
+      grantSearch, { id: "b" }, "t", { agents: { env: { OMB_OWNER_CHATS: "1" } } }, (_bot: unknown, _id: string, _skip: unknown, allowed: boolean) => allowed,
+      () => new Set(), () => false, { commsDepth: 1, ownerChats }, false, { id: "ask" },
+    );
+    expect(grantSearch).toHaveBeenCalledWith("b", "t", ownerChats, "ask");
+  });
+
   it("mounts no agents for web_read's borrowed reader", () => {
     const mount = nodes(ts.isIfStatement).find((node) => node.thenStatement.getText(source).includes("integrations.agents = agentsIntegration(bot.id, threadId, commsDepth"))!;
     const integrations: Record<string, unknown> = {};

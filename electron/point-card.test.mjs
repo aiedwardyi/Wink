@@ -1,6 +1,10 @@
-import { expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 const windows = vi.hoisted(() => []);
+const pages = vi.hoisted(() => ({}));
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Electron only exists inside its own process.
 vi.mock("electron", async () => {
   const { EventEmitter } = await import("node:events");
@@ -14,8 +18,11 @@ vi.mock("electron", async () => {
       windows.push(this);
     }
     removeMenu() {}
+    setContentProtection(value) { this.protected = value; }
     async loadURL(url) { this.webContents.mainFrame.url = url; }
-    setBounds(bounds) { this.bounds = bounds; this.size = [bounds.width, bounds.height]; }
+    setBounds(bounds) { this.bounds = bounds; this.size = this.min = this.max = [bounds.width, bounds.height]; }
+    setMinimumSize(...size) { this.min = size; }
+    setMaximumSize(...size) { this.max = size; }
     getContentSize() { return this.size; }
     // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- Native window API.
     setShape([cut]) { this.cut = cut; }
@@ -32,9 +39,19 @@ vi.mock("electron", async () => {
   return {
     BrowserWindow, app: {}, nativeImage: {}, shell: {},
     screen: { screenToDipPoint: point => point },
-    session: { fromPartition: () => ({ setPermissionRequestHandler() {}, webRequest: { onBeforeRequest() {} } }) },
+    session: { fromPartition: () => ({
+      setPermissionRequestHandler() {}, webRequest: { onBeforeRequest() {} },
+      protocol: {
+        isProtocolHandled: scheme => scheme in pages,
+        handle(scheme, answer) {
+          if (scheme in pages) throw new Error("Handled twice");
+          pages[scheme] = answer;
+        },
+      },
+    }) },
   };
 });
+import { app } from "electron";
 import { createPointCard } from "./point-card.mjs";
 
 function open({ x = 600, y, screen = 1392, on }) {
@@ -58,14 +75,55 @@ it.each([
 ])("cuts the window around the box %s, wherever the page saw it", (_place, spot, corner) => {
   const { win, send } = open(spot);
   send("point:size", { x: 20, y: 358, width: 320, height: 50 });
+  // Remote desktop and screen sharing show the open box.
+  expect(win.protected).toBeUndefined();
   expect(win.cut).toEqual({ ...corner, width: 360, height: 86 });
 });
 
-it("keeps the box 12 from the clicked thing, with room for its shadow below", () => {
+it("takes the size and the cut of a monitor with another scale", () => {
+  const { win, send } = open({ x: 2520, y: 1300 });
+  expect([win.min, win.max]).toEqual([[0, 0], [0, 0]]);
+  win.emit("move");
+  expect(win.cut).toBeUndefined();
+  send("point:size", { width: 320, height: 50 });
+  win.size = [513, 836];
+  win.emit("move");
+  expect(win.cut).toEqual({ x: 153, y: 750, width: 360, height: 86 });
+});
+
+it("opens no window menu once there is a top bar", () => {
+  const { win, send } = open({ y: 300, on: { submit() {} } });
+  const preventDefault = vi.fn();
+  win.emit("system-context-menu", { preventDefault });
+  expect(preventDefault).not.toHaveBeenCalled();
+  send("point:submit", "Placeholder question");
+  win.emit("system-context-menu", { preventDefault });
+  expect(preventDefault).toHaveBeenCalledOnce();
+});
+
+it("puts the visible edge on the click in either direction", () => {
   const below = open({ y: 300 }).win.bounds;
   const above = open({ y: 1300 }).win.bounds;
-  expect(below.y + 12 - 318).toBe(12);
-  expect(1284 - (above.y + above.height - 24)).toBe(12);
+  expect(below.y + 12).toBe(300);
+  expect(above.y + above.height - 24).toBe(1300);
+});
+
+it("reads its page from the app's own files once installed, so a busy server cannot hold it up", async () => {
+  open({ y: 300 });
+  expect(pages).toEqual({});
+  const dir = mkdtempSync(join(tmpdir(), "point-card-"));
+  onTestFinished(() => {
+    app.isPackaged = process.resourcesPath = undefined;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  mkdirSync(join(dir, "ui"));
+  writeFileSync(join(dir, "ui/point.html"), "<title>Wink</title>");
+  app.isPackaged = true;
+  process.resourcesPath = dir;
+  for (let i = 0; i < 2; i++) open({ y: 300 });
+  const page = pages.http({ url: "http://127.0.0.1:4820/point.html" });
+  expect(page.headers.get("content-type")).toBe("text/html");
+  expect(await page.text()).toBe("<title>Wink</title>");
 });
 
 function leave(prepare = () => {}) {
@@ -87,6 +145,19 @@ it("plays the closing, hears nothing more and ends in one closed window", () => 
   send("point:left");
   send("point:left");
   expect(win.ended).toBe(1);
+});
+
+it("can leave pictures while it stays open, and is out of them before it fades", () => {
+  const { card, win, send } = open({ y: 300 });
+  show(win, send);
+  card.cover(true);
+  expect(win.protected).toBe(true);
+  card.cover(false);
+  expect(win.protected).toBe(false);
+  const fading = vi.fn(() => expect(win.protected).toBe(true));
+  Object.assign(win.webContents, { isCrashed: () => false, send: fading });
+  card.destroy();
+  expect(fading).toHaveBeenCalledExactlyOnceWith("point:leave");
 });
 
 it.each([

@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { StoreProvider, useStore, type Bot, type ModelSelection } from "./store";
+import { readSnapshotCache } from "./snapshot-cache";
 
 class FakeEventSource {
   static last: FakeEventSource | null = null;
@@ -41,12 +42,12 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-async function mount(deleted: () => Response) {
+async function mount(deleted: () => Response | Promise<Response>) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const bot = botOf(false);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (String(url) === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [], computerControl: {} });
-    if (String(url) === "/api/bots/b1" && init?.method === "DELETE") return deleted();
+    if (String(url) === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [{ id: "g1", threadId: "tg", messages: [], name: "group" }], computerControl: {} });
+    if (["/api/bots/b1", "/api/groups/g1"].includes(String(url)) && init?.method === "DELETE") return deleted();
     return Response.json({ error: "not in this test" }, { status: 404 });
   }));
   vi.stubGlobal("EventSource", FakeEventSource);
@@ -72,6 +73,35 @@ async function mount(deleted: () => Response) {
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
 describe("deleting a bot", () => {
+  it.each(["bots", "groups"] as const)("hides %s during the request and restores on link failure", async (list) => {
+    let fail!: (error: Error) => void;
+    await mount(() => new Promise((_, reject) => { fail = reject; }));
+    await act(async () => store.dispatch(list === "bots" ? { type: "deleteBot", botId: "b1" } : { type: "deleteGroup", groupId: "g1" }));
+    expect(store.state[list]).toEqual([]);
+    await act(async () => fail(new TypeError("offline")));
+    expect(store.state[list]).toHaveLength(1);
+    expect(store.state.error).toBeTruthy();
+  });
+
+  it("does not resurrect a bot deleted on the other PC when the reply gets lost", async () => {
+    let fail!: (error: Error) => void;
+    await mount(() => new Promise((_, reject) => { fail = reject; }));
+    await act(async () => store.dispatch({ type: "deleteBot", botId: "b1" }));
+    await act(async () => {
+      FakeEventSource.last!.onmessage!({ data: JSON.stringify({ kind: "bot.deleted", botId: "b1" }), lastEventId: "" });
+      fail(new TypeError("offline"));
+    });
+    expect(store.state.bots).toEqual([]);
+  });
+
+  it("keeps a confirmed group deletion through pagehide without a live event", async () => {
+    await mount(() => Response.json({ ok: true }));
+    await act(async () => store.dispatch({ type: "deleteGroup", groupId: "g1" }));
+    window.dispatchEvent(new Event("pagehide"));
+    expect(store.state.groups).toEqual([]);
+    expect(readSnapshotCache()?.groups).toEqual([]);
+  });
+
   it("keeps the bot and offers no Undo when the PC refuses", async () => {
     await mount(() => Response.json({ error: "delete its Local VM first" }, { status: 409 }));
     const onDeleted = vi.fn();

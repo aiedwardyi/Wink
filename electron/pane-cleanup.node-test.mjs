@@ -2835,28 +2835,92 @@ test("a linked worktree is kept without statting its files", async (t) => {
   fs.unlinkSync(link);
 });
 
-test("a link walk that fails partway cannot clear a later row", async (t) => {
+for (const method of ["realpath", "readlink", "lstat", "readdir"]) {
+  test(`an unreadable entry during ${method} keeps the folder and the rest of the link walk`, async (t) => {
+    const f = fixture(t);
+    const [first, second] = await scratchRows(f, ["ROW-A", "ROW-B"]);
+    const kind = process.platform === "win32" ? "junction" : "dir";
+    const host = path.join(f.worktreeRoot, "a-host");
+    const link = path.join(host, "incoming");
+    const sibling = path.join(f.worktreeRoot, "z-link");
+    fs.mkdirSync(host);
+    fs.symlinkSync(first, link, kind);
+    fs.symlinkSync(second, sibling, kind);
+    const walks = await walkCounter(t, f);
+    const fail = method === "readdir" ? host : link;
+    const promises = await import("node:fs/promises");
+    const original = promises.default[method];
+    let denied = true;
+    t.mock.method(promises.default, method, async (...args) => {
+      if (denied && args[0] === fail) throw Object.assign(new Error("denied"), { code: "EACCES" });
+      return original(...args);
+    });
+    await f.cleanup.sweep();
+    await f.cleanup.sweep();
+    assert.equal(fs.existsSync(first), true);
+    assert.equal(fs.existsSync(second), true);
+    assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [line.path, line.reason, line.cause]), [
+      [first, "doubt", "unreadable"], [second, "linked", undefined],
+    ]);
+    denied = false;
+    await f.cleanup.sweep();
+    assert.equal(fs.existsSync(first), true);
+    assert.equal(events(f).filter((line) => line.path === first).at(-1).link, link);
+    fs.unlinkSync(link);
+    await f.cleanup.sweep();
+    assert.equal(fs.existsSync(first), false);
+    assert.equal(fs.existsSync(second), true);
+    if (process.platform === "win32") assert.equal(walks(), 1);
+    assert.deepEqual(f.warnings, []);
+  });
+}
+
+test("a folder with denied metadata can hide a link into an empty folder", async (t) => {
   const f = fixture(t);
-  const [, second] = await scratchRows(f, ["ROW-A", "ROW-B"]);
-  const fail = path.join(f.worktreeRoot, "a-fail");
-  fs.mkdirSync(fail);
-  const link = path.join(f.worktreeRoot, "host", "incoming");
-  fs.mkdirSync(path.dirname(link));
-  fs.symlinkSync(second, link, process.platform === "win32" ? "junction" : "dir");
-  const promises = await import("node:fs/promises");
-  const readdir = promises.default.readdir;
-  let failed = false;
-  t.mock.method(promises.default, "readdir", (...args) => {
-    if (failed || path.resolve(String(args[0])).toLowerCase() !== fail.toLowerCase()) return readdir(...args);
-    failed = true;
-    return Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" }));
+  const target = path.join(f.worktreeRoot, "empty");
+  const hidden = path.join(f.worktreeRoot, "host", "hidden");
+  const kind = process.platform === "win32" ? "junction" : "dir";
+  fs.mkdirSync(target);
+  fs.mkdirSync(hidden, { recursive: true });
+  fs.symlinkSync(target, path.join(hidden, "incoming"), kind);
+  fs.symlinkSync(f.home, path.join(f.worktreeRoot, "outside"), kind);
+  const promises = (await import("node:fs/promises")).default;
+  const lstat = promises.lstat;
+  t.mock.method(promises, "lstat", async (...args) => {
+    if (args[0] === hidden) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return lstat(...args);
+  });
+  f.advance(4 * DAY_MS);
+  await f.cleanup.sweep();
+  const realpath = promises.realpath;
+  let resolutions = 0;
+  t.mock.method(promises, "realpath", (...args) => {
+    if (args[0] === f.home.toLowerCase()) resolutions++;
+    return realpath(...args);
   });
   await f.cleanup.sweep();
-  assert.equal(failed, true);
-  assert.equal(fs.existsSync(second), true);
-  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => [line.reason, line.cause]), [["doubt", "error"]]);
+  assert.equal(fs.existsSync(target), true);
+  assert.deepEqual(events(f).filter((line) => line.path === target).map((line) => line.cause), ["unreadable"]);
+  if (process.platform === "win32") assert.equal(resolutions, 0);
   assert.deepEqual(f.warnings, []);
-  fs.unlinkSync(link);
+});
+
+test("a folder disappearing before its watch leaves the rest of the walk intact", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = fixture(t);
+  const [first, second] = await scratchRows(f, ["ROW-A", "ROW-B"]);
+  const gone = path.join(f.worktreeRoot, "a-gone");
+  fs.mkdirSync(gone);
+  fs.symlinkSync(second, path.join(f.worktreeRoot, "incoming"), "junction");
+  const watch = fs.watch;
+  t.mock.method(fs, "watch", (dir, ...args) => {
+    if (dir === gone) fs.rmdirSync(gone);
+    return watch(dir, ...args);
+  });
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(gone), false);
+  assert.equal(fs.existsSync(first), false);
+  assert.equal(fs.existsSync(second), true);
+  assert.deepEqual(f.warnings, []);
 });
 
 test("a gone link cannot hide a sibling that reaches the target", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {

@@ -84,6 +84,24 @@ afterEach(() => {
 });
 
 describe("nextOccurrence", () => {
+  it("keeps an unfamiliar interval for a newer scheduler and runs the other alarms", async () => {
+    const h = harness(1_000_000);
+    const alarm = h.manager.create({ name: "Check", prompt: "Check now", botId: "b", schedule: { type: "once", at: 1_120_000 } });
+    const interval = { type: "interval", minutes: 2 };
+    const file = h.options.file!;
+    const disk = JSON.parse(readFileSync(file, "utf8"));
+    disk.routines.unshift({ ...alarm, id: "newer", schedule: interval });
+    writeFileSync(file, JSON.stringify(disk));
+    h.setNow(1_130_000);
+    const restored = new RoutineManager(h.options);
+    await restored.tick();
+    expect(restored.listRuns()).toMatchObject([{ routineId: alarm.id, scheduledFor: 1_120_000 }]);
+    expect(JSON.parse(readFileSync(file, "utf8")).routines[0]).toMatchObject({
+      enabled: false, nextRunAt: 1_120_000, schedule: { type: "once", at: 1_120_000, interval },
+    });
+    expect(new RoutineManager(h.options).listRoutines()[0]).toMatchObject({ id: "newer", enabled: false });
+  });
+
   it("finds the next selected weekday in local wall-clock time", () => {
     const monday = new Date(2026, 7, 17, 10, 0, 0).getTime();
     const next = nextOccurrence({ type: "daily", time: "09:30", weekdays: [1, 3] }, monday)!;

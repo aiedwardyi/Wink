@@ -2,6 +2,34 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.344] - 2026-12-17
+
+### Added
+- Move the small answer window by its top bar, to any screen.
+- What you type in the app shows in the open answer window too, so both tell the same story.
+- On a fresh install, Activity fills in the replies from before you had Wink.
+
+### Changed
+- Alt + right click opens the question box at your mouse and sends one picture of the window you clicked. A drag still sends the marked area with a small overview.
+- Devices shows this computer first, draws each device, and keeps computers apart from browser sign-ins.
+- Processor and memory use of each PC is in Settings, under Devices.
+
+### Fixed
+- The question box opens right away while Wink is busy, and no Alt + right click gets lost.
+- Esc takes the marked area and the box away without a click into the box first.
+- The last question box is never in the next picture.
+- The question box stays visible over remote desktop and while you share your screen.
+- A helper's report reaches a bot that is still working, instead of waiting until it stops.
+- Back to chat opens the conversation you used last.
+- A deleted chat or group is gone at once, and comes back if the delete fails.
+- A stopped reply leaves no unread dot.
+- Turning off connected apps stops a bot from using them.
+- Scheduled work of a guest follows the permission in effect when it runs.
+- One alarm from a newer version no longer holds up all the others.
+- A queued group message survives a full disk.
+- Cleaning up old work folders goes on where it stopped.
+- The line about the moving theme is gone from chats.
+
 ## [1.0.343] - 2026-12-17
 
 ### Added

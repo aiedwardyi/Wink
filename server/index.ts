@@ -69,7 +69,7 @@ import { groupTurnCwd } from "./room-cwd.ts";
 import { createLaneHandoffs, createRoomLanes, LANE_HANDOFF_LINE, laneHandoff, laneHandoffNote, laneKey } from "./room-lane.ts";
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed, sharedTurn } from "./rooms/guards.ts";
-import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, handOffRefused, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAskDeps, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
+import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, handOffRefused, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAskDeps, startAsk, teammateAsks, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
 import { askNote, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, laneAsk, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
 import { roomTurnMessages } from "./rooms/turn-images.ts";
 import { dropOwnJoins, ownRoomGroup } from "./rooms/own-room.ts";
@@ -216,11 +216,12 @@ import { BUSY_RESUME_DELAYS_MS, isRetryLine, retryLine } from "./drivers/retry.t
 import { BUILT_IN_DRIVERS } from "./drivers/builtIn.ts";
 import "./comms-visibility.ts";
 import type { CommsBus } from "./comms-visibility.ts";
-import { lastMessageAt } from "./message-db.ts";
+import { firstBotReplyAt, lastMessageAt } from "./message-db.ts";
 import { workerPage, workerPermissions } from "./worker-permissions.ts";
 import "./turn-index.ts";
 import { composeUserTurnPrompt, inertMentions, turnReplaysTranscript, unstampedAsGuest, userTurnReactionKeys } from "./replies.ts";
 import { replyActivity } from "./reply-activity.ts";
+import { createReplyHistory } from "./reply-history.ts";
 import { createQuietEnd } from "./quiet-end.ts";
 import { createHeldSpawns } from "./held-spawns.ts";
 import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
@@ -569,8 +570,9 @@ const PORT = Number(process.env.OMB_PORT || process.env.OGB_PORT || 8799);
 const STATIC_DIR = process.env.OMB_STATIC_DIR || null;
 const MIME = EARLY_MIME;
 
+const serverStart = Math.floor(performance.timeOrigin);
 ensureDirs();
-const whatsNew = openWhatsNew(DATA_DIR, process.env.OMB_APP_VERSION ?? "");
+const whatsNew = openWhatsNew(DATA_DIR, process.env.OMB_APP_VERSION ?? "", serverStart);
 // Set once the store loads; updater offers before that are covered by the boot check.
 let roomFixes: RoomFixes | undefined;
 const updateOfferSchema = z.object({ status: z.enum(["available", "downloaded"]), version: z.string() });
@@ -758,6 +760,9 @@ const importGate = importTurnGate(turnRegistry);
 function authorizedComms(header: string | string[] | undefined, path: string): boolean {
   return commsCallers.allows(header, path, bootToken);
 }
+function desktopRequest(req: IncomingMessage, relay: boolean) {
+  return !relay && !req.headers["x-openmausbot-companion"] && isLoopbackHost(req.headers.host) && bootToken(req.headers.authorization);
+}
 function bootToken(header: string | string[] | undefined): boolean {
   const expected = Buffer.from(`Bearer ${COMMS_TOKEN}`);
   const got = Buffer.from(Array.isArray(header) ? "" : (header ?? ""));
@@ -829,7 +834,7 @@ function terminalIntegration(botId: string) {
 function connectedAppsIntegration(botId: string, threadId: string) {
   return composio.mcpIntegration(cfg, {
     harnessUrl: `http://127.0.0.1:${PORT}`,
-    commsToken: COMMS_TOKEN,
+    commsToken: commsCallers.token(botId, threadId),
     botId,
     threadId,
   });
@@ -838,16 +843,16 @@ function connectedAppsIntegration(botId: string, threadId: string) {
 // ── computer control (who is driving) ──────────────────────────────────
 // The person can take the wheel of a bot's computer from the panel; while
 // they hold it, the bot's computer proxies refuse every action. The record
-// lives here; the proxies consult it over loopback with the boot token.
+// lives here; the proxies consult it with the chat's token.
 const computerControl = new ComputerControl((botId, snapshot) => {
   broadcast({ kind: "computer-control", botId, held: snapshot.held, helpReason: snapshot.helpReason });
 });
 
 /** The loopback endpoint a bot's computer proxy polls before acting. */
-function controlIntegration(botId: string) {
+function controlIntegration(botId: string, threadId: string) {
   return {
     url: `http://127.0.0.1:${PORT}/api/internal/computer-control?botId=${encodeURIComponent(botId)}`,
-    token: COMMS_TOKEN,
+    token: commsCallers.token(botId, threadId),
   };
 }
 
@@ -880,7 +885,7 @@ function askBotAndWait(
   message: string,
   depth: number,
   fromBotId?: string,
-  peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean },
+  peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean },
 ): Promise<AskReply> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
@@ -902,6 +907,7 @@ function askBotAndWait(
       ...peerAttribution(peer?.sender, peer?.channel),
       onDispatchError,
       commsAsk: true,
+      ownerChats: peer?.ownerChats,
       ...(peer?.reader ? { webReader: true } : {}),
     }).then(() => undefined),
     adopt: () => {
@@ -1256,6 +1262,15 @@ function checkedMemberIds(value: unknown, roster: readonly string[] = []): { ok:
 }
 let bootSelection = { instanceId: "", model: "" };
 const store = startupTiming.measure("store", () => new Store(() => bootSelection, { coalesceSaves: true }));
+const replyHistory = createReplyHistory({
+  dataDir: DATA_DIR, firstStart: whatsNew.firstStart,
+  joined: () => hasJoinedSync(profileSyncSettings), firstReply: firstBotReplyAt, busy: warmGates.busy,
+  cursors: () => store.bots.flatMap(bot => [bot, ...(bot.tasks ?? [])].flatMap(task => Object.values(task.resumeCursors))),
+  changed: () => {
+    // Desktop-only invalidation. No counts on the stream or in its replay buffer.
+    for (const client of sseClients) if (client.desktop) client.res.write('data: {"kind":"activity.changed"}\n\n');
+  },
+});
 const linkedMessages = linkedRows(store);
 const syncPainted = new Promise<void>((resolve) => startupTiming.afterPaint("syncPoll", async () => resolve()));
 const mailboxReceipts = createMailboxReceipts(bootReads().then((rows) => rows.receipts));
@@ -1484,7 +1499,7 @@ const wireTask = ({
   reactionsDelivered: _reactionsDelivered,
   paneNotesSkippedId: _paneNotesSkippedId,
   ...task
-}: TaskRecord) => ({ ...task, taskState: store.taskPacket(task.threadId) ?? undefined });
+}: TaskRecord) => ({ ...task, lastMessageAt: lastMessageAt(task.threadId), taskState: store.taskPacket(task.threadId) ?? undefined });
 
 const KEEP_GOING_PAUSED_LINE = "Agentic Mode paused: two tries made no progress";
 async function botLivePanes(botId: string) {
@@ -2512,6 +2527,7 @@ function threadSyncHost(folder: string): ThreadSyncHost {
     adopt: (botId, file) => {
       const follow = !botHasActiveTurn(botId, store.bot(botId)?.threadId);
       store.adoptSyncedTask(botId, file.task, file.messages, file.activeLeafId, follow);
+      replyHistory.refresh();
       if (!follow) pendingSyncFollows.add(botId);
     },
     remove: (botId, threadId) => void store.removeSyncedTask(botId, threadId),
@@ -2630,6 +2646,7 @@ function initializeThreadSyncV2() {
     openThread: () => threadRoutes.openThread(),
     project: clientMessage,
     imported: (botId) => {
+      replyHistory.refresh();
       if (botHasActiveTurn(botId)) pendingSyncFollows.add(botId);
       else store.followNewestTask(botId, sideThreadIds());
     },
@@ -3073,6 +3090,7 @@ function messageWindow(threadId: string, messageId: string, limit: number) {
 /** One connected client, and what it asked to be sent. */
 interface SseClient {
   res: ServerResponse;
+  desktop: boolean;
   /** A resumed client already has these frames from its cursor or the replay. */
   replayedThrough: number;
   /** Live screen frames carry a base64 desktop capture every few seconds
@@ -3850,12 +3868,12 @@ function releaseInterruptedBot(botId: string, threadId: string, lane = onRoomLan
   if (group && group.busyBotId === botId) {
     if (speaker?.botId === botId) groupSpeakers.delete(threadId);
     let turnRows: readonly Message[] = [];
-    const addedMessage = unreadTurns.settle(threadId, undefined, (start) => (turnRows = store.rowsSince(threadId, start)));
+    unreadTurns.settle(threadId, undefined, (start) => (turnRows = store.rowsSince(threadId, start)));
     // most engines end a stopped turn after Stop returns, when turn.completed has no rows left to stamp
     const groupTurn = roomTurnLines.get(threadId);
     const end = groupTurn?.from.botId === botId && turnEndStamp(turnRows, groupTurn, "cancelled");
     if (end) store.patchRow(threadId, end.id, end.patch);
-    store.patchGroup(group.id, { busyBotId: null, ...(addedMessage ? { unread: true } : {}) });
+    store.patchGroup(group.id, { busyBotId: null });
   }
   if (!lane && store.bot(botId)?.busy) store.setActivity(botId, "idle");
   summaryBuild.onSettled(botId);
@@ -4678,6 +4696,7 @@ bus.subscribe((event: RuntimeEvent) => {
       }
       break;
     case "session.started":
+      replyHistory.driven(event.sessionId);
       if (bot && event.sessionId && event.providerInstanceId && !staleTurnEvent(event.threadId, event.turnId)) {
         store.setResumeCursor(bot.id, event.providerInstanceId, event.sessionId, event.threadId);
         const seed = turnSeeds.get(event.threadId);
@@ -5229,7 +5248,10 @@ bus.subscribe((event: RuntimeEvent) => {
         store.patchRow(roomThreadId, id, { summarized: undefined, ...(pictures ? { pictures } : {}) });
       }
       let turnRows: readonly Message[] = [];
-      const addedMessage = unreadTurns.settle(event.threadId, event.turnId, (start) => (turnRows = store.rowsSince(roomThreadId, start).filter(row => !member || row.roomReplyId === member.id)));
+      // Always consume the mark and collect rows for the cancellation stamp.
+      const addedMessage = unreadTurns.settle(event.threadId, event.turnId, (start) =>
+        (turnRows = store.rowsSince(roomThreadId, start).filter(row => !member || row.roomReplyId === member.id))
+      ) && !verifyDisposition.interrupted;
       const groupTurn = roomTurnLines.get(event.threadId);
       const end = groupTurn && turnEndStamp(turnRows, groupTurn, stoppedTurnEnd(event));
       if (end && !member) store.patchRow(roomThreadId, end.id, end.patch);
@@ -5407,7 +5429,7 @@ bus.subscribe((event: RuntimeEvent) => {
             // the bot may have been deleted while the capture ran
             if (frame && store.bot(bot.id)) {
               pushMessage({ role: "bot", kind: "screen", png: frame.png, mime: frame.mime });
-              if (!routineReportGroup) store.patchBot(bot.id, { unread: true });
+              if (!routineReportGroup && !verifyDisposition.interrupted) store.patchBot(bot.id, { unread: true });
             }
           }).finally(clearVpsTurn);
         } else if (vpsTurn) {
@@ -5535,7 +5557,7 @@ watchSkippedQuestions(store, saveHarnessAsks);
 /** How a drained delegation becomes a real turn on the target. Shared by
  * the settle-time drain and the boot-time drain of what a previous process
  * left queued. */
-const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text, commsDepth, sourceThreadId, channel, taskId, sourceBotId, transcriptText, root, reservation) => {
+const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text, commsDepth, sourceThreadId, channel, taskId, sourceBotId, transcriptText, root, reservation, ownerChats) => {
     // startTurn REJECTS on an ordinary condition — busy target, deleted bot,
     // unavailable provider. Unhandled, that rejection is fatal to the
     // harness (Node's default), which in the packaged app kills the server
@@ -5581,6 +5603,7 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
       commsRoot: root ?? null,
       reservation,
       commsAsk: ask,
+      ownerChats,
       unattended: isUnattended(sourceBotId),
       transcriptText,
       ...peerAttribution(store.bot(sourceBotId) ?? undefined, channel),
@@ -5927,6 +5950,8 @@ type StartTurnOptions = {
   onDispatchError?: (message: string) => void;
   /** ask_bot's turn: it has onDispatchError too, but keeps the ask turn limit. */
   commsAsk?: boolean;
+  /** Another bot's job whose own turn could search the owner's chats, so this one can too. */
+  ownerChats?: boolean;
   /** Someone else in a room this PC joined asked: no edits or shell, Wink's safe tools only, nothing approved. */
   readOnly?: boolean;
   /** A room this PC joined: true when anyone but this PC's person typed it. Stamped on the user row. */
@@ -7125,7 +7150,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         } else if (localVm.runtime) {
           integrations.localComputer = containerComputerMcp(
             localVm.runtime,
-            controlIntegration(bot.id),
+            controlIntegration(bot.id, threadId),
             localVmTarget,
           );
           computerKind = "vm";
@@ -7160,7 +7185,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           if (remote?.ready && remote.sshAlias) {
             const targetCfg = { ...cfg, vps: { sshAlias: remote.sshAlias } };
             const vpsMcp = vps.vpsComputerMcp(targetCfg, bot.id, remote.container_id ?? undefined);
-            const vpsControl = controlIntegration(bot.id);
+            const vpsControl = controlIntegration(bot.id, threadId);
             integrations.localComputer = {
               ...vpsMcp,
               env: { ...vpsMcp.env, OMB_CONTROL_URL: vpsControl.url, OMB_CONTROL_TOKEN: vpsControl.token },
@@ -7210,7 +7235,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
               kind: "box",
               boxId: b.id,
               token: cfg.box!.token!,
-              control: controlIntegration(bot.id),
+              control: controlIntegration(bot.id, threadId),
             };
             computerKind = "box";
           }
@@ -7263,7 +7288,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         integrations.agents = agentsIntegration(bot.id, threadId, commsDepth, ownerSearchListed(bot, threadId, notOwnerChats(), readOnly), readOnly, false, importMemory);
       }
       // a teammate bot's ask, a routine or a wake runs here on the same token, so it is refused at the search too; a typed turn's search stops short of its own ask
-      grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1" && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts), readOnly), userMessage.id);
+      grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1" && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts) || opts?.ownerChats === true, readOnly), userMessage.id);
       const canMessage = !readOnly && Boolean(integrations.agents) && commsDepth < MAX_COMMS_DEPTH;
       // @mentions in the user's message (the composer's tagging UI) become
       // an explicit delegation nudge — the agent still does the ask_bot call
@@ -7795,6 +7820,11 @@ async function interruptRoutineTurn(botId: string, threadId: string, runOn: Rout
 }
 
 routines = new RoutineManager({
+  switchedOff: (threadId, people) => {
+    const hosted = store.groupByThread(threadId)?.hosted;
+    const room = hosted ? roomPeople(hosted.roomId, true) : [];
+    return people.some((id) => !room.find((person) => person.id === id)?.works);
+  },
   emit: broadcast,
   botState: (botId, threadId) => routineBotState({
     exists: Boolean(store.bot(botId)),
@@ -7938,6 +7968,10 @@ async function cloudRoutineReadiness(): Promise<{ ready: boolean; reason?: strin
   }
 }
 const routineRequests = new RoutineRequestService({
+  roomRequesters: (botId, threadId) => {
+    const hosted = store.groupByThread(threadId)?.hosted;
+    return hosted ? teammateAsks(hosted.roomId, threadId, botId).filter((ask) => !askFromHost(ask)).map((ask) => ask.asker.id) : [];
+  },
   store,
   routines,
   cloudReady: cloudRoutineReadiness,
@@ -8303,7 +8337,9 @@ async function runGroupMemberTurn(
   const askId = authority ?? chainAsk;
   const entryId = cardContinuation ? undefined : askId ? askById(askId)?.entryId : instructionId ? store.row(threadId, instructionId)?.roomEntryId : undefined;
   const turnRootId = group.hosted && entryId ? hostedTurnRoot(group.hosted.roomId, entryId) : undefined;
-  if (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId)) {
+  const peerAnswered = !hands && !hop && !cardContinuation && !group.hosted && !group.dm && instructionId &&
+    store.groupAnswer(threadId, instructionId, botId)?.comm?.peer === "reply";
+  if (peerAnswered || (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId))) {
     if (authority) moveAsk(authority, "queued", "done");
     // a skipped turn may hold the drain's only wakeup for this bot
     queueMicrotask(() => continueQueuedDrainIfIdle(store, botId, drainQueuedSends, botHasActiveTurn));
@@ -8748,7 +8784,7 @@ async function runClaimedGroupMemberTurn(
     // pass resumeCursor — they are Grok-flat. 1:1 CLI forever-chats go
     // through startClaimedTurn, which recycles the native session after
     // Orbit compaction or a pre-compact fat soak.
-    turnRegistry.prepare({ botId: bot.id, threadId: roomThreadId, owner: "room", depth: hop, rootId: rootForStart(roomThreadId, { kind: "inherit", rootId }), docFix: verifyDoc.fixTurn(bot.id, roomThreadId, text) }, slot);
+    turnRegistry.prepare({ botId: bot.id, threadId: roomThreadId, owner: "room", depth: hop, turnLineId: cardContinuation ? undefined : dispatchedInstructionId, rootId: rootForStart(roomThreadId, { kind: "inherit", rootId }), docFix: verifyDoc.fixTurn(bot.id, roomThreadId, text) }, slot);
     const accountNote = accountNotices.forTurn(bot.id);
     if (usageStats.capturing()) statsTurns.set(threadId, { ...(hop || authority ? { c: "system" } : { from: `group:${groupId}` }), surface: "room", model: selection.model, effort: selection.effort, startedAt: Date.now(), after: liveTurnIdByThread.get(threadId) });
     keepRoomTurnInstruction = true;
@@ -9597,6 +9633,7 @@ const internalRoutes = createInternalRoutes({
   answeredLine: (threadId, botId) => roomTurnInstruction.get(roomReplies.slot(threadId, botId)),
   turnText: (botId, threadId) => askTexts.last(botId, threadId),
   runDelegatedTurn,
+  ownerSearch: (botId, threadId) => searchGrants.has(`${botId} ${threadId}`),
   resolveCommsCaller: (header) => commsCallers.resolve(header),
   cfg,
   utilityParentPort,
@@ -10078,7 +10115,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         await startupTiming.waitFor("accounts");
         const launch = await readBody(req);
         const result = await workerLaunchResponse(terminalBridgeAccess, req.headers["x-orbit-terminal-host"], launch, workerLaunch);
-        if ("launch" in result.body) usageStats.workerStarted(launch?.environment?.ORBIT_PANE, result.body.launch);
+        if ("launch" in result.body) {
+          usageStats.workerStarted(launch?.environment?.ORBIT_PANE, result.body.launch);
+          const worker = result.body.launch;
+          if (worker && "session" in worker) replyHistory.driven(worker.session?.nativeId);
+        }
         return json(res, result.status, result.body);
       }
       // The show_image tool: a copy of a local image lands as a settled
@@ -10200,7 +10241,12 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     // ── events stream ──
     if (method === "GET" && path === "/api/events") {
       traceOpenSse(url, sseClients.size);
-      const client: SseClient = { res, replayedThrough: 0, screens: url.searchParams.get("screens") !== "off" };
+      const client: SseClient = {
+        res,
+        replayedThrough: 0,
+        screens: url.searchParams.get("screens") !== "off",
+        desktop: desktopRequest(req, relay),
+      };
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -10311,12 +10357,15 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (method === "GET" && path === "/api/activity") {
-      if (hasJoinedSync(profileSyncSettings)) return json(res, 200, replyActivity());
-      const kinds = new Map(registry.entries().map((entry) => [entry.instanceId, entry.live?.driverKind ?? entry.shadow?.driverKind]));
-      return json(res, 200, replyActivity(Date.now(), (threadId, botId) => {
+      const local = replyHistory.current();
+      const earlier = local.length && desktopRequest(req, relay) ? local : [];
+      const kinds = hasJoinedSync(profileSyncSettings) ? null :
+        new Map(registry.entries().map((entry) => [entry.instanceId, entry.live?.driverKind ?? entry.shadow?.driverKind]));
+      const activity = replyActivity(Date.now(), kinds ? (threadId, botId) => {
         const bot = botId ? store.bot(botId) : store.botByThread(threadId);
         return bot ? kinds.get(bot.modelSelection.instanceId) ?? null : null;
-      }));
+      } : undefined, earlier);
+      return json(res, 200, earlier.length ? { ...activity, localOnly: true } : activity);
     }
 
     if ((method === "GET" && path === "/api/storage") || (method === "POST" && path === "/api/storage/clean")) {
@@ -11538,6 +11587,7 @@ startupTiming.afterPaint("bootReads", () => startBootReads({
   paneWakes: { chats: paneWakeChats(store), deviceId: profileSyncSettings.deviceId },
 }));
 startupTiming.afterPaint("googleKinds", async () => { googleKindsReady = true; });
+startupTiming.afterPaint("replyHistory", async () => { replyHistory.start(); });
 startupTiming.afterPaint("roomFixes", async () => roomFixes?.released(process.env.OMB_APP_VERSION ?? ""));
 startupTiming.afterPaint("usageStats", async () => usageStats.start());
 startupTiming.afterPaint("droppedAsks", async () => sweepDroppedAsks());
@@ -11565,6 +11615,7 @@ hostShutdown = () => {
   hostShutdownStarted = true;
   startupTiming.close();
   skipBootReads();
+  replyHistory.close();
   usageStats.stop();
   askHold.flush();
   const routineThreadByBotId: Record<string, string> = {};

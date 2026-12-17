@@ -464,3 +464,108 @@ test("a resting link index stops hearing a busy folder and still sees a link mad
   assert.equal(f.events().some((line) => line.kind === "kept" && line.reason === "linked"), true);
   assert.deepEqual(f.warnings, []);
 });
+
+async function looseFolders(f, names) {
+  const folders = names.map((name) => path.join(f.worktreeRoot, name));
+  for (const dir of folders) fs.mkdirSync(dir);
+  const done = () => JSON.parse(fs.readFileSync(path.join(f.home, ".orbit", "cleanup-sweep.json"), "utf8")).done;
+  const pass = async () => {
+    await f.cleanup.sweep();
+    for (let slices = 1; !done(); slices++) {
+      assert.ok(slices < 10, "the pass does not end");
+      f.jobs.at(-1).run();
+      await f.cleanup.flush();
+    }
+  };
+  const builds = () => f.events().filter((line) => line.kind === "links").reduce((sum, line) => sum + line.builds, 0);
+  return { folders, pass, builds };
+}
+
+test("slices go on from the first walk when the root loses events and a folder cannot be read", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = await tree(t, { bystanders: 4, worktrees: 0, scratch: 0, budget: { ...SWEEP_BUDGET, ms: 0 } });
+  const { folders, pass, builds } = await looseFolders(f, ["a-one", "a-two", "a-three", "a-four"]);
+  const [one, two, three, four] = folders;
+  const heard = [];
+  let missed = null;
+  const watch = fs.watch;
+  t.mock.method(fs, "watch", (dir, options, listener) => {
+    if (dir !== f.worktreeRoot) return watch(dir, options, listener);
+    heard.push(listener);
+    return watch(dir, options, (...args) => { if (missed) missed.push(args[1]); else listener(...args); });
+  });
+  const promises = (await import("node:fs/promises")).default;
+  const lstat = promises.lstat;
+  const unreadable = path.join(f.worktreeRoot, "by-1", "d0", "e0");
+  const last = path.join(f.worktreeRoot, "by-3", "d9", "e8");
+  let denied = true;
+  let moved = false;
+  let visits = 0;
+  t.mock.method(promises, "lstat", async (...args) => {
+    if (denied && args[0] === unreadable) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    if (args[0] === last) visits++;
+    if (args[0] === last && !moved) {
+      moved = true;
+      missed = [];
+      fs.renameSync(path.join(f.worktreeRoot, "by-0"), path.join(f.worktreeRoot, "moved"));
+      fs.mkdirSync(path.join(f.worktreeRoot, "by-0"));
+      fs.symlinkSync(two, path.join(f.worktreeRoot, "by-0", "into"), kind);
+      fs.symlinkSync(three, path.join(f.worktreeRoot, "into"), kind);
+      fs.renameSync(path.join(f.worktreeRoot, "by-2"), path.join(f.worktreeRoot, "aside"));
+      fs.symlinkSync(four, path.join(f.worktreeRoot, "aside", "into"), kind);
+      fs.renameSync(path.join(f.worktreeRoot, "aside"), path.join(f.worktreeRoot, "by-2"));
+      fs.mkdirSync(path.join(f.worktreeRoot, "z-end"));
+      await until(() => missed.includes("z-end"), "last missed event");
+      missed = null;
+      heard.at(-1)("change", null);
+    }
+    return lstat(...args);
+  });
+  await pass();
+  assert.equal(moved, true);
+  assert.deepEqual(folders.filter((dir) => !fs.existsSync(dir)), []);
+  assert.equal(builds(), 1);
+  assert.equal(visits, 1);
+  denied = false;
+  await pass();
+  assert.deepEqual(folders.filter((dir) => !fs.existsSync(dir)), [one]);
+  assert.equal(builds(), 1);
+  assert.equal(visits, 1);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a walk that cannot be watched is not started again until its folder can be", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = await tree(t, { bystanders: 2, worktrees: 0, scratch: 0, budget: { ...SWEEP_BUDGET, ms: 0 } });
+  const { folders, pass, builds } = await looseFolders(f, ["a-one", "a-two", "a-three"]);
+  let broken = true;
+  const watch = fs.watch;
+  t.mock.method(fs, "watch", (dir, ...args) => {
+    if (broken && dir === path.join(f.worktreeRoot, "by-1")) throw Object.assign(new Error("no watch"), { code: "UNKNOWN" });
+    return watch(dir, ...args);
+  });
+  await pass();
+  await pass();
+  assert.deepEqual(folders.filter((dir) => !fs.existsSync(dir)), []);
+  assert.equal(builds(), 1);
+  broken = false;
+  await pass();
+  assert.deepEqual(folders.filter((dir) => fs.existsSync(dir)), []);
+  assert.equal(builds(), 2);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("links that lead out of the watched folders leave file threads free", { skip: process.platform !== "win32" && "link watches are Windows-only" }, async (t) => {
+  const f = await tree(t, { bystanders: 2, worktrees: 0, scratch: 3 });
+  for (let index = 0; index < 100; index++) fs.symlinkSync(path.join(f.home, "gone", `${index}`), path.join(f.worktreeRoot, "by-0", `out-${index}`), kind);
+  const promises = (await import("node:fs/promises")).default;
+  const realpath = promises.realpath;
+  let open = 0;
+  let most = 0;
+  t.mock.method(promises, "realpath", async (...args) => {
+    most = Math.max(most, ++open);
+    try { return await realpath(...args); } finally { open--; }
+  });
+  await f.cleanup.sweep();
+  assert.deepEqual(f.rows.filter((row) => fs.existsSync(row)), []);
+  assert.ok(most <= 2, `${most} lookups at once`);
+  assert.deepEqual(f.warnings, []);
+});

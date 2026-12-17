@@ -920,7 +920,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
 
   return (
     <div className="flex h-full flex-col">
-      {window.ogb?.platform === "win32" && <PointAsk bot={bot} state={state} dispatch={dispatch} />}
+      {(window.ogb?.platform === "win32" || window.pointDevice) && <PointAsk bot={bot} state={state} dispatch={dispatch} />}
       {/* Windows titleBarOverlay drag strip; height reserved via body padding. */}
       {typeof window !== "undefined" && window.ogb?.platform === "win32" ? (
         <div className="orbit-windows-caption" aria-hidden />

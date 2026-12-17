@@ -59,6 +59,15 @@ afterEach(() => {
 });
 
 describe("ChatView memory rows", () => {
+  it("keeps the chat background behind saved group notes", async () => {
+    const view = await mount([{ id: "note", at: 1, kind: "note", role: "bot", takenHome: true, text: "Saved line" }]);
+    try {
+      const note = view.host.querySelector("[data-taken-home]");
+      expect(note?.textContent).toBe("Saved line");
+      expect(note!.className).not.toMatch(/\bbg-inset\b/);
+    } finally { await view.unmount(); }
+  });
+
   it("folds a run of saves into one row that names the count", async () => {
     const view = await mount(thread(...saves));
     try {

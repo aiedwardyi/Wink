@@ -136,15 +136,59 @@ it("sends through the chat with one upload, confirms receipt and keeps a follow-
   hidden.mockRestore();
 });
 
-it("reports upload failure and never sends after escape during upload", async () => {
-  const upload = vi.fn().mockRejectedValueOnce(new Error()).mockResolvedValueOnce(Response.json({ path: "p", mime: "image/png", bytes: 1 }));
-  vi.stubGlobal("fetch", upload);
+it("shows what is typed in the app in the open window too, and only lines the app shows", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ path: "window.png", mime: "image/png", bytes: 2 })));
   render(bot);
   await ask(request);
-  expect(reply).toHaveBeenCalledWith("s", { type: "sendError", sendId: "q" });
+  const sent = dispatch.mock.calls[0][0];
+  if (sent.type !== "send") throw new Error();
+  flushSync(() => sent.onAccepted?.());
+  type Line = Bot["messages"][number];
+  const lines: Omit<Line, "id" | "at" | "kind">[] = [
+    { role: "user", text: "Before the window opened" },
+    { role: "user", text: sent.text, sendId: "q" },
+    { role: "bot", text: "Because." },
+    { role: "user", text: 'And here?\n\n<attached-image path="a.png" />', sendId: "typed in the app" },
+    { role: "user", text: '<attached-image path="b.png" />' },
+    { role: "user", text: "From a teammate", from: { botId: "two", name: "Two", color: "red" } },
+    { role: "bot", text: "Read two files", summarized: true },
+    { role: "bot", text: "Here too." },
+  ];
+  const talking = { ...bot, messages: lines.map((line, at): Line => ({ ...line, id: String(at), at, kind: "text" })) };
+  flushSync(() => mounted!.render(createElement(PointAsk, { bot: talking, state: { ...state, bots: [talking] }, dispatch })));
+  expect(reply.mock.lastCall?.[1].rows).toEqual([
+    { id: "q", question: true, text: "Why?" },
+    { id: "2", text: "Because." },
+    { id: "3", question: true, text: "And here?" },
+    { id: "7", text: "Here too." },
+  ]);
+});
+
+it("finishes saving the pictures after closing and reports failure in the chat", async () => {
+  const upload = vi.fn(async () => Response.json({ path: "p", mime: "image/png", bytes: 1 }));
+  vi.stubGlobal("fetch", upload);
+  render(bot);
   const uploading = ask({ ...request, images: area });
   ask({ type: "close", session: "s" });
   await uploading;
-  expect(upload).toHaveBeenCalledTimes(2);
-  expect(dispatch).not.toHaveBeenCalled();
+  expect(upload).toHaveBeenCalledTimes(3);
+  expect(dispatch).toHaveBeenCalledOnce();
+  const [send] = dispatch.mock.calls[0];
+  if (send.type !== "send") throw new Error();
+  expect(send.botId).toBe("one");
+  send.onRejected?.(false);
+  expect(dispatch).toHaveBeenLastCalledWith(expect.objectContaining({ type: "error" }));
+});
+
+it("publishes only a connected device bot and sends through that page", async () => {
+  vi.stubGlobal("pointDevice", { pointTarget: target, pointReply: reply, onPointAsk: (receive: typeof ask) => { ask = receive; return () => {}; } });
+  const app = mounted = root();
+  const show = (connected: boolean) => flushSync(() => app.render(createElement(PointAsk, { bot, state: { ...state, connected }, dispatch })));
+  show(true);
+  expect(target).toHaveBeenLastCalledWith(expect.objectContaining({ botId: "one" }));
+  expect(target.mock.lastCall?.[0]).not.toHaveProperty("face");
+  await ask({ ...request, images: undefined });
+  expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({ type: "send", botId: "one" }));
+  show(false);
+  expect(target).toHaveBeenLastCalledWith(null);
 });

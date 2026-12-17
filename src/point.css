@@ -75,8 +75,10 @@ html[data-point] #root {
   grid-template-columns: 34px minmax(0, 1fr) 34px;
   align-items: center;
   gap: 12px;
-  padding-inline: 4px;
+  margin: -10px -10px 0;
+  padding: 10px 14px 0;
   flex: none;
+  -webkit-app-region: drag;
 }
 
 .point-name,
@@ -104,6 +106,10 @@ html[data-point] #root {
   width: 32px;
   height: 32px;
   transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+[data-point] header button {
+  -webkit-app-region: no-drag;
 }
 
 [data-point] header button:last-child {

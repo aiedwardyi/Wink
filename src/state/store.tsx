@@ -1298,7 +1298,11 @@ function tracedReducer(state: AppState, action: Action): AppState {
 }
 
 export function StoreProvider({ children }: { children: ReactNode }) {
-  const [state, reactDispatch] = useReducer(tracedReducer, initialState, withCachedSnapshot);
+  const [confirmed, reactDispatch] = useReducer(tracedReducer, initialState, withCachedSnapshot);
+  // Keep receiving changes behind a pending deletion. A refusal reveals the latest
+  // row in its own place, unless another window already deleted it.
+  const [deleting, setDeleting] = useState<Extract<Action, { type: "deleteBot" | "groupDeleted" }>[]>([]);
+  const state = useMemo(() => deleting.reduce(reducer, confirmed), [confirmed, deleting]);
   const rawDispatch = useCallback((action: Action) => {
     noteDispatch(action);
     reactDispatch(action);
@@ -1612,10 +1616,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           if (entry.kind === "thinking") cancelledSendsRef.current.add(entry.sendId);
         }
       }
-      // A queued message or a bot is still real until the server confirms deletion.
-      // All other actions keep their existing optimistic behavior.
       trackAction(action, stateRef.current);
-      if (action.type !== "cancelQueued" && action.type !== "deleteBot") rawDispatch(action);
+      if (action.type !== "cancelQueued" && action.type !== "deleteBot" && action.type !== "deleteGroup") rawDispatch(action);
       switch (action.type) {
         case "olderMessages": {
           const next = reducer(stateRef.current, action);
@@ -1955,14 +1957,21 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             .catch(showError);
           break;
         }
-        case "deleteBot":
-          api(`/api/bots/${action.botId}`, { method: "DELETE" }).then(() => {
-            botPatchQueue.cancel(action.botId);
-            forgetMemory(action.botId);
-            rawDispatch({ type: "deleteBot", botId: action.botId });
-            action.onDeleted?.();
-          }, showError);
+        case "deleteGroup":
+        case "deleteBot": {
+          const removal = action.type === "deleteBot" ? action : { type: "groupDeleted" as const, groupId: action.groupId };
+          const url = action.type === "deleteBot" ? `/api/bots/${action.botId}` : `/api/groups/${action.groupId}`;
+          setDeleting(rows => [...rows, removal]);
+          api(url, { method: "DELETE" }).then(() => {
+            rawDispatch(removal);
+            if (action.type === "deleteBot") {
+              botPatchQueue.cancel(action.botId);
+              forgetMemory(action.botId);
+              action.onDeleted?.();
+            }
+          }, showError).finally(() => setDeleting(rows => rows.filter(row => row !== removal)));
           break;
+        }
         case "reorderBots": {
           // Only the newest reorder reacts to a failure, and it takes the server's order: the PUT may have saved.
           const generation = ++reorderGeneration.current;
@@ -2071,10 +2080,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const actedAt = action.actedAt ?? sendClock(stateRef.current.groups.find((group) => group.id === action.groupId)?.messages);
           const keep = typeof threadId === "string" ? action.keep : undefined;
           if (keep) {
-            keepUnconfirmedSend(keep.draftId, {
+            const saved = keepUnconfirmedSend(keep.draftId, {
               sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, mentionIds: action.mentionIds,
               sending: { groupId: action.groupId, actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, waited: action.waited },
             });
+            if (!saved && keep.onStorageFailure) {
+              rawDispatch({ type: "sendRejected", threadId: threadId!, sendId });
+              keep.onStorageFailure();
+              break;
+            }
           }
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const sending = api(`/api/groups/${action.groupId}/messages`, {
@@ -2187,9 +2201,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 showError(error);
               });
           }
-          break;
-        case "deleteGroup":
-          api(`/api/groups/${action.groupId}`, { method: "DELETE" }).catch(showError);
           break;
         case "toggleReaction":
           api(`/api/threads/${action.threadId}/messages/${action.messageId}/reactions`, {
@@ -2363,7 +2374,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         mentionIds,
         actedAt: at,
         waited: true,
-        keep: { draftId, text },
+        keep: { draftId, text, onStorageFailure: () => returnSendsToComposer(draftId, threadId, [hold]) },
         onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, mentionIds, attachments }),
       });
     }
@@ -2634,6 +2645,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "devices":
           window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: frame.reset } }));
+          break;
+        case "activity.changed":
+          window.dispatchEvent(new Event("orbit:activity-changed"));
           break;
         case "turn.dispatch":
           if (frame.threadId) {

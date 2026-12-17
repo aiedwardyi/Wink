@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
+import { currentPointDevice, focusLocalPoint } from "./point-device.mjs";
 
 const helper = "point-ask.exe";
 
@@ -84,12 +85,17 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
   let prepared;
   let active;
 
-  function configure() {
-    const { accent, untitled } = target.labels;
+  function configure({ accent, untitled } = target.labels) {
     parked.stdin.write(JSON.stringify({ accent, untitled }) + "\n");
   }
 
-  function park() {
+  // The press came to nothing.
+  function drop() {
+    prepared?.close();
+    active?.cover(false);
+  }
+
+  function park(replace = true) {
     if (!target || parked || !trusted(target.event)) return;
     let child;
     try {
@@ -98,21 +104,32 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
       return;
     }
     parked = child;
+    let pick;
+    let escaped = false;
     function failed() {
       if (parked === child) {
-        prepared?.close();
+        drop();
         parked = null;
         child.stdin.end();
-      } else if (active?.child === child) active.failed();
+        // A helper that cannot run at all would otherwise be started without end.
+        if (replace) park(false);
+      } else pick?.failed();
     }
     child.stdin.on("error", () => child.kill());
     child.on("error", failed);
     child.on("close", failed);
+    child.stderr.on("data", bytes => {
+      if (!bytes.includes(27)) return;
+      if (pick) active?.close();
+      else escaped = true;
+    });
     readHelper(child, (row, images) => {
       if (row.type === "down" && parked === child) {
+        // The new helper takes its picture as soon as the last box and its mark are out of it.
+        active?.cover(true);
         if (!prepared && target && trusted(target.event)) prepare(child);
       } else if (row.type === "cancel" && parked === child) {
-        prepared?.close();
+        drop();
         if (row.retire) {
           parked = null;
           child.stdin.end();
@@ -121,24 +138,33 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
       } else if (row.type === "click" && parked === child) {
         parked = null;
         if (!target || !trusted(target.event)) {
-          prepared?.close();
+          drop();
           return child.stdin.end();
         }
         park();
         if (!prepared) {
+          drop();
           child.stdin.end();
           return page.send("point:ask", { type: "failed" });
         }
         active?.close();
-        active = prepared;
+        pick = active = prepared;
         prepared = null;
-      } else if (active?.child === child) active.receive(row, images);
+        pick.activate();
+        // A busy app can read Esc before it reads the release.
+        if (escaped) pick.close();
+      } else pick?.receive(row, images);
     }, failed);
     configure();
   }
 
   function prepare(child) {
-    const { event, labels } = target;
+    const { event } = target;
+    const device = currentPointDevice();
+    const owner = device?.win ?? win;
+    const chat = owner.webContents;
+    const labels = device ? { ...target.labels, ...device.labels } : target.labels;
+    if (device) configure(labels);
     const { botId, threadId, untitled } = labels;
     const session = crypto.randomUUID();
     const address = { session, botId, threadId };
@@ -153,7 +179,10 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
     let throttled;
     const current = () => active?.session === session;
     const send = request => {
-      if (trusted(event)) page.send("point:ask", request);
+      if (!trusted(event)) return;
+      if (!device || request.type === "failed") return page.send("point:ask", request);
+      if (request.type === "send" && !device.valid()) return page.send("point:ask", { type: "failed" });
+      if (request.type === "send" || request.type === "close") device.send(request);
     };
 
     function close(restore = true) {
@@ -164,6 +193,9 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
       }
       if (!current()) return;
       active = null;
+      if (device?.session === session) {
+        device.session = device.reply = device.lost = undefined;
+      }
       picture = null;
       if (restore && shown && !child.stdin.destroyed && !child.stderr.destroyed) {
         // The picture can still be streaming, so the focus acknowledgement has its own pipe.
@@ -174,13 +206,19 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
         };
         child.once("close", finish);
         child.stderr.once("data", finish);
-        child.stdin.end('{"type":"restore"}\n');
+        if (question) child.stdin.write('{"type":"return"}\n');
+        else child.stdin.end('{"type":"restore"}\n');
       } else {
-        if (!child.stdin.destroyed) child.stdin.end('{"type":"clear"}\n');
+        if (!question && !child.stdin.destroyed) child.stdin.end('{"type":"clear"}\n');
         card?.destroy();
       }
-      if (throttled && !page.isDestroyed?.()) page.setBackgroundThrottling(true);
+      if (throttled && !chat.isDestroyed?.()) chat.setBackgroundThrottling(true);
       if (sending || accepted) send({ type: "close", session });
+    }
+
+    function cover(on) {
+      card.cover(on);
+      if (!child.stdin.destroyed) child.stdin.write(`{"type":"${on ? "cover" : "uncover"}"}\n`);
     }
 
     function unavailable() {
@@ -191,7 +229,14 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
     }
 
     function failed() {
-      if (!current()) return;
+      if (!current()) {
+        if (question) {
+          question = null;
+          child.stdin.end();
+          send({ type: "failed" });
+        }
+        return;
+      }
       if (!placed) return unavailable();
       if (!captureFailed && !picture && !accepted) {
         captureFailed = true;
@@ -201,10 +246,10 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
     }
 
     function flush() {
-      if (!current() || !question || sending || (!accepted && !picture)) return;
+      if (!question || sending || (!accepted && !picture)) return;
       sending = crypto.randomUUID();
       send({
-        type: "send", ...address, sendId: sending, question,
+        type: "send", ...address, sendId: sending, question, detached: !current(),
         spot: picture?.spot,
         images: picture?.images,
       });
@@ -224,19 +269,33 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
     }
 
     function receive(row, images) {
+      if (!current() && !question) return;
       if (row.type === "spot" && !placed) {
         placed = true;
-        throttled = page.getBackgroundThrottling();
-        if (throttled) page.setBackgroundThrottling(false);
+        throttled = chat.getBackgroundThrottling();
+        if (throttled) chat.setBackgroundThrottling(false);
         card.spot(row);
       } else if (images && placed) {
-        if (row.icon) card.post({ type: "icon", icon: row.icon });
+        if (current() && row.icon) card.post({ type: "icon", icon: row.icon });
         picture = { images, spot: { title: row.title || untitled, text: row.text || row.name || "" } };
         flush();
+        if (!current()) child.stdin.end();
       } else failed();
     }
 
-    prepared = { session, child, close, reply, receive, failed };
+    prepared = {
+      session, child, close, cover, reply, receive, failed, device,
+      activate() {
+        if (!device) return;
+        if (!device.valid()) return unavailable();
+        device.session = session;
+        device.reply = update => { if (current() && (sending || accepted)) reply(update); };
+        device.lost = () => {
+          if (sending) send({ type: "failed" });
+          close(false);
+        };
+      },
+    };
     try {
       card = createCard({
         page, labels, close, failed: unavailable,
@@ -250,9 +309,9 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
           if (!current()) return;
           send({ type: "open", ...address });
           close(false);
-          if (win.isMinimized()) win.restore();
-          win.show();
-          win.focus();
+          if (owner.isMinimized()) owner.restore();
+          owner.show();
+          owner.focus();
         },
         submit(text) {
           if (!current() || !placed || question || sending || captureFailed || !text?.trim()) return;
@@ -278,7 +337,7 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
   }
 
   function reply(event, session, update) {
-    if (active && session === active.session && trusted(event)) active.reply(update);
+    if (active && !active.device && session === active.session && trusted(event)) active.reply(update);
   }
 
   function reset() {
@@ -291,12 +350,14 @@ export function installPointAsk(win, ipc, _shortcuts, trusted, createCard, start
 
   ipc.on("point:target", choose);
   ipc.on("point:reply", reply);
+  win.on("focus", focusLocalPoint);
   win.on("focus", park);
   page.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
     if (isMainFrame && !isSameDocument) reset();
   });
   page.on("render-process-gone", reset);
   win.once("closed", () => {
+    win.off("focus", focusLocalPoint);
     win.off("focus", park);
     ipc.off("point:target", choose);
     ipc.off("point:reply", reply);

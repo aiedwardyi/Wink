@@ -1,4 +1,5 @@
 // Loaded with --import by boot-reads.test.ts: logs every statement the main thread runs, with its caller, rows and query plan.
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import fs, { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync, StatementSync } from "node:sqlite";
@@ -12,6 +13,14 @@ if (isMainThread && file) {
   let inside = false;
   // boot-reads.test.ts waits on these ticks: a log that reaches the window's end proves the server lived through it
   setInterval(() => appendFileSync(file, `${JSON.stringify({ t: Date.now(), tick: true })}\n`), 1000).unref();
+  // boot ends with the first chat list request the server takes; logged here, it stands in order with the reads
+  const taken = (message: unknown) => {
+    // SAFETY: Node publishes the request it is about to hand to the server on this channel.
+    if (!(message as { request: { url?: string } }).request.url?.startsWith("/api/bots?")) return;
+    unsubscribe("http.server.request.start", taken);
+    appendFileSync(file, `${JSON.stringify({ t: Date.now(), serving: true })}\n`);
+  };
+  subscribe("http.server.request.start", taken);
   DatabaseSync.prototype.prepare = function (this: DatabaseSync, sql: string) {
     const statement = prepare.call(this, sql);
     owners.set(statement, this);

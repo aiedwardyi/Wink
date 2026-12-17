@@ -55,7 +55,7 @@ const CALL_LINES_HEAD ="[Said on a voice call in this chat since your last turn.
 
 type LiveCallDeps = {
   cfg: AppConfig;
-  store: Pick<Store, "bot" | "activePath" | "appendMessage" | "patchMessage">;
+  store: Pick<Store, "bot" | "activePath" | "ensureSecretCard" | "appendMessage" | "patchMessage">;
   dataDir: string;
   taskPacket: (threadId: string) => TaskResumePacket | null;
   fetch?: typeof fetch;
@@ -293,16 +293,12 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     return entry;
   };
 
-  const keyCard = (bot: BotRecord) => {
-    // One open Gemini box per chat: a call tap reuses the bot's own ask too.
-    const open = store.activePath(bot.threadId).find((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
-    if (open) return open.id;
-    return store.appendMessage(bot.threadId, {
-      role: "bot",
-      kind: "secret",
-      secret: geminiKeyCard(`${KEY_CARD}${randomBytes(8).toString("hex")}`),
-    }).id;
-  };
+  // One open Gemini box per chat: a call tap reuses the bot's own ask too.
+  const keyCard = (bot: BotRecord) => store.ensureSecretCard(
+    bot.threadId,
+    (row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false),
+    () => geminiKeyCard(`${KEY_CARD}${randomBytes(8).toString("hex")}`),
+  ).id;
 
   const token = async (req: IncomingMessage, res: ServerResponse, bot: BotRecord) => {
     const key = cfg.gemini?.apiKey?.trim();

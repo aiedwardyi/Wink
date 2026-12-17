@@ -935,3 +935,27 @@ describe("RoutineRequestService", () => {
     })).rejects.toThrow(/new future time/);
   });
 });
+
+it("checks the guest who asked even if the host confirms after the turn ends", async () => {
+  const { clock, routines, store, options } = harness();
+  const owner = { botId: "bot-a", threadId: "room" };
+  let guests = ["guest"];
+  let off = true;
+  const started: string[] = [];
+  options.botState = () => "ready";
+  options.startChatTurn = async (run) => { started.push(run.routineId); };
+  options.switchedOff = (_, ids) => off && ids.includes("guest");
+  const service = new RoutineRequestService({ store, routines, now: () => clock.now, roomRequesters: () => guests });
+  const proposal = createProposal({ schedule: { type: "once", at: new Date(clock.now + 120_000).toISOString() } });
+  const card = await service.propose({ ...owner, proposal });
+  guests = [];
+  expect(service.resolve({ ...owner, requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
+  const routine = routines.listRoutines()[0]!;
+  const reloaded = new RoutineManager(options);
+  clock.now = routine.nextRunAt!;
+  await reloaded.tick();
+  expect(started).toEqual([]);
+  off = false;
+  await reloaded.tick();
+  expect(started).toEqual([routine.id]);
+});

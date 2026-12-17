@@ -293,7 +293,9 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       ? { cursor: 0, kind: "delete", rowId: "", value: { deletedAt: 0 }, conflict: false }
       : { cursor: 0, kind: "metadata", rowId: "", value: { title: task.title, createdAt: task.createdAt }, conflict: false };
     const current = taskOf(task, task.threadId);
-    if (task.deleted || !current || current.title !== task.title || current.createdAt !== task.createdAt) {
+    // A pull registers the thread before any metadata or messages arrive.
+    const pending = !current && !room(task) && !task.cursor && task.createdAt === 0 && task.title === "New task" && fresh(task.threadId);
+    if (task.deleted || (!pending && (!current || current.title !== task.title || current.createdAt !== task.createdAt))) {
       applyTo(task, task.threadId, [change]);
     }
     if (task.eligible) consume(task, 1);

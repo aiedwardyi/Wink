@@ -1166,6 +1166,15 @@ export class Store {
     );
   }
 
+  /** The next user message may already be in the room when this answer lands. */
+  groupAnswer(threadId: string, turnLineId: string, botId: string): Message | undefined {
+    const row = this.findLast(threadId, (m) => m.id === turnLineId || (
+      m.turnLineId === turnLineId && m.from?.botId === botId && m.role === "bot" && m.kind === "text" &&
+      m.turnEnd === true && !m.askEnd && !m.stopped && !m.quick && !m.queued && !m.summarized && !!m.text?.trim()
+    ));
+    return row?.id === turnLineId ? undefined : row;
+  }
+
   createGroup(
     name: string,
     memberIds: string[],
@@ -1583,6 +1592,18 @@ export class Store {
   /** Note rows newest first, read lazily from disk when the thread is not loaded. */
   notesBack(threadId: string): Iterable<Message> {
     return this.threads.has(threadId) ? this.thread(threadId).messages.filter((m) => m.kind === "note").toReversed() : mdb.notesBack(threadId);
+  }
+
+  ensureSecretCard(threadId: string, matches: (row: Message) => boolean, create: () => SecretRequestCardData): Message {
+    const card = () => ({ role: "bot", kind: "secret", secret: create() } as const);
+    const cached = this.threads.peek(threadId);
+    if (cached?.messages.length) return this.activePath(threadId).find(matches) ?? this.appendMessage(threadId, card());
+    const head = mdb.headForAppend(threadId, messagesFile(threadId), this.foundOnDisk.get(threadId));
+    if (cached) {
+      if (head === null) return this.appendMessage(threadId, card());
+      this.threads.delete(threadId); // a warm read missed the legacy rows too
+    }
+    return mdb.firstSecretOnPath(threadId, head, matches) ?? this.appendRow(threadId, card(), head);
   }
 
   appendMessage(threadId: string, message: Omit<Message, "id" | "at"> & { at?: number }): Message {

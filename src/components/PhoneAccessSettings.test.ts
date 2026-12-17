@@ -41,6 +41,7 @@ beforeEach(() => pcs());
 
 afterEach(() => {
   request.mockReset();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -60,8 +61,9 @@ const click = (target: Element) => target.dispatchEvent(new MouseEvent("click", 
 const button = (host: Element, name: string) =>
   [...host.querySelectorAll("button")].find((candidate) => candidate.textContent === name || candidate.getAttribute("aria-label") === name)!;
 
-const rows = (host: Element) => [...host.querySelectorAll("[data-your-pcs] [data-account-row]")];
-const names = (host: Element) => [...host.querySelectorAll("[data-your-pcs] [data-device-name]")].map((name) => name.textContent);
+const rows = (host: Element) => [...host.querySelectorAll("[data-account-row]")];
+const names = (host: Element) => [...host.querySelectorAll("[data-device-name]")].map((name) => name.textContent);
+const phone = (id: string, name: string, lastSeenAt = Date.now()) => ({ id, name, createdAt: lastSeenAt, lastSeenAt });
 const reachRow = (host: Element) => host.querySelector("[data-reach] [data-reach-row]")!;
 
 function type(input: HTMLInputElement, value: string) {
@@ -394,6 +396,7 @@ describe("PhoneAccessSettings", () => {
   it("tells two phones with one name apart by when they were added, before either is removed", async () => {
     const first = Date.UTC(2026, 9, 1, 9, 5);
     const second = Date.UTC(2026, 9, 1, 18, 40);
+    vi.useFakeTimers({ toFake: ["Date"], now: second });
     serve({
       "GET /api/phone-relay/status": () => status(),
       "GET /api/phone/devices": () => ({
@@ -411,13 +414,13 @@ describe("PhoneAccessSettings", () => {
     const labels = [...host.querySelectorAll("button[aria-label^='Remove']")].map((each) => each.getAttribute("aria-label"));
     expect(new Set(labels).size).toBe(3);
     expect(labels).toContain("Remove Pixel");
-    expect(rows(host)[3]?.textContent).toBe(`PixelLast used ${new Date(first).toLocaleDateString("en", { month: "short", day: "numeric" })}Remove`);
+    expect(rows(host)[3]?.textContent).toMatch(/^PixelLast used (today|yesterday)Remove$/);
     await act(async () => root.unmount());
   });
 
   it.each([
-    ["en", ["today", "yesterday", "3 days ago", "Sep 1", "today"], (when: string) => `Last used ${when}`],
-    ["ko", ["오늘", "어제", "3일 전", "9월 1일", "오늘"], (when: string) => `${when} 사용`],
+    ["en", ["today", "today", "yesterday", "3 days ago", "Sep 1"], (when: string) => `Last used ${when}`],
+    ["ko", ["오늘", "오늘", "어제", "3일 전", "9월 1일"], (when: string) => `${when} 사용`],
   ])("says when each phone was last used by the day, in %s", async (locale, when, line) => {
     localStorage.setItem("omb-locale", locale);
     vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 9, 10, 12) });
@@ -425,6 +428,7 @@ describe("PhoneAccessSettings", () => {
     serve({ "GET /api/phone-relay/status": () => status(), "GET /api/phone/devices": () => ({ phones: seen.map((at, id) => ({ id: String(id), name: `Phone ${id}`, createdAt: 0, lastSeenAt: at.getTime() })) }) });
     const { host, root } = await renderView();
     try {
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-controls="older-sign-ins"]')!.click());
       expect(rows(host).slice(1, -1).map((row) => row.querySelector(".usage-email")?.textContent)).toEqual(when.map(line));
     } finally {
       await act(async () => root.unmount());
@@ -433,6 +437,7 @@ describe("PhoneAccessSettings", () => {
   });
 
   it("lists phones and removes one", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 9, 7) });
     const remove = vi.fn(() => ({ ok: true }));
     serve({
       "GET /api/phone-relay/status": () => status(),
@@ -454,6 +459,69 @@ describe("PhoneAccessSettings", () => {
     await act(async () => root.unmount());
   });
 
+});
+
+describe("Device picture", () => {
+  const desk = { deviceId: "a", name: "Desk", current: true, offline: false };
+  const home = { deviceId: "b", name: "Home", current: false, offline: false };
+  const travel = { deviceId: "c", name: "Travel", current: false, offline: true, laptop: true };
+  const picture = (host: Element) => host.querySelector("[data-device-picture]")!;
+  const drawn = (host: Element) => [...picture(host).querySelectorAll("[data-kind]")].map((el) =>
+    [el.getAttribute("data-kind"), el.getAttribute("data-status"), el.textContent]);
+
+  it("uses the same computers and recent sign-ins as the list, with one request for each", async () => {
+    vi.useFakeTimers();
+    pcs(travel, desk, home);
+    const edge = Date.now() - 7 * 86_400_000;
+    const phones = [phone("old", "Safari", edge - 1), phone("p1", "iPhone", edge), phone("p2", "Chrome")];
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/phone/devices": () => ({ phones }) });
+    const { host, root } = await renderView();
+    expect(picture(host)?.getAttribute("aria-hidden")).toBe("true");
+    expect(drawn(host)).toHaveLength(5);
+    expect(drawn(host)).toEqual(expect.arrayContaining([
+      ["desktop", "current", "Desk"], ["desktop", "online", "Home"], ["laptop", "offline", "Travel"],
+      ["phone", "signed-in", "iPhone"], ["browser", "signed-in", "Chrome"],
+    ]));
+    expect(picture(host).querySelectorAll("[data-online-link]")).toHaveLength(1);
+    await act(async () => button(host, "Show 1 older").click());
+    expect(names(host)).toContain("Safari");
+    expect(picture(host).textContent).not.toContain("Safari");
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual(["/api/devices"]);
+    expect(request.mock.calls.filter(([url]) => url === "/api/phone/devices")).toHaveLength(1);
+    await act(async () => root.unmount());
+  });
+
+  it.each([false, true])("shows only this computer and a phone outline without a peer, enabled %s", async (enabled) => {
+    const laptop = { ...desk, laptop: true };
+    pcs(...(enabled ? [laptop] : [laptop, home]));
+    const relay = enabled ? status() : status({ enabled, state: "off", host: null });
+    const phones = [phone("p1", "iPhone", enabled ? 0 : Date.now())];
+    localStorage.setItem("omb-phone-relay", JSON.stringify({ status: relay, phones }));
+    serve({ "GET /api/phone-relay/status": () => relay, "GET /api/phone/devices": () => ({ phones }) });
+    const { host, root } = await renderView();
+    expect(drawn(host)).toEqual([["laptop", "current", "Desk"], ["phone", "placeholder", "Phone"]]);
+    expect(picture(host).querySelector("[data-online-link]")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  it("counts only the devices beyond five and follows the existing refresh", async () => {
+    vi.useFakeTimers();
+    pcs(desk, { ...home, checking: true }, travel);
+    const phones = [phone("p1", "iPad"), phone("p2", "Android"), phone("p3", "Safari"), phone("p4", "Edge"), phone("p5", "Firefox", 0)];
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/phone/devices": () => ({ phones }) });
+    const { host, root } = await renderView();
+    expect(drawn(host)).toHaveLength(5);
+    expect(drawn(host)).toContainEqual(["tablet", "signed-in", "iPad"]);
+    expect(picture(host).textContent).toContain("+2");
+    expect(picture(host).querySelector("[data-online-link]")).toBeNull();
+    phones.splice(0, 4);
+    pcs(desk, home);
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(drawn(host)).toHaveLength(2);
+    expect(picture(host).textContent).not.toContain("+2");
+    expect(picture(host).querySelector("[data-online-link]")).not.toBeNull();
+    await act(async () => root.unmount());
+  });
 });
 
 describe("This PC", () => {
@@ -511,6 +579,7 @@ describe("This PC", () => {
   });
 
   it("paints the last signed-in phones before the PC answers", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 9, 10) });
     const pixel = { id: "p1", name: "Pixel", createdAt: Date.UTC(2026, 9, 1), lastSeenAt: Date.UTC(2026, 9, 6) };
     localStorage.setItem("omb-phone-relay", JSON.stringify({ status: status(), phones: [pixel] }));
     let answer = (_: unknown) => {};
@@ -524,7 +593,7 @@ describe("This PC", () => {
     const first = rows(host)[1];
     await act(async () => answer({ phones: [{ ...pixel, lastSeenAt: Date.UTC(2026, 9, 9) }] }));
     expect(rows(host)[1]).toBe(first);
-    expect(rows(host)[1]?.textContent).toContain("Oct 9");
+    expect(rows(host)[1]?.textContent).toContain("Last used yesterday");
     expect(JSON.parse(localStorage.getItem("omb-phone-relay")!).phones[0].lastSeenAt).toBe(Date.UTC(2026, 9, 9));
     await act(async () => root.unmount());
   });
@@ -549,7 +618,7 @@ describe("This PC", () => {
   });
 
   it("warms the signed-in phones with the relay state", async () => {
-    const pixel = { id: "p1", name: "Pixel", createdAt: Date.UTC(2026, 9, 1), lastSeenAt: Date.UTC(2026, 9, 6) };
+    const pixel = phone("p1", "Pixel");
     vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(url.includes("google") ? signedIn() : url.includes("phone/devices") ? { phones: [pixel] } : status())));
     await warmRelay();
     serve({ "GET /api/phone-relay/status": () => new Promise(() => {}), "GET /api/google-account": () => new Promise(() => {}), "GET /api/phone/devices": () => new Promise(() => {}) });
@@ -947,7 +1016,7 @@ describe("This PC", () => {
     });
     const { host, root } = await renderView();
     up = false;
-    phones = [{ id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) }];
+    phones = [phone("p1", "iPhone")];
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     expect(host.textContent).not.toContain("Not available on this PC yet.");
     expect(host.querySelector('[role="switch"]')?.getAttribute("aria-checked")).toBe("true");
@@ -981,16 +1050,18 @@ describe("This PC", () => {
     await act(async () => root.unmount());
   });
 
-  it("keeps every device in one list: this PC, the other PCs, phones and browsers, then Add a Device", async () => {
+  it("keeps phones and browsers out of Your computers, with Add a Device last", async () => {
     pcs(
       { deviceId: "a", name: "Desk PC", host: "desk.wink.test", current: true, offline: false },
       { deviceId: "b", name: "Den", host: "den.wink.test", current: false, offline: false },
       { deviceId: "c", name: "Laptop", host: "laptop.wink.test", current: false, offline: true, laptop: true },
     );
-    const phone = (id: string, name: string) => ({ id, name, createdAt: Date.UTC(2026, 9, 1), lastSeenAt: Date.UTC(2026, 9, 1) });
-    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [phone("p1", "iPhone"), phone("p2", "iPad"), phone("p3", "Windows PC")] }) });
+    const now = Date.now();
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [phone("p3", "Windows PC", now - 2), phone("p1", "iPhone", now), phone("p2", "iPad", now - 1)] }) });
     const { host, root } = await renderView();
-    expect([...host.querySelectorAll("section")].map((section) => section.getAttributeNames().find((name) => name.startsWith("data-")))).toEqual(["data-reach", "data-your-pcs"]);
+    expect(names(host.querySelector("[data-your-pcs]")!)).toEqual(["Desk PC", "Den", "Laptop"]);
+    expect(host.querySelector("[data-signed-in] h3")?.textContent).toBe("Phones and browsers signed in to this PC");
+    expect(names(host.querySelector("[data-signed-in]")!)).toEqual(["iPhone", "iPad", "Windows PC", "Add a Device"]);
     expect(names(host)).toEqual(["Desk PC", "Den", "Laptop", "iPhone", "iPad", "Windows PC", "Add a Device"]);
     const icons = ["monitor", "monitor", "laptop", "smartphone", "tablet", "globe"];
     expect(rows(host).slice(0, -1).map((row, index) => Boolean(row.querySelector(`.lucide-${icons[index]}`)))).toEqual(icons.map(() => true));
@@ -1013,19 +1084,67 @@ describe("This PC", () => {
     }
   });
 
+  it("includes the seven-day edge and folds older sign-ins without removing them", async () => {
+    vi.useFakeTimers();
+    const edge = Date.now() - 7 * 86_400_000;
+    const phones = [phone("old", "iPhone", edge - 1), phone("new", "iPhone", edge), phone("first", "Firefox", edge - 2)];
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/phone/devices": () => ({ phones }) });
+    const { host, root } = await renderView();
+    const group = host.querySelector("[data-signed-in]")!;
+    expect(names(group)).toEqual(["iPhone", "Add a Device"]);
+    expect(group.textContent).toContain("Added ");
+    const toggle = button(group, "Show 2 older");
+    toggle.focus();
+    expect(document.activeElement).toBe(toggle);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    const older = document.getElementById(toggle.getAttribute("aria-controls")!)!;
+    expect(names(older)).toEqual(["iPhone", "Firefox"]);
+    expect(older.querySelectorAll("button")).toHaveLength(2);
+    expect(names(group).at(-1)).toBe("Add a Device");
+    expect(group.querySelectorAll("[data-add-device]")).toHaveLength(1);
+    await act(async () => toggle.click());
+    await act(() => vi.advanceTimersByTimeAsync(500));
+    expect(names(group)).toEqual(["iPhone", "Add a Device"]);
+    expect(request.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+    await act(async () => root.unmount());
+  });
+
+  it("shows only the older toggle and Add a Device when no sign-in is recent", async () => {
+    const phones = [phone("p1", "Android", Date.now() - 8 * 86_400_000)];
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/phone/devices": () => ({ phones }) });
+    const { host, root } = await renderView();
+    const group = host.querySelector("[data-signed-in]")!;
+    expect(names(group)).toEqual(["Add a Device"]);
+    expect([...group.querySelectorAll("button")].map((el) => el.textContent)).toEqual(["Show 1 older", "Show QR Code"]);
+    expect(group.querySelector("[data-relay-qr]")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  it("hides the whole sign-in group while off, even with saved phones", async () => {
+    const off = status({ enabled: false, state: "off", host: null });
+    localStorage.setItem("omb-phone-relay", JSON.stringify({ status: off, phones: [phone("p1", "iPhone")] }));
+    serve({ "GET /api/phone-relay/status": () => off });
+    const { host, root } = await renderView();
+    expect(host.querySelector("[data-signed-in], [data-add-device]")).toBeNull();
+    expect(names(host)).toEqual(["This PC"]);
+    await act(async () => root.unmount());
+  });
+
   it("opens the code by itself in the list's last row until the first device signs in, then folds it behind one button", async () => {
     vi.useFakeTimers();
     let phones: object[] = [];
     serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones }) });
     const { host, root } = await renderView();
-    const card = host.querySelector("[data-your-pcs] [data-add-device]")!;
+    const card = host.querySelector("[data-signed-in] [data-add-device]")!;
     const url = () => card.querySelector("[data-relay-qr]")?.getAttribute("data-url");
     try {
       expect(rows(host).at(-1)?.contains(card.querySelector("[data-relay-qr]"))).toBe(true);
       expect(url()).toBe(`https://${HOST}/`);
       expect([...card.querySelectorAll("li")].map((step) => step.textContent)).toEqual(["1Point your phone's camera at the code.", `2Sign in as ${EMAIL}.`]);
       expect(button(card, "Show QR Code")).toBeUndefined();
-      phones = [{ id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) }];
+      phones = [phone("p1", "iPhone")];
       await act(() => vi.advanceTimersByTimeAsync(3_000));
       await act(() => vi.advanceTimersByTimeAsync(1_000));
       expect(names(host)).toEqual(["This PC", "iPhone", "Add a Device"]);
@@ -1071,7 +1190,7 @@ describe("This PC", () => {
   });
 
   it("turned on again, waits for the devices from before, so the code never flashes by", async () => {
-    const iphone = { id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) };
+    const iphone = phone("p1", "iPhone");
     const off = status({ enabled: false, state: "off", host: null });
     localStorage.setItem("omb-phone-relay", JSON.stringify({ status: off, phones: [] }));
     let answer: (body: { phones: [typeof iphone] }) => void = () => {};
@@ -1105,9 +1224,9 @@ describe("This PC", () => {
   });
 
   it.each([
-    ["en", ["Scan one code. Your bots and chats are right there.", `Sign in as ${EMAIL}.`, "On a computer, open abcd….wink.test", "Your devices", "This PC", "Let my devices use this PC", "Add a Device"],
+    ["en", ["Scan one code. Your bots and chats are right there.", `Sign in as ${EMAIL}.`, "On a computer, open abcd….wink.test", "Your computers", "This PC", "Let my devices use this PC", "Add a Device"],
       ["Turn this on, then scan one code with your phone.", "Your other PCs show up here once you sign in to Wink on them with the same Google account."]],
-    ["ko", ["코드 하나만 스캔하면 내 봇과 채팅이 그대로 보여요.", `${EMAIL} 계정으로 로그인하세요.`, "컴퓨터에서는 abcd….wink.test 주소를 여세요", "내 기기", "이 PC", "내 기기에서 이 PC 사용하기", "기기 추가"],
+    ["ko", ["코드 하나만 스캔하면 내 봇과 채팅이 그대로 보여요.", `${EMAIL} 계정으로 로그인하세요.`, "컴퓨터에서는 abcd….wink.test 주소를 여세요", "내 컴퓨터", "이 PC", "내 기기에서 이 PC 사용하기", "기기 추가"],
       ["아래 스위치를 켜고 휴대폰으로 코드 하나만 스캔하세요.", "다른 PC의 Wink에서 같은 Google 계정으로 로그인하면 여기에 나타나요."]],
   ])("labels the page on and off in %s", async (locale, on, off) => {
     localStorage.setItem("omb-locale", locale);

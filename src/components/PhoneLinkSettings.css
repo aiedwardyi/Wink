@@ -91,5 +91,38 @@
 [data-mobile-devices] [data-room-code-text] { font-size: 18px; font-weight: 600; letter-spacing: 2px; text-align: left; }
 [data-mobile-devices] [data-team-room-code] button { font-size: 14px; min-height: 38px; }
 
-/* Four devices and Add a Device fit the 860 px dialog without scrolling. */
-[data-phone-settings]:not([data-mobile-devices]) [data-your-pcs] [data-account-row] { padding-bottom: 10px; }
+[data-phone-settings]:not([data-mobile-devices]) :is([data-your-pcs], [data-signed-in]) [data-account-row] { padding-bottom: 10px; }
+
+[data-device-picture] :is([data-status="current"], [data-status="online"], [data-status="signed-in"]) svg {
+  filter: drop-shadow(0 2px 3px color-mix(in srgb, var(--color-accent) 18%, transparent));
+}
+
+@keyframes device-light {
+  0% { transform: translateX(-60%); opacity: 0; }
+  15% { opacity: 1; }
+  30%, 100% { transform: translateX(60%); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-device-picture][data-active] [data-kind] {
+    transition: transform var(--motion-large) var(--ease-standard);
+  }
+  [data-device-picture][data-active] > :not(:first-child) span {
+    animation: fade-in var(--motion-fast) var(--ease-standard) var(--motion-moderate) backwards;
+  }
+  [data-device-picture] [data-status]:not([data-status="current"], [data-status="placeholder"]) > div {
+    animation: pop-in var(--motion-large) var(--ease-standard);
+  }
+  [data-online-link]::before {
+    content: "";
+    display: block;
+    height: 100%;
+    background: linear-gradient(90deg, transparent 25%, var(--color-accent-text), transparent 75%);
+    animation: device-light 8s linear infinite;
+  }
+  :is(html[data-orbit-idle], [data-closing]) [data-device-picture][data-active] *,
+  :is(html[data-orbit-idle], [data-closing]) [data-online-link]::before {
+    animation-play-state: paused;
+    transition: none;
+  }
+}

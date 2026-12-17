@@ -39,7 +39,13 @@ export function replyDestinations(bus: CommsBus, receipt: DelegationReceipt, sta
     const mailKey = `${receipt.id}:${role}:${threadId}`;
     destinations.push({ threadId, mailKey, row: { ...value, comm: { ...value.comm!, mailKey } } });
   };
-  add(homeId, hasReply ? "reply" : "status", row);
+  const turnLineId = hasReply && room && receipt.source?.turnLineId;
+  if (turnLineId) {
+    // A queued ask can finish after the member has answered the group directly.
+    if (!bus.store.groupAnswer(homeId, turnLineId, receipt.toBotId)) add(homeId, "reply", { ...row, turnLineId, turnEnd: true });
+  } else {
+    add(homeId, hasReply ? "reply" : "status", row);
+  }
   if (channel && channel.threadId !== homeId) {
     add(channel.threadId, "reply", { ...row, kind: hasReply ? "text" : "activity", from: { botId: receipt.toBotId, name: receipt.toBotName, color: comm.withColor }, tool: hasReply ? undefined : row.tool, comm: { ...comm, peer: hasReply ? "reply" : undefined } });
   }
