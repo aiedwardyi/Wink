@@ -739,7 +739,7 @@ export function SettingsModal({
               </>
             )}
             {section === "models-index" && <ModelIndexSection />}
-            {section === "shortcuts" && <KeyboardShortcuts />}
+            {section === "shortcuts" && <KeyboardShortcuts reveal={state.appSettingsShortcut} />}
           </div>
         </div>
         )}

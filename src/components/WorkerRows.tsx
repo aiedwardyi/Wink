@@ -422,12 +422,12 @@ export interface PeopleRosterAvatar { name: string; color?: string | null; masco
 export interface PeopleRosterPerson { id: string; name: string; role?: string; here: boolean }
 export interface PeopleRosterBot {
   id: string; name: string; avatar: PeopleRosterAvatar;
-  title?: string | null; modelText?: string | null; modelAccent?: string;
-  busy: boolean; unreachablePc?: string; isLead: boolean; listed: boolean;
+  modelText?: string | null; modelAccent?: string;
+  busy: boolean; unreachablePc?: string; isLead: boolean;
 }
 export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleRosterPerson[]; bots: PeopleRosterBot[] }
 
-type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "title" | "modelSelection" | "pendingModelSelection" | "hidden">;
+type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "modelSelection" | "pendingModelSelection" | "hidden">;
 type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live">;
 
 type RosterInputs = {
@@ -454,7 +454,7 @@ const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name
 
 function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): boolean {
   if (a === b) return true;
-  if (!a || !b || !sameMember(a, b) || a.title !== b.title || a.avatarUrl !== b.avatarUrl || a.avatarCrop !== b.avatarCrop) return false;
+  if (!a || !b || !sameMember(a, b) || a.avatarUrl !== b.avatarUrl || a.avatarCrop !== b.avatarCrop) return false;
   const left = shownModelSelection(a);
   const right = shownModelSelection(b);
   return left === right || Boolean(left && right && sameModelSelection(left, right));
@@ -500,11 +500,10 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
     return {
       id: bot.id, name: bot.name,
       avatar: { name: face.name, color: face.color ?? null, mascotStyle: face.mascotStyle ?? null, avatarUrl: known?.avatarUrl ?? null, avatarCrop: known?.avatarCrop ?? null, ...(!known && bot.portrait ? { portrait: bot.portrait } : {}) },
-      title: known?.title ?? null,
       modelText: label && compactSidebarModelLabel(label),
       modelAccent: label && engine ? modelFamilyAccent(engine.driverKind) : undefined,
       unreachablePc: roomBotReachable(bot, room) ? undefined : roomBotPc(bot, room) ?? "",
-      busy: working.has(bot.id), isLead: bot.id === input.leadId, listed: Boolean(known),
+      busy: working.has(bot.id), isLead: bot.id === input.leadId,
     };
   }).sort((a, b) => Number(b.isLead) - Number(a.isLead));
   return { name: input.name, face: input.face, people, bots };
@@ -545,15 +544,11 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
                   <span className="truncate font-medium text-ink">{bot.name}</span>
                   {bot.isLead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
                 </span>
-                {bot.listed && (
-                  <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] text-ink-secondary">
-                    {bot.title && <span className="shrink-0">{bot.title}</span>}
-                    {bot.modelText && (
-                      <span data-bot-model-line className="flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
-                        <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: bot.modelAccent }} />
-                        <span className="min-w-0 flex-1 truncate">{bot.modelText}</span>
-                      </span>
-                    )}
+                {/* Only the model: a bot's own title can be a line from its private instructions. */}
+                {bot.modelText && (
+                  <span data-bot-model-line className="flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
+                    <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: bot.modelAccent }} />
+                    <span className="min-w-0 flex-1 truncate">{bot.modelText}</span>
                   </span>
                 )}
               </span>

@@ -17,11 +17,12 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 
 ### Fixed
 - Wink keeps answering while a long chat syncs from another PC.
+- People in a group shows each bot's model, without a line from its instructions.
 - The question box opens right away while Wink is busy, and no Alt + right click gets lost.
 - Esc takes the marked area and the box away without a click into the box first.
 - The last question box is never in the next picture.
 - The question box stays visible over remote desktop and while you share your screen.
-- A helper's report reaches a bot that is still working, instead of waiting until it stops.
+- A Claude bot reads its helper's report while it still works, instead of after it stops.
 - Back to chat opens the conversation you used last.
 - A deleted chat or group is gone at once, and comes back if the delete fails.
 - A stopped reply leaves no unread dot.

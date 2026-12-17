@@ -162,7 +162,7 @@ export default function WhatsNewCard({ release, closing, onClose }: { release: s
                 else if (target === "models") window.dispatchEvent(new Event("orbit:open-model-picker"));
                 else if (target === "quick") window.dispatchEvent(new CustomEvent("orbit:open-model-picker", { detail: { view: "quick" } }));
                 else if (target === "mac") window.open(macDownloadUrl, "_blank", "noopener,noreferrer");
-                else if (target === "ask") dispatch({ type: "toggleAppSettings", open: true, section: "shortcuts" });
+                else if (target === "ask") dispatch({ type: "toggleAppSettings", open: true, section: "shortcuts", shortcut: "shortcuts.pointAsk" });
                 else dispatch({ type: "toggleAppSettings", open: true, section: "themes", skins: target.skins });
               }}
             />

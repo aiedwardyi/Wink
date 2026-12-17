@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { createElement } from "react";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -31,6 +32,17 @@ describe("KeyboardShortcuts", () => {
     expect([...combo!.querySelectorAll("kbd")].map((key) => key.textContent)).toEqual(["Alt"]);
     vi.stubGlobal("ogb", { platform: "darwin" });
     expect(render()).not.toContain(label);
+  });
+
+  it.each([["shortcuts.pointAsk", "Point at the screen and ask"], [null, null]] as const)("scrolls to the row it was opened for: %s", (reveal, label) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("ogb", { platform: "win32" });
+    const scrolled: Element[] = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(createElement(I18nProvider, null, createElement(KeyboardShortcuts, { reveal }))));
+    expect(scrolled.map((row) => row.querySelector("dt")?.textContent)).toEqual(label ? [label] : []);
+    act(() => root.unmount());
   });
 
   it.each([

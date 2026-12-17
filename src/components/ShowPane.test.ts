@@ -2132,6 +2132,20 @@ it("lists archived members in People exactly like Group Details", async () => {
   expect(names).toEqual(["You", "Juno", "Scout", "Archive"]);
 });
 
+it("lists a bot in People with its model, without a line from its instructions", async () => {
+  seenRosters.length = 0;
+  await openTabs();
+  const juno = { id: "b1", name: "Juno", color: "blue" as const, title: "You are Dana's private money coach", modelSelection: { instanceId: "claude", model: "opus" } };
+  const instances = [{ instanceId: "claude", displayName: "Claude", driverKind: "claude", models: { options: [{ id: "opus", label: "Claude Opus" }] } }];
+  const team = crew({ readRoster: () => buildPeopleRoster({ name: "Crew", directory: [juno], instances, t: fakeT, room: { ...rosterRoom, bots: [{ id: "b1", name: "Juno" }] } }) });
+  await showWithCrew(team, { workers: true, source, hidden: false });
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
+  const row = host.querySelector('[data-member="bot"]')!;
+  expect(row.querySelector(".truncate.font-medium")?.textContent).toBe("Juno");
+  expect(row.querySelector("[data-bot-model-line]")?.textContent).toContain("Opus");
+  expect(host.querySelector("[data-people-list]")!.textContent).not.toContain("money coach");
+});
+
 it("draws a teammate's bot in People with its own picture, and the new one once it arrives", async () => {
   seenRosters.length = 0;
   await openTabs();

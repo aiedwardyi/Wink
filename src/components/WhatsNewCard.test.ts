@@ -442,7 +442,7 @@ describe("whats new card", () => {
     Object.assign(window, { ogb: { platform: "win32" } });
     try {
       const { tile, text } = showMe("1.0.344", "Alt + right click, and just ask");
-      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "shortcuts" });
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "shortcuts", shortcut: "shortcuts.pointAsk" });
       expect(tile.textContent).toBe(text);
     } finally {
       delete window.ogb;
