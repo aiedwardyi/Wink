@@ -13,8 +13,10 @@ All notable changes to Wink, newest first. The format follows [Keep a Changelog]
 - Alt + right click opens the question box at your mouse and sends one picture of the window you clicked. A drag still sends the marked area with a small overview.
 - Devices shows this computer first, draws each device, and keeps computers apart from browser sign-ins.
 - Processor and memory use of each PC is in Settings, under Devices.
+- An open app finds a new version within ten minutes instead of an hour.
 
 ### Fixed
+- Wink keeps answering while a long chat syncs from another PC.
 - The question box opens right away while Wink is busy, and no Alt + right click gets lost.
 - Esc takes the marked area and the box away without a click into the box first.
 - The last question box is never in the next picture.

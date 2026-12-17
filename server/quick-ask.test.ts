@@ -1349,7 +1349,7 @@ describe("predicates skip quick rows", () => {
 
   it("verify human and the sync join's user turns", () => {
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const sync = readFileSync(new URL("./thread-sync-v2-store.ts", import.meta.url), "utf8");
+    const sync = readFileSync(new URL("./thread-sync-v2-split.ts", import.meta.url), "utf8");
     expect(index).toMatch(/const human = [^\n]*!message\.steered && !message\.quick/);
     expect(sync).toMatch(/const turns = rows\.filter\(\(row\) => [^\n]*&& !row\.quick\)/);
   });

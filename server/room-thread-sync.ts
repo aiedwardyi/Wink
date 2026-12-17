@@ -2,7 +2,7 @@
 // room's own thread ids. Bot ids inside rows travel as sync ids. Team rooms
 // stay on their host.
 import { syncedRow } from "./line-taker.ts";
-import { applySyncedRows, withMessageTransaction } from "./message-db.ts";
+import { applySyncedRows, readMessage, withMessageTransaction } from "./message-db.ts";
 import { localIdForSyncId } from "./profile-sync.ts";
 import { UNTITLED_TASK, type GroupRecord, type Message, type Store, type StoreChange } from "./store.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
@@ -83,10 +83,11 @@ export function createRoomThreads(host: RoomThreadsHost) {
             record.createdAt = metadata.createdAt;
           } else if (change.kind === "row") {
             // SAFETY: The sync engine validates each row before adding a change page.
-            const message = syncedRow(structuredClone(change.value as Message), store.row(threadId, (change.value as Message).id));
-            const exists = db.prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id);
+            const copy = structuredClone(change.value as Message);
+            const stored = readMessage(threadId, copy.id);
+            const message = syncedRow(copy, stored);
             if (!applySyncedRows(threadId, [message], undefined, db)) continue;
-            events.push(exists ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true });
+            events.push(stored ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true });
           } else if (change.kind === "head") {
             // SAFETY: The sync engine accepts only a string or null for branch heads.
             const leaf = change.value as string | null;
@@ -97,7 +98,7 @@ export function createRoomThreads(host: RoomThreadsHost) {
       });
       group.tasks?.sort((a, b) => b.createdAt - a.createdAt);
       store.syncedGroupThread(groupId, threadId);
-      for (const event of events) store.emit(event);
+      store.emitPage(events);
     });
   }
 

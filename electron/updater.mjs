@@ -163,8 +163,7 @@ function syncJumpList() {
 
 function scheduleChecks() {
   clearInterval(checkTimer);
-  // Dev builds land after every green merge; stable releases a few times a day.
-  checkTimer = setInterval(() => void updaterCoordinator?.check(), (channel === "dev" ? 10 : 60) * 60 * 1000);
+  checkTimer = setInterval(() => void updaterCoordinator?.check(), 10 * 60 * 1000);
   checkTimer.unref?.();
 }
 

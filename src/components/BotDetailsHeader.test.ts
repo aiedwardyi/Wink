@@ -111,7 +111,7 @@ describe("QA 17 one Bot-details header entry", () => {
 
 vi.hoisted(() => {
   Object.defineProperty(globalThis, "window", {
-    value: { ogb: undefined },
+    value: { ogb: undefined, addEventListener() {} },
     configurable: true,
     writable: true,
   });

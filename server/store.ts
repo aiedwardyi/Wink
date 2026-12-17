@@ -1146,6 +1146,14 @@ export class Store {
     }
   }
 
+  /** A synced page's changes, in order. The page can move the chat's pick with every row, and only the last is ever the chat's. */
+  emitPage(changes: readonly StoreChange[]): void {
+    const pick = changes.findLastIndex((change) => change.type === "thread");
+    changes.forEach((change, index) => {
+      if (change.type !== "thread" || index === pick) this.emit(change);
+    });
+  }
+
   emit(change: StoreChange) {
     for (const listener of [...this.listeners]) {
       try {
@@ -1480,7 +1488,7 @@ export class Store {
   /** One row by id: the cached copy when the thread is loaded, else a key read. */
   row(threadId: string, messageId: string): Message | undefined {
     const t = this.threads.peek(threadId);
-    return t ? t.messages.find((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
+    return t ? t.messages.findLast((m) => m.id === messageId) : mdb.readMessage(threadId, messageId);
   }
 
   /** A routine run's card: the cached copy when the thread is loaded, else an index read. */
@@ -2591,7 +2599,16 @@ export class Store {
     if (leaf) this.emit({ type: "thread", threadId, activeLeafId: leaf });
   }
 
-  applySyncChanges(botId: string, threadId: string, changes: SyncChange[]): void {
+  /** Whether a page of synced changes moves the active path under a resumable session; row ids when the sync worker must tell. */
+  syncPathChange(botId: string, threadId: string, changes: SyncChange[]): boolean | string[] {
+    const task = this.taskByThread(botId, threadId);
+    const bot = this.bot(botId);
+    const resumable = task && (Object.keys(task.resumeCursors ?? {}).length || task.lastInstanceId || task.providerSessionBoundId || task.resumeSeed
+      || (bot?.threadId === threadId && Object.keys(bot.resumeCursors ?? {}).length));
+    return resumable ? mdb.withMessageTransaction((db) => syncPathChanged(db, threadId, changes)) : false;
+  }
+
+  applySyncChanges(botId: string, threadId: string, changes: SyncChange[], pathChanged?: boolean): void {
     const bot = this.bot(botId);
     if (!bot || !changes.length) return;
     this.applySyncImport(() => {
@@ -2609,8 +2626,20 @@ export class Store {
       if (this.foundOnDisk.has(threadId) && changes.some(loadedReading)) this.thread(threadId);
       const cached = this.threads.peek(threadId);
       const events: StoreChange[] = [];
-      const pathChanged = mdb.withMessageTransaction((db) => {
-        const changed = syncPathChanged(db, threadId, changes);
+      // one pass from the newest row back finds every changed row of a loaded chat
+      const wanted = new Set(changes.flatMap((change) => change.kind === "row" ? [change.rowId] : []));
+      const places = new Map<string, number>();
+      let unread = cached?.messages.length ?? 0;
+      const placeOf = (id: string) => {
+        while (unread > 0 && !places.has(id)) {
+          const row = cached!.messages[--unread]!;
+          if (wanted.has(row.id)) places.set(row.id, unread);
+        }
+        return places.get(id);
+      };
+      const moved = mdb.withMessageTransaction((db) => {
+        // rows still unplaced count as changed: a replayed session loses nothing
+        const changed = pathChanged ?? this.syncPathChange(botId, threadId, changes);
         for (const change of changes) {
           if (change.kind === "metadata") {
             // SAFETY: The sync engine validates metadata before adding a change page.
@@ -2619,16 +2648,18 @@ export class Store {
             task.createdAt = metadata.createdAt;
           } else if (change.kind === "row") {
             // SAFETY: The sync engine validates each row before adding a change page.
-            const message = syncedRow(structuredClone(change.value as Message), this.row(threadId, (change.value as Message).id));
-            const exists = db.prepare("SELECT 1 FROM messages WHERE thread_id = ? AND id = ?").get(threadId, message.id);
+            const copy = structuredClone(change.value as Message);
+            const stored = mdb.readMessage(threadId, copy.id);
+            const message = syncedRow(copy, stored);
             if (!mdb.applySyncedRows(threadId, [message], undefined, db)) continue;
             indexMailRow(task, message);
             if (cached) {
-              const at = cached.messages.findIndex((row) => row.id === message.id);
-              if (at < 0) this.threads.push(threadId, message);
+              const at = stored ? placeOf(message.id) : undefined;
+              if (at === undefined) places.set(message.id, cached.messages.length);
+              if (at === undefined) this.threads.push(threadId, message);
               else this.threads.put(threadId, at, message);
             }
-            events.push(exists ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true });
+            events.push(stored ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true });
           } else if (change.kind === "head") {
             // SAFETY: The sync engine accepts only a string or null for branch heads.
             const leaf = change.value as string | null;
@@ -2639,7 +2670,7 @@ export class Store {
         }
         return changed;
       });
-      if (pathChanged) {
+      if (moved) {
         task.resumeCursors = {};
         delete task.lastInstanceId;
         delete task.providerSessionBoundId;
@@ -2648,7 +2679,7 @@ export class Store {
       }
       bot.tasks?.sort((a, b) => b.createdAt - a.createdAt);
       this.saveBots();
-      for (const event of events) this.emit(event);
+      this.emitPage(events);
       this.emit({ type: "bot", botId });
     });
   }

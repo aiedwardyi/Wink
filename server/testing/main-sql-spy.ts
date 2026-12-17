@@ -1,4 +1,4 @@
-// Loaded with --import by boot-reads.test.ts: logs every statement the main thread runs, with its caller, rows and query plan.
+// Loaded with --import by boot-reads.test.ts and thread-sync-v2-reads.test.ts: logs every statement the main thread runs, with its caller, rows and query plan.
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import fs, { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -11,6 +11,7 @@ if (isMainThread && file) {
   const owners = new WeakMap<StatementSync, DatabaseSync>();
   const planned = new Set<string>();
   let inside = false;
+  const watched = process.env.WINK_SQL_SPY_SYNC ? /\b(?:messages|sync_v2_\w+)\b/ : /\bmessages\b(?!_)/;
   // boot-reads.test.ts waits on these ticks: a log that reaches the window's end proves the server lived through it
   setInterval(() => appendFileSync(file, `${JSON.stringify({ t: Date.now(), tick: true })}\n`), 1000).unref();
   // boot ends with the first chat list request the server takes; logged here, it stands in order with the reads
@@ -31,7 +32,7 @@ if (isMainThread && file) {
     .flatMap((hit) => hit && !hit[1]!.startsWith("testing") ? [`${hit[1]}:${hit[2]}`] : []);
   const record = (statement: StatementSync, params: unknown[], start: number, rows: number | undefined) => {
     const sql = statement.sourceSQL;
-    if (!/\bmessages\b(?!_)/.test(sql)) return;
+    if (!watched.test(sql)) return;
     const sites = callers();
     const line: { t: number; ms: number; sql: string; params: string[]; rows?: number; at: string | null; via: string[]; plan?: string[] } = { t: start, ms: Date.now() - start, sql, params: params.map((value) => String(value).slice(0, 80)), rows, at: sites[0] ?? null, via: sites.slice(1, 6) };
     if (!planned.has(sql)) {

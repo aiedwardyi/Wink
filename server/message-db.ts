@@ -234,11 +234,19 @@ export function threadVersion(threadId: string): string | undefined {
 }
 
 /** Moves when the file is opened again or another connection commits; undefined inside a transaction. */
-export function databaseVersion(): string | undefined {
+function databaseVersion(): string | undefined {
   if (db().isTransaction) return undefined;
   // SAFETY: PRAGMA data_version returns one integer row; it moves when another connection commits.
   const other = db().prepare("PRAGMA data_version").get() as { data_version: number };
   return `${opened}:${other.data_version}`;
+}
+
+/** Moves when the file is opened again or a withMessageTransaction is undone; undefined inside any other transaction, whose end is not seen here.
+ * It holds through this handle's own writes, saved or still open: with onMessageChange telling each update and delete, what was read under it stays true.
+ * Other connections never write message rows, so their commits leave it alone. */
+export function rowsVersion(): string | undefined {
+  if (db().isTransaction && !transaction) return undefined;
+  return `${opened}:${undone}`;
 }
 
 /** Whether a thread has more than `cap` rows; counts at most cap + 1 index entries. */
@@ -373,6 +381,7 @@ export function replaceThread(threadId: string, messages: Message[], activeLeafI
 
 // the outermost withMessageTransaction open now; its end promise is made when a reader first waits on it
 let transaction: { ended?: Promise<void>; end?: () => void } | undefined;
+let undone = 0;
 
 export function withMessageTransaction<T>(work: (database: DatabaseSync) => T): T {
   const database = db();
@@ -384,6 +393,7 @@ export function withMessageTransaction<T>(work: (database: DatabaseSync) => T): 
     database.exec(nested ? "RELEASE message_write" : "COMMIT");
     return result;
   } catch (error) {
+    undone++;
     database.exec(nested ? "ROLLBACK TO message_write; RELEASE message_write" : "ROLLBACK");
     throw error;
   } finally {
@@ -529,28 +539,37 @@ export function onStoredPath(threadId: string, ids: readonly string[], kept?: st
 
 function storedPathBack(threadId: string, head: string): ReadonlySet<string> {
   const key = `${head}:${threadVersion(threadId)}`;
-  if (storedPath?.threadId !== threadId || storedPath.key !== key) {
-    const database = db();
-    // SAFETY: These projections select SQLite's rowid with the message's parentId or id TEXT, both covered by an index.
-    const parents = database.prepare("SELECT rowid AS position, json_extract(json, '$.parentId') AS parent FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; parent: string | null }>;
-    const rows = database.prepare("SELECT rowid AS position, id FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; id: string }>;
-    // flat legacy rows omit parentId and follow the row stored before them, as activePathBack reads them; an explicit null ends the branch
-    // SAFETY: This projection selects SQLite's rowid.
-    const flat = new Set((database.prepare("SELECT rowid AS position FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') IS NULL AND json_type(json, '$.parentId') IS NULL").all(threadId) as Array<{ position: number }>).map((row) => row.position));
-    const parentAt = new Map(parents.map((row) => [row.position, row.parent]));
-    const positionOf = new Map(rows.map((row) => [row.id, row.position]));
-    const stored = flat.size ? rows.sort((a, b) => a.position - b.position) : rows;
-    const indexAt = flat.size ? new Map(stored.map((row, index) => [row.position, index])) : undefined;
-    const path = new Set<string>();
-    for (let id: string | null | undefined = head; id && !path.has(id);) {
-      const position = positionOf.get(id);
-      if (position === undefined) break;
-      path.add(id);
-      id = flat.has(position) ? stored[indexAt!.get(position)! - 1]?.id : parentAt.get(position);
-    }
-    storedPath = { threadId, key, ids: path };
-  }
+  if (storedPath?.threadId !== threadId || storedPath.key !== key) storedPath = { threadId, key, ids: indexedPath(db(), threadId, head, true) };
   return storedPath.ids;
+}
+
+/** The stored rows from `head` up as their parentId alone names them: a flat legacy row ends the path, and a parent not stored yet is its last id. Workers run it on their own handle. */
+export function storedPathOn(handle: DatabaseSync, threadId: string, head: string | null): ReadonlySet<string> {
+  return indexedPath(handle, threadId, head, false);
+}
+
+function indexedPath(database: DatabaseSync, threadId: string, head: string | null, chainFlat: boolean): Set<string> {
+  // SAFETY: These projections select SQLite's rowid with the message's parentId or id TEXT, both covered by an index.
+  const parents = database.prepare("SELECT rowid AS position, json_extract(json, '$.parentId') AS parent FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; parent: string | null }>;
+  const rows = database.prepare("SELECT rowid AS position, id FROM messages WHERE thread_id = ?").all(threadId) as Array<{ position: number; id: string }>;
+  // flat legacy rows omit parentId and follow the row stored before them, as activePathBack reads them; an explicit null ends the branch
+  // SAFETY: This projection selects SQLite's rowid.
+  const flat = new Set(chainFlat ? (database.prepare("SELECT rowid AS position FROM messages WHERE thread_id = ? AND json_extract(json, '$.parentId') IS NULL AND json_type(json, '$.parentId') IS NULL").all(threadId) as Array<{ position: number }>).map((row) => row.position) : []);
+  const parentAt = new Map(parents.map((row) => [row.position, row.parent]));
+  const positionOf = new Map(rows.map((row) => [row.id, row.position]));
+  const stored = flat.size ? rows.sort((a, b) => a.position - b.position) : rows;
+  const indexAt = flat.size ? new Map(stored.map((row, index) => [row.position, index])) : undefined;
+  const path = new Set<string>();
+  for (let id: string | null | undefined = head; id && !path.has(id);) {
+    const position = positionOf.get(id);
+    if (position === undefined) {
+      if (!chainFlat) path.add(id);
+      break;
+    }
+    path.add(id);
+    id = flat.has(position) ? stored[indexAt!.get(position)! - 1]?.id : parentAt.get(position);
+  }
+  return path;
 }
 
 export function firstSecretOnPath(threadId: string, head: string | null, matches: (row: Message) => boolean): Message | undefined {

@@ -93,6 +93,8 @@ function Tile({ tile, locale, onShow }: { tile: WhatsNewTile; locale: LocaleId; 
   const still = useStill();
   const clip = (LIGHT_SKIN_IDS.has(useSkin()) && tile.lightClip) || tile.clip;
   const [how, setHow] = useState(false);
+  // The question box and its shortcut rows are in the Windows app alone.
+  const opens = !("show" in tile) || tile.show !== "ask" || window.ogb?.platform === "win32";
   return (
     <div className="whats-new-tile">
       <div ref={frame} className="whats-new-frame">
@@ -100,9 +102,11 @@ function Tile({ tile, locale, onShow }: { tile: WhatsNewTile; locale: LocaleId; 
       </div>
       <div className="whats-new-tile-title">{tile.title[locale]}</div>
       <div key={String(how)} className="whats-new-line">{how && "how" in tile ? tile.how[locale] : tile.line[locale]}</div>
-      <button type="button" className="whats-new-show" aria-expanded={"how" in tile ? how : undefined} onClick={() => ("how" in tile ? setHow((value) => !value) : onShow(tile.show))}>
-        {t("whatsNew.showMe")}
-      </button>
+      {opens && (
+        <button type="button" className="whats-new-show" aria-expanded={"how" in tile ? how : undefined} onClick={() => ("how" in tile ? setHow((value) => !value) : onShow(tile.show))}>
+          {t("whatsNew.showMe")}
+        </button>
+      )}
     </div>
   );
 }
@@ -158,6 +162,7 @@ export default function WhatsNewCard({ release, closing, onClose }: { release: s
                 else if (target === "models") window.dispatchEvent(new Event("orbit:open-model-picker"));
                 else if (target === "quick") window.dispatchEvent(new CustomEvent("orbit:open-model-picker", { detail: { view: "quick" } }));
                 else if (target === "mac") window.open(macDownloadUrl, "_blank", "noopener,noreferrer");
+                else if (target === "ask") dispatch({ type: "toggleAppSettings", open: true, section: "shortcuts" });
                 else dispatch({ type: "toggleAppSettings", open: true, section: "themes", skins: target.skins });
               }}
             />

@@ -101,8 +101,7 @@ let conflictScans = 0;
 function traceQueries(): void {
   const prepare = messageDatabase().prepare.bind(messageDatabase());
   messageDatabase().prepare = (sql: string) => {
-    if (sql.includes("WITH RECURSIVE path")) noticeChecks++;
-    if (sql.includes("WITH RECURSIVE ancestry")) headChecks++;
+    if (sql.includes("json_extract(?, '$') AS TEXT")) headChecks++;
     if (sql.includes("GROUP BY kind, row_id")) conflictScans++;
     if (sql.includes("SELECT MAX(at)") || sql === "SELECT COUNT(*) AS n FROM sync_v2_snapshot") historyScans++;
     return prepare(sql);
@@ -120,6 +119,11 @@ const originalFlush = ThreadSyncV2.prototype.flush;
 ThreadSyncV2.prototype.flush = function (scope, crash, through) {
   transports.add(this);
   return originalFlush.call(this, scope, crash, through);
+};
+const originalNotices = ThreadSyncV2.prototype.notices;
+ThreadSyncV2.prototype.notices = function (scope) {
+  noticeChecks++;
+  return originalNotices.call(this, scope);
 };
 const originalPull = ThreadSyncV2.prototype.pull;
 ThreadSyncV2.prototype.pull = function (scope) {

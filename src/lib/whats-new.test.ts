@@ -76,6 +76,13 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.335", "1.0.333")).toBe("1.0.335");
     expect(unseenRelease("1.0.335", "1.0.335")).toBeNull();
   });
+
+  it("shows the 1.0.344 card once after the releases without a card", () => {
+    expect(unseenRelease("1.0.343", "1.0.335")).toBeNull();
+    expect(unseenRelease("1.0.344", "1.0.335")).toBe("1.0.344");
+    expect(unseenRelease("1.0.344", "1.0.343")).toBe("1.0.344");
+    expect(unseenRelease("1.0.344", "1.0.344")).toBeNull();
+  });
 });
 
 it("calls a worker 작업자 in Korean, as the rest of the app does", () => {

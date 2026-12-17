@@ -100,6 +100,23 @@ export interface SyncChange {
   conflict: boolean;
 }
 
+/** This PC's branch that another PC's head hid; with neither reason it can join, if it also began soon after a wake. */
+export interface SyncSplit {
+  first: Message;
+  tip: string;
+  missed: number;
+  reason?: string;
+  /** Counts only for a branch inside the wake window, which the server thread knows. */
+  lateReason?: string;
+  /** Whether the path this PC will show already has a conflict notice. */
+  noticed: boolean;
+}
+
+export interface SyncNotices {
+  conflicted: boolean;
+  notices: string[];
+}
+
 export type SyncRequest =
   | { method: "commit"; args: [SyncScope, SyncMutation[], ("before-commit" | "after-commit")?] }
   | { method: "recover"; args: [SyncScope, SyncRecovery[], ("before-commit" | "after-commit")?] }
@@ -109,11 +126,14 @@ export type SyncRequest =
   | { method: "variants"; args: [SyncScope, SyncKind, string] }
   | { method: "changes"; args: [SyncScope, number, number] }
   | { method: "threads"; args: [string] }
+  | { method: "onPath"; args: [string, string[]] }
+  | { method: "notices"; args: [SyncScope] }
+  | { method: "split"; args: [SyncScope, string, string, string | null] }
   | { method: "legacyThreads"; args: [string] }
   | { method: "migrate"; args: [SyncScope, MigrationCrash?, boolean?, Record<string, string>?] }
   | { method: "close"; args: [] };
 
-type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | MigrationProgress | string[] | undefined;
+type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | MigrationProgress | SyncSplit | SyncNotices | string[] | boolean | undefined;
 
 export class ThreadSyncV2 {
   private worker: Worker;
@@ -200,6 +220,21 @@ export class ThreadSyncV2 {
 
   threads(botSyncId: string): Promise<string[]> {
     return this.request({ method: "threads", args: [botSyncId] });
+  }
+
+  /** Whether the active path holds one of these rows. */
+  onPath(threadId: string, ids: string[]): Promise<boolean> {
+    return this.request({ method: "onPath", args: [threadId, ids] });
+  }
+
+  /** Whether a chat has conflicting versions, and the conflict notices on its active path. */
+  notices(scope: SyncScope): Promise<SyncNotices> {
+    return this.request({ method: "notices", args: [scope] });
+  }
+
+  /** The branch `own` ends once `main` hid it; `leaf` is the head this PC will show. */
+  split(scope: SyncScope, main: string, own: string, leaf: string | null): Promise<SyncSplit | undefined> {
+    return this.request({ method: "split", args: [scope, main, own, leaf] });
   }
 
   legacyThreads(botSyncId: string): Promise<string[]> {

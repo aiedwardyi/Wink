@@ -425,6 +425,30 @@ describe("whats new card", () => {
     expect(tile.textContent).toBe(text);
   });
 
+  it.each(["en", "ko"] as const)("shows Alt + right click alone in 1.0.344 in %s", (locale) => {
+    applyLocale(locale);
+    const { tiles } = WHATS_NEW["1.0.344"];
+    render("1.0.344");
+    const cards = [...host.querySelectorAll(".whats-new-tile")];
+    expect(cards).toHaveLength(1);
+    expect(cards[0].querySelector(".whats-new-tile-title")?.textContent).toBe(tiles[0].title[locale]);
+    expect(cards[0].querySelector(".whats-new-line")?.textContent).toBe(tiles[0].line[locale]);
+    expect(tiles[0].line[locale]).toContain("Windows");
+  });
+
+  it("opens Settings > Shortcuts from the question box tile, and offers it in the Windows app alone", () => {
+    render("1.0.344");
+    expect(button("Show me")).toBeUndefined();
+    Object.assign(window, { ogb: { platform: "win32" } });
+    try {
+      const { tile, text } = showMe("1.0.344", "Alt + right click, and just ask");
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "shortcuts" });
+      expect(tile.textContent).toBe(text);
+    } finally {
+      delete window.ogb;
+    }
+  });
+
   it("opens Settings > Themes at the four new themes from its Show me", () => {
     const { tile, text } = showMe("1.0.273", "Four new themes that move");
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "toggleAppSettings", open: true, section: "themes", skins: ["samurai-ink", "night-rain", "warp", "circuit"] });
@@ -584,12 +608,13 @@ describe("whats new card", () => {
     await act(async () => document.documentElement.removeAttribute("data-orbit-idle"));
   });
 
-  it("keeps previews through 1.0.331 under 11 MiB and the full set under 13 MiB", () => {
+  it("keeps previews through 1.0.331 under 11 MiB, through 1.0.343 under 13 MiB and the full set under 14 MiB", () => {
     const dir = "src/assets/whats-new";
     const files = readdirSync(dir);
     const bytes = (names: string[]) => names.reduce((sum, file) => sum + statSync(join(dir, file)).size, 0);
     expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.331")))).toBeLessThan(11 * 1024 * 1024);
-    expect(bytes(files)).toBeLessThan(13 * 1024 * 1024);
+    expect(bytes(files.filter((file) => !newerRelease(file.split("-")[0], "1.0.343")))).toBeLessThan(13 * 1024 * 1024);
+    expect(bytes(files)).toBeLessThan(14 * 1024 * 1024);
   });
 
   it("ships previews from 1.0.302 on sharp on a 2x screen", () => {

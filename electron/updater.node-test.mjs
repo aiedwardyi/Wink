@@ -205,7 +205,7 @@ const STARTUP = [
 test("a Windows PC that never chose a channel starts and checks exactly as before", async (t) => {
   const h = launch(t, { versions: { "orbit-releases": "1.0.193" } });
   assert.deepEqual(h.log, STARTUP);
-  assert.deepEqual(h.timerList(), ["timeout 15000", "interval 3600000"]);
+  assert.deepEqual(h.timerList(), ["timeout 15000", "interval 600000"]);
   assert.deepEqual(h.tasks, []);
   assert.equal(fs.existsSync(path.join(h.userData, "update-channel.json")), false);
 
@@ -229,7 +229,7 @@ test("updater failures report fixed code and site without the error", async (t) 
 
 test("a Mac ignores a channel file and never touches the jump list", async (t) => {
   const h = launch(t, { platform: "darwin", channelFile: "dev", versions: { "orbit-releases": "1.0.193" } });
-  assert.deepEqual(h.timerList(), ["timeout 15000", "interval 3600000"]);
+  assert.deepEqual(h.timerList(), ["timeout 15000", "interval 600000"]);
   await h.api.switchUpdateChannel("stable");
   h.timers[0].callback();
   await flush();

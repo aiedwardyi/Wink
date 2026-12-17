@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
+import { StatementSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -9,9 +10,11 @@ import { DATA_DIR } from "./config.ts";
 import { receiveMailboxPost } from "./mailbox-delivery.ts";
 import { createMailboxReceipts } from "./mailbox-receipts.ts";
 import { mailboxGrant, permissionGrant } from "./mailbox.ts";
-import { appendMessage, applySyncedRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead } from "./message-db.ts";
+import { appendMessage, applySyncedRows, closeMessageDb, messageDatabase, replaceThread, setActiveLeaf, storedHead, withMessageTransaction } from "./message-db.ts";
 import { planPaneDelivery } from "./pane-delivery.ts";
+import { createRoomThreads } from "./room-thread-sync.ts";
 import { Store, type Message } from "./store.ts";
+import type { SyncChange } from "./thread-sync-v2.ts";
 import { supersededReport, workerPage, workerPermissions } from "./worker-permissions.ts";
 
 beforeEach(() => { mkdirSync(DATA_DIR, { recursive: true }); });
@@ -708,4 +711,201 @@ it("finds an open request when sync delivers the missing message above it", () =
   expect(workerPermissions(id, leaf.id)).toEqual([]);
   applySyncedRows(id, [gap]);
   expect(workerPermissions(id, leaf.id).map((row) => row.id)).toEqual([ask.id]);
+});
+
+const synced = (message: Message): SyncChange => ({ cursor: 0, kind: "row", rowId: message.id, value: message, conflict: false });
+const picked = (id: string): SyncChange => ({ cursor: 0, kind: "head", rowId: "", value: id, conflict: false });
+
+it("announces only the pick a synced page ends on, in a chat and in a group", () => {
+  const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const group = store.createGroup("Plans", [bot.id]);
+  const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (id) => id });
+  const seen: Array<[string, string | null]> = [];
+  store.onChange((change) => {
+    if (change.type === "thread") seen.push(["pick", change.activeLeafId]);
+    else if (change.type === "message" || change.type === "message.patch") seen.push([change.type, change.message.id]);
+  });
+  const said = (id: string, parentId: string | null, text = id): Message => ({ id, role: "bot", kind: "text", at: 1, parentId, text });
+  const page = [synced(said("a", null)), picked("a"), synced(said("b", "a")), picked("b"), synced(said("a", null, "edited")), picked("b"), synced(said("c", "b"))];
+  const told = [["message", "a"], ["message", "b"], ["message.patch", "a"], ["pick", "b"], ["message", "c"]];
+  store.applySyncChanges(bot.id, bot.threadId, page);
+  expect(seen.splice(0)).toEqual(told);
+  expect(store.activeLeaf(bot.threadId)).toBe("b");
+  rooms.apply(group.id, group.threadId, page);
+  expect(seen.splice(0)).toEqual(told);
+  // a chat whose pick was cleared has no branch to show
+  store.applySyncChanges(bot.id, bot.threadId, [{ ...picked("b"), value: null }]);
+  expect(seen).toEqual([]);
+});
+
+/** Statement runs one call needs: each is a read on the thread that serves the app. */
+function reads(work: () => void): number {
+  const spies = (["get", "all"] as const).map((method) => vi.spyOn(StatementSync.prototype, method));
+  try {
+    work();
+    return spies.reduce((count, spy) => count + spy.mock.calls.length, 0);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+/** A chat with many helper launches, then a line of its own for each of two PCs. */
+function twoLines(id: string, launches: number): Message[] {
+  const rows: Message[] = [start];
+  for (let i = 0; i < launches; i++) rows.push({ id: `launch${i}`, role: "bot", kind: "launch", at: 10 + i, parentId: rows.at(-1)!.id, text: `Launched Job${i}\nSession: ${String(i).padStart(8, "0")}-x` });
+  const fork = rows.at(-1)!.id;
+  rows.push({ ...ask, id: "here", parentId: fork, at: 9000 }, { ...late, id: "there", parentId: fork, at: 9001 });
+  replaceThread(id, rows, "here");
+  return rows;
+}
+
+it("reads a chat's helpers once for a page whose pick moves with every row, though the page is still being saved", () => {
+  const id = "moving-pick";
+  twoLines(id, 500);
+  expect(workerPermissions(id, "here").map((row) => row.id)).toEqual(["here"]);
+  const moved = reads(() => withMessageTransaction(() => {
+    let parentId = "there";
+    for (let i = 0; i < 50; i++) {
+      applySyncedRows(id, [{ id: `step${i}`, role: "bot", kind: "activity", at: 9100 + i, parentId, tool: { name: "Read" } }]);
+      parentId = `step${i}`;
+      expect(workerPermissions(id, parentId)).toEqual([]);
+    }
+  }));
+  // a few key lookups for each pick, never the 500 launches above them
+  expect(moved).toBeLessThan(50 * 10);
+  expect(reads(() => expect(workerPermissions(id, "here").map((row) => row.id)).toEqual(["here"]))).toBeLessThan(10);
+});
+
+it("forgets what it read of a page that was undone", () => {
+  const id = "undone-page";
+  twoLines(id, 3);
+  const opened: Message = { ...ask, id: "opened", parentId: "there", at: 9100 };
+  expect(() => withMessageTransaction(() => {
+    applySyncedRows(id, [opened]);
+    expect(workerPermissions(id, "opened").map((row) => row.id)).toEqual(["opened"]);
+    throw new Error("full disk");
+  })).toThrow("full disk");
+  // the undone row's place in the file goes to the next one
+  applySyncedRows(id, [{ ...opened, kind: "text", workerPermission: undefined, text: "words" }]);
+  expect(workerPermissions(id, "opened")).toEqual([]);
+  // part of a page undone, the rest saved
+  withMessageTransaction(() => {
+    expect(() => withMessageTransaction(() => {
+      applySyncedRows(id, [{ ...opened, id: "part" }]);
+      expect(workerPermissions(id, "part").map((row) => row.id)).toEqual(["part"]);
+      throw new Error("bad row");
+    })).toThrow("bad row");
+    applySyncedRows(id, [{ ...opened, id: "part", kind: "text", workerPermission: undefined, text: "words" }]);
+    expect(workerPermissions(id, "part")).toEqual([]);
+  });
+});
+
+it("drops a report it kept once sync turns that row into words", () => {
+  const id = "unsaid-report";
+  const report: Message = { ...ask, id: "report", at: 4, parentId: late.id, workerPermission: undefined, workerSessionId: "abc00001-first", text: "[pane abc00001] [Check] DONE CHECK branch=local" };
+  const other: Message = { ...late, id: "other", at: 5, parentId: report.id, text: "Launched Other\nSession: abc00002-first" };
+  const line = (key: string): Message => ({ id: key, role: "bot", kind: "text", at: 6, parentId: other.id, text: key });
+  replaceThread(id, [start, { ...late, parentId: start.id }, report, other, line("here"), line("there")], "here");
+  const shown = (leaf: string) => workerPermissions(id, leaf).map((row) => row.id);
+  expect(shown("here")).toContain(report.id);
+  applySyncedRows(id, [{ ...report, kind: "text", workerSessionId: undefined, text: "words" }]);
+  expect(shown("here")).not.toContain(report.id);
+  expect(shown("there")).not.toContain(report.id);
+});
+
+it("looks past a missing message again once it arrives, from a line that left it further up", () => {
+  const id = "late-parent-above";
+  const gap: Message = { id: "gap", role: "bot", kind: "text", at: 10, parentId: ask.id, text: "gap" };
+  const below: Message = { ...gap, id: "below", at: 11, parentId: gap.id, text: "below" };
+  const launch: Message = { ...late, id: "launch", at: 12, parentId: below.id, text: "Launched Other\nSession: abc00002-first" };
+  const leaf: Message = { ...gap, id: "leaf", at: 13, parentId: launch.id, text: "leaf" };
+  replaceThread(id, [start, ask], ask.id);
+  applySyncedRows(id, [below, launch, leaf]);
+  expect(workerPermissions(id, leaf.id).map((row) => row.id)).not.toContain(ask.id);
+  applySyncedRows(id, [gap]);
+  expect(workerPermissions(id, leaf.id).map((row) => row.id)).toContain(ask.id);
+});
+
+it("answers from what it kept exactly as from a fresh read, through any mix of branches, edits, deletes and undone pages", () => {
+  for (let seed = 1; seed <= 25; seed++) {
+    let state = seed;
+    const random = (below: number) => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+      return (state >>> 8) % below;
+    };
+    const id = `mixed${seed}`;
+    const rows: Message[] = [];
+    // parents sync has not delivered yet
+    const awaited: string[] = [];
+    let at = 1;
+    const make = (key: string, parentId: string | null | undefined): Message => {
+      const pane = `abc0000${random(3)}`;
+      const session = `${pane}-s${random(2)}`;
+      const base = { id: key, role: "bot" as const, at: at++, parentId };
+      const kinds: Array<() => Message> = [
+        () => ({ ...base, kind: "text", text: key }),
+        () => ({ ...base, kind: "activity", tool: { name: "Read", ok: random(2) === 1 } }),
+        () => ({ ...base, kind: "launch", text: `${random(4) ? "Launched" : "Resumed"} Check\nSession: ${session}` }),
+        () => ({ ...base, kind: "note", workerPermission: "open", workerSessionId: random(2) ? session : undefined, text: `[pane ${pane}] [Check] PERMISSION: Review` }),
+        () => ({ ...base, kind: "note", workerPermission: "closed", workerSessionId: random(2) ? session : undefined, text: `[pane ${pane}] [Check] PERMISSION CLOSED: Done` }),
+        () => ({ ...base, kind: "note", workerSessionId: session, text: `[pane ${pane}] [Check] ${["DONE", "FAIL", "BLOCKED"][random(3)]} ${key} branch=local` }),
+        () => ({ ...base, kind: "note", workerSessionId: session, text: `[pane ${pane}] still going` }),
+        () => ({ ...base, kind: "note", workerSessionId: session, queuedReport: { sentAt: at - random(5), turnEnded: true }, text: `[pane ${pane}] [Check] ready` }),
+      ];
+      return kinds[random(kinds.length)]!();
+    };
+    const any = () => rows[random(rows.length)]!;
+    // mostly the newest row, else any branch, one still awaited, or none as in a legacy row
+    const parent = () => {
+      const roll = random(16);
+      if (roll === 0) awaited.push(`late${at}`);
+      return roll === 0 ? awaited.at(-1) : roll === 1 ? undefined : roll < 5 ? any().id : rows.at(-1)!.id;
+    };
+    const step = () => {
+      const roll = random(12);
+      if (roll < 7) {
+        const row = make(`r${at}`, parent());
+        rows.push(row);
+        applySyncedRows(id, [row]);
+      } else if (roll < 9) {
+        const index = random(rows.length);
+        rows[index] = { ...make(rows[index]!.id, random(3) ? rows[index]!.parentId : parent()), at: rows[index]!.at };
+        applySyncedRows(id, [rows[index]!]);
+      } else if (roll === 9 && rows.length > 4) {
+        const [gone] = rows.splice(1 + random(rows.length - 1), 1);
+        messageDatabase().prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(id, gone!.id);
+      } else if (awaited.length) {
+        rows.push(make(awaited.splice(random(awaited.length), 1)[0]!, any().id));
+        applySyncedRows(id, [rows.at(-1)!]);
+      }
+    };
+    const agrees = () => {
+      const leaf = random(2) ? rows.at(-1)!.id : any().id;
+      const settled = new Set<string>(), fresh = new Set<string>();
+      const kept = workerPermissions(id, leaf, settled);
+      // an undone write drops everything kept
+      expect(() => withMessageTransaction(() => { throw new Error("forget"); })).toThrow("forget");
+      expect({ seed, leaf, rows: workerPermissions(id, leaf, fresh), settled: [...fresh] }).toEqual({ seed, leaf, rows: kept, settled: [...settled] });
+    };
+    rows.push({ ...start, parentId: null });
+    replaceThread(id, rows, start.id);
+    for (let turn = 0; turn < 60; turn++) {
+      const before = [rows.slice(), awaited.slice()] as const;
+      const undo = random(6) === 0;
+      try {
+        withMessageTransaction(() => {
+          for (let i = random(4); i >= 0; i--) step();
+          if (random(2)) workerPermissions(id, any().id);
+          if (undo) throw new Error("undone");
+        });
+      } catch (error) {
+        if (!undo) throw error;
+        rows.splice(0, rows.length, ...before[0]);
+        awaited.splice(0, awaited.length, ...before[1]);
+      }
+      workerPermissions(id, any().id);
+      if (random(3) === 0) agrees();
+    }
+  }
 });

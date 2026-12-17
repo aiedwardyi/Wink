@@ -35,6 +35,7 @@ import settingsThemesClip from "@/assets/whats-new/1.0.332-themes.mp4";
 import settingsThemesLightClip from "@/assets/whats-new/1.0.332-themes-light.mp4";
 import switchModelsClip from "@/assets/whats-new/1.0.332-models.mp4";
 import switchModelsLightClip from "@/assets/whats-new/1.0.332-models-light.mp4";
+import askClip from "@/assets/whats-new/1.0.344-ask.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -42,7 +43,7 @@ import type { SkinId } from "./skins";
 type Copy = Record<LocaleId, string>;
 
 /** What Show me opens in this chat. */
-export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | "mac" | { skins: SkinId[] };
+export type WhatsNewTarget = "memory" | "map" | "models" | "workers" | "timeline" | "forum" | "pane" | "quick" | "mac" | "ask" | { skins: SkinId[] };
 
 /** Every tile after 1.0.278 is a moving clip plus a Show me that opens the feature; whats-new.test.ts enforces it. `how` and `still` only keep older tiles as they shipped. */
 export type WhatsNewTile = { clip: string; lightClip?: string; still?: true; title: Copy; line: Copy } & ({ show: WhatsNewTarget } | { how: Copy });
@@ -418,7 +419,18 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   "1.0.341": { tile: "none", reason: "Helper and chat fixes; no feature tile this release." },
   "1.0.342": { tile: "none", reason: "Chat, helper and speed fixes; no feature tile this release." },
   "1.0.343": { tile: "none", reason: "The shortcuts list and the guide show Alt + right click; no feature tile this release." },
-  "1.0.344": { tile: "none", reason: "The question box, Devices and helper fixes; no feature tile this release." },
+  "1.0.344": {
+    title: { en: "New in Wink 1.0.344", ko: "Wink 1.0.344 새 기능" },
+    tiles: [
+      {
+        clip: askClip,
+        title: { en: "Alt + right click, and just ask", ko: "Alt + 마우스 오른쪽 클릭으로 바로 질문" },
+        line: { en: "On Windows, point at anything on your screen, or drag to mark an area.", ko: "Windows 화면의 무엇이든 가리켜 물어보세요. 드래그하면 영역을 지정할 수 있어요." },
+        show: "ask",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

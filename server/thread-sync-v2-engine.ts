@@ -9,6 +9,7 @@ import { z } from "zod";
 import { applySyncedRows, messageDatabase, withMessageTransaction } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
+import { depthLead } from "./thread-sync-v2-depth.ts";
 import { THREAD_SYNC_V2_HEAD_BYTES } from "./thread-sync-v2.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 import type { SealCrash, SyncApplyResult, SyncChange, SyncFlushResult, SyncFragment, SyncHead, SyncKind, SyncMutation, SyncOptions, SyncPacket, SyncRecovery, SyncScope, SyncSeen, SyncState, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
@@ -113,7 +114,8 @@ export function createSyncEngine(input: SyncOptions) {
   const checkedHeads = new Map<string, number>();
   const storedSegments = new Map<string, string>();
   const disagreed = new Map<string, Map<string, { writer: string; generation: number }>>();
-  type Ancestry = { mark: number; seen: SyncSeen; parents: Map<string, string[] | null>; depths: Map<string, number> };
+  // ids are JSON text, so a lone surrogate or a number from another build still names the row SQLite would find
+  type Ancestry = { mark: number; seen: SyncSeen; parents: Map<string, string[]>; depths: Map<string, number> };
   const ancestries = new Map<string, Ancestry>();
   const sql = (text: string): StatementSync => {
     let statement = statements.get(text);
@@ -143,12 +145,7 @@ export function createSyncEngine(input: SyncOptions) {
   const sealSchema = jsonSchema.extend({ first_seq: integer, last_seq: integer });
   const localHeadSchema = z.object({ cut: integer, generation: integer, head: z.string().nullable() });
   const peerHeadSchema = z.object({ generation: integer, cut: integer, last_seq: integer, hash: z.string() });
-  const parentSchema = z.object({ parent: z.union([z.string(), z.number()]).nullable() });
-  const plainParents = z.array(z.string().regex(/^[^\uFFFD]*$/));
-  const parentIds = (rows: Array<z.infer<typeof parentSchema>>) => {
-    const ids = plainParents.safeParse([...new Set(rows.map((row) => row.parent).filter((id) => id !== null))]);
-    return ids.success ? ids.data.sort() : null;
-  };
+  const parentSchema = z.object({ parent: z.string().nullable() });
   const identity = get(z.object({ device: idSchema, writer: idSchema }), "SELECT device, writer FROM sync_v2_identity WHERE id = 1");
   if (identity.device !== options.deviceId) throw new Error("This local sync database belongs to another device");
   const writerId = identity.writer;
@@ -175,13 +172,18 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   function variants(scope: SyncScope, kind: SyncKind, rowId = ""): SyncVariant[] {
+    const found = kept(scope, kind, rowId);
+    return kind === "head" ? mainHeadFirst(scope, found) : found;
+  }
+
+  /** variants() with the heads unpicked: which head leads takes a walk down both lines. */
+  function kept(scope: SyncScope, kind: SyncKind, rowId: string): SyncVariant[] {
     scopeDir(scope);
     const preferred = sql("SELECT writer, seq FROM sync_v2_selection WHERE thread = ? AND kind = ? AND row_id = ?").get(scope.threadId, kind, rowId);
     const rank = (item: SyncVariant) => !item.version.legacy ? 0 : preferred?.writer === item.writerId && preferred?.seq === item.version.seq ? 1 : 2;
-    const found = all(writerJsonSchema, "SELECT writer, json FROM sync_v2_frontier WHERE thread = ? AND kind = ? AND row_id = ? ORDER BY writer DESC, seq DESC", scope.threadId, kind, rowId)
+    return all(writerJsonSchema, "SELECT writer, json FROM sync_v2_frontier WHERE thread = ? AND kind = ? AND row_id = ? ORDER BY writer DESC, seq DESC", scope.threadId, kind, rowId)
       .map((row): SyncVariant => ({ writerId: row.writer, version: previewVersion(JSON.parse(row.json)) }))
       .sort((a, b) => rank(a) - rank(b));
-    return kind === "head" ? mainHeadFirst(scope, found) : found;
   }
 
   function mainHeadFirst(scope: SyncScope, heads: SyncVariant[]): SyncVariant[] {
@@ -189,22 +191,22 @@ export function createSyncEngine(input: SyncOptions) {
     if (new Set(native.map((item) => item.version.value)).size < 2) return heads;
     const chosen = choiceHeads(scope, native);
     const candidates = chosen.length ? chosen : native;
-    const leaves = new Map<string | null, { depth: number; at: number }>();
-    if (new Set(candidates.map((item) => item.version.value)).size > 1) {
-      const known = ancestry(scope.threadId, true)!;
-      for (const item of candidates) {
-        const leaf = z.string().nullable().parse(item.version.value);
-        const depth = (leaf === null ? 0 : depthOf(known, leaf)) ?? get(countSchema, `WITH RECURSIVE ancestry(id) AS (
-          SELECT ?
-          UNION SELECT json_extract(f.json, '$.value.parentId') FROM ancestry a CROSS JOIN sync_v2_frontier f ON f.row_id = CAST(a.id AS TEXT)
-            WHERE f.thread = ? AND f.kind = 'row'
-        ) SELECT COUNT(id) AS n FROM ancestry`, leaf, scope.threadId).n;
+    const leafOf = (item: SyncVariant) => z.string().nullable().parse(item.version.value);
+    const times = new Map<string | null, number>();
+    const leafAt = (leaf: string | null) => {
+      if (!times.has(leaf)) {
         const row = leaf ? variants(scope, "row", leaf)[0] : undefined;
-        leaves.set(leaf, { depth, at: row ? rowSchema.parse(row.version.value).at : -Infinity });
+        times.set(leaf, row ? rowSchema.parse(row.version.value).at : -Infinity);
       }
-    }
-    const rank = (item: SyncVariant) => leaves.get(z.string().nullable().parse(item.version.value)) ?? { depth: 0, at: 0 };
-    const pick = candidates.sort((a, b) => rank(b).depth - rank(a).depth || rank(b).at - rank(a).at
+      return times.get(leaf)!;
+    };
+    const lead = (a: string | null, b: string | null) => {
+      if (a === b) return 0;
+      if (a === null || b === null) return a === null ? -1 : 1;
+      const known = ancestry(scope.threadId, true)!;
+      return depthLead(JSON.stringify(a), JSON.stringify(b), (id) => parentsOf(scope.threadId, known, id), known.depths) || leafAt(a) - leafAt(b);
+    };
+    const pick = candidates.sort((a, b) => lead(leafOf(b), leafOf(a))
       || (a.writerId < b.writerId ? 1 : a.writerId > b.writerId ? -1 : b.version.seq - a.version.seq))[0];
     const first = native.find((item) => item.writerId === pick.writerId && item.version.seq === pick.version.seq)
       ?? native.find((item) => item.version.value === pick.version.value) ?? pick;
@@ -219,18 +221,9 @@ export function createSyncEngine(input: SyncOptions) {
     // The mark rolls back with a failed transaction, so a cache that saw rolled-back rows is dropped.
     if (entry && (entry.mark !== mark || Object.entries(entry.seen).some(([writer, seq]) => (now[writer] ?? 0) < seq))) entry = undefined;
     const behind = entry ? Object.entries(now).some(([writer, seq]) => seq !== (entry!.seen[writer] ?? 0)) : false;
-    if (!entry && !needed && Object.values(now).reduce((sum, seq) => sum + seq, 0) > 1024) return undefined;
+    if (!entry && !needed) return undefined;
     if (!entry) {
-      const parents = new Map<string, string[] | null>();
-      const rows = all(parentSchema.extend({ row_id: z.string() }),
-        "SELECT row_id, json_extract(json, '$.value.parentId') AS parent FROM sync_v2_frontier WHERE thread = ? AND kind = 'row' ORDER BY row_id", thread);
-      for (let start = 0; start < rows.length;) {
-        let end = start + 1;
-        while (end < rows.length && rows[end].row_id === rows[start].row_id) end++;
-        parents.set(rows[start].row_id, parentIds(rows.slice(start, end)));
-        start = end;
-      }
-      entry = { mark: 0, seen: now, parents, depths: new Map() };
+      entry = { mark: 0, seen: now, parents: new Map(), depths: new Map() };
     } else if (behind) {
       for (const [writer, seq] of Object.entries(now)) {
         if (seq === (entry.seen[writer] ?? 0)) continue;
@@ -238,10 +231,11 @@ export function createSyncEngine(input: SyncOptions) {
           ON f.thread = p.thread AND f.kind = 'row' AND f.row_id = json_extract(p.json, '$.rowId') AND f.writer = p.writer AND f.seq = p.seq
           WHERE p.thread = ? AND p.writer = ? AND p.seq > ? AND p.seq <= ?`, thread, writer, entry.seen[writer] ?? 0, seq);
         for (const { id } of touched) {
-          const up = parentIds(all(parentSchema, "SELECT json_extract(json, '$.value.parentId') AS parent FROM sync_v2_frontier WHERE thread = ? AND kind = 'row' AND row_id = ?", thread, id));
-          if (isDeepStrictEqual(up, entry.parents.get(id) ?? [])) continue;
-          entry.parents.set(id, up);
-          if (entry.depths.has(id)) entry.depths.clear();
+          const key = JSON.stringify(id);
+          const before = entry.parents.get(key);
+          if (!before) continue;
+          entry.parents.delete(key);
+          if (!isDeepStrictEqual(parentsOf(thread, entry, key), before)) entry.depths.clear();
         }
       }
     }
@@ -255,22 +249,16 @@ export function createSyncEngine(input: SyncOptions) {
     return entry;
   }
 
-  function depthOf(entry: Ancestry, leaf: string): number | undefined {
-    const walked = new Set<string>();
-    let base = 0;
-    for (let id: string | undefined = leaf; id !== undefined;) {
-      const known = entry.depths.get(id);
-      if (known !== undefined) {
-        base = known;
-        break;
-      }
-      const up = entry.parents.get(id);
-      if (up === null || (up && up.length > 1) || walked.has(id)) return undefined;
-      walked.add(id);
-      id = up?.[0];
+  /** Every parent the kept versions of a row name; none for a root or a row not here. */
+  function parentsOf(thread: string, entry: Ancestry, id: string): string[] {
+    let parents = entry.parents.get(id);
+    if (!parents) {
+      parents = all(parentSchema, `SELECT DISTINCT json -> '$.value.parentId' AS parent FROM sync_v2_frontier
+        WHERE thread = ? AND kind = 'row' AND row_id = CAST(json_extract(?, '$') AS TEXT) ORDER BY parent`, thread, id)
+        .flatMap(({ parent }) => parent === null || parent === "null" ? [] : [parent]);
+      entry.parents.set(id, parents);
     }
-    [...walked].reverse().forEach((id, index) => entry.depths.set(id, base + index + 1));
-    return base + walked.size;
+    return parents;
   }
 
   function automatic(scope: SyncScope, item: SyncVariant): boolean {
@@ -286,9 +274,11 @@ export function createSyncEngine(input: SyncOptions) {
     const found = native.filter((item) => !automatic(scope, item));
     for (const progress of all(writerSeqSchema, "SELECT writer, seq FROM sync_v2_progress WHERE thread = ?", scope.threadId)) {
       if (found.some((item) => item.writerId === progress.writer)) continue;
+      // a head another found head has seen drops out below, so older packets are not read
+      const floor = Math.max(0, ...found.map((item) => item.version.seen[progress.writer] ?? 0));
       for (let below = progress.seq + 1; ;) {
-        const page = all(seqJsonSchema, `SELECT seq, json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq < ?
-          AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 8`, scope.threadId, progress.writer, below);
+        const page = all(seqJsonSchema, `SELECT seq, json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq < ? AND seq > ?
+          AND json_extract(json, '$.kind') = 'head' AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 8`, scope.threadId, progress.writer, below, floor);
         const item = page.map((row): SyncVariant => ({ writerId: progress.writer, version: JSON.parse(row.json) })).find((head) => !automatic(scope, head));
         if (item) found.push(item);
         if (item || page.length < 8) break;
@@ -345,7 +335,7 @@ export function createSyncEngine(input: SyncOptions) {
     version = previewVersion(version);
     const added = sql("INSERT OR IGNORE INTO sync_v2_content VALUES (?, ?, ?, ?)").run(scope.threadId, version.kind, version.rowId, contentHash(version)).changes;
     if (version.legacy && !added) return;
-    const current = variants(scope, version.kind, version.rowId);
+    const current = version.legacy ? variants(scope, version.kind, version.rowId) : kept(scope, version.kind, version.rowId);
     if (current.some((old) => saw(old.version, writer, version.seq))) return;
     for (const old of current) {
       if (saw(version, old.writerId, old.version.seq)) {
@@ -824,7 +814,7 @@ export function createSyncEngine(input: SyncOptions) {
     return result;
   }
 
-  function state(scope: SyncScope): SyncState {
+  function deletion(scope: SyncScope): Pick<SyncState, "deleted" | "deleteConflicts"> {
     scopeDir(scope);
     const deletes = variants(scope, "delete");
     let deleteConflicts = 0;
@@ -832,8 +822,12 @@ export function createSyncEngine(input: SyncOptions) {
       const rows = all(writerSeqSchema, "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete'", scope.threadId);
       deleteConflicts = rows.filter((row) => !deletes.some((deletion) => saw(deletion.version, row.writer, row.seq))).length;
     }
+    return { deleted: deletes.some((item) => !item.version.legacy) && deleteConflicts === 0, deleteConflicts };
+  }
+
+  function state(scope: SyncScope): SyncState {
     return {
-      writerId, seen: seen(scope.threadId), deleted: deletes.some((item) => !item.version.legacy) && deleteConflicts === 0, deleteConflicts,
+      writerId, ...deletion(scope), seen: seen(scope.threadId),
       quarantined: get(countSchema, "SELECT COUNT(*) AS n FROM sync_v2_quarantine WHERE thread = ?", scope.threadId).n,
       outbox: get(countSchema, "SELECT COUNT(*) AS n FROM sync_v2_packets WHERE thread = ? AND writer = ?", scope.threadId, writerId).n,
     };
@@ -924,5 +918,5 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   const recover = (scope: SyncScope, mutations: SyncRecovery[], crash?: string) => commit(scope, mutations, crash, undefined, true);
-  return { commit, recover, flush, pull, state, seen, variants, automatic, changes, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
+  return { commit, recover, flush, pull, state, deletion, seen, variants, automatic, changes, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
 }
