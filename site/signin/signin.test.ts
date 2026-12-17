@@ -536,7 +536,26 @@ describe("phone sign-in page", () => {
     await vi.waitFor(() => expect(document.getElementById("status")?.className).toBe("status error"));
     const pick = document.querySelector<HTMLAnchorElement>("#pick")!;
     expect(pick.hidden).toBe(false);
-    expect(pick.getAttribute("href")).toBe("/?pick=1");
+    expect(pick.getAttribute("href")).toBe(label === LABEL_A ? `/?pick=1&leg=${LABEL_A}.${M}` : "/?pick=1");
+  });
+
+  it.each([["the PC it was opened for", "first", `/signin?pc=${LABEL_A}&m=${M}`], ["another PC", "last", pair(LABEL_B, "?g=1&n=Zed")]])("after Choose another PC, picking %s opens the right sign-in", async (_name, which, href) => {
+    // The Wink app waits on the sign-in it opened this page for. A fresh one signs in the browser and leaves the app waiting.
+    open(`/signin?pc=${LABEL_A}&m=${M}`, []);
+    open(document.getElementById("pick")!.getAttribute("href")!, [{ label: LABEL_A, name: "Ada" }, { label: LABEL_B, name: "Zed" }]);
+    inits[0]!.callback({ credential: DIR_TOKEN });
+    await vi.waitFor(() => expect(document.querySelectorAll("#list button")).toHaveLength(2));
+    document.querySelector<HTMLButtonElement>(`#list button:${which}-child`)!.click();
+    await vi.waitFor(() => expect(location.href).toContain(href));
+  });
+
+  it.each(["short", `${LABEL_A}.short`, `${LABEL_A}.${M}&pc=${LABEL_B}`, `${LABEL_B}.${M}`])("ignores a kept sign-in that is not this PC's (%s)", async (leg) => {
+    open(`/?pick=1&leg=${leg}`, [{ label: LABEL_A, name: "Ada" }]);
+    inits[0]?.callback({ credential: DIR_TOKEN });
+    await vi.waitFor(() => expect(document.querySelector("#list button") ?? document.querySelector(".status.error")).not.toBeNull());
+    document.querySelector<HTMLButtonElement>("#list button")?.click();
+    if (!leg.includes("&")) await vi.waitFor(() => expect(location.href).toBe(pair(LABEL_A, "?g=1&n=Ada")));
+    else expect(location.href).not.toContain("/pair");
   });
 
   it.each([1, 2])("always lists %s PCs with pick=1 despite a remembered PC", async (count) => {
