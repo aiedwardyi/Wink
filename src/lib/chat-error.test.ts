@@ -16,6 +16,25 @@ vi.mock("@/state/store", async (original) => ({
 }));
 
 describe("chat errors", () => {
+  it.each([
+    "failed to write Antigravity prompt to stdin: write EOF",
+    "failed to write Claude prompt to stdin: write EPIPE",
+    "claude session stdin is not writable",
+    "write EPIPE",
+    "write EOF",
+    "write after end",
+    "Cannot call write after a stream was destroyed",
+    "MSP write EPIPE",
+    "serve exited before turn/start",
+    "codex exited null before turn/completed",
+    "grok exited 1 before the prompt result: broken pipe",
+    "muse exited before the turn completed",
+  ])("explains an engine failure without technical details: %s", async (line) => {
+    const { chatErrorText } = await import("./error-text");
+    expect(chatErrorText(`error: ${line}`, "Wink", en)).toEqual({ text: "The reply stopped before it finished. Try again.", raw: undefined });
+    expect(chatErrorText(`error: ${line}`, "Wink", ko)).toEqual({ text: "답변을 마치기 전에 멈췄어요. 다시 시도해 주세요.", raw: undefined });
+  });
+
   it("localizes API credit promo failures without raw details", async () => {
     const { chatErrorText } = await import("./error-text");
     for (const line of ["codex_byok_restricted_by_api_credit_promo", "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account."]) {

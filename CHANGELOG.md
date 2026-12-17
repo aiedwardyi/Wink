@@ -2,6 +2,32 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.345] - 2026-12-18
+
+### Added
+- Play on a bot's message reads it aloud, in English and Korean. The voice is free and made on your PC, and it plays on your phone too.
+- A bot answers in a group while it works in its private chat, and the other way round.
+- Group Activity shows the goal, who works on what, what comes next and what is done.
+- Bots can upload a file with a key you saved, so you don't paste it again.
+
+### Changed
+- When a subscription has ended or is unpaid, the chat goes on with your next sign-in. Chats that start on Grok, Gemini or Muse go on too when that plan is used up.
+- A helper that runs out of usage goes on with the next sign-in of the same AI.
+- Max lights up the model button from every model picker, in the color of that AI.
+
+### Fixed
+- A helper's report waits until the bot's AI is back, instead of getting lost.
+- A ChatGPT bot reads its helper's report while it still works.
+- Picking a model in the dial no longer flashes white.
+- Sign In and Sign Out no longer wait for terminals that have nothing to do with that AI.
+- Sign Out says when a helper or a running chat has to finish first.
+- A Claude bot that ends its turn quietly no longer thinks you stopped it.
+- The copy box in Folders no longer says that files stay out of search.
+- Gemini sign-ins from the newer Antigravity CLI show as signed in across chats and helpers.
+- Long Gemini chats keep the latest message intact on a fresh session, stay on the same session without restarting early, and end quiet turns without a false stopped notice.
+- Folded tool history stays compact during chat handoffs.
+- Pressing Stop mid-reply stops quietly without technical error text, and real reply errors explain what happened in plain words.
+
 ## [1.0.344] - 2026-12-17
 
 ### Added

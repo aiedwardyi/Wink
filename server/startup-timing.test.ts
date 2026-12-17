@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStartupTiming } from "./startup-timing.ts";
 import { foldPeerQueuedSends } from "./peer-user-reply.ts";
 import { applyPendingModel } from "./pending-model.ts";
+import { createRoomLanes, laneKey } from "./room-lane.ts";
 import { isSendCancelled, queueMark, queueSteeredMessage, _queuedCount, _resetSteerQueue } from "./steer-queue.ts";
 import { Store } from "./store.ts";
 import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
@@ -312,7 +313,7 @@ describe("startup timing", () => {
     const workerLaunchResponse = vi.fn(async () => ({ status: 200, body: {} }));
     const pending = runInNewContext(`(async () => { ${route} })()`, {
       method: "POST", path: "/api/internal/worker-launch", startupTiming, workerLaunchResponse,
-      terminalBridgeAccess: null, req: { headers: {} }, readBody: async () => ({}), workerLaunch: {}, res: {}, json() {},
+      terminalBridgeAccess: null, req: { headers: {} }, readBody: async () => ({}), workerLaunch: {}, paneOwners: { claim() {} }, res: {}, json() {},
     }) as Promise<void>;
     expect(workerLaunchResponse).not.toHaveBeenCalled();
     startupTiming.paint();
@@ -385,7 +386,7 @@ describe("startup timing", () => {
       store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
       takeStartingHold: () => () => {},
-      busyRejection: (message: string) => new Error(message), queueMicrotask() {},
+      busyRejection: (message: string) => new Error(message), queueMicrotask() {}, laneKey, roomLanes: createRoomLanes(),
     }) as (botId: string, text: string, opts: object) => Promise<void>;
     const pending = startTurn("b1", "queued", opts);
     expect(dispatch).not.toHaveBeenCalled();
@@ -420,7 +421,7 @@ describe("startup timing", () => {
     const pending = runInNewContext(`(async () => { ${ts.transpile(`${prefix}\n${folded}\n${stopped}\ndispatch(folded);`, { target: ts.ScriptTarget.ES2022 })} })()`, {
       botId: bot.id, bot, threadId, opts: {}, lane: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
       instance: { adapter: { capabilities: { queueing: false } } },
-      currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} },
+      currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} }, laneKey, roomLanes: createRoomLanes(),
     }) as Promise<void>;
     try {
       startupTiming.paint();

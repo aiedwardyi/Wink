@@ -129,6 +129,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     taskByThread: () => ({ threadId: bot.threadId }),
     conversationForBot: () => ({ bot, group: options.room ? group : undefined }),
     group: () => group,
+    groupByThread: () => options.room ? group : undefined,
     groups: [],
     patchBot: (_id: string, patch: Partial<BotRecord>) => Object.assign(bot, patch),
     messagesFor: () => messages,
@@ -187,6 +188,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     TaskResumeScheduler: recovery.TaskResumeScheduler,
     rootForStart,
     groupTaskResumes,
+    roomLanes: { free: () => !botHasActiveTurn() },
     botHasActiveTurn,
     hasQueuedSendBefore,
     store,
@@ -270,7 +272,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   const deps = {
     roomReplies: new Map(),
     bus: { subscribe: (fn: typeof settle) => { settle = fn; } }, providerReload: { settled: noop }, replacedCompletions: new WeakSet(),
-    workerTurns: { capture() {}, settled() {} }, heldSpawns: { settled: noop }, drainQueuedSends, paneWake, routines: { tick: noop },
+    paneOwners: { settled: noop }, workerTurns: { capture() {}, settled() {} }, heldSpawns: { settled: noop }, drainQueuedSends, paneWake, routines: { tick: noop },
     followPendingSyncImports: noop, store, syncMemory: noop, publishSettledTurn: noop,
   };
   new Function(...Object.keys(deps), fold)(...Object.values(deps));
@@ -530,7 +532,7 @@ describe("interrupt ownership", () => {
       node.forEachChild(visit);
     }
     visit(room);
-    const javascript = ts.transpileModule(`const roomThreadId = threadId, slot = threadId; const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+    const javascript = ts.transpileModule(`const roomThreadId = threadId, slot = threadId, workers = { delivered: () => false }, deliverWake = undefined; const bind = ${binding.getText(parsed)};`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     new Function("bindInterruptedTurn", "threadId", "bot", "epoch", "currentTurnEpoch", "isCancelled", "liveTurnIdByThread", "reply", "markMailRead", "store", "roomMail", "accountNote", "releaseStarting", "boardTurnStarted", "turnKey", "askPrs", "closes", "stampShownAsks", "roomContext", `${javascript}\nreturn bind;`)(
       f.bind, threadId, { id: "bot-1" }, 0, () => 1, () => true, f.liveTurnIdByThread, { claim: () => {} }, () => {}, {}, [], { commit: () => {} }, () => {}, () => {}, "bot-1", { closing: () => {} }, { ids: [] }, () => {}, "",
     )({ turnId: "stopped-turn" });
@@ -619,7 +621,7 @@ describe("routine cancel", () => {
     const startChatTurn = routineOption("startChatTurn", {
       rootForStart,
       routineSourceOwner: () => ({ bot: { id: "bot-1" }, group: { id: "group-1" }, threadId: "room-1" }),
-      botHasActiveTurn: () => false,
+      botWorking: () => false, clearUnattended: () => {},
       busyRejection: (message: string) => new Error(message),
       routineTriggerIsUnattended: () => false,
       markUnattended: () => {},

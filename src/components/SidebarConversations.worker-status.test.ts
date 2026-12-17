@@ -48,6 +48,12 @@ it("says 7 workers with seven panes open", async () => {
   try {
     await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
     expect(host.querySelector("[data-sidebar-worker-status]")?.textContent).toBe("7 workers");
+    store.state.terminalThreads = { thread: [{ sessionId: "00000000-1", label: "W0" }], group: [{ sessionId: "10000000-1", label: "W1" }] };
+    await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
+    expect(host.querySelector("[data-sidebar-worker-status]")?.textContent).toBe("1 worker");
+    store.state.terminalThreads = { group: [{ sessionId: "10000000-1", label: "W1" }] };
+    await act(async () => root.render(createElement(BotListItem, { bot, density: "comfortable", onMenu: () => {} })));
+    expect(host.querySelector("[data-sidebar-worker-status]")).toBeNull();
     expect(host.textContent).not.toContain(">_");
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

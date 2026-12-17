@@ -203,7 +203,7 @@ describe("normal-reopen shutdown stamps", () => {
         { id: "dismissed", busy: false, threadId: "dismissed-thread" },
         { id: "stopped", busy: false, threadId: "stopped-thread" },
         { id: "busy", busy: true, threadId: "busy-thread", activeThreadId: "busy-thread" },
-        { id: "speaker", busy: true, threadId: "speaker-dm" },
+        { id: "speaker", busy: true, threadId: "speaker-dm", activeThreadId: "speaker-dm" },
         { id: "routine", busy: true, threadId: "viewed-thread", activeThreadId: "viewed-thread" },
       ],
       groups: [
@@ -214,6 +214,7 @@ describe("normal-reopen shutdown stamps", () => {
       packetFor: (threadId) => packets[threadId] ?? null,
     })).toEqual([
       { threadId: "busy-thread", botId: "busy", reason: "shutdown" },
+      { threadId: "speaker-dm", botId: "speaker", reason: "shutdown" },
       { threadId: "routine-thread", botId: "routine", reason: "shutdown" },
       { threadId: "room-busy", botId: "speaker", reason: "shutdown" },
       { threadId: "idle-thread", botId: "idle", reason: "shutdown" },

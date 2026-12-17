@@ -13,7 +13,7 @@
   "server/cold-open-stalls.test.ts": 5,
   "server/comms.test.ts": 1,
   "server/computer-proxy.test.ts": 4,
-  "server/delegations.test.ts": 6,
+  "server/delegations.test.ts": 5,
   "server/drive-mirror.test.ts": 5,
   "server/drivers/acp/acp.test.ts": 5,
   "server/drivers/antigravity.test.ts": 7,

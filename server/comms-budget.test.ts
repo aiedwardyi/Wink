@@ -120,7 +120,9 @@ describe("the owner's chats across bots", () => {
     const run = vi.fn();
     drainDelegations(bus(), bus() as never, from.threadId, run);
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
-    expect(run.mock.calls[0]!.at(-1)).toBe(true);
+    const [ownerChats, attended] = run.mock.calls[0]!.slice(10);
+    expect(ownerChats).toBe(true);
+    expect(attended).toBe(false);
   });
 });
 

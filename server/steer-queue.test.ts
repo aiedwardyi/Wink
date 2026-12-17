@@ -24,6 +24,8 @@ import {
   continueQueuedDrainIfIdle,
   drainSteeredMessages,
   foldQueuedSends,
+  hasQueuedPrivateSends,
+  hasQueuedSends,
   initializeSteerQueue,
   isSendCancelled,
   markSendCancelled,
@@ -139,6 +141,17 @@ describe("steer-queue module", () => {
     expect(start).toHaveBeenLastCalledWith("new message");
     cancelQueuedSends(bot.id);
     expect(isSendCancelled("send_abcdefghijklmnop")).toBe(false);
+  });
+
+  it("counts a room wait for the whole bot and only live private sends for its own chat", () => {
+    queueRoomParticipation("bot", "room", { groupId: "group" });
+    expect(hasQueuedSends("bot")).toBe(true);
+    expect(hasQueuedPrivateSends("bot")).toBe(false);
+    const queued = queueSteeredMessage("bot", "private", "next");
+    expect(hasQueuedPrivateSends("bot")).toBe(true);
+    cancelSteeredMessage("bot", queued.id);
+    expect(hasQueuedPrivateSends("bot")).toBe(false);
+    expect(hasQueuedSends("bot")).toBe(true);
   });
 
   it("lists each thread's waiting sends for a window that did not send them", () => {
@@ -1074,6 +1087,16 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
     60_000,
   );
 
+  const roomWorking = async (id: string) => (await api("GET", "/api/bots")).body.groups.find((group: any) => group.id === id)?.working;
+  const holdOtherRoom = async (botId: string) => {
+    const room = (await api("POST", "/api/groups", {
+      name: "First room", memberIds: [botId], setup: { bulletin: "", defaultResponder: { kind: "member", botId } },
+    })).body.group;
+    expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "first room" })).status).toBe(202);
+    await until(() => roomWorking(room.id), "the first room to start");
+    return room.id;
+  };
+
   it(
     "queues a busy room member and lets the free member answer now",
     async () => {
@@ -1087,9 +1110,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
         })
       ).body.group;
 
-      const first = await api("POST", `/api/bots/${skye.id}/messages`, { text: "skye is busy elsewhere" });
-      expect(first.status).toBe(202);
-      expect((await botById(skye.id)).busy).toBe(true);
+      const other = await holdOtherRoom(skye.id);
 
       const sent = await api("POST", `/api/groups/${room.id}/messages`, { text: "안뇽" });
       expect(sent.status).toBe(202);
@@ -1113,7 +1134,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ),
       ).toHaveLength(0);
-      expect((await botById(skye.id)).busy).toBe(true);
+      expect(await roomWorking(other)).toBe(true);
 
       writeFileSync(roomBusyGate, "open");
       await until(async () => {
@@ -1122,7 +1143,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
         const skyeReplies = current?.messages.filter(
           (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === skye.id,
         ) ?? [];
-        const skyeBusy = snapshot.bots.find((candidate: any) => candidate.id === skye.id)?.busy;
+        const skyeBusy = snapshot.groups.find((candidate: any) => candidate.id === other)?.working;
         return !skyeBusy && !current?.working && skyeReplies.length >= 1;
       }, "Skye's queued room turn");
 
@@ -1159,8 +1180,7 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
       ).body.group;
 
       try {
-        expect((await api("POST", `/api/bots/${skye.id}/messages`, { text: "skye is busy elsewhere" })).status).toBe(202);
-        expect((await botById(skye.id)).busy).toBe(true);
+        const other = await holdOtherRoom(skye.id);
         expect((await api("POST", `/api/groups/${room.id}/messages`, { text: "reply once" })).status).toBe(202);
 
         let snapshot: any;
@@ -1169,12 +1189,12 @@ describe("steer-queue e2e (fake ACP fleet)", () => {
           const current = snapshot.groups.find((candidate: any) => candidate.id === room.id);
           return Boolean(current?.messages.some(
             (message: any) => message.role === "bot" && message.kind === "text" && message.from?.botId === nova.id,
-          )) && !current?.working && snapshot.bots.find((candidate: any) => candidate.id === skye.id)?.busy;
+          )) && !current?.working && snapshot.groups.find((candidate: any) => candidate.id === other)?.working;
         }, "Nova's reply while Skye is queued");
 
         expect((await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId })).status).toBe(200);
         writeFileSync(roomBusyGate, "open");
-        await until(async () => !(await botById(skye.id)).busy, "Skye's direct turn");
+        await until(async () => !(await roomWorking(other)), "Skye's first room");
         await new Promise((resolve) => setTimeout(resolve, 250));
 
         snapshot = (await api("GET", "/api/bots")).body;

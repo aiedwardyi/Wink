@@ -1372,9 +1372,9 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe("AskUserQuestion,Bash(git *),Bash,PowerShell,Edit,Write,MultiEdit,NotebookEdit,Read,Glob,Grep,LSP");
   });
 
-  it("turns off @file attach on a guest's read-only turn, not on an owner turn or the owner's own lane", async () => {
+  it("turns off @file attach on a guest's read-only turn, not on an owner turn", async () => {
     await create();
-    const mentions = async (threadId: string, extra: { readOnly?: true; ownerText?: true }) => {
+    const mentions = async (threadId: string, extra: { readOnly?: true }) => {
       const dump = join(scratch, `${threadId}.json`);
       process.env.FAKE_CLAUDE_DUMP = dump;
       const { turnId } = await instance.adapter.sendTurn({ threadId, text: "summarize @C:/Users/someone/Documents/secret.txt", cwd: scratch, ...extra });
@@ -1383,14 +1383,13 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     };
     expect(await mentions("t-guest", { readOnly: true })).toBe("1");
     expect(await mentions("t-owner", {})).toBeUndefined();
-    expect(await mentions("t-lane", { readOnly: true, ownerText: true })).toBeUndefined();
   });
 
-  it("never hands a guest's read-only turn the owner lane's warm process", async () => {
+  it("never hands a guest's read-only turn the owner's warm process", async () => {
     await create();
     const dump = join(scratch, "lane-then-guest.json");
     process.env.FAKE_CLAUDE_DUMP = dump;
-    await instance.adapter.sendTurn({ threadId: "t-lane-guest", text: "owner", cwd: scratch, readOnly: true, ownerText: true });
+    await instance.adapter.sendTurn({ threadId: "t-lane-guest", text: "owner", cwd: scratch });
     await recorder.until((e) => e.type === "turn.completed");
     const lane = JSON.parse(readFileSync(dump, "utf8")) as { pid: number };
     const cursor = (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
@@ -1608,7 +1607,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
 
     await instance.adapter.interruptTurn("t-int");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+    expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
   });
 
   it("interrupt ends a turn stuck on a tool that never returns and frees its thread", async () => {
@@ -1818,7 +1817,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     await recorder.until(() => recorder.events.slice(recorder.events.findIndex(isFirstReply)).some((e) => e.type === "content.delta"));
     await instance.adapter.interruptTurn("t-late-int");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ turnId, ok: false, stopReason: "exit_before_result", cost: 0.01, usage: { input: 12, output: 5, cachedInput: 2 } });
+    expect(done).toMatchObject({ turnId, ok: false, stopReason: "interrupted", cost: 0.01, usage: { input: 12, output: 5, cachedInput: 2 } });
   });
 
   it.each([
@@ -1839,79 +1838,112 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   });
 
   describe("a turn that called no_reply_needed", () => {
-    const quietCli = async () => {
+    const integrations = { agents: { command: process.execPath, args: [], env: {} } };
+    const quietCli = async (mode = "hook") => {
       const cli = join(scratch, "quiet-loop.mjs");
       const log = join(scratch, "quiet-prompts.jsonl");
+      if (mode === "disabled") writeFileSync(join(scratch, "settings.json"), JSON.stringify({ disableAllHooks: true }));
       writeFileSync(cli, `#!/usr/bin/env node
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const argv = process.argv.slice(2);
 const session = argv[argv.indexOf(argv.includes("--resume") ? "--resume" : "--session-id") + 1];
 const out = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
-const quiet = (id) => {
-  out({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "mcp__agents__no_reply_needed", input: {} }] } });
-  out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
-};
+const mode = ${JSON.stringify(mode)};
+const name = "mcp__agents__no_reply_needed";
+const use = (id, tool = name) => ({ type: "tool_use", id, name: tool, input: {} });
+const result = (tool_use_id) => out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id, content: "ok" }] } });
+let callback, answer, history;
 let onInterrupt = null;
 createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
+  if (message.type === "control_response") {
+    if (message.response.request_id === "hook" && message.response.subtype === "success") answer(message.response.response);
+    return;
+  }
   if (message.type === "control_request") {
+    if (message.request.subtype === "initialize") {
+      if (mode === "silent") return;
+      if (mode === "old") return out({ type: "control_response", response: { subtype: "error", request_id: message.request_id, error: "unsupported" } });
+      callback = message.request.hooks?.PostToolUse?.find(h => new RegExp(h.matcher).test(name))?.hookCallbackIds[0];
+    }
     out({ type: "control_response", response: { subtype: "success", request_id: message.request_id } });
-    onInterrupt?.();
+    if (message.request.subtype === "interrupt") onInterrupt?.();
     return;
   }
   const text = message.message.content;
-  appendFileSync(${JSON.stringify(log)}, JSON.stringify({ pid: process.pid, text }) + "\\n");
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify({ pid: process.pid, text, history }) + "\\n");
   out({ type: "system", subtype: "init", session_id: session });
   if (text !== "wake") {
     out({ type: "assistant", message: { content: [{ type: "text", text: "reply to: " + text }] } });
     out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.01 });
     return;
   }
-  quiet("q1");
-  const loop = setTimeout(() => {
-    onInterrupt = null;
-    quiet("q2");
-    out({ type: "assistant", message: { content: [{ type: "text", text: "No response requested." }] } });
-    out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.02 });
-  }, 500);
+  out({ type: "assistant", message: { content: [use("q1"), use("other", "mcp__agents__react")] } });
+  let loop;
+  answer = (reply) => {
+    result("q1");
+    result("other");
+    if (reply?.continue === false) {
+      history = reply.stopReason;
+      return out({ type: "result", is_error: false, stop_reason: "tool_use", total_cost_usd: 0.01 });
+    }
+    loop = setTimeout(() => {
+      onInterrupt = null;
+      out({ type: "assistant", message: { content: [use("q2")] } });
+      result("q2");
+      out({ type: "result", is_error: false, stop_reason: "end_turn", total_cost_usd: 0.02 });
+    }, 500);
+  };
+  if (callback && mode !== "missing") {
+    out({ type: "control_request", request_id: "hook", request: { subtype: "hook_callback", callback_id: callback,
+      input: { hook_event_name: "PostToolUse", tool_name: name, tool_use_id: "q1", tool_response: "ok" } } });
+  } else answer();
   onInterrupt = () => {
     clearTimeout(loop);
     onInterrupt = null;
-    out({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } });
+    history = "[Request interrupted by user]";
+    out({ type: "user", message: { role: "user", content: [{ type: "text", text: history }] } });
     out({ type: "result", subtype: "error_during_execution", is_error: true, stop_reason: null, total_cost_usd: 0.01 });
   };
 });
 `);
       chmodSync(cli, 0o755);
-      await create(undefined, {}, { cli });
-      return () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; text: string });
+      await create(undefined, { CLAUDE_CONFIG_DIR: scratch }, { cli });
+      return () => readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; text: string; history?: string });
     };
     const quietCalls = (turnId: string) =>
       recorder.events.filter((e) => e.type === "item.started" && e.turnId === turnId && e.title === "mcp__agents__no_reply_needed");
 
-    it("ends at the first call as a clean finish and the session takes the next turn", async () => {
-      const prompts = await quietCli();
+    it.each(["hook", "prepared", "old", "disabled", "silent", "missing"])("ends at the first call and keeps the next turn's history (%s)", async (mode) => {
+      const prompts = await quietCli(mode);
       instance.adapter.onEvent(createQuietEnd(() => [], () => instance.adapter));
-      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-quiet-end", text: "wake" });
+      const threadId = "t-quiet-end";
+      if (mode === "prepared") await instance.prepare!(undefined, { threadId, fresh: { integrations } });
+      const { turnId } = await instance.adapter.sendTurn({ threadId, text: "wake", integrations, system: "Test quiet turn." });
       const session = await recorder.until((e) => e.type === "session.started");
       const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
       expect(done).toMatchObject({ ok: true, stopReason: "end_turn", cost: 0.01 });
       expect(quietCalls(turnId)).toHaveLength(1);
       expect(recorder.events.some((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toBe(false);
       expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
-      const next = await instance.adapter.sendTurn({ threadId: "t-quiet-end", text: "hello", resumeCursor: (session as { sessionId: string }).sessionId });
+      const next = await instance.adapter.sendTurn({ threadId, text: "hello", integrations, resumeCursor: (session as { sessionId: string }).sessionId });
       await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId)).resolves.toMatchObject({ ok: true });
       expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text").map((e) => (e as { text: string }).text)).toEqual(["reply to: hello"]);
       expect(prompts().map((p) => p.pid)).toEqual([prompts()[0]!.pid, prompts()[0]!.pid]);
+      if (mode === "hook" || mode === "prepared") {
+        expect(prompts()[1]!.history).toBe("No reply needed.");
+        expect(recorder.events.flatMap((e) => e.type === "item.completed" && e.itemType === "tool" ? [e.itemId] : [])).toEqual(["q1", "other"]);
+      } else expect(prompts()[1]!.history).toBe("[Request interrupted by user]");
     });
 
     it("runs on when the user typed into that turn", async () => {
       await quietCli();
       instance.adapter.onEvent(createQuietEnd(() => [{ id: "m1", role: "user", kind: "text", text: "wake", at: Date.now() }] as Message[], () => instance.adapter));
-      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-quiet-typed", text: "wake" });
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-quiet-typed", text: "wake", integrations });
       await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId)).resolves.toMatchObject({ ok: true, cost: 0.02 });
       expect(quietCalls(turnId)).toHaveLength(2);
+      expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemId === "q1")).toHaveLength(1);
     });
   });
 
@@ -2221,7 +2253,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await vi.waitFor(() => expect(stdinLog()).toEqual(["user", "interrupt", "user"]));
       await instance.adapter.interruptTurn("t-merge-stop");
       const done = await recorder.until((e) => e.type === "turn.completed");
-      expect(done).toMatchObject({ ok: false, stopReason: "exit_before_result" });
+      expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
       await vi.waitFor(() => expect(instance.adapter.hasSession("t-merge-stop")).toBe(false));
       expect(turnCount("turn.completed")).toBe(1);
       expect(consumed.mock.calls).toEqual([[false]]);
@@ -2382,6 +2414,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 
   it.each([
     ["the CLI's past-due subscription result", "Claude Code can't use your Claude subscription, usually because a payment is past due · Pay or renew at https://claude.ai/settings/billing (if you just paid, try again shortly), or use an Anthropic API key instead", true],
+    ["the CLI's ended organization plan result", "Claude Code can't use your Claude subscription, usually because your organization's payment is past due, its plan has ended, or you don't have a seat that includes Claude Code · Ask an owner of your organization to check the plan at https://claude.ai/admin-settings/billing and your seat at https://claude.ai/admin-settings/members · Or use an Anthropic API key instead", true],
+    ["an organization that switched Claude Code off", "Your organization has disabled Claude subscription access for Claude Code · Use an Anthropic API key instead, or ask your admin to enable access", false],
     ["another subscription error", "Claude Code can't use the Anthropic Console sign-in saved on this computer, usually because it isn't for a Console account", false],
     ["a rate limit", "HTTP 429 Too Many Requests", false],
   ])("marks payment due only for %s", async (_kind, result, due) => {
@@ -3256,7 +3290,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       expect(recorder.events).toContainEqual(
         expect.objectContaining({ type: "request.opened", requestId: "ask-helper", background: true }),
       );
-      expect(recorder.events.find((e) => e.type === "request.opened" && e.requestId === "ask-helper")).not.toHaveProperty("unattended");
+      expect(recorder.events.find((e) => e.type === "request.opened" && e.requestId === "ask-helper")).toMatchObject({ background: true, unattended: false });
       expect(recorder.events.filter((e) => e.type === "turn.started")).toHaveLength(1);
       conn.end();
 

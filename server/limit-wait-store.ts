@@ -13,6 +13,8 @@ const rowSchema = z.object({
   loginKey: z.string().optional(), generation: z.number().optional(),
   // Unlike controlKey this excludes Main. A stranded claim stays manual on its original login.
   requestKey: z.string().optional(), priorControlKey: z.string().optional(), effectiveModel: z.string().optional(),
+  // The sign-in the provider turned down with no reset to wait for.
+  refused: z.string().optional(),
   createdAt: z.number(), refusedAt: z.number().optional(), expiresAt: z.number(), resetsAt: z.number().nullable(), nextCheckAt: z.number(),
   probe: z.number().int().nonnegative(), attempts: z.number().int().nonnegative(), weekly: z.boolean(),
   requiredWindows: z.array(z.string()), state: z.enum(["waiting", "dispatching", "manual"]),

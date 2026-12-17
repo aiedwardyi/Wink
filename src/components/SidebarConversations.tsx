@@ -324,7 +324,7 @@ function BotListItem({
   const expandedModelLabel = model?.text ?? null;
   const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
-  const paneLabels = state.terminalPanes[bot.id];
+  const paneLabels = state.terminalThreads ? state.terminalThreads[bot.threadId]?.map(pane => pane.label) : state.terminalPanes[bot.id];
   const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
   const joinedRooms = useLoadedJoinedRooms();
   const elsewhere = useMemo(
@@ -362,7 +362,7 @@ function BotListItem({
           // pose - N idle rows bobbing at display rate was most of the app's
           // visible-idle CPU (states are keyword-derived, so "working" can be
           // decorative; busy/unread/motion are the real signals).
-          animated={Boolean(bot.busy) || Boolean(bot.unread) || (mascotMotion?.kind ?? "none") !== "none"}
+          animated={Boolean(bot.busy || elsewhere) || Boolean(bot.unread) || (mascotMotion?.kind ?? "none") !== "none"}
         />
         {model && (
           <span
@@ -463,7 +463,7 @@ function BotListItem({
           <div className="min-w-0 flex-1">
             {workerStatus ? (
               <div data-sidebar-worker-status className={cn("truncate text-ink-secondary", density === "compact" ? "text-xs leading-tight" : "text-[13px]")}>{workerStatus}</div>
-            ) : (expandedModelLabel || bot.busy) && (
+            ) : (expandedModelLabel || bot.busy || elsewhere) && (
               <div
                 data-sidebar-model-row
                 className={cn(
@@ -472,7 +472,7 @@ function BotListItem({
                 )}
               >
                 {expandedModelLabel && <span data-sidebar-model-label className="min-w-0 flex-1 truncate">{expandedModelLabel}</span>}
-                {bot.busy && (elsewhere
+                {(bot.busy || elsewhere) && (elsewhere
                   ? <span data-sidebar-working-where className={cn("min-w-0 truncate", expandedModelLabel && "max-w-[70%]")}>{t(elsewhere.kind === "routine" ? "chrome.workingOn" : "chrome.workingIn", { name: elsewhere.name })}</span>
                   : <span className="shrink-0 truncate">{t("chrome.working")}</span>)}
               </div>

@@ -206,6 +206,26 @@ describe("this PC's bot in a joined room", () => {
     expect(myRoomBotThreads().has("task-1")).toBe(true);
   });
 
+  it("returns a helper wake after restart to the joined task and the original ask", async () => {
+    const ask = line(peter, "@Pete-Coder chart this");
+    const turns = new MyRoomBotTurns(deps);
+    turns.sent(ROOM, ask);
+    await settle();
+    expect(turns.workerAsk("task-1")).toEqual(ask.id);
+    await turns.settled("task-1", true);
+    deps.hasTask = () => true;
+    const resumed = new MyRoomBotTurns(deps);
+    resumed.wake("local-pete", "task-1", ask.id, () => true);
+    await settle();
+    expect(deps.startTurn.mock.calls[1]).toMatchObject({ 0: "local-pete", 1: "task-1", 5: false, 6: false, 8: true });
+    thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Chart ready." });
+    await resumed.settled("task-1", true);
+    expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Chart ready.", ask.id);
+    resumed.wake("local-pete", "task-1", ask.id, () => false);
+    await settle();
+    expect(deps.startTurn).toHaveBeenCalledTimes(2);
+  });
+
   it("wakes on a reply to its own line, and never for a host bot, another's bot, a plain line or someone else", async () => {
     const turns = new MyRoomBotTurns(deps);
     const answer = line({ kind: "bot", id: PETE.id, name: PETE.name, owner: ME.id }, "here");
@@ -596,26 +616,15 @@ describe("a room bot's @ to this PC's bot", () => {
     expect(deps.startTurn).not.toHaveBeenCalled();
   });
 
-  it("waits behind a busy bot, then answers", async () => {
-    let busy = true;
-    Object.assign(deps, { busy: () => busy, lane: () => true });
+  it("starts work in a joined room during a private turn", async () => {
     const turns = new MyRoomBotTurns(deps);
-    // this PC's person asks with full access, which never runs on the lane
     turns.sent(ROOM, line(peter, "@Pete-Coder over to you", now()));
     await settle();
-    expect(turns.turn(ROOM, PETE.id)).toEqual({ waiting: true });
-    expect(deps.startTurn).not.toHaveBeenCalled();
-    busy = false;
-    await turns.settled("private-task", true);
-    await settle();
     expect(deps.startTurn).toHaveBeenCalledTimes(1);
-    // full access, on the bot's own turn
-    expect(deps.startTurn.mock.calls[0][5]).toBe(false);
-    expect(deps.startTurn.mock.calls[0][8]).toBeFalsy();
+    expect(deps.startTurn.mock.calls[0].slice(5)).toEqual([false, false, undefined]);
   });
 
   it.each(["owner", "trusted teammate", "read-only teammate"])("keeps Stop available for an attachment from the %s while busy", async (sender) => {
-    Object.assign(deps, { busy: () => true, lane: () => true });
     const file = deferred<unknown>();
     deps.client.file.mockReturnValueOnce(file.promise);
     const turns = new MyRoomBotTurns(deps);
@@ -625,10 +634,9 @@ describe("a room bot's @ to this PC's bot", () => {
     if (sender === "owner") turns.sent(ROOM, ask);
     else turns.heard(ROOM, ask);
     await settle();
-    const readOnly = sender === "read-only teammate";
     expect({
       turn: turns.turn(ROOM, PETE.id), tasks: deps.createTask.mock.calls.length, downloads: deps.client.file.mock.calls.length,
-    }).toEqual(readOnly ? { turn: { working: true, since: expect.any(Number) }, tasks: 1, downloads: 1 } : { turn: { waiting: true }, tasks: 0, downloads: 0 });
+    }).toEqual({ turn: { working: true, since: expect.any(Number) }, tasks: 1, downloads: 1 });
     await turns.stopMine(ROOM);
     file.resolve({ ok: true, value: { path: "q3.pdf" } });
     await settle();
@@ -636,9 +644,7 @@ describe("a room bot's @ to this PC's bot", () => {
     expect(deps.startTurn).not.toHaveBeenCalled();
   });
 
-  it("waits for the main turn if a teammate gains full access during a download", async () => {
-    let busy = true;
-    Object.assign(deps, { busy: () => busy, lane: () => true });
+  it("rechecks full access when a teammate gains permission during a download", async () => {
     const file = deferred<unknown>();
     deps.client.file.mockReturnValueOnce(file.promise);
     const turns = new MyRoomBotTurns(deps);
@@ -647,24 +653,18 @@ describe("a room bot's @ to this PC's bot", () => {
     setJoinedWorks(ROOM, "p2", true);
     file.resolve({ ok: true, value: { path: "q3.pdf" } });
     await settle();
-    expect(turns.turn(ROOM, PETE.id)).toEqual({ waiting: true });
-    expect(deps.startTurn).not.toHaveBeenCalled();
-    busy = false;
-    await turns.settled("private-task", true);
-    await settle();
     expect(deps.startTurn).toHaveBeenCalledTimes(1);
-    expect(deps.startTurn.mock.calls[0].slice(5)).toEqual([false, true, undefined, false]);
+    expect(deps.startTurn.mock.calls[0].slice(5)).toEqual([false, true, undefined]);
   });
 
   it("answers a read-only ask on the room lane while its owner's 1:1 turn runs", async () => {
-    Object.assign(deps, { busy: () => true, lane: () => true });
     const turns = new MyRoomBotTurns(deps);
     const ask = line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder is the deck ready?", now());
     turns.heard(ROOM, ask);
     await settle();
     expect(deps.startTurn).toHaveBeenCalledTimes(1);
     // read-only, asked by someone else, no quote, on the lane
-    expect(deps.startTurn.mock.calls[0].slice(5)).toEqual([true, true, undefined, true]);
+    expect(deps.startTurn.mock.calls[0].slice(5)).toEqual([true, true, undefined]);
     thread.push({ id: "a", at: 1, role: "bot", kind: "text", text: "Yes, it's in the shared folder." });
     await turns.settled("task-1", true);
     expect(deps.client.botSend).toHaveBeenCalledWith(ROOM, PETE.id, "Yes, it's in the shared folder.", ask.id);
@@ -673,7 +673,7 @@ describe("a room bot's @ to this PC's bot", () => {
 
   it("keeps the asks behind a full-access one waiting, in order", async () => {
     let busy = true;
-    Object.assign(deps, { busy: () => busy, lane: () => true });
+    Object.assign(deps, { busy: () => busy });
     const turns = new MyRoomBotTurns(deps);
     turns.sent(ROOM, line(peter, "@Pete-Coder ship it", now()));
     turns.heard(ROOM, line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder is it shipped?", now()));
@@ -686,8 +686,6 @@ describe("a room bot's @ to this PC's bot", () => {
   });
 
   it("answers a mention on the lane once, not again when the bot's own turn ends", async () => {
-    let busy = true;
-    Object.assign(deps, { busy: () => busy, lane: () => true });
     const turns = new MyRoomBotTurns(deps);
     const ask = line({ kind: "person", id: "p2", name: "Mina" }, "@Pete-Coder status?", now());
     turns.heard(ROOM, ask);
@@ -697,7 +695,6 @@ describe("a room bot's @ to this PC's bot", () => {
     thread.push({ id: "a", at: answer.at, role: "bot", kind: "text", text: answer.text });
     await turns.settled("task-1", true);
     turns.heard(ROOM, line(edbot, "@Pete-Coder status?", { ...now(), turnRootId: ask.id }));
-    busy = false;
     await turns.settled("private-task", true);
     await settle();
     expect(deps.startTurn).toHaveBeenCalledTimes(1);
@@ -705,18 +702,15 @@ describe("a room bot's @ to this PC's bot", () => {
   });
 
   it("keeps a lane ask waiting when the lane is taken, then answers it once", async () => {
-    let busy = true;
-    Object.assign(deps, { busy: () => busy, lane: () => true });
     deps.startTurn.mockRejectedValueOnce(Object.assign(new Error("busy"), { code: "BOT_BUSY" }));
     const turns = new MyRoomBotTurns(deps);
     turns.heard(ROOM, line(edbot, "@Pete-Coder over to you", now()));
     await settle();
     expect(turns.turn(ROOM, PETE.id)).toEqual({ waiting: true });
-    busy = false;
     await turns.settled("private-task", true);
     await settle();
     expect(deps.startTurn).toHaveBeenCalledTimes(2);
-    expect(deps.startTurn.mock.calls[1][8]).toBe(false);
+    expect(deps.startTurn.mock.calls[1][3]).toContain("over to you");
   });
 
   it("ends the chain on Stop until a person speaks", async () => {

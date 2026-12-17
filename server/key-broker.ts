@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, openAsBlob, readFileSync, writeFileSync } from "node:fs";
 import { basename, extname, join } from "node:path";
 import { z } from "zod";
 
@@ -19,17 +19,24 @@ import { resolveLocalFile } from "./attachments.ts";
 import { generatedImagesDir } from "./generate-image.ts";
 
 const CALL_API_TIMEOUT_MS = 60_000;
+const UPLOAD_TIMEOUT_MS = 280_000;
 export const CALL_API_TEXT_CHARS = 20_000;
 const MAX_RESPONSE_BYTES = 15 * 1024 * 1024;
 const KEY_USES_FILE = "key-uses.json";
 const BINARY_TYPE = /^(image\/|audio\/|application\/pdf$|application\/octet-stream$)/;
 const EXTENSIONS: Record<string, string> = { "audio/mpeg": "mp3", "image/jpeg": "jpg", "application/octet-stream": "bin" };
 const UPLOAD_TYPES: Record<string, string> = {
+  ".gz": "application/gzip", ".tgz": "application/gzip", ".zip": "application/zip",
   ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".webm": "audio/webm",
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".pdf": "application/pdf",
 };
 const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+const uploadFile = z.object({ path: z.string(), content_type: z.string().optional() });
+const bodyConflict = "Use only one of body, form or file.";
+const hasSingleBody = (request: { body?: unknown; form?: unknown; file?: unknown }) =>
+  [request.body, request.form, request.file].filter(value => value !== undefined).length <= 1;
 
 export const callApiRequestSchema = z.object({
   credentialId: z.string(),
@@ -37,22 +44,39 @@ export const callApiRequestSchema = z.object({
   url: z.string().min(1).max(4000),
   headers: z.record(z.string(), z.string()).optional(),
   body: z.unknown().optional(),
+  file: uploadFile.optional(),
   form: z.object({
     fields: z.record(z.string(), z.string()).optional(),
-    files: z.array(z.object({
+    files: z.array(uploadFile.extend({
       field: z.string(),
-      path: z.string(),
       filename: z.string().optional(),
-      content_type: z.string().optional(),
     })).optional(),
   }).optional(),
-}).refine((request) => request.form === undefined || request.body === undefined, { message: "form and body cannot be used together" });
+}).refine(hasSingleBody, { message: bodyConflict });
 
 export type CallApiRequest = z.infer<typeof callApiRequestSchema>;
 export type CallApiResult = { status: number; text: string } | { status: number; path: string; contentType: string };
 export type KeyUses = Record<string, { botId: string; at: string }>;
 
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
+
+const uploadType = (path: string) => UPLOAD_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
+
+async function fileBody(path: string, roots: readonly string[]): Promise<Blob> {
+  try {
+    const resolved = resolveLocalFile(path, roots);
+    const blob = await openAsBlob(resolved.path);
+    // A disk-backed blob can defer a read error until after the headers go out.
+    await blob.slice(0, 1).arrayBuffer();
+    return blob;
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === 403) throw fail(403, "Choose a file inside your project or workspace folder.");
+    if (status === 404) throw fail(404, "Wink could not find the file.");
+    if (status === 400) throw fail(400, "Use an absolute path to a regular file.");
+    throw fail(400, "Wink could not read the file.");
+  }
+}
 
 function multipartBody(form: NonNullable<CallApiRequest["form"]>, roots: readonly string[]): FormData {
   let total = 0;
@@ -71,7 +95,7 @@ function multipartBody(form: NonNullable<CallApiRequest["form"]>, roots: readonl
     if (bytes.byteLength > MAX_UPLOAD_FILE_BYTES) throw fail(413, "file exceeds 25 MB");
     total += bytes.byteLength;
     if (total > MAX_UPLOAD_BYTES) throw fail(413, "upload exceeds 50 MB");
-    const type = file.content_type ?? UPLOAD_TYPES[extname(file.path).toLowerCase()] ?? "application/octet-stream";
+    const type = file.content_type ?? uploadType(file.path);
     body.append(file.field, new Blob([bytes], { type }), file.filename ?? basename(file.path));
   }
   return body;
@@ -119,9 +143,12 @@ export async function callApi(
   config: CredentialConfig,
   roots: readonly string[],
   fetchImpl: typeof fetch = fetch,
-  timeoutMs = CALL_API_TIMEOUT_MS,
+  timeoutMs = request.file || request.form?.files?.length ? UPLOAD_TIMEOUT_MS : CALL_API_TIMEOUT_MS,
 ): Promise<CallApiResult> {
-  if (request.form !== undefined && request.body !== undefined) throw fail(400, "form and body cannot be used together");
+  if (!hasSingleBody(request)) throw fail(400, bodyConflict);
+  if (request.method === "GET" && (request.file || request.form?.files?.length)) {
+    throw fail(400, "GET cannot send a file.");
+  }
   const id = request.credentialId;
   if (!isBrokeredCredentialId(id) && !isCustomCredentialId(id)) {
     throw fail(400, isCredentialTargetId(id)
@@ -151,8 +178,12 @@ export async function callApi(
   } catch (error) {
     throw fail(400, redactKey(String((error as Error).message), key).slice(0, 300));
   }
-  let body: string | FormData | undefined;
-  if (request.form !== undefined) {
+  let body: string | FormData | Blob | undefined;
+  if (request.file) {
+    body = await fileBody(request.file.path, roots);
+    headers.set("content-length", String(body.size));
+    headers.set("content-type", request.file.content_type ?? headers.get("content-type") ?? uploadType(request.file.path));
+  } else if (request.form !== undefined) {
     body = multipartBody(request.form, roots);
     headers.delete("content-type");
   } else if (typeof request.body === "string") body = request.body;
@@ -165,10 +196,14 @@ export async function callApi(
   let response: Response;
   let bytes: Buffer;
   try {
-    response = await fetchImpl(url, { method: request.method, headers, body, redirect: "manual", signal });
+    // Node fetch clones the upload in manual mode, buffering a second copy of the file.
+    response = await fetchImpl(url, { method: request.method, headers, body, redirect: request.file ? "error" : "manual", signal });
     bytes = await boundedBytes(response);
   } catch (error) {
     if (signal.aborted) throw fail(504, `request timed out after ${timeoutMs / 1000}s`);
+    if (error instanceof TypeError && error.cause instanceof Error && error.cause.message === "unexpected redirect") {
+      throw fail(502, "Wink did not follow the upload redirect.");
+    }
     throw fail((error as { status?: number }).status ?? 502, redactKey(String((error as Error).message), key).slice(0, 300));
   }
   if (response.status >= 300 && response.status < 400) {

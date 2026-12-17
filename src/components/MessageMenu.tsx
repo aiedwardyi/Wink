@@ -5,7 +5,8 @@
 // phone's own selection.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
 import { createPortal, flushSync } from "react-dom";
-import { ArrowUp, Copy, MessageSquareReply, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
+import { playReading, type Reading } from "@/lib/tts/reading";
+import { ArrowUp, Copy, Play, MessageSquareReply, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
 import { EXTENDED_REACTIONS } from "../../shared/reactions";
 import type { Message } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
@@ -273,6 +274,7 @@ export interface MessageMenuTarget {
   threadId: string;
   message: Message;
   copyText: string;
+  reading?: Reading;
   user: boolean;
   pinned: boolean;
   canPin: boolean;
@@ -609,6 +611,16 @@ export function MessageMenu({
         </button>
       )}
       {copyItem}
+      {touch && target.reading && (
+        <button type="button" role="menuitem" className={cn(ROW_CLASS, "min-h-10")}
+          onClick={() => {
+            if (target.reading) playReading(target.reading);
+            closeMenu(opener, ref.current, onClose);
+          }}>
+          <Play size={16} className="text-ink-secondary" />
+          {t("reading.play")}
+        </button>
+      )}
       {onDelete && (
         <button
           type="button"

@@ -369,19 +369,19 @@ describe("remove", () => {
     const joon = await joined(group, "Joon");
     const streams = [await openStream(id, mina.key), await openStream(id, mina.key)];
     const other = await openStream(id, joon.key);
-    await Promise.all([...streams, other].map((stream) => stream.until((frames) => frames.length >= 1)));
+    await Promise.all([...streams, other].map((stream) => stream.until((frames) => frames.length >= 2)));
     const { body } = await invite(id);
     const again = await joinAs(body.code, "Mina", pcOf("Mina"));
     expect(again.body.person.id).toBe(mina.personId);
     expect((await call(`/room/v1/rooms/${id}/snapshot`, { relay: true, key: mina.key })).status).toBe(401);
     const replacement = await openStream(id, again.body.key);
     expect(replacement.status).toBe(200);
-    await replacement.until((frames) => frames.length >= 1);
+    await replacement.until((frames) => frames.length >= 2);
     for (const stream of streams) {
-      expect((await stream.until((frames) => frames.at(-1)?.kind === "ended")).map((frame) => frame.kind)).toEqual(["state", "ended"]);
+      expect((await stream.until((frames) => frames.at(-1)?.kind === "ended")).map((frame) => frame.kind)).toEqual(["state", "steps", "ended"]);
       await stream.closed;
     }
-    expect(other.frames.map((frame) => frame.kind)).toEqual(["state"]);
+    expect(other.frames.map((frame) => frame.kind)).toEqual(["state", "steps"]);
   });
 
   it("does not bar a teammate who left when Remove returns 404", async () => {
@@ -398,9 +398,9 @@ describe("remove", () => {
     const group = peopleRoom();
     const mina = await joined(group, "Mina");
     const stream = await openStream(group.hosted.roomId, mina.key);
-    await stream.until((frames) => frames.length >= 1);
+    await stream.until((frames) => frames.length >= 2);
     expect(await remove(group.hosted.roomId, mina.personId)).toEqual({ status: 200, body: { ok: true, codeChanged: true, barred: true } });
-    expect((await stream.until((frames) => frames.at(-1)?.kind === "ended")).map((frame) => frame.kind)).toEqual(["state", "ended"]);
+    expect((await stream.until((frames) => frames.at(-1)?.kind === "ended")).map((frame) => frame.kind)).toEqual(["state", "steps", "ended"]);
     await stream.closed;
     expect(roomPeople(group.hosted.roomId)).toEqual([]);
     expect((await call(`/room/v1/rooms/${group.hosted.roomId}/snapshot`, { relay: true, key: mina.key })).status).toBe(401);

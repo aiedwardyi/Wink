@@ -226,7 +226,7 @@ describe("MSP turns (fake host)", () => {
         const { turnId } = await instance.adapter.sendTurn({ threadId: "t-system", text, system: "RULES", resumeCursor });
         await vi.waitFor(() => expect(sent(dump)).toBe(`RULES\n\n${text}`));
         await instance.adapter.interruptTurn("t-system");
-        expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ stopReason: "cancelled" });
+        expect(await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
       }
     });
 
@@ -659,7 +659,7 @@ describe("MSP turns (fake host)", () => {
     expect(calls[0]).toMatchObject({ method: "session/start", mcpServers: { terminal: { transport: "stdio" } } });
   });
 
-  it("settles a hung turn as cancelled on interrupt", async () => {
+  it("settles a hung turn as interrupted on Stop", async () => {
     const rpcDump = join(scratch, "muse-interrupt-rpc.json");
     process.env.FAKE_MSP_RPC_DUMP = rpcDump;
     await create("hang");
@@ -667,8 +667,8 @@ describe("MSP turns (fake host)", () => {
     await recorder.until((e) => e.type === "session.started");
     await instance.adapter.interruptTurn("t-hang");
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
-      ok: true,
-      stopReason: "cancelled",
+      ok: false,
+      stopReason: "interrupted",
     });
     expect(JSON.parse(readFileSync(rpcDump, "utf8"))).toContain("turn/interrupt");
     expect(instance.adapter.hasSession("t-hang")).toBe(false);
@@ -773,12 +773,12 @@ describe("MSP turns (fake host)", () => {
     });
     const [decide] = JSON.parse(readFileSync(`${dump}.decide.json`, "utf8"));
     expect(decide.params).toMatchObject({ choiceId: "deny" });
-    // The turn is still alive: interrupting it settles as cancelled, and no
+    // The turn is still alive: stopping it settles as interrupted, and no
     // runtime.error (ledger/fence internals) ever surfaced.
     await instance.adapter.interruptTurn("t-denyfail");
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
-      ok: true,
-      stopReason: "cancelled",
+      ok: false,
+      stopReason: "interrupted",
     });
     expect(recorder.events.map((e) => e.type)).not.toContain("runtime.error");
   });
@@ -1062,6 +1062,13 @@ describe("MSP turns (fake host)", () => {
       stopReason: "auth_required",
     });
   });
+
+  it.each([["quota-tier", true], ["quota-no-reset", undefined]] as const)("reports a used-up plan only on Muse's own mark (%s)", async (mode, planSpent) => {
+    await create(mode);
+    await instance.adapter.sendTurn({ threadId: "t-plan", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(recorder.events.flatMap((e) => e.type === "runtime.error" ? [e.planSpent] : [])).toEqual([planSpent]);
+  });
 });
 
 describe("MSP prewarm (fake host)", () => {
@@ -1158,8 +1165,8 @@ describe("MSP prewarm (fake host)", () => {
       await instance.adapter.interruptTurn("t-warm-stop");
       await sent;
       expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
-        ok: true,
-        stopReason: "cancelled",
+        ok: false,
+        stopReason: "interrupted",
       });
       expect(recorder.events.map((e) => e.type)).toEqual(["turn.started", "turn.stage", "turn.completed"]);
     } finally {
@@ -1171,7 +1178,7 @@ describe("MSP prewarm (fake host)", () => {
     expect(instance.adapter.hasSession("t-warm-stop")).toBe(false);
   });
 
-  it("drops a Stop during the auth check without spawning", async () => {
+  it("keeps a failed auth check after Stop quiet without spawning", async () => {
     let authed!: (ok: boolean) => void;
     const spawn = vi.spyOn(procs, "spawnCli");
     await create(() => new Promise<boolean>((resolve) => (authed = resolve)));
@@ -1179,16 +1186,17 @@ describe("MSP prewarm (fake host)", () => {
     try {
       const sent = instance.adapter.sendTurn({ threadId: "t-auth-stop", text: "hi" });
       await instance.adapter.interruptTurn("t-auth-stop");
-      authed(true);
+      authed(false);
       await sent;
       expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({
-        ok: true,
-        stopReason: "cancelled",
+        ok: false,
+        stopReason: "interrupted",
       });
     } finally {
       recorder.stop();
     }
     expect(serveSpawns(spawn)).toBe(0);
+    expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
     expect(instance.adapter.hasSession("t-auth-stop")).toBe(false);
   });
 
@@ -1845,7 +1853,7 @@ describe("MSP warm host (recorded transport)", () => {
     const sent = send({ resumeCursor: "cursor-1" });
     await recorder.until((e) => e.type === "turn.stage" && e.stage === "setup");
     await instance.adapter.interruptTurn("recorded-thread");
-    expect(await completed(await sent)).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(await completed(await sent)).toMatchObject({ ok: false, stopReason: "interrupted" });
     prepared.release();
     expect(peers).toHaveLength(1);
     expect(turnStarts(peers[0])).toHaveLength(0);
@@ -1861,7 +1869,7 @@ describe("MSP warm host (recorded transport)", () => {
     const turnId = await send();
     await recorder.until((e) => e.type === "turn.stage" && e.stage === "finishing");
     await instance.adapter.interruptTurn("recorded-thread");
-    expect(await completed(turnId)).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(await completed(turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
     background.release();
     expect(methods(peers[0])).toContain("turn/interrupt");
     await expect.poll(() => exited(peers[0])).toBe(true);

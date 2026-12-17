@@ -5,12 +5,14 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { askEndLine, cantWorkLine, restartLine, type AskEnd, type AskWhy } from "../../shared/ask-end.ts";
+import { roomResponders } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
 import { newId, type ProviderInstance } from "../contracts.ts";
 import { cancelQueuedAsk } from "../steer-queue.ts";
 import type { GroupRecord, Store } from "../store.ts";
 import type { RoomAlert } from "./alerts.ts";
-import { appendRoomEntry, roomPeople, RoomError, type RoomGrant } from "./db.ts";
+import { appendRoomEntry, roomEntry, roomPeople, RoomError, type RoomGrant } from "./db.ts";
+import { teamBots } from "./team-bots.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { PEOPLE_ONLY_LINE, peopleOnlyRoom } from "./people-only.ts";
 
@@ -286,7 +288,18 @@ export function teammateAskTurn(roomId: string, threadId: string, botId: string)
 
 function askPermission(ask: RoomAsk) {
   if (ask.asker.kind === "host") return "host";
-  const person = roomPeople(ask.roomId, true).find(({ id }) => id === ask.asker.id);
+  const people = roomPeople(ask.roomId, true);
+  const person = people.find(({ id }) => id === ask.asker.id);
+  const line = roomEntry(ask.roomId, ask.entryId);
+  if (line?.author.kind === "bot") {
+    // A teammate's bot can quote a line, but cannot grant itself its owner's permission.
+    const source = line.replyToId && roomEntry(ask.roomId, line.replyToId);
+    if (!source || source.author.kind === "bot" || line.author.owner !== person?.id) return "read-only";
+    if (source.author.kind !== "host" && !people.some(p => p.id === source.author.id && p.works)) return "read-only";
+    const quote = source.replyToId ? roomEntry(ask.roomId, source.replyToId) : null;
+    const targets = roomResponders(source.typed ?? source.text, teamBots(ask.roomId), { kind: "mentions" }, quote);
+    if (!targets.some(bot => bot.id === line.author.id)) return "read-only";
+  }
   if (person?.host) return "host";
   return person?.works ? "work" : "read-only";
 }
@@ -303,16 +316,6 @@ export function asksWork(asks: readonly RoomAsk[]): boolean {
 /** A teammate without the switch is this bot's live turn on the thread: nothing it asks for is approved. */
 export function readOnlyAskTurn(roomId: string, threadId: string, botId: string): boolean {
   return teammateAsks(roomId, threadId, botId).some((ask) => !askerWorks(ask));
-}
-
-/** A queued hand-off of a teammate's settled ask, as it starts: the asker must still be in the room with work on. A refusal writes the line the live ask would have. */
-export function handOffRefused(id: string): boolean {
-  const ask = askById(id);
-  if (!ask) return true;
-  const invalid = askInvalid(ask);
-  if (!invalid && askerWorks(ask)) return false;
-  writeEnd(ask, invalid?.end ?? "failed", invalid ? invalid.line ?? endLine(ask, invalid.end) : cantWorkLine(botName(ask), need().hostName()));
-  return true;
 }
 
 /** A deny that never reached the engine leaves a step open with no card; the request ends so the room moves on. */

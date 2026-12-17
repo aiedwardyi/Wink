@@ -211,12 +211,13 @@ describe("held spawns", () => {
 
   it("is wired to turn settle, playbook reads and bot delete", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    const settle = source.slice(source.indexOf("workerTurns.settled(event.threadId);"));
+    const settle = source.slice(source.indexOf("providerReload.settled(event.threadId);"));
     expect(settle.indexOf("heldSpawns.settled(event.threadId);")).toBeGreaterThan(0);
-    expect(settle.indexOf("heldSpawns.settled(event.threadId);")).toBeLessThan(settle.indexOf("paneWake.settled();"));
+    expect(settle.indexOf("heldSpawns.settled(event.threadId);")).toBeLessThan(settle.indexOf("workerTurns.settled(event.threadId);"));
+    expect(settle.indexOf("workerTurns.settled(event.threadId);")).toBeLessThan(settle.indexOf("paneWake.settled();"));
     const read = source.slice(source.indexOf('path === "/api/internal/worker-playbook"'));
-    expect(read.indexOf("heldSpawns.playbookRead(from.id);")).toBeGreaterThan(0);
-    expect(read.indexOf("heldSpawns.playbookRead(from.id);")).toBeLessThan(read.indexOf("playbookGate.read("));
+    expect(read.indexOf("heldSpawns.playbookRead(from.id,")).toBeGreaterThan(0);
+    expect(read.indexOf("heldSpawns.playbookRead(from.id,")).toBeLessThan(read.indexOf("playbookGate.read("));
     expect(source).toContain("heldSpawns.forget(bot.id);");
   });
 });

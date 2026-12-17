@@ -56,6 +56,7 @@ const SITES = {
   "server/remote-access.ts": { launches: 1 },
   "server/reply-history.ts": { launches: 1 },
   "server/tailscale-setup.ts": { launches: 1 },
+  "server/tts/local/reader.ts": { launches: 1 },
   "server/usage-refresh.ts": { launches: 5 },
   "server/vps-computer.ts": { launches: 2 },
   "server/wsl-gate.ts": { launches: 2 },

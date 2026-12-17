@@ -5,18 +5,22 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as auth from "./antigravity-auth.ts";
-import { ANTIGRAVITY_KEYRING, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
+import { ANTIGRAVITY_KEYRINGS, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
 
 // Spied on below: a mark another process holds open cannot be removed.
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 
 const execFile = vi.fn();
+const [legacy, unified] = ANTIGRAVITY_KEYRINGS;
 
 describe("Antigravity keyring sign-in", () => {
   it.each([
     ["Target: LegacyGeneric:target=gemini:antigravity\nUser: antigravity", true],
     ["Target: LegacyGeneric:target=gemini:other\nUser: antigravity", false],
     ["Target: LegacyGeneric:target=gemini:antigravity-other", false],
+    ["Target: LegacyGeneric:target=gemini:antigravity-unified\r\nUser: antigravity-unified", true],
+    ["Target: LegacyGeneric:target=gemini:antigravity-unified-x", false],
+    ["Target: OtherLegacyGeneric:target=gemini:antigravity-unified", false],
     ["", false],
   ])("checks only the exact Windows entry: %s", async (stdout, expected) => {
     execFile.mockImplementation((_file, _args, _opts, done) => done(null, stdout));
@@ -25,9 +29,35 @@ describe("Antigravity keyring sign-in", () => {
   });
 
   it.each([null, { code: 44 }, { killed: true, code: "ETIMEDOUT" }])("checks macOS without reading the password: %j", async (error) => {
+    execFile.mockClear();
     execFile.mockImplementation((_file, _args, _opts, done) => done(error, ""));
     expect(await probeAntigravitySignIn("darwin", execFile)).toBe(error === null ? true : error.code === 44 ? false : undefined);
-    expect(execFile).toHaveBeenLastCalledWith("security", ["find-generic-password", "-s", "gemini", "-a", "antigravity"], expect.objectContaining({ timeout: 3000 }), expect.any(Function));
+    expect(execFile).toHaveBeenCalledTimes(ANTIGRAVITY_KEYRINGS.length);
+    for (const target of ANTIGRAVITY_KEYRINGS) {
+      expect(execFile).toHaveBeenCalledWith("security", ["find-generic-password", "-s", "gemini", "-a", target.split(":")[1]], expect.objectContaining({ timeout: 3000 }), expect.any(Function));
+    }
+  });
+
+  it.each([
+    [44, 0, true],
+    [1, 0, true],
+    [0, 1, true],
+    [44, 1, undefined],
+    [1, 44, undefined],
+  ] as const)("combines macOS account results %i and %i", async (oldCode, unifiedCode, expected) => {
+    execFile.mockImplementation((_file, args, _opts, done) => {
+      const code = args.at(-1) === "antigravity-unified" ? unifiedCode : oldCode;
+      done(code === 0 ? null : { code }, "");
+    });
+    expect(await probeAntigravitySignIn("darwin", execFile)).toBe(expected);
+  });
+
+  it("keeps a refusal over a saved unified login", async () => {
+    execFile.mockImplementation((_file, _args, _opts, done) => done(null, "LegacyGeneric:target=" + unified));
+    const signIn = antigravitySignIn(() => probeAntigravitySignIn("win32", execFile));
+    expect(await signIn.check()).toBe(true);
+    signIn.refuse();
+    expect(await signIn.check(true)).toBe(false);
   });
 
   it("leaves Windows timeouts and unsupported Linux unknown", async () => {
@@ -38,25 +68,30 @@ describe("Antigravity keyring sign-in", () => {
     expect(execFile).not.toHaveBeenCalled();
   });
 
-  it("deletes the saved sign-in the probe reads, on Windows and macOS only", async () => {
+  it.each(ANTIGRAVITY_KEYRINGS)("deletes %s on Windows and macOS only", async (target) => {
     execFile.mockImplementation((_file, _args, _opts, done) => done(null, ""));
-    expect(await forgetAntigravitySignIn(ANTIGRAVITY_KEYRING, "win32", execFile)).toBe(true);
-    expect(execFile).toHaveBeenLastCalledWith("cmdkey.exe", ["/delete:gemini:antigravity"], expect.objectContaining({ windowsHide: true, timeout: 5000 }), expect.any(Function));
-    expect(await forgetAntigravitySignIn(ANTIGRAVITY_KEYRING, "darwin", execFile)).toBe(true);
-    expect(execFile).toHaveBeenLastCalledWith("security", ["delete-generic-password", "-s", "gemini", "-a", "antigravity"], expect.objectContaining({ timeout: 5000 }), expect.any(Function));
+    expect(await forgetAntigravitySignIn(target, "win32", execFile)).toBe(true);
+    expect(execFile).toHaveBeenLastCalledWith("cmdkey.exe", ["/delete:" + target], expect.objectContaining({ windowsHide: true, timeout: 5000 }), expect.any(Function));
+    expect(await forgetAntigravitySignIn(target, "darwin", execFile)).toBe(true);
+    expect(execFile).toHaveBeenLastCalledWith("security", ["delete-generic-password", "-s", "gemini", "-a", target.split(":")[1]], expect.objectContaining({ timeout: 5000 }), expect.any(Function));
     execFile.mockImplementation((_file, _args, _opts, done) => done({ code: 1 }, ""));
-    expect(await forgetAntigravitySignIn(ANTIGRAVITY_KEYRING, "win32", execFile)).toBe(false);
+    expect(await forgetAntigravitySignIn(target, "win32", execFile)).toBe(false);
     execFile.mockClear();
-    expect(await forgetAntigravitySignIn(ANTIGRAVITY_KEYRING, "linux", execFile)).toBe(false);
+    expect(await forgetAntigravitySignIn(target, "linux", execFile)).toBe(false);
     expect(execFile).not.toHaveBeenCalled();
   });
 
-  it.each(["win32", "darwin"] as const)("refuses to delete any entry but gemini:antigravity (%s)", async (platform) => {
+  it.each(["win32", "darwin"] as const)("refuses to delete unrelated entries (%s)", async (platform) => {
     execFile.mockImplementation((_file, _args, _opts, done) => done(null, ""));
-    const others = ["omb-test-0b5e3c1e-5d1a-4c55-9d43-3f0c6f1f8d10:antigravity", "gemini:other", "other:antigravity", "Gemini:antigravity", "gemini:antigravity ", "gemini:antigravity\n", "gemini", ":antigravity", "gemini:", ""];
+    execFile.mockClear();
+    const others = [
+      "omb-test-0b5e3c1e-5d1a-4c55-9d43-3f0c6f1f8d10:antigravity", "gemini:other", "other:antigravity", "Gemini:antigravity",
+      "gemini:antigravity-other", "gemini:antigravity-unified-x", "gemini", ":antigravity", "gemini:", "",
+      ...ANTIGRAVITY_KEYRINGS.flatMap(target => [target + " ", target + "\n"]),
+    ];
     for (const target of others) {
       // SAFETY: a JavaScript caller can pass any string; the literal type is the compile-time half of this guard.
-      expect(await forgetAntigravitySignIn(target as typeof ANTIGRAVITY_KEYRING, platform, execFile)).toBe(false);
+      expect(await forgetAntigravitySignIn(target as typeof ANTIGRAVITY_KEYRINGS[number], platform, execFile)).toBe(false);
     }
     expect(execFile).not.toHaveBeenCalled();
   });
@@ -663,24 +698,78 @@ describe("Antigravity credential store", () => {
   };
 
   it.each(["acp-login-20261125_193042-28260.log", "acp-paste-20261125_193042-1.log", "login-20261125_193042.log"])("reads a token-file sign-in and its email from %s", async (logName) => {
-    const store = auth.antigravityCredentialStore(phoneSignIn(logName), { probe: async () => false, forget: async () => false });
+    const store = auth.antigravityCredentialStore(phoneSignIn(logName), { read: async () => ({ found: [], unknown: false }), forget: async () => false });
     expect(await store.has()).toBe(true);
     expect(store.account()).toBe("ed@example.com");
+  });
+
+  it("reads and clears both phone token files, ignoring empty tokens", async () => {
+    const env = phoneSignIn("acp-login-20261125_193042-1.log");
+    const store = auth.antigravityCredentialStore(env, { read: async () => ({ found: [], unknown: false }), forget: async () => false });
+    const newToken = join(env.HOME, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+    rmSync(store.paths[0]);
+    writeFileSync(newToken, "");
+    expect(store.hasFile()).toBe(false);
+    writeFileSync(newToken, "fixture");
+    expect(await store.has()).toBe(true);
+    writeFileSync(store.paths[0], "older");
+    expect(await store.clear()).toBe(true);
+    expect(existsSync(store.paths[0])).toBe(false);
+    expect(existsSync(newToken)).toBe(false);
+  });
+
+  it.each(["win32", "darwin"] as const)("clears only saved Gemini accounts on %s and verifies removal", async (platform) => {
+    const env = phoneSignIn("acp-login-20261125_193042-1.log");
+    const saved = new Set([legacy, unified, "gemini:other"]);
+    const deleted: string[] = [];
+    let held = true;
+    execFile.mockImplementation((_file, args, _opts, done) => {
+      if (args[0] === "/list") return done(null, [...saved].map(name => "LegacyGeneric:target=" + name).join("\r\n"));
+      const target = platform === "win32" ? args[0].slice("/delete:".length) : args[2] + ":" + args[4];
+      if (args[0] === "find-generic-password") return done(saved.has(target) ? null : { code: 44 }, "");
+      deleted.push(target);
+      if (!held || target !== unified) saved.delete(target);
+      done(null, "");
+    });
+    const store = auth.antigravityCredentialStore(env, {
+      read: () => auth.readAntigravityKeyring(platform, execFile),
+      forget: target => forgetAntigravitySignIn(target, platform, execFile),
+    });
+    expect(await store.clear()).toBe(false);
+    expect(deleted).toEqual([legacy, unified]);
+    expect(await store.has()).toBe(true);
+    held = false;
+    deleted.length = 0;
+    expect(await store.clear()).toBe(true);
+    expect(deleted).toEqual([unified]);
+    expect([...saved]).toEqual(["gemini:other"]);
+    expect(await store.has()).toBe(false);
+  });
+
+  it("does not confirm sign-out when the final lookup times out", async () => {
+    const env = phoneSignIn("acp-login-20261125_193042-1.log");
+    const forget = vi.fn(async () => true);
+    const store = auth.antigravityCredentialStore(env, {
+      read: async () => forget.mock.calls.length ? { found: [], unknown: true } : { found: [unified], unknown: false },
+      forget,
+    });
+    expect(await store.clear()).toBe(false);
+    expect(forget.mock.calls).toEqual([[unified]]);
   });
 
   it("signs out of both the keyring and the token file", async () => {
     const env = phoneSignIn("acp-login-20261125_193042-1.log");
     let keyed = true;
     const forget = vi.fn(async () => { keyed = false; return true; });
-    const store = auth.antigravityCredentialStore(env, { probe: async () => keyed, forget });
+    const store = auth.antigravityCredentialStore(env, { read: async () => ({ found: keyed ? [legacy] : [], unknown: false }), forget });
     expect(await store.clear()).toBe(true);
     expect(forget).toHaveBeenCalledOnce();
-    expect(existsSync(store.path)).toBe(false);
+    expect(existsSync(store.paths[0])).toBe(false);
     expect(await store.has()).toBe(false);
   });
 
   it("clears a token-file sign-in where the keyring can't be read", async () => {
-    const store = auth.antigravityCredentialStore(phoneSignIn("acp-login-20261125_193042-1.log"), { probe: async () => undefined, forget: async () => false });
+    const store = auth.antigravityCredentialStore(phoneSignIn("acp-login-20261125_193042-1.log"), { read: async () => ({ found: [], unknown: true }), forget: async () => false });
     expect(await store.clear()).toBe(true);
     expect(await store.has()).toBeUndefined();
   });

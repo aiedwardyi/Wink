@@ -767,14 +767,19 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const captured = capture();
         const epoch = pool.generation(keyFor(threadId));
         const controller = new AbortController();
+        let interrupted = false;
+        const onStop = (stop: () => void) => () => {
+          interrupted = true;
+          stop();
+        };
         let canceledBeforePrompt = false;
         const cancelSetup = () => { canceledBeforePrompt = true; controller.abort(); };
         // The sign-in moving under a starting turn says so: a quiet cancel reads as a Stop nobody pressed.
         const signInMoved = () => !disposed && (epoch !== pool.generation(keyFor(threadId)) || capture().identity !== captured.identity);
         const setupEnded = () => {
-          const moved = signInMoved();
+          const moved = !interrupted && signInMoved();
           if (moved) emit({ ...base(threadId, turnId), type: "runtime.error", message: SIGN_IN_CHANGED });
-          emit({ ...base(threadId, turnId), type: "turn.completed", ok: !moved, stopReason: moved ? "sign_in_changed" : "cancelled", cost: null });
+          emit({ ...base(threadId, turnId), type: "turn.completed", ok: !moved && !interrupted, stopReason: moved ? "sign_in_changed" : interrupted ? "interrupted" : "cancelled", cost: null });
         };
         const cwd = turn.cwd ?? config.workspace ?? homedir();
         let env = childEnv(LOCAL_HOST_KEY_ENVS);
@@ -789,7 +794,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         });
         turnTimer.mark("dispatch");
         // Own the thread before any auth, CLI probe or pool adoption can await.
-        active.set(threadId, { stop: cancelSetup, steer: async () => ({ taken: false }), interrupt: cancelSetup, turnId, asks: new Map() });
+        active.set(threadId, { stop: cancelSetup, steer: async () => ({ taken: false }), interrupt: onStop(cancelSetup), turnId, asks: new Map() });
         let preludeReady = false;
         const checkCaptured = () => {
           const current = capture();
@@ -867,7 +872,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             || current.identity !== captured.identity) cancel();
         };
         const unlisten = () => borrowedSignal?.removeEventListener("abort", onBorrowedAbort);
-        active.set(threadId, { stop: cancel, steer: async () => ({ taken: false }), interrupt: cancel, turnId, asks: new Map() });
+        active.set(threadId, { stop: cancel, steer: async () => ({ taken: false }), interrupt: onStop(cancel), turnId, asks: new Map() });
         let started = false;
         let reused = false;
         let handshakeReuse = false;
@@ -1087,8 +1092,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             flushAssistantText();
             turnTimer.mark("turnDone");
             turnTimer.finish();
-            emit({ ...base(threadId, turnId), type: "turn.completed", ok,
-              stopReason: canceledBeforePrompt ? "cancelled" : stopReason, cost: null,
+            emit({ ...base(threadId, turnId), type: "turn.completed", ok: ok && !interrupted,
+              stopReason: interrupted ? "interrupted" : canceledBeforePrompt ? "cancelled" : stopReason, cost: null,
               ...(state.promptAccepted ? { promptAccepted: true } : {}), ...promptReport });
           };
           const claim = readBilling && support.billingMethod ? billing.take(`${captured.generation}:${captured.identity}`) : null;
@@ -1145,7 +1150,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             options.find((o) => o.kind === `${want}_once` && typeof o.optionId === "string")?.optionId ?? null;
           const cancelled = () => { askCancelled = true; return { outcome: { outcome: "cancelled" } }; };
           const missing = (want: string) =>
-            emit({
+            !interrupted && emit({
               ...base(threadId, turnId),
               type: "runtime.error",
               message: `${DRIVER_KIND} offered no "${want}_once" permission option — cancelling the request instead of guessing`,
@@ -1198,7 +1203,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             return optionId;
           };
           const timer = setTimeout(() => {
-            emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
+            if (!interrupted) emit({ ...base(threadId, turnId), type: "runtime.error", message: DENY_TIMEOUT_NOTE });
             finish("deny", "timeout");
           }, 15 * 60_000);
           timer.unref?.();
@@ -1332,6 +1337,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         connection.onNotification = handleNotification;
         connection.onError = (e) => {
           if (state.settled) return;
+          if (interrupted || canceledBeforePrompt) return settle(false, "interrupted");
           emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, effectiveCli(), cwd) });
           settle(false, "spawn_error");
         };
@@ -1339,7 +1345,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           if (state.settled) entry.lease?.release("process closed");
           if (!state.settled) {
             // Stop killed the child before the prompt result: settle quietly.
-            if (interruptTimer || canceledBeforePrompt) {
+            if (interrupted || interruptTimer || canceledBeforePrompt) {
               settle(true, "cancelled");
               return;
             }
@@ -1354,12 +1360,12 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           else stop();
           // armed once: the grace runs from the FIRST cancel, so pressing
           // Stop again cannot push the settle further out
-          if (interruptTimer) return;
+          if (interruptTimer || state.settled) return;
           interruptTimer = setTimeout(() => settle(true, "cancelled"), 5_000);
           interruptTimer.unref?.();
         };
         const end = () => { quietEnd = true; interrupt(); };
-        active.set(threadId, { stop, steer, interrupt, end, turnId, asks });
+        active.set(threadId, { stop, steer, interrupt: onStop(interrupt), end, turnId, asks });
         if (canceledBeforePrompt || disposed) {
           stop();
           settle(true, "cancelled");
@@ -1421,7 +1427,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ? `${promptTurn.system}\n\n${promptTurn.text}`
                 : promptTurn.text;
             check(entry);
-            if (turn.canContinue && !turn.canContinue()) throw new Error("turn setup cancelled");
+            if (turn.canContinue && !turn.canContinue()) return settle(false, "interrupted");
             state.promptSent = true;
             let stageSent = false;
             entry.onPromptWrite = () => {
@@ -1467,7 +1473,9 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             } else settle(false, reason ?? "failed", true);
           } catch (e) {
             if (!state.settled) {
-              const moved = e instanceof Error && e.message === "turn setup cancelled" && signInMoved();
+              const cancelled = e instanceof Error && e.message === "turn setup cancelled";
+              const moved = cancelled && signInMoved();
+              if (interrupted || (cancelled && !moved)) return settle(false, "interrupted");
               const message = moved ? SIGN_IN_CHANGED : e instanceof Error ? e.message : String(e);
               const code = support.classifyError?.(e);
               // Authentication setup is a user action, not a retry. The
@@ -1486,6 +1494,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               // The probe awaited, and a child that closed meanwhile has
               // already settled this turn and reported its own failure.
               if (state.settled) return;
+              if (interrupted) return settle(false, "interrupted");
               const usageLimit = named?.resetsAt != null ? named : probed ?? named;
               const failure: Extract<RuntimeEvent, { type: "runtime.error" }> = {
                 ...base(threadId, turnId),
@@ -1494,6 +1503,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 ...(needsAuth ? { setup: true } : {}),
               };
               if (usageLimit) failure.usageLimit = usageLimit;
+              if (probed) failure.planSpent = true;
               emit(failure);
               settle(false, needsAuth ? "auth_required" : moved ? "sign_in_changed" : "rpc_error");
             }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { pauseReading } from "./tts/reading";
 
 import { currentCall } from "./call";
 
@@ -51,6 +52,7 @@ export function usePushToTalk(targetId: string, enabled: boolean, onError: () =>
       event.preventDefault();
       held.current = true;
       setActive(true);
+      pauseReading();
       void bridge.speechStart().catch(() => {
         held.current = false;
         setActive(false);

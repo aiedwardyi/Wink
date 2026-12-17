@@ -739,7 +739,7 @@ describe("Team rooms for the host", () => {
     await vi.waitFor(() => expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(1));
     expect($('[data-room-details] [role="alert"]')).toBeNull();
     await click(await found(() => button("Invite")));
-    await vi.waitFor(() => expect(document.body.textContent).toContain("Teammates reach this group through this PC's Phone Access. This turns it on and makes the invite code."));
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Teammates join this group through this PC. This turns it on and makes the invite code."));
     expect($('[data-room-details] [role="alert"]')).toBeNull();
     expect($("[data-team-room-code]")).toBeNull();
   });

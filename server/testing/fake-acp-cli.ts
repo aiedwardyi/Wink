@@ -484,6 +484,7 @@ function handle(msg: any) {
       break;
     }
     case "session/prompt": {
+      if (process.env.FAKE_TURN_LOG) appendFileSync(process.env.FAKE_TURN_LOG, JSON.stringify(msg.params?.prompt) + "\n");
       if (mode.startsWith("steer")) {
         if (runningPromptId === undefined) {
           runningPromptId = msg.id;

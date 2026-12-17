@@ -1,7 +1,7 @@
 {
   "name": "orbit-desktop",
   "private": true,
-  "version": "1.0.344",
+  "version": "1.0.345",
   "description": "A local-first desktop workspace for AI teammates.",
   "homepage": "https://github.com/aiedwardyi/Wink",
   "repository": {
@@ -80,6 +80,7 @@
     "broker:deploy": "wrangler deploy --config cloudflare/composio-broker/wrangler.jsonc"
   },
   "dependencies": {
+    "@breezystack/lamejs": "1.2.7",
     "@peculiar/x509": "1.14.3",
     "@trycua/cua-driver": "0.20.0",
     "@xterm/addon-fit": "^0.11.0",

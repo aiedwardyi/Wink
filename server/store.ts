@@ -40,6 +40,7 @@ import { redactToolMessage } from "./tool-detail.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
 import { redactVerifyCard } from "./verify-message.ts";
 import type { NativePrompt, ResumeSeed } from "./turn-context.ts";
+import { deleteGroupPlans } from "./group-steps.ts";
 import {
   deleteTaskResumePacket,
   readTaskResumePacket,
@@ -163,6 +164,7 @@ export interface Message {
   mailbox?: { key: string };
   /** Full pane identity. A null projection marks an ambiguous legacy prefix. */
   workerSessionId?: string | null;
+  roomWorker?: { botId: string; ask?: string; delivered?: true };
   workerPermission?: "open" | "closed";
   /** Page projection only, never persisted on a live request. */
   workerPermissionSettled?: true;
@@ -1289,6 +1291,7 @@ export class Store {
     try {
       deleteTaskResumePacket(threadId);
     } catch {}
+    try { deleteGroupPlans(threadId); } catch {}
     if (tell) this.persistThread(threadId, [{ kind: "delete", value: { deletedAt: Date.now() } }], () => mdb.deleteThread(threadId));
     else mdb.deleteThread(threadId);
     for (const file of [messagesFile(threadId), `${messagesFile(threadId)}.imported`]) {

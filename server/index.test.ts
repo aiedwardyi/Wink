@@ -3511,16 +3511,16 @@ describe("harness HTTP API", () => {
       await expect.poll(() => existsSync(fakeClaudeDump), { timeout: 5_000 }).toBe(true);
 
       const before = (await api("GET", "/api/bots")).body;
-      expect(before.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(true);
-      expect(before.groups.find((group: { id: string }) => group.id === room.id)?.busyBotId).toBe(botId);
+      expect(before.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(false);
+      expect(before.groups.find((group: { id: string }) => group.id === room.id)).toMatchObject({ working: true, busyBotId: botId });
 
       const saved = await api("PUT", "/api/config", { rooms: { turnTimeoutMinutes: 20 } });
       expect(saved.status).toBe(200);
 
       const after = (await api("GET", "/api/bots")).body;
-      expect(after.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(true);
+      expect(after.bots.find((bot: { id: string }) => bot.id === botId)?.busy).toBe(false);
       const activeRoom = after.groups.find((group: { id: string }) => group.id === room.id);
-      expect(activeRoom?.busyBotId).toBe(botId);
+      expect(activeRoom).toMatchObject({ working: true, busyBotId: botId });
       expect(activeRoom.messages.some((message: { tool?: { name?: string } }) =>
         message.tool?.name?.includes("provider settings changed"),
       )).toBe(false);

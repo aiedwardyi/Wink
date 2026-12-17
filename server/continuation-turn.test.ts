@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs } from "./config.ts";
 import { foldContinuationStart, joinRunningTurn, routeContinuations, type ContinuationDeps } from "./continuation-turn.ts";
+import { TurnRegistry } from "./turn-registry.ts";
 import type { ProviderAdapter, ProviderInstance } from "./contracts.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
 import { EventBus } from "./harness/bus.ts";
@@ -217,6 +218,24 @@ describe("foldContinuationStart", () => {
     expect(watchdog.watching("thread-a")).toBe(true);
   });
 
+  it.each([false, true])("keeps who was watching the chat in a turn the engine starts by itself (unattended %s)", (unattended) => {
+    const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+    const window = index.slice(index.indexOf("const unattendedThreads = new Map"), index.indexOf("let routines: RoutineManager"));
+    const adopt = index.slice(index.indexOf("adopt: (botId, threadId, turnId) => {"), index.indexOf("disown: (turnId) => disownedTurnIds.add(turnId)"));
+    const run = new Function("scope", ts.transpile(`with (scope) { ${window}; return { adopting: { ${adopt} }, markUnattended, isUnattended }; }`, {
+      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None,
+    }));
+    const { adopting, markUnattended, isUnattended } = run({
+      event: {}, turnRegistry: new TurnRegistry(), rootForStart: () => null, store: { setActivity() {} }, tickTurnClock: () => 1,
+      dispatchedThreads: new Map(), liveTurnIdByThread: new Map(), turnDispatchedAt: new Map(), turnStartedAtMs: new Map(),
+      watchdog: { watch() {} }, paneNoteTurnThreads: new Set(), wordlessReply: { dispatched() {} },
+    });
+    if (unattended) markUnattended("thread-a");
+    adopting.adopt("bot", "thread-a", "own-turn");
+    expect(isUnattended("bot", "thread-a", "own-turn")).toBe(unattended);
+    expect(isUnattended("bot", "thread-a", "other-turn")).toBe(true);
+  });
+
   it("leaves a turn the harness dispatched alone", () => {
     const bot = { ...fakeBot(true), activeThreadId: "thread-a" };
     const { watchdog, disowned, deps } = rig(bot);
@@ -304,7 +323,7 @@ describe("joinRunningTurn", () => {
   function joining(live: Pick<ProviderInstance, "instanceId" | "driverKind"> & { adapter: Pick<ProviderAdapter, "hasSession" | "steer" | "capabilities"> }, turnId: string, threadId = turn.threadId) {
     const workerTurns = createWorkerTurns();
     const scope = {
-      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, joinRunningTurn, turnStartedByUser, lane: false,
+      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, myRoomBotTurns: { workerAsk: () => undefined }, joinRunningTurn, turnStartedByUser, lane: false,
       folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(),
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
       opts: { sendId: "send", commsDepth: 0 }, isUnattended: () => false, isSendCancelled: () => false,
@@ -386,7 +405,10 @@ describe("joinRunningTurn", () => {
   it("leaves the bot's own worker capture alone on a room lane dispatch", async () => {
     const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter: engine(true).adapter }, "held");
     scope.lane = true;
+    scope.workerTurns.capture("bot", "private", { instanceId: "private", driverKind: "claudeAgent" });
     await runJoin(scope);
+    expect(scope.workerTurns.resolveWorkerTurn("bot", "private")?.instanceId).toBe("private");
+    expect(scope.workerTurns.resolveWorkerTurn("bot", turn.threadId)?.instanceId).toBe("held");
     expect(scope.workerTurns.activeThread("bot")).toBeUndefined();
   });
 

@@ -13,6 +13,8 @@ type Dependencies = {
   store: Pick<Store, "bots" | "appendMessage" | "activeLeaf">;
   receipts: ReturnType<typeof createMailboxReceipts>;
   origin: string;
+  thread?: (scope: Scope) => string | undefined;
+  roomWorker?: (scope: Scope, threadId: string) => Message["roomWorker"];
   label: (scope: Scope) => Promise<string | null>;
   auto: (scope: Scope, text: string, identity?: MailboxIdentity) => Promise<boolean>;
   attention: (scope: Scope, kind: Kind, text?: string) => Promise<void>;
@@ -31,7 +33,7 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
   if (!parsed.success) return { status: 400, body: { error: "invalid mailbox message" } };
   const recipient = mailboxRecipient(deps.store.bots, scope);
   if (!recipient) return { status: 404, body: { error: "no such bot" } };
-  const source = { ...recipient };
+  const source = { ...recipient, threadId: deps.thread?.(scope) ?? recipient.threadId };
   const input = parsed.data;
   if (input.turnEnded) {
     const proof = req.headers["x-orbit-permission"];
@@ -71,6 +73,8 @@ export async function receiveMailboxPost(req: IncomingMessage, deps: Dependencie
       note = `${linked.text}\n(sent ${time} while Wink was closed)${linked.path ? `\n[truncated]\nFull report: ${linked.path}` : ""}`;
     }
     const row: Omit<Message, "id" | "at"> = { role: "bot", kind: "note", text: note, origin: deps.origin, workerSessionId: scope.pane };
+    const worker = deps.roomWorker?.(scope, source.threadId);
+    if (worker) row.roomWorker = worker;
     if (key) row.mailbox = { key };
     // Only a scoped, deduplicated outbox report can be older than its receipt.
     // The hint cannot grant a resume, change a permission, or date a row in the future.

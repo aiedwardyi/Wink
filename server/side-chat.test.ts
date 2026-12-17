@@ -557,7 +557,9 @@ describe("Claude fork (fake CLI)", () => {
     expect(prompts().find((line) => line.argv.includes("--fork-session"))!.text).toBe("[LIVE]\n\nq");
   });
 
-  it("runs the headless fork without Code Mode", async () => {
+  it("runs the headless fork without Code Mode", async ({ onTestFinished }) => {
+    vi.stubEnv("CLAUDE_CODE_EXPERIMENTAL_CODE_MODE", "1");
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     process.env.FAKE_CLAUDE_FORK_FIXTURE = fixture("Port 8080.");
     const dump = join(scratch, "fork-env.json");
     process.env.FAKE_CLAUDE_DUMP = dump;

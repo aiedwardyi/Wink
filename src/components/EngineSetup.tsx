@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { INSTALL_TIMEOUT_MS, useEngineInstall } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
+import { engineRowName } from "@/lib/sign-out-reason";
 import { accountReady } from "@/lib/accounts";
 import { ConnectionError } from "@/lib/error-text";
 import { trackFeature, trackOnboard } from "@/lib/usage-stats";
@@ -364,6 +365,7 @@ function loginFailure(instance: InstanceInfo): MessageKey {
 function refusal(error: unknown): MessageKey {
   const code = (error as { code?: unknown } | null)?.code;
   return code === "account-busy" ? "engines.signInBusy" : code === "login-busy" ? "engines.signInOther"
+    : code === "helper-open" ? "engines.helperOpen"
     : code === "host-unknown" ? "engines.signInHostUnknown" : DIDNT_FINISH;
 }
 
@@ -375,7 +377,8 @@ const joinable = (instance: InstanceInfo) => instance.loginState === "pending" &
 export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void) {
   const [current, setCurrent] = useState(instance);
   const [waiting, setWaiting] = useState(joinable(instance));
-  const [failed, setFailed] = useState<MessageKey | false>(instance.loginState === "failed" && loginFailure(instance));
+  const { t } = useI18n();
+  const [failure, setFailed] = useState<MessageKey | false>(instance.loginState === "failed" && loginFailure(instance));
   const [capture, setCapture] = useState<SignInCapture>({});
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
@@ -492,6 +495,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     finally { if (request === generation.current) setBusy(false); }
   };
   const loading = !waiting && current.snapshot.authenticated === undefined && !current.snapshot.authChecked && !current.loginState;
+  const failed = failure && t(failure, { name: engineRowName(instance.displayName) });
   return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
 }
 
@@ -524,7 +528,7 @@ export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName
           {cancelButton}
         </div>}
       </> : <button type="button" data-sign-in="" disabled={busy} onClick={() => void start()} className={buttonClassName ?? "rounded-lg bg-control px-3 py-2 font-medium text-ink hover:bg-raised-hover"}>{buttonLabel ?? t("engines.signIn")}</button>}
-      {failed && <span>{t(failed)}</span>}
+      {failed && <span>{failed}</span>}
       {!waiting && note}
     </div>
   );

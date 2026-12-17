@@ -74,11 +74,7 @@ type BotChatRouteDeps = {
   markThreadInterrupted: (threadId: string, botId: string, epoch: number) => void;
   flushInterruptedTask: (threadId: string, botId: string, reason: RecoveryFlushReason) => TaskResumePacket | null;
   releaseInterruptedBot: (botId: string, threadId: string) => void;
-  /** The turn on threadId is the bot's room lane turn. */
-  onRoomLane?: (botId: string, threadId: string) => boolean;
-  roomReply?: (botId: string, threadId: string) => boolean;
-  stopRoomReply?: (threadId: string, botId: string) => Promise<void>;
-  clearUnattended: (botId: string) => void;
+  clearUnattended: (botId: string, threadId: string) => void;
   routines: RoutineManager;
   busyResumeThreads: Set<string>;
   resumePaneWakes: (botId: string) => void;
@@ -295,7 +291,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           { status: 409 },
         );
       }
-      clearUnattended(current.id);
+      clearUnattended(current.id, threadId);
       resumePaneWakes(current.id);
       // the user joined this turn, so its finish alerts
       paneNoteTurnThreads.delete(threadId);
@@ -670,7 +666,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         const inFlight = Boolean(bot.busy || botHasActiveTurn(bot.id));
         const stop = beginStop(bot, requireSettled);
         if (!stop) return json(res, 200, { ok: true, stopped: false, returned: [] });
-        taskResumes.forgetBot(bot.id);
+        taskResumes.forgetBot(bot.id, threadId => !store.groupByThread(threadId));
         cancelPeerUserReplies(bot.id);
         const returned = cancelQueuedSends(bot.id);
         cancelQuickAsks(store, bot.id, [bot.threadId, runThread(routineRun) ?? bot.threadId]);
@@ -680,39 +676,25 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot, stop), returned });
         return json(res, 200, { ok: true, returned });
       }
-      // a bot busy in a ROOM is running on the room's thread - stopping it
-      // from its own chat must reach that turn, not just the 1:1 thread
-      // a room on the bot's second lane has its own Stop
-      const busyGroup = store.groups.find((g) => deps.roomReply?.(bot.id, g.threadId) ||
-        g.busyBotId === bot.id && !deps.onRoomLane?.(bot.id, g.threadId));
-      if (busyGroup) {
-        if (expectedThreadId !== undefined && busyGroup.threadId !== expectedThreadId) {
-          return json(res, 409, { error: `this bot is working in channel ${busyGroup.id}` });
-        }
-      }
-      if (expectedThreadId !== undefined && !busyGroup && bot.threadId !== expectedThreadId) {
+      if (expectedThreadId !== undefined && bot.threadId !== expectedThreadId) {
         return json(res, 409, { error: "the bot switched tasks before it could be interrupted" });
       }
-      const stoppedThreadId = busyGroup?.threadId ?? bot.activeThreadId ?? turnStartClaims.get(bot.id) ?? deps.liveDivertedThread?.(bot.id) ?? bot.threadId;
+      const stoppedThreadId = bot.activeThreadId ?? turnStartClaims.get(bot.id) ?? deps.liveDivertedThread?.(bot.id) ?? bot.threadId;
       const instance = instanceForBot(bot, stoppedThreadId);
-      const inFlight = Boolean(busyGroup || bot.busy || botHasActiveTurn(bot.id));
+      const inFlight = Boolean(bot.busy || botHasActiveTurn(bot.id));
       cancelUsageWait?.(bot.id);
       if (requireSettled && !inFlight) return json(res, 200, { ok: true, stopped: false, returned: [] });
-      if (requireSettled && (busyGroup || (!instance && !deps.continuations?.hasDiverted(bot.threadId)))) {
+      if (requireSettled && !instance && !deps.continuations?.hasDiverted(bot.threadId)) {
         return json(res, 409, { error: "the waiting turn cannot be interrupted" });
       }
       const stop = beginStop(bot, requireSettled);
       if (!stop) return json(res, 200, { ok: true, stopped: false, returned: [] });
-      taskResumes.forgetBot(bot.id);
+      taskResumes.forgetBot(bot.id, threadId => !store.groupByThread(threadId));
       cancelPeerUserReplies(bot.id);
       const returned = cancelQueuedSends(bot.id);
       cancelQuickAsks(store, bot.id, [bot.threadId, stoppedThreadId]);
       if (returned.length) broadcast({ kind: "queue.cancelled", botId: bot.id, sends: returned });
       store.patchBot(bot.id, { paneWakePaused: true });
-      if (busyGroup && deps.roomReply?.(bot.id, busyGroup.threadId)) {
-        await deps.stopRoomReply?.(busyGroup.threadId, bot.id);
-        return json(res, 200, { ok: true, returned });
-      }
       const dispatched = deps.dispatchedAt(stoppedThreadId);
       const stillStopping = () => latestStop.get(bot) === stop && deps.dispatchedAt(stoppedThreadId) === dispatched &&
         (!bot.activeThreadId || bot.activeThreadId === stoppedThreadId);
@@ -725,11 +707,6 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         markThreadInterrupted(stoppedThreadId, bot.id, epoch);
         flushInterruptedTask(stoppedThreadId, bot.id, "stop");
       }
-      if (busyGroup) {
-        await instance?.adapter.interruptTurn(busyGroup.threadId).catch(() => {});
-        if (!stillStopping()) return json(res, 200, { ok: true, stopped: false, returned });
-        closeOpenApprovals(busyGroup.threadId);
-      }
       if (diverted.length) {
         const stops = diverted.map(id => deps.registry.get(id)?.adapter.interruptTurn(stoppedThreadId).catch(() => {}));
         if (foreground && instance && !diverted.includes(instance.instanceId)) {
@@ -737,10 +714,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         }
         await Promise.all(stops);
       } else {
-        await instance?.adapter.interruptTurn(busyGroup ? stop.threadId : stoppedThreadId).catch(() => {});
+        await instance?.adapter.interruptTurn(stoppedThreadId).catch(() => {});
       }
       if (!stillStopping()) return json(res, 200, { ok: true, stopped: false, returned });
-      closeOpenApprovals(busyGroup ? stop.threadId : stoppedThreadId);
+      closeOpenApprovals(stoppedThreadId);
       if (inFlight && foreground) releaseInterruptedBot(bot.id, stoppedThreadId);
       if (requireSettled) return json(res, 200, { ok: true, stopped: inFlight && await threadReleased(bot, stop), returned });
       return json(res, 200, { ok: true, returned });

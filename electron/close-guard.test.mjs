@@ -3,12 +3,44 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
+import { createCloseGuard } from "./close-guard.mjs";
+import { taskbarBusyIndicator } from "./desktop-notify.mjs";
 import { en, ko, translate } from "./i18n.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const main = readFileSync(join(here, "main.mjs"), "utf8");
 
 describe("main window asks before closing while work is running", () => {
+  it("keeps the taskbar and close question active for private, group and joined work", async () => {
+    const app = readFileSync(join(here, "../src/App.tsx"), "utf8");
+    const expression = app.match(/const taskbarBusy = ([^;]+);/)[1];
+    const busy = new Function("state", "joinedRooms", "return " + expression);
+    const state = { bots: [{ busy: true }], groups: [{ working: true, busyBotId: "b" }] };
+    const joined = [{ myBots: [{ working: false }] }];
+    const guard = createCloseGuard({
+      platform: "win32", workerCount: () => 0, botBusy: () => busy(state, joined),
+      confirm: async prompt => { expect(prompt.key).toBe("close.bot"); return false; },
+    });
+    const check = async expected => {
+      expect(taskbarBusyIndicator(busy(state, joined)).mode).toBe(expected ? "indeterminate" : "none");
+      expect(await guard.handleClose({ preventDefault() {} })).toBe(expected ? "keep" : "close");
+    };
+    await check(true);
+    state.bots[0].busy = false;
+    await check(true);
+    state.groups[0].working = false;
+    await check(true);
+    state.groups[0].busyBotId = null;
+    await check(false);
+    state.bots[0].busy = true;
+    await check(true);
+    joined[0].myBots[0].working = true;
+    state.bots[0].busy = false;
+    await check(true);
+    joined[0].myBots[0].working = false;
+    await check(false);
+  });
+
   it("routes the main window close through the guard", () => {
     expect(main).toContain('import { createCloseGuard } from "./close-guard.mjs"');
     expect(main).toContain('win.on("close", (event) => {');

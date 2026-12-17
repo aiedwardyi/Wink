@@ -90,6 +90,7 @@ export interface JoinedPerson {
 }
 
 export interface JoinedView {
+  plans?: import("../../shared/group-steps").GroupPlan[];
   roomId: string;
   status: "joined" | "removed" | "left";
   link: JoinedLink | null;
@@ -251,7 +252,7 @@ export async function inviteToRoom(roomId: string, joined = false): Promise<Room
   }
 }
 
-/** Invite's one tap: Phone Access on, as its Settings switch does. False when this PC has to be set up there first. */
+/** Invite's one tap: turns on the Devices switch, as Settings does. False when this PC has to be set up there first. */
 export async function turnOnPhoneAccess(): Promise<boolean> {
   try {
     const res = await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) });

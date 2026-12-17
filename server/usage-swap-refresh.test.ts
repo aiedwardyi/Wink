@@ -115,7 +115,7 @@ describe("usage swap refresh", () => {
   });
 
   it("invalidates on sign-out without starting a usage read", async () => {
-    const refresh = Object.assign(vi.fn(async () => ({ retryAt: 0 })), { invalidate: vi.fn(), busy: () => false });
+    const refresh = Object.assign(vi.fn(async () => ({ retryAt: 0 })), { invalidate: vi.fn(), busy: () => false, pending: () => undefined });
     const save = vi.fn();
     const swap = createUsageSwapRefresh({ registry: { get: vi.fn() }, configs: () => ({}), refresh, rateLimits: new Map(), save });
     await swap("grok", false);

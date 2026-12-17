@@ -933,17 +933,28 @@ describe("account removal drain", () => {
     expect(f.logout).not.toHaveBeenCalled();
   });
 
-  it.each(["added", "base"].flatMap((account) => ["turn", "pane", "unknown pane"].map((kind) => [account, kind])))("keeps the %s destination's %s guard during reauthentication", async (account, kind) => {
+  it.each(["added", "base"].flatMap((account) => ["turn", "pane", "offline"].map((kind) => [account, kind])))("keeps the %s destination's %s guard during reauthentication", async (account, kind) => {
     const f = await fixture();
     const destination = account === "added" ? f.added[2].id : "claude";
     await f.accounts.drain(f.added[0].id, destination, "signed-out");
     if (kind === "turn") f.providers.started("destination-work", destination);
-    else f.panes.mockResolvedValue(Response.json({ count: kind === "pane" ? 1 : 0, unknown: kind === "unknown pane" ? 1 : 0, generations: {} }));
+    else if (kind === "offline") f.panes.mockRejectedValue(new Error("offline"));
+    else f.panes.mockResolvedValue(Response.json({ count: 1, unknown: 0, generations: {} }));
     f.registry.blockAccount(destination, true);
     const login = vi.spyOn(f.registry, "startSignIn");
-    await expect(f.controller.signIn(destination, false, "pc:")).rejects.toThrow(kind === "unknown pane" ? /unknown/ : /active work/);
+    await expect(f.controller.signIn(destination, false, "pc:")).rejects.toThrow(kind === "offline" ? /unknown/ : /active work/);
     expect(login).not.toHaveBeenCalled();
     f.providers.settled("destination-work");
+  });
+
+  it("allows a signed-out destination to sign in with an unnamed helper", async () => {
+    const f = await fixture();
+    await f.accounts.drain(f.added[0].id, "claude", "signed-out");
+    f.registry.blockAccount("claude", true);
+    f.panes.mockImplementation(async () => Response.json({ count: 0, unknown: 1, generations: {} }));
+    vi.spyOn(f.registry, "startSignIn").mockResolvedValue({});
+    await expect(f.controller.signIn("claude", false, "pc:")).resolves.toEqual({});
+    await f.controller.settled("claude");
   });
 
   it.each(["draining", "logout", "failed", "signed-out"] as const)("refuses destination reauthentication during %s without a recovery need", async (phase) => {
@@ -991,13 +1002,14 @@ describe("account removal drain", () => {
     f.deps.usage = createUsageRefresh({ rpc, accountBlocked: (id) => Boolean(f.accounts.drains[id]) });
     const options = { instanceId: f.added[0].id, account: f.added[0] };
     const reading = f.deps.usage("codex", options);
-    await f.controller.remove(f.added[0].id, f.added[2].id);
+    const press = f.controller.remove(f.added[0].id, f.added[2].id);
+    await vi.waitFor(() => expect(f.registry.accountBlocked(f.added[0].id)).toBe(true));
     expect(f.logout).not.toHaveBeenCalled();
     await f.deps.usage("codex", options);
     expect(rpc).toHaveBeenCalledTimes(1);
     finish({ account: { type: "chatgpt", email: "fixture@example.test" }, rateLimits: { primary: { usedPercent: 1, windowDurationMins: 300, resetsAt: 2000000000 } } });
     await reading;
-    await f.controller.resumeDrains();
+    await press;
     expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
     expect(f.resolve().instanceId).toBe(f.added[2].id);
   });
@@ -1013,13 +1025,13 @@ describe("account removal drain", () => {
     else Object.assign(instance, { refreshModels: async () => { await work(); } });
     const probing = f.registry.describe({ refresh: true });
     await vi.waitFor(() => expect(work).toHaveBeenCalledTimes(1));
-    await f.controller.remove(f.added[0].id, f.added[2].id);
+    const press = f.controller.remove(f.added[0].id, f.added[2].id);
+    await vi.waitFor(() => expect(f.registry.accountBlocked(f.added[0].id)).toBe(true));
     expect(f.logout).not.toHaveBeenCalled();
     const polling = f.registry.describe({ refresh: true });
     expect(work).toHaveBeenCalledTimes(1);
     finish();
-    await Promise.all([probing, polling]);
-    await f.controller.resumeDrains();
+    await Promise.all([probing, polling, press]);
     expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.added[0].id, undefined);
   });
 
@@ -1064,11 +1076,27 @@ describe("account removal drain", () => {
     expect(disk).not.toHaveProperty("bindings");
   });
 
-  it("retains the conservative refusal for live or unknown panes", async () => {
+  it("a phone and a PC get the same helper message for the engine of an added account", async () => {
+    const f = await fixture(false, "grok");
+    const { id } = f.added[0];
+    f.panes.mockImplementation(async (url) => Response.json({ count: 0, unknown: Number(new URL(String(url)).searchParams.get("engine") === "grok"), generations: {} }));
+    const login = vi.spyOn(f.registry, "startSignIn").mockResolvedValue({});
+    const signIn = (owner: string) => f.request("POST", `/api/instances/${id}/sign-in`, { device: true }, owner);
+    for (const owner of ["phone:paired:", "pc:"]) {
+      expect(await signIn(owner)).toMatchObject({ status: 409, body: { code: "helper-open" } });
+    }
+    expect(login).not.toHaveBeenCalled();
+    await f.controller.signedOut(id);
+    expect((await signIn("phone:paired:")).status).toBe(200);
+    await f.controller.settled(id);
+    expect(login).toHaveBeenCalledExactlyOnceWith(id, true, "phone:paired:", true);
+  });
+
+  it.each(["named", "unnamed"])("names the %s helper when refusing Main removal", async (kind) => {
     const f = await fixture();
     expect((await f.useDefault(f.added[0].id)).status).toBe(200);
-    f.panes.mockResolvedValue(Response.json({ count: 1, unknown: 0, generations: { [f.added[0].generation]: 1 } }));
-    await expect(f.controller.remove(f.added[0].id, f.added[2].id)).rejects.toThrow(/pane|still used/i);
+    f.panes.mockResolvedValue(Response.json(kind === "named" ? { count: 1, unknown: 0, generations: { [f.added[0].generation]: 1 } } : { count: 0, unknown: 1, generations: {} }));
+    await expect(f.controller.remove(f.added[0].id, f.added[2].id)).rejects.toMatchObject({ code: "helper-open" });
     expect(f.logout).not.toHaveBeenCalled();
   });
 });

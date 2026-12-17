@@ -27,6 +27,7 @@ import { RoomTitle } from "./RoomTitle";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
+import { PlayBar } from "./PlayBar";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import { TurnPresence } from "./TurnPresence";
 import type { ShownRun } from "./WorkerRows";
@@ -135,10 +136,12 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
     ...joinedActivity(base, entries ?? [], room?.hasMore),
+    name, plans: room?.plans,
     answers: room?.state?.answers,
     needs: new Set([...(room?.waiting ?? []), ...(myBots ?? []).filter(bot => bot.waiting).map(bot => bot.id)]),
+    answerable: new Set(meHost ? room?.waiting : []),
     heard: entries?.at(-1)?.at,
-  }), [readMembers, entries, room?.waiting, myBots, base, room?.hasMore, room?.state?.answers]);
+  }), [readMembers, name, meHost, room?.plans, entries, room?.waiting, myBots, base, room?.hasMore, room?.state?.answers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
@@ -180,6 +183,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
           </div>
         )}
       </div>
+      {!preview && <PlayBar />}
       <AppErrorBanner />
       <TeamRoomTranscript
         key={base}

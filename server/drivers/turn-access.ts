@@ -7,10 +7,10 @@ export interface TurnAccess {
   edits: Grant;
   commands: Grant;
 }
-export type AccessTurn = Pick<SendTurnInput, "approval" | "readOnly" | "ownerText" | "cwd" | "leanStartup" | "integrations">;
+export type AccessTurn = Pick<SendTurnInput, "approval" | "readOnly" | "cwd" | "leanStartup" | "integrations">;
 export const FREE_ACCESS: TurnAccess = { edits: "free", commands: "free" };
 /** A read-only turn on someone else's words (a room guest, a bot, a joined room): no file of this PC may reach it. */
-export const guestText = (turn: Pick<SendTurnInput, "readOnly" | "ownerText">) => turn.readOnly === true && turn.ownerText !== true;
+export const guestText = (turn: Pick<SendTurnInput, "readOnly">) => turn.readOnly === true;
 /** A guest turn's every prompt text, whichever builder made it (the ask, a replay, the task record): no "@" in it names a file. */
 export function guestTurnInput(turn: SendTurnInput): SendTurnInput {
   if (!guestText(turn)) return turn;

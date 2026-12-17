@@ -233,6 +233,7 @@ export interface Group {
   /** Separate conversations in this channel. DMs deliberately stay on one
    * thread and omit this collection. */
   tasks?: GroupTask[];
+  plans?: import("../../shared/group-steps").GroupPlan[];
   /** Live Continuity record for the active room thread (DMs have no tasks). */
   taskState?: TaskResumePacket;
   /** True while a member turn or queued room operation is in flight. */
@@ -317,6 +318,8 @@ export interface TaskResumePacket {
   artifacts: Array<{ ref: string; label: string }>;
   blockers: Array<{ kind: "approval" | "login" | "input" | "engine"; note: string }>;
   nextAction: string;
+  instructionGoal?: string;
+  instructionStep?: string;
   /** newest instruction, and the one the newest completion settled */
   instructionId?: string;
   settledInstructionId?: string;
@@ -645,6 +648,7 @@ export interface AppState {
   terminalAttention: TerminalAttentionMap;
   /** Labels of each bot's open worker panes, from the desktop terminal host. */
   terminalPanes: Record<string, string[]>;
+  terminalThreads?: Record<string, { sessionId: string; label: string }[]>;
   preSwitchMessageIds: Partial<Record<string, ReadonlySet<string>>>;
   /** Latest task switch request per bot; an older response is dropped. */
   taskSwitches: Record<string, number>;
@@ -807,7 +811,7 @@ export type Action =
       receivedAt: number;
     }
   | { type: "ackTerminalAttention"; botId: string; sessionId: string }
-  | { type: "setTerminalPanes"; panes: Record<string, string[]> }
+  | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string }[]> }
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
   | { type: "botPatched"; bot: BotAnnouncement }
   | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[] }

@@ -14,6 +14,8 @@
 // transcripts, and keeping it in one place is the same reasoning as the
 // server-computed approval key.
 
+import { pauseReading } from "./reading";
+
 type SpeechStatus = "idle" | "preparing" | "speaking";
 
 export interface SpeechSnapshot {
@@ -193,6 +195,7 @@ export class Speaker {
       if (!live()) return resolve(false);
       this.teardownAudio();
       const url = URL.createObjectURL(blob);
+      pauseReading();
       const audio = new Audio(url);
       this.audio = audio;
       this.objectUrl = url;

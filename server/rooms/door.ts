@@ -5,6 +5,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
 import { askStates, isAskUserCard, isOpenRequest } from "../../shared/open-question.ts";
+import { groupPlanSchema } from "../../shared/group-steps.ts";
+import { groupPlans, putPlan, sharedPlan } from "../group-steps.ts";
 import { optionRows } from "../message-db.ts";
 import { EXTENDED_REACTIONS } from "../../shared/reactions.ts";
 import { toolStep } from "../../shared/tool-step.ts";
@@ -57,8 +59,8 @@ const REPLAY_ENTRIES = 1_000;
 const MAX_STREAMS = 2;
 /** Under the 256 KB frame cap guests read. */
 const REACTION_FRAME_BYTES = 192 * 1024;
-const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|leave|name|react|notice|invites|bot-look|bots|bot-send|bot-picture|status|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove)$/;
-const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", "bot-look": "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
+const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|leave|name|react|notice|invites|bot-look|bots|bot-send|bot-picture|status|steps|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove)$/;
+const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", "bot-look": "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", steps: "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
 const CODE = /^wkr1:([a-z0-9.-]{1,253}):([\w-]{1,64})\.(wki_[A-Za-z0-9_-]{43})$/;
 const SHORT = /^[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?$/i;
 const JOIN_STATUS = {
@@ -391,6 +393,17 @@ async function botLook(req: IncomingMessage, res: ServerResponse, roomId: string
   }
 }
 
+async function saveSteps(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson) {
+  if (!door!.statuses.take(person.id)) return send(res, 429, { error: "rate-limited" });
+  const call = await guestFields(req, res, roomId, person, 32 * 1024);
+  if (!call) return;
+  const parsed = groupPlanSchema.safeParse(call.fields);
+  if (!parsed.success) return send(res, 400, { error: "bad request" });
+  if (teamBot(roomId, parsed.data.botId)?.owner !== person.id) return send(res, 403, { error: "not your bot" });
+  putPlan(call.group.threadId, sharedPlan(parsed.data), call.group, door!.deps.store);
+  send(res, 200, { ok: true });
+}
+
 /** A teammate's PC says which of its own bots answer now. */
 async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
   if (!door!.statuses.take(person.id)) return send(res, 429, { error: "rate-limited" });
@@ -668,6 +681,12 @@ async function stream(res: ServerResponse, url: URL, group: HostedGroup, person:
   // a stream that changed who is online already holds the status frame its opening sent
   const told = open.buffer?.some((frame) => frame.kind === "status");
   const frames: DoorFrame[] = [{ kind: "state", state }, ...(told ? [] : [{ kind: "status" as const, ...roomStatus(group) }]), ...reactionFrames(group)];
+  // One plan per frame keeps even a full roster within the stream limit.
+  const members = new Set([...state.bots, ...state.teamBots].map(bot => bot.id));
+  frames.push({ kind: "steps" });
+  for (const plan of groupPlans(group.threadId)) {
+    if (members.has(plan.botId)) frames.push({ kind: "steps", plan: sharedPlan(plan) });
+  }
   // A teammate who was away missed the deletions sent live.
   const seen = url.searchParams.get("deleted") ?? "";
   const deleted = deletedRoomFiles(roomId, /^\d{1,15}$/.test(seen) ? Number(seen) : 0);
@@ -759,6 +778,7 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (file) return fileRoute(file, req, res, url, guest.roomId, guest.person.id, () => guestByKey(bearerOf(req) ?? "")?.person.id === guest.person.id && doorGroup(guest.roomId) !== null, media);
   const largeFiles = req.headers["x-orbit-room-files"] === "1";
   if (action === "snapshot") return snapshot(res, url, group, guest.person, largeFiles, media);
+  if (action === "steps") return saveSteps(req, res, guest.roomId, guest.person);
   if (action === "stream") return stream(res, url, group, guest.person, largeFiles, media);
   if (action === "send") return sendLine(req, res, guest.roomId, guest.person);
   if (action === "name") return rename(req, res, guest.roomId, guest.person);

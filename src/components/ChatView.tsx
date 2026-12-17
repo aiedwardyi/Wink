@@ -86,6 +86,7 @@ import { ModelPicker } from "./ModelPicker";
 import { DeviceTag } from "./DeviceSwitcher";
 import { RenameTitle } from "./RenameTitle";
 import { ReactionChips } from "./Reactions";
+import { PlayBar } from "./PlayBar";
 import { MessageMenu, SelectionMenu, contextClickKind, endSelectMode, isTouchPrimary, messageMenuProps, type MessageMenuRequest, type MessageMenuTarget } from "./MessageMenu";
 import { CallOverlay } from "./CallView";
 import { useCallControls } from "./CallControls";
@@ -256,7 +257,7 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
+  if (usageLimit || usageWait?.account) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit ?? { resetsAt: null }} usageWait={usageWait} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   const retryButton = onRetry && (
@@ -1101,7 +1102,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const shown = useMemo(() => (jump.messages ? inSendOrder(jump.messages) : messages), [jump.messages, messages]);
   const runs = useMemo(() => heldWorkerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
-  const livePanes = useLivePanes(bot.id, !preview && (runs.length > 0 || (state.terminalPanes[bot.id]?.length ?? 0) > 0), paneLabelsKey(state.terminalPanes[bot.id]), sessionKey, dispatch, runs);
+  const panes = state.terminalThreads?.[bot.threadId];
+  const labels = state.terminalThreads ? panes?.map(pane => pane.label) : state.terminalPanes[bot.id];
+  const observed = useLivePanes(bot.id, !preview && (runs.length > 0 || !!labels?.length), paneLabelsKey(labels), sessionKey, state.terminalThreads ? undefined : dispatch, runs);
+  const livePanes = useMemo(() => state.terminalThreads ? new Set(panes?.map(pane => pane.sessionId)) : observed, [state.terminalThreads, panes, observed]);
   const workers = useMemo(() => shownWorkers(runs, livePanes, lastChanged.get(bot.id)), [runs, livePanes, bot.id]);
   const paneMap = listedRuns(workers, livePanes).some((shown) => shown.state === "working" || shown.state === "waiting") ? "live" : "idle";
   const paneFace = useMemo(() => ({ bot: { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, avatarUrl: bot.avatarUrl, avatarCrop: bot.avatarCrop } }), [bot.name, bot.color, bot.mascotStyle, bot.avatarUrl, bot.avatarCrop]);
@@ -1795,6 +1799,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         </div>
       </div>
 
+      {!preview && <PlayBar />}
       {findOpen && (
         <ChatFindBar
           key={find.findSeed?.nonce ?? "browse"}

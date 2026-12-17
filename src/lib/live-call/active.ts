@@ -1,4 +1,5 @@
 // The live call outlives the chat it started in: a host above every view owns it, chats and the widget only read it.
+import { pauseReading } from "@/lib/tts/reading";
 import { useEffect, useSyncExternalStore } from "react";
 
 import type { Bot } from "@/state/store-types";
@@ -34,6 +35,7 @@ export function callsSupported(): boolean {
 }
 
 export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: ActiveCall["room"], answer?: CallAnswer): ActiveCall {
+  pauseReading();
   call = { id: ++calls, botId: bot.id, bot, sound, opener, room, answer };
   releaseReload ??= holdReloadOpen();
   trackScreen("live-call");

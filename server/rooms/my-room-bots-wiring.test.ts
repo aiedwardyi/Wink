@@ -29,9 +29,9 @@ it("routes a sent line to this PC's bots off the send path", () => {
   expect(source).toContain("onSent: (roomId, entry) => setImmediate(() => myRoomBotTurns.sent(roomId, entry)),");
 });
 
-it("gives a joined room's read-only asks the host's room lane", () => {
-  expect(source).toContain("  lane: roomLaneOpen,");
-  expect(between("function claimRoomLane(", "\n}\n")).toContain("roomLanes.claim(botId, threadId)");
+it("gives all joined room asks the host's room lane", () => {
+  expect(source).toContain("  busy: (botId) => !roomLanes.free(botId),");
+  expect(between("function claimRoomLane(", "\n}\n")).toContain("roomLanes.claim(botId, threadId, true)");
   expect(between("async function startTurn(", "\n}\n")).toContain("claimRoomLane(botId, opts.threadId)");
   expect(between("const myRoomBotTurns: MyRoomBotTurns", "\n});\n")).toContain("laneKey(bot.id)");
   // a lane turn's end leaves the bot's own turn working, with its live screen

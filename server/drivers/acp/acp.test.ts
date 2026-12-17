@@ -758,6 +758,17 @@ describe("Grok warm leases (recorded transport)", () => {
     expect(prompts()).toHaveLength(2);
   });
 
+  it("keeps a pipe error after Stop out of the turn", async () => {
+    held.add("0:session/prompt");
+    await start();
+    await send();
+    await instance.adapter.interruptTurn(shape().threadId);
+    peers[0].child.stdin.emit("error", new Error("write EPIPE"));
+    await drain();
+    expect(recorder.events.filter((e) => e.type === "runtime.error")).toEqual([]);
+    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "interrupted" });
+  });
+
   it("Stop during billing readiness cannot run the canceled prompt", async () => {
     held.add("0:_x.ai/billing");
     await start();
@@ -767,7 +778,7 @@ describe("Grok warm leases (recorded transport)", () => {
     await drain();
     expect(pool.stats().reserved).toBe(0);
     expect(peers[0].child.killed).toBe(true);
-    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", stopReason: "cancelled" });
+    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: false, stopReason: "interrupted" });
     peers[0].pending.get("_x.ai/billing")!();
     await drain();
     expect(prompts()).toHaveLength(1);
@@ -1218,7 +1229,7 @@ describe("SPEED4 warm session reuse (fake CLI)", () => {
     await recorder.until((e) => e.type === "content.delta" || e.type === "turn.started");
     await instance.adapter.interruptTurn("t-cancel");
     const done1 = await recorder.until((e) => e.type === "turn.completed" && e.turnId === t1.turnId, 15_000);
-    expect(["cancelled", "exit_before_result"]).toContain((done1 as any).stopReason);
+    expect(done1).toMatchObject({ ok: false, stopReason: "interrupted" });
     process.env.FAKE_ACP_MODE = "happy";
     const t2 = await instance.adapter.sendTurn({ threadId: "t-cancel", text: "after" });
     const done2 = await recorder.until((e) => e.type === "turn.completed" && e.turnId === t2.turnId);
@@ -1234,7 +1245,7 @@ describe("SPEED4 warm session reuse (fake CLI)", () => {
     await waitForRpc((m) => m.includes("_x.ai/billing"));
     await instance.adapter.interruptTurn("t-bill-cancel");
     const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === t1.turnId);
-    expect(done).toMatchObject({ stopReason: "cancelled" });
+    expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
     expect(rpcMethods().filter((m) => m === "session/prompt")).toHaveLength(1);
   });
 
@@ -2167,6 +2178,7 @@ describe("ACP turns (fake CLI)", () => {
     const err = recorder.events.find((e) => e.type === "runtime.error")!;
     expect(err).toMatchObject({ usageLimit: { resetsAt: null } });
     expect(err.setup).toBeUndefined();
+    expect(err.planSpent).toBeUndefined();
   });
 
   /** The harder half: the rejection says only "Internal error". The account's
@@ -2180,7 +2192,7 @@ describe("ACP turns (fake CLI)", () => {
     await instance.adapter.sendTurn({ threadId: "t-usage-silent", text: "go" });
     await recorder.until((e) => e.type === "turn.completed");
     const err = recorder.events.find((e) => e.type === "runtime.error")!;
-    expect(err).toMatchObject({ usageLimit: { resetsAt: Date.parse(end) } });
+    expect(err).toMatchObject({ usageLimit: { resetsAt: Date.parse(end) }, planSpent: true });
   });
 
   /** The billing probe is awaited, so the child can die inside it. Whoever
@@ -2354,22 +2366,22 @@ describe("ACP turns (fake CLI)", () => {
     expect(done).toMatchObject({ ok: true });
   });
 
-  it("interrupt settles a hung turn as cancelled", async () => {
+  it("Stop settles a hung turn as interrupted", async () => {
     await create(GrokAgentDriver, "hang");
     await instance.adapter.sendTurn({ threadId: "t-int", text: "go" });
     await recorder.until((e) => e.type === "session.started");
     await instance.adapter.interruptTurn("t-int");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ type: "turn.completed" });
+    expect(done).toMatchObject({ type: "turn.completed", ok: false, stopReason: "interrupted" });
   });
 
-  it("settles a Stop before the session exists as cancelled with no error chip", async () => {
+  it("settles a Stop before the session exists as interrupted with no error chip", async () => {
     await create(GrokAgentDriver, "initialize-hang");
     await instance.adapter.sendTurn({ threadId: "t-stop-startup", text: "go" });
     await recorder.until((e) => e.type === "turn.started");
     await instance.adapter.interruptTurn("t-stop-startup");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
     expect(recorder.events.filter((e) => e.type === "runtime.error")).toHaveLength(0);
   });
 
@@ -2407,7 +2419,7 @@ describe("ACP turns (fake CLI)", () => {
     await recorder.until((e) => e.type === "session.started");
     await instance.adapter.interruptTurn("t-stop-category");
     const done = await recorder.until((e) => e.type === "turn.completed");
-    expect(done).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(done).toMatchObject({ ok: false, stopReason: "interrupted" });
     expect(recorder.events.filter((e) => e.type === "runtime.error")).toHaveLength(0);
   });
 
@@ -2605,7 +2617,7 @@ describe("ACP turns (fake CLI)", () => {
       expect(recorder.events.some((e) => e.type === "turn.completed")).toBe(false);
       await instance.adapter.interruptTurn("t-billing-order");
     }
-    expect(await recorder.until((e) => e.type === "turn.completed", 2_000)).toMatchObject({ ok: true });
+    expect(await recorder.until((e) => e.type === "turn.completed", 2_000)).toMatchObject(mode === "billing-hang" ? { ok: false, stopReason: "interrupted" } : { ok: true });
     const methods: string[] = JSON.parse(readFileSync(dump, "utf8"));
     expect(methods.indexOf("_x.ai/billing")).toBeGreaterThan(methods.indexOf("session/prompt.result"));
     expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);

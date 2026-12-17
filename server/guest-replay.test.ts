@@ -61,7 +61,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const runDispatch = new Function(`${javascript}\nreturn run;`)();
 // The joined room's startTurn and the user row it appends
-const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, lane) => {", "\n  readOnlyTurns:");
+const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake) => {", "\n  readOnlyTurns:");
 const append = section("  let userMessage = opts?.userMessage;", "\n  let rootId =");
 const rowJavascript = ts.transpileModule(`function row(scope) { with (scope) {
   const opts = ({ ${joined} }).startTurn(bot.id, threadId, text, typed, () => {}, readOnly, guest);
@@ -248,13 +248,13 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       requestedModel: model, astra: false,
       text: prompt, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
       compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
-      currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
+      currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {},
       rewound: false, recovering: rec.recovering, unsettled: rec.unsettled, recoveryLatestUserText: rec.recoveryLatestUserText,
-      continuation: undefined, registry: { get: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
+      continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
       providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
-      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} },
+      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, accountKey: () => undefined, selection: {}, userMessageId: userMessage.id,
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
@@ -425,10 +425,9 @@ it("hands every engine send and steer in index.ts through guestTurnInput", () =>
   expect(source).toContain("const input = guestTurnInput({");
 });
 
-it("guestTurnInput breaks every @ a guest turn sends and leaves an owner's or owner lane's input untouched", () => {
+it("guestTurnInput breaks every @ a guest turn sends and leaves an owner's input untouched", () => {
   const turn = { threadId: "t", text: "@a", resumeFallback: { text: "@b" }, transcript: [{ role: "user" as const, text: "@c" }], nativeReplayPrefix: "@d", system: "@ another bot" };
   expect(guestTurnInput(turn)).toBe(turn);
-  expect(guestTurnInput({ ...turn, readOnly: true, ownerText: true }).text).toBe("@a");
   expect(guestTurnInput({ ...turn, readOnly: true })).toEqual({ ...turn, readOnly: true, text: "@\u200Ba", resumeFallback: { text: "@\u200Bb" }, transcript: [{ role: "user", text: "@\u200Bc" }], nativeReplayPrefix: "@\u200Bd" });
 });
 

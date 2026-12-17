@@ -21,6 +21,8 @@ import type { BotRecord } from "./store.ts";
 const terminalEngines = new Map<string, Login["engine"]>([["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["museAgent", "muse"]]);
 const keyConfig = z.object({ auth: z.literal("key") });
 
+export const accountKey = (account = "") => createHash("sha256").update(account.toLowerCase()).digest("hex");
+
 export function subscriptionLabel(slot: Login, number = 1) {
   const names = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" };
   return names[slot.engine] + (slot.engine === "gemini" || slot.engine === "muse" ? "" : " " + number);
@@ -47,7 +49,7 @@ export function subscriptionLogin(id: string, config: InstanceConfigMap[string],
     if (!engine || !env || !snapshot.account || !/^[^@\s:]+@[^@\s:]+$/.test(snapshot.account)) return;
     const label = engine === "gemini" ? antigravitySubscription(env) : engine === "muse" ? museSubscription(env) : grokSubscription(env);
     if (label !== snapshot.account || (engine === "gemini" && keyConfig.safeParse(config.config).success)) return;
-    const identity = createHash("sha256").update(label.toLowerCase()).digest("hex");
+    const identity = accountKey(label);
     return { id, base, engine, generation, identity, loginKey: identity };
   }
   if (added?.identity) return { id, base, generation, engine: "codex", identity: added.identity, loginKey: added.identity };

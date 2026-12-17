@@ -690,6 +690,7 @@ export function createUsageRefresh(deps: {
   const skipped = new Set<string>();
   const epochs = new Map<string, number>();
   const active = new Map<string, number>();
+  const flying = new Map<string, Set<Promise<unknown>>>();
   const skipWindow = (name: string, id: string) => {
     if (skipped.has(`${name}:${id}`)) return;
     skipped.add(`${name}:${id}`);
@@ -809,6 +810,13 @@ export function createUsageRefresh(deps: {
     })();
     const guarded = pending.then((result) => epochs.get(options.instanceId) !== epoch ? { retryAt: 0 } : result)
       .finally(release);
+    const bucket = flying.get(options.instanceId) ?? new Set<Promise<unknown>>();
+    bucket.add(guarded);
+    flying.set(options.instanceId, bucket);
+    void guarded.finally(() => {
+      bucket.delete(guarded);
+      if (bucket.size === 0) flying.delete(options.instanceId);
+    });
     if (driver !== "claudeAgent") {
       const entry = { retryAt, settled: false, pending: guarded };
       const settle = () => { entry.settled = true; };
@@ -817,7 +825,14 @@ export function createUsageRefresh(deps: {
     }
     return guarded;
   };
-  return Object.assign(refresh, { busy: (instanceId: string) => active.has(instanceId), invalidate: (instanceId: string) => {
+  return Object.assign(refresh, {
+    busy: (instanceId: string) => active.has(instanceId),
+    /** The usage read already running, through the identity note at its end. */
+    pending: (instanceId: string) => {
+      const bucket = flying.get(instanceId);
+      return bucket?.size ? Promise.all(bucket).then(() => {}) : undefined;
+    },
+    invalidate: (instanceId: string) => {
     epochs.set(instanceId, (epochs.get(instanceId) ?? 0) + 1);
     claudeProbe.invalidate(instanceId);
     const credential = credentials.get(instanceId);

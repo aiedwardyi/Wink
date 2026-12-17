@@ -175,9 +175,10 @@ export type RuntimeEvent = RuntimeEventBase &
     // `usageLimit` marks the expected one: the account spent its
     // subscription window. `resetsAt` is epoch ms, null when unreported.
     // `signedOut` marks a confirmed sign-out of this account (Claude and Codex only).
-    // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude only).
+    // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude and Codex only).
+    // `planSpent` marks a plan the provider itself reports as used up (Grok, Gemini and Muse only).
     // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; planSpent?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
   );
 
 /** One subscription usage window (a 5-hour session, a week) as the provider
@@ -239,8 +240,6 @@ export interface SendTurnInput {
   approval?: "ask" | "auto";
   /** No file edits or shell, whatever the approval mode. Only for drivers with capabilities.readOnlyTurns. */
   readOnly?: true;
-  /** A read-only turn on the owner's own words (a room side lane): Claude still attaches the files its @paths name. */
-  ownerText?: true;
   /** A person is present for this turn. Only then does background work it
    * starts keep Auto approvals for desktop control after it settles. */
   attended?: boolean;
@@ -366,8 +365,6 @@ export interface ProviderAdapter {
     steerConsumed?: boolean;
     /** True when the driver honours SendTurnInput.readOnly. */
     readOnlyTurns?: boolean;
-    /** True when a busy bot can answer a room on a second, read-only lane beside its 1:1. */
-    laneTurns?: boolean;
     /** True only when local MCP calls can reach the human approval channel.
      * Full-auto/bypass provider instances must leave this false. */
     localComputerMcp?: boolean;

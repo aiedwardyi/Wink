@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHAIN_PENDING_MS } from "../../shared/bot-chain.ts";
 import { DATA_DIR } from "../config.ts";
 import { Store, type Message } from "../store.ts";
-import { closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
-import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
+import { asksWork, closeAsksDb, configureRoomAsks, roomAsks, type HostedGroup, type RoomAskDeps } from "./asks.ts";
+import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
 import { copyRoomFile } from "./files.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostRoomFiles, hostSend, liveBotChain, stopBotChain, teamBotSend } from "./send.ts";
@@ -214,6 +214,19 @@ describe("teamBotSend", () => {
     const entry = said("@Wink Sora is free after 7. What works for Edward?");
     expect(asks()).toEqual([expect.objectContaining({ botId: wink, asker: { kind: "person", id: people.sora.id }, entryId: entry.id, grant: "work", state: "queued", clean: true })]);
     expect(deps.dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it("never lets a bot or a guest borrow its owner's work permission", () => {
+    const room = group.hosted.roomId;
+    setPersonWorks(room, people.sora.id, true);
+    const guest = hostedSend(group, person("mina"), "@스타줌 yes").entry;
+    const owner = hostedSend(group, person("sora"), "@스타줌 go ahead").entry;
+    const other = hostedSend(group, person("sora"), "lunch?").entry;
+    const tags = [undefined, guest, other, owner].map(parent => said("@Wink build it", parent?.id));
+    const work = () => tags.map(tag => asksWork([asks().find(ask => ask.entryId === tag.id)!]));
+    expect(work()).toEqual([false, false, false, true]);
+    setPersonWorks(room, people.sora.id, false);
+    expect(work()).toEqual([false, false, false, false]);
   });
 
   it("starts no turn from a picture's caption", async () => {

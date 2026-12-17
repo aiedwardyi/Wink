@@ -82,21 +82,51 @@ describe("antigravityHelperHome", () => {
     expect(existsSync(copy)).toBe(false);
   });
 
+  it("mirrors the empty session marker independently of either token", () => {
+    const home = scratch("unified");
+    const data = scratch("unified-data");
+    const marker = join(home, ".gemini", "antigravity-unified-session");
+    mkdirSync(dirname(marker));
+    writeFileSync(marker, "");
+    const helper = () => antigravityHelperHome({ HOME: home }, data);
+    const copy = join(helper(), ".gemini", "antigravity-unified-session");
+    expect(readIf(copy)).toBe("");
+    const token = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+    mkdirSync(dirname(token));
+    writeFileSync(token, "fixture");
+    rmSync(marker);
+    const copiedToken = join(helper(), ".gemini", "antigravity-cli", "antigravity-oauth-token-unified");
+    expect(existsSync(copy)).toBe(false);
+    expect(readIf(copiedToken)).toBe("fixture");
+    rmSync(token);
+    helper();
+    expect(existsSync(copiedToken)).toBe(false);
+  });
+
   it("drops the helper's token copy at sign-out, before any helper starts", async () => {
     ensureDirs();
     const home = join(scratch("signout"), "home");
     const token = join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token");
     mkdirSync(dirname(token), { recursive: true });
     writeFileSync(token, "token-fixture");
+    const marker = join(home, ".gemini", "antigravity-unified-session");
+    writeFileSync(marker, "");
+    writeFileSync(token + "-unified", "new");
     const env = { HOME: home, USERPROFILE: home };
     const copy = join(antigravityHelperHome(env), ".gemini", "antigravity-cli", "antigravity-oauth-token");
     expect(readFileSync(copy, "utf8")).toBe("token-fixture");
+    const copiedMarker = join(dirname(dirname(copy)), "antigravity-unified-session");
+    expect(readIf(copiedMarker)).toBe("");
+    expect(readIf(copy + "-unified")).toBe("new");
     const agy = await AntigravityDriver.create({
       instanceId: "agy-home-signout", displayName: undefined, environment: env, enabled: true, config: { cli: FAKE_CLI, fullAuto: false },
     });
     try {
       rmSync(token);
       agy.signedOutByCli!();
+      expect(existsSync(copiedMarker)).toBe(false);
+      expect(existsSync(copy + "-unified")).toBe(false);
+      expect(existsSync(marker)).toBe(true);
       expect(existsSync(copy)).toBe(false);
     } finally {
       await agy.dispose();

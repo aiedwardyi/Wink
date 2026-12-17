@@ -13,9 +13,10 @@ import { RoomReplies, taggedQuestion } from "./question-replies.ts";
 import { groupResponders } from "../group-responders.ts";
 import { DATA_DIR, detailedRepliesEnabled } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
+import { PANE_WAKE_PROMPT } from "../pane-wake.ts";
 import { composeUserTurnPrompt } from "../replies.ts";
 import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
-import { mentionedBots, roomResponders, Store } from "../store.ts";
+import { mentionedBots, roomResponders, Store, type Message } from "../store.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
@@ -345,8 +346,10 @@ describe("a teammate's line in a shared bot group", () => {
     let busy = scenario === "busy Lead" ? lead.id : scenario === "busy Helper" ? helper.id : undefined;
     const select = vi.fn(async () => { throw new Error("model unavailable"); });
     const actualClaimed = load("runClaimedGroupMemberTurn", {
-      store, hostedTurnRefused, askById, cfg: {}, currentTurnEpoch: () => 0, roomTurnInstruction: new Map(),
-      roomTurnRoots: new Map(), roomTurnLines: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select,
+      store, hostedTurnRefused, askById, cfg: {}, currentTurnEpoch: () => 0, laneKey: (id: string) => id, roomTurnInstruction: new Map(),
+      roomTurnRoots: new Map(), roomTurnLines: new Map(), taskPacketForWrite: () => null, resolvedBotSelection: select, PANE_WAKE_PROMPT,
+      appendDispatchError: (_botId: string, thread: string, _wake: boolean, message: string, from?: Message["from"]) =>
+        store.appendMessage(thread, { role: "bot", kind: "activity", ...(from ? { from } : {}), tool: { name: `error: ${message}`, ok: false } }),
     });
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!.getText(index);
     const chain = runner.slice(runner.indexOf("  if (works && !isCancelled?.() && replyText.trim()"), runner.lastIndexOf("  return true;"));
@@ -359,7 +362,7 @@ describe("a teammate's line in a shared bot group", () => {
     `));
     const runs: Array<[string, number]> = [];
     const claimed = async (...args: unknown[]) => {
-      const [groupId, threadId, botId, hop, spoken, , , , , dispatchedInstructionId, , rootId, askId, , , chainAsk, turnRootId] = args as [
+      const [groupId, threadId, botId, hop, spoken, , , , , dispatchedInstructionId, , rootId, askId, , chainAsk, turnRootId] = args as [
         string, string, string, number, Set<string>, ...unknown[],
       ];
       if (scenario === "Helper selection fails" && botId === helper.id && hop === 1) return actualClaimed(...args);
@@ -377,8 +380,8 @@ describe("a teammate's line in a shared bot group", () => {
     };
     const run = load("runGroupMemberTurn", {
       store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, moveAsk, botHasActiveTurn: (id: string) => id === busy,
-      threadHasLiveTurn: () => true, tryClaimTurnStart: () => true, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
-      runClaimedGroupMemberTurn: claimed, continueQueuedDrainIfIdle: () => {}, drainQueuedSends: vi.fn(),
+      threadHasLiveTurn: () => false, laneKey: (id: string) => id, roomLanes: { claim: (id: string) => id !== busy, releaser: () => vi.fn() }, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
+      runClaimedGroupMemberTurn: claimed, drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), paneWake: { settled() {} }, summaryBuild: { onSettled() {} }, continueQueuedDrainIfIdle: () => {}, drainQueuedSends: vi.fn(),
       queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: vi.fn(), publicGroupState: (value: HostedGroup) => value }),
     });
     const groupQueues = new Map<string, Promise<void>>();
@@ -446,7 +449,7 @@ describe("a teammate's line in a shared bot group", () => {
       for (const listener of listeners) listener({ type: "turn.completed", threadId, turnId: "turn", ok: true });
     };
     const claimed = async (...args: unknown[]) => {
-      const [groupId, threadId, botId, hop, spoken, , , , , dispatchedInstructionId, , rootId, askId, , , chainAsk, turnRootId] = args as [
+      const [groupId, threadId, botId, hop, spoken, , , , , dispatchedInstructionId, , rootId, askId, , chainAsk, turnRootId] = args as [
         string, string, string, number, Set<string>, ...unknown[],
       ];
       const bot = store.bot(botId)!;
@@ -464,8 +467,8 @@ describe("a teammate's line in a shared bot group", () => {
     let drain = () => {};
     const run = load("runGroupMemberTurn", {
       store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, moveAsk, botHasActiveTurn,
-      threadHasLiveTurn: () => true, tryClaimTurnStart: () => true, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
-      runClaimedGroupMemberTurn: claimed, continueQueuedDrainIfIdle, drainQueuedSends: () => drain(), paneWake: { settled() {} }, summaryBuild: { onSettled() {} },
+      threadHasLiveTurn: () => false, laneKey: (id: string) => id, roomLanes: { claim: (id: string) => id !== busy, releaser: () => vi.fn() }, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
+      runClaimedGroupMemberTurn: claimed, drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), continueQueuedDrainIfIdle, drainQueuedSends: () => drain(), paneWake: { settled() {} }, summaryBuild: { onSettled() {} },
       queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: vi.fn(), publicGroupState: (value: HostedGroup) => value }),
     });
     const groupQueues = new Map<string, Promise<void>>();
@@ -484,7 +487,7 @@ describe("a teammate's line in a shared bot group", () => {
     const roomReplies = new RoomReplies(store, noop);
     drain = load("drainQueuedSends", {
       roomReplies, store, drainSteeredMessages, continueQueuedDrainIfIdle, enqueueDrainedRoomTurn, botHasActiveTurn, drainPeerUserReplies: noop,
-      startTurn: noop, terminalBridgeAccess: {}, taskResumes: { settled: noop, blocksQueuedSend: () => false }, roomLanes: { free: () => false },
+      startTurn: noop, terminalBridgeAccess: {}, taskResumes: { settled: noop, blocksQueuedSend: () => false }, roomLanes: { free: (id: string) => id !== busy },
       myRoomBotTurns: { drain: noop }, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop,
     });
     const side = {
@@ -493,7 +496,7 @@ describe("a teammate's line in a shared bot group", () => {
       bus: { subscribe: (listener: (typeof listeners)[number]) => listeners.push(listener) }, store, drainQueuedSends: drain,
       peerTurnSource: new Map(), settlePeerUserReplies: noop, settledGroupSpeakers: new Map(), settleMail: () => false, turnRegistry: { settle: noop },
       importGate: { settled: noop }, usageBoard: { turnSettled: noop }, commsBus: {}, approvalBus: {}, drainDelegations: noop, runDelegatedTurn: noop,
-      drainWaitingOn: noop, providerReload: { settled: noop }, workerTurns: { settled: noop }, heldSpawns: { settled: noop }, paneWake: { settled: noop }, routines: null,
+      drainWaitingOn: noop, providerReload: { settled: noop }, workerTurns: { settled: noop }, paneOwners: { settled: noop }, heldSpawns: { settled: noop }, paneWake: { settled: noop }, routines: null,
       followPendingSyncImports: noop, syncMemory: noop, publishSettledTurn: noop,
     };
     for (const statement of index.statements) {
@@ -622,12 +625,12 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(turnAccess("ask-1", { autoApprove: false })).toEqual({ approval: "ask", readOnly: true });
     expect(turnAccess("ask-1", { autoApprove: true })).toEqual({ approval: "auto" });
     expect(turnAccess(undefined, { autoApprove: false })).toEqual({ approval: "ask" });
-    expect(turnAccess(undefined, { autoApprove: true }, true)).toEqual({ approval: "auto", readOnly: true, ownerText: true });
+    expect(turnAccess(undefined, { autoApprove: true }, true)).toEqual({ approval: "auto" });
   });
 
-  it("keeps @file attach on the owner's own lane, never on a teammate's", () => {
-    expect(turnAccess(undefined, { autoApprove: false }, true)).toEqual({ approval: "ask", readOnly: true, ownerText: true });
-    expect(turnAccess("ask-1", { autoApprove: true }, true)).toEqual({ approval: "auto", readOnly: true });
+  it("keeps room permissions when a private turn is working", () => {
+    expect(turnAccess(undefined, { autoApprove: false }, true)).toEqual({ approval: "ask" });
+    expect(turnAccess("ask-1", { autoApprove: true }, true)).toEqual({ approval: "auto" });
     expect(turnAccess("ask-1", { autoApprove: false }, true, false)).toEqual({ approval: "ask", readOnly: true });
   });
 
@@ -900,7 +903,7 @@ describe("the answer", () => {
     });
     // the host's own line already waits for Wink; the chain hop queues on its own
     queueRoomParticipation(wink, group.threadId, { groupId: group.id, hop: 0 });
-    expect(await run(group.id, group.threadId, wink, 1, new Set(), undefined, vi.fn(), () => false, undefined, undefined, null, undefined, undefined, "ask-from-sora")).toBe(true);
+    expect(await run(group.id, group.threadId, wink, 1, new Set(), undefined, vi.fn(), () => false, undefined, undefined, null, undefined, "ask-from-sora")).toBe(true);
     const drained: RoomDrain[] = [];
     for (let i = 0; i < 2; i++) drainSteeredMessages({ bot: (id: string) => store.bot(id), messagesFor: () => [], appendMessage: vi.fn(), patchMessage: vi.fn() } as never, (_bot, _thread, _prompt, _user, _ex, room) => { drained.push(room!); });
     expect(drained.map((room) => [room.hop, room.chainAsk, room.askId])).toEqual([[0, undefined, undefined], [1, "ask-from-sora", undefined]]);

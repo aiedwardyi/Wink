@@ -6,6 +6,7 @@ import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import os from "node:os";
 import { createTerminalBridge, paneCountBody, storageGrant, terminalPaneCountsGrant, terminalReadGrant, terminalSendGrant, updateGrant } from "./terminal-bridge.mjs";
 import { createTerminalHost } from "./terminal-host.mjs";
+import { livePanesForAccount } from "../server/worker-panes.ts";
 import { closeBotPanes } from "../server/terminal-cleanup.ts";
 import { createWorkerLaunch } from "../server/worker-launch.ts";
 import { storageGrant as serverStorageGrant, terminalPaneCountsGrant as serverTerminalPaneCountsGrant, terminalSendGrant as serverTerminalSendGrant, updateGrant as serverUpdateGrant } from "../server/terminal-grant.ts";
@@ -87,6 +88,14 @@ test("lists live worker runs with account and bot", async (t) => {
   assert.deepEqual(await (await fetch(`${url}?botId=absent`, { headers })).json(), { runs: [] });
   const counts = await fetch(`${access.url}/v1/terminal/account-panes?accountId=claude.fixture`, { headers });
   assert.deepEqual(await counts.json(), { count: 1, unknown: 0, generations: { 2: 1 } });
+});
+
+test("account-panes scopes an unnamed helper to its engine across the bridge", async (t) => {
+  const f = accountRunFixture(t);
+  const access = await f.bridge.start();
+  for (const command of ["side", "shell"]) await f.host.openForBot("bot-1", { label: command, command });
+  assert.deepEqual(await livePanesForAccount(access, "acct_other", "claude"), { count: 0, unknown: 1, generations: {} });
+  assert.deepEqual(await livePanesForAccount(access, "acct_other", "codex"), { count: 0, unknown: 0, generations: {} });
 });
 
 test("leaves side-door, user and exited panes out", async (t) => {
@@ -627,10 +636,10 @@ test("close passes keep through to scratch cleanup", async (t) => {
   const access = await bridge.start();
   const response = await fetch(`${access.url}/v1/bots/bot/terminal/close`, {
     method: "POST", headers: { authorization: `Bearer ${terminalReadGrant(access.token, "bot")}` },
-    body: JSON.stringify({ sessionId: "pane", keep: true }),
+    body: JSON.stringify({ sessionId: "pane", keep: true, caller: "turn" }),
   });
   assert.equal(response.status, 200);
-  assert.deepEqual(calls, [["bot", "pane", true]]);
+  assert.deepEqual(calls, [["bot", "pane", true, "turn"]]);
 });
 
 test("deleted bot cleanup retires its spawned panes through the bridge", async () => {

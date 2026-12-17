@@ -1,3 +1,6 @@
+import { PlayButton } from "./PlayBar";
+import { readingFor } from "@/lib/tts/reading";
+import { botFace } from "./Avatar";
 import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronLeft, ChevronRight, Clock, Copy, MessageSquareReply, Pencil, Phone, RefreshCw, Webhook } from "lucide-react";
@@ -247,6 +250,7 @@ function bubbleBot(bot: Bot) {
     botId: bot.id,
     threadId: bot.threadId,
     botName: bot.name,
+    picture: botFace(bot),
     botFolder: pinnedFolder === undefined ? bot.cwd : pinnedFolder,
     busy: Boolean(bot.busy),
     hasMore: Boolean(bot.hasMore),
@@ -282,6 +286,7 @@ const Bubble = memo(function Bubble({
   botId,
   threadId,
   botName,
+  picture,
   botFolder,
   busy,
   hasMore,
@@ -309,7 +314,8 @@ const Bubble = memo(function Bubble({
   replyTarget,
   onReply,
   onMessageMenu,
-}: ReturnType<typeof bubbleBot> & ReturnType<typeof versionProps> & {
+}: Omit<ReturnType<typeof bubbleBot>, "picture"> & ReturnType<typeof versionProps> & {
+  picture?: string;
   pinned: boolean;
   message: Message;
   /** the first user text after this message, for an options reply */
@@ -375,12 +381,14 @@ const Bubble = memo(function Bubble({
     if (messageId && !busy) dispatch({ type: "switchBranch", botId, messageId });
   };
 
+  const reading = readingFor(message, threadId, botName, picture, streaming || dock?.live);
   const menuTarget =
     message.kind === "text" && (!message.placeholder || user)
       ? {
         threadId,
         message,
         copyText: user ? visibleText : text,
+        reading,
         user: user && !message.from,
         pinned,
         canPin: !message.placeholder && ((user && !message.from) || (!streaming && !dock?.live)),
@@ -521,6 +529,7 @@ const Bubble = memo(function Bubble({
           >
             {message.kind === "text" && <ReactionBar threadId={threadId} message={message} />}
             <CopyButton text={text} className="opacity-100" />
+            <PlayButton item={reading} />
             {isLastBotText && !busy && onRegenerate && (
               <button
                 onClick={onRegenerate}

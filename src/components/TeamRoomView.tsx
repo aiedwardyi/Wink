@@ -22,6 +22,7 @@ import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
+import { PlayBar } from "./PlayBar";
 import { TeamRoomTranscript } from "./TeamRoomRow";
 import type { ShownRun } from "./WorkerRows";
 
@@ -50,6 +51,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
     const room = group.room && "people" in group.room ? group.room : undefined;
     return {
       ...hostActivity(group.threadId, group.messages, host ?? "", group.hasMore),
+      name: group.name, plans: group.plans,
       bots: teamBots,
       answers: group.defaultResponder,
       people: room?.people ?? [],
@@ -73,9 +75,10 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
           </div>
         )}
       </div>
+      <PlayBar />
       <AppErrorBanner />
       <ReconnectingCue />
-      <TeamRoomTranscript key={base} jumpRef={jumpRef} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
+      <TeamRoomTranscript threadId={group.threadId} key={base} jumpRef={jumpRef} lines={lines} mine={(line) => line.author.kind === "host"} base={base} label={t("chat.roomAria", { name: group.name })} hasMore={group.hasMore} loadOlder={loadOlder} people={roomPeople(group)} hostName={state.config?.profile?.name} onReply={selectReply}
         reactionNames={names}
         onReact={(message, emoji) => dispatch({ type: "toggleReaction", threadId: group.threadId, messageId: message.id, emoji, message })}
         notice={{ entryId: noticeEntry, text: roomNoticeText(group), canUnpin: true, set: (entryId) => void setHostNotice(group.id, entryId).catch(() => {}) }}

@@ -23,7 +23,9 @@ import { isRoomPicture, ownerName, roomFileUrl, roomMessage, type JoinedPerson, 
 import type { Message } from "@/state/store-types";
 
 import { AttachedImageGallery } from "./AttachmentPreview";
-import { RoomBotAvatar } from "./Avatar";
+import { RoomBotAvatar, roomBotFace } from "./Avatar";
+import { PlayButton } from "./PlayBar";
+import { readingFor } from "@/lib/tts/reading";
 import { CopyButton, TimestampLabel } from "./ChatBubble";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
@@ -133,7 +135,8 @@ export interface RoomNoticeControl {
   set?: (entryId: string | null) => void;
 }
 
-export function TeamRoomRow({ line, mine, named, newDay = false, settled = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
+export function TeamRoomRow({ threadId, line, mine, named, newDay = false, settled = false, base, authorName, canTranslate = false, quote, onJump, onMenu, onReply, notice, reactionNames, onReact }: {
+  threadId?: string;
   line: RoomLine; mine: boolean; named: boolean; newDay?: boolean; settled?: boolean; base: string; authorName?: string; canTranslate?: boolean; quote?: RoomLine;
   onJump: (id: string) => void; onMenu: (request: MessageMenuRequest) => void; onReply: (message: Message) => void;
   notice?: RoomNoticeControl; reactionNames?: ReadonlyMap<string, string>; onReact?: (message: Message, emoji: string) => void;
@@ -149,7 +152,9 @@ export function TeamRoomRow({ line, mine, named, newDay = false, settled = false
   const entryId = line.entryId ?? line.id;
   const pinned = notice?.entryId === entryId;
   const message = roomMessage(line);
-  const target = { threadId: base, message, copyText: line.text, user: mine, pinned, canPin: Boolean(notice?.set) && (!pinned || notice!.canUnpin), notice: true };
+  const reading = line.author.kind === "bot" ? readingFor(message, threadId ?? base, line.author.name,
+    roomBotFace({ name: line.author.name, color: line.color, portrait: line.portrait, mascotStyle: line.mascotStyle })) : undefined;
+  const target = { threadId: base, reading, message, copyText: line.text, user: mine, pinned, canPin: Boolean(notice?.set) && (!pinned || notice!.canUnpin), notice: true };
   return (
     <div className="contents" data-room-row data-settled={settled ? "" : undefined}>
       {newDay && <DaySeparator at={line.at} />}
@@ -193,6 +198,7 @@ export function TeamRoomRow({ line, mine, named, newDay = false, settled = false
           >
             {!mine && onReact && <ReactionBar threadId={base} message={message} onPick={(emoji) => onReact(message, emoji)} />}
             {line.text && <CopyButton text={line.text} className="opacity-100" />}
+            <PlayButton item={reading} />
             <button
               type="button"
               onClick={() => onReply(roomMessage(line))}
@@ -242,7 +248,8 @@ export interface RoomEmpty {
 }
 
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, presence, jumpRef }: {
+export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, presence, jumpRef }: {
+  threadId?: string;
   lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void, onFail?: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
   /** Set to this transcript's jump, for a line tapped outside it. */
@@ -478,7 +485,7 @@ export function TeamRoomTranscript({ lines, mine, base, label, loading = false, 
             const visible = !line.files.length ? line : { ...line, files: line.files.map((file) => fileState.deleted.includes(file.id) ? { ...file, deleted: true } : file) };
             const quote = line.replyToId ? byId.get(line.replyToId) : undefined;
             const newDay = !before || new Date(before.at).toDateString() !== new Date(line.at).toDateString();
-            return <RoomRow key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
+            return <RoomRow threadId={threadId} key={line.id} line={visible} mine={own} named={named} newDay={newDay} settled={index < shownLines.length - 1} onReply={onReply} base={base} authorName={authorName} canTranslate={canTranslate} quote={quote} onJump={jump} onMenu={setMenu} notice={notice} reactionNames={reactionNames} onReact={onReact} />;
           })}
           {presence}
         </div>

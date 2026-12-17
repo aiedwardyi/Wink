@@ -1,3 +1,4 @@
+import { laneKey } from "./room-lane.ts";
 import { readFileSync } from "node:fs";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
@@ -56,6 +57,7 @@ const groupTurn = (overrides: Record<string, unknown> = {}) => {
   const groupQueues = new Map<string, Promise<void>>();
   const runGroupMemberTurn = vi.fn(async (_group: string, _thread: string, _botId: string) => true);
   const start = load("startGroupTurn", {
+    roomLanes: { free: () => true },
     store,
     peopleOnlyRoom: () => false,
     roomSetupPending: () => false,
@@ -134,7 +136,10 @@ describe("one answer per member for the same group message", () => {
     store.patchGroup(group.id, { memberIds: members.map((bot) => bot.id), defaultResponder: { kind: "everyone" } });
     const failures: unknown[] = [];
     const runGroupMemberTurn = load("runGroupMemberTurn", {
-      store, hostedTurnRefused: () => false, botHasActiveTurn: () => false, tryClaimTurnStart: () => true,
+      store, hostedTurnRefused: () => false, botHasActiveTurn: () => false, threadHasLiveTurn: () => false,
+      laneKey: (id: string) => id, roomLanes: { claim: () => true, releaser: () => vi.fn() },
+      drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(),
+      paneWake: { settled: vi.fn() }, summaryBuild: { onSettled: vi.fn() },
       takeStartingHold: () => () => {}, turnStartClaims: new Map(), continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(),
       runClaimedGroupMemberTurn: async (_id: string, threadId: string, botId: string, depth: number, spoken: Set<string>,
         _card: unknown, _error: unknown, _cancelled: unknown, _release: unknown, instructionId: string) => {
@@ -365,6 +370,7 @@ describe("a host's line to a person in a shared group", () => {
     const groupQueues = new Map<string, Promise<void>>();
     const runGroupMemberTurn = vi.fn(async (_group: string, _thread: string, _botId: string) => true);
     const start = load("startGroupTurn", {
+    roomLanes: { free: () => true },
       store,
       hostSend: (_group: unknown, text: string) => ({ message: store.appendMessage(group.threadId, { role: "user", kind: "text", text }) }),
       peopleOnlyRoom: () => false,
@@ -616,20 +622,20 @@ describe("trashing a bot that is answering in a room", () => {
     store.patchGroup(group.id, { busyBotId: kai.id });
     const order: string[] = [];
     const turnEpochByBot = new Map<string, number>();
-    const stopMember = vi.fn(async () => { order.push("stop"); turnEpochByBot.set(kai.id, 1); });
+    const stopMember = vi.fn(async () => { order.push("stop"); turnEpochByBot.set(laneKey(kai.id), 1); });
     class BotTrash {
       trash(botId: string) {
         order.push("trash");
         store.deleteBot(botId);
-        turnEpochByBot.delete(botId);
+        turnEpochByBot.delete(laneKey(botId));
         return { botId };
       }
     }
-    const ServerBotTrash = load("ServerBotTrash", { BotTrash, store, roomReplies: new RoomReplies(store, vi.fn()), groupRoutes: { stopMember }, stopBotWork: async () => {}, turnEpochByBot, currentTurnEpoch: (id: string) => turnEpochByBot.get(id) ?? 0 });
+    const ServerBotTrash = load("ServerBotTrash", { laneKey, BotTrash, store, roomReplies: new RoomReplies(store, vi.fn()), groupRoutes: { stopMember }, stopBotWork: async () => {}, turnEpochByBot, currentTurnEpoch: (id: string) => turnEpochByBot.get(id) ?? 0 });
     new ServerBotTrash().trash(kai.id);
     expect(stopMember).toHaveBeenCalledWith(group.threadId, kai.id);
     expect(order).toEqual(["stop", "trash"]);
-    expect(turnEpochByBot.get(kai.id)).toBe(1);
+    expect(turnEpochByBot.get(laneKey(kai.id))).toBe(1);
     expect(store.group(group.id)?.busyBotId).toBeNull();
   });
 });
@@ -712,7 +718,7 @@ describe("a room turn cut off mid-line", () => {
     const operation = { cancelled: false };
     let ran = true;
     const taskResumes = load("taskResumes", {
-      TaskResumeScheduler, groupTaskResumes, store, queueOwedRoomTurns,
+      TaskResumeScheduler, groupTaskResumes, store, queueOwedRoomTurns, roomLanes: { free: () => true },
       botHasActiveTurn: () => false, hasQueuedSendBefore: () => false, resumePaneWakes: () => {}, rootForStart: () => null,
       runGroupMemberTurn: async () => ran, isBusyRejection: () => false, broadcast: () => {}, drainQueuedSends: () => {},
     });

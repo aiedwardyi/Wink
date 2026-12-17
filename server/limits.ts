@@ -87,7 +87,6 @@ export const KEPT_LIMITS: Limits = {
   "server/quick-route.ts": { MAX_CHARS: TOKENS },
   "server/quorum-route.ts": { MAX_DAYS: OUTSIDER },
   "server/replies.ts": { MAX_REPLY_EXCERPT: TOKENS },
-  "server/room-lane.ts": { MAX_ROOM_LANES: "Crash: each lane is another engine process; extra turns wait, never refused." },
   "server/rooms/door-streams.ts": { MAX_BACKLOG_BYTES: OUTSIDER },
   "server/rooms/door.ts": { MAX_STREAMS: OUTSIDER },
   "server/rooms/invites.ts": { MAX_CREDENTIAL_LENGTH: OUTSIDER, MAX_PEOPLE: `${JOINER} 100 people loaded, 101 went blank (measured).` },

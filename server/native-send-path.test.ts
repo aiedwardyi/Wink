@@ -153,6 +153,8 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
       botId: bot.id, ownsSend: () => current() && store.taskByThread() === task,
       latencySendId: "send", memoryLookup: { ready: () => undefined }, taskPacketForWrite, taskRecordBlock, closeMergedAsks: () => ({ ids: [], shown: (record: unknown) => record, notes: () => [] }), persistTaskPacket: taskPacketForWrite, stampTaskResumePacket: () => undefined,
       unsettledRequest: () => "", lastUserInstruction: () => undefined, taskRows: (rows: Message[]) => rows, decodeInjectId: () => null, logSummaryCall: () => {}, startedTurn,
+      appendDispatchError: (_botId: string, thread: string, _wake: boolean, detail: string, from?: Message["from"]) =>
+        store.appendMessage(thread, { role: "bot", kind: "activity", ...(from ? { from } : {}), tool: { name: `error: ${detail}`, ok: false } }),
     });
     return { ...result, skipTranscript };
   };
@@ -354,7 +356,7 @@ describe("native send path", () => {
     ["chat dispatch failure", '      if (!lane) {\n        store.setActivity(bot.id, "idle");\n        clearSendRunning(bot.id);\n      }\n      opts?.onDispatchError', "\n    } finally {"],
     ["room dispatch failure", "  if (!member && store.group(group.id)?.busyBotId === bot.id) {\n    groupSpeakers.delete(threadId);", "\n  // chained mentions"],
     ["chat preparation fails", "    turnStartClaims.delete(botId);", "\n  }\n}"],
-    ["a stopped room releases the driver", "    releaseTurnStart();\n    if (lane)", "\n  }\n}"],
+    ["a stopped room releases the driver", "    releaseTurnStart();\n    releaseLane();", "\n  }\n}"],
   ])("resumes a repaired chat after %s", async (_reason, first, last) => {
     const h = codexReplay(150_000, 190_000, 2_000);
     h.bot.busy = true;
@@ -367,8 +369,8 @@ describe("native send path", () => {
     const idle = () => { h.bot.busy = false; };
     release({
       summaryBuild: h.build, bot: h.bot, botId: h.bot.id, threadId: "other", group: { id: "room" }, groupSpeakers: new Map(),
-      store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: noop, setActivity: idle },
-      turnStartClaims: { delete: idle }, releaseTurnStart: idle, botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
+      store: { bot: () => h.bot, group: () => ({ busyBotId: h.bot.id }), messagesFor: () => [], patchGroup: idle, setActivity: idle },
+      turnStartClaims: { delete: idle }, releaseTurnStart: noop, drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), releaseLane: idle, slot: "other", botHasActiveTurn: () => h.bot.busy, continueQueuedDrainIfIdle,
       applyPendingModel, lane: false, member: undefined, outcome: "dispatch_failed", keepRoomTurnInstruction: true, messagesAtStart: 0, turnAddedMessage: () => false,
       opts: {}, clearSendRunning: noop, drainQueuedSends: noop, paneWake: { settled: noop }, drainConnectorResumes: noop, drainSecretResumes: noop,
     });

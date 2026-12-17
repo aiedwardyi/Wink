@@ -3,6 +3,7 @@
 import type { ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import type { GroupPlan } from "../../shared/group-steps.ts";
 import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import type { ToolStep } from "../../shared/tool-step.ts";
@@ -65,6 +66,7 @@ export interface RoomWorking {
 
 /** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. `status` is who is on now and which bots are answering. */
 export type DoorFrame =
+  | { kind: "steps"; plan?: GroupPlan }
   | { kind: "status"; working: RoomWorking[]; online: string[]; waiting?: string[] }
   | { kind: "entry"; entry: DoorEntry }
   | { kind: "state"; state: DoorState }
@@ -230,6 +232,10 @@ export function sendDoorState(roomId: string, stateFor: (personId: string) => Do
     const state = stateFor(stream.personId);
     if (state) deliver(stream, { kind: "state", state });
   }
+}
+
+export function broadcastDoorPlan(roomId: string, plan: GroupPlan): void {
+  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "steps", plan });
 }
 
 export function broadcastDoorStatus(roomId: string, status: { working: RoomWorking[]; online: string[]; waiting?: string[] }): void {

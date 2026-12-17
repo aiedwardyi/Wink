@@ -140,6 +140,7 @@ if (inputFormat === "stream-json") {
   prompt = argv[printIdx + 1];
 }
 
+if (process.env.FAKE_TURN_LOG) appendFileSync(process.env.FAKE_TURN_LOG, JSON.stringify(prompt) + "\n");
 if (process.env.FAKE_AGY_DUMP) {
   writeFileSync(
     process.env.FAKE_AGY_DUMP,

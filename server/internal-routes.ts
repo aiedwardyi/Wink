@@ -43,6 +43,7 @@ import { isRecoveryFlushReason } from "./task-recovery-flush.ts";
 import { mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { foldCompletedNextAction } from "./task-state-fold.ts";
 import { recordedArtifactsPatch } from "./tool-activity.ts";
+import { saveGroupPlan } from "./group-steps.ts";
 import { assignTaskNextAction, groundTaskArtifacts, taskStateNotice, taskStateUpdateError, taskStateUpdateSchema, type TaskResumePacket } from "./task-state.ts";
 import { workspaceDir } from "./workspace.ts";
 
@@ -69,6 +70,7 @@ type InternalRouteDeps = {
   persistTaskPacket: (packet: TaskResumePacket, opts?: { staged?: boolean }, seen?: readonly TaskAsk[]) => TaskResumePacket | null;
   readOnlyTurn: (botId: string, threadId: string) => boolean;
   /** The user line a running room turn was dispatched to answer. */
+  planTurn?: (threadId: string, botId: string) => { lineId?: string; guest?: { id: string; send: () => void } } | undefined;
   answeredLine: (threadId: string, botId: string) => string | undefined;
   /** The last text the bot's current turn in that thread wrote. */
   turnText?: (botId: string, threadId: string) => string | undefined;
@@ -252,6 +254,18 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!isRecoveryFlushReason(current.flushReason)) next.flushReason = "progress";
       next.turnsAtWrite = task?.usage?.turns ?? next.turnsAtWrite;
       const saved = persistTaskPacket(next, {}, asks?.trimmed);
+      if (saved && (body.goal !== undefined || body.plan !== undefined)) {
+        try {
+          const turn = deps.planTurn?.(body.fromThreadId, bot.id);
+          const group = conversation.group;
+          if ((group && !group.dm) || turn?.guest) {
+            const changed = saveGroupPlan(body.fromThreadId, turn?.guest?.id ?? bot.id, saved.updatedAt, body, turn?.lineId, group, store);
+            if (changed) turn?.guest?.send();
+          }
+        } catch (error) {
+          console.warn("group plan could not be saved", error);
+        }
+      }
       // the record stays on this PC; a 1:1 row syncs to the owner's other PCs, a room row would reach guests
       const row = saved && artifacts.length && !conversation.group ? recordedArtifactsPatch(store.messagesFor(body.fromThreadId), artifacts) : null;
       if (row) store.patchMessage(body.fromThreadId, row.id, { recorded: row.recorded });
@@ -284,7 +298,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           name: b.name,
           section: sectionKey(b.section) || undefined,
           model: b.modelSelection.model,
-          busy: !!b.busy,
+          busy: Boolean(b.busy || commsBus.senderBusy?.(b.id, b.threadId)),
           title: b.title || undefined,
           description: b.description || undefined,
         }));
@@ -426,7 +440,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         if (deps.runDelegatedTurn) drainWaitingOn(commsBus, approvalBus, deps.runDelegatedTurn);
         return json(res, 200, { botName: currentTarget.name, taskId: queued.id, shown: false, text: `@${currentTarget.name} is working on it. Task id: ${queued.id}. Collect the reply with wait_delegation; do not ask again.` });
       };
-      if (target.busy) return queueAsk();
+      if (target.busy || commsBus.senderBusy?.(target.id, target.threadId)) return queueAsk();
 
       // the exchange is mirrored into a bot⇄bot channel: it shows up in
       // the sidebar like any room, keeps the pair's full history, and the
@@ -458,7 +472,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         if (!connectorThread(freshFrom.id, fromThreadId)) return refuse(404, "source task no longer exists");
         currentFrom = freshFrom;
         currentTarget = freshTarget;
-        if (freshTarget.busy) return queueAsk(true);
+        if (freshTarget.busy || commsBus.senderBusy?.(freshTarget.id, freshTarget.threadId)) return queueAsk(true);
       }
       const channel = getOrCreateChannel(store, currentFrom, currentTarget);
       const sourceChipId = mirrorExchange(commsBus, currentFrom, currentTarget, message, channel, fromThreadId);
@@ -666,7 +680,13 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!owner) return json(res, 403, { error: "source thread does not belong to sender" });
       if (deps.readOnlyTurn(from.id, fromThreadId)) return json(res, 403, { error: readOnlyRefusal("call_api") });
       const parsed = callApiRequestSchema.safeParse(body);
-      if (!parsed.success) return json(res, 400, { error: "needs credential_id, method, and url; headers must be strings" });
+      if (!parsed.success) {
+        const issue = parsed.error.issues[0];
+        const error = issue?.code === "custom" ? issue.message : issue?.path[0] === "file"
+          ? "Provide a file path and optional content_type as strings."
+          : "needs credential_id, method, and url; headers must be strings";
+        return json(res, 400, { error });
+      }
       try {
         const result = await callApi(parsed.data, cfg, botOutputRoots(from, fromThreadId, owner.group?.id));
         recordKeyUse(DATA_DIR, parsed.data.credentialId, from.id);

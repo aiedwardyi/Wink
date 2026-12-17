@@ -643,6 +643,29 @@ describe("agents-proxy MCP surface", () => {
     expect(lastCallApiBody).not.toHaveProperty("body");
   });
 
+  it("advertises and forwards a whole file directly and through the catalog", async () => {
+    const file = { path: "/proj/code.tar.gz", content_type: "application/gzip" };
+    const args = { credential_id: "custom:api.acme.dev", method: "POST", url: "https://api.acme.dev/up", file };
+    const list = await rpc("tools/list");
+    const tool = list.result.tools.find((t: { name: string }) => t.name === "call_api");
+    expect(tool.inputSchema.properties.file).toEqual({
+      type: "object", additionalProperties: false, required: ["path"],
+      properties: { path: { type: "string" }, content_type: { type: "string" } },
+    });
+    await callTool("call_api", args);
+    expect(lastCallApiBody.file).toEqual(file);
+    expect(lastCallApiBody).not.toHaveProperty("form");
+    expect(lastCallApiBody).not.toHaveProperty("body");
+    const identity = {
+      OMB_BOT_ID: "bot-new", OMB_THREAD_ID: "thread-new", OMB_COMMS_TOKEN: TOKEN,
+      OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}`, OMB_WINK_TOOL_CATALOG: "1",
+    };
+    const found = await probeWithIdentity(identity, "find_wink_tool", { query: "file upload" });
+    expect(JSON.parse(found.call.result.content[0].text).tools).toContainEqual(tool);
+    await probeWithIdentity(identity, "call_wink_tool", { name: "call_api", arguments: args });
+    expect(lastCallApiBody).toMatchObject({ fromBotId: "bot-new", file });
+  });
+
   it("calls an API through the harness key broker", async () => {
     const res = await callTool("call_api", { credential_id: "xaiApiKey", method: "post", url: "https://api.x.ai/v1/chat", body: { q: 1 } });
     expect(res.result.isError).toBe(true);

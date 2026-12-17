@@ -120,3 +120,25 @@ it("leaves previews outside the displayed answers unread", async () => {
   await act(async () => more()!.click());
   expect(document.querySelector("[data-target=first]")?.textContent).toContain("An older reply");
 });
+
+it("keeps Now and daily replies when no bot saved steps", async () => {
+  const page = { working: [{ id: bot.id, askId: "ask" }], lines: [answer("reply")], plans: [] };
+  await show(page);
+  expect([...document.querySelectorAll("h3")].map(h => h.textContent)).toEqual(["Now", "Today"]);
+  expect(targets()).toEqual(["ask", "reply"]);
+  expect(document.querySelector(".mm-steps")).toBeNull();
+});
+
+it.each(["en", "ko"] as const)("renders a single-line task with full hover text and no guessed button in %s", async locale => {
+  const step = "Make the cut. Review the sound.";
+  const page = { name: "Room", lines: [], plans: [{ botId: bot.id, updatedAt: 1, plan: [{ step, status: "pending" as const }] }] };
+  await show(page, locale);
+  const row = document.querySelector<HTMLElement>("[data-activity-row]")!;
+  expect(row.title).toBe(step);
+  expect(row.querySelector("strong")?.textContent).toBe("Make the cut.");
+  // a phone has no hover, so a long task takes a second line before it is cut
+  expect(row.querySelector("strong")?.className).toContain("line-clamp-2");
+  expect(row.tagName).toBe("DIV");
+  expect(document.querySelector("h3")?.textContent).toBe(locale === "en" ? "Next" : "다음 작업");
+  expect(document.querySelector(".mm-steps")?.children.length).toBe(1);
+});

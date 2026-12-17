@@ -57,7 +57,7 @@ import { classifyError, computeBackoff, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative, finishNative } from "./native.ts";
 import { chatUsageLimit, codexRateLimitWindows, codexSingleWindow } from "./rate-limits.ts";
 import { cachedSignIn } from "./auth-status.ts";
-import { isSignOut } from "./signout.ts";
+import { isPaymentDue, isSignOut } from "./signout.ts";
 import { accountLaunch } from "../account-policy.ts";
 import { baseAccount } from "../worker-resume.ts";
 import { codexAccount, codexLoginKey, codexTurnAuth, parseCodexAccount, readCodexAccount, type CodexAccount } from "./codex-account.ts";
@@ -392,7 +392,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const listeners = new Set<RuntimeEventListener>();
     interface Turn {
       stop: () => void;
-      steer: (text: string) => Promise<boolean>;
+      steer: (text: string, consumed?: (taken: boolean) => void) => Promise<boolean>;
       /** settle as a clean finish; settle's own stop retires the app-server */
       end?: () => void;
       turnId: string;
@@ -632,10 +632,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         emit({ ...base(threadId, turnId), type: "runtime.error", message: "Codex is not signed in.", setup: true, signIn: true, signedOut: true });
       };
       const apiKeyAccount = input.account ? account.type === "apiKey" : auth?.auth_mode === "apikey";
-      const usageFailure = (failure: JsonValue) => {
-        const limit = chatUsageLimit("codex", failure, usageWindows,
-          [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && !apiKeyAccount);
-        return limit && { ...limit, loginKey: input.account ? account.identity : codexLoginKey(auth), ...(astra && { effectiveModel: actualModel }) };
+      const subscription = [null, "openai"].includes(decodeCodexSelection(turn.model).modelProvider) && !apiKeyAccount;
+      const usageFailure = (failure: JsonValue, message: unknown) => {
+        const loginKey = input.account ? account.identity : codexLoginKey(auth);
+        if (subscription && isPaymentDue(String(message))) return { message: String(message).slice(0, 400), paymentDue: true, loginKey };
+        const limit = chatUsageLimit("codex", failure, usageWindows, subscription);
+        return limit && { ...limit, loginKey, ...(astra && { effectiveModel: actualModel }) };
       };
 
       const asks = new Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>();
@@ -685,18 +687,40 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         retireAppServer(child, retirementHome);
       };
 
-      const steer = async (text: string): Promise<boolean> => {
+      const unread = new Set<{ id: string; text: string; accepted: boolean; taken: (read: boolean) => void }>();
+      // an older Codex names no message it reads, not even the turn's first
+      let namesReads = false;
+      const steer = async (text: string, consumed?: (taken: boolean) => void): Promise<boolean> => {
         if (state.settled || abandoned || stopRequested || asks.size || !nativeThreadId || !nativeTurnId) return false;
-        try {
-          const result = await request("turn/steer", {
-            threadId: nativeThreadId,
-            expectedTurnId: nativeTurnId,
-            input: [{ type: "text", text: state.lastText ? `${STEER_NOTE}\n\n${text}` : text }],
-          });
-          return result?.turnId === nativeTurnId;
-        } catch {
-          return false;
+        const sent = {
+          id: newId(),
+          text: state.lastText ? `${STEER_NOTE}\n\n${text}` : text,
+          accepted: false,
+          taken: (read: boolean) => {
+            unread.delete(sent);
+            consumed?.(read);
+          },
+        };
+        unread.add(sent);
+        const accepted = await request("turn/steer", {
+          threadId: nativeThreadId,
+          expectedTurnId: nativeTurnId,
+          clientUserMessageId: sent.id,
+          input: [{ type: "text", text: sent.text }],
+        }).then((result) => result?.turnId === nativeTurnId, () => false);
+        // the read can beat the reply
+        if (!unread.has(sent)) return true;
+        if (accepted && !namesReads && showedWork) {
+          sent.taken(true);
+          return true;
         }
+        sent.accepted = accepted && !state.settled && !abandoned;
+        if (!sent.accepted) unread.delete(sent);
+        return sent.accepted;
+      };
+      // one still waiting for its reply answers its caller itself
+      const dropSteers = () => {
+        for (const sent of unread) if (sent.accepted) sent.taken(!namesReads && showedWork);
       };
 
       const settle = (ok: boolean, stopReason: string | null) => {
@@ -710,6 +734,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         for (const p of rpcPending.values()) p.reject(new Error("turn settled"));
         rpcPending.clear();
         active.delete(threadId);
+        dropSteers();
         // kept before turn.completed: the queue drain on it sends the next turn at once
         const kept = ok && stopReason === null && nativeDone && !stopRequested && !ending && !abandoned && !!nativeThreadId
           && keepWarm(server, threadId, fingerprint, nativeThreadId);
@@ -743,6 +768,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         usingPreviousAstra = true;
         abandoned = true;
+        dropSteers();
         for (const call of rpcPending.values()) call.reject(new Error("retrying on GPT-6.2 Astra"));
         rpcPending.clear();
         server.lease?.release("model fallback");
@@ -888,6 +914,12 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           case "item/started": {
             const item = p.item ?? {};
+            if (item.type === "userMessage" && p.turnId === nativeTurnId) {
+              // the first one is the turn's own prompt
+              const read = namesReads && [...unread].find((sent) => item.clientId ? sent.id === item.clientId : sent.text === item.content?.[0]?.text);
+              namesReads = true;
+              if (read) read.taken(true);
+            }
             if (item.type === "reasoning") {
               emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "reasoning_text", delta: "" });
             }
@@ -1006,7 +1038,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               settle(false, "api_credit_promo");
               break;
             }
-            const limit = t.status === "failed" && !stopRequested ? usageFailure(t.error) : null;
+            const limit = t.status === "failed" && !stopRequested ? usageFailure(t.error, t.error?.message) : null;
             if (limit && !usageLimitReported) {
               emit({ ...base(threadId, turnId), type: "runtime.error", ...limit });
               usageLimitReported = true;
@@ -1040,7 +1072,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
               } else if (!stopRequested) {
                 if (tryPreviousAstra(message)) break;
                 if (promoReported) break;
-                const limit = usageFailure(p);
+                const limit = usageFailure(p, message);
                 if (limit && !usageLimitReported) {
                   emit({ ...base(threadId, turnId), type: "runtime.error", ...limit });
                   usageLimitReported = true;
@@ -1059,7 +1091,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             rpcPending.delete(msg.id);
             msg.error ? pend.reject(Object.assign(new Error(msg.error.message ?? JSON.stringify(msg.error)), { code: msg.error.code })) : pend.resolve(msg.result);
           }
-        } else if (abandoned || ending) {
+        } else if (abandoned || ending || state.settled || stopRequested) {
           // a retired attempt's late turn/completed would settle its replacement
           return;
         } else if (msg.id !== undefined && msg.method) {
@@ -1069,7 +1101,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
       };
       const error = (e: Error) => {
-        if (abandoned) return;
+        if (abandoned || state.settled) return;
+        if (stopRequested) return settle(false, "interrupted");
         emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, config.cli, turn.cwd ?? homedir()) });
         settle(false, "spawn_error");
       };
@@ -1280,7 +1313,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         trace?.identify({ nativeTurnId: nativeTurnId ?? undefined });
         state.promptAccepted = true;
       } catch (e) {
-        if (abandoned) return;
+        if (abandoned || state.settled) return;
+        if (stopRequested) return settle(false, "interrupted");
         const failure = e instanceof Error ? e : { text: String(e) };
         const message = e instanceof Error ? e.message : String(e);
         if (tryPreviousAstra(message)) return;
@@ -1303,6 +1337,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           // This app-server never exits by itself. Retire the failed attempt
           // and silence its late handlers before the replacement launches.
           abandoned = true;
+          dropSteers();
           server.lease?.release("retry");
           retireAppServer(child, retirementHome);
           await new Promise<void>((resolve) => {
@@ -1400,6 +1435,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       provider: DRIVER_KIND,
       capabilities: {
         queueing: true,
+        steerConsumed: true,
         sessionModelSwitch: "unsupported",
         computerMcp: true,
         localComputerMcp: true,
@@ -1421,7 +1457,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         if (approvalPolicy === "never") return FREE_ACCESS;
         return approvalPolicy || turn.readOnly ? routedAccess(turn) : { edits: "own", commands: "own" };
       },
-      steer: async (threadId, text) => active.get(threadId)?.steer(text) ?? false,
+      steer: async (threadId, text, consumed) => active.get(threadId)?.steer(text, consumed) ?? false,
       interruptTurn: async (threadId) => active.get(threadId)?.stop(),
       endTurn: async (threadId, turnId) => {
         const turn = active.get(threadId);

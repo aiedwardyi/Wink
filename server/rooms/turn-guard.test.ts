@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { createGroupRoutes } from "../group-routes.ts";
+import { laneKey } from "../room-lane.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
 import { Store, type GroupRecord } from "../store.ts";
 import { askById, closeAsksDb, configureRoomAsks, createAsk, hostedTurnRefused, startAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
@@ -95,6 +96,7 @@ describe("every room runner caller on a hosted thread", () => {
       "start > runGroupMemberTurn",
       "startChatTurn > runGroupMemberTurn",
       "startGroupTurn > runGroupMemberTurn",
+      "wake > enqueueDrainedRoomTurn",
     ]);
     for (const name of RUNNERS) {
       const node = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === name)!;
@@ -127,7 +129,7 @@ describe("every room runner caller on a hosted thread", () => {
     const cfg = { profile: {} };
     const run = load("runGroupMemberTurn", { ...deps, store, cfg, hostedTurnRefused, continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(), paneWake: {}, turnStartClaims: new Map() });
     expect(await run(group.id, "other-thread", botId, ...args)).toBe(false);
-    const claimed = load("runClaimedGroupMemberTurn", { ...deps, store, cfg, hostedTurnRefused, currentTurnEpoch: () => 0 });
+    const claimed = load("runClaimedGroupMemberTurn", { ...deps, store, cfg, hostedTurnRefused, laneKey, currentTurnEpoch: () => 0 });
     expect(await claimed(group.id, "other-thread", botId, ...args.slice(0, 5), undefined, ...args.slice(5))).toBe(false);
     for (const spy of Object.values(deps)) expect(spy).not.toHaveBeenCalled();
   });

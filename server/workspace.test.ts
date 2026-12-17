@@ -161,6 +161,30 @@ describe("workspace", () => {
     });
   });
 
+  it.each([
+    ["different lines", "first\nroom", "private\nroom"],
+    ["the same line", "room\nsecond", "room\nsecond"],
+    ["whole file", "room rewrite", "room rewrite"],
+  ])("two chats save within one second on %s", (kind, stale, fresh) => {
+    writeMemoryFile(BOT, "first\nsecond");
+    const path = join(workspaceDir(BOT), "MEMORY.md");
+    const one = readMemoryFile(BOT);
+    const room = readMemoryFile(BOT);
+    const start = performance.now();
+    const first = one.text.replace("first", "private");
+    writeFileSync(path, first);
+    expect(saveMemoryFile(BOT, stale, room.revision)).toMatchObject({ conflict: true, text: first });
+    const current = readFileSync(path, "utf8");
+    const edit = kind === "different lines" ? current.replace("second", "room") : kind === "the same line" ? current.replace("private", "room") : stale;
+    writeFileSync(path, edit);
+    expect(readMemoryFile(BOT).text).toBe(fresh);
+    writeFileSync(path, first);
+    writeFileSync(path, stale);
+    expect(readMemoryFile(BOT).text).toBe(stale);
+    expect(readMemoryFile(BOT).text).not.toContain("private");
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
   it("writeMemoryFile replaces the file instead of truncating it in place", () => {
     const dir = ensureWorkspace(BOT);
     const file = join(dir, "MEMORY.md");

@@ -8,6 +8,7 @@ import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { contextWindowFor } from "./context-compaction.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { bootPaneWakes, paneNoteWaiting, paneWakeChats } from "./pane-wake.ts";
+import { createRoomLanes, laneKey } from "./room-lane.ts";
 import { SendSequencer } from "./send-idempotency.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, isSendCancelled, markSendCancelled } from "./steer-queue.ts";
@@ -68,7 +69,7 @@ function openChat(id: string, threadId: string) {
   const identity = (row: unknown) => row;
   const turn = create({
     store, task, threadId, bot: store.bot(id), turnEpochByBot: new Map(),
-    startedTurn, isSendCancelled, roomTaskThreads: () => new Set(),
+    startedTurn, isSendCancelled, roomTaskThreads: () => new Set(), laneKey, roomLanes: createRoomLanes(),
     instance: { models: { options: [] } }, instanceId: "codex", model: "test", effort: undefined, contextWindowFor, modelContextWindow: 8192,
     botAccounts: { messageModel: identity }, turnStartedByUser,
     plans, planPaneDelivery, get messagesBeforeSummary() { return store.activePath(threadId); },

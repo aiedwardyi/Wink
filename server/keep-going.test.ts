@@ -17,6 +17,7 @@ import {
   type KeepGoingSkip,
 } from "./keep-going.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
+import * as steerQueue from "./steer-queue.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 
 // 12:00 in Seoul
@@ -770,6 +771,24 @@ describe("KeepGoing server wiring", () => {
   const usage = source.slice(usageStart + "  usage: ".length, source.indexOf(",\n  livePanes:", usageStart));
   const readUsageCall = new Function("scope", `with (scope) { return (${usage})("b1"); }`);
   const readUsage = (scope: object) => readUsageCall({ accounts: { snapshot: [], defaultFor: () => undefined }, ...scope });
+  it.each(["running", "queued"])("continues a private plan with a %s group", async state => {
+    const h = harness();
+    const start = source.indexOf("// Declared before wireBot reads it");
+    const gates = source.slice(start, source.indexOf("  wakesPaused:", start));
+    const { busy, queuedSends } = new Function("scope", `with (scope) { ${gates} }); return keepGoing; }`)({
+      ...steerQueue, KeepGoing: Object, botWorking: () => state === "running", botHasActiveTurn: () => h.state.busy,
+    });
+    Object.assign(h.deps, { busy, queuedSends });
+    if (state === "queued") steerQueue.queueRoomParticipation("b1", "room", { groupId: "group" });
+    try {
+      h.keepGoing.enable("b1", "t1", h.state.packet);
+      await expect(h.keepGoing.check("b1")).resolves.toEqual({ dispatched: "Write tests" });
+      expect(h.dispatch).toHaveBeenCalledTimes(1);
+    } finally {
+      steerQueue.cancelQueuedRoomParticipations("group", "room");
+    }
+  });
+
   const routeHandler = (file: string, name: string, params: string) => {
     const routes = readFileSync(new URL(file, import.meta.url), "utf8").replace(/\r\n/g, "\n");
     const from = routes.indexOf("\n", routes.indexOf(`    ${name}: async (`)) + 1;

@@ -14,6 +14,10 @@ import { createUsageRefresh } from "./usage-refresh.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import type { ProviderSnapshot } from "./contracts.ts";
 
+async function flushed() {
+  for (let step = 0; step < 8; step += 1) await Promise.resolve();
+}
+
 const core = await import("./accounts.ts").catch(() => null);
 const runtime = await import("./account-runtime.ts").catch(() => null);
 const registries: ProviderRegistry[] = [];
@@ -85,9 +89,9 @@ describe("account removal references", () => {
     if (state === "unknown") f.request.mockResolvedValue(Response.json({ count: 0, unknown: 1, generations: {} }));
     if (state === "unreachable") f.request.mockRejectedValue(new Error("unreachable fixture"));
     const observed = f.controller.observe(f.account.id, { state: "available", authenticated: true, accountIdentity: "changed" }, f.account.generation);
-    if (state === "pane") await observed;
+    if (state !== "unreachable") await observed;
     else await expect(observed).rejects.toThrow("Terminal host is unreachable");
-    expect(f.accounts.get(f.account.id)).toEqual({ ...f.account, state: state === "pane" ? "stopped" : "ready" });
+    expect(f.accounts.get(f.account.id)).toEqual({ ...f.account, state: state === "unreachable" ? "ready" : "stopped" });
     expect(f.registry.accountBlocked(f.account.id)).toBe(true);
     expect(f.providers.started("worker", f.account.id)).toBeNull();
     expect(f.invalidate).not.toHaveBeenCalled();
@@ -101,7 +105,7 @@ describe("account removal references", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     vi.spyOn(console, "error").mockImplementation(() => {});
     f.statuses.set(f.account.id, { state: "available", authenticated, ...(authenticated ? { accountIdentity: "changed" } : {}) });
-    if (state === "unknown") f.request.mockResolvedValue(Response.json({ count: 0, unknown: 1, generations: {} }));
+    if (state === "unknown") f.request.mockImplementation(async () => Response.json({}));
     else f.request.mockRejectedValue(new Error("unreachable fixture"));
     const retry = vi.spyOn(f.registry, "retryAccount");
     await expect(f.controller.restore()).resolves.toBeUndefined();
@@ -129,7 +133,7 @@ describe("account removal references", () => {
     if (state === "pane") f.request.mockResolvedValue(Response.json({ count: 1, unknown: 0, generations: { "0": 1 } }));
     if (state === "unknown") f.request.mockResolvedValue(Response.json({ count: 0, unknown: 1, generations: {} }));
     if (state === "unreachable") f.request.mockRejectedValue(new Error("unreachable fixture"));
-    await expect(f.controller.signIn("codex", false, "pc:")).rejects.toThrow(state === "pane" ? "active work" : "Terminal host is unreachable");
+    await expect(f.controller.signIn("codex", false, "pc:")).rejects.toMatchObject({ code: state === "unreachable" ? "host-unknown" : "helper-open" });
     expect(start).not.toHaveBeenCalled();
     expect(f.registry.accountBlocked("codex")).toBe(false);
   });
@@ -176,7 +180,7 @@ describe("account removal references", () => {
     if (state === "pane") f.request.mockResolvedValue(Response.json({ count: 1, unknown: 0, generations: { [f.account.generation]: 1 } }));
     if (state === "unknown") f.request.mockResolvedValue(Response.json({ count: 0, unknown: 1, generations: {} }));
     if (state === "unreachable") f.request.mockRejectedValue(new Error("unreachable fixture"));
-    await expect(f.controller.signIn(f.account.id, false, "pc:")).rejects.toThrow(state === "pane" ? "active work" : "Terminal host is unreachable");
+    await expect(f.controller.signIn(f.account.id, false, "pc:")).rejects.toMatchObject({ code: state === "unreachable" ? "host-unknown" : "helper-open" });
     expect(start).not.toHaveBeenCalled();
     expect(f.accounts.get(f.account.id)).toEqual(f.account);
     expect(f.registry.accountBlocked(f.account.id)).toBe(false);
@@ -185,6 +189,7 @@ describe("account removal references", () => {
 
   it.each([
     ["login-busy", "Another sign-in for this engine is still running"],
+    ["helper-open", "Finish this account's active work before signing in"],
     ["account-busy", "Finish this account's active work before signing in"],
     ["host-unknown", "Terminal host is unreachable"],
   ])("sends %s to the client when a sign-in is refused", async (code, message) => {
@@ -192,8 +197,9 @@ describe("account removal references", () => {
     const { createAccountRoutes } = await import("./account-routes.ts");
     const { LoginBusyError } = await import("./engine-login.ts");
     vi.spyOn(f.registry, "startSignIn").mockRejectedValue(new LoginBusyError());
-    if (code === "account-busy") f.request.mockResolvedValue(Response.json({ count: 1, unknown: 0, generations: { [f.account.generation]: 1 } }));
-    if (code === "host-unknown") f.request.mockResolvedValue(Response.json({ count: 0, unknown: 1, generations: {} }));
+    if (code === "account-busy") f.controller.holdStarting(f.account.id, f.account.generation);
+    if (code === "helper-open") f.request.mockResolvedValue(Response.json({ count: 1, unknown: 0, generations: { [f.account.generation]: 1 } }));
+    if (code === "host-unknown") f.request.mockRejectedValue(new Error("offline"));
     let status = 0;
     let raw = "";
     const req = Object.assign(Readable.from(["{}"]), { headers: { "content-type": "application/json" } }) as unknown as IncomingMessage;
@@ -216,34 +222,98 @@ describe("account removal references", () => {
     if (reference === "turn") f.providers.settled("detached-thread");
   });
 
-  it.each(["starting", "turn", "check", "models", "helpers", "sign-in", "engine", "usage", "session", "background", "pane"] as const)("names a %s holder in the log when it refuses sign-out", async (holder) => {
+  it.each(["starting", "turn", "helpers", "sign-in", "engine", "session", "background", "pane"] as const)("names a %s holder in the log when it refuses sign-out", async (holder) => {
     const f = await fixture();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const live = f.registry.get(f.account.id)!;
-    const work = f.registry as unknown as { modelRefreshInFlight: Map<string, Promise<void>>; helperWork: Map<string, number> };
+    const work = f.registry as unknown as { helperWork: Map<string, number> };
     const thread = f.store.bot(f.bot.id)!.tasks![0]!.threadId;
     if (holder === "starting") f.controller.holdStarting?.(f.account.id, f.account.generation);
     if (holder === "turn") f.providers.started("detached-thread", f.account.id);
-    if (holder === "check") {
-      live.snapshot = () => new Promise(() => {});
-      void f.registry.retryAccount(f.account.id);
-    }
-    if (holder === "models") work.modelRefreshInFlight.set(f.account.id, new Promise(() => {}));
     if (holder === "helpers") work.helperWork.set(f.account.id, 2);
     if (holder === "sign-in") vi.spyOn(f.registry.logins, "state").mockReturnValue("pending");
     if (holder === "engine") live.accountBusy = () => true;
-    if (holder === "usage") vi.spyOn(f.usage, "busy").mockReturnValue(true);
     if (holder === "session") live.adapter.hasSession = (threadId) => threadId === thread;
     if (holder === "background") live.adapter.hasBackgroundWork = (threadId) => threadId === thread;
     if (holder === "pane") f.request.mockResolvedValue(Response.json({ count: 2, unknown: 0, generations: { [f.account.generation]: 2 } }));
-    await expect(f.controller.remove(f.account.id)).rejects.toThrow("This account is still used by a bot, pending choice, turn or pane");
-    const named = { starting: "starting turn", turn: "provider reload hold", check: "sign-in check", models: "model refresh", helpers: "2 helper calls", "sign-in": "pending sign-in",
-      engine: "engine turn or helper", usage: "usage read", session: `task ${thread} session`, background: `task ${thread} background work`, pane: "2 live panes" }[holder];
+    await expect(f.controller.remove(f.account.id)).rejects.toMatchObject({
+      message: "This account is still used by a bot, pending choice, turn or pane",
+      code: holder === "pane" ? "helper-open" : "still-working",
+    });
+    const named = { starting: "starting turn", turn: "provider reload hold", helpers: "2 helper calls", "sign-in": "pending sign-in",
+      engine: "engine turn or helper", session: `task ${thread} session`, background: `task ${thread} background work`, pane: "2 live panes" }[holder];
     expect(warn).toHaveBeenCalledWith(`accounts: sign-out of ${f.account.id} refused, held by ${named}`);
     expect(f.logout).not.toHaveBeenCalled();
     if (holder === "turn") f.providers.settled("detached-thread");
-    work.modelRefreshInFlight.delete(f.account.id);
     work.helperWork.delete(f.account.id);
+  });
+
+  it.each(["check", "models", "usage"] as const)("waits for a running %s and then signs out", async (job) => {
+    const f = await fixture();
+    const live = f.registry.get(f.account.id)!;
+    const work = f.registry as unknown as { modelRefreshInFlight: Map<string, Promise<void>> };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    if (job === "check") {
+      live.snapshot = () => gate.then(() => ({ state: "available", authenticated: true, accountIdentity: f.account.identity }));
+      void f.registry.describe({ refresh: true });
+    }
+    if (job === "models") {
+      const tracked = gate.finally(() => { if (work.modelRefreshInFlight.get(f.account.id) === tracked) work.modelRefreshInFlight.delete(f.account.id); });
+      work.modelRefreshInFlight.set(f.account.id, tracked);
+    }
+    if (job === "usage") {
+      vi.spyOn(f.usage, "busy").mockReturnValue(true);
+      vi.spyOn(f.usage, "pending").mockReturnValue(gate);
+    }
+    const press = f.controller.remove(f.account.id);
+    void press.catch(() => {});
+    await flushed();
+    expect(f.registry.accountBlocked(f.account.id), "the press has the account before the short job ends").toBe(true);
+    expect(f.logout).not.toHaveBeenCalled();
+    release();
+    await press;
+    expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id, undefined);
+    work.modelRefreshInFlight.delete(f.account.id);
+  });
+
+  it("presses twice and each wait ends on the open helper, not on the sign-in check", async () => {
+    const f = await fixture();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const live = f.registry.get(f.account.id)!;
+    let release!: (snapshot: ProviderSnapshot) => void;
+    let snapshots = 0;
+    live.snapshot = () => {
+      snapshots += 1;
+      return new Promise((resolve) => { release = resolve; });
+    };
+    f.request.mockImplementation(async () => Response.json({ count: 1, unknown: 0, generations: { [f.account.generation]: 1 } }));
+    const answer = { state: "available" as const, authenticated: true, accountIdentity: f.account.identity };
+    void f.registry.describe({ refresh: true });
+    const first = f.controller.remove(f.account.id);
+    void first.catch(() => {});
+    await flushed();
+    expect(f.registry.accountBlocked(f.account.id)).toBe(true);
+    expect(f.logout).not.toHaveBeenCalled();
+    const during = snapshots;
+    void f.registry.describe({ refresh: true });
+    await flushed();
+    expect(snapshots).toBe(during);
+    release(answer);
+    await expect(first).rejects.toMatchObject({ code: "helper-open" });
+    expect(warn.mock.calls.map((call) => String(call[0])).join("\n")).toContain("live pane");
+    expect(warn.mock.calls.map((call) => String(call[0])).join("\n")).not.toContain("sign-in check");
+    expect(f.logout).not.toHaveBeenCalled();
+    expect(f.registry.accountBlocked(f.account.id)).toBe(false);
+    void f.registry.describe({ refresh: true });
+    const second = f.controller.remove(f.account.id);
+    void second.catch(() => {});
+    await flushed();
+    expect(f.logout).not.toHaveBeenCalled();
+    expect(snapshots).toBe(during + 1);
+    release(answer);
+    await expect(second).rejects.toMatchObject({ code: "helper-open" });
+    expect(f.logout).not.toHaveBeenCalled();
   });
 
   it.each(["shell", "other account"])("allows sign-out with an unrelated %s pane", async () => {
@@ -253,7 +323,14 @@ describe("account removal references", () => {
       : Response.json({ counts: { [f.bot.id]: 1 } }));
     await f.controller.remove(f.account.id);
     expect(f.logout).toHaveBeenCalledExactlyOnceWith(f.account.id, undefined);
-    expect(String(f.request.mock.calls[0][0])).toContain(`accountId=${f.account.id}`);
+    expect(String(f.request.mock.calls[0][0])).toContain(`accountId=${f.account.id}&engine=codex`);
+  });
+
+  it("names an unnamed helper when refusing sign-out of an added account", async () => {
+    const f = await fixture();
+    f.request.mockResolvedValue(Response.json({ count: 0, unknown: 1, generations: {} }));
+    await expect(f.controller.remove(f.account.id)).rejects.toMatchObject({ code: "helper-open" });
+    expect(f.logout).not.toHaveBeenCalled();
   });
 
   it("refuses logout when the pane bridge cannot prove there are no panes", async () => {

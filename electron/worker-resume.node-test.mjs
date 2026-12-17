@@ -311,6 +311,9 @@ test("a successful replacement keeps its claim", (t) => {
   assert.equal(f.runs.claim(row.id), false);
 });
 
+// Opening a pane first files it under a chat; the launch is the second call.
+const filed = (launch, filings = []) => (input) => input.mode === "pane" ? (filings.push(input), { kind: "pane" }) : launch(input);
+
 for (const failure of ["launch", "start", "hold"]) {
   test(`${failure} releases a claimed recovery durably before retry`, async (t) => {
     const row = record();
@@ -319,13 +322,13 @@ for (const failure of ["launch", "start", "hold"]) {
     let launches = 0;
     const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT,
       paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => 8 * 1024 ** 3,
-      workerLaunch: async () => {
+      workerLaunch: filed(async () => {
         launches++;
         assert.ok(JSON.parse(fs.readFileSync(f.file, "utf8"))[0].recovery?.claimedAt);
         if (failure === "launch") throw new Error("launch failed");
         if (failure === "hold") return { kind: "hold", hold: "usage low" };
         return { kind: "managed", executable: "codex", args: [], environment: {}, account: { id: "codex", generation: 0 } };
-      },
+      }),
       loadPty: () => ({ spawn() { throw new Error("start failed"); } }),
     });
     t.after(() => host.dispose());
@@ -367,11 +370,11 @@ test("zero-account recovery claims its run and resumes it in the same unrouted p
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT, workerAccountsEnabled: false,
     paneRuns: f.runs, platform: "win32", env: { PATH: "C:/fixture/bin", CLAUDE_CONFIG_DIR: "C:/fixture/claude" }, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh", binDir: "C:/bin" }),
-    workerLaunch: async (input) => {
+    workerLaunch: filed(async (input) => {
       inputs.push(input);
       return { kind: "unrouted", executable: "claude", args: ["--model", "fixture", "-r", row.session.nativeId, NUDGE], workerSettings: true, account: { id: "claude", generation: 0 },
         session: { engine: "claude", nativeId: row.session.nativeId, launchGeneration: randomUUID(), template: row.session.template } };
-    },
+    }),
     loadPty: () => ({ spawn(_shell, args, options) {
       const child = { args, options, writes: [], onData(fn) { this.data = fn; }, onExit(fn) { this.exit = fn; }, write(text) { this.writes.push(text); }, resize() {}, kill() {} };
       children.push(child);
@@ -400,15 +403,16 @@ test("managed recovery preserves teacher and binds a new pane, generation and fr
   const row = record("claude");
   const f = fixture(t, [row]);
   const children = [];
+  const filings = [];
   const owner = { id: 1, isDestroyed: () => false, send() {} };
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT,
     paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh" }),
-    workerLaunch: async (input) => {
+    workerLaunch: filed(async (input) => {
       assert.equal(input.resume.nativeId, row.session.nativeId);
       return { kind: "managed", executable: "claude", args: ["-r", row.session.nativeId, NUDGE], environment: {}, account: { id: "claude", generation: 0 },
         session: { engine: "claude", nativeId: row.session.nativeId, launchGeneration: randomUUID(), template: row.session.template } };
-    },
+    }, filings),
     loadPty: () => ({ spawn(_shell, _args, options) {
       const child = { options, onData(fn) { this.data = fn; }, onExit(fn) { this.exit = fn; }, write() {}, resize() {}, kill() {} };
       children.push(child);
@@ -418,6 +422,7 @@ test("managed recovery preserves teacher and binds a new pane, generation and fr
   t.after(() => host.dispose());
   const pane = await host.openForBot(row.botId, { label: row.label, cwd: ROOT, command: "claude" }, row);
   assert.notEqual(pane.sessionId, row.id);
+  assert.deepEqual(filings.map((pane) => [pane.paneId, pane.recoveredFrom]), [[pane.sessionId, row.id]]);
   assert.equal(children[0].options.env.ORBIT_TEACHER, "teacher");
   assert.equal(host.workerResumeStatus(pane.sessionId), "pending");
   const env = children[0].options.env;
@@ -438,11 +443,11 @@ test("a recovered BLOCKED worker launches with its question", async (t) => {
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT,
     paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh" }),
-    workerLaunch: async (input) => {
+    workerLaunch: filed(async (input) => {
       inputs.push(input);
       return { kind: "managed", executable: "claude", args: ["-r", row.session.nativeId, NUDGE], environment: {}, account: { id: "claude", generation: 0 },
         session: { engine: "claude", nativeId: row.session.nativeId, launchGeneration: randomUUID(), template: row.session.template } };
-    },
+    }),
     loadPty: () => ({ spawn() { return { onData() {}, onExit() {}, write() {}, resize() {}, kill() {} }; } }),
   });
   t.after(() => host.dispose());
@@ -459,8 +464,8 @@ function gatedRecovery(t, count, freeMemory) {
   const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT, now: () => g.clock,
     paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => freeMemory(g), setPriority() {},
     mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh" }),
-    workerLaunch: async (input) => ({ kind: "managed", executable: "claude", args: ["-r", input.resume.nativeId, NUDGE], environment: {}, account: { id: "claude", generation: 0 },
-      session: { engine: "claude", nativeId: input.resume.nativeId, launchGeneration: randomUUID(), template: input.resume.template } }),
+    workerLaunch: filed(async (input) => ({ kind: "managed", executable: "claude", args: ["-r", input.resume.nativeId, NUDGE], environment: {}, account: { id: "claude", generation: 0 },
+      session: { engine: "claude", nativeId: input.resume.nativeId, launchGeneration: randomUUID(), template: input.resume.template } })),
     loadPty: () => ({ spawn() {
       const child = { onData(fn) { this.data = fn; }, onExit(fn) { this.exit = fn; }, write() {}, resize() {}, kill() {} };
       g.children.push(child);

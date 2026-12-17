@@ -7,6 +7,8 @@ import { request } from "node:https";
 import type { Readable } from "node:stream";
 import { z } from "zod";
 
+import { groupPlanSchema, type GroupPlan } from "../../shared/group-steps.ts";
+import { groupPlans, sharedPlan } from "../group-steps.ts";
 import { handsOff } from "../../shared/bot-chain.ts";
 import { PORTRAIT_BYTES } from "../../shared/room-portrait.ts";
 import { hostFor, LABEL_RE, labelFromHost, ROOM_CODE_RE } from "../../shared/relay-protocol.ts";
@@ -125,6 +127,7 @@ const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("stop") }),
   z.object({ kind: z.literal("ended") }),
   // whose ask and the step are fixed words; anything else drops, so no tool name or path ever shows
+  z.object({ kind: z.literal("steps"), plan: groupPlanSchema.optional() }),
   z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number(), askId: id.optional().catch(undefined), asker: z.string().regex(/^(?:host|person:[\w-]{1,64})$/).optional().catch(undefined), step: z.enum(TOOL_STEPS).optional().catch(undefined) })).max(200), online: z.array(id).max(1_000), waiting: z.array(id).max(200).optional() }),
 ]);
 
@@ -145,6 +148,7 @@ export interface JoinedView {
   works: string[];
   /** This PC's own bots the room still lists, by the host's id. */
   myBots: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: string }>;
+  plans?: GroupPlan[];
   /** Other bots answering now, on the host's PC or a teammate's; only while live. */
   working: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>;
   /** People with the room open now; empty from a host that does not say. */
@@ -220,6 +224,7 @@ interface Sync {
   reacts: boolean;
   /** Set per live stream when a deleted file's copy stays, so the count holds and the next stream sends it again. */
   undropped: boolean;
+  plans?: GroupPlan[];
   /** The host's last status frame on this stream. */
   status?: { working: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>; online: string[]; waiting?: string[] };
   statusConfirmed?: { stream: ClientRequest; working: string };
@@ -273,7 +278,7 @@ export class GuestClient {
     const notice = room.state?.notice && joinedEntry(roomId, room.state.notice.entryId);
     const count = Math.trunc(limit) || VIEW_ENTRIES;
     const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? Math.max(1, count) : VIEW_ENTRIES);
-    return { ...this.view(room), entries, hasMore: (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
+    return { ...this.view(room), plans: this.syncs.get(roomId)?.plans, entries, hasMore: (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
   }
 
   /** Local rows first; else the host's page before `before`. False when nothing older can be had. */
@@ -788,6 +793,7 @@ export class GuestClient {
   private setLink(roomId: string, sync: Sync, link: JoinedLink): void {
     if (sync.stopped || sync.link === link) return;
     sync.link = link;
+    sync.plans = undefined;
     sync.status = undefined;
     sync.statusQueued = undefined;
     // The host clears working bots on stream open. A late POST can overwrite that reset,
@@ -795,6 +801,19 @@ export class GuestClient {
     if (link !== "live" && sync.statusConfirmed?.working !== "?") sync.statusConfirmed = undefined;
     if (link === "live") this.botsWorking(roomId);
     this.changed(roomId);
+  }
+
+  // Only a host that sent the opening steps frame can accept these posts.
+  sendPlans(roomId: string, changedId?: string): void {
+    const sync = this.syncs.get(roomId);
+    if (!sync?.plans || sync.link !== "live") return;
+    const creds = joinedKey(roomId);
+    if (!creds) return;
+    for (const { id, threadId } of myRoomBots(roomId)) {
+      if (!threadId || (changedId && changedId !== id)) continue;
+      const plan = groupPlans(threadId).find(p => p.botId === id);
+      if (plan) void this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/steps`, creds.key, JSON.stringify(sharedPlan(plan))).catch(() => {});
+    }
   }
 
   /** Tells the host which of this PC's bots answer now, so everyone in the room sees it. */
@@ -976,6 +995,15 @@ export class GuestClient {
       this.deps.onStop?.(roomId);
     } else if (parsed.kind === "ended") {
       this.end(roomId, key);
+    } else if (parsed.kind === "steps") {
+      const plan = parsed.plan;
+      if (!plan) {
+        sync.plans = [];
+        this.sendPlans(roomId);
+      } else {
+        sync.plans = [...(sync.plans ?? []).filter(p => p.botId !== plan.botId), sharedPlan(plan)];
+      }
+      this.changed(roomId);
     } else if (parsed.kind === "status") {
       sync.status = { working: parsed.working, online: parsed.online, ...(parsed.waiting ? { waiting: parsed.waiting } : {}) };
       this.changed(roomId);

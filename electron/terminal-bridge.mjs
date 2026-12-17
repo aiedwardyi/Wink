@@ -240,12 +240,13 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (!grantMatches(req.headers.authorization, terminalPaneCountsGrant(token))) return json(res, 401, { error: "Unauthorized" });
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
         const accountId = parsed.searchParams.get("accountId") ?? "";
-        if (!/^[\w.-]{1,128}$/.test(accountId)) return json(res, 400, { error: "Invalid account" });
+        const engine = parsed.searchParams.get("engine") ?? accountId;
+        if (!/^[\w.-]{1,128}$/.test(accountId) || !/^[\w.-]{1,128}$/.test(engine)) return json(res, 400, { error: "Invalid account" });
         try {
-          return json(res, 200, (await host.livePanesForAccount?.(accountId)) ?? { count: 0, unknown: 1, generations: {} });
-        } catch {
-          return json(res, 503, { count: 0, unknown: 1, generations: {} });
-        }
+          const panes = await host.livePanesForAccount?.(accountId, engine);
+          if (panes) return json(res, 200, panes);
+        } catch {}
+        return json(res, 503, { count: 0, unknown: 1, generations: {} });
       }
       if (parsed.pathname === "/v1/storage" || parsed.pathname === "/v1/storage/clean") {
         if (!grantMatches(req.headers.authorization, storageGrant(token))) return json(res, 401, { error: "Unauthorized" });
@@ -261,8 +262,11 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (!grantMatches(req.headers.authorization, terminalPaneCountsGrant(token))) return json(res, 401, { error: "Unauthorized" });
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
         try {
-          const labels = host.paneLabels ? host.paneLabels() : {};
-          return json(res, 200, paneCountBody(labels));
+          const sessions = {};
+          const labels = host.paneLabels ? host.paneLabels(sessions) : {};
+          const body = paneCountBody(labels);
+          if (!Object.keys(labels).length || Object.keys(sessions).length) body.sessions = sessions;
+          return json(res, 200, body);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           return json(res, 500, { error: message });
@@ -328,7 +332,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         }
         if (req.method === "POST" && match[2] === "close") {
           const input = await readJson(req);
-          const result = await host.closeForBot(botId, input?.sessionId, input?.keep === true);
+          const result = await host.closeForBot(botId, input?.sessionId, input?.keep === true, input?.caller);
           return json(res, 200, result?.alreadyClosed === true ? { closed: true, alreadyClosed: true } : { closed: true });
         }
         if (req.method === "POST" && match[2] === "attention") {

@@ -753,6 +753,14 @@ const playTurn = (prompt: JsonValue, held = false) => {
   steered = [];
   const holdMatch = !held && process.env.FAKE_CLAUDE_HOLD_DIR ? [...promptText(prompt).matchAll(/\bhold:([\w-]+)/g)].at(-1) : undefined;
   const hold = holdMatch?.[1];
+  if (hold && process.env.FAKE_CLAUDE_HELPERS && /^helper-/.test(hold)) {
+    const terminal = JSON.parse(readFileSync(argAfter("--mcp-config")!, "utf8")).mcpServers.terminal;
+    Object.assign(process.env, terminal.env);
+    void import("../drivers/terminal-proxy.ts").then(async ({ callTool }) => {
+      const result = await callTool("terminal_spawn", fetch, {}, { label: hold, command: "fixture-helper" });
+      writeFileSync(join(process.env.FAKE_CLAUDE_HELPERS!, hold + ".result"), JSON.stringify(result));
+    });
+  }
   if (hold) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
     const heldTool = process.env.FAKE_CLAUDE_HOLD_TOOL === "1";

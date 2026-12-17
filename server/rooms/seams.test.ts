@@ -4,6 +4,7 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
+import { groupPlans } from "../group-steps.ts";
 import { Store, type GroupRecord } from "../store.ts";
 import { closeRoomsDb } from "./db.ts";
 import { hostedRoomView, isHostedThread, linkedFilesClosed } from "./guards.ts";
@@ -163,7 +164,7 @@ describe("hosted thread seams", () => {
 
   it("reports a restored room's missing data on the group", () => {
     const state = load("publicGroupState", {
-      store, roomReplies: { snapshot: () => [], active: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
+      store, groupPlans, roomReplies: { snapshot: () => [], active: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
       roomAskDeps: () => ({ hostName: () => "Edward" }),
     });
     expect(state(hosted).room).toEqual({ missing: true });

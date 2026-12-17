@@ -1,11 +1,13 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
-import { MessagesSquare } from "lucide-react";
+import { FileText, MessagesSquare } from "lucide-react";
 import { updateActivity } from "@/lib/activity-pages";
 import { cn } from "@/lib/cn";
 import { groupJobs, type GroupJob, type GroupJobsInput, type GroupJobsSource, type JobLine, type JobPage } from "@/lib/group-jobs";
 import { localeTag, useI18n, type Translate } from "@/lib/i18n";
 import { formatTime } from "@/state/store";
-import { RoomBotAvatar } from "./Avatar";
+import { firstSentence, groupTasks, type TaskRow } from "@/lib/group-tasks";
+import "./MemoryMap.css";
+import { InitialsAvatar, RoomBotAvatar } from "./Avatar";
 import { dayLabel } from "./DaySeparator";
 
 const PAGE = 60;
@@ -80,9 +82,75 @@ function extend(page: JobPage, older: JobPage): JobPage {
   return { ...page, lines: [...older.lines.filter(line => !seen.has(line.id)), ...page.lines], older: older.older };
 }
 
-export function GroupActivity({ source, maximized, onClose }: { source: GroupJobsSource; maximized: boolean; onClose: () => void }) {
+type Props = { source: GroupJobsSource; maximized: boolean; onClose: () => void };
+
+export function GroupActivity(props: Props) {
   const { t, locale } = useI18n();
+  const { source, maximized, onClose } = props;
   const input = useMemo(() => source.read(), [source.read]);
+  const tasks = useMemo(() => groupTasks(input, t), [input, t]);
+  const [selected, select] = useState("");
+  if (!tasks) return <Replies {...props} input={input} />;
+  const { goal, total, done } = tasks;
+  const now = Date.now();
+  function renderRow(row: TaskRow, live: boolean) {
+    const { owner, waiting, target } = row;
+    const minutes = row.since && Math.floor((now - row.since) / 60_000);
+    const when = row.doneAt ? formatTime(row.doneAt, localeTag(locale)) : !row.since ? row.when :
+      minutes && minutes > 0 ? t("groupJobs.minutes", { count: minutes }) : t("groupJobs.new");
+    const Tag = target ? "button" : "div";
+    return (
+      <li key={row.id}>
+        <Tag data-activity-row={row.id} data-target={target} title={row.text}
+          {...(target ? { type: "button" as const, "aria-current": selected === row.id || undefined,
+            onClick: () => { select(row.id); source.onJump(target); onClose(); } } : {})}
+          className={cn("flex w-full items-center gap-3 px-4 py-2.5 text-left", target && "hover:bg-raised/50", waiting && "relative rounded-lg needs-you-glow")}>
+          <span aria-hidden className="flex size-8 shrink-0 items-center justify-center">
+            {owner.bot ? <RoomBotAvatar bot={owner.bot} size={32} state="happy" animated={false} orbitRing={live} />
+              : <InitialsAvatar initials={owner.name.slice(0, 1)} />}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex items-baseline gap-1 text-[14px] leading-5">
+              <strong className="line-clamp-2 min-w-0 break-words font-semibold">{firstSentence(row.title ?? row.text)}</strong>
+              <span className={cn("ml-auto shrink-0 pl-1 text-[12px] tabular-nums text-ink-secondary", waiting && "font-medium text-accent-text")}>
+                {waiting ? t("groupJobs.needsYou") : when}
+              </span>
+            </span>
+            <span className="flex items-center gap-2 text-[13px] leading-5 text-ink-secondary">
+              <span className="truncate">{owner.name}{row.detail && <> &nbsp;·&nbsp; {row.detail}</>}</span>
+              {waiting && <span className="ml-auto shrink-0 text-[12px] tabular-nums">{when}</span>}
+              {row.file && <span className="inline-flex min-w-0 items-center gap-1 rounded-md bg-raised px-1.5 text-[12px] text-accent-text">
+                <FileText className="shrink-0" size={13} aria-hidden /><span className="truncate">{row.file}</span>
+              </span>}
+            </span>
+          </span>
+        </Tag>
+      </li>
+    );
+  }
+  return (
+    <div className="verify-watch-frame show-workers" data-maximized={maximized || undefined}>
+      <div className="group-activity" role="tabpanel" aria-label={t("show.activity")} data-activity-list onKeyDown={walk}>
+        <div className="px-4 pt-4 pb-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <h2 title={goal} className="truncate text-[16px] leading-6 font-semibold tracking-[-0.01em]">{goal}</h2>
+            <span className="shrink-0 text-[13px] font-medium text-accent-text">{t("groupJobs.progress", { done: done.length, total })}</span>
+          </div>
+          <div className="mm-steps" aria-hidden>{Array.from({ length: total }, (_, i) => <i key={i} data-done={i < done.length || undefined} />)}</div>
+        </div>
+        {(["current", "next", "done"] as const).map(key => tasks[key].length ? (
+          <section key={key} aria-label={t(`groupJobs.${key}`)}>
+            <h3>{t(`groupJobs.${key}`)}</h3>
+            <ul>{tasks[key].map(row => renderRow(row, key === "current"))}</ul>
+          </section>
+        ) : null)}
+      </div>
+    </div>
+  );
+}
+
+function Replies({ input, source, maximized, onClose }: Props & { input: GroupJobsInput }) {
+  const { t, locale } = useI18n();
   const [held, setHeld] = useState<{ input: GroupJobsInput; page: JobPage; limit: number; failed?: boolean }>({ input, page: input, limit: PAGE });
   const { page, limit, failed } = held;
   const { rows, more: remaining } = useMemo(() => activityRows(held.input, page.lines, limit, t), [held.input, page.lines, limit, t]);

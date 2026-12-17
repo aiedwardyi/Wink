@@ -1,14 +1,17 @@
 // A bot busy in its 1:1 answers a room @ on a second lane. Each held turn
 // names hold:<name> and answers once the test writes that file.
+import { createHash } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { listedRuns, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
 import { voteInstruction } from "./rooms/verdict.ts";
 import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
+import { GROUP_BUSY_LINE } from "./room-lane.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
@@ -22,7 +25,9 @@ let home: string;
 let holds: string;
 let prompts: string;
 let dump: string;
+let firstBot: Awaited<ReturnType<typeof newBot>>;
 let stderr = "";
+let terminal: { access: { url: string; token: string }; restart(id: string): Promise<void>; report(id: string, text: string): Promise<void>; close(): Promise<void> };
 
 const api = async (method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> => {
   const res = await fetch(`${BASE}${path}`, { method, headers: body ? { "content-type": "application/json" } : undefined, body: body ? JSON.stringify(body) : undefined });
@@ -38,9 +43,9 @@ const sent = (marker: string): Array<{ pid: number; systemPrompt: string; text: 
   : [];
 const poll = (fn: () => unknown, timeout = 15_000) => expect.poll(fn, { timeout, interval: 100 });
 
-const newBot = async (instanceId: string, name: string) => {
+const newBot = async (instanceId: string, name: string, model = "claude-fake") => {
   const bot = (await api("POST", "/api/bots")).body.bot;
-  expect((await api("PATCH", `/api/bots/${bot.id}`, { name, modelSelection: { instanceId, model: "claude-fake" } })).status).toBe(200);
+  expect((await api("PATCH", `/api/bots/${bot.id}`, { name, modelSelection: { instanceId, model } })).status).toBe(200);
   return bot as { id: string; threadId: string };
 };
 const newRoom = async (name: string, memberIds: string[], hosted = false) => {
@@ -66,6 +71,8 @@ const settled = async (botId: string, groupId?: string) => {
 
 beforeAll(async () => {
   home = createFixtureHome("omb-room-lane-");
+  const fixtureHost = "./testing/chat-terminal.mjs";
+  terminal = await (await import(fixtureHost)).chatTerminal(home, BASE);
   holds = join(home, "holds");
   prompts = join(home, "prompts.ndjson");
   dump = join(home, "dump.json");
@@ -84,8 +91,27 @@ beforeAll(async () => {
     environment: { FAKE_CLAUDE_HOLD_DIR: holds, FAKE_CLAUDE_PROMPT_LOG: prompts, ...environment },
     config: { cli: `"${process.execPath}" "${FAKE_CLAUDE}"`, permissionMode: "bypassPermissions" },
   });
+  const questions = join(home, "questions.json");
+  writeFileSync(questions, JSON.stringify({ trigger: "choose a layout", questions: [{ id: "layout", question: "Which layout?", options: [{ label: "Columns" }] }] }));
+  writeFileSync(join(home, "plan.json"), JSON.stringify({ primary: { usedPercent: 0 } }));
+  const engine = (driver: string, file: string, env: Record<string, string>) => ({
+    driver, environment: { FAKE_TURN_LOG: join(home, "turns.log"), ...env },
+    config: { cli: `"${process.execPath}" "${join(SERVER_DIR, "testing", file)}"`, fullAuto: true },
+  });
   writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({
     instances: {
+      soloCodex: engine("codex", "fake-codex-app-server.ts", { FAKE_CODEX_MODE: "bench-quiet" }),
+      soloGrok: engine("grokAgent", "fake-acp-cli.ts", {}),
+      soloGemini: engine("antigravityAgent", "fake-agy-cli.ts", {}),
+      soloMuse: engine("museAgent", "fake-msp-cli.ts", { META_API_KEY: "fixture-meta-key" }),
+      approve: engine("codex", "fake-codex-app-server.ts", { FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_APPROVAL: "review this edit" }),
+      question: engine("codex", "fake-codex-app-server.ts", { FAKE_CODEX_MODE: "bench-quiet", FAKE_CODEX_QUESTION_FILE: questions }),
+      limited: engine("codex", "fake-codex-app-server.ts", { FAKE_CODEX_MODE: "accepted", FAKE_CODEX_PLAN: join(home, "plan.json") }),
+      codex: engine("codex", "fake-codex-app-server.ts", { FAKE_CODEX_MODE: "accepted", FAKE_CODEX_TURN_LOG: join(home, "turns.log") }),
+      grok: engine("grokAgent", "fake-acp-cli.ts", { FAKE_ACP_MODE: "hang" }),
+      gemini: engine("antigravityAgent", "fake-agy-cli.ts", { FAKE_AGY_HOLD_FILE: join(holds, "gemini") }),
+      muse: engine("museAgent", "fake-msp-cli.ts", { FAKE_MSP_MODE: "hang", META_API_KEY: "fixture-meta-key" }),
+      helpers: instance({ FAKE_CLAUDE_HELPERS: holds }),
       claude: instance({ FAKE_CLAUDE_DUMP: dump }),
       train: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("train", "**Train**\nIt arrives early.") }),
       bus: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("bus", "**Bus**\nIt costs less.") }),
@@ -96,7 +122,12 @@ beforeAll(async () => {
       toLead: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture("to-lead", "@Lead back to you") }),
     },
   }));
-  child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
+  await boot();
+  firstBot = await newBot("claude", "Ann");
+}, 40_000);
+
+async function boot() {
+  child = spawn(process.execPath, ["--import", new URL("./testing/single-turn-hook.ts", import.meta.url).href, join(SERVER_DIR, "index.ts")], {
     cwd: ROOT,
     env: {
       ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"].flatMap((key) => (process.env[key] ? [[key, process.env[key]]] : []))),
@@ -105,9 +136,10 @@ beforeAll(async () => {
       APPDATA: join(home, "AppData", "Roaming"),
       LOCALAPPDATA: join(home, "AppData", "Local"),
       OMB_PORT: String(PORT),
-      // a terminal bridge, so a room turn has hands the lane must leave behind
-      OMB_TERMINAL_URL: "http://127.0.0.1:9",
-      OMB_TERMINAL_TOKEN: "room-lane-test",
+      OMB_USER_DATA: join(home, "user-data"),
+      SINGLE_TURN_DIR: home,
+      OMB_TERMINAL_URL: terminal.access.url,
+      OMB_TERMINAL_TOKEN: terminal.access.token,
     },
   });
   child.stderr!.on("data", (c) => (stderr += c));
@@ -118,22 +150,31 @@ beforeAll(async () => {
     if (Date.now() > deadline) throw new Error(`server never came up. stderr:\n${stderr}`);
     await new Promise((r) => setTimeout(r, 150));
   }
-}, 40_000);
+}
 
 afterAll(async () => {
-  for (const name of ["one1", "room1", "one2", "room2", "one3", "room3", "one4", "room4", "one5", "one6", "x6", "y6", "a7", "b7", "one8", "room8", "again8"]) open(name);
+  for (const name of ["beforeCrash", "otherCrash", "gemini", "one1", "room1", "one2", "room2", "one3", "room3", "one4", "room4", "one5", "one6", "x6", "y6", "a7", "b7", "one8", "room8", "again8"]) open(name);
   child?.kill();
   await new Promise<void>((resolve) => {
     if (!child || child.exitCode !== null) return resolve();
     child.on("close", () => resolve());
     setTimeout(resolve, 5_000).unref?.();
   });
+  await terminal?.close();
   removeTestData(home);
 });
 
+function signature(turn: any, events: string[]) {
+  const system = turn.system.replaceAll("\r\n", "\n").replaceAll(/"[^"]+omb-room-lane-[\w-]+/g, '"<home>').replaceAll(/\\+/g, "/");
+  const text = turn.text.replace(/^-- [^\n]+ --\n/, "-- <date> --\n");
+  const prompt = createHash("sha256").update(JSON.stringify([system, text])).digest("hex");
+  return { prompt, system: system.split("\n"), text: text.split("\n"), tools: turn.tools.flatMap(([server, names]: [string, string[]]) => names.map(name => server + "." + name)).join(" "),
+    approval: turn.approval, readOnly: !!turn.readOnly, access: turn.access, events: events.join(" ") };
+}
+
 describe("room lane", () => {
   it("answers a room while the 1:1 runs, and either can settle first", async () => {
-    const bot = await newBot("claude", "Ann");
+    const bot = firstBot;
     const room = await newRoom("Lane room", [bot.id]);
 
     await holdOneOnOne(bot, "one1");
@@ -172,6 +213,106 @@ describe("room lane", () => {
     expect(await takeHome()).toBe(true);
   }, 90_000);
 
+  const original = JSON.parse(readFileSync(join(SERVER_DIR, "testing/golden/single-turns.json"), "utf8"));
+  for (const [engine, model] of [["claude", "claude-fake"], ["soloCodex", "gpt-fake-default"], ["soloGrok", "grok-4.6"], ["soloGemini", "gemini-3-pro"], ["soloMuse", "muse-spark-1.3"]] as const) {
+    it(engine + " matches single private and group turns on f1156e784", async () => {
+      for (const side of ["private", "room"]) {
+        const bot = await newBot(engine, "Solo", model);
+        const room = side === "room" ? await newRoom("Solo room", [bot.id]) : undefined;
+        if (room) await post(room.id, "@Solo single-check");
+        else await say(bot.id, "single-check");
+        const chat = () => room ? groupOf(room.id) : botOf(bot.id);
+        await poll(async () => replies((await chat()).messages)).toBeGreaterThan(0);
+        await settled(bot.id, room?.id);
+        const id = room?.threadId ?? bot.threadId;
+        const rows = (file: string) => readFileSync(file, "utf8").trim().split("\n").map(line => JSON.parse(line));
+        const turns = rows(join(home, "single.ndjson")).filter(t => t.threadId === id);
+        expect(turns).toHaveLength(1);
+        const events = rows(join(home, ".orbit", "events", id + ".ndjson")).map(e => e.type);
+        const normalized = JSON.stringify({ ...turns[0], events }).replaceAll(JSON.stringify(home).slice(1, -1), "<home>").replaceAll(JSON.stringify(ROOT).slice(1, -1), "<repo>").replaceAll(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/gi, "<id>");
+        expect(signature(JSON.parse(normalized), events)).toEqual({ ...original[side], events: original.events[engine + side] });
+      }
+    }, 60_000);
+  }
+
+  const schedule = async (botId: string, prompt: string) => {
+    const result = await api("POST", "/api/routines", {
+      name: "Check progress", prompt, botId, runOn: "maus", schedule: { type: "once", at: Date.now() },
+    });
+    expect(result.status).toBe(201);
+    await poll(() => sent(prompt).length).toBe(1);
+  };
+
+  it("keeps Auto with the group during and after a private routine", async () => {
+    const bot = await newBot("claude", "Review");
+    const decisions = () => readFileSync(join(home, "decisions"), "utf8").trim().split("\n");
+    try {
+      await schedule(bot.id, "hold:origin-private");
+      for (const phase of ["during", "after"]) {
+        const room = await newRoom(phase, [bot.id]);
+        await post(room.id, "@Review hold:origin-" + phase);
+        await poll(() => decisions()).toContain("origin-" + phase + "-unknown deny");
+        expect(decisions()).toEqual(expect.arrayContaining([
+          "origin-private deny", "origin-private-helper deny", "origin-" + phase + "-unmarked deny",
+          "origin-" + phase + " allow", "origin-" + phase + "-helper allow",
+        ]));
+        open("origin-" + phase);
+        await poll(async () => (await groupOf(room.id)).working).toBe(false);
+        open("origin-private");
+        await settled(bot.id);
+      }
+    } finally {
+      for (const name of ["origin-private", "origin-during", "origin-after"]) open(name);
+    }
+  }, 60_000);
+
+  it("starts a private routine while one group runs and another waits", async () => {
+    const bot = await newBot("claude", "Check");
+    const first = await newRoom("First", [bot.id], true);
+    const next = await newRoom("Next", [bot.id], true);
+    try {
+      await post(first.id, "@Check hold:runningGroup");
+      await poll(() => sent("hold:runningGroup").length).toBe(1);
+      await post(next.id, "@Check waiting group");
+      await poll(async () => (await groupOf(next.id)).waitingBotIds).toEqual([bot.id]);
+      await schedule(bot.id, "hold:privateRoutine");
+      expect((await groupOf(first.id)).working).toBe(true);
+      expect((await groupOf(next.id)).waitingBotIds).toEqual([bot.id]);
+    } finally {
+      open("runningGroup");
+      open("privateRoutine");
+    }
+    await settled(bot.id, next.id);
+  }, 45_000);
+
+  it("delivers a private delegation once while the group runs", async () => {
+    const bot = await newBot("claude", "Target");
+    const sender = await newBot("claude", "Sender");
+    const room = await newRoom("Discussion", [bot.id]);
+    try {
+      await post(room.id, "@Target hold:peerRoom");
+      await poll(() => sent("hold:peerRoom").length).toBe(1);
+      await say(sender.id, "ready");
+      await poll(async () => replies((await botOf(sender.id)).messages)).toBe(1);
+      await settled(sender.id);
+      await holdOneOnOne(sender, "peerSource");
+      const token = JSON.parse(readFileSync(dump, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
+      const response = await fetch(BASE + "/api/internal/delegate-bot", {
+        method: "POST", headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+        body: JSON.stringify({ toBotId: bot.id, message: "private delivery marker" }),
+      });
+      expect(await response.json()).toMatchObject({ queued: true });
+      open("peerSource");
+      await poll(() => sent("private delivery marker").length).toBe(1);
+      expect((await groupOf(room.id)).working).toBe(true);
+    } finally {
+      open("peerSource");
+      open("peerRoom");
+    }
+    await settled(bot.id, room.id);
+    expect(sent("private delivery marker")).toHaveLength(1);
+  }, 45_000);
+
   it("stops the lane and the 1:1 apart", async () => {
     const bot = await newBot("claude", "Cy");
     const room = await newRoom("Stop room", [bot.id]);
@@ -199,25 +340,24 @@ describe("room lane", () => {
     await settled(bot.id, room.id);
   }, 90_000);
 
-  it("stops a later ordinary room turn from the 1:1 after a lane turn", async () => {
+  it("starts private work during a room turn and stops only private work", async () => {
     const bot = await newBot("claude", "Fay");
     const room = await newRoom("Reuse room", [bot.id]);
-
-    await holdOneOnOne(bot, "one8");
     await post(room.id, "@Fay hold:room8 work");
     await poll(() => sent("hold:room8").length).toBe(1);
+    await holdOneOnOne(bot, "one8");
+    // the private chat keeps its notes as always and gets one line more
+    const { systemPrompt } = sent("hold:one8")[0]!;
+    expect(systemPrompt).toContain("As soon as you learn something durable");
+    expect(systemPrompt).not.toContain("leave memory edits");
+    expect(systemPrompt.split("\n").filter((line) => line === GROUP_BUSY_LINE)).toHaveLength(1);
+    expect(sent("hold:room8")[0]!.systemPrompt).not.toContain(GROUP_BUSY_LINE);
+    expect((await api("POST", `/api/bots/${bot.id}/interrupt`, {})).status).toBe(200);
+    await settled(bot.id);
+    expect((await groupOf(room.id)).busyBotId).toBe(bot.id);
     open("room8");
     await poll(async () => replies((await groupOf(room.id)).messages)).toBe(1);
-    open("one8");
     await settled(bot.id, room.id);
-
-    await post(room.id, "@Fay hold:again8 work");
-    await poll(() => sent("hold:again8").length).toBe(1);
-    expect((await botOf(bot.id)).busy).toBe(true);
-    expect((await api("POST", `/api/bots/${bot.id}/interrupt`, {})).status).toBe(200);
-    await settled(bot.id, room.id);
-    expect((await botOf(bot.id)).activity).toBe("idle");
-    expect(replies((await groupOf(room.id)).messages)).toBe(1);
   }, 90_000);
 
   it("leaves the 1:1's session, task record and memory to the 1:1", async () => {
@@ -260,8 +400,8 @@ describe("room lane", () => {
     expect(readFileSync(memory, "utf8")).toBe("- Dee prefers short answers\n");
     const lane = servers("lane-turn-five");
     const { argv } = JSON.parse(readFileSync(dump, "utf8"));
-    expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe("AskUserQuestion,Bash,PowerShell,Edit,Write,MultiEdit,NotebookEdit");
-    expect(lane.terminal).toBeUndefined();
+    expect(argv[argv.indexOf("--disallowedTools") + 1]).toBe("AskUserQuestion");
+    expect(lane.terminal).toBeDefined();
     expect(lane.phone).toBeUndefined();
     expect(lane.agents).toBeDefined();
 
@@ -322,6 +462,30 @@ describe("room lane", () => {
     expect(replies((await groupOf(rooms.y6.id)).messages)).toBe(1);
   }, 90_000);
 
+  it("reads a later pause when a go waits behind another group", async () => {
+    const bot = await newBot("claude", "Draft");
+    const first = await newRoom("Plans", [bot.id], true);
+    const other = await newRoom("Review", [bot.id], true);
+    await post(other.id, "@Draft hold:reviewDraft check the outline");
+    try {
+      await poll(() => sent("hold:reviewDraft")).toHaveLength(1);
+      await post(first.id, "@Draft yes, go ahead with the blue draft");
+      await poll(async () => (await groupOf(first.id)).waitingBotIds).toContain(bot.id);
+      await post(first.id, "pause the blue draft");
+      expect(sent("blue draft")).toHaveLength(0);
+    } finally {
+      open("reviewDraft");
+    }
+    await poll(() => sent("blue draft").length).toBeGreaterThan(0);
+    await poll(async () => replies((await groupOf(first.id)).messages)).toBeGreaterThan(0);
+    await settled(bot.id, first.id);
+    for (const { text, systemPrompt } of sent("blue draft")) {
+      expect(text).toMatch(/go ahead with the blue draft[\s\S]*pause the blue draft/);
+      expect(text.match(/go ahead with the blue draft/g)).toHaveLength(1);
+      expect(text + systemPrompt).not.toMatch(/hand_off|handed this off while busy|do the edits or new work it asked for/i);
+    }
+  }, 45_000);
+
   it("ends a two-bot ping-pong at the first repeated pair when both 1:1s are busy", async () => {
     const ace = await newBot("toBee", "Ace");
     const bee = await newBot("toAce", "Bee");
@@ -373,4 +537,182 @@ describe("room lane", () => {
     const lines = (await groupOf(room.id)).messages.filter((message: any) => message.role === "bot" && message.kind === "text");
     expect(lines.map((message: any) => message.text)).toEqual(["@Astra your turn", "@Carbon your turn", "@Lead back to you", "@Astra your turn"]);
   }, 90_000);
+
+  it("keeps a private approval open while the room answers", async () => {
+    const bot = await newBot("approve", "Review", "gpt-fake-default");
+    await api("PATCH", "/api/bots/" + bot.id, { autoApprove: false, autoReview: "off" });
+    const room = await newRoom("Review", [bot.id]);
+    const pending = async () => (await botOf(bot.id)).messages.find((m: any) => m.card?.requestId)?.card;
+    await say(bot.id, "review this edit");
+    await poll(pending).toBeTruthy();
+    const { requestId } = await pending();
+    await post(room.id, "@Review check the dates");
+    await poll(async () => replies((await groupOf(room.id)).messages)).toBeGreaterThan(0);
+    expect((await pending())?.requestId).toBe(requestId);
+    expect((await groupOf(room.id)).messages.some((m: any) => m.card?.requestId)).toBe(false);
+    expect((await api("POST", "/api/bots/" + bot.id + "/respond", { requestId, behavior: "deny" })).body.outcome).toBe("rejected");
+    await settled(bot.id, room.id);
+  }, 45_000);
+
+  it("passes the person's go to a tagged bot with the same tools free and busy", async () => {
+    const lead = await newBot("toBee", "Lead");
+    const bee = await newBot("claude", "Bee");
+    const access = async (stage: string) => {
+      const room = await newRoom("Relay", [lead.id, bee.id], true);
+      await post(room.id, "@Lead yes, go ahead " + stage);
+      await poll(async () => replies((await groupOf(room.id)).messages)).toBe(2);
+      const { argv, mcpConfig } = JSON.parse(readFileSync(dump, "utf8"));
+      return { servers: Object.keys(mcpConfig.mcpServers).sort(), denied: argv[argv.indexOf("--disallowedTools") + 1], mode: argv[argv.indexOf("--permission-mode") + 1] };
+    };
+    const free = await access("free");
+    expect(free.servers).toContain("terminal");
+    expect(free.denied).toBe("AskUserQuestion");
+    await holdOneOnOne(bee, "relay");
+    try {
+      expect(await access("busy")).toEqual(free);
+      expect((await botOf(bee.id)).busy).toBe(true);
+    } finally {
+      open("relay");
+    }
+  }, 45_000);
+
+  it("keeps the private question open through a room answer", async () => {
+    const bot = await newBot("question", "Layouts", "gpt-fake-default");
+    const room = await newRoom("Layouts", [bot.id]);
+    const question = async () => (await botOf(bot.id)).messages.find((m: any) => m.card?.subtitle === "Which layout?")?.card;
+    await say(bot.id, "choose a layout");
+    await poll(async () => (await question())?.requestId).toBeTruthy();
+    const { requestId } = await question();
+    await post(room.id, "@Layouts confirm the deadline");
+    await poll(async () => replies((await groupOf(room.id)).messages), 7000).toBeGreaterThan(0);
+    expect((await question())?.requestId).toBe(requestId);
+    expect((await groupOf(room.id)).messages.some((m: any) => m.card?.requestId === requestId)).toBe(false);
+    expect((await api("POST", `/api/bots/${bot.id}/respond`, { requestId, behavior: "answer", message: "Columns" })).body.outcome).toBe("answered");
+    await settled(bot.id, room.id);
+  }, 40_000);
+
+  it("leaves private work running through a room usage limit", async () => {
+    const bot = await newBot("limited", "Quota", "gpt-fake-default");
+    const room = await newRoom("Quota", [bot.id]);
+    const plan = join(home, "plan.json");
+    const turns = () => existsSync(plan + ".turns") ? readFileSync(plan + ".turns", "utf8") : "";
+    try {
+      await say(bot.id, "private plan");
+      await poll(turns).toContain("private plan");
+      writeFileSync(plan, JSON.stringify({ primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 } }));
+      await post(room.id, "@Quota room plan");
+      await poll(turns, 7000).toContain("room plan");
+      await poll(async () => (await groupOf(room.id)).working).toBe(false);
+      expect((await botOf(bot.id)).busy).toBe(true);
+      expect(JSON.stringify((await botOf(bot.id)).messages)).not.toContain("Plan spent");
+    } finally {
+      await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
+      await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+    }
+  }, 40_000);
+
+  for (const [engine, model] of [["codex", "gpt-fake-default"], ["grok", "grok-4.6"], ["gemini", "gemini-3-pro"], ["muse", "muse-spark-1.3"]] as const) {
+    it.each(["room", "private"])(`${engine} receives both prompts with %s first`, async first => {
+      const name = `Tester${engine}${first}`;
+      const bot = await newBot(engine, name, model);
+      const room = await newRoom("Both", [bot.id]);
+      const log = join(home, "turns.log");
+      const turns = (side: string) => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(line => line.includes(`${side}-${name}`)).length : 0;
+      try {
+        for (const side of [first, first === "room" ? "private" : "room"]) {
+          if (side === "room") await post(room.id, `@${name} room-${name}`);
+          else await say(bot.id, `private-${name}`);
+          await poll(() => turns(side), 6500).toBe(1);
+        }
+        expect((await botOf(bot.id)).busy).toBe(true);
+        expect((await groupOf(room.id)).busyBotId).toBe(bot.id);
+      } finally {
+        await api("POST", `/api/groups/${room.id}/interrupt`, { threadId: room.threadId });
+        await api("POST", `/api/bots/${bot.id}/interrupt`, {});
+        await settled(bot.id, room.id);
+      }
+    }, 40_000);
+  }
+
+  it("restores both helpers and wakes only the launching chat once per report", async () => {
+    const bot = await newBot("helpers", "Maker");
+    const room = await newRoom("Helpers", [bot.id]);
+    const launches = (chat: any) => chat.messages.filter((m: any) => m.kind === "launch");
+    const status = async (panes: any) => Promise.all([botOf(bot.id), groupOf(room.id)].map(async current => {
+      const chat = await current;
+      const chip = rosterChip(workerRuns(chat.messages), panes.threads[chat.threadId]);
+      return listedRuns(chip.runs, chip.livePanes, chip.paneLabels).map(({ state }) => state);
+    }));
+    const counts = async () => (await api("GET", "/api/terminal/pane-counts")).body;
+    try {
+      await holdOneOnOne(bot, "helper-private");
+      await post(room.id, "@Maker hold:helper-room");
+      for (const name of ["helper-private", "helper-room"]) {
+        const path = join(holds, name + ".result");
+        await poll(() => existsSync(path)).toBe(true);
+        expect(readFileSync(path, "utf8")).toContain("Opened pane");
+      }
+      await poll(async () => launches(await botOf(bot.id))).toHaveLength(1);
+      await poll(async () => launches(await groupOf(room.id))).toHaveLength(1);
+      expect((await botOf(bot.id)).busy).toBe(true);
+      expect((await groupOf(room.id)).busyBotId).toBe(bot.id);
+      const before = await counts();
+      expect(await status(before)).toEqual([["working"], ["working"]]);
+      const stopped = new Promise(resolve => child.once("exit", resolve));
+      child.kill("SIGKILL");
+      await stopped;
+      open("helper-private");
+      open("helper-room");
+      await terminal.restart(bot.id);
+      await boot();
+      await settled(bot.id, room.id);
+      const after = await counts();
+      expect(after).toEqual(before);
+      expect(await status(after)).toEqual([["working"], ["working"]]);
+      expect(after.threads[room.threadId]).toEqual([{ sessionId: expect.any(String), label: "helper-room" }]);
+      expect(after.threads[bot.threadId]).toEqual([{ sessionId: expect.any(String), label: "helper-private" }]);
+      await terminal.report(after.threads[room.threadId][0].sessionId, "DONE helper-room branch=x sha=y dirty=no\nroom-proof");
+      await poll(() => sent("room-proof")).toHaveLength(1);
+      await settled(bot.id, room.id);
+      expect(replies((await botOf(bot.id)).messages)).toBe(0);
+      expect(await status(after)).toEqual([["working"], ["done"]]);
+      await terminal.report(after.threads[bot.threadId][0].sessionId, "DONE helper-private branch=x sha=y dirty=no\nprivate-proof");
+      await poll(() => sent("private-proof")).toHaveLength(1);
+      await settled(bot.id, room.id);
+      expect(await status(after)).toEqual([["done"], ["done"]]);
+      for (const [chat, marker] of [[await botOf(bot.id), "private-proof"], [await groupOf(room.id), "room-proof"]]) {
+        const reports = chat.messages.filter((m: any) => m.kind === "note" && m.text?.includes("-proof"));
+        expect(reports.map((m: any) => m.text)).toEqual([expect.stringContaining(marker)]);
+        expect(replies(chat.messages)).toBe(1);
+        expect(sent(marker)).toHaveLength(1);
+      }
+    } finally {
+      open("helper-private");
+      open("helper-room");
+    }
+  }, 90_000);
+
+  it("reopens both chats after a crash with the original messages in place", async () => {
+    const bot = await newBot("claude", "Restart");
+    const room = await newRoom("Recovery", [bot.id]);
+    await post(room.id, "@Restart hold:beforeCrash room work");
+    await poll(() => sent("hold:beforeCrash").length).toBe(1);
+    await say(bot.id, "hold:otherCrash private work");
+    await poll(() => sent("hold:otherCrash").length, 7000).toBe(1);
+    const stopped = new Promise(resolve => child.once("exit", resolve));
+    child.kill("SIGKILL");
+    await stopped;
+    open("beforeCrash");
+    open("otherCrash");
+    await boot();
+    await settled(bot.id, room.id);
+    const asks = (messages: any[]) => messages.filter(m => m.role === "user" && m.kind === "text").map(m => m.text);
+    expect(asks((await botOf(bot.id)).messages)).toEqual(["hold:otherCrash private work"]);
+    expect(asks((await groupOf(room.id)).messages)).toEqual(["@Restart hold:beforeCrash room work"]);
+    await say(bot.id, "new private work");
+    await post(room.id, "@Restart new room work");
+    await poll(async () => replies((await botOf(bot.id)).messages)).toBe(1);
+    await poll(async () => replies((await groupOf(room.id)).messages)).toBe(1);
+    await settled(bot.id, room.id);
+  }, 75_000);
 });

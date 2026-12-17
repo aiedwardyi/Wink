@@ -443,7 +443,7 @@ describe("harness playbook", () => {
   });
 
   it("reads the pane before calling a worker still running", () => {
-    expect(loadHarnessPlaybook()).toContain("read the pane before you say a worker is still running");
+    expect(loadHarnessPlaybook().replace(/\s+/g, " ")).toContain("Reports join your running turn at its next step (Gemini, Muse: when it ends); read the pane before you say a worker is still running.");
   });
 
   it("says background subagents end with the turn", () => {

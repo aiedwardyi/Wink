@@ -581,7 +581,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, terminalAttention };
     }
     case "setTerminalPanes":
-      return { ...state, terminalPanes: action.panes };
+      return { ...state, terminalPanes: action.panes, terminalThreads: action.threads };
     case "setBotTerminalPanes": {
       const held = state.terminalPanes[action.botId];
       if (action.labels.length === 0 ? !held : held?.length === action.labels.length && held.every((label, i) => label === action.labels[i])) return state;
@@ -1006,7 +1006,7 @@ export function reducer(state: AppState, action: Action): AppState {
       };
       if (!group.dm && send.kind === "thinking") {
         const members = group.memberIds.map((id) => state.bots.find((bot) => bot.id === id)).filter((bot): bot is Bot => Boolean(bot));
-        send.waitForRoomSpeaker = groupPresencePrediction(send, group, members).waitForRoomSpeaker === true;
+        send.waitForRoomSpeaker = groupPresencePrediction(send, group, members, state.groups).waitForRoomSpeaker === true;
       }
       return {
         ...state,
@@ -2241,7 +2241,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const deletion = api(`/api/bots/${action.botId}/queue/${sendId}`, { method: "DELETE" }).catch(() => null);
             return [{ sendId, deletion }];
           });
-          landTyping([stopped?.threadId, stopped?.workingThreadId, ...stateRef.current.groups.filter((group) => group.busyBotId === action.botId).map((group) => group.threadId)]);
+          landTyping([stopped?.threadId, stopped?.workingThreadId]);
           const release = () => rawDispatch({ type: "stopReleased", botId: action.botId, until: action.until! });
           window.setTimeout(release, STOP_HOLD_MS);
           const interrupting = api(`/api/bots/${action.botId}/interrupt`, { method: "POST", ...(action.switchThreadId ? { body: JSON.stringify({ threadId: action.switchThreadId, requireSettled: true }) } : {}) })

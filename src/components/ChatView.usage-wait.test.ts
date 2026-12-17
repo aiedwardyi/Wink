@@ -17,13 +17,13 @@ it("L6: the Korean weekly line says the limit is still reached", () => {
   expect(translate("ko", "chat.usageWaitWeekly", { time: "금 3:40" })).toContain("아직");
 });
 
-async function mount(locale: LocaleId, view?: UsageWaitView, onRetry?: () => void, model?: boolean) {
+async function mount(locale: LocaleId, view?: UsageWaitView, onRetry?: () => void, model?: boolean, limited = true) {
   localStorage.setItem("omb-locale", locale);
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   const reset = Date.now() + 60 * 60_000;
   const render = async (usageWait?: UsageWaitView) => act(async () => root.render(createElement(I18nProvider, null,
-    createElement(ErrorRow, { botId: "bot", message: "Provider detail", usageLimit: { resetsAt: reset, model }, usageWait, onRetry }))));
+    createElement(ErrorRow, { botId: "bot", message: "Provider detail", usageLimit: limited ? { resetsAt: reset, model } : undefined, usageWait, onRetry }))));
   await render(view);
   return { host, render, reset, close: async () => { await act(async () => root.unmount()); host.remove(); } };
 }
@@ -100,6 +100,16 @@ it("Cancel calls the scoped route and a foreign owner's projection stays read-on
     expect(view.host.textContent).toContain("Resumes at");
     expect(view.host.textContent).not.toContain(translate("en", "chat.cancelQueuedAction"));
     expect(actions(view.host)).toHaveLength(0);
+  } finally { await view.close(); }
+});
+
+it("says where a refused chat goes on, and shows the provider's words when it stays", async () => {
+  const view = await mount("en", { ...base, state: "dispatching", account: "Claude 2" }, undefined, undefined, false);
+  try {
+    expect(view.host.textContent).toBe("Continuing with the Claude 2 account.");
+    await view.render();
+    expect(view.host.textContent).toContain("Provider detail");
+    expect(view.host.querySelector("[data-usage-wait]")).toBeNull();
   } finally { await view.close(); }
 });
 

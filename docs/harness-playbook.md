@@ -250,7 +250,7 @@ For text with quotes or pipes, use `--file`.
 
 FINISHED means a spawned pane's command ended without a report; read its last lines with terminal_read and act.
 
-A report that lands while your turn runs reaches you when the turn ends, so
+Reports join your running turn at its next step (Gemini, Muse: when it ends);
 read the pane before you say a worker is still running.
 
 While workers run, a routine status reply is one tally line ("2 of 4 ready.
@@ -264,8 +264,8 @@ Before you relay a worker's plan or answer its question, check it against every 
 Follow-ups use the card rule: write long instructions to a file, then send one
 line, `Read <file path> and do it.`
 
-If a worker hits a usage limit, its edits stay in the worktree. Close the pane
-and spawn a FRESH worker on another engine in the same worktree, with the card,
+If a worker's LIMIT note arrives, it could not move to another sign-in by itself.
+Its edits stay in the worktree. Close the pane and spawn a FRESH worker on another engine in the same worktree, with the card,
 its progress file and "continue from the uncommitted changes already here".
 
 - Before a fan-out, check each engine's usage left; never put several workers on a low engine.

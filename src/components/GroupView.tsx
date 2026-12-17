@@ -29,7 +29,9 @@ import {
   type Message,
 } from "@/state/store";
 import type { RoomJoin, TeamBot } from "@/state/store-types";
-import { BotAvatar, RoomBotAvatar } from "./Avatar";
+import { PlayButton, PlayBar } from "./PlayBar";
+import { readingFor } from "@/lib/tts/reading";
+import { botFace, BotAvatar, RoomBotAvatar, roomBotFace } from "./Avatar";
 import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
 import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
@@ -62,7 +64,7 @@ import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
-import { shownState, workerRuns } from "@/lib/worker-runs";
+import { shownWorkers, workerRuns } from "@/lib/worker-runs";
 import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { AttachedImageGallery, ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
@@ -436,12 +438,17 @@ export const Transcript = memo(function Transcript({
         const said = shownAnswer(m);
         const attachedImages = user && said ? splitAttachedImages(said) : null;
         const folded = mine && !unfolded.has(m.id) && userTextFolds(attachedImages?.display ?? said);
+        const speaker = memberOf(m.from?.botId);
+        const guest = !speaker && m.from && teamBotOf(m.from.botId);
+        const reading = readingFor(m, group.threadId, m.from?.name ?? m.author?.name ?? speaker?.name ?? group.name,
+          speaker ? botFace(speaker) : guest ? roomBotFace(guest) : undefined, streaming || docked?.live);
         const menuTarget =
           m.kind === "text" && (m.text || m.roomFiles?.length) && !m.placeholder && !readOnly
             ? {
               threadId: group.threadId,
               message: m,
               copyText: attachedImages?.display ?? said,
+              reading,
               user: mine,
               pinned: roomBase ? group.notice?.entryId === m.roomEntryId : group.pinnedMessageId === m.id,
               canPin: (!roomBase || Boolean(m.roomEntryId)) && (user || (!streaming && !docked?.live)),
@@ -607,6 +614,7 @@ export const Transcript = memo(function Transcript({
                   >
                     <ReactionBar threadId={group.threadId} message={m} />
                     <CopyButton text={copyText} className="opacity-100" />
+                    <PlayButton item={reading} />
                     <button
                       type="button"
                       onClick={() => onReply(m)}
@@ -1146,11 +1154,13 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     const linked = messages.filter(message => message.answersCard);
     return linked.length ? [...shown, ...linked] : shown;
   }, [jump.messages, shown, messages]);
-  // rooms have no pane liveness, so a run without a report stays Working
-  const workers = useMemo(() => heldWorkerRuns(group.messages, group.workerPermissions).map((run) => ({ run, state: shownState(run, null) })), [group.messages, group.workerPermissions]);
+  const panes = state.terminalThreads?.[group.threadId];
+  const livePanes = useMemo(() => state.terminalThreads ? new Set(panes?.map(pane => pane.sessionId)) : null, [state.terminalThreads, panes]);
+  const paneLabels = useMemo(() => new Map(panes?.map(pane => [pane.sessionId, pane.label])), [panes]);
+  const workers = useMemo(() => shownWorkers(heldWorkerRuns(group.messages, group.workerPermissions), livePanes), [group.messages, group.workerPermissions, livePanes]);
   const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
-  const rowWorkers = useMemo(() => jump.messages ? workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]).map((run) => ({ run, state: shownState(run, null) })) : workers, [group.messages, jump.messages, workers, group.workerPermissions]);
+  const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]), livePanes) : workers, [group.messages, jump.messages, workers, group.workerPermissions, livePanes]);
   const createWindow = useCallback((list: Message[], runs: typeof workers) => createEarlierWindow(list, {
     terminal: flatTools, workers: runs, renders: (message) => messageVisible(message, showToolCalls, showActivities),
   }), [flatTools, showToolCalls, showActivities]);
@@ -1492,10 +1502,11 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, jobs: group.dm ? undefined : jobs, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, livePanes, paneLabels, jobs: group.dm ? undefined : jobs, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
         </div>
       </div>
 
+      {!preview && <PlayBar />}
       {findOpen && (
         <ChatFindBar
           key={find.findSeed?.nonce ?? "browse"}

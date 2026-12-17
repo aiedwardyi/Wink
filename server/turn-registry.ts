@@ -2,6 +2,8 @@ export interface LiveTurn {
   botId: string;
   threadId: string;
   owner: "user" | "peer" | "room";
+  /** Set by the chat that dispatched this turn. Missing means nobody is known to be watching. */
+  attended?: boolean;
   depth: number;
   rootId: string | null;
   nowWatch: unknown[];
@@ -67,6 +69,14 @@ export class TurnRegistry {
     const turnId = this.threads.get(threadId);
     const turn = turnId ? this.turns.get(turnId) : undefined;
     if (turn) turn.rootId = rootId;
+  }
+
+  attend(botId: string, slot: string): void {
+    const starting = this.starting.get(slot);
+    if (starting?.botId === botId) starting.attended = true;
+    const id = this.threads.get(slot);
+    const live = id && this.turns.get(id);
+    if (live && live.botId === botId) live.attended = true;
   }
 
   settle(turnId: string): void {

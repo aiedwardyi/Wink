@@ -1,0 +1,79 @@
+import { messageDatabase } from "./message-db.ts";
+import type { PaneCounts } from "./terminal-snapshot.ts";
+import type { PaneRequest } from "./worker-panes.ts";
+import type { WorkerTurnResolver } from "./worker-turn.ts";
+
+interface PaneDeps {
+  caller(token: string): { botId: string; threadId: string } | undefined;
+  resolve: WorkerTurnResolver;
+  room(slot: string): string;
+  ask?(slot: string): string | undefined;
+}
+
+function database() {
+  const db = messageDatabase();
+  db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
+  return db;
+}
+
+export function paneOrigin(bot: string, pane: string): string | undefined {
+  return database().prepare("SELECT thread FROM pane_origins WHERE pane = ? AND bot = ?").get(pane, bot)?.thread as string | undefined;
+}
+
+type InRoom = (bot: string, thread: string) => boolean;
+
+/** The group a pane works for. Once the group is gone or its bot left, the pane's news goes to the bot's open chat, like any other pane's. */
+export function paneRoom(bot: string, pane: string, inRoom: InRoom): string | undefined {
+  const origin = paneOrigin(bot, pane);
+  return origin !== undefined && inRoom(bot, origin) ? origin : undefined;
+}
+
+export function chatPanes(body: PaneCounts | { error: string }, current: (botId: string) => string | undefined, inRoom: InRoom) {
+  if (!("sessions" in body) || !body.sessions) return body;
+  const counts: Record<string, number> = {};
+  const panes: Record<string, string[]> = {};
+  const threads: Record<string, { sessionId: string; label: string }[]> = {};
+  for (const [bot, labels] of Object.entries(body.panes)) {
+    const personal = current(bot);
+    const ids = body.sessions[bot];
+    if (ids?.length !== labels.length) continue;
+    ids.forEach((sessionId, index) => {
+      const thread = paneRoom(bot, sessionId, inRoom) ?? personal;
+      if (thread && thread === personal) counts[bot] = (panes[bot] ??= []).push(labels[index]);
+      if (thread) (threads[thread] ??= []).push({ sessionId, label: labels[index] });
+    });
+  }
+  return { counts, panes, threads };
+}
+
+export function paneAsk(bot: string, pane: string): string | undefined {
+  const value = database().prepare("SELECT ask FROM pane_origins WHERE pane = ? AND bot = ?").get(pane, bot)?.ask;
+  return typeof value === "string" ? value : undefined;
+}
+
+export function createPaneOwners(deps: PaneDeps) {
+  const writers = new Map<string, string>();
+  function remember(bot: string, pane: string, thread: string, ask?: string) {
+    database().prepare("INSERT OR IGNORE INTO pane_origins VALUES (?, ?, ?, ?)").run(pane, bot, thread, ask ?? null);
+  }
+  return {
+    claim({ botId, paneId, caller, recoveredFrom, opening }: PaneRequest) {
+      if (recoveredFrom) {
+        const origin = paneOrigin(botId, recoveredFrom);
+        if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom));
+        return;
+      }
+      const source = caller && deps.caller(caller);
+      const turn = source && source.botId === botId && deps.resolve(botId, source.threadId);
+      if (!source || !turn || turn.readOnly) throw new Error("This chat has no active terminal turn.");
+      const owner = writers.get(paneId);
+      if (owner && owner !== source.threadId) throw new Error("Your other chat is using this pane, so you can only read it until that turn finishes.");
+      if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, deps.room(source.threadId), deps.ask?.(source.threadId));
+      writers.set(paneId, source.threadId);
+      return source.threadId;
+    },
+    settled(threadId: string) {
+      for (const [pane, writer] of writers) if (writer === threadId) writers.delete(pane);
+    },
+  };
+}

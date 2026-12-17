@@ -66,10 +66,10 @@ it("inherits the thread root on provider continuation without minting one", () =
   const rootId = rootForStart(threadId, { kind: "human", messageKey: "original" });
   const starts = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "turnRegistry.start");
   expect(starts).toHaveLength(1);
-  const options = new Function("botId", "threadId", "rootForStart", `return ${starts[0].arguments[1].getText(source)};`);
-  turnRegistry.start("continued", options("bot", threadId, rootForStart));
+  const options = new Function("botId", "threadId", "rootForStart", "isUnattended", `return ${starts[0].arguments[1].getText(source)};`);
+  turnRegistry.start("continued", options("bot", threadId, rootForStart, () => false));
   expect(callerSnapshot("bot", threadId)?.rootId).toBe(rootId);
-  expect(options("bot", "detached", rootForStart).rootId).toBeNull();
+  expect(options("bot", "detached", rootForStart, () => false).rootId).toBeNull();
 });
 
 it("lists every startTurn caller with its RootStart kind", () => {
@@ -83,6 +83,7 @@ it("lists every startTurn caller with its RootStart kind", () => {
     { call: "bot.id, TASK_RESUME_PROMPT", kind: "inherit-thread", marker: "cardContinuation: true" },
     { call: "botId, prompt", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: runId }' },
     { call: "source.bot.id, line", kind: "scheduled", marker: 'rootStart: { kind: "scheduled", fireKey: run.id }' },
+    { call: "botId, PANE_WAKE_PROMPT", kind: "scheduled", marker: "guest, groupReply: true" },
     { call: "botId, prompt", kind: "human", marker: "transcriptText: typed" },
     { call: "entry.botId, prompt", kind: "inherit-thread", marker: "markConnectorResumeFailed" },
     { call: "entry.botId, prompt", kind: "inherit-thread", marker: "markSecretResumeFailed" },
@@ -104,9 +105,9 @@ it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
   const starts: Array<{ call: string; kind: RootStart["kind"]; root: string; tail?: string[] }> = [
     { call: "group.id, threadId, botId", kind: "inherit-thread", root: 'rootForStart(threadId, { kind: "inherit-thread" })' },
     { call: "source.group.id, source.threadId, source.bot.id", kind: "scheduled", root: 'rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id })' },
-    { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.hands", "room.chainAsk"] },
-    { call: "groupId, threadId, next.id", kind: "inherit", root: "rootId", tail: ["undefined", "undefined", "asked"] },
-    { call: "groupId, threadId, responder.id", kind: "human", root: "rootId", tail: ["undefined", "undefined", "undefined", "member"] },
+    { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.chainAsk"] },
+    { call: "groupId, threadId, next.id", kind: "inherit", root: "rootId", tail: ["undefined", "asked"] },
+    { call: "groupId, threadId, responder.id", kind: "human", root: "rootId", tail: ["undefined", "undefined", "member"] },
     { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
     { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
   ];
@@ -152,7 +153,7 @@ it("lets a credited reply wake inherit the reply's root instead of minting its o
   const wake = nodes(ts.isPropertyAssignment).find((node) => node.name.getText(source) === "wake" && node.initializer.getText(source).includes("PANE_WAKE_PROMPT"))!;
   const script = ts.transpileModule(`return (${wake.initializer.getText(source)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const startTurn = vi.fn(async (..._args: unknown[]) => {});
-  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [] });
+  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", "joinedRoomThreads", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [], groupByThread: () => undefined }, new Set());
   dispatch("bot", threadId, { rootId, reservation: { id: "credit", rootId, kind: "wake" } });
   dispatch("bot", threadId, { rootId: null, reservation: null });
   const [credited, uncredited] = startTurn.mock.calls.map((call) => call[2]);
@@ -188,9 +189,8 @@ it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queue
 it("keeps the comms depth cap and wires captured roots into every busy room path", () => {
   expect(source.text).toContain("const MAX_COMMS_DEPTH = 1;");
   const busy = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "queueBusyRoomMember");
-  const busyPath = ["rootId", "authority", "hands", "chainAsk", "turnRootId"];
-  // the lane's hand-off: the teammate's ask is settled, so it carries the ask only for its start recheck, plus the chain's asker
-  expect(busy.map((call) => call.arguments.slice(8).map((arg) => arg.getText(source)))).toEqual([busyPath, busyPath, busyPath, ["rootId", "undefined", "authority ?? true", "asked"]]);
+  const busyPath = ["rootId", "authority", "chainAsk", "turnRootId"];
+  expect(busy.map((call) => call.arguments.slice(8).map((arg) => arg.getText(source)))).toEqual([busyPath, busyPath]);
   const prepares = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "turnRegistry.prepare");
   expect(prepares).toHaveLength(2);
   for (const call of prepares) expect(call.arguments[0].getText(source)).toContain("rootId");

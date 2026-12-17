@@ -212,6 +212,7 @@ export function createPaneRuns(file) {
     /** One bot's records a worker host this start cannot reach may still run. */
     heldBy: (botId) => [...waiting].map((id) => runs.get(id)).filter((run) => run?.botId === botId),
     has: (id) => runs.has(id),
+    session: (id) => runs.get(id)?.session,
     /** That host is gone after all, so the pane takes the restart path. */
     released(id) {
       if (waiting.delete(id)) prior.add(id);

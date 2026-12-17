@@ -511,7 +511,7 @@ describe("People", () => {
     expect(document.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
     await act(async () => section("people").querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
     await settle();
-    expect(document.body.textContent).toContain("Teammates reach this group through this PC's Phone Access. This turns it on and makes the invite code.");
+    expect(document.body.textContent).toContain("Teammates join this group through this PC. This turns it on and makes the invite code.");
     await confirm("Turn On and Invite");
     await settle();
     expect(calls.map((call) => `${call.method} ${call.path}`)).toEqual(["POST /api/rooms/r1/invites", "POST /api/rooms/r1/invites", "PUT /api/phone-relay", "POST /api/rooms/r1/invites"]);
@@ -562,7 +562,7 @@ describe("People", () => {
     expect(calls).toContainEqual({ method: "GET", path: "/api/google-account" });
     expect(calls).not.toContainEqual({ method: "POST", path: "/api/phone-relay/google-enroll" });
     expect(signIn).not.toHaveBeenCalled();
-    expect(section("people").querySelector('[role="alert"]')?.textContent).toBe("Turn on Phone Access in Settings first.");
+    expect(section("people").querySelector('[role="alert"]')?.textContent).toBe("Turn on \"Let my devices use this PC\" in Settings first.");
   });
 
   it.each([false, true])("sends a signed-out PC to Phone Access in Settings (joinable: %s)", async (joinable) => {
@@ -576,8 +576,8 @@ describe("People", () => {
     await settle();
     await confirm("Turn On and Invite");
     await settle();
-    expect(section("people").querySelector('[role="alert"]')!.textContent).toBe("Turn on Phone Access in Settings first.");
-    await act(async () => button("Open Phone Access").click());
+    expect(section("people").querySelector('[role="alert"]')!.textContent).toBe("Turn on \"Let my devices use this PC\" in Settings first.");
+    await act(async () => button("Open Devices").click());
     expect(mock.dispatched).toContainEqual({ type: "toggleAppSettings", open: true, section: "companion" });
   });
 

@@ -73,6 +73,7 @@ function rig(target: "bot" | "group") {
     routineReportGroup: undefined, turnSummary: turnReply.turnSummaries(), limitWaits: { bind: () => {} },
     capturePictures: () => undefined,
     turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
+    speaker: undefined, paneWake: { errorRow: (_owner: unknown, _thread: string, write: () => unknown) => write() },
     memoryPass, memorySleep: { onTurn() {} }, summaryBuild: { onSettled() {} }, ownNoteEngine: () => true,
     roomThreadId: "thread-1", member: undefined,
     threadId: "thread-1", stopScreenPoller: () => {}, activeVpsThreads: new Map(), groupSpeakers: new Map(),

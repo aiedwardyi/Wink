@@ -320,6 +320,7 @@ describe("engine sign-in row", () => {
     const reasons = [
       ["login-busy", "Finish or cancel the other sign-in first.", "다른 로그인을 먼저 끝내거나 취소하세요."],
       ["account-busy", "Finish this account's work first.", "이 계정의 작업이 끝나면 로그인하세요."],
+      ["helper-open", "A Gemini helper is still open. Close it in Workers first.", "Gemini 작업자가 아직 열려 있어요. 작업자에서 먼저 닫아 주세요."],
       ["host-unknown", "Can't check workers. Try again soon.", "작업자를 확인할 수 없어요. 잠시 후 다시 시도하세요."],
       [undefined, "Didn't finish. Try again.", "완료되지 않았어요. 다시 시도하세요."],
     ] as const;
@@ -330,7 +331,7 @@ describe("engine sign-in row", () => {
         const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => init?.method === "POST"
           ? new Response(JSON.stringify({ error: "Sign-in is busy", ...code && { code } }), { status: 409 }) : json({}));
         vi.stubGlobal("fetch", fetchMock);
-        await render(createElement(EngineSignIn, { instance: instance("claudeAgent") }));
+        await render(createElement(EngineSignIn, { instance: instance("antigravityAgent", { displayName: "Gemini (Antigravity)" }) }));
         await click(locale === "en" ? "Sign In" : "로그인");
         expect(host.textContent, code).toContain(locale === "en" ? en : ko);
         expect(host.textContent).not.toContain("Sign-in is busy");
@@ -357,7 +358,7 @@ describe("engine sign-in row", () => {
     await render(createElement(EngineRowView, { instance: row }));
     await click("Sign Out");
     expect([...host.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Sign Out"]);
-    expect(host.textContent).toContain("Didn't finish");
+    expect(host.textContent).toContain("Couldn't sign out");
     const calls = fetchMock.mock.calls.length;
     await act(async () => vi.advanceTimersByTimeAsync(6000));
     expect(fetchMock).toHaveBeenCalledTimes(calls);

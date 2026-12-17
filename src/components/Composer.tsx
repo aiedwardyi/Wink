@@ -1,3 +1,4 @@
+import { pauseReading } from "@/lib/tts/reading";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Phone, Square, TerminalSquare, User, Users, X } from "lucide-react";
@@ -1151,6 +1152,7 @@ export function Composer({
       return;
     }
     baseText.current = text.trim();
+    if (!recording) pauseReading();
     if (!recording) trackFeature("voice.dictate");
     setRecording((r) => !r);
   };

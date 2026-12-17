@@ -13,7 +13,7 @@ afterEach(() => {
 });
 
 async function agentsProxyTools(): Promise<string[]> {
-  for (const [key, value] of Object.entries({ OMB_BOT_ID: "b1", OMB_THREAD_ID: "t1", OMB_COMMS_TOKEN: "tok", OMB_TEAM_REPORTS: "1", OMB_OWNER_CHATS: "1", OMB_HAND_OFF: "1", [VERIFY_TOOL_ENV]: "1" })) vi.stubEnv(key, value);
+  for (const [key, value] of Object.entries({ OMB_BOT_ID: "b1", OMB_THREAD_ID: "t1", OMB_COMMS_TOKEN: "tok", OMB_TEAM_REPORTS: "1", OMB_OWNER_CHATS: "1", [VERIFY_TOOL_ENV]: "1" })) vi.stubEnv(key, value);
   vi.resetModules();
   const { handle } = await import("./agents-proxy.ts");
   const lines: string[] = [];

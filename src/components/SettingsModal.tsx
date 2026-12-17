@@ -12,6 +12,7 @@ import { updaterActions, useManualCheck, useUpdaterState } from "@/lib/updater";
 import { EnginesSettings } from "./EnginesSettings";
 import { useDevices } from "./DeviceSwitcher";
 import { ProfileFields } from "./ProfileFields";
+import { ReadingVoice } from "./ReadingVoice";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 import { SegmentedRow } from "./Segmented";
 import { RainbowRing } from "./RainbowRing";
@@ -674,6 +675,7 @@ export function SettingsModal({
             {section === "general" && (
               <>
                 <LanguagePicker />
+                <ReadingVoice />
                 {!window.ogb && <Card><PhoneNotificationSettings /></Card>}
                 <VibrationRow />
                 <UpdatesRow />

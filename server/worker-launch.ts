@@ -210,7 +210,7 @@ function captureUnrouted(command: Extract<ReturnType<typeof workerCommand>, { ki
   if (command.driver === "claudeAgent" && !workerSettings && args.some((arg) => /^--settings(?:=|$)/.test(arg))) return null;
   const typed = args.length;
   try {
-    const session = workerSession(command.executable, args, {}, { executable: command.executable, args: [...command.args] });
+    const session = workerSession(command.executable, args, {}, { executable: command.executable, args: [...command.args] }, { movable: true });
     return session ? { args: args.slice(typed), workerSettings, session } : null;
   } catch {
     return null;
@@ -224,7 +224,7 @@ function unroutedLaunch(command: ReturnType<typeof workerCommand> | undefined, t
     if (!home) throw new Error("Missing worker home");
     const args = codexWorkerArgs(command.args, turn, home);
     const executable = command.executable;
-    const session = workerSession(executable, args, {}, { executable, args: sandboxedArgs(command.args) });
+    const session = workerSession(executable, args, {}, { executable, args: sandboxedArgs(command.args) }, { movable: true });
     return { kind: "unrouted" as const, account: { id: command.base, generation: 0 }, executable, args, session,
       workerSettings: false, command: command.rewritten };
   }
@@ -348,14 +348,15 @@ export function createWorkerLaunch(options: {
     if (named) throw new Error("OpenAI credit needs a saved OpenAI key. (OpenAI 크레딧을 쓰려면 저장된 OpenAI 키가 필요합니다.)");
     return false;
   };
-  return async (input: { botId: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true }) => {
+  return async (input: { botId: string; threadId?: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true }) => {
     const enabled = deps.enabled();
     // Restored and newly opened panes can have no live turn. Use the saved bot
     // setting, keeping the account and any read-only restriction of a live turn.
     const botAuto = () => deps.botAuto?.(input.botId) === true;
     const codexAccess = (turn?: WorkerTurn): WorkerTurn | undefined => {
       if (!deps.botAuto || turn?.readOnly) return turn;
-      const auto = botAuto();
+      // A worker started without full access must not gain it by moving.
+      const auto = botAuto() && input.resume?.auto !== false;
       return {
         ...(turn ?? { instanceId: "codex", driverKind: "codex" }),
         approval: auto ? "auto" : "ask",
@@ -373,7 +374,7 @@ export function createWorkerLaunch(options: {
       if (!enabled) {
         const home = requested.home?.value ?? baseAccount("codex", "codex", input.environment).home;
         requireCodexPromoAccount(home);
-        if (input.unrouted || !onCredit(requested.home?.value)) return unroutedLaunch(requested, codexAccess(deps.resolveWorkerTurn(input.botId)), home);
+        if (input.unrouted || !onCredit(requested.home?.value)) return unroutedLaunch(requested, codexAccess(deps.resolveWorkerTurn(input.botId, input.threadId)), home);
       }
     } else if (!input.resume) {
       if (input.unrouted) return enabled ? null : unroutedLaunch(requested);
@@ -385,7 +386,7 @@ export function createWorkerLaunch(options: {
     if (input.mode === "send") throw new Error("Managed worker launches require a new terminal_spawn pane");
     const resumedAccount = resume ? await deps.resumeAccount?.(resume.accountId, resume.accountGeneration) : undefined;
     if (resume && (!resumedAccount || resumedAccount.id !== resume.accountId || resumedAccount.generation !== resume.accountGeneration)) throw new Error("Worker account is unavailable or signed out");
-    const capturedTurn = resume ? undefined : deps.resolveWorkerTurn(input.botId);
+    const capturedTurn = resume ? undefined : deps.resolveWorkerTurn(input.botId, input.threadId);
     const active = resumedAccount ? { instanceId: resumedAccount.id, driverKind: command.driver, account: resumedAccount } : capturedTurn;
     const turn = command.driver === "codex" ? codexAccess(active) : active;
     if (!turn) throw new Error("No captured active turn for this worker launch");
@@ -438,8 +439,8 @@ export function createWorkerLaunch(options: {
     const source = { ...input.environment, ...base.environment, ...command.environment };
     const original = resume?.template ?? { executable: command.executable, args: [...modelArgs] };
     const template = command.driver === "codex" ? { ...original, args: sandboxedArgs(original.args) } : original;
-    const session = workerSession(command.executable, args, source, template);
-    if (session && resume) session.nativeId = resume.nativeId;
+    const session = workerSession(command.executable, args, source, template, resume ?? (command.home ? {} : { movable: true }));
+    if (session && resume && !resume.fresh) session.nativeId = resume.nativeId;
     if (resume?.unrouted) {
       const usage = await deps.usage(resume.engine);
       const current = await deps.resumeAccount?.(resume.accountId, resume.accountGeneration);
@@ -469,7 +470,7 @@ export function createWorkerLaunch(options: {
     const nowMain = sameEngine || selected ? undefined : deps.mainAccount?.(baseId);
     if (nowMain?.id !== main?.id || nowMain?.generation !== main?.generation || !deps.available(account.id, account.generation)
       || (selected && !candidates().some((row) => row.id === selected.id && row.generation === selected.generation && row.home === selected.home))
-      || (resume ? !current || current.id !== account.id || current.generation !== account.generation : deps.resolveWorkerTurn(input.botId) !== capturedTurn)) throw new Error("Worker account changed before launch");
+      || (resume ? !current || current.id !== account.id || current.generation !== account.generation : deps.resolveWorkerTurn(input.botId, input.threadId) !== capturedTurn)) throw new Error("Worker account changed before launch");
     if (command.driver === "codex" && turn.ownerAuto && !turn.ownerAuto()) throw new Error("Worker permissions changed before launch");
     if (creditKey) mkdirSync(join(account.home, "state"), { recursive: true });
     if (managedEngine && account.generation > 0) shareUserSetup(command.driver, account, baseAccount(baseId, command.driver, baseEnvironment).home);

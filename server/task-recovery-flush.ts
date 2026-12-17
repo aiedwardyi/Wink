@@ -74,7 +74,7 @@ export function shutdownStampsForClose(input: {
   );
 
   for (const bot of input.bots) {
-    if (!bot.busy || roomBusy.has(bot.id)) continue;
+    if (!bot.busy || (!bot.activeThreadId && roomBusy.has(bot.id))) continue;
     add(
       input.routineThreadByBotId?.[bot.id] ?? bot.activeThreadId ?? bot.threadId,
       bot.id,
@@ -243,9 +243,9 @@ export class TaskResumeScheduler {
     return [...this.pending.values()].some((entry) => entry.botId === botId && !this.deps.earlierSend(entry));
   }
 
-  forgetBot(botId: string): void {
+  forgetBot(botId: string, include: (threadId: string) => boolean = () => true): void {
     for (const [key, entry] of this.pending) {
-      if (entry.botId !== botId) continue;
+      if (entry.botId !== botId || !include(entry.threadId)) continue;
       this.pending.delete(key);
       this.deps.settled(entry, null);
     }

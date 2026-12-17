@@ -8,7 +8,7 @@ import { roomResponders, typedText } from "../../shared/room-routing.ts";
 import { asIs, inert, PromptText } from "../replies.ts";
 import type { Message } from "../store.ts";
 import type { GuestClient } from "./guest-client.ts";
-import { joinedBotReplies, joinedEntries, joinedEntry, joinedRoom, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
+import { joinedBotReplies, joinedEntries, joinedEntry, joinedRoom, joinedRooms, joinedWorks, myRoomBots, setMyRoomBotTurn, type JoinedEntry, type JoinedFile, type MyRoomBot } from "./joined.ts";
 import { collabLine, REACH_LINE } from "./multiplayer.ts";
 import { roomTurnRoot } from "./turn-root.ts";
 import { WINDOW_CHARS, WINDOW_ENTRIES } from "./windows.ts";
@@ -22,19 +22,15 @@ export interface MyRoomBotDeps {
   /** The bot's task thread still exists. */
   hasTask(botId: string, threadId: string): boolean;
   createTask(botId: string, title: string): { threadId: string } | null;
-  /** `prompt` goes to the model; `typed` is the task's user row. `readOnly` when the asker can't make bots work; `guest` when anyone but this PC's person asked; `repliedTo` names who wrote the line a Reply answers; `lane` asks for the busy bot's room lane. */
-  startTurn(botId: string, threadId: string, prompt: string, typed: string, failed: () => void, readOnly: boolean, guest: boolean, repliedTo?: string, lane?: boolean): Promise<unknown>;
-  /** The busy bot's room lane could take a read-only turn now, by the host's lane rules. */
-  lane?(botId: string, threadId?: string): boolean;
-  /** The bot's engine can run a read-only turn. */
+  /** `prompt` goes to the model; `typed` is the task's user row. `readOnly` when the asker can't make bots work; `guest` when anyone but this PC's person asked; `repliedTo` names who wrote the line a Reply answers. */
+  startTurn(botId: string, threadId: string, prompt: string, typed: string, failed: () => void, readOnly: boolean, guest: boolean, repliedTo?: string, workerWake?: boolean): Promise<unknown>;
   readOnlyTurns(botId: string, threadId: string): boolean;
   messagesFor(threadId: string): Message[];
   changed(roomId: string): void;
   interrupt(botId: string, threadId: string): Promise<void>;
 }
 
-/** `main`: the ask or its engine requires the bot's own turn. */
-type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry; main?: boolean };
+type Waiting = { roomId: string; id: string; botId: string; after: number; entry: JoinedEntry; pending?: () => boolean };
 type Running = Waiting & { since: number; pictureAbort: AbortController };
 
 const refused = (status: number, error: string) => Object.assign(new Error(error), { status });
@@ -178,9 +174,24 @@ export class MyRoomBotTurns {
     this.drain();
   }
 
+  workerAsk(threadId: string) {
+    return this.running.get(threadId)?.entry.id;
+  }
+
+  wake(botId: string, threadId: string, ask: string, pending: () => boolean) {
+    for (const { roomId } of joinedRooms()) {
+      const bot = myRoomBots(roomId).find(candidate => candidate.botId === botId && candidate.threadId === threadId);
+      if (!bot || !this.deps.hasTask(botId, threadId)) continue;
+      const entry = joinedEntry(roomId, ask);
+      if (!entry || this.waiting.some(row => row.pending && row.roomId === roomId && row.botId === botId)) return;
+      this.waiting.push({ roomId, id: bot.id, botId, after: bot.seenSeq, entry, pending });
+      this.drain();
+      return;
+    }
+  }
+
   drain(): void {
     // a bot's asks keep their order: one that waits holds the ones behind it
-    const held = new Set<string>();
     for (const row of [...this.waiting]) {
       const room = joinedRoom(row.roomId);
       const bot = myRoomBots(row.roomId).find((candidate) => candidate.id === row.id && candidate.botId === row.botId);
@@ -194,23 +205,22 @@ export class MyRoomBotTurns {
       }
       const find = (id: string) => joinedEntry(row.roomId, id);
       const root = roomTurnRoot(row.entry, find);
-      if (root && joinedBotReplies(row.roomId, row.id, find(root)?.seq ?? 0).some((reply) => roomTurnRoot(reply, find) === root)) {
+      if (!row.pending && root && joinedBotReplies(row.roomId, row.id, find(root)?.seq ?? 0).some((reply) => roomTurnRoot(reply, find) === root)) {
         this.waiting.splice(this.waiting.indexOf(row), 1);
         if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, undefined);
         continue;
       }
-      const busy = this.active.has(row.botId) || this.deps.busy(row.botId);
-      // a bot busy with its own turn answers a read-only ask on its room lane, as the host's bots do
-      const lane = busy && !this.active.has(row.botId) && !held.has(row.botId) && !row.main &&
-        this.deps.lane?.(row.botId, bot.threadId ?? undefined) === true && readOnlyAsk(row.entry, room.me.id, joinedWorks(row.roomId));
-      if (busy && !lane) {
-        held.add(row.botId);
+      if (this.active.has(row.botId) || this.deps.busy(row.botId)) {
         if (!this.turn(row.roomId, row.id)?.working) this.set(row.roomId, row.id, { waiting: true });
         continue;
       }
       this.waiting.splice(this.waiting.indexOf(row), 1);
+      if (row.pending && (!row.pending() || !bot.threadId || !this.deps.hasTask(row.botId, bot.threadId) || readOnlyAsk(row.entry, room.me.id, joinedWorks(row.roomId)))) {
+        this.set(row.roomId, row.id, undefined);
+        continue;
+      }
       this.active.set(row.botId, row);
-      void this.run(row, bot, listed.name, lane);
+      void this.run(row, bot, listed.name);
     }
   }
 
@@ -221,15 +231,13 @@ export class MyRoomBotTurns {
     this.deps.changed(roomId);
   }
 
-  private requeue(row: Waiting, main = false): void {
-    if (main) row.main = true;
+  private requeue(row: Waiting): void {
     this.active.delete(row.botId);
     this.waiting.unshift(row);
     this.set(row.roomId, row.id, { waiting: true });
-    if (main && !this.deps.busy(row.botId)) queueMicrotask(() => this.drain());
   }
 
-  private async run(row: Waiting, bot: MyRoomBot, roomName: string, lane = false): Promise<void> {
+  private async run(row: Waiting, bot: MyRoomBot, roomName: string): Promise<void> {
     const { roomId, entry } = row;
     const quote = entry.replyToId ? joinedEntry(roomId, entry.replyToId) : null;
     const local = this.deps.bot(bot.botId);
@@ -247,7 +255,7 @@ export class MyRoomBotTurns {
         if (!threadId) throw new Error("couldn't create the room task");
         setMyRoomBotTurn(roomId, bot.id, threadId, 0);
       }
-      const files = await this.files(roomId, [...(entry.files ?? []), ...(quote?.files ?? [])]);
+      const files = row.pending ? [] : await this.files(roomId, [...(entry.files ?? []), ...(quote?.files ?? [])]);
       if (this.cancelled.delete(row)) {
         this.active.delete(bot.botId);
         this.set(roomId, bot.id, undefined);
@@ -264,8 +272,6 @@ export class MyRoomBotTurns {
       const works = joinedWorks(roomId);
       const sender = senderId(entry);
       const readOnly = readOnlyAsk(entry, room.me.id, works);
-      // The owner may have granted full access during the download.
-      if (lane && !readOnly) return this.requeue(row, true);
       if (readOnly && !this.deps.readOnlyTurns(local.id, threadId)) {
         const posted = await this.deps.client.botSend(roomId, bot.id, `${roomName} can't take requests from you yet. ${room.me.name} has to turn on "Can make bots work" for you.`, entry.id);
         setMyRoomBotTurn(roomId, bot.id, threadId, posted.ok ? posted.value.seq : entry.seq);
@@ -296,14 +302,14 @@ export class MyRoomBotTurns {
       this.running.set(threadId, (mine = { ...row, since: this.deps.messagesFor(threadId).length, pictureAbort: new AbortController() }));
       await this.deps.startTurn(local.id, threadId, prompt, entry.text, () => {
         if (this.running.get(threadId) === mine) void this.settled(threadId, false);
-      }, readOnly, readOnly || sender !== room.me.id, quote?.author.name, lane);
+      }, readOnly, readOnly || sender !== room.me.id, quote?.author.name, ...(row.pending ? [true] as const : []));
       // a Stop before dispatch cancels the turn without a turn.completed
       if (this.stopped.has(threadId) && this.running.get(threadId) === mine && !this.deps.busy(local.id)) void this.settled(threadId, false);
     } catch (error) {
       if (this.active.get(bot.botId) !== row) return;
       for (const [threadId, run] of this.running) if (run === mine) this.running.delete(threadId);
-      const rejection = error as { code?: unknown; main?: boolean } | null;
-      if (rejection?.code === "BOT_BUSY") return this.requeue(row, rejection.main);
+      const rejection = error as { code?: unknown } | null;
+      if (rejection?.code === "BOT_BUSY") return this.requeue(row);
       this.active.delete(bot.botId);
       this.set(roomId, bot.id, { error: "failed" });
       queueMicrotask(() => this.drain());
@@ -318,6 +324,11 @@ export class MyRoomBotTurns {
       out.push(got.ok ? inert`${file.name}: ${asIs(got.value.path)}` : inert`${file.name}: (could not download)`);
     }
     return out;
+  }
+
+  planOwner(threadId: string, botId: string) {
+    const run = this.running.get(threadId);
+    return run?.botId === botId ? { roomId: run.roomId, id: run.id } : undefined;
   }
 
   capturePicture(threadId: string) {

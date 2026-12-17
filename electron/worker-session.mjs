@@ -117,7 +117,7 @@ export function createWorkerSession(worker, pane, cwd, bridgeUrl) {
   const run = { pane, launchGeneration: launch.launchGeneration, engine: launch.engine, nativeId: launch.nativeId,
     cwd, accountId: worker.account.id, accountGeneration: worker.account.generation, model: launch.model, effort: launch.effort, lifecycle: "running", authHash: createHash("sha256").update(`Bearer ${auth}`).digest("hex") };
   if (launch.template) run.template = launch.template;
-  if (launch.recoveredFrom) run.recoveredFrom = launch.recoveredFrom;
+  for (const mark of ["recoveredFrom", "movable", "auto", "forkOf", "left", "source"]) if (launch[mark] !== undefined) run[mark] = launch[mark];
   if (worker.kind === "unrouted") run.unrouted = true;
   return {
     auth,

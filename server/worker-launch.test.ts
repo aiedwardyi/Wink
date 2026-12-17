@@ -520,7 +520,7 @@ describe("effective worker permissions", () => {
   it("refuses a managed worker for a read-only turn even when the bot uses Auto", async () => {
     const f = await fixture();
     f.turns.capture("bot", "room", { instanceId: "codex", driverKind: "codex" }, { approval: "auto", readOnly: true });
-    await expect(f.prepare(f.input)).rejects.toThrow(/read.only/i);
+    await expect(f.prepare({ ...f.input, threadId: "room" })).rejects.toThrow(/read.only/i);
     expect(f.refresh).not.toHaveBeenCalled();
   });
 });
@@ -852,7 +852,7 @@ describe("trusted worker accounts", () => {
       event, foldContinuationStart, wordlessReply,
       store: { botByThread: () => bot, bot: () => bot, setActivity: noop }, turnStartClaims: new Set(),
       registry: { get: (id: string) => id === f.third.id ? live : null }, providerReload: { started: (_thread: string, id: string) => id === f.third.id ? live : null },
-      workerTurns: f.turns, turnRegistry: { start: noop }, rootForStart: () => null, dispatchedThreads: new Map(), liveTurnIdByThread: new Map(),
+      workerTurns: f.turns, turnRegistry: { start: noop }, isUnattended: () => false, rootForStart: () => null, dispatchedThreads: new Map(), liveTurnIdByThread: new Map(),
       turnDispatchedAt: new Map(), tickTurnClock: () => 1, turnStartedAtMs: new Map(), watchdog: { watch: noop },
       paneNoteTurnThreads: new Set(), disownedTurnIds: new Set(), onRoomLane: () => false,
     });
@@ -1021,28 +1021,29 @@ describe("trusted worker accounts", () => {
     const ownsSend = vi.fn(() => true);
     runInNewContext(ts.transpile(dispatches[index], { target: ts.ScriptTarget.ES2022 }), {
       accounts, workerTurns: turns, bot: { id: "bot" }, threadId: "thread", lane: false, live: { instanceId: "codex", driverKind: "codex" },
-      input: { approval: "auto", attended: true }, access: { approval: "auto" }, works: true,
+      authority: undefined, chainAsk: undefined, input: { approval: "auto", attended: true }, access: { approval: "auto" }, works: true,
       turnStartedByUser: () => true, foldedOwners: [], notOwnerChats: () => new Set(), opts: {}, store: { bot: () => ({ autoApprove: true }) }, isUnattended: () => false,
       ownsSend,
     });
     expect(turns.resolveWorkerTurn("bot")?.approval).toBe("auto");
     if (index === 1) {
       const capture = ts.transpile(dispatches[index], { target: ts.ScriptTarget.ES2022 });
-      const ctx = { workerTurns: turns, bot: { id: "bot" }, threadId: "room", live: { instanceId: "codex", driverKind: "codex" }, lane: false };
+      const ctx = { authority: undefined, chainAsk: undefined, workerTurns: turns, bot: { id: "bot" }, threadId: "room", live: { instanceId: "codex", driverKind: "codex" }, lane: false };
       for (const [works, readOnly] of [[true, true], [false, false]]) {
         runInNewContext(capture, { ...ctx, works, access: { approval: "auto", readOnly } });
-        expect(turns.resolveWorkerTurn("bot")).toMatchObject({ approval: "ask", readOnly: true });
+        expect(turns.resolveWorkerTurn("bot", "room")).toMatchObject({ approval: "ask", readOnly: true });
       }
       turns.settled("room");
       runInNewContext(capture, { ...ctx, lane: true, works: true, access: { approval: "auto" } });
       expect(turns.resolveWorkerTurn("bot")).toBeUndefined();
       runInNewContext(capture, { ...ctx, works: true, access: { approval: "ask" } });
-      expect(turns.resolveWorkerTurn("bot")?.approval).toBe("ask");
+      expect(turns.resolveWorkerTurn("bot", "room")?.approval).toBe("ask");
+      expect(turns.resolveWorkerTurn("bot", "thread")?.approval).toBe("auto");
     }
     const usage = vi.fn(async () => ({}));
     const prepare = workers!.createWorkerLaunch({ enabled: () => accounts.snapshot.length > 0, resolveWorkerTurn: turns.resolveWorkerTurn,
       bases: () => ({ codex: { driver: "codex" } }), available: () => true, usage });
-    const input = { botId: "bot", command: "codex 'task'", environment: {} };
+    const input = { botId: "bot", threadId: index === 0 ? "thread" : "room", command: "codex 'task'", environment: {} };
     const worker = await prepare(input);
     expect(worker).toMatchObject({ kind: "unrouted", executable: "codex" });
     if (worker?.kind !== "unrouted") throw new Error("Expected an unrouted launch");
@@ -1528,12 +1529,12 @@ describe("worker service boundary", () => {
     expect(panes, "live pane account interface exists").not.toBeNull();
     const access = { url: "http://fixture", token: "private-host" };
     const request = vi.fn<typeof fetch>(async () => Response.json({ count: 2, unknown: 1, generations: { "3": 2 } }));
-    expect(await panes!.livePanesForAccount(access, "acct_third", request)).toEqual({ count: 2, unknown: 1, generations: { "3": 2 } });
-    expect(String(request.mock.calls[0][0])).toContain("accountId=acct_third");
+    expect(await panes!.livePanesForAccount(access, "acct_third", "codex", request)).toEqual({ count: 2, unknown: 1, generations: { "3": 2 } });
+    expect(String(request.mock.calls[0][0])).toContain("accountId=acct_third&engine=codex");
     request.mockRejectedValue(new Error("offline"));
-    expect(await panes!.livePanesForAccount(access, "acct_third", request)).toEqual({ count: 0, unknown: 1, generations: {} });
+    expect(await panes!.livePanesForAccount(access, "acct_third", "codex", request)).toBeNull();
     // No bridge, as in the browser-only launch: no bot pane can exist.
-    expect(await panes!.livePanesForAccount(null, "acct_third", request)).toEqual({ count: 0, unknown: 0, generations: {} });
+    expect(await panes!.livePanesForAccount(null, "acct_third", "codex", request)).toEqual({ count: 0, unknown: 0, generations: {} });
     expect(request).toHaveBeenCalledTimes(2);
   });
 

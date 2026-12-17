@@ -33,7 +33,8 @@ function fixture(ids = ["base", "next", "last"]) {
   const state = { main: "base", now: 1_800_000_000_000, request: "instruction", owner: "device", fail: false, pending: false, busy: false };
   const slots = ids.map(id => makeSlot(id));
   const writes: string[] = [];
-  const login = (id: string) => slots.find(slot => slot.id === id);
+  const unpaid = new Set<string>();
+  const login = (id: string, refused?: boolean) => slots.find(slot => slot.id === id && (refused || !unpaid.has(id)));
   const verify = vi.fn(async (_slot: Login) => true);
   const commit = vi.fn(async (id: string, guard: () => boolean) => {
     if (!guard()) throw new Error("stale");
@@ -43,7 +44,7 @@ function fixture(ids = ["base", "next", "last"]) {
   const stored = vi.fn(() => capacity(state.now));
   const rotation: Rotation = {
     stored,
-    snapshot: () => structuredClone(slots), login, verify, commit,
+    snapshot: refused => structuredClone(slots.filter(slot => login(slot.id, slot.id === refused))), login, verify, commit,
     allowed: slot => permitted(dir, slot), eligible: () => true,
     main: () => state.main,
     current: (row, main = row.selection.instanceId) => !state.pending && state.main === main,
@@ -52,6 +53,7 @@ function fixture(ids = ["base", "next", "last"]) {
   };
   const dispatch = vi.fn(async (_row: LimitWait) => {});
   const released = vi.fn();
+  const changed = vi.fn<NonNullable<ConstructorParameters<typeof LimitWaits>[0]["changed"]>>();
   const handoff = vi.fn<NonNullable<ConstructorParameters<typeof LimitWaits>[0]["handoff"]>>();
   const usage = vi.fn(async (_row: LimitWait) => ({ report: capacity(state.now), retryAt: 0 }));
   const open = () => new LimitWaits({
@@ -60,7 +62,7 @@ function fixture(ids = ["base", "next", "last"]) {
       writeFileAtomic(...args);
     }),
     current: botId => ({ threadId: botId + "-thread", controlKey: state.request + state.main, requestKey: state.request, busy: state.busy }),
-    now: () => state.now, deviceId: () => state.owner, usage, dispatch, rotation, released, handoff,
+    now: () => state.now, deviceId: () => state.owner, usage, dispatch, rotation, released, changed, handoff,
   });
   let waits = open();
   const hit = (previous?: LimitWait, bot = "bot", model = false, pinned = false) => {
@@ -73,7 +75,17 @@ function fixture(ids = ["base", "next", "last"]) {
     waits.settled(thread, "turn", false);
     return waits.store.all().find(row => row.botId === bot)!;
   };
-  return { rotation, slots, state, policy, stored, verify, commit, writes, usage, dispatch, handoff, released, hit, open,
+  const refuse = (previous?: LimitWait) => {
+    const slot = login(state.main)!;
+    unpaid.add(slot.id);
+    waits.track("bot", "bot-thread", previous?.selection ?? { instanceId: slot.id, mode: "automatic", model: "opus", effort: "high" }, previous?.id, {},
+      { generation: slot.generation, loginKey: slot.loginKey, effectiveModel: "opus" });
+    waits.bind("bot-thread", "turn");
+    waits.failed("bot-thread", "turn", { resetsAt: null, refused: true }, "message", []);
+    waits.settled("bot-thread", "turn", false);
+    return waits.store.all()[0];
+  };
+  return { rotation, slots, unpaid, state, policy, stored, verify, commit, writes, usage, dispatch, handoff, released, changed, hit, refuse, open,
     waits: () => waits, reboot: () => { waits = open(); waits.reconcile(); } };
 }
 
@@ -474,4 +486,69 @@ it("finishes five chats when Codex Main moves during one Claude choice and anoth
   expect(h.writes).toEqual(["next", "other"]);
   expect(answers.sort()).toEqual(["A:next", "B:other", "C:other", "D:other", "E:other"]);
   expect(h.waits().store.all()).toEqual([]);
+});
+
+it("moves on from a refused sign-in and never waits for it", async () => {
+  const h = fixture(["base", "next"]);
+  h.refuse(); await flush();
+  const row = h.waits().store.all()[0];
+  expect(h.writes).toEqual(["next"]);
+  expect([h.waits().held("bot", "bot-thread"), h.waits().held("bot", "routine-thread")]).toEqual([true, false]);
+  expect(h.changed.mock.calls.filter(([, view]) => view)).toEqual([]);
+  h.waits().started(row.id, row.selection);
+  expect(h.changed.mock.lastCall?.[1]).toMatchObject({ state: "dispatching", account: "next" });
+  h.refuse(row); await flush();
+  expect(h.waits().store.get(row.id)?.state).toBe("manual");
+  expect(h.changed.mock.lastCall?.[1]).toBeUndefined();
+  expect(h.waits().held("bot")).toBe(false);
+  expect(h.dispatch).toHaveBeenCalledOnce();
+});
+
+it("passes over a spent sign-in of an AI that has no live usage read", async () => {
+  const h = fixture(["base", "next", "last"]);
+  for (const slot of h.slots) slot.engine = "grok";
+  h.rotation.stored = id => {
+    const report = capacity(h.state.now);
+    if (id === "next") report.windows[1].usedPercent = 100;
+    return report;
+  };
+  h.refuse(); await flush();
+  expect(h.usage).not.toHaveBeenCalled();
+  expect(h.writes).toEqual(["last"]);
+});
+
+it("moves on when the sign-in it waited for is refused", async () => {
+  const h = fixture(["base", "next"]);
+  let usedPercent = 100;
+  h.usage.mockImplementation(async () => {
+    const report = capacity(h.state.now);
+    report.windows.push({ id: "base", usedPercent, resetsAt: null });
+    return { report, retryAt: 0 };
+  });
+  const row = h.hit(); await flush();
+  usedPercent = 10;
+  h.state.now = row.nextCheckAt;
+  await h.waits().tick();
+  h.refuse(h.waits().store.get(row.id)); await flush();
+  expect(h.dispatch.mock.calls.map(([sent]) => sent.selection.instanceId)).toEqual(["base", "next"]);
+});
+
+it("shows no wait for a refused sign-in after a restart", async () => {
+  const h = fixture(["base", "next"]);
+  const row = h.refuse(); await flush();
+  h.waits().started(row.id, h.waits().store.get(row.id)!.selection);
+  h.reboot();
+  expect(h.waits().store.get(row.id)?.state).toBe("manual");
+  expect(h.changed.mock.lastCall?.[1]).toBeUndefined();
+  h.state.now += 24 * 3_600_000;
+  await h.waits().tick();
+  expect(h.dispatch).toHaveBeenCalledOnce();
+});
+
+it("skips a sign-in that turned unpaid while the chat was working", async () => {
+  const h = fixture(["base", "next", "last", "spare"]);
+  const row = h.refuse(); await flush();
+  h.unpaid.add("last");
+  h.hit(h.waits().store.get(row.id)); await flush();
+  expect(h.writes).toEqual(["next", "spare"]);
 });

@@ -14,6 +14,10 @@
   - ElevenLabs key: text-to-speech through `call_api`. Voice calls use the Gemini key.
   - Box key: Cloud VM computer access and cloud routines, never `call_api`.
   - A custom key: `call_api` to the one host it was saved for.
+    - Send a whole file with `file: { path, content_type? }` instead of `body` or `form`. Use an absolute path inside the working folder.
+    - For Railway, pack the project as `.tar.gz`, excluding `.git`, `node_modules` and everything ignored by `.gitignore` or `.railwayignore`.
+      Get the person's approval before a live deploy. POST the archive with `Content-Type: application/gzip` to
+      `https://backboard.railway.com/project/<project id>/environment/<environment id>/up?serviceId=<service id>`.
 - Reuse saved keys. Ask only for an API no signed-in engine can replace. "Ask Grok to search X" needs a Grok worker or teammate, not an xAI key.
 - Saved keys show under Settings > Connections > Keys. The desktop app encrypts them on that PC; they do not sync.
 - Sign in under Settings > Connections. Claude and Codex support multiple accounts; Usage > Set as Main chooses the default for bots and workers.

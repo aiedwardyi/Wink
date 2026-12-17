@@ -140,7 +140,7 @@ describe("people in a shared group's chat", () => {
     }
     expect(labels("u1")).toEqual(["Copy message", "Reply to message"]);
     expect(labels("u2")).toEqual(["More reactions", "Copy message", "Reply to message", "Translate"]);
-    expect(labels("b1")).toEqual(["More reactions", "Copy message", "Reply to message", "Translate"]);
+    expect(labels("b1")).toEqual(["More reactions", "Copy message", "Play", "Reply to message", "Translate"]);
     expect(host.querySelectorAll("[data-orbit-message-content] [data-room-translate]")).toHaveLength(0);
   });
 

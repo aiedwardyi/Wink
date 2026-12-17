@@ -67,6 +67,8 @@ extraResources:
     to: licenses/Orbit-LICENSE.txt
   - from: NOTICE
     to: licenses/Orbit-NOTICE.txt
+  - from: third_party/reading
+    to: licenses/reading
   # cloudflared is distributed under Apache-2.0 as a separate executable.
   # Orbit uses the same full license text; ship another named
   # copy so the third-party executable's terms remain unambiguous.

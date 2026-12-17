@@ -2,6 +2,7 @@
 // Room waits keep live callbacks; their user lines are already in the transcript.
 // A user Stop hands waiting sends back; stopping a group discards its room waits.
 
+import { laneKey } from "./room-lane.ts";
 import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -42,9 +43,6 @@ interface SteerItem {
   sentAfterId?: string | null;
 }
 
-/** A lane's hand-off: needs the bot free, never drains onto a lane. A string is the teammate's settled ask, rechecked as it starts. */
-export type Hands = true | string;
-
 interface RoomItem {
   kind: "room";
   messageId: string;
@@ -59,7 +57,6 @@ interface RoomItem {
   chainAsk?: string;
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
-  hands?: Hands;
 }
 
 type QueueItem = SteerItem | RoomItem;
@@ -224,7 +221,6 @@ export interface RoomDrain {
   chainAsk?: string;
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
-  hands?: Hands;
 }
 
 export type DrainRun = (
@@ -307,21 +303,18 @@ export function queueRoomParticipation(
     chainAsk?: string;
     ready?: () => Promise<boolean>;
     spoken?: Set<string>;
-    hands?: Hands | false;
   },
 ): QueuedSteer {
   const entry = entryFor(botId, threadId);
   // a chain hop folds only into its own ask's chain: a teammate's limits never ride on another's
   const existing = options.askId ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId &&
-    item.hands === (options.hands || undefined) && item.chainAsk === options.chainAsk && item.turnRootId === options.turnRootId &&
+    item.chainAsk === options.chainAsk && item.turnRootId === options.turnRootId &&
     (!options.turnRootId || item.hop === (options.hop ?? 0)));
   if (existing) {
     // the lower hop keeps its root; a tie goes to the newer participation, rootless included
     if ((options.hop ?? 0) <= existing.hop) existing.rootId = options.rootId;
     existing.hop = Math.min(existing.hop, options.hop ?? 0);
-    if (options.hands && existing.cardContinuation && options.cardContinuation) {
-      existing.cardContinuation = `${existing.cardContinuation}\n\n${options.cardContinuation}`;
-    } else if (!existing.cardContinuation && options.cardContinuation) {
+    if (!existing.cardContinuation && options.cardContinuation) {
       existing.cardContinuation = options.cardContinuation;
     }
     existing.onDispatchError ??= options.onDispatchError;
@@ -346,7 +339,6 @@ export function queueRoomParticipation(
     ready: options.ready,
     spoken: options.spoken,
     ...(options.askId ? { askId: options.askId } : {}),
-    ...(options.hands ? { hands: options.hands } : {}),
     ...(options.chainAsk ? { chainAsk: options.chainAsk } : {}),
   });
   queues.set(entryKey(botId, threadId), entry);
@@ -374,9 +366,7 @@ function isRoomItem(item: QueueItem): item is RoomItem {
  * does not duplicate it; `excludeIds` is that drained line so
  * transcript-replay adapters do not also see it in the prompt. Entries
  * leave the map BEFORE running so a settle racing another settle can never
- * fire the same item twice. A bot with both a 1:1 wait and a room wait
- * yields one run per settle so the two cannot start together. A room-only
- * wait also drains onto a free room lane while the bot is busy. */
+ * fire the same item twice. */
 export function drainSteeredMessages(
   store: SteerStore,
   run: DrainRun,
@@ -396,14 +386,15 @@ export function drainSteeredMessages(
     }
     // busy, or startTurn has claimed this bot but has not flipped busy yet
     const busy = bot.busy || hasActiveTurn?.(entry.botId);
-    const laneItem = entry.items.every(isRoomItem) && entry.items.some((item) => isRoomItem(item) && !item.hands) && laneFree?.(entry.botId);
-    if ((busy && !laneItem) || draining.has(entry.botId) || promotingBots.has(entry.botId)) continue;
+    const roomOnly = laneFree && entry.items.every(isRoomItem);
+    const owner = roomOnly ? laneKey(entry.botId) : entry.botId;
+    if (draining.has(owner) || (roomOnly ? !laneFree(entry.botId) : busy || promotingBots.has(entry.botId))) continue;
     const first = entry.items.find((item) => !isRoomItem(item) && !isSendCancelled(item.sendId));
     if (first && !isRoomItem(first) && syncHold.waiting(entry.threadId, first.syncUntil)) continue;
     // committed to draining: the entry leaves the map before anything runs,
     // so a settle racing another settle can never fire the same queue twice
     queues.delete(key);
-    draining.add(entry.botId);
+    draining.add(owner);
 
     const steerItems = entry.items.filter((item): item is SteerItem => !isRoomItem(item) && !isSendCancelled(item.sendId));
     const roomItems = entry.items.filter(isRoomItem);
@@ -453,7 +444,7 @@ export function drainSteeredMessages(
     }
 
     saveQueuedSends();
-    const room = busy ? roomItems.find((item) => !item.hands) : roomItems[0];
+    const room = roomItems[0];
     if (!room) continue;
     const waiting = roomItems.filter((item) => item !== room);
     if (waiting.length) queues.set(key, { botId: entry.botId, threadId: entry.threadId, items: waiting });
@@ -466,7 +457,6 @@ export function drainSteeredMessages(
     if (room.chainAsk) roomDrain.chainAsk = room.chainAsk;
     if (room.ready) roomDrain.ready = room.ready;
     if (room.spoken) roomDrain.spoken = room.spoken;
-    if (room.hands) roomDrain.hands = room.hands;
     void run(entry.botId, entry.threadId, "", null, [], roomDrain);
   }
 }
@@ -621,12 +611,16 @@ export async function withQueuedSend<T extends { ok: true; queued?: boolean }>(
 }
 
 /** Whether any of this bot's sends or room turns still wait to drain. */
-export function hasQueuedSends(botId: string): boolean {
+export function hasQueuedSends(botId: string, scope: "all" | "private" = "all"): boolean {
   for (const entry of queues.values()) {
     if (entry.botId !== botId) continue;
-    if (entry.items.some((item) => isRoomItem(item) || !isSendCancelled(item.sendId))) return true;
+    if (entry.items.some((item) => isRoomItem(item) ? scope === "all" : !isSendCancelled(item.sendId))) return true;
   }
   return false;
+}
+
+export function hasQueuedPrivateSends(botId: string): boolean {
+  return hasQueuedSends(botId, "private");
 }
 
 /** Drop one waiting send owned by this bot so it never drains. Matches the

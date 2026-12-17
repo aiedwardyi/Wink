@@ -133,7 +133,7 @@ export function turnElsewhere(
   runs: readonly { routineName: string; status: string; threadId?: string }[] = [],
   joined: readonly { state: { roomName: string } | null; myBots?: readonly { botId: string; working?: boolean }[] }[] = [],
 ): { kind: "room" | "routine"; name: string } | null {
-  if (!bot.busy) return null;
+  if (!bot.busy && !bot.id) return null;
   const thread = hydrationTurnThread(bot, groups);
   if (thread === bot.threadId) return null;
   const group = groups.find((candidate) =>
@@ -142,7 +142,7 @@ export function turnElsewhere(
       : candidate.busyBotId === bot.id,
   );
   if (group) return { kind: "room", name: group.name };
-  const run = runs.find((candidate) => candidate.threadId === thread && isActiveRunStatus(candidate.status));
+  const run = thread && runs.find((candidate) => candidate.threadId === thread && isActiveRunStatus(candidate.status));
   if (run) return { kind: "routine", name: run.routineName };
   // A joined room's turn runs in a hidden task, so only the room's own flag names it.
   const room = joined.find((candidate) => candidate.myBots?.some((mine) => mine.botId === bot.id && mine.working));

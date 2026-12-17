@@ -41,7 +41,10 @@ export function localActivity(group: Group, room: Omit<GroupJobsInput, "lines">,
       working.push({ id, askId: row.turnLineId });
     }
   }
-  return { ...room, ...page, working, answers: group.defaultResponder, queued: group.waitingBotIds, needs: new Set(pending.keys()) };
+  const legacy = !group.hosted && !group.dm && !group.plans?.length && taskState?.instructionStep === undefined && taskState?.plan.length
+    ? [{ botId: taskState.botId, goal: taskState.instructionGoal === undefined ? taskState.goal : undefined, plan: taskState.plan, updatedAt: taskState.updatedAt }]
+    : undefined;
+  return { ...room, ...page, name: group.name, plans: legacy ?? group.plans, questions: pending, working, answers: group.defaultResponder, queued: group.waitingBotIds, needs: new Set(pending.keys()) };
 }
 
 export function joinedActivity(base: string, entries: readonly JoinedEntry[], more = false, end = entries.length): JobPage {

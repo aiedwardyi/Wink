@@ -8,7 +8,8 @@ export async function resolveWorkerLaunch(access, bridge, input, fetchImpl = fet
   const response = await fetchImpl(`${access.url}/api/internal/worker-launch`, {
     method: "POST", redirect: "error",
     headers: { authorization: `Bearer ${access.token}`, "content-type": "application/json", "x-orbit-terminal-host": bridge.token },
-    body: JSON.stringify(input), signal: AbortSignal.timeout(10_000),
+    // A move reads the usage of each sign-in it tries, and waits for the moves before it.
+    body: JSON.stringify(input), signal: AbortSignal.timeout(input.move ? 180_000 : 10_000),
   });
   const body = await response.json();
   if (!response.ok) throw new Error(body.error || "Worker launch was refused");

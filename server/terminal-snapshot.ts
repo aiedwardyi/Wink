@@ -29,11 +29,12 @@ const BOT_ID = /^[\w-]{1,128}$/;
 const bridgeErrorSchema = z.object({ error: z.string().optional() }).catch({});
 const bridgeSnapshotSchema = z.record(z.string(), z.unknown()).catch({});
 const paneCountsSchema = z.object({
+  sessions: z.record(z.string(), z.array(z.string().uuid())).optional(),
   counts: z.record(z.string(), z.number()).optional(),
   panes: z.record(z.string(), z.array(z.string())).optional(),
 });
 
-export type PaneCounts = { counts: Record<string, number>; panes: Record<string, string[]> };
+export type PaneCounts = { counts: Record<string, number>; panes: Record<string, string[]>; sessions?: Record<string, string[]> };
 
 /** Drops anything the bridge did not prove is a live worker pane. Counts follow the label lists. */
 export function acceptedPaneCounts(body: { counts?: Record<string, number>; panes?: Record<string, string[]> }): PaneCounts {
@@ -72,7 +73,9 @@ export async function terminalPaneCountsResponse(
   if (!res.ok) return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
   const parsed = paneCountsSchema.safeParse(await res.json().catch(() => ({})));
   if (!parsed.success) return { status: 502, body: { error: "terminal bridge: bad pane counts" } };
-  return { status: 200, body: acceptedPaneCounts(parsed.data) };
+  const body = acceptedPaneCounts(parsed.data);
+  if (parsed.data.sessions) body.sessions = parsed.data.sessions;
+  return { status: 200, body };
 }
 
 /** Read-only terminal snapshot for clients without the Electron preload (remote browsers). */

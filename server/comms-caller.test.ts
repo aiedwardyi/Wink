@@ -38,7 +38,7 @@ it("lets a bot's own token reach every route its agents and terminal tools call 
 });
 
 it("lets a busy bot's own token hand a room ask off", () => {
-  expect(botRoute("/api/internal/hand-off", "b1")).toBe(true);
+  expect(botRoute("/api/internal/hand-off", "b1")).toBe(false);
 });
 
 it("lets a bot's own token pin a goal and read the web", () => {

@@ -254,15 +254,15 @@ describe("TeamSnags", () => {
 describe("pane wake failure", () => {
   it("reports a non-busy failure and not a busy one", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-    const body = source.match(/startTurn\(botId, PANE_WAKE_PROMPT[^\n]*\.catch\(\(err\) => \{\n([\s\S]+?)\n    \}\);/)![1];
+    const body = source.match(/startTurn\(botId, PANE_WAKE_PROMPT[\s\S]*?\.catch\(\(err\) => \{\n([\s\S]+?)\n    \}\);/)![1];
     const javascript = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     const run = new Function("err", "botId", "isBusyRejection", "paneWake", "console", "teamSnags", "threadId", javascript);
     const record = vi.fn();
-    const noteArrived = vi.fn();
+    const defer = vi.fn();
     const busy = new Error("busy");
-    run(busy, "bot-1", (err: Error) => err === busy, { noteArrived }, { warn: () => {} }, { record });
+    run(busy, "bot-1", (err: Error) => err === busy, { defer }, { warn: () => {} }, { record });
     expect(record).not.toHaveBeenCalled();
-    run(new Error("spawn EPERM"), "bot-1", (err: Error) => err === busy, { noteArrived }, { warn: () => {} }, { record });
+    expect(() => run(new Error("spawn EPERM"), "bot-1", (err: Error) => err === busy, { defer }, { warn: () => {} }, { record })).toThrow("spawn EPERM");
     expect(record).toHaveBeenCalledExactlyOnceWith({ event: "wake-failed", key: "bot-1", bot: "bot-1", detail: "spawn EPERM" });
   });
 });

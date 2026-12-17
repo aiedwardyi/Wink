@@ -275,6 +275,12 @@ export function BotAvatar({ bot, size = 44, label, orbitRing = false, ...mascotP
 /** A bot as a room knows it: a teammate's or the host's carries only these, from its owner. */
 export type RoomBotLook = { name: string; color?: string | null; mascotStyle?: string | null; portrait?: string };
 
+export function roomBotFace(bot: RoomBotLook) {
+  if (isRoomPortrait(bot.portrait)) return bot.portrait;
+  const profile = botAvatarProfile({ ...bot, color: DEFAULT_MAUS_COLOR });
+  return botAvatarAssetPath(isBotAvatarId(profile.mascotStyle) ? profile.mascotStyle : winkFallback(bot.color));
+}
+
 /** Every room view draws a bot here, so a room bot looks the same in every spot and on every PC. */
 export function RoomBotAvatar({ bot, ...props }: Omit<BotAvatarProps, "bot"> & { bot: RoomBotLook | BotAvatarProps["bot"] }) {
   return <BotAvatar {...props} bot={{ ...bot, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor }} />;

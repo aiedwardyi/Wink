@@ -176,7 +176,7 @@ describe("Folders tab", () => {
     expect(drop.defaultPrevented).toBe(true);
     expect(part(host, ".show-pane").hasAttribute("data-file-drag")).toBe(false);
     expect(document.body.textContent).toContain("Copy to 1_원본 자료?");
-    expect(document.body.textContent).toContain("The original stays where it is. Nothing goes to chat or AI search.");
+    expect(part(document.body, ".folders-message").textContent).toBe("The original stays where it is.");
     await click(button("Copy here"));
     await flush();
     const head = Number(/&head=(\d+)$/.exec(posts[0].route)?.[1]);

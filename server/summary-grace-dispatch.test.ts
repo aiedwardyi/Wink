@@ -76,12 +76,13 @@ describe("summary grace dispatch", () => {
     [1, undefined, false],
     [0, "resume", false],
   ])("marks room hop %s continuation %s as user-started %s", (hop, cardContinuation, byUser) => {
-    const claim = section("  const messagesAtStart", "\n  store.patchGroup", source.indexOf("async function runClaimedGroupMemberTurn("));
+    const room = source.indexOf("async function runClaimedGroupMemberTurn(");
+    const claim = section("  const typed =", "\n", room) + section("  const messagesAtStart", "\n  store.patchGroup", room);
     const turnStarted = vi.fn();
     new Function("scope", `with (scope) { ${claim} }`)({
       store: { messagesFor: () => [], setActivity: () => {} },
       bot: { id: "bot" }, threadId: "room", slot: "room", member: undefined, dispatchedThreads: new Map(), releaseTurnStart: undefined,
-      keepGoing: { turnStarted }, hop, cardContinuation, lane: false, turnKey: "bot",
+      keepGoing: { turnStarted }, hop, cardContinuation, parallel: false, turnKey: "bot",
       takeStartingHold: () => () => {},
     });
     expect(turnStarted).toHaveBeenCalledWith("bot", "room", byUser);
@@ -200,7 +201,7 @@ describe("summary grace dispatch", () => {
       const seed = { cursor: "session" as unknown, compactionId: null as string | null };
       const model = "claude-opus-5-5";
       const scope = {
-        currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
+        currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
         accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, continuation: undefined, registry: { get: () => undefined },
         providerReload: { started: () => {
           if (fold === "dispatch") enqueue();
@@ -367,7 +368,7 @@ describe("summary grace dispatch", () => {
     const model = "gpt-6.2-sol";
     const seed: { cursor: unknown; compactionId: string | null; nativeReplay?: true } = { cursor: undefined, compactionId: null, nativeReplay: true };
     const scope = {
-      currentTurnEpoch: () => epoch, epoch: 1, lane: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
+      currentTurnEpoch: () => epoch, epoch: 1, lane: false, beside: false, turnKey: "bot", tracePart, trace: currentTurnTrace(),
       accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, continuation: undefined, registry: { get: () => undefined },
       providerReload: { started: () => {
         queueSteeredMessage("bot", "thread", payload);

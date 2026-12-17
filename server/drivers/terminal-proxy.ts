@@ -284,7 +284,7 @@ async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: Te
     ? await fetchImpl(`${url}/${post.path}`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify(post.body),
+      body: JSON.stringify(process.env.OMB_THREAD_ID && COMMS_TOKEN ? { ...post.body, caller: COMMS_TOKEN } : post.body),
       signal,
     })
     : await fetchImpl(queryString ? `${url}?${queryString}` : url, { headers: { authorization: `Bearer ${token}` }, signal });

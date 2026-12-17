@@ -34,3 +34,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Reading voice
+
+Supertonic 3 F1 is downloaded separately under BigScience Open RAIL-M.
+Its terms and use restrictions are in licenses/reading/Supertonic-3-LICENSE.txt.
+The MP3 encoder uses LAME (https://lame.sourceforge.net) via the unmodified,
+replaceable @breezystack/lamejs 1.2.7 module, licensed under LGPL-3.0.
+Source: https://github.com/shijinyu/lamejs
+The GNU GPL and LGPL texts are in licenses/reading.

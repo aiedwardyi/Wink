@@ -9,6 +9,7 @@
 //                     | bench-quiet (no tool items — latency floor)
 //                     | accepted (wait for Stop before showing work)
 //                     | usage-calls (two model calls: `last` per call, `total` the thread)
+//                     | steer (works until a turn/steer) | steer-reject | steer-quiet (shows no work before the steer)
 //                     | approval-pair (two approvals in one stdout chunk, then exits)
 //   FAKE_CODEX_ELICIT  "server/tool" the mcp-elicitation asks about (default agents/list_bots);
 //                     a tool behind a mounted Wink catalog is asked as agents/call_wink_tool
@@ -24,6 +25,9 @@
 //   FAKE_CODEX_QUESTION_FILE  JSON fixture with a trigger and requestUserInput questions.
 //   FAKE_CODEX_COMMENTARY  steer modes: JSON array of {text, phase?} agentMessage items
 //                     the turn completes before it waits for the steer
+//   FAKE_CODEX_STEERS  steer modes: JSON array, one step list per turn/steer, from accept | read:<n> (names
+//                     the nth steer as read) | work | done | fail | exit (default accept, read, work, done)
+//   FAKE_CODEX_READS  steer modes: id (default, reads echo the client's id) | text (no id) | none (older: names nothing)
 //   FAKE_CODEX_NO_INJECT  thread/inject_items fails, like a CLI without it
 //   FAKE_CODEX_CONFIG  JSON config that config/read answers
 //   thread/fork answers a new thread id and echoes `ephemeral`; the params land in the dump's calls
@@ -133,6 +137,14 @@ const finishTurn = (text = "done from fake codex") => {
   }
   dump();
   notify("turn/completed", { turn: { status: "completed" } });
+};
+
+const steers: Array<{ text: string; id?: string }> = [];
+const nameRead = ({ text, id }: { text: string; id?: string }) => {
+  const reads = process.env.FAKE_CODEX_READS ?? "id";
+  if (reads === "none") return;
+  const item = { type: "userMessage", id: "u1", clientId: (reads === "id" && id) || null, content: [{ type: "text", text }] };
+  for (const method of ["item/started", "item/completed"]) notify(method, { threadId: "codex-thread-1", turnId: "native-turn-1", item });
 };
 
 let buf = "";
@@ -263,9 +275,17 @@ process.stdin.on("data", (chunk) => {
           out({ jsonrpc: "2.0", id: msg.id, error: { code: -32602, message: "turn mismatch" } });
           break;
         }
-        out({ jsonrpc: "2.0", id: msg.id, result: { turnId: "native-turn-1" } });
-        notify("item/agentMessage/delta", { delta: msg.params.input[0].text });
-        setTimeout(finishTurn, 30);
+        const text = msg.params.input[0].text;
+        const nth = steers.push({ text, id: msg.params.clientUserMessageId }) - 1;
+        const steps: string[] = JSON.parse(process.env.FAKE_CODEX_STEERS ?? "[]")[nth] ?? ["accept", `read:${nth}`, "work", "done"];
+        for (const step of steps) {
+          if (step === "accept") out({ jsonrpc: "2.0", id: msg.id, result: { turnId: "native-turn-1" } });
+          else if (step === "work") notify("item/agentMessage/delta", { delta: text });
+          else if (step === "done") setTimeout(finishTurn, 30);
+          else if (step === "fail") setTimeout(() => notify("turn/completed", { turn: { status: "failed", error: { message: "stream closed" } } }), 30);
+          else if (step === "exit") setTimeout(() => process.exit(1), 30);
+          else nameRead(steers[Number(step.slice("read:".length))]!);
+        }
         break;
       }
       case "turn/start": {
@@ -286,6 +306,15 @@ process.stdin.on("data", (chunk) => {
         if (plan) {
           const rateLimits = JSON.parse(readFileSync(plan, "utf8"));
           writeFileSync(plan + ".turns", JSON.stringify(msg.params.input) + "\n", { flag: "a" });
+          // an ended ChatGPT plan falls back to a free one, which has no Codex
+          if (rateLimits.planType === "free") {
+            const error = { codexErrorInfo: "usageLimitExceeded", message: "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus." };
+            out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "ended" } } });
+            notify("turn/started", { turn: { id: "ended" } });
+            notify("error", { error, willRetry: false });
+            notify("turn/completed", { turn: { status: "failed", error } });
+            break;
+          }
           const spent = [rateLimits.primary, rateLimits.secondary].find(window => window?.usedPercent >= 100);
           if (spent) {
             out({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "limited" } } });
@@ -369,6 +398,11 @@ process.stdin.on("data", (chunk) => {
           }
         }
         if (mode.startsWith("steer")) {
+          nameRead({ text: prompt });
+          if (mode === "steer-quiet") {
+            notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: 7, outputTokens: 0 } } });
+            break;
+          }
           notify("item/agentMessage/delta", { delta: "working" });
           for (const [i, message] of JSON.parse(process.env.FAKE_CODEX_COMMENTARY ?? "[]").entries()) notify("item/completed", { item: { id: `c${i + 1}`, type: "agentMessage", ...message } });
           break;
@@ -405,7 +439,7 @@ process.stdin.on("data", (chunk) => {
           const ask = (id: number) => JSON.stringify({ jsonrpc: "2.0", id, method: "execCommandApproval", params: { command: "rm -rf scratch" } });
           writeSync(1, `${ask(100)}\n${ask(101)}\n`);
           process.exit(0);
-        } else if (mode === "approval" || mode === "windows-command") {
+        } else if (mode === "approval" || mode === "windows-command" || (process.env.FAKE_CODEX_APPROVAL && JSON.stringify(msg.params.input).includes(process.env.FAKE_CODEX_APPROVAL))) {
           const approvalCommand = mode === "windows-command" ? command : "rm -rf scratch";
           out({ jsonrpc: "2.0", id: 100, method: "execCommandApproval", params: { command: approvalCommand } });
           // turn continues from the approval response handler above

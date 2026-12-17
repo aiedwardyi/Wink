@@ -23,7 +23,7 @@ function land(length: number): Map<string, Page> {
   const log = join(home, "sql.log");
   mkdirSync(join(home, "data"), { recursive: true });
   const run = (...args: string[]) => execFileSync(process.execPath, ["--experimental-strip-types", "--no-warnings", ...args], {
-    env: { ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"].flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])), HOME: home, USERPROFILE: home, OMB_DATA_DIR: join(home, "data"), WINK_SQL_SPY: log, WINK_SQL_SPY_SYNC: "1" }, stdio: ["ignore", "ignore", "inherit"],
+    env: { ...Object.fromEntries(["PATH", "PATHEXT", "SystemRoot", "SystemDrive", "windir", "ComSpec", "TEMP", "TMP"].flatMap((key) => process.env[key] ? [[key, process.env[key]]] : [])), HOME: home, USERPROFILE: home, OMB_DATA_DIR: join(home, "data"), WINK_SQL_SPY: log, WINK_SQL_SPY_SYNC: "1" }, stdio: ["ignore", "ignore", "inherit"], windowsHide: true,
   });
   const script = join(here, "testing", "sync-pages.ts");
   run(script, String(length));

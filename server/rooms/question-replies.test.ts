@@ -116,7 +116,7 @@ it("keeps the first commit and the unsaved draft when the next insert fails", as
 
 const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8").replace(/\r/g, "");
 const begin = source.indexOf("  let replyText =", source.indexOf("async function runClaimedGroupMemberTurn("));
-const end = source.indexOf("  if (lane) roomLanes.release(", begin);
+const end = source.indexOf("  releaseLane?.(", begin);
 if (begin < 0 || end < 0) throw new Error("Missing room dispatch");
 const dispatch = new Function(ts.transpileModule(`
   async function send(scope) {
@@ -168,12 +168,12 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         },
         cfg: {}, RoomTurnDeadline, roomTurnTimeoutMessage, roomTurnTimeoutMinutes: () => 1,
         roomStallCompletions: new RoomTurnStallRegistry(), watchdog: { watch: noop, settle: noop },
-        ownTurnReply, staleTurnEvent: () => false, authority: undefined, lane: false, hop: 0,
+        ownTurnReply, staleTurnEvent: () => false, authority: undefined, chainAsk: undefined, workers: { delivered: noop }, lane: false, hop: 0,
         rootId: null, rootForStart: noop, verifyDoc: { fixTurn: noop }, text: line.text, typed: true,
         accountNotices: { forTurn: () => ({ commit: noop }) }, usageStats: { capturing: () => false },
         dispatchAdapterTurn: (_id: string, send: () => Promise<unknown>) => Promise.resolve().then(send),
         epoch: 0, currentTurnEpoch: () => 0, turnKey: member.bot.id, isCancelled: () => false,
-        selection: { instanceId: "fake" }, workerTurns: { capture: noop, settled: noop }, works: true, access: {},
+        selection: { instanceId: "fake" }, paneOwners: { settled: noop }, workerTurns: { capture: noop, settled: noop }, works: true, access: {},
         pendingInterruptThreads: { started: noop, bind: noop }, cwd: undefined, turnCwdByThread: new Map(),
         wordlessReply: { dispatched: noop }, guestTurnInput: (input: object) => input,
         topics: "", voteInstruction: "Vote", detailedRepliesEnabled: () => true, roomSystem: "", isUnattended: () => false,

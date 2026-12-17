@@ -32,6 +32,27 @@ it("persists an accepted delegation before dispatch", () => {
   expect(findDelegationReceipt(queued.id!)?.source?.threadId).toBe(from.threadId);
 });
 
+it.each([true, false])("keeps the source turn's attendance when a handoff waits through restart (%s)", async attended => {
+  const { store, from, target, bus } = setup();
+  const source = { botId: from.id, threadId: from.threadId, owner: "user" as const, depth: 0 };
+  turnRegistry.start("original", { ...source, attended });
+  store.setActivity(target.id, "working");
+  queueDelegation(bus, from, { toBotId: target.id, message: "review", depth: 0 }, 1);
+  const run = vi.fn();
+  drainDelegations(bus, bus, from.threadId, run);
+  turnRegistry.settle("original");
+  _loadPending();
+  turnRegistry.start("later", { ...source, attended: !attended });
+  try {
+    store.setActivity(target.id, "idle");
+    drainWaitingOn(bus, bus, run);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+    expect(run.mock.calls[0]!.at(-1)).toBe(attended);
+  } finally {
+    turnRegistry.settle("later");
+  }
+});
+
 it("keeps ready work through more than three busy settles", async () => {
   const { store, from, target, bus } = setup();
   store.setActivity(target.id, "working");

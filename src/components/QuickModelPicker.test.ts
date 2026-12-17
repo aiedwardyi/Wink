@@ -458,11 +458,29 @@ describe("Quick picker style", () => {
     expect(sheet, "Extra High must not jump: drive the layer from --effort-heat instead of a data-flow=\"xhigh\" rule").not.toMatch(/data-flow="xhigh"/);
   });
 
-  it.each(["dial", "list", "chart"] as const)("leaves the %s header button as it is today at Max", async (view) => {
-    await mountPicker({ ...atHigh, effort: "max" }, [claude], view);
+  it.each(["dial", "list", "chart", "quick"] as const)("glows only on the closed %s header at Max", async (view) => {
+    vi.spyOn(window.Animation.prototype, "cancel").mockImplementation(() => {});
+    await mountPicker({ instanceId: "codex", model: "gpt-6.3-astra", effort: "xhigh" }, [codex], view);
     expect(triggerBtn().classList.contains("quick-header-max")).toBe(false);
-    expect(triggerBtn().hasAttribute("style")).toBe(false);
-    expect(triggerBtn().hasAttribute("data-light")).toBe(false);
+    await act(async () => triggerBtn().click());
+    if (view === "quick") {
+      await click('[data-quick-effort="max"]');
+      await act(async () => triggerBtn().click());
+    } else {
+      for (const key of ["ArrowRight", "Enter"]) {
+        await act(async () => {
+          fullDialog()!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+        });
+      }
+    }
+    expect(triggerBtn().getAttribute("aria-expanded")).toBe("false");
+    expect(triggerBtn().querySelector("[data-model-effort]")?.textContent).toContain("Max");
+    expect(triggerBtn().classList.contains("quick-header-max")).toBe(true);
+    expect(triggerBtn().style.getPropertyValue("--quick-accent")).toBe(modelFamilyAccent("codex"));
+    expect(triggerBtn().querySelector("[data-quick-flourish]")).not.toBeNull();
+
+    await act(async () => triggerBtn().click());
+    expect(triggerBtn().classList.contains("quick-header-max")).toBe(false);
     expect(triggerBtn().querySelector("[data-quick-flourish]")).toBeNull();
   });
 });

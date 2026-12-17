@@ -1352,18 +1352,18 @@ describe("user messages during a delegated turn", () => {
     expect(body).toMatch(/continueQueuedDrainIfIdle\(store, botId, drainQueuedSends, botHasActiveTurn\);\r?\n\s*rerunIfIdle\(\);/);
   });
 
-  it("dispatches a waiting handoff when a queued room turn never starts", async () => {
+  it("dispatches one private handoff before a queued room turn leaves the queue", async () => {
     queueRoomParticipation(wink.id, "room-thread", { groupId: "room" });
     const taskId = queueDelegation(commsBus, career, { toBotId: wink.id, message: "Work", depth: 0, root }, 1).id!;
     drain();
     drainWaitingOn(commsBus, approvalBus, runTarget);
-    await new Promise((r) => setTimeout(r, 50));
-    expect(dispatched).toHaveLength(0);
+    await waitFor(() => dispatched.length === 1 && pendingDelegationInfo(taskId) === null);
 
     // the room item left the queue, but its turn aborted before a provider turn
     drainSteeredMessages(store, () => {});
     drainWaitingOn(commsBus, approvalBus, runTarget);
-    await waitFor(() => dispatched.length === 1 && pendingDelegationInfo(taskId) === null);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(dispatched).toHaveLength(1);
 
     const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     const drainSends = index.slice(index.indexOf("function drainQueuedSends() {"));

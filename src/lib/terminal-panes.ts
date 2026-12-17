@@ -9,6 +9,7 @@ export const PANE_COUNT_REFRESH_MS = 15_000;
 export const lastViewedPanes = new Map<string, string | null>();
 
 const payloadSchema = z.object({
+  threads: z.record(z.string(), z.array(z.object({ sessionId: z.string(), label: z.string() }))).optional(),
   counts: z.record(z.string(), z.number().int().min(1)).optional(),
   panes: z.record(z.string(), z.array(z.string()).min(1)).optional(),
 });
@@ -23,40 +24,18 @@ export function panesFromPayload(body: PaneCountPayload) {
   return panes;
 }
 
-/** Mirrors open worker panes per bot into the store. Desktop uses the preload; a device window reads the host. */
 export function useTerminalPanes(dispatch: Dispatch<Action>, terminalOpen: boolean, terminalHost: boolean): void {
   useEffect(() => {
     const terminal = window.ogb?.terminal;
-    if (!terminal?.paneLabels) return;
-    let alive = true;
-    let latest = 0;
-    const refresh = () => {
-      const call = ++latest;
-      void terminal.paneLabels?.()
-        .then((panes) => {
-          // an older call resolving late must not overwrite a newer count
-          if (alive && call === latest) dispatch({ type: "setTerminalPanes", panes });
-        })
-        .catch(() => {});
-    };
-    refresh();
-    const offs = [terminal.onOpened?.(refresh), terminal.onClosed?.(refresh), terminal.onExit(refresh)];
-    return () => {
-      alive = false;
-      for (const off of offs) off?.();
-    };
-  }, [dispatch]);
-
-  useEffect(() => {
-    if (window.ogb) return;
+    if (window.ogb && !terminal) return;
     let hostAvailable = terminalHost;
     let alive = true;
     let latest = 0;
     const refresh = async () => {
-      if (document.visibilityState === "hidden") return;
+      if (!terminal && document.visibilityState === "hidden") return;
       const call = ++latest;
       try {
-        if (!hostAvailable) {
+        if (!terminal && !hostAvailable) {
           const config = await api("/api/config", { cache: "no-store" });
           if (!alive || call !== latest || document.hidden || config?.features?.terminalHost !== true) return;
           hostAvailable = true;
@@ -64,10 +43,17 @@ export function useTerminalPanes(dispatch: Dispatch<Action>, terminalOpen: boole
         const parsed = payloadSchema.safeParse(await api("/api/terminal/pane-counts"));
         // an older read resolving late must not overwrite a newer count
         if (!alive || call !== latest || !parsed.success) return;
-        dispatch({ type: "setTerminalPanes", panes: panesFromPayload(parsed.data) });
+        dispatch({ type: "setTerminalPanes", panes: panesFromPayload(parsed.data), threads: parsed.data.threads });
       } catch {}
     };
     void refresh();
+    if (terminal) {
+      const offs = [terminal.onOpened?.(refresh), terminal.onClosed?.(refresh), terminal.onExit?.(refresh)];
+      return () => {
+        alive = false;
+        for (const off of offs) off?.();
+      };
+    }
     const onFocus = () => { void refresh(); };
     const onVisible = () => {
       if (document.visibilityState === "visible") void refresh();

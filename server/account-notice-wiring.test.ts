@@ -82,7 +82,7 @@ it("delivers a pending note on a room-member turn", async () => {
   let epoch = 2;
   const scope = {
     accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
-    roomThreadId: "room-1", slot: "room-1", member: undefined, keepRoomTurnInstruction: false,
+    roomThreadId: "room-1", slot: "room-1", member: undefined, chainAsk: undefined, workers: { delivered: () => false }, deliverWake: undefined, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(), keepRoomTurnInstruction: false,
     cardContinuation: undefined, dispatchedInstructionId: "question-1",
     roomMail: [], selection: { instanceId: "claude" }, isCancelled: () => false, epoch: 1, currentTurnEpoch: () => epoch,
     turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, workerTurns: { capture: vi.fn() }, pendingInterruptThreads: { started: vi.fn() },
@@ -102,11 +102,11 @@ it("delivers a pending note on a room-member turn", async () => {
   await settle();
   expect(scope.turnRegistry.prepare).toHaveBeenLastCalledWith(expect.objectContaining({ turnLineId: "question-1" }), "room-1");
   expect(sent).toEqual(["Account note: Claude Main is now Claude 2 (was Claude 1). Replies already resolved keep their account. Still on Claude 1: ATLAS-1.\n\nRoom message\n\n" + GROUP_REPLY_LINE]);
-  expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), { approval: "ask", readOnly: true });
+  expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), { approval: "ask", readOnly: true }, undefined, undefined);
   scope.works = true;
   await runRoom(scope);
   await settle();
-  expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), scope.access);
+  expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), scope.access, undefined, undefined);
   expect(sent.at(-1)).toBe(`Room message\n\n${GROUP_REPLY_LINE}`);
 });
 

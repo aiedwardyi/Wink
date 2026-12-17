@@ -10,6 +10,7 @@ import { useI18n } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { usePresence } from "@/lib/use-presence";
 import { safeProviderText } from "@/lib/safe-provider-text";
+import { signOutRefusal } from "@/lib/sign-out-reason";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import type { UsageBoardAccount } from "@/lib/usage-board";
 import { useUsageBoard } from "@/lib/use-usage-board";
@@ -74,7 +75,7 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
   const { t } = useI18n();
   const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated);
   const status = waiting ? t(capture.code ? "engines.enterCode" : "engines.finishInBrowser")
-    : failed ? t(failed) : "";
+    : failed || "";
   const steps = waiting && (capture.code || capture.inputGeneration || failed);
   const line = !loading && (connected ? t("connections.connected") : status || t("accounts.signedOut"));
   const actions = <>{loading || connected ? null : computerOnly ? <span data-computer-only="">{t("engines.signInFromComputer")}</span> : waiting ? <>
@@ -90,7 +91,7 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
         className="h-8 min-w-0 flex-1 basis-56 rounded border border-hairline bg-control px-2 text-ink [@media(pointer:coarse)]:h-11" />
       <button type="submit" disabled={busy || !loginCode} className={cn(STRONG_BUTTON, "ml-auto")}>{t("accounts.submitCode")}</button>
     </form>}
-    {waiting && failed && <span>{t(failed)}</span>}
+    {waiting && failed && <span>{failed}</span>}
   </>;
   if (head) return (
     <div aria-live="polite">
@@ -272,8 +273,11 @@ export function AccountConnections({ accounts, reload }: { accounts: UsageAccoun
       // Another client changed this sign-in since the row was drawn: the row redraws, nothing was signed out.
       if ((error as { code?: string }).code === "login-changed") { await reload(); return; }
       const message = error instanceof Error ? error.message : "";
+      // The destination lookup uses this path too. Only the sign-out request itself gets the sign-out sentences.
+      const signingOut = !sourceId && path.includes("/sign-out");
+      const refused = signingOut ? signOutRefusal((error as { code?: string }).code, accounts[0]!.displayName, t) : undefined;
       setError({ message: message === "No ready account can take over this profile"
-        ? t("accounts.noDestination") : safeProviderText(message, accounts.map((account) => account.snapshot.account)) || t("engines.didntFinish"),
+        ? t("accounts.noDestination") : refused ?? (safeProviderText(message, accounts.map((account) => account.snapshot.account)) || (signingOut ? t("engines.signOutFailed") : t("engines.didntFinish"))),
         signInIds: ["Sign-in is already in progress", "Another sign-in for this engine is still running"].includes(message) ? signInIds : [] });
     }
     finally { setBusy(false); }

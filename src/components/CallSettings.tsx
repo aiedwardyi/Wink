@@ -1,3 +1,4 @@
+import { pauseReading } from "@/lib/tts/reading";
 import { useCallback, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, Pause, Play, Settings } from "lucide-react";
@@ -71,6 +72,7 @@ function usePreview(language: "en" | "ko", speed: number): { playing: LiveVoice 
     const was = playing;
     stop();
     if (was === name) return;
+    pauseReading();
     const audio = new Audio(`/voice-preview/${name}-${language}.mp3`);
     audio.volume = level;
     audio.playbackRate = pace;

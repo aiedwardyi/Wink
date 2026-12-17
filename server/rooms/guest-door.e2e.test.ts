@@ -10,6 +10,8 @@ import { z } from "zod";
 
 import { PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
 import { DATA_DIR } from "../config.ts";
+import { groupPlans, saveGroupPlan } from "../group-steps.ts";
+import { myRoomBots, setMyRoomBotTurn } from "./joined.ts";
 import { readBody } from "../http-helpers.ts";
 import { createInternalRoutes } from "../internal-routes.ts";
 import { PhoneAccess } from "../phone-access.ts";
@@ -57,6 +59,8 @@ let caPem = "";
 let access: PhoneAccess;
 let store: Store;
 let engine: Record<"sendTurn" | "generateText" | "generateReview" | "answerWords", ReturnType<typeof vi.fn>>;
+let olderHost = false;
+let stepPosts = 0;
 let doorHeaders: IncomingHttpHeaders[] = [];
 let client: GuestClient | null = null;
 let changes: unknown[] = [];
@@ -90,6 +94,11 @@ async function app(req: IncomingMessage, res: ServerResponse) {
   }
   if (isRelayRequest(req)) {
     doorHeaders.push(req.headers);
+    if (req.url?.endsWith("/steps")) stepPosts++;
+    if (olderHost && req.url?.includes("/stream?")) {
+      const write = res.write.bind(res);
+      res.write = ((data: string) => data.startsWith('data: {"kind":"steps"') || write(data)) as typeof res.write;
+    }
     if (refusePicture && req.url?.split("?")[0]?.endsWith("/bot-picture")) {
       const status = await refusePicture();
       req.resume();
@@ -173,6 +182,8 @@ beforeEach(() => {
   mkdirSync(DATA_DIR, { recursive: true });
   hop.up = true;
   served = HOST;
+  olderHost = false;
+  stepPosts = 0;
   doorHeaders = [];
   changes = [];
   ownName = "Mina";
@@ -947,6 +958,52 @@ describe("a shared bot group", () => {
     req.end();
     return { frames, close: () => req.destroy() };
   }
+
+  it("shares plans both ways only in their room and keeps older guests reading", async () => {
+    const { group, roomId, wink } = crew();
+    const before = { step: "Film", status: "pending" as const };
+    saveGroupPlan(group.threadId, wink.id, 1, { goal: "Video", plan: [before] }, "local", group, store);
+    const c = teammate();
+    c.start();
+    expect((await c.join(codeFor(group, "Mina"))).ok).toBe(true);
+    await until(() => c.room(roomId)?.plans?.length === 1);
+    expect(c.room(roomId)?.plans).toMatchObject([{ goal: "Video", plan: [before] }]);
+    expect(JSON.stringify(c.room(roomId)?.plans)).not.toContain("local");
+    const older = olderStream(roomId, joinedKey(roomId)!.key);
+    await until(() => older.frames.filter(f => f.kind === "steps").length === 2);
+    expect((await c.addBot(roomId, "guest", "Helper", "teal")).ok).toBe(true);
+    const id = myRoomBots(roomId)[0]!.id;
+    setMyRoomBotTurn(roomId, id, "guest-thread", 0);
+    const plan = Array.from({ length: 10 }, (_, i) => ({ step: "Edit " + i + "가".repeat(160), status: "done" as const }));
+    saveGroupPlan("guest-thread", id, 2, { plan, goal: "Cut" });
+    c.sendPlans(roomId, id);
+    await until(() => c.room(roomId)?.plans?.length === 2);
+    expect(groupPlans(group.threadId).find(p => p.botId === id)?.plan).toMatchObject(plan);
+    const other = crew();
+    saveGroupPlan(other.group.threadId, other.wink.id, 3, { goal: "Elsewhere" }, undefined, other.group, store);
+    saveGroupPlan(group.threadId, wink.id, 4, { plan: [{ ...before, status: "done" }] }, undefined, group, store);
+    await until(() => c.room(roomId)?.plans?.some(p => p.plan[0]?.doneAt === 4) === true);
+    expect(c.room(roomId)?.plans).toHaveLength(2);
+    hostSays(group, "After the change");
+    await until(() => older.frames.some(f => f.kind === "entry" && olderEntry.safeParse(f.entry).success));
+    expect(olderEntry.safeParse(older.frames.find(f => f.kind === "entry")!.entry).success).toBe(true);
+    expect(older.frames.filter(f => f.kind === "steps")).toHaveLength(4);
+    older.close();
+  });
+
+  it("keeps replies and sends no plans to an older host", async () => {
+    olderHost = true;
+    const { group, c, roomId } = await joinedTeam();
+    expect((await c.addBot(roomId, "guest", "Helper", "teal")).ok).toBe(true);
+    const id = myRoomBots(roomId)[0]!.id;
+    setMyRoomBotTurn(roomId, id, "guest-thread", 0);
+    saveGroupPlan("guest-thread", id, 3, { goal: "Cut" });
+    c.sendPlans(roomId, id);
+    hostSays(group, "Still here");
+    await until(() => texts(roomId).includes("Still here"));
+    expect(c.room(roomId)?.plans).toBeUndefined();
+    expect(stepPosts).toBe(0);
+  });
 
   it("answers a teammate's @ with the bot's line on the teammate PC while an older build reads it as a named person", async () => {
     const { wink, group, roomId } = crew();

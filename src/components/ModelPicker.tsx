@@ -161,7 +161,7 @@ export function ModelPickerControl({
   const rows = pickerRows(state.instances, selection, draft);
   const resolvedSelection = withPickerEffort(active, selection);
   const closedFlowTier = selectionFlowTier(rows, resolvedSelection);
-  const maxStillGlow = quickView && !open && closedFlowTier === "max";
+  const maxStillGlow = dial && !contained && !open && closedFlowTier === "max";
   useEffect(() => {
     if (!maxStillGlow) setFlourishId(0);
   }, [maxStillGlow, flourishId]);
@@ -219,7 +219,7 @@ export function ModelPickerControl({
   const close = () => {
     clearTimeout(saveTimerRef.current);
     saveTimerRef.current = 0;
-    if (quickView && pickedMaxWhileOpenRef.current && !reducedMotion()) {
+    if (pickedMaxWhileOpenRef.current && !reducedMotion()) {
       setFlourishId((id) => id + 1);
     }
     pickedMaxWhileOpenRef.current = false;
@@ -230,10 +230,14 @@ export function ModelPickerControl({
     if (returnFocus === "trigger") triggerRef.current?.focus({ preventScroll: true });
     else if (returnFocus === "composer") focusComposerOnActivation({ activatedElement: triggerRef.current });
   };
-  const commitQuick = (candidate: ModelSelection) => {
-    if (!canCommit(candidate)) return;
+  const recordMaxPick = (candidate: ModelSelection) => {
+    if (!dial || contained) return;
     const target = rows.find((item) => item.instance.instanceId === candidate.instanceId)?.instance;
     pickedMaxWhileOpenRef.current = selectionFlowTier(rows, withPickerEffort(target, candidate)) === "max";
+  };
+  const commitQuick = (candidate: ModelSelection) => {
+    if (!canCommit(candidate)) return;
+    recordMaxPick(candidate);
     setDraft(candidate);
     if (switchingRef.current) {
       switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled);
@@ -259,6 +263,7 @@ export function ModelPickerControl({
   };
   const save = (candidate: ModelSelection = draft, fromKeyboard = false, closeDelay = 0) => {
     if (saveTimerRef.current || !canCommit(candidate)) return false;
+    recordMaxPick(candidate);
     focusComposerAfterCloseRef.current = !contained && (fromKeyboard || !switchingRef.current);
     if (switchingRef.current) switchFromNoReply(bot, candidate, switchSourceRef.current, state.instances, () => followUpRef.current, dispatch, onSwitching, onRerunSettled);
     else {
@@ -556,7 +561,8 @@ export function ModelPickerControl({
           <button data-picker-action type="button" className={cn(styleOpen && "picker-under-strip")} inert={styleOpen} onClick={close} aria-label={t("createBot.cancel")}><X size={18} /></button>
         </header>
         <div className={cn("contents", styleOpen && "picker-under-strip")} inert={styleOpen}>
-        {dialView ? <ModelDial open={open} surface={dialSurface} rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
+        {/* Releasing the wave canvas while the closing dial is still visible can flash white. */}
+        {dialView ? <ModelDial open={presence.mounted} surface={dialSurface} rows={rows} draft={draft} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef} bindingsId={bindingsId} />
           : chartView ? <ModelChart rows={rows} draft={draft} current={selection} canCommit={canCommit} onDraft={pick} onSave={save} handle={dialRef} stageRef={stageRef}>{setup}</ModelChart> : <>
         <div ref={stageRef} className="model-cross-stage" aria-label={t("engines.models")}>
           <div className="model-cross-plane" style={planeStyle}>

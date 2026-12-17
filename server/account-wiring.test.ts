@@ -139,12 +139,14 @@ it("keeps account updates running when saving names fails", async () => {
   const accountUpdates = vi.fn();
   const touch = vi.spyOn(s.usageBoard, "touch");
   const changed = section("  changed: (id) =>", "\n  rateLimits:");
+  const accountReady = vi.fn();
   const callback = await compile(`return { ${changed} }.changed;`)({ ...s,
-    accountNames: { sync() { throw new Error("fixture save failure"); } }, accountUpdates,
+    accountNames: { sync() { throw new Error("fixture save failure"); } }, accountUpdates, paneWake: { accountReady },
   });
   expect(() => callback("claude")).not.toThrow();
   expect(touch).toHaveBeenCalledOnce();
   expect(accountUpdates).toHaveBeenCalledWith("claude");
+  expect(accountReady).toHaveBeenCalledExactlyOnceWith("claude");
 });
 
 it("settles a stalled board turn when the watchdog releases it", async () => {
@@ -154,7 +156,7 @@ it("settles a stalled board turn when the watchdog releases it", async () => {
   const turnRegistry = { get: () => ({}), settle: vi.fn() };
   const scope = { ...s, turn: { threadId: "thread", botId: "atlas" }, stalledTurnId: "stalled", turnRegistry, member: undefined,
     turnDispatchedAt: new Map([["thread", 2]]), stalledDispatch: 1, watchdog: { watching: () => false },
-    providerReload: { settled: vi.fn() }, workerTurns: { settled() {} }, settleMail: () => false,
+    providerReload: { settled: vi.fn() }, workerTurns: { settled() {} }, paneOwners: { settled() {} }, settleMail: () => false,
   };
   const expire = compile(release);
   await expire(scope);
@@ -181,7 +183,7 @@ it("holds a starting turn's account until it is accepted", async () => {
   expect(roomTurn.indexOf("  startingHolds.set(turnKey, accountRuntime.holdStarting(selection.instanceId")).toBeGreaterThan(roomTurn.indexOf("  const instance = selectedInstance &&"));
   expect(roomTurn.indexOf("  const releaseStarting = takeStartingHold(turnKey);\n  releaseTurnStart?.();")).toBeGreaterThan(0);
   expect(roomTurn).toContain("      .catch((err) => {\n        releaseStarting();");
-  expect(section("  const releaseTurnStart = () => {", "\n  };")).toContain("takeStartingHold(lane ? laneKey(botId) : botId)();");
+  expect(section("  const releaseTurnStart = () => {", "\n  };")).toContain("takeStartingHold(laneKey(botId))();");
 
   const held = new Set<string>();
   const accountRuntime = { holdStarting: (id: string, generation: number) => { const key = `${id}:${generation}`; held.add(key); return () => held.delete(key); } };
@@ -241,7 +243,7 @@ it("records each quota update path exactly once", async () => {
 it("renders one name on every surface", async () => {
   const spawnName = section("  nameOf: (id, engine) => accountNames.nameOf(id, engine),", "\n");
   expect(section("const spawnUsage = createSpawnUsage({", "\n});")).toContain(spawnName);
-  expect(section("const workerLaunch = createWorkerLaunch({", "\n});")).toContain("nameOf: (id, engine) => accountNames.nameOf(id, engine)");
+  expect(section("const workerLaunch = createWorkerMove(createWorkerLaunch({", "\n})")).toContain("nameOf: (id, engine) => accountNames.nameOf(id, engine)");
   expect(section("const accountRoutes = createAccountRoutes(", "\n});")).toContain("names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }");
   const env = compile(`return { ${section("      OMB_ACCOUNT_NAMES:", "\n", section("function terminalIntegration(", "\n}\n"))} }.OMB_ACCOUNT_NAMES;`);
   const paneName = section("{ nameOf: (account) =>", " }, args)", read("./drivers/terminal-proxy.ts")).slice("{ nameOf: ".length);

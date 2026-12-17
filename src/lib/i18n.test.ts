@@ -39,6 +39,12 @@ it("keeps paired particles out of the chat error and activity lines", () => {
   expect(paired, "write them without paired particles like 이(가), as in {bot}의 작업").toEqual([]);
 });
 
+it.each([["en", en], ["ko", ko]] as const)("names the Devices switch the way Settings does in groups (%s)", (_locale, words) => {
+  for (const key of ["teamRoom.phoneOff", "teamRoom.turnOnTitle"] as const) {
+    expect(words[key], `${key}: quote the switch by its label, settings.devices.reach`).toContain(`"${words["settings.devices.reach"]}"`);
+  }
+});
+
 it("speaks 해요 in the empty sidebar and the Devices tab", () => {
   const formal = (["chrome.noBots", "settings.devices.reachUnavailable", "settings.devices.reachUnavailableMac"] as const).filter((key) => /니다/.test(ko[key]));
   expect(formal, "write these in 해요 like the rest of the app, not 합니다").toEqual([]);

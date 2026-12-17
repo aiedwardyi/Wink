@@ -34,7 +34,14 @@ export function classifyChatError(line: string): ChatError {
   const hook = /^(.+?) hook failed \(([^()]+)\)(?:: (.+))?$/.exec(reason);
   if (hook) return { kind: "known", key: "errors.hookDenied", vars: { engine: hook[1], hook: hook[2] }, raw: hook[3] };
   if (reason === "the sign-in changed while the reply was starting") return { kind: "known", key: "errors.signInChanged" };
-  if (/^(?:\w+ exited \d+ before result:|stream disconnected before completion|spawn failed:|Internal error$|Resource exhausted\.)/i.test(reason)) return { kind: "known", key: "errors.engine" };
+  if (
+    /^failed to write (?:.+ )?prompt to stdin\b/i.test(reason) ||
+    /^(?:[\w-]+ ){0,2}stdin(?: is not writable| write failed| failed:|_write_failed)/i.test(reason) ||
+    /^(?:(?:error|stdin): |MSP )?(?:write )?(?:EPIPE|EOF|broken pipe|ERR_STREAM_(?:DESTROYED|WRITE_AFTER_END))\b/i.test(reason) ||
+    /^(?:write (?:after end|ECONNRESET|EIO|UNKNOWN)\b|Cannot call write after a stream was destroyed)/i.test(reason) ||
+    /^[\w-]+ exited(?: (?:-?\d+|null))? before (?:result|the prompt result|turn\/completed|the turn completed)\b/i.test(reason) ||
+    /^(?:serve exited (?:before |unknown|-?\d+)|process closed$|stream disconnected before completion|spawn failed:|Internal error$|Resource exhausted\.)/i.test(reason)
+  ) return { kind: "known", key: "errors.engine" };
   return { kind: "unknown", raw };
 }
 

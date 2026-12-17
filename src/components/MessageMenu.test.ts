@@ -299,6 +299,8 @@ describe("message menu in 1:1 chats", () => {
   it("opens a bot menu with quick reactions, Reply and Copy", async () => {
     const host = await mountChat(bot([userMsg("u1", "hi"), botMsg("b1", "hello there")]));
     expect(host.querySelector('[data-message-hover-actions] .lucide-pin')).toBeNull();
+    expect(host.querySelector('[data-mid="b1"] .lucide-copy')?.parentElement?.nextElementSibling?.getAttribute("aria-label")).toBe("Play");
+    expect(host.querySelector('[data-mid="u1"] .lucide-play')).toBeNull();
     expect(host.querySelector('[data-message-hover-actions] .lucide-pin-off')).toBeNull();
     await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
 
@@ -637,6 +639,8 @@ describe("message menu in rooms", () => {
   it("opens a bot menu with reactions, Pin, Reply and Copy", async () => {
     const host = await mountRoom(members, room([userMsg("u1", "hi all"), roomBot("b1", "room hello")]));
     expect(host.querySelector('[data-message-hover-actions] .lucide-pin')).toBeNull();
+    expect(host.querySelector('[data-mid="b1"] .lucide-copy')?.parentElement?.nextElementSibling?.getAttribute("aria-label")).toBe("Play");
+    expect(host.querySelector('[data-mid="u1"] .lucide-play')).toBeNull();
     expect(host.querySelector('[data-message-hover-actions] .lucide-pin-off')).toBeNull();
     await rightClick(host.querySelector('[data-mid="b1"] [data-orbit-message-content]')!);
 
@@ -803,7 +807,7 @@ describe("message menu on touch", () => {
     expect(menu).not.toBeNull();
     expect(menuReactions().map((b) => b.querySelector("[data-emoji]")?.getAttribute("data-emoji"))).toEqual([...QUICK_REACTIONS]);
     expect(menu.querySelector("[data-menu-expand]")).not.toBeNull();
-    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
+    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Play", "Select text"]);
     expect(menu.lastElementChild?.hasAttribute("data-menu-select")).toBe(true);
     expect(menu.style.top).toBe("120px");
     expect(menu.style.left).toBe("100px");
@@ -835,7 +839,7 @@ describe("message menu on touch", () => {
     const host = await mountChat(bot([userMsg("u1", "hi"), botMsg("b1", "hello there")]));
     stubTouchScreen();
     await hold(content(host, "b1"));
-    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Select text"]);
+    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["Pin message", "Reply", "Copy", "Play", "Select text"]);
     await act(async () => { document.querySelector("[data-menu-pin]")!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     expect(pinnedChatId()).toBe("b1");
     expect(messageMenu()).toBeNull();
@@ -1254,7 +1258,7 @@ describe("message menu on touch", () => {
     const host = await mountChat(bot([userMsg("u1", "mine"), botMsg("b1", "hello")]));
     stubTouchScreen();
     await hold(content(host, "b1"));
-    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["메시지 고정", "답장", "복사", "텍스트 선택"]);
+    expect(labels("[role=menuitem]:not([data-menu-expand])")).toEqual(["메시지 고정", "답장", "복사", "재생", "텍스트 선택"]);
     await tapOutside();
     await hold(content(host, "u1"));
     expect(labels("button")).toEqual(["메시지 고정", "답장", "복사", "텍스트 선택"]);

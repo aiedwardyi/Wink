@@ -397,6 +397,7 @@ describe.each(posixShells.filter((shell) => existsSync(shell)))("fresh Mac insta
     const script = terminal.buildInstallScript({ ...install, signInCommand: undefined }, "darwin");
     const run = (curl) => spawnSync(shell, ["-c", `curl() { ${curl}; }\n${script}\necho still-open:$?`], {
       encoding: "utf8", timeout: 30000, windowsHide: true,
+      env: { PATH: process.platform === "win32" ? join(shell, "..") : "/usr/bin:/bin" },
     });
     const success = run("printf 'exit 0\\n'");
     expect(success.status, success.stderr).toBe(0);

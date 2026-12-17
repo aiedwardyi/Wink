@@ -9,6 +9,8 @@
 //                   | quota (turn/completed failed with Muse's 429 quota
 //                     error and its reset time; no usage/changed)
 //                   | quota-no-reset (same, without a reset time)
+//                   | quota-tier (same, marked as the plan's own limit in
+//                     error.quota, like Muse 1.5)
 //                   | approval (approval/requested, then waits for decide)
 //                   | approval-request (approval/request with id: the client
 //                     must answer the receipt before the card resolves)
@@ -83,7 +85,7 @@
 //                   its turn like the real 404.
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { taggedReply } from "./tagged-reply.ts";
 
 const mode = process.env.FAKE_MSP_MODE ?? "happy";
@@ -392,6 +394,7 @@ function handle(msg: any) {
       break;
     }
     case "turn/start": {
+      if (process.env.FAKE_TURN_LOG) appendFileSync(process.env.FAKE_TURN_LOG, JSON.stringify(msg.params?.input) + "\n");
       if (process.env.FAKE_MSP_DUMP) {
         writeFileSync(`${process.env.FAKE_MSP_DUMP}.turn.json`, JSON.stringify(msg.params?.input ?? null, null, 2));
         writeFileSync(
@@ -472,7 +475,7 @@ function handle(msg: any) {
         });
         return;
       }
-      if (mode === "quota" || mode === "quota-no-reset") {
+      if (mode === "quota" || mode === "quota-no-reset" || mode === "quota-tier") {
         const message = `API error 429 [request_id=fake]: Subscription quota exhausted.${mode === "quota" ? " Your usage window resets at 2026-10-10T17:03:32Z." : ""} (rate_limit_error)`;
         out({
           jsonrpc: "2.0",
@@ -481,7 +484,7 @@ function handle(msg: any) {
             sessionId: SESSION_ID,
             turnId: TURN_ID,
             terminal: "failed",
-            error: { kind: "modelError", message, retryable: false },
+            error: { kind: "modelError", message, retryable: false, ...(mode === "quota-tier" && { quota: { limitKind: "tierLimit", resetsAtMs: Date.now() + 3_600_000 } }) },
             reason: message,
             viewCursor: "v:5",
           },

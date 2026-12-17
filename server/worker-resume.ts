@@ -6,12 +6,17 @@ import type { AccountService } from "./accounts.ts";
 import { CODEX_PANE_ENV, codexConfigArg, legacyCodexPaneVar } from "../electron/codex-pane-env.mjs";
 import type { InstanceConfigMap } from "./contracts.ts";
 
-const RESUME_CHECK = "Wink restarted and resumed this conversation. Your last step may not have finished. Check the real state first (git status, git log, remote branch, test output) and skip anything already done. Never redo a push, merge or release unless you confirm it did not happen; if unsure, report BLOCKED with what you found.";
+const STATE_CHECK = "Your last step may not have finished. Check the real state first (git status, git log, remote branch, test output) and skip anything already done. Never redo a push, merge or release unless you confirm it did not happen; if unsure, report BLOCKED with what you found.";
+const RESUME_CHECK = `Wink restarted and resumed this conversation. ${STATE_CHECK}`;
 export const RESUME_NUDGE = `${RESUME_CHECK} Then continue the card.`;
 
 function blockedNudge(question: string) {
   const asked = question.replace(/\s+/g, " ").trim();
   return `${RESUME_CHECK} You were BLOCKED on: ${asked}${/[.!?]$/.test(asked) ? "" : "."} Wait for an answer; do not continue the card.`;
+}
+
+function movedNudge(label: string, card?: string) {
+  return `${card ? `${card} ` : ""}Continuing with the ${label} account. ${card ? "The earlier conversation did not carry over, so read the card's progress file first. " : ""}${STATE_CHECK} Then continue the card.`;
 }
 
 export interface WorkerResume {
@@ -23,6 +28,17 @@ export interface WorkerResume {
   unrouted?: true;
   /** The question a worker reported BLOCKED on and nobody has answered yet. */
   blocked?: string;
+  /** Its command named no account, so a usage limit may move it. */
+  movable?: true;
+  /** Whether Codex was started with full access. */
+  auto?: boolean;
+  /** The conversation a Claude copy is made from. */
+  forkOf?: string;
+  /** The sign-ins it left at their limit, and when it left the last one. */
+  left?: { at: number; ids: string[] };
+  /** Label of the sign-in it moves to; fresh starts the card again without the conversation. */
+  moved?: string;
+  fresh?: true;
 }
 
 export function baseAccount(id: string, driver: string, environment: NodeJS.ProcessEnv): AccountContext {
@@ -59,11 +75,11 @@ const SWITCHES = new Set(["--dangerously-skip-permissions", "--allow-dangerously
   "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--no-alt-screen", "--no-daemon", "--search", "--disable-slash-commands"]);
 
 export function resumeArgs(resume: WorkerResume) {
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(resume.nativeId)
+  if ((!resume.fresh && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(resume.nativeId))
     || resume.template.executable.toLowerCase() !== resume.engine) throw new Error("Invalid worker resume identity");
   const args: string[] = [];
   const input = resume.template.args;
-  let prompt = false;
+  let prompt: string | undefined;
   let legacyPaneEnv = false;
   let panePolicy = false;
   for (let i = 0; i < input.length; i++) {
@@ -91,12 +107,18 @@ export function resumeArgs(resume: WorkerResume) {
     } else if (SWITCHES.has(key)) args.push(arg);
     else if (arg.startsWith("-r") && resume.engine === "claude") continue;
     else if (arg.startsWith("-")) throw new Error("Unsupported worker resume flags");
-    else if (prompt) throw new Error("Ambiguous worker resume prompt");
-    else prompt = true;
+    else if (prompt !== undefined) throw new Error("Ambiguous worker resume prompt");
+    else prompt = arg;
   }
   if (legacyPaneEnv) {
     if (!panePolicy) args.push(...CODEX_PANE_ENV.flatMap((setting) => ["-c", setting]));
     if (!args.includes("--no-daemon")) args.push("--no-daemon");
   }
-  return [...(resume.engine === "codex" ? ["resume", resume.nativeId, ...args] : [...args, "-r", resume.nativeId]), resume.blocked ? blockedNudge(resume.blocked) : RESUME_NUDGE];
+  if (resume.fresh) {
+    if (!prompt) throw new Error("A worker without a card cannot start again");
+    return [...args, movedNudge(resume.moved ?? resume.engine, prompt)];
+  }
+  const copy = resume.forkOf ? ["-r", resume.forkOf, "--fork-session", "--session-id", resume.nativeId] : ["-r", resume.nativeId];
+  return [...(resume.engine === "codex" ? ["resume", resume.nativeId, ...args] : [...args, ...copy]),
+    resume.moved ? movedNudge(resume.moved) : resume.blocked ? blockedNudge(resume.blocked) : RESUME_NUDGE];
 }

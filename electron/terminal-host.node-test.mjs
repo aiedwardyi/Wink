@@ -8,6 +8,7 @@ import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import net from "node:net";
+import { createServer } from "node:http";
 import v8 from "node:v8";
 import vm from "node:vm";
 import { createOutputHistory, createTerminalHost, createTerminalOutputParser, paneProcesses, resolveBotSession, terminalEnvironment, terminalReadyTimeoutMs, trustedTerminalSender, workerShellArgs } from "./terminal-host.mjs";
@@ -69,41 +70,48 @@ describe("captured worker account projections", () => {
     assert.deepEqual(f.host.liveAccountRuns().map((run) => run.accountId), ["claude.fixture", "claude.other"]);
   });
 
-  test("an empty shell is no worker on any login; a pane that runs one on a login it can't name is unknown", async (t) => {
+  test("ordinary commands hold no login and never need a process list", async (t) => {
     let owner;
-    let table = [];
-    const f = fixture({ owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { list: async () => { if (!table) throw new Error("unreadable"); return table; }, stop() {} } });
+    let reads = 0;
+    const f = fixture({ owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { list: async () => { reads++; throw new Error("unreadable"); }, stop() {} } });
     owner = f.owner;
     t.after(() => f.host.dispose());
     const shell = await f.host.openForBot("bot-1", { label: "shell" });
-    // No prompt mark yet (a shell without them, such as sh): nothing shows it idle.
-    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 1, generations: {} });
+    await f.host.openForBot("bot-1", { label: "watcher", command: "npm run dev" });
+    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 0, generations: {} });
     f.children[0].data(`\x1b]133;D;${shell.sessionId};0\x07`);
     assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 0, generations: {} });
-    // A job the shell left running at its prompt, then gone with no new prompt.
-    table = [{ pid: f.children[0].pid + 1000, ppid: f.children[0].pid, created: Date.now() }];
-    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 1);
-    table = [];
-    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 0);
-    table = null;
-    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 1);
-    table = [];
-    await f.host.openForBot("bot-1", { label: "worker", command: "claude" });
-    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 1, generations: {} });
+    assert.equal(reads, 0);
+    f.host.write(f.event, shell.sessionId, "python watch.py\r");
     // The shell's own mark: the user started a command in it.
     f.children[0].data(`\x1b]133;C;${shell.sessionId};${"A".repeat(43)}=\x07`);
-    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 2, generations: {} });
+    assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 0, unknown: 0, generations: {} });
   });
 
-  test("an idle shell is unknown when the host can't read its processes", async (t) => {
+  test("an idle shell holds no login when the host can't read its processes", async (t) => {
     let owner;
     const f = fixture({ owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }) });
     owner = f.owner;
     t.after(() => f.host.dispose());
     const shell = await f.host.openForBot("bot-1", { label: "shell" });
     f.children[0].data(`\x1b]133;D;${shell.sessionId};0\x07`);
-    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 1);
+    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 0);
   });
+
+  for (const [command, base] of [["grok", "grok"], ["agy", "antigravity"], ["muse", "muse"], ["claude", "claude"]]) {
+    test(`an unrouted ${command} holds only its own engine until the prompt returns`, async (t) => {
+      let owner;
+      const f = fixture({ owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }) });
+      owner = f.owner;
+      t.after(() => f.host.dispose());
+      const { sessionId } = await f.host.openForBot("bot-1", { label: "worker", command });
+      assert.equal((await f.host.livePanesForAccount(base)).unknown, 1);
+      assert.equal((await f.host.livePanesForAccount("acct_second", base)).unknown, 1);
+      assert.equal((await f.host.livePanesForAccount("codex")).unknown, 0);
+      f.children[0].data(`\x1b]133;C;${sessionId};\x07\x1b]133;D;${sessionId};1\x07`);
+      assert.equal((await f.host.livePanesForAccount(base)).unknown, 0);
+    });
+  }
 
   test("projects busy, idle and limit states without changing the captured account", async (t) => {
     let owner;
@@ -3523,6 +3531,40 @@ test("a closed pane drops a held turn-end note and one waiting to retry after it
   assert.equal(f.notes.length, 0);
 });
 
+for (const kind of ["FINISHED", "STALLED"]) test(`an open terminal retries ${kind} on the new mailbox port`, async (t) => {
+  const posts = [];
+  const listen = async status => {
+    const server = createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      posts.push({ status, ...JSON.parse(body) });
+      res.writeHead(status).end();
+    });
+    await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+    t.after(() => server.close());
+    return `http://127.0.0.1:${server.address().port}`;
+  };
+  let url = await listen(503);
+  let reads = 0;
+  const finished = kind === "FINISHED";
+  const f = stallFixture({ shellIntegration: finished, mailbox: async () => { reads++; return { url, token: "fixture" }; }, notePane: postPaneNote });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { command: finished ? "build" : "codex task" });
+  url = await listen(200);
+  f.children[0].data(finished ? finishedMark(pane) : "■ Conversation interrupted. Tell the model what to do differently.\r\n");
+  await f.settle();
+  for (let n = 1; n <= 2; n++) {
+    await f.advance(!finished && n === 1 ? 121_000 : 60_000);
+    for (let i = 0; posts.length < n && i < 80; i++) await f.settle();
+    await f.settle();
+  }
+  await f.advance(60_000);
+  assert.deepEqual(posts.map(p => p.status), [503, 200]);
+  assert.ok(posts[1].text.startsWith(kind + ":"));
+  assert.equal(posts[0].messageId, posts[1].messageId);
+  assert.equal(reads, 2);
+});
+
 test("FINISHED that fails to post goes out once on a later check", async (t) => {
   const f = stallFixture({ shellIntegration: true, failures: 1, commandEcho: false });
   t.after(() => f.host.dispose());
@@ -5960,7 +6002,8 @@ for (const [name, shell] of UNIX_SHELLS) for (const platform of ["linux", "darwi
     const rc = name === "zsh" ? ".zshrc" : platform === "darwin" ? ".bash_profile" : ".bashrc";
     fs.writeFileSync(path.join(home, rc), "PS1='user-rc$ '\n");
     let owner;
-    const f = fixture({ platform, env: { SHELL: shell, HOME: home, PATH: process.env.PATH, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { list: async () => [], stop() {} } });
+    let ended = 0;
+    const f = fixture({ paneRuns: { ended() { ended++; } }, platform, env: { SHELL: shell, HOME: home, PATH: process.env.PATH, ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) }, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: { list: async () => [], stop() {} } });
     owner = f.owner;
     t.after(async () => { await f.host.dispose(); fs.rmSync(home, { recursive: true, force: true }); });
     await f.host.openForBot("bot-1", { label: "shell" });
@@ -5978,35 +6021,39 @@ for (const [name, shell] of UNIX_SHELLS) for (const platform of ["linux", "darwi
     // Bash writes the prompt mark to stdout and PS0 to stderr, so only each kind's own order is fixed.
     const marks = output.match(/\x1b\]133;[CD];[^\x07]*\x07/g) ?? [];
     const [prompts, starts] = ["D", "C"].map((kind) => marks.filter((mark) => mark[6] === kind));
-    return { child, prompts, starts, output, unknown: async () => (await f.host.livePanesForAccount("claude")).unknown };
+    return { child, prompts, starts, output, ended: () => ended, unknown: async () => (await f.host.livePanesForAccount("claude")).unknown };
   };
 
-  test(`a ${platform} ${name} pane reads idle at its own prompt and unknown while a command runs`, { skip: !fs.existsSync(shell) }, async (t) => {
-    const { child, prompts, starts, output, unknown } = await marked(t, "true\nexit\n");
+  test(`a ${platform} ${name} pane ends a command at its own prompt without holding a login`, { skip: !fs.existsSync(shell) }, async (t) => {
+    const { child, prompts, starts, output, ended, unknown } = await marked(t, "true\nexit\n");
     assert.ok(prompts.length >= 2 && starts.length >= 1, JSON.stringify(output.slice(-300)));
-    assert.equal(await unknown(), 1);
+    assert.equal(await unknown(), 0);
     child.data(prompts[0]);
     assert.equal(await unknown(), 0);
     child.data(starts[0]);
-    assert.equal(await unknown(), 1);
+    assert.equal(ended(), 0);
+    assert.equal(await unknown(), 0);
     child.data(prompts[1]);
+    assert.equal(ended(), 1);
     assert.equal(await unknown(), 0);
   });
 
-  test(`a ${platform} ${name} pane is unknown while a background job runs and idle once it exits, with no new prompt`, { skip: !fs.existsSync(shell), timeout: 60_000 }, async (t) => {
+  test(`a ${platform} ${name} pane holds no login during or after a background job`, { skip: !fs.existsSync(shell), timeout: 60_000 }, async (t) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "orbit-unix-home-"));
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-    // Git's bin/bash.exe is a launcher; the shell whose children count is the one it starts.
     const real = process.platform === "win32" && name === "bash" ? path.join(path.dirname(path.dirname(shell)), "usr", "bin", "bash.exe") : shell;
     const pane = await livePane(t, { platform, env: { SHELL: real, HOME: home, PATH: [path.dirname(real), process.env.PATH].join(path.delimiter), ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) } });
     await until(() => pane.marks("D") >= 1);
     assert.equal(await pane.unknown(), 0);
     await pane.write(`(sleep 2; : > '${path.join(home, "job-done").replaceAll("\\", "/")}') &\r`);
     await until(() => pane.marks("D") >= 2);
-    assert.equal(await pane.unknown(), 1);
+    assert.equal(pane.ended(), 1);
+    assert.equal(await pane.unknown(), 0);
     await until(() => fs.existsSync(path.join(home, "job-done")));
-    await until(async () => await pane.unknown() === 0);
+    assert.equal(await pane.unknown(), 0);
     assert.equal(pane.marks("D"), 2);
+    await pane.write("exit\r");
+    await pane.exited;
   });
 }
 
@@ -6021,9 +6068,12 @@ const until = async (check, ms = 30_000) => {
 async function livePane(t, options) {
   let output = "";
   let owner;
-  const f = fixture({ ...options, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), processes: paneProcesses,
+  let ended = 0;
+  let exited;
+  const f = fixture({ ...options, owner: () => owner, workerLaunch: async () => ({ kind: "unrouted" }), paneRuns: { ended() { ended++; } },
     loadPty: () => ({ spawn: (shell, args, ptyOptions) => {
       const pty = spawnTerminalPty(createRequire(import.meta.url).resolve("node-pty"), shell, args, ptyOptions);
+      exited = pty.exited;
       pty.onData((data) => { output += data; });
       return pty;
     } }) });
@@ -6031,24 +6081,31 @@ async function livePane(t, options) {
   t.after(() => f.host.dispose());
   const { sessionId } = await f.host.openForBot("bot-1", { label: "shell" });
   return {
+    exited, ended: () => ended,
     marks: (kind) => output.split(`\x1b]133;${kind};${sessionId};`).length - 1,
     unknown: async () => (await f.host.livePanesForAccount("claude")).unknown,
     write: (text) => f.host.write(f.event, sessionId, text),
   };
 }
 
-test("a PowerShell pane is unknown while a Start-Job runs and idle once it ends, with no new prompt", { skip: process.platform !== "win32", timeout: 90_000 }, async (t) => {
+test("a PowerShell pane marks foreground and background commands without holding a login", { skip: process.platform !== "win32", timeout: 90_000 }, async (t) => {
   const pane = await livePane(t, { platform: "win32", env: { ...process.env } });
   await until(() => pane.marks("D") >= 1);
   assert.equal(await pane.unknown(), 0);
   await pane.write("$job = Start-Job { Start-Sleep 3 }\r");
   await until(() => pane.marks("D") >= 2);
-  assert.equal(await pane.unknown(), 1);
-  await until(async () => await pane.unknown() === 0);
+  assert.equal(pane.ended(), 1);
+  assert.equal(await pane.unknown(), 0);
   assert.equal(pane.marks("D"), 2);
-  await pane.write("Start-Sleep 5\r");
+  await pane.write("Wait-Job $job\r");
   await until(() => pane.marks("C") >= 2);
-  assert.equal(await pane.unknown(), 1);
+  assert.equal(pane.ended(), 1);
+  assert.equal(await pane.unknown(), 0);
+  await until(() => pane.marks("D") >= 3);
+  assert.equal(pane.ended(), 2);
+  assert.equal(await pane.unknown(), 0);
+  await pane.write("exit\r");
+  await pane.exited;
 });
 
 // Real panes on this platform's shell, each tagged with its own ORBIT_PANE; every process a test starts is stopped after it.

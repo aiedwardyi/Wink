@@ -70,6 +70,7 @@ const FALLBACK_EXCERPT_TOKENS = 100;
 const CARD_TEXT_CHARS = 200;
 const CARD_CHOICE_CHARS = 40;
 const CARD_CHOICES = 6;
+const TOOL_LABEL_CHARS = 80;
 
 export interface ReplayUnit extends ReplayMessage {
   id: string;
@@ -762,7 +763,7 @@ export function replayUnits(
         text: "",
         label: includeSpeakers ? "" : "Assistant: ",
         atomic: true,
-        chip: { name: delegation && message.comm?.peer === "message" ? "ask_bot" : message.tool.name, ok: message.tool.ok ?? true, speaker, speakerId: message.from?.botId ?? speaker, delegation },
+        chip: { name: toolChipLabel(message.tool, delegation, message.comm?.peer), ok: message.tool.ok ?? true, speaker, speakerId: message.from?.botId ?? speaker, delegation },
       }];
     }
     const routine = message.kind === "routine.run" && message.routineRun ? routineRunText(message.routineRun) : null;
@@ -785,6 +786,15 @@ export function replayUnits(
   // in a group only the host's own lines may name a file with @
   const host = new Set(messages.flatMap((message) => (message.kind === "text" && typedByHost(message) ? [message.id] : [])));
   return units.map((unit) => (host.has(unit.id) ? unit : { ...unit, text: inertMentions(unit.text) }));
+}
+
+/** Folded chip label: verb when present, else one bounded single line so raw commands never bloat replay. */
+function toolChipLabel(tool: NonNullable<Message["tool"]>, delegation?: string, peer?: string): string {
+  if (delegation && peer === "message") return "ask_bot";
+  const raw = delegation ? tool.name : (tool.verb?.trim() || tool.name);
+  const stripped = raw.replace(/^mcp__.+?__/, "");
+  const clean = (stripped.length > TOOL_LABEL_CHARS ? redactSecretsInText(stripped) : stripped).replace(/\s+/g, " ").trim();
+  return clean.slice(0, TOOL_LABEL_CHARS).trimEnd();
 }
 
 /** One line per run of one speaker's tool chips, ending at the run's last chip. */

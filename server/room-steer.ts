@@ -32,7 +32,7 @@ export async function steerRoomSend(
   choiceAskerId?: string,
 ): Promise<Message | null> {
   const busy = group.busyBotId ? store.bot(group.busyBotId) : null;
-  if (!busy?.busy) return null;
+  if (!busy) return null;
   const threadId = group.threadId;
   const path = store.activePath(threadId);
   const members = group.memberIds.flatMap((id) => store.bot(id) ?? []);
@@ -44,7 +44,7 @@ export async function steerRoomSend(
     : groupResponders(group, text, members, { kind: "member", botId: (asker ?? busy).id }, replyTo, mentionIds);
   if (only?.id !== busy.id || others.length) return null;
   const adapter = instanceForBot?.(busy, threadId)?.adapter;
-  if (!steersSend(adapter, busy.busy, false)) return null;
+  if (!steersSend(adapter, true, false)) return null;
   const prompt = [...closedAskNotes(path, text, undefined, busy.id), promptWithReply(text, replyTo, userName(), true)].join("\n\n");
   const steered = await adapter.steer(threadId, prompt, undefined, { fromUser: true }).catch(() => false);
   if (!steered) return null;

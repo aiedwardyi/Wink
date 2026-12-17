@@ -4,7 +4,6 @@ import { PLAYBOOK_HOLD } from "./harness-playbook.ts";
 import { endsNoteWindow } from "./pane-wake.ts";
 import type { Message } from "./store.ts";
 
-/** turnThread: the turn that settles it; the note goes to the bot's own chat. */
 interface Hold { botId: string; turnThread: string; card: string; text: string }
 type Sent = { threadId: string; id: string };
 
@@ -21,7 +20,7 @@ const heldSpawnRow = (text: string): Omit<Message, "id" | "at"> => ({ role: "bot
 export function createHeldSpawns(deps: {
   live(botId: string, threadId: string): boolean;
   messages(threadId: string): readonly Message[];
-  note(botId: string, row: Omit<Message, "id" | "at">): Sent | undefined;
+  note(botId: string, row: Omit<Message, "id" | "at">, threadId: string): Sent | undefined;
 }) {
   const open = new Map<string, Hold>();
   const sent = new Map<string, Map<string, Sent>>();
@@ -34,33 +33,35 @@ export function createHeldSpawns(deps: {
     return true;
   };
   const flush = (hold: Hold) => {
-    const key = `${hold.card}\0${hold.text}`;
+    const key = `${hold.turnThread}\0${hold.card}\0${hold.text}`;
     const bot = sent.get(hold.botId) ?? new Map<string, Sent>();
     const prior = bot.get(key);
     if (prior && !wroteSince(prior)) return;
-    const note = deps.note(hold.botId, heldSpawnRow(hold.text));
+    const note = deps.note(hold.botId, heldSpawnRow(hold.text), hold.turnThread);
     if (!note) return;
     bot.delete(key);
     bot.set(key, note);
     if (bot.size > SENT_PER_BOT) bot.delete(bot.keys().next().value!);
     sent.set(hold.botId, bot);
   };
-  const clear = (botId: string, card: string) => {
-    open.delete(`${botId}\0${card}`);
+  const clear = (botId: string, card: string, threadId?: string) => {
+    for (const [key, hold] of open) {
+      if (hold.botId === botId && hold.card === card && (!threadId || threadId === hold.turnThread)) open.delete(key);
+    }
     const bot = sent.get(botId);
-    if (bot) for (const key of bot.keys()) if (key.slice(0, key.lastIndexOf("\0")) === card) bot.delete(key);
+    if (bot) for (const key of bot.keys()) if ((!threadId || key.startsWith(`${threadId}\0`)) && key.slice(key.indexOf("\0") + 1, key.lastIndexOf("\0")) === card) bot.delete(key);
   };
   return {
     held(botId: string, turnThread: string, card: string, text: string): void {
       const hold = { botId, turnThread, card: holdKey(card, text), text };
-      if (deps.live(botId, turnThread)) open.set(`${botId}\0${hold.card}`, hold);
+      if (deps.live(botId, turnThread)) open.set(`${botId}\0${turnThread}\0${hold.card}`, hold);
       else flush(hold);
     },
-    launched(botId: string, card: string): void {
-      clear(botId, holdKey(card, ""));
+    launched(botId: string, card: string, threadId?: string): void {
+      clear(botId, holdKey(card, ""), threadId);
     },
-    playbookRead(botId: string): void {
-      clear(botId, PLAYBOOK);
+    playbookRead(botId: string, threadId?: string): void {
+      clear(botId, PLAYBOOK, threadId);
     },
     forget(botId: string): void {
       sent.delete(botId);

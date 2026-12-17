@@ -669,7 +669,9 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const cachedThread = !state.hydrated && shown?.messages?.length ? shown.threadId : undefined;
   useEffect(() => noteCacheShown(cachedThread));
 
-  const taskbarBusy = state.bots.some((candidate) => candidate.busy);
+  const taskbarBusy = state.bots.some((candidate) => candidate.busy)
+    || state.groups.some(group => group.working || group.busyBotId)
+    || joinedRooms.some(room => room.myBots?.some(bot => bot.working));
   useEffect(() => {
     window.ogb?.setTaskbarBusy?.(taskbarBusy);
   }, [taskbarBusy]);

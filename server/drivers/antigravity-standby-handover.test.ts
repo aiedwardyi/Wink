@@ -120,6 +120,8 @@ require(${JSON.stringify(fake)});
 
     // chat C is opened first, then chat A: each gets its standby, which fills the engine's two slots
     await open("t-probe-c");
+    // Each child logs its own start. Wait for C so the log identifies the two processes in order.
+    await expect.poll(() => spawns().length, { timeout: 5_000 }).toBe(1);
     await open("t-probe-a");
     await expect.poll(() => spawns().length, { timeout: 5_000 }).toBe(2);
     const [standbyC, standbyA] = spawns();

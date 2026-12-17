@@ -79,6 +79,9 @@ const STREAM_RECONNECTS = [2, 3, 4].map((n) => ({
   },
 }));
 
+// codex 0.178.0's own line once a ChatGPT plan has ended
+const PLAN_ENDED = "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.";
+
 const USAGE_LIMIT = {
   method: "error",
   params: {
@@ -399,7 +402,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(calls.filter((call) => call.method === "turn/start")).toHaveLength(1);
     expect(calls.find((call) => call.method === "turn/start")?.params.input).toEqual([{ type: "text", text: recorded.stamp.prompt }]);
     expect(calls.find((call) => call.method === "turn/steer")?.params).toEqual({
-      threadId: "codex-thread-1", expectedTurnId: "native-turn-1", input: recorded.reply.steer.params.input,
+      threadId: "codex-thread-1", expectedTurnId: "native-turn-1", clientUserMessageId: expect.any(String), input: recorded.reply.steer.params.input,
     });
     expect(recorded.reply.steer.params.input[0].text).toContain("earlier final answer");
     expect(recorded.reply.steer.params.input[0].text).toContain("stays visible");
@@ -426,6 +429,79 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(await instance.adapter.steer!("t-before-answer", recorded.stamp.steer)).toBe(true);
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     expect(sentCalls(dump).find((call) => call.method === "turn/steer")?.params.input).toEqual([{ type: "text", text: recorded.stamp.steer }]);
+  });
+
+  /** Steers into a working turn, logging each read as it is reported. */
+  const steerReads = async (steers: string[][], environment: Record<string, string> = {}) => {
+    await create({ mode: "steer", environment: { FAKE_CODEX_STEERS: JSON.stringify(steers), ...environment } });
+    const spawn = vi.spyOn(procs, "spawnCli");
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-reads", text: "first" });
+    await recorder.until((e) => e.type === "content.delta");
+    const reads: string[] = [];
+    const steer = (name: string, text = name) => instance.adapter.steer!("t-reads", text, (taken) => reads.push(`${name}:${taken}`));
+    const done = () => recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    const child: ChildProcess = spawn.mock.results.at(-1)!.value;
+    return { child, reads, steer, done };
+  };
+
+  it("matches each read to its own steer by id, whatever order the server reads them in", async () => {
+    const { reads, steer, done } = await steerReads([["accept"], ["accept", "read:1", "read:0", "done"]]);
+    expect(instance.adapter.capabilities.steerConsumed).toBe(true);
+    expect(await steer("a", "same")).toBe(true);
+    expect(reads).toEqual([]);
+    expect(await steer("b", "same")).toBe(true);
+    expect(await done()).toMatchObject({ ok: true });
+    expect(reads).toEqual(["b:true", "a:true"]);
+  });
+
+  it("matches reads by text, oldest first, when the server echoes no id", async () => {
+    const { reads, steer, done } = await steerReads([["accept"], ["accept", "read:0"], ["accept", "done"]], { FAKE_CODEX_READS: "text" });
+    expect(await steer("a", "same")).toBe(true);
+    expect(await steer("b", "same")).toBe(true);
+    await vi.waitFor(() => expect(reads).toEqual(["a:true"]));
+    expect(await steer("c")).toBe(true);
+    await done();
+    expect(reads).toEqual(["a:true", "b:false", "c:false"]);
+  });
+
+  it("reports a read that beats its own acceptance once", async () => {
+    const { reads, steer, done } = await steerReads([["read:0", "accept", "done"]]);
+    expect(await steer("a")).toBe(true);
+    await done();
+    expect(reads).toEqual(["a:true"]);
+  });
+
+  it("refuses a steer the turn ended on, so the caller sends it once itself", async () => {
+    const { child, reads, steer, done } = await steerReads([[], []]);
+    const write = vi.spyOn(child.stdin!, "write");
+    const ended = steer("a");
+    const { id } = JSON.parse(String(write.mock.calls.at(-1)![0]));
+    child.stdout!.emit("data", [{ id, result: { turnId: "native-turn-1" } }, { method: "turn/completed", params: { turn: { status: "completed" } } }]
+      .map((frame) => `${JSON.stringify(frame)}\n`).join(""));
+    expect(await ended).toBe(false);
+    await done();
+
+    await instance.adapter.sendTurn({ threadId: "t-unanswered", text: "first" });
+    await recorder.until((e) => e.type === "content.delta" && e.threadId === "t-unanswered");
+    const unanswered = instance.adapter.steer!("t-unanswered", "b", (taken) => reads.push(`b:${taken}`));
+    await instance.adapter.interruptTurn("t-unanswered");
+    expect(await unanswered).toBe(false);
+    expect(reads).toEqual([]);
+  });
+
+  it("drops an accepted steer when the turn restarts on another model", async () => {
+    await create({ mode: "steer-quiet", environment: { FAKE_CODEX_STEERS: JSON.stringify([["accept"]]), FAKE_CODEX_VERSION: "0.177.0" } });
+    const spawn = vi.spyOn(procs, "spawnCli");
+    await instance.adapter.sendTurn({ threadId: "t-restart", text: "first", model: "gpt-6.3-astra" });
+    await recorder.until((e) => e.type === "thread.token-usage.updated");
+    const reads: boolean[] = [];
+    expect(await instance.adapter.steer!("t-restart", "extra", (taken) => reads.push(taken))).toBe(true);
+    const stdout = spawn.mock.results.at(-1)!.value.stdout;
+    stdout.emit("data", `${JSON.stringify({ method: "error", params: { error: { message: ASTRA_REJECTION_MESSAGE }, willRetry: false } })}\n`);
+    expect(reads).toEqual([false]);
+    await instance.adapter.interruptTurn("t-restart");
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(reads).toEqual([false]);
   });
 
   it("falls back when native steering rejects the turn", async () => {
@@ -1944,6 +2020,40 @@ describe("CodexDriver turns (fake app-server)", () => {
     ]);
     expect(recorder.events.filter((e) => e.type === "turn.completed")).toMatchObject([{ ok: false, stopReason: "usage_limit" }]);
     expect(recorder.events.findIndex((e) => e.type === "runtime.error")).toBeLessThan(recorder.events.findIndex((e) => e.type === "turn.completed"));
+  });
+
+  it.each(["notification", "completion", "both"])("marks a ChatGPT plan that has ended as unpaid once: %s", async (source) => {
+    const error = { message: PLAN_ENDED, codexErrorInfo: "usageLimitExceeded" };
+    const fixture = join(scratch, "plan-ended.json");
+    writeFileSync(fixture, JSON.stringify([
+      ...(source !== "completion" ? [{ method: "error", params: { error, willRetry: false } }] : []),
+      { method: "turn/completed", params: { turn: { status: "failed", ...(source !== "notification" ? { error } : {}) } } },
+    ]));
+    await create({ environment: { FAKE_CODEX_TOOL_FIXTURE: fixture } });
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-codex-ended", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const failures = recorder.events.filter((e) => e.type === "runtime.error");
+    expect(failures).toMatchObject([{ turnId, message: PLAN_ENDED, paymentDue: true }]);
+    expect(failures[0]).not.toHaveProperty("usageLimit");
+    expect(recorder.events.filter((e) => e.type === "turn.completed")).toMatchObject([{ ok: false }]);
+  });
+
+  it.each([
+    ["an API key", { auth_mode: "apikey", OPENAI_API_KEY: "fake-key" }, undefined],
+    ["another provider's model", undefined, "ollama::qwen"],
+  ])("never calls %s an ended ChatGPT plan", async (_case, auth, model) => {
+    if (auth) writeFileSync(join(scratch, "auth.json"), JSON.stringify(auth));
+    const fixture = join(scratch, "plan-ended-negative.json");
+    writeFileSync(fixture, JSON.stringify([
+      { method: "error", params: { error: { message: PLAN_ENDED }, willRetry: false } },
+      { method: "turn/completed", params: { turn: { status: "failed" } } },
+    ]));
+    await create({ environment: { CODEX_HOME: scratch, FAKE_CODEX_TOOL_FIXTURE: fixture } });
+    await instance.adapter.sendTurn({ threadId: "t-codex-not-ended", text: "hi", model });
+    await recorder.until((e) => e.type === "turn.completed");
+    const failures = recorder.events.filter((e) => e.type === "runtime.error");
+    expect(failures).toMatchObject([{ message: PLAN_ENDED }]);
+    expect(failures[0]).not.toHaveProperty("paymentDue");
   });
 
   it.each([

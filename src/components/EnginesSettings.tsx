@@ -11,6 +11,7 @@ import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, openEn
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
+import { signOutRefusal } from "@/lib/sign-out-reason";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useEngineInstall } from "@/lib/use-engine-install";
 import { shownLogin } from "../../shared/usage-identity";
@@ -32,7 +33,7 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstallAttempt, 
   const terminal = isTerminalSkin(useSkin());
   const [current, setCurrent] = useState(instance);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<boolean | string>(false);
   const [lastInstall, setInstallStatus] = useState<"running" | "opened" | "copied" | "failed" | null>(null);
   const [addingKey, setAddingKey] = useState(false);
   const gemini = current.driverKind === "antigravityAgent";
@@ -41,10 +42,12 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstallAttempt, 
     if (busy) return;
     setBusy(true);
     setError(false);
+    let failed = false;
+    let code: unknown;
     try {
       let changed = false;
-      const failed = await api(`/api/instances/${encodeURIComponent(instance.instanceId)}/sign-out`, { method: "POST", body: JSON.stringify({ login: shownLogin(current.snapshot) }) })
-        .then(() => false, (error) => { changed = (error as { code?: string }).code === "login-changed"; return true; });
+      failed = await api(`/api/instances/${encodeURIComponent(instance.instanceId)}/sign-out`, { method: "POST", body: JSON.stringify({ login: shownLogin(current.snapshot) }) })
+        .then(() => false, (failure) => { code = (failure as { code?: string }).code; changed = code === "login-changed"; return true; });
       if (!failed) {
         // A done sign-out was checked signed out on the server, which pushes the full row to every device.
         const next = { ...current, snapshot: { ...current.snapshot, authenticated: false, account: undefined, accountIdentity: undefined } };
@@ -58,8 +61,8 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstallAttempt, 
       const next = (instances as InstanceInfo[]).find((row) => row.instanceId === instance.instanceId);
       if (next) { setCurrent(next); onUpdated?.(next); }
       // Another client changed this sign-in since the row was drawn: the row redraws, nothing was signed out.
-      if (!changed) setError(true);
-    } catch { setError(true); }
+      if (!changed) setError(signOutRefusal(code, current.displayName, t) ?? t("engines.signOutFailed"));
+    } catch { setError(failed ? t("engines.signOutFailed") : true); }
     finally { setBusy(false); }
   };
   const canSignOut = Boolean(current.install?.logout) && !keyMode;
@@ -141,7 +144,7 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstallAttempt, 
           </div>
         </AccountGroup>
         {keyMode && <Fold open={addingKey}><GeminiKeyEntry className="pb-2 pl-6 pt-1" /></Fold>}
-        {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
+        {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{typeof error === "string" ? error : t("engines.didntFinish")}</div>}
       </> : (
         <>
           <SignInRow instance={current} mark={mark} name={name} beforeSignIn={keyMode ? () => chatOn("login") : undefined} onUpdated={(next) => {
@@ -150,7 +153,7 @@ export function EngineRow({ instance, onConnected, onUpdated, onInstallAttempt, 
           }} extra={gemini && (savedKey && !keyMode ? <button type="button" onClick={() => void chatOn("key")} className={cn(ROW_BUTTON, "text-ink")}>{t("connections.useSavedKey")}</button>
             : addKey("connections.addKey"))} />
           {gemini && <Fold open={addingKey}><GeminiKeyEntry className="pb-2 pl-6 pt-1" /></Fold>}
-          {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{t("engines.didntFinish")}</div>}
+          {error && <div role="alert" className="mt-2 text-[12px] text-ink-secondary">{typeof error === "string" ? error : t("engines.didntFinish")}</div>}
         </>
       )}
     </div>

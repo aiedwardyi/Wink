@@ -1968,6 +1968,113 @@ describe("tool line folding", () => {
       "[1 tool call: Bash 1]",
     ]);
   });
+
+  it.each([false, true])("folds activity rows by tool.verb across multi-KB commands in replay and summary input (room: %s)", async (room) => {
+    const scout = { botId: "scout", name: "Scout", color: "blue" };
+    const from = room ? { from: scout } : {};
+    const big = (index: number) => [
+      `"C:\\WINDOWS\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command`,
+      `Write-Output 'step-${index}'`,
+      `# ${`payload-${index}-`.repeat(300)}`,
+    ].join("\r\n");
+    const run = [
+      chip("b1", big(1), { verb: "Bash", ok: true }, from),
+      chip("b2", big(2), { verb: "Bash", ok: true }, from),
+      chip("b3", big(3), { verb: "Bash", ok: false }, from),
+    ];
+
+    const replayed = await prepareModelContext({
+      messages: [message("u1", "run the checks"), ...run],
+      contextWindow: 200_000,
+      taskRecordText: room ? "Room: Release" : "Goal: ship",
+      ...(room ? { userName: "Host", includeSpeakers: true } : {}),
+    });
+    expect(replayed.status).toBe("ready");
+    if (replayed.status !== "ready") return;
+    const expectedLine = room
+      ? "Scout: [3 tool calls: Bash 3; failed: Bash 1]"
+      : "[3 tool calls: Bash 3; failed: Bash 1]";
+    expect(replayed.transcript.map((item) => item.text)).toEqual([
+      room ? `${epochDay}Host: run the checks` : "run the checks",
+      expectedLine,
+    ]);
+    expect(JSON.stringify(replayed.transcript)).not.toContain("payload-");
+
+    const prompts: string[] = [];
+    const summarize = vi.fn(async (prompt: string) => {
+      prompts.push(prompt);
+      return "SUMMARY\nearlier checks finished";
+    });
+    const compacted = await prepareModelContext({
+      messages: [
+        message("s1", "run earlier checks"),
+        ...run.map((row, index) => ({ ...row, id: `sb${index + 1}` })),
+        ...longHistory(205, 10),
+      ],
+      contextWindow: 2_048,
+      taskRecordText: room ? "Room: Release" : "Goal: ship",
+      ...(room ? { userName: "Host", includeSpeakers: true } : {}),
+      summarize,
+    });
+    expect(compacted.status).toBe("ready");
+    const summarized = prompts.join("\n");
+    expect(summarized).toContain(room
+      ? "\nScout: [3 tool calls: Bash 3; failed: Bash 1]"
+      : "\nAssistant: [3 tool calls: Bash 3; failed: Bash 1]");
+    expect(summarized).not.toContain("payload-");
+  });
+
+  it("normalizes whitespace and caps legacy tool labels without verb while keeping delegation rollups", async () => {
+    const raw = `  powershell   -Command\r\n   Write-Output\t"hello"  ${"x".repeat(4_000)}  `;
+    const expectedLabel = raw.replace(/\s+/g, " ").trim().slice(0, 80);
+    const result = await prepareModelContext({
+      messages: [
+        message("u1", "check status"),
+        chip("t1", raw, { ok: true }),
+        chip("t2", "mcp__agents__delegate_bot", {
+          ok: true,
+          detail: { output: ["Task id: task-12345678"] },
+        }),
+        message("t3", "Messaged @Helper", {
+          role: "bot",
+          kind: "activity",
+          tool: { name: "Messaged @Helper", ok: true },
+          comm: { groupId: "dm", withBotId: "helper", withName: "Helper", withColor: "blue", peer: "message", taskId: "task-87654321" },
+        }),
+      ],
+      contextWindow: 200_000,
+      taskRecordText: "Goal: status",
+    });
+
+    expect(result.status).toBe("ready");
+    if (result.status !== "ready") return;
+    const line = result.transcript[1]?.text ?? "";
+    expect(line).not.toContain("\n");
+    expect(line).not.toContain("\r");
+    expect(line).toContain(`${expectedLabel} 1`);
+    expect(line).toContain("delegate_bot 1 (task task-123)");
+    expect(line).toContain("ask_bot 1 (task task-876 -> @Helper)");
+    expect(line.length).toBeLessThan(260);
+
+    const single = await prepareModelContext({
+      messages: [message("u2", "run legacy"), chip("t4", raw, { ok: true, verb: "   " })],
+      contextWindow: 200_000,
+      taskRecordText: "Goal: status",
+    });
+    expect(single.status).toBe("ready");
+    if (single.status !== "ready") return;
+    expect(single.transcript[1]?.text).toBe(`[1 tool call: ${expectedLabel} 1]`);
+
+    const secret = `sk-${"a".repeat(32)}`;
+    const withBoundarySecret = await prepareModelContext({
+      messages: [message("u3", "check"), chip("t5", `${"cmd ".repeat(18)}${secret} tail`, { ok: true })],
+      contextWindow: 200_000,
+      taskRecordText: "Goal: status",
+    });
+    expect(withBoundarySecret.status).toBe("ready");
+    if (withBoundarySecret.status !== "ready") return;
+    expect(withBoundarySecret.transcript[1]?.text).not.toContain("sk-aaaa");
+  });
 });
 
 describe("question cards in replay", () => {

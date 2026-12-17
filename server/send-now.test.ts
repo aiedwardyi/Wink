@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -8,12 +9,14 @@ import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, switchHeld } from "./pending-model.ts";
-import { askStopped, quickAskRecovery, routesAck, routesQuick } from "./quick-ask.ts";
+import { askStopped, quickAskRecovery, requeueDroppedCall, routesAck, routesQuick } from "./quick-ask.ts";
 import { isOrder } from "./quick-route.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
 import { _resetPeerUserReplies, beginPeerUserReply, drainPeerUserReplies, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
-import type { RuntimeEvent } from "./contracts.ts";
+import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
+import { CodexDriver } from "./drivers/codex.ts";
+import { recordEvents } from "./testing/events.ts";
 import * as queue from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { sendClock } from "../shared/send-clock.ts";
@@ -106,13 +109,13 @@ describe("queued send through the message POST", () => {
     h.drain();
     expect(h.messages.at(-1)).toMatchObject({ sendId, sentAfterId: "peer" });
   });
-  it.each(["claude", "codex", "dropped"])("does not replay plain answers from a seven-message handoff (%s)", async mode => {
+  it.each(["claude", "untold", "dropped"])("does not replay plain answers from a seven-message handoff (%s)", async mode => {
     const callbacks: Array<(taken: boolean) => void> = [];
     const steer = vi.fn(async (...args: unknown[]) => {
       callbacks.push(args[2] as (taken: boolean) => void);
       return true;
     });
-    const adapter = { capabilities: { queueing: true, steerConsumed: mode !== "codex" }, steer };
+    const adapter = { capabilities: { queueing: true, steerConsumed: mode !== "untold" }, steer };
     const h = harness(steer, true, { instanceForBot: () => ({ adapter }) });
     Object.assign(h.store, { addReactionsDelivered: vi.fn() });
     const end = watchPeerTurn(h.bot.threadId);
@@ -120,7 +123,7 @@ describe("queued send through the message POST", () => {
     try {
       for (const text of lines) await h.post({ text });
       expect(callbacks).toHaveLength(7);
-      if (mode !== "codex") callbacks.forEach((ack, index) => ack(mode !== "dropped" || index !== 2));
+      if (mode !== "untold") callbacks.forEach((ack, index) => ack(mode !== "dropped" || index !== 2));
       const tagged = steer.mock.calls.flatMap(([, prompt], index) => {
         if (index === 0 || index === 2) return [];
         const tag = (prompt as string).match(/<user\d+>/)![0];
@@ -512,4 +515,71 @@ it("keeps overlapping sends in order when the server clock steps back between th
     await first;
   }
   expect((await first).body.message).toMatchObject({ actedAt: before, sendSeq: 1 });
+});
+
+describe("the person's line into a working Codex bot (fake app-server)", () => {
+  let codex: ProviderInstance | undefined;
+  afterEach(async () => { await codex?.dispose(); codex = undefined; });
+
+  async function working(steps: string[]) {
+    const cli = fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url));
+    chmodSync(cli, 0o755);
+    codex = await CodexDriver.create({
+      instanceId: "codex-person", displayName: "Codex", enabled: true, config: { cli, fullAuto: false },
+      environment: { FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: JSON.stringify([steps]) },
+    });
+    const { adapter } = codex;
+    const events = recordEvents(adapter);
+    const h = harness(undefined, true, {
+      instanceForBot: () => ({ adapter }), userTurnReactionKeys: () => ["answer:+1"], callLinesSinceLastUserTurn: () => [], requeueDroppedCall,
+    });
+    const reactions = vi.fn();
+    Object.assign(h.store, {
+      addReactionsDelivered: reactions,
+      patchMessage: (_thread: string, id: string, patch: Partial<Message>) => Object.assign(h.messages.find((row) => row.id === id)!, patch),
+    });
+    adapter.onEvent((event) => { if (event.type === "turn.completed") h.bot.busy = false; });
+    await adapter.sendTurn({ threadId: h.bot.threadId, text: "work" });
+    await events.until((event) => event.type === "content.delta");
+    const ended = async () => { await events.until((event) => event.type === "turn.completed"); h.drain(); h.drain(); };
+    return { h, reactions, ended };
+  }
+
+  it.each([["read", ["accept", "read:0", "work", "done"]], ["unread", ["accept", "done"]]] as const)("keeps one row in the chat and sends nothing again (%s)", async (how, steps) => {
+    const { h, reactions, ended } = await working([...steps]);
+    expect((await h.post({ text: "use the left one" })).body).toMatchObject({ steered: true });
+    await ended();
+    expect(h.messages).toMatchObject([{ role: "user", text: "use the left one", steered: true }]);
+    expect(h.startTurn).not.toHaveBeenCalled();
+    expect(h.drainRun).not.toHaveBeenCalled();
+    expect(reactions).toHaveBeenCalledTimes(how === "read" ? 1 : 0);
+  });
+
+  it.each([["read", ["accept", "read:0", "work", "done"], 0], ["unread", ["accept", "done"], 1]] as const)("sends a call's order again only when it was not read (%s)", async (_how, steps, again) => {
+    const { h, reactions, ended } = await working([...steps]);
+    await h.post({ text: "ship it", sendId: "send-now-call-order", call: { id: "c-0123456789ab", order: true } });
+    await ended();
+    expect(h.messages.filter((row) => row.text === "ship it")).toHaveLength(1);
+    expect(h.drainRun).toHaveBeenCalledTimes(again);
+    expect(reactions).toHaveBeenCalledTimes(1 - again);
+  });
+
+  it.each([["read", ["accept", "read:0", "work", "done"], []], ["unread", ["accept", "done"], ["use the left one"]]] as const)("answers a line sent during a teammate's turn after it only when it was not read (%s)", async (_how, steps, follows) => {
+    const { h, reactions, ended } = await working([...steps]);
+    const end = watchPeerTurn(h.bot.threadId);
+    try {
+      await h.post({ text: "use the left one" });
+      await ended();
+      settlePeerUserReplies(h.bot.threadId);
+      end();
+      const follow = vi.fn(async (_bot: string, prompt: string) => prompt);
+      for (let i = 0; i < 3; i++) {
+        drainPeerUserReplies(h.store, follow, () => false);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      expect(follow.mock.calls.map(([, prompt]) => prompt.split("\n")[0])).toEqual(follows);
+      expect(h.messages.filter((row) => row.role === "user")).toHaveLength(1);
+      expect(reactions).toHaveBeenCalledTimes(1 - follows.length);
+    } finally { end(); }
+  });
 });

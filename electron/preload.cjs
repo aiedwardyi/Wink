@@ -38,7 +38,6 @@ contextBridge.exposeInMainWorld("ogb", {
     acknowledge: (id) => invoke("terminal:acknowledge", id),
     resize: (id, cols, rows) => invoke("terminal:resize", id, cols, rows),
     readBot: (botId, options) => invoke("terminal:read-bot", botId, options),
-    paneLabels: () => invoke("terminal:pane-labels"),
     sendBot: (botId, input) => invoke("terminal:send-bot", botId, input),
     openBot: (botId, input) => invoke("terminal:open-bot", botId, input),
     close: (id) => invoke("terminal:close", id),

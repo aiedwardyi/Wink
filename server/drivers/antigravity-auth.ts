@@ -5,30 +5,53 @@ import { dirname, join } from "node:path";
 import { cachedSignIn } from "./auth-status.ts";
 import { runKeyringTool, type KeyringExec } from "./os-keyring.ts";
 
-/** Where agy saves its sign-in: the OS keyring entry service "gemini", account "antigravity". */
-export const ANTIGRAVITY_KEYRING = "gemini:antigravity";
+const SIGN_INS = [
+  { target: "gemini:antigravity", token: "antigravity-oauth-token" },
+  { target: "gemini:antigravity-unified", token: "antigravity-oauth-token-unified" },
+] as const;
+export const ANTIGRAVITY_KEYRINGS = Object.freeze(SIGN_INS.map(entry => entry.target));
+export const ANTIGRAVITY_TOKEN_FILES = Object.freeze(SIGN_INS.map(entry => entry.token));
+type Target = typeof ANTIGRAVITY_KEYRINGS[number];
+type KeyringEntries = { found: Target[]; unknown: boolean };
 
-export function probeAntigravitySignIn(platform = process.platform, run: KeyringExec = runKeyringTool): Promise<boolean | undefined> {
-  if (platform !== "win32" && platform !== "darwin") return Promise.resolve(undefined);
-  const file = platform === "win32" ? "cmdkey.exe" : "security";
-  const args = platform === "win32" ? ["/list"] : ["find-generic-password", "-s", "gemini", "-a", "antigravity"];
-  return new Promise((resolve) => {
-    run(file, args, { windowsHide: true, timeout: 3000, encoding: "utf8" }, (error, stdout) => {
-      if (error) {
-        resolve(platform === "darwin" && error.code === 44 ? false : undefined);
-        return;
-      }
-      resolve(platform === "darwin" || /(?:^|\s)LegacyGeneric:target=gemini:antigravity\s*$/m.test(stdout));
-    });
-  });
+function macArgs(action: "find" | "delete", target: Target) {
+  const [service, account] = target.split(":");
+  return [action + "-generic-password", "-s", service, "-a", account];
 }
 
-/** Deletes agy's saved sign-in from the OS keyring, and no other entry: any other name is refused.
- * False where there is none to delete or it fails. */
-export function forgetAntigravitySignIn(target: typeof ANTIGRAVITY_KEYRING, platform = process.platform, run: KeyringExec = runKeyringTool): Promise<boolean> {
-  if (target !== ANTIGRAVITY_KEYRING || (platform !== "win32" && platform !== "darwin")) return Promise.resolve(false);
+/** Windows lists all entries at once. On macOS only a missing item (44) rules an account out. */
+export async function readAntigravityKeyring(platform = process.platform, run: KeyringExec = runKeyringTool): Promise<KeyringEntries> {
+  const options = { windowsHide: true, timeout: 3000, encoding: "utf8" } as const;
+  if (platform === "win32") {
+    return new Promise((resolve) => {
+      run("cmdkey.exe", ["/list"], options, (error, stdout) => {
+        if (error) return resolve({ found: [], unknown: true });
+        const targets = new Set(Array.from(stdout.matchAll(/(?:^|\s)LegacyGeneric:target=(\S+)\s*$/gm), match => match[1]));
+        resolve({ found: ANTIGRAVITY_KEYRINGS.filter(target => targets.has(target)), unknown: false });
+      });
+    });
+  }
+  if (platform !== "darwin") return { found: [], unknown: true };
+  const results = await Promise.all(ANTIGRAVITY_KEYRINGS.map(target => new Promise<boolean | undefined>((resolve) => {
+    run("security", macArgs("find", target), options, (error) => resolve(!error ? true : error.code === 44 ? false : undefined));
+  })));
+  return { found: ANTIGRAVITY_KEYRINGS.filter((_, i) => results[i]), unknown: results.includes(undefined) };
+}
+
+function signedIn({ found, unknown }: KeyringEntries) {
+  if (found.length) return true;
+  return unknown ? undefined : false;
+}
+
+export async function probeAntigravitySignIn(platform = process.platform, run: KeyringExec = runKeyringTool): Promise<boolean | undefined> {
+  return signedIn(await readAntigravityKeyring(platform, run));
+}
+
+/** Delete only an exact Gemini sign-in, even when called from JavaScript. */
+export function forgetAntigravitySignIn(target: Target, platform = process.platform, run: KeyringExec = runKeyringTool): Promise<boolean> {
+  if (!ANTIGRAVITY_KEYRINGS.includes(target) || (platform !== "win32" && platform !== "darwin")) return Promise.resolve(false);
   const file = platform === "win32" ? "cmdkey.exe" : "security";
-  const args = platform === "win32" ? ["/delete:gemini:antigravity"] : ["delete-generic-password", "-s", "gemini", "-a", "antigravity"];
+  const args = platform === "win32" ? ["/delete:" + target] : macArgs("delete", target);
   return new Promise((resolve) => {
     run(file, args, { windowsHide: true, timeout: 5000, encoding: "utf8" }, (error) => resolve(!error));
   });
@@ -251,32 +274,40 @@ function logEvent(path: string, stamp: string): LogEvent | undefined {
   return last;
 }
 
-const appDir = (env: Record<string, string | undefined>) => join(env.HOME || env.USERPROFILE || homedir(), ".gemini", "antigravity-cli");
+const geminiDir = (env: Record<string, string | undefined>) => join(env.HOME || env.USERPROFILE || homedir(), ".gemini");
+const appDir = (env: Record<string, string | undefined>) => join(geminiDir(env), "antigravity-cli");
 const logDir = (env: Record<string, string | undefined>) => join(appDir(env), "log");
 
-/** agy's saved sign-in: the OS keyring, or the token file it writes instead over SSH (the phone sign-in sets SSH_CONNECTION); agy reads both. */
-export function antigravityCredentialStore(env: Record<string, string | undefined> = process.env, keyring = {
-  probe: () => probeAntigravitySignIn(),
-  forget: () => forgetAntigravitySignIn(ANTIGRAVITY_KEYRING),
-}) {
-  const path = join(appDir(env), "antigravity-oauth-token");
-  const hasFile = () => {
-    try {
-      return statSync(path).size > 0;
-    } catch {
-      return false;
-    }
-  };
+export function hasAntigravityToken(path: string) {
+  try {
+    return statSync(path).size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Over SSH agy saves its sign-in to a token file. The session marker alone is never a sign-in. */
+export function antigravityCredentialStore(env: Record<string, string | undefined> = process.env, keyring: {
+  read: () => Promise<KeyringEntries>;
+  forget: (target: Target) => Promise<boolean>;
+} = { read: readAntigravityKeyring, forget: forgetAntigravitySignIn }) {
+  const paths = ANTIGRAVITY_TOKEN_FILES.map(token => join(appDir(env), token));
+  const marker = join(geminiDir(env), "antigravity-unified-session");
+  const hasFile = () => paths.some(hasAntigravityToken);
   return {
-    path,
+    paths,
+    marker,
     hasFile,
-    async has(): Promise<boolean | undefined> { return hasFile() || keyring.probe(); },
+    async has(): Promise<boolean | undefined> { return hasFile() || signedIn(await keyring.read()); },
     /** True once neither place holds a sign-in. */
     async clear(): Promise<boolean> {
       const hadFile = hasFile();
-      rmSync(path, { force: true });
-      const keyed = await keyring.probe();
-      return keyed === false || await keyring.forget() || (hadFile && keyed === undefined);
+      for (const path of paths) rmSync(path, { force: true });
+      const { found, unknown } = await keyring.read();
+      // Preserve file-only sign-out when the keyring is unavailable.
+      if (!found.length) return (!unknown || hadFile) && !hasFile();
+      await Promise.all(found.map(target => keyring.forget(target)));
+      return signedIn(await keyring.read()) === false && !hasFile();
     },
     account: () => readAntigravityAccount(env),
   };

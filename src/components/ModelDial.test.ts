@@ -12,6 +12,7 @@ import { modelFamilyAccent } from "@/lib/model-chip";
 import { savePickerLook } from "@/lib/picker-look";
 import * as phoneSwipe from "@/lib/phone-swipe";
 import { applySkin } from "@/lib/skins";
+import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { Bot, InstanceInfo } from "@/state/store";
 import { ModelPickerControl } from "./ModelPicker";
 
@@ -1154,6 +1155,23 @@ describe("ModelDial confirm", () => {
     expect(document.querySelector("[data-model-picker-content]")).not.toBeNull();
     await wait(1);
     expect(document.querySelector("[data-model-picker-content]")).toBeNull();
+  });
+
+  it("keeps the same wave canvas until the closing dial leaves the screen", async () => {
+    media();
+    savePickerLook("astra-dark");
+    await mount();
+    const frame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    await frame();
+    await frame();
+    await act(async () => vi.dynamicImportSettled());
+    const wave = document.querySelector("[data-dial-wave] canvas");
+    expect(wave).not.toBeNull();
+    await click('.dial-card[aria-pressed="true"]');
+    await wait(140);
+    expect(document.querySelector("[data-closing] [data-dial-wave] canvas")).toBe(wave);
+    await wait(PRESENCE_EXIT_MS);
+    expect(wave!.isConnected).toBe(false);
   });
 
   it("closes at once on Enter so the next keys reach the composer", async () => {

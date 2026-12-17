@@ -38,6 +38,11 @@ export interface JobPage {
 }
 
 export interface GroupJobsInput extends JobPage {
+  name?: string;
+  plans?: readonly import("../../shared/group-steps").GroupPlan[];
+  /** A joined bot waiting for a slot needs no answer from the reader. */
+  answerable?: ReadonlySet<string>;
+  questions?: ReadonlyMap<string, { id: string; at: number; card?: { title: string } }>;
   bots: readonly JobBot[];
   people: ReadonlyArray<{ id: string; name: string }>;
   host: string;

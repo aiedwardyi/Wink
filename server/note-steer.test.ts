@@ -7,6 +7,7 @@ import { ensureDirs } from "./config.ts";
 import { paneNotesForTurn, paneNoteText } from "./context-compaction.ts";
 import type { ProviderAdapter, ProviderInstance } from "./contracts.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
+import { CodexDriver } from "./drivers/codex.ts";
 import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting } from "./pane-wake.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { composeUserTurnPrompt, userTurnReactionKeys } from "./replies.ts";
@@ -14,6 +15,7 @@ import { Store } from "./store.ts";
 import { recordEvents, type EventRecorder } from "./testing/events.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-claude-cli.ts");
+const FAKE_CODEX = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-codex-app-server.ts");
 
 interface HarnessState {
   live?: string;
@@ -492,5 +494,181 @@ describe("steering into the Claude driver (fake CLI)", () => {
       expect(composeUserTurnPrompt("next", opts()).includes("👍")).toBe(pending);
       await dispose();
     }
+  });
+});
+
+describe("steering into the Codex driver (fake app-server)", () => {
+  let instance: ProviderInstance | undefined;
+  let recorder: EventRecorder | undefined;
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    recorder?.stop();
+    await instance?.dispose();
+    instance = undefined;
+  });
+
+  async function liveTurn(steers: string[][], environment: Record<string, string> = {}) {
+    ensureDirs();
+    chmodSync(FAKE_CODEX, 0o755);
+    const codex = await CodexDriver.create({
+      instanceId: "codex-steer",
+      displayName: "Codex",
+      enabled: true,
+      environment: { FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: JSON.stringify(steers), ...environment },
+      config: { cli: FAKE_CODEX, fullAuto: false },
+    });
+    instance = codex;
+    const adapter = codex.adapter;
+    const events = recordEvents(adapter);
+    recorder = events;
+    const store = new Store(() => ({ instanceId: "codex-steer", model: "fake-codex-model" }));
+    const bot = store.createBot();
+    let live: string | undefined;
+    adapter.onEvent((event) => {
+      if (event.type === "turn.started") live = event.turnId;
+      if (event.type === "turn.completed") live = undefined;
+    });
+    const delivered = () => store.taskByThread(bot.id, bot.threadId)?.paneNotesDeliveredId ?? undefined;
+    const nextPrefix = () => paneNotesForTurn(store.activePath(bot.threadId), new Set(), delivered(), false).notes;
+    const woken: string[][] = [];
+    const scheduler = new PaneWakeScheduler({
+      enabled: () => true,
+      busy: (_botId, threadId) => adapter.hasSession(threadId),
+      hasNotes: () => paneNoteWaiting(store, bot.id, bot.threadId),
+      wake() {
+        woken.push(nextPrefix());
+        store.markPaneNotesDelivered(bot.id, bot.threadId, store.activePath(bot.threadId).at(-1)!.id);
+      },
+    });
+    const asked: Array<Parameters<PaneWakeScheduler["noteArrived"]>> = [];
+    const accepted: boolean[] = [];
+    const reads: boolean[] = [];
+    const steerer = new NoteSteerer({
+      enabled: () => true,
+      paused: () => false,
+      liveTurn: () => live,
+      busy: (_botId, threadId) => adapter.hasSession(threadId),
+      steer: (_botId, threadId, text) => steerUntilTaken({
+        capabilities: adapter.capabilities,
+        steer: async (id, body, consumed) => {
+          const written = await adapter.steer!(id, body, (taken) => { reads.push(taken); consumed!(taken); });
+          accepted.push(written);
+          return written;
+        },
+      }, threadId, text),
+      messages: (threadId) => store.activePath(threadId),
+      deliveredId: delivered,
+      markDelivered: (botId, threadId, noteId) => store.markPaneNotesDelivered(botId, threadId, noteId),
+      wake: (...wake) => asked.push(wake),
+    });
+    await adapter.sendTurn({ threadId: bot.threadId, text: "work" });
+    const report = (name: string) => {
+      const stored = store.appendMessage(bot.threadId, { role: "bot", kind: "note", text: `[pane abcdef01] DONE: ${name}` });
+      return { line: paneNoteText(stored.text!), id: stored.id, arrived: steerer.noteArrived(bot.id, bot.threadId, "abcdef01") };
+    };
+    /** The wakes that follow once the turn is over, through the real debounce. */
+    const wakes = async () => {
+      await events.until((event) => event.type === "turn.completed");
+      vi.useFakeTimers();
+      for (const wake of asked) scheduler.noteArrived(...wake);
+      for (let turn = 0; turn < 2; turn++) {
+        scheduler.settled();
+        await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+      }
+      return woken;
+    };
+    const working = () => events.until((event) => event.type === "content.delta" && event.delta === "working");
+    return { adapter, events, bot, accepted, reads, delivered, nextPrefix, report, wakes, working };
+  }
+
+  it("counts a report as given at the read, not when the server accepts it, and never wakes for it", async () => {
+    const { adapter, bot, accepted, reads, delivered, nextPrefix, report, wakes, working } = await liveTurn([["accept"], ["accept", "read:0", "read:1", "work", "done"]]);
+    await working();
+    const { id, arrived } = report("tests pass");
+    await vi.waitFor(() => expect(accepted).toEqual([true]));
+    expect(reads).toEqual([]);
+    expect(delivered()).toBeUndefined();
+    await expect(adapter.steer!(bot.threadId, "and the docs")).resolves.toBe(true);
+    await arrived;
+    expect(reads).toEqual([true]);
+    expect(delivered()).toBe(id);
+    expect(await wakes()).toEqual([]);
+    expect(nextPrefix()).toEqual([]);
+  });
+
+  it.each(["done", "fail", "exit", "stop"])("wakes once after a turn that ended before the read (%s)", async (how) => {
+    const { adapter, bot, accepted, reads, report, wakes, working } = await liveTurn([how === "stop" ? ["accept"] : ["accept", how]]);
+    await working();
+    const { line, arrived } = report("tests pass");
+    await vi.waitFor(() => expect(accepted).toEqual([true]));
+    if (how === "stop") await adapter.interruptTurn(bot.threadId);
+    await arrived;
+    expect(reads).toEqual([false]);
+    expect(await wakes()).toEqual([[line]]);
+  });
+
+  it("never wakes for a report the AI read before its turn failed", async () => {
+    const { reads, report, wakes, working } = await liveTurn([["accept", "read:0", "fail"]]);
+    await working();
+    await report("tests pass").arrived;
+    expect(reads).toEqual([true]);
+    expect(await wakes()).toEqual([]);
+  });
+
+  it("gives two reports in flight once each, in one wake when neither was read", async () => {
+    const read = await liveTurn([["accept", "read:0"], ["accept", "read:1", "done"]]);
+    await read.working();
+    await Promise.all([read.report("first").arrived, read.report("second").arrived]);
+    expect(read.reads.every(Boolean)).toBe(true);
+    expect(read.reads.length).toBeGreaterThan(0);
+    expect(read.nextPrefix()).toEqual([]);
+    await read.adapter.interruptTurn(read.bot.threadId);
+    expect(await read.wakes()).toEqual([]);
+    vi.useRealTimers();
+    recorder?.stop();
+    await instance?.dispose();
+
+    const dropped = await liveTurn([["accept", "done"]]);
+    await dropped.working();
+    const first = dropped.report("first");
+    await vi.waitFor(() => expect(dropped.accepted).toEqual([true]));
+    const second = dropped.report("second");
+    await Promise.all([first.arrived, second.arrived]);
+    expect(dropped.reads).toEqual([false]);
+    expect(await dropped.wakes()).toEqual([[first.line, second.line]]);
+  });
+
+  it("leaves a report to one wake while the turn waits on an approval", async () => {
+    const { adapter, events, bot, accepted, reads, report, wakes } = await liveTurn([], { FAKE_CODEX_MODE: "approval" });
+    const request = await events.until((event) => event.type === "request.opened");
+    const { line, arrived } = report("tests pass");
+    await arrived;
+    expect(accepted).toEqual([false]);
+    expect(reads).toEqual([]);
+    await adapter.respondToRequest(bot.threadId, request.type === "request.opened" ? request.requestId! : "", { behavior: "allow" });
+    expect(await wakes()).toEqual([[line]]);
+  });
+
+  it.each([["read:0", "id"], ["read:0", "text"], ["unread", "id"]])("settles a report sent after the final answer once (%s, matched by %s)", async (how, match) => {
+    const { events, reads, delivered, report, wakes } = await liveTurn([["accept", ...(how === "unread" ? [] : [how, "work"]), "done"]], {
+      FAKE_CODEX_READS: match,
+      FAKE_CODEX_COMMENTARY: JSON.stringify([{ text: "All set.", phase: "final_answer" }]),
+    });
+    await events.until((event) => event.type === "item.completed" && event.itemType === "assistant_text" && event.phase === "final_answer");
+    const { id, line, arrived } = report("tests pass");
+    await arrived;
+    expect(reads).toEqual([how !== "unread"]);
+    if (how !== "unread") expect(delivered()).toBe(id);
+    expect(await wakes()).toEqual(how === "unread" ? [[line]] : []);
+  });
+
+  it.each([["steer", "done"], ["steer", "fail"], ["steer-quiet", "done"]])("counts acceptance on an older Codex that names no reads, so nothing comes twice (%s, %s)", async (mode, how) => {
+    const { events, reads, report, wakes, working } = await liveTurn([["accept", "work", how]], { FAKE_CODEX_READS: "none", FAKE_CODEX_MODE: mode });
+    if (mode === "steer") await working();
+    else await events.until((event) => event.type === "thread.token-usage.updated");
+    await report("tests pass").arrived;
+    expect(reads).toEqual([true]);
+    expect(await wakes()).toEqual([]);
   });
 });

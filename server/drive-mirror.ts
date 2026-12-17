@@ -87,7 +87,7 @@ export const DRIVE_READER_REVISION = 6;
 
 export function drivePathRule(path: string, ids: DriveOwnIds): DrivePathRule {
   if (!validPath(path)) return "unknown";
-  if (path.endsWith(".tmp")) return "ignore";
+  if (path.startsWith("models/tts/") || path.endsWith(".tmp")) return "ignore";
   const parts = path.split("/");
   const [root] = parts;
   if (path === "workspace.json" || ["assets", "pictures", "threads", "memory"].includes(root)) return "once";

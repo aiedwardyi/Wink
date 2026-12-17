@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { sameModelSelection } from "../shared/model-selection.ts";
 import type { ModelSelection } from "./contracts.ts";
+import { exhaustedWindow } from "./drivers/rate-limits.ts";
 import { alias, nextEngines, sameLogin, successors, type Chain, type Login, type Rotation } from "./limit-rotation.ts";
 import { LimitWaitStore, type LimitWait, type UsageWaitView } from "./limit-wait-store.ts";
 import { wakeClock } from "./pc-wake.ts";
@@ -12,7 +13,7 @@ const MINUTE = 60_000;
 const PROBES = [5, 15, 30, 60, 120, 240];
 const MARGIN = 30_000;
 type Current = { threadId: string; controlKey: string; requestKey?: string; busy: boolean };
-type Tracked = { botId: string; threadId: string; selection: ModelSelection; controlKey: string; requestKey?: string; ownerDeviceId: string; origin: LimitWait["origin"]; waitId?: string; loginKey?: string; generation?: number; effectiveModel?: string; modelCap?: boolean; turnId?: string; failure?: Pick<LimitWait, "refusedAt" | "resetsAt" | "messageId" | "requiredWindows" | "loginKey"> };
+type Tracked = { botId: string; threadId: string; selection: ModelSelection; controlKey: string; requestKey?: string; ownerDeviceId: string; origin: LimitWait["origin"]; waitId?: string; loginKey?: string; generation?: number; effectiveModel?: string; modelCap?: boolean; turnId?: string; failure?: Pick<LimitWait, "refusedAt" | "resetsAt" | "messageId" | "requiredWindows" | "loginKey" | "refused"> };
 type Handoff = { selection: ModelSelection; loginKey: string; controlKey: string; activate(): void };
 type Scan = { sameEngine?: boolean; modelCap?: boolean; first?: boolean; follow?: boolean };
 type Deps = {
@@ -25,13 +26,13 @@ type Deps = {
   handoff?(row: LimitWait, slots: Login[]): Handoff | undefined;
   usage(row: LimitWait, binding?: { identity: string; valid(): boolean }): Promise<{ report?: RateLimitsReport; error?: string; retryAt: number; stored?: RateLimitsReport }>;
   dispatch(row: LimitWait, prompt: string): Promise<void>;
-  changed?(row: LimitWait, view: UsageWaitView): void;
+  changed?(row: LimitWait, view?: UsageWaitView): void;
   released?(row: LimitWait): void;
 };
 
 export class LimitWaits {
   readonly store: LimitWaitStore;
-  private readonly deps: Deps;
+  readonly deps: Deps;
   private readonly now: () => number;
   private readonly wake = wakeClock(10_000);
   private readonly turns = new Map<string, Tracked>();
@@ -66,7 +67,7 @@ export class LimitWaits {
     const row = this.store.get(id);
     if (row && destination && !destination.started && sameModelSelection(destination.selection, selection) && this.deps.rotation) {
       destination.started = this.deps.rotation.label(destination.slot);
-      this.deps.changed?.(row, this.view(row));
+      this.show(row);
     }
   }
 
@@ -75,18 +76,19 @@ export class LimitWaits {
     return engine && engine !== "claude" && engine !== "codex";
   }
 
-  messageId(threadId: string): string | undefined {
+  messageId(threadId: string, refused = false): string | undefined {
     const id = this.turns.get(threadId)?.waitId;
-    return id && !this.terminal(id) ? this.store.get(id)?.messageId : undefined;
+    return id && (refused || !this.terminal(id)) ? this.store.get(id)?.messageId : undefined;
   }
 
-  failed(threadId: string, turnId: string | undefined, limit: { resetsAt: number | null; model?: boolean }, messageId: string, requiredWindows: string[], loginKey?: string, effectiveModel?: string): void {
+  failed(threadId: string, turnId: string | undefined, limit: { resetsAt: number | null; model?: boolean; refused?: boolean }, messageId: string, requiredWindows: string[], loginKey?: string, effectiveModel?: string): void {
     const turn = this.turns.get(threadId);
     // A model cap leaves the account windows with room, so with no reset of its own nothing can tell when it lifts.
     if (turn && turn.turnId === turnId && (!limit.model || limit.resetsAt !== null)) {
       turn.modelCap = limit.model;
       if (effectiveModel) turn.effectiveModel = effectiveModel;
-      turn.failure = { refusedAt: this.now(), resetsAt: limit.resetsAt, messageId, requiredWindows, loginKey: loginKey ?? turn.loginKey };
+      turn.failure = { refusedAt: this.now(), resetsAt: limit.resetsAt, messageId, requiredWindows, loginKey: loginKey ?? turn.loginKey,
+        refused: limit.refused ? turn.selection.instanceId : undefined };
     }
   }
 
@@ -108,7 +110,7 @@ export class LimitWaits {
     this.turns.delete(threadId);
     const previous = turn.waitId ? this.store.get(turn.waitId) : undefined;
     if (previous && previous.state !== "dispatching") return;
-    if (previous && this.terminal(previous.id)) {
+    if (previous && this.terminal(previous.id) && (ok || interrupted || !turn.failure?.refused)) {
       this.save(previous, true);
       return;
     }
@@ -134,7 +136,7 @@ export class LimitWaits {
       nextCheckAt: reset === null ? now + PROBES[0]! * MINUTE : reset + MARGIN,
     };
     if (previous && previous.loginKey === row.loginKey) row.requiredWindows = [...new Set([...previous.requiredWindows, ...row.requiredWindows])];
-    if (this.deps.rotation && (!previous || chain)) {
+    if (this.deps.rotation && (!previous || chain || row.refused)) {
       if (!this.sameLogin(row) || (previous && previous.loginKey !== row.loginKey)) {
         this.save({ ...row, state: "manual" });
         return;
@@ -166,7 +168,7 @@ export class LimitWaits {
 
   private scan(row: LimitWait, options: Scan, previous?: Chain) {
     const rotation = this.deps.rotation!;
-    const chain: Chain = previous ?? { slots: rotation.snapshot(), attempted: new Set(), visited: new Set() };
+    const chain: Chain = previous ?? { slots: rotation.snapshot(row.refused), attempted: new Set(), visited: new Set() };
     chain.destination = undefined;
     const claim: LimitWait = { ...row, state: "dispatching" };
     this.chains.set(row.id, chain);
@@ -195,13 +197,13 @@ export class LimitWaits {
     if (!source) return this.dispatchFailed(id);
     const rejected = chain.rejected?.slot === source;
     const wait = () => {
-      if (rejected) return this.dispatchFailed(id);
+      if (rejected || row.refused) return this.dispatchFailed(id);
       const current = this.deps.current(row.botId, source.id);
       if (current) this.save({ ...row, state: "waiting", controlKey: current.controlKey });
       else this.dispatchFailed(id);
     };
     const unchanged = (slot: Login) => rotation.allowed(slot) &&
-      (rejected && slot === source ? rotation.stopped?.(slot) === true : sameLogin(slot, rotation.login(slot.id)));
+      (rejected && slot === source ? rotation.stopped?.(slot) === true : sameLogin(slot, rotation.login(slot.id, slot.id === row.refused)));
     const active = () => this.store.get(id) === row && !this.faulted.has(id) && this.valid(row)
       && !this.deps.current(row.botId)?.busy && unchanged(source)
       && (rejected && rotation.main(source.base) === source.id || rotation.current(row, rotation.main(source.base)));
@@ -238,7 +240,8 @@ export class LimitWaits {
       let candidate: Login | undefined;
       for (const slot of candidates) {
         if (!rotation.allowed(slot)) continue;
-        if (!sameLogin(slot, rotation.login(slot.id))) return stop();
+        // One refused since the snapshot is passed over, not a changed sign-in.
+        if (!sameLogin(slot, rotation.login(slot.id, true))) return stop();
         if (ready(slot)) { candidate = slot; break; }
       }
       handoff = undefined;
@@ -262,8 +265,9 @@ export class LimitWaits {
       const before = rotation.main(target.base);
       chain.attempted.add(alias(target));
       if (!await rotation.verify(target) || !guard(target)) return stop();
+      const unspent = () => !exhaustedWindow(rotation.stored?.(target.id)?.windows, this.now());
       const available = target.engine === "claude" || target.engine === "codex"
-        ? await checkCapacity(target, selection) : () => true;
+        ? await checkCapacity(target, selection) : unspent() && unspent;
       if (!guard(target)) return stop();
       if (!available) continue;
       // CLI credentials can change without a settings mutation during the read.
@@ -312,7 +316,7 @@ export class LimitWaits {
     void this.dispatch(claimed);
   }
 
-  held(botId: string): boolean { return this.store.all().some((row) => row.botId === botId && !this.faulted.has(row.id) && (row.state === "waiting" || row.state === "dispatching")); }
+  held(botId: string, threadId?: string): boolean { return this.store.all().some((row) => row.botId === botId && (!threadId || row.threadId === threadId) && !this.faulted.has(row.id) && (row.state === "waiting" || row.state === "dispatching")); }
 
   view(row: LimitWait): UsageWaitView {
     const account = this.continuation(row.id)?.started;
@@ -320,6 +324,11 @@ export class LimitWaits {
       weekly: row.weekly, resumesAt: row.resetsAt === null ? null : row.nextCheckAt,
       ...(account ? { account } : this.chains.has(row.id) ? { scanning: true } : {}),
     };
+  }
+
+  private show(row: LimitWait, view = this.view(row)) {
+    // A refusal has no reset to announce: the provider's own words stay until the chat goes on.
+    this.deps.changed?.(row, row.refused && !view.account ? undefined : view);
   }
 
   cancel(botId: string, waitId?: string, preserveTurn = false): void {
@@ -340,7 +349,7 @@ export class LimitWaits {
       if (row.ownerDeviceId !== this.deps.deviceId() || this.restoring.has(row.id)) continue;
       if (this.store.get(row.id) !== row || !this.reconcileControl(row)) continue;
       if (row.state === "waiting" && this.deps.canRead?.(row.selection) === false) this.save({ ...row, state: "manual" });
-      else this.deps.changed?.(row, this.view(row));
+      else this.show(row);
     }
   }
 
@@ -410,7 +419,7 @@ export class LimitWaits {
 
   private sameLogin(row: LimitWait): boolean {
     if (this.deps.rotation) {
-      const slot = this.deps.rotation.login(row.selection.instanceId);
+      const slot = this.deps.rotation.login(row.selection.instanceId, row.selection.instanceId === row.refused);
       const expected = this.continuation(row.id)?.slot;
       return Boolean(slot && (!expected || sameLogin(expected, slot)) && slot.loginKey === row.loginKey && slot.generation === row.generation && this.deps.rotation.allowed(slot));
     }
@@ -482,7 +491,7 @@ export class LimitWaits {
       view.cancelable = false;
       if (finishedAccount) view.account = finishedAccount;
     }
-    this.deps.changed?.(row, view);
+    this.show(row, view);
     if (held && !this.held(row.botId)) this.deps.released?.(row);
     return !this.faulted.has(row.id);
   }

@@ -67,8 +67,9 @@ export function nextEngines(chain: Chain, source: Login) {
 }
 
 export interface Rotation {
-  snapshot(): Login[];
-  login(id: string): Login | undefined;
+  /** `refused` is the sign-in being left, which the provider's refusal must not hide. */
+  snapshot(refused?: string): Login[];
+  login(id: string, refused?: boolean): Login | undefined;
   allowed(slot: Login): boolean;
   stopped?(slot: Login): boolean;
   eligible(slot: Login, row: LimitWait): boolean;

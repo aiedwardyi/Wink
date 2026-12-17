@@ -61,7 +61,6 @@ export class RoomReply {
   private readonly desk?: string | null;
   end?: End;
   active = false;
-  lane = false;
   instanceId?: string;
   private released?: () => void;
 

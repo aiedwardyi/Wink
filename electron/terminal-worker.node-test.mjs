@@ -262,18 +262,26 @@ test("later managed engine input on a plain shell is refused before submission",
   assert.deepEqual(f.children[0].writes, []);
 });
 
-test("pending launches block removal until a plain shell is confirmed unrelated", async (t) => {
+test("pending shells hold no login and pending helpers hold only their own engine", async (t) => {
   let release;
   const f = fixture(() => new Promise((resolve) => { release = resolve; }));
   t.after(() => f.host.dispose());
   const opening = f.host.openForBot("bot-1", { label: "shell" });
   try {
-    assert.equal((await f.host.livePanesForAccount?.(THIRD.id)).unknown, 1);
+    assert.equal((await f.host.livePanesForAccount(THIRD.id, "codex")).unknown, 0);
   } finally {
     release?.({ kind: "shell" });
     await opening;
   }
   assert.deepEqual(await f.host.livePanesForAccount(THIRD.id), { count: 0, unknown: 0, generations: {} });
+  const helper = f.host.openForBot("bot-1", { label: "helper", command: "codex" });
+  try {
+    assert.equal((await f.host.livePanesForAccount(THIRD.id, "codex")).unknown, 1);
+    assert.equal((await f.host.livePanesForAccount("claude")).unknown, 0);
+  } finally {
+    release(launch());
+    await helper;
+  }
 });
 
 test("managed command serialization preserves prompt text and expands only pane grants", () => {
@@ -540,3 +548,25 @@ for (const platform of ["linux", "win32"]) {
     assert.deepEqual(await f.host.livePanesForAccount("claude"), { count: 1, unknown: 0, generations: { "0": 1 } });
   });
 }
+
+test("another chat can read a pane but cannot write or close it", async (t) => {
+  const turns = captures.createWorkerTurns();
+  const { createPaneOwners } = await import("../server/pane-owners.ts");
+  const panes = createPaneOwners({
+    caller: threadId => ({ botId: "bot-1", threadId }),
+    room: id => id,
+    resolve: turns.resolveWorkerTurn,
+  });
+  for (const id of ["private", "room"]) turns.capture("bot-1", id, { instanceId: id, driverKind: "codex" });
+  const { host, children } = fixture(async input => input.mode === "pane" ? { threadId: panes.claim(input) } : null);
+  t.after(() => host.dispose());
+  const pane = await host.openForBot("bot-1", { caller: "room" });
+  const input = { ...pane, sessionId: pane.sessionId.slice(0, 12), text: "check", caller: "private" };
+  assert.equal(host.readBot("bot-1", { sessionId: input.sessionId }).sessionId, pane.sessionId);
+  await assert.rejects(host.sendBot("bot-1", input), /only read/);
+  await assert.rejects(host.closeForBot("bot-1", input.sessionId, false, "private"), /only read/);
+  assert.equal(children[0].writes.length, 0);
+  panes.settled("room");
+  await host.sendBot("bot-1", input);
+  assert.deepEqual(children[0].writes, ["check"]);
+});

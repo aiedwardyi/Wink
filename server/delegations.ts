@@ -27,7 +27,7 @@ import { newId } from "./contracts.ts";
 import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
 import { peerReplyText } from "./peer-user-reply.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { hasQueuedSends } from "./steer-queue.ts";
+import { hasQueuedPrivateSends } from "./steer-queue.ts";
 import { agentRoster, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 
 export interface DelegationItem {
@@ -43,6 +43,7 @@ export interface DelegationItem {
 
 interface PendingDelegationItem extends DelegationItem {
   kind?: "ask" | "delegation";
+  attended?: boolean;
   turnId?: string;
   seq?: number;
   /** The bot that queued this item. Required for shared room threads. */
@@ -248,6 +249,7 @@ export function _loadPending(): void {
         if (typeof item.reason === "string") loaded.reason = item.reason;
         if (typeof item.root === "string") loaded.root = item.root;
         if (item.ownerChats === true) loaded.ownerChats = true;
+        loaded.attended = item.attended === true;
         if (typeof item.turnId === "string") loaded.turnId = item.turnId;
         if (typeof item.seq === "number" && Number.isFinite(item.seq)) loaded.seq = item.seq;
         if (item.kind === "ask" || item.kind === "delegation") loaded.kind = item.kind;
@@ -317,12 +319,15 @@ export function queueDelegation(
   const id = options.id ?? newId();
   // The handoff prompt and its label are bot-authored and outlive the turn on
   // disk — scrub them the way the transcript copy of the same strings is.
+  const source = turnRegistry.current(sourceThreadId, from.id);
+  const turnId = options.turnId ?? source?.turnId;
   const queued: PendingDelegationItem = {
     ...item,
     message: redactSecretsInText(item.message),
     id,
     fromBotId: from.id,
-    turnId: options.turnId ?? turnRegistry.current(sourceThreadId)?.turnId,
+    turnId,
+    attended: source?.attended === true && source.turnId === turnId,
     kind: options.kind ?? "delegation",
     approved: options.approved,
     attempts: 0,
@@ -358,6 +363,7 @@ export function drainDelegations(
     root?: string,
     reservation?: Reservation,
     ownerChats?: boolean,
+    attended?: boolean,
   ) => void | Promise<void>,
   sourceBotId?: string,
   waitingOn?: string,
@@ -411,7 +417,7 @@ function pumpReady(bus: CommsBus, approvalBus: ApprovalBus, runTarget: Parameter
       });
       continue;
     }
-    if (target.busy || bus.senderBusy?.(target.id, target.threadId) || hasQueuedSends(target.id) || dispatchingTargets.has(target.id)) {
+    if (target.busy || (bus.senderBusy?.(target.id, target.threadId) ?? hasQueuedPrivateSends(target.id)) || dispatchingTargets.has(target.id)) {
       item.attempts++;
       savePending();
       patchDelegationChip(bus, item.id, { name: `Delegation to @${target.name} waiting - they're busy` });
@@ -584,7 +590,7 @@ async function processOne(
     finishDelegatedTurn(bus, { taskId: item.id, toBotId: target.id, sourceThreadId, sourceBotId: sender.id, channelId: channel.id, ask: true }, true, answer.text);
     return;
   }
-  await runTarget(item.toBotId, delegatedPrompt(sender, item), item.depth + 1, sourceThreadId, channel, item.id, sender.id, `${item.message}${reasonLine(item)}`, item.root, takeReservation(item), item.ownerChats);
+  await runTarget(item.toBotId, delegatedPrompt(sender, item), item.depth + 1, sourceThreadId, channel, item.id, sender.id, `${item.message}${reasonLine(item)}`, item.root, takeReservation(item), item.ownerChats, item.attended);
 }
 
 const reasonLine = (item: PendingDelegationItem) => item.reason ? `\n\n[Reason: ${item.reason}]` : "";

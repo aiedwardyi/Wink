@@ -10,6 +10,7 @@ import { useSyncExternalStore } from "react";
 
 import { holdReloadOpen } from "./reload-hold";
 import { speaker } from "./tts";
+import { pauseReading } from "./tts/reading";
 import { trackFeature, trackScreen } from "./usage-stats";
 
 let current: string | null = null;
@@ -41,6 +42,7 @@ let releaseReload: (() => void) | null = null;
 
 export function startCall(targetId: string) {
   if (current === targetId) return;
+  pauseReading();
   // Switching calls must silence both halves before ownership changes; the
   // old overlay may not unmount until React's next render.
   speaker.stop();

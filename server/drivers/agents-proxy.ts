@@ -32,7 +32,6 @@
 //   search_my_chats(query)                → search the owner's own chats with this bot
 //   board_search(query, project_id?)      → the Board's posts: past blockers and their fixes
 //   board_post(kind, title, body, …)      → leave a stuck, fix, tip or handoff post on the Board
-//   hand_off()                            → a busy bot's room reply: run the asked work once it is free
 //   import_memory(decline?)               → a new chat: save the user's pasted other-AI answer to Import Memory
 //   web_read(url, own_tool_failed?)       → read a public page as text before saying it can't be read
 //
@@ -237,12 +236,6 @@ const SEARCH_MY_CHATS_TOOL = {
   },
 };
 
-const HAND_OFF_TOOL = {
-  name: "hand_off",
-  description: "You are busy elsewhere and can't edit or run things in this reply. Call this when the room asks for edits or new work: it starts here as soon as you are free.",
-  inputSchema: { type: "object", properties: {}, additionalProperties: false },
-};
-
 export const BOARD_TOOLS = [
   {
     name: "board_search",
@@ -276,7 +269,6 @@ const TOOLS = [
   ...(process.env.OMB_TEAM_REPORTS === "1" ? [TEAM_REPORT_TOOL] : []),
   ...(process.env.OMB_IMPORT_MEMORY === "1" ? [IMPORT_MEMORY_TOOL] : []),
   ...(process.env.OMB_OWNER_CHATS === "1" ? [SEARCH_MY_CHATS_TOOL] : []),
-  ...(process.env.OMB_HAND_OFF === "1" ? [HAND_OFF_TOOL] : []),
   ...(LIVE_VERIFY_V0 && process.env[VERIFY_TOOL_ENV] === "1" ? [VERIFY_SITE_TOOL] : []),
   WEB_READ_TOOL,
   ...BOARD_TOOLS,
@@ -298,7 +290,7 @@ const TOOLS = [
         goal: { type: "string", minLength: 1, maxLength: 500, pattern: "\\S", description: "The user's durable outcome, at most 500 characters. Omit when unchanged." },
         plan: {
           type: "array",
-          description: "The current concise plan, at most 20 steps.",
+          description: "The current concise plan, at most 20 steps. Start each step with a verb. Use a few words.",
           items: {
             type: "object",
             additionalProperties: false,
@@ -523,7 +515,7 @@ const TOOLS = [
   {
     name: "call_api",
     description:
-      "Call a service's HTTPS API with the user's saved key for it. You never see the key; Wink adds it. Only that service's own hosts are allowed. Binary responses are saved to a file and the path is returned. A key saved with the custom form is custom:<host> and only works on that exact host. For file uploads (multipart), pass form with fields and files (absolute paths inside your working folder).",
+      "Call a service's HTTPS API with the user's saved key for it. You never see the key; Wink adds it. Only that service's own hosts are allowed. Binary responses are saved to a file and the path is returned. A key saved with the custom form is custom:<host> and only works on that exact host. For file uploads (multipart), pass form with fields and files (absolute paths inside your working folder). For the whole request body, pass file with an absolute path in that folder. Choose only one of body, form or file.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -533,6 +525,12 @@ const TOOLS = [
         url: { type: "string", description: "Full https URL on that service's API host." },
         headers: { type: "object", additionalProperties: { type: "string" }, description: "Extra headers. Never an auth header." },
         body: { description: "Request body: a JSON value (sent as JSON) or a string." },
+        file: {
+          type: "object",
+          additionalProperties: false,
+          properties: { path: { type: "string" }, content_type: { type: "string" } },
+          required: ["path"],
+        },
         form: {
           type: "object",
           additionalProperties: false,
@@ -1085,6 +1083,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     if (args.headers !== undefined) body.headers = args.headers;
     if (args.body !== undefined) body.body = args.body;
     if (args.form !== undefined) body.form = args.form;
+    if (args.file !== undefined) body.file = args.file;
     try {
       const r = await api("/api/internal/call-api", { method: "POST", body: JSON.stringify(body) });
       if (typeof r.path === "string") {
@@ -1243,10 +1242,6 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
   }
   if (name === IMPORT_MEMORY_TOOL.name) {
     const r = await api("/api/internal/import-memory", { method: "POST", body: JSON.stringify({ decline: args.decline === true }) });
-    return { text: String(r.text ?? "") };
-  }
-  if (name === HAND_OFF_TOOL.name) {
-    const r = await api("/api/internal/hand-off", { method: "POST", body: "{}" });
     return { text: String(r.text ?? "") };
   }
   if (name === "no_reply_needed") return { text: "ok" };
