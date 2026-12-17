@@ -243,6 +243,12 @@
     }
   }
 
+  // The sign-in this page was opened to finish, carried by the Choose another PC link: the Wink app may be waiting on it.
+  function kept(label) {
+    const [pc, m] = (new URLSearchParams(location.search).get("leg") || "").split(".");
+    return pc === label && M_RE.test(m || "") ? `/signin?pc=${pc}&m=${m}` : "";
+  }
+
   function go(label, suffix, name = "") {
     if (!LABEL_RE.test(label)) {
       say(BAD_LINK, "error");
@@ -253,7 +259,7 @@
     holdName(label, name);
     // A stopped open leaves this page up, and the code is the other way in.
     globalThis.navigation?.addEventListener("navigateerror", () => showBoxes(true), { once: true });
-    location.assign(`https://${label}.${config.base}/pair${suffix}${name ? `&n=${encodeURIComponent(name)}` : ""}`);
+    location.assign((suffix === "?g=1" && kept(label)) || `https://${label}.${config.base}/pair${suffix}${name ? `&n=${encodeURIComponent(name)}` : ""}`);
   }
 
   function reachable(label) {
@@ -727,6 +733,7 @@
       say(BAD_LINK, "error");
       return;
     }
+    $("pick").href = `/?pick=1&leg=${pc}.${m}`;
     void returnLeg(pc, m).catch(() => say(GOOGLE_DOWN, "error"));
   }
 
