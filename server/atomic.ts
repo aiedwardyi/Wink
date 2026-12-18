@@ -6,14 +6,18 @@
 // that fails to parse on next boot and is silently treated as empty state.
 import { randomUUID } from "node:crypto";
 import { closeSync, fsyncSync, linkSync, openSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { extname } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 
 /** renameSync, retried a few times while a brief Windows lock holds either file. */
 export function renameRetrying(from: string, to: string): void {
+  retryingBusy(() => renameSync(from, to));
+}
+
+/** Runs file work again while a brief Windows lock answers EPERM or EBUSY: six tries over 375 ms, then the last error. */
+export function retryingBusy<T>(work: () => T): T {
   for (let attempt = 0; ; attempt++) {
     try {
-      renameSync(from, to);
-      return;
+      return work();
     } catch (e) {
       if (!(e instanceof Error && "code" in e && (e.code === "EPERM" || e.code === "EBUSY")) || attempt === 5) throw e;
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25 * (attempt + 1));
@@ -23,7 +27,9 @@ export function renameRetrying(from: string, to: string): void {
 
 /** keep: the file this replaces stays there, linked just before the rename, so the caller can see a save that landed in it; none to replace throws. */
 export function writeFileAtomic(path: string, data: string | Uint8Array, options: { mode?: number; keep?: string } = {}): void {
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  // The file fits, but adding the temporary suffix can exceed the filesystem's component size.
+  const suffix = `.${process.pid}.${randomUUID()}.tmp`;
+  const tmp = Buffer.byteLength(basename(path) + suffix) > 255 ? join(dirname(path), suffix) : path + suffix;
   let fd: number | null = null;
   try {
     // Apply sensitive-file permissions to the temporary inode itself. The

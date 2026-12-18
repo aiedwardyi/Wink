@@ -4,7 +4,7 @@ import { messageDatabase, onMessageChange, rowCursor, rowsVersion, rowToMessage,
 import type { Message } from "./store.ts";
 
 type PermissionHistory = { snapshot: Message[]; settled: ReadonlySet<string> };
-type Report = { json: string; key: string; session: string; completion: boolean; at: number };
+type Report = { json: string; key: string; session: string; at: number };
 /** A linear stretch read backwards: its reports, the step that ends it, and the row that step follows. */
 type Stretch = { reports: Report[]; step: number; event?: Message; next?: number; missing?: string };
 
@@ -63,7 +63,7 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
   );
   const report = db.prepare(
     "SELECT rowid AS position, id, json, json_extract(json, '$.workerSessionId') AS session, " +
-    "json_extract(json, '$.from.botId') AS owner, instr(text, 'DONE ') AS completion, at FROM messages INDEXED BY messages_worker_reports " +
+    "json_extract(json, '$.from.botId') AS owner, at FROM messages INDEXED BY messages_worker_reports " +
     `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 64`,
   );
   const position = db.prepare("SELECT rowid AS cursor FROM messages WHERE thread_id = ? AND id = ?");
@@ -84,7 +84,7 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
       const rows = report.all(threadId, from, end);
       for (const row of rows) {
         const session = String(row.session);
-        stretch.reports.push({ json: String(row.json), key: JSON.stringify([row.owner, session]), session, completion: !!row.completion, at: Number(row.at) });
+        stretch.reports.push({ json: String(row.json), key: JSON.stringify([row.owner, session]), session, at: Number(row.at) });
         held?.reports.add(String(row.id));
       }
       if (rows.length < 64) break;
@@ -107,15 +107,15 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
   const completed = new Map<string, number>();
   while (cursor !== undefined) {
     const stretch = stretchAt(cursor);
-    for (const { json, key, session, completion, at } of stretch.reports) {
+    for (const { json, key, session, at } of stretch.reports) {
       if (sessionId && session !== sessionId) continue;
-      const needed = mode === "permissions" && completion && (completed.get(key) ?? -1) < at;
+      const needed = mode === "permissions" && (completed.get(key) ?? -1) < at;
       if (!sessionId && !needed && ((reports.get(key) ?? -1) >= at || reports.size >= WORKER_STATUS_LIMIT)) continue;
       const message = rowToMessage({ json });
       if (message.verify || message.roomEcho) continue;
       const time = reportTime(message);
       if (time === undefined) continue;
-      if (needed && parsePaneNote(message.text!).status === "done") completed.set(key, time);
+      if (needed && !message.queuedReport?.turnEnded) completed.set(key, time);
       if (reports.size < WORKER_STATUS_LIMIT || reports.has(key)) reports.set(key, message.at);
       yield message;
       if (mode === "reports" && reports.size >= WORKER_STATUS_LIMIT) return;

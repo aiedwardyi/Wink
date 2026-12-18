@@ -911,21 +911,17 @@ describe("WorkerChip", () => {
     const onOpen = vi.fn();
     const { host, root, chip, unmount } = await mount(runs, { livePanes: new Set(["aaaaaaaa-1"]), onOpenTerminalPane: onOpen });
     try {
-      expect(chip()!.getAttribute("aria-label")).toBe("0 working, 1 waiting, 0 failed, 0 done. Show workers");
+      expect(chip()!.getAttribute("aria-label")).toBe("1 Blocked. Show workers");
       expect(host.querySelector("[data-worker-chip-desktop]")!.textContent).toBe("1 worker");
       expect(host.querySelector("[data-worker-chip-phone]")!.textContent).toBe("");
       await act(async () => chip()!.click());
       const list = document.body.querySelector("[data-worker-list]")!;
       expect(list.querySelectorAll("li")).toHaveLength(1);
-      expect(list.querySelector("li")!.textContent).toBe("CHAIN-GP2Opus 5.5 · HighWaiting");
+      expect(list.querySelector("li")!.textContent).toBe("CHAIN-GP2Opus 5.5 · HighBlocked");
       await act(async () => list.querySelector<HTMLButtonElement>("li > button")!.click());
       expect(onOpen).toHaveBeenCalledExactlyOnceWith("aaaaaaaa-1");
       await act(async () => root.render(createElement(WorkerChip, { name: "Ada", runs, livePanes: null })));
-      expect(chip()!.getAttribute("aria-label")).toBe("1 working, 1 waiting, 0 failed, 0 done. Show workers");
-      await act(async () => chip()!.click());
-      const roomList = document.body.querySelector("[data-worker-list]")!;
-      expect(roomList.querySelectorAll("li")).toHaveLength(2);
-      expect(roomList.querySelector("li > button")).toBeNull();
+      expect(chip()).toBeNull();
     } finally {
       await unmount();
     }

@@ -93,6 +93,7 @@ type InternalRouteDeps = {
   maybeResumeConnectors: (botId: string, threadId: string, resumeKey: string) => boolean;
   captureRoomPicture?: (bot: BotRecord, threadId: string) => RoomPicture | null;
   planHint?: { room: (threadId: string) => boolean; workerReady: () => boolean; livePanes: (botId: string) => Promise<number | null> };
+  onPauseAutomaticWakes?: (botId: string, threadId: string, group: GroupRecord | null) => void;
 };
 
 type RoomPicture = (path: string, name: string, caption: string) => Promise<
@@ -280,6 +281,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (saved && body.pause_automatic_wakes) {
         store.patchBot(bot.id, { paneWakePaused: true });
         keepGoing.pause(bot.id, "bot-paused");
+        deps.onPauseAutomaticWakes?.(bot.id, body.fromThreadId, conversation.group ?? null);
       }
       const hint = saved && body.plan ? await planHint(bot.id, body.fromThreadId, body.plan) : "";
       return saved

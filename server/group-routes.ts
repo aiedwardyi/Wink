@@ -68,6 +68,9 @@ type GroupRouteDeps = {
   };
   /** A send waits here while chat sync is fetching this thread's newer rows. */
   syncSettled?: (threadId: string) => Promise<void>;
+  nextOwnerOrder?: () => number;
+  onOwnerSteer?: (botId: string, group: GroupRecord, threadId: string, text: string, order: number, messageId: string) => void;
+  onOwnerGroupSend?: (group: GroupRecord, threadId: string, text: string, order: number, messageId: string, replyTo?: Message, askerId?: string, answersCard?: string, mentionIds?: string[]) => void;
 };
 
 /** Rooms from before setup existed carry neither stamp and stay usable. */
@@ -550,11 +553,15 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           if (typeof askerId === "object") return askerId;
           if (cardId && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
           const canSteer = Boolean(!deps.replies?.in(threadId).length && current.busyBotId && (!askerId || askerId === current.busyBotId));
+          const ownerOrder = human ? deps.nextOwnerOrder?.() : undefined;
           const steered = canSteer
             ? await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName }, current, text, replyTo, sendId, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, askerId)
             : null;
           // a Stop during the steer await hands the line back, as a 1:1 Send now
           if (!steered && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
+          if (steered && ownerOrder !== undefined && current.busyBotId) {
+            deps.onOwnerSteer?.(current.busyBotId, current, threadId, text, ownerOrder, steered.id);
+          }
           let message = steered;
           if (!message) {
             const ready = canSteer ? activeGroup() : current;
@@ -562,6 +569,9 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             const asker = (canSteer ? choiceAsker(ready) : askerId) ?? scanQuestion(store.messagesFor(threadId))?.from?.botId;
             if (typeof asker === "object") return asker;
             message = startGroupTurn(ready.id, text, replyTo, sendId, asker, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, ...(human ? [] : [false] as const));
+            if (human && ownerOrder !== undefined) {
+              deps.onOwnerGroupSend?.(ready, threadId, text, ownerOrder, message.id, replyTo, asker, cardId, mentionIds);
+            }
           }
           // Only a recorded reply settles the card. Older peers and bounded reads need the choice on the card itself.
           if (cardId && answered !== undefined && message.answersCard === cardId) {

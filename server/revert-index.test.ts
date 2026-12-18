@@ -35,7 +35,6 @@ function gitRepos(workers = 0) {
     writeFileSync(join(cwd, path), text);
     git(cwd, "add", "-A");
     git(cwd, "commit", "-qm", message);
-    return git(cwd, "rev-parse", "HEAD");
   };
   const main = join(root, "main");
   const old = join(root, "old");
@@ -43,9 +42,9 @@ function gitRepos(workers = 0) {
   git(root, "clone", "-q", join(root, "origin.git"), main);
   commit(main, "electron/verify-cast.mjs", "v1\n", "feat: watch done-checks live (#1098)");
   commit(main, "docs/가이드.md", "v1\n", "docs: guide (#1100)");
-  const fix = commit(main, "electron/verify-cast.mjs", "v2\n", "fix: Live Verify checks a slow page once it has loaded (#1587)");
+  commit(main, "electron/verify-cast.mjs", "v2\n", "fix: Live Verify checks a slow page once it has loaded (#1587)");
   commit(main, "docs/가이드.md", "v2\n", "docs: guide again (#1588)");
-  git(main, "worktree", "add", "-q", "-b", "feat/old", old, fix);
+  git(main, "worktree", "add", "-q", "-b", "feat/old", old, "HEAD~1");
   commit(main, "electron/verify-cast.mjs", "v1\n", "revert: Live Verify load wait fails healthy animated pages (#1595)\n\nReverts #1587.");
   commit(main, "docs/가이드.md", "v1\n", 'Revert "docs: guide again (#1588)" (#1596)');
   git(main, "push", "-q", "origin", "main");
@@ -197,8 +196,8 @@ describe("revert index", () => {
   });
 
   it("checks every worktree against the same history, so one forked before a revert never hides it", async () => {
+    const repos = gitRepos();
     for (const order of [["old", "main"], ["main", "old"]] as const) {
-      const repos = gitRepos();
       const { git, passes } = counted();
       const index = createRevertIndex({ git });
       for (const name of order) await index.refresh(repos[name]);

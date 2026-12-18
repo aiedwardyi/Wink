@@ -89,7 +89,7 @@ it.each(["before", "during"] as const)("orders queued reports by send time when 
       expect.soft(state(f.rows())).toBe(expected);
       await f.post({ text: "Progress." });
       expect.soft(state(f.rows())).toBe(expected);
-      expect.soft(state([], workerPermissions(f.threadId, f.rows().at(-1)!.id))).toBe(expected);
+      expect.soft(state([], workerPermissions(f.threadId, f.rows().at(-1)!.id))).toBe(fresh ? "done" : "unknown");
     }
   }
 });
@@ -235,14 +235,14 @@ it("does not resurrect a report across a hidden resume, a branch switch or a syn
   const leaf = rows.at(-1)!.id;
   replaceThread(threadId, rows, leaf);
   const read = (id: string) => state([], workerPermissions(threadId, id));
-  expect(read(leaf)).toBe("working");
+  expect(read(leaf)).toBe("unknown");
   expect.soft(read("done")).toBe("done");
   const fork = { ...rows[1]!, id: "fork", text: note(report.replace("DONE", "FAIL")) };
   applySyncedRows(threadId, [fork]);
   expect.soft(read(fork.id)).toBe("failed");
-  expect(read(leaf)).toBe("working");
+  expect(read(leaf)).toBe("unknown");
   applySyncedRows(threadId, [{ ...fork, text: note("Progress.") }]);
-  expect(read(fork.id)).toBe("working");
+  expect(read(fork.id)).toBe("unknown");
   applySyncedRows(threadId, [fork]);
   expect.soft(read(fork.id)).toBe("failed");
 });

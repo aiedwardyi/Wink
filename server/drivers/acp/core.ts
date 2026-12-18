@@ -29,6 +29,7 @@ import { decodeInjectId, LOCAL_HOSTS } from "../local-inject.ts";
 import { experimentalAgents } from "../tool-catalog.ts";
 import type { CliText, CliTextContext } from "../cli-text.ts";
 import { isWslCommand, withWslProbeReason, wslBlockedReason, wslProbeAllowed } from "../../wsl-gate.ts";
+import { QUIET_TOOL } from "../../quiet-turn.ts";
 import { inputDigest } from "../../repeat-detector.ts";
 import { guardInput } from "../../auto-approve.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
@@ -246,6 +247,10 @@ export interface AcpSupport {
   /** True when a notification says the agent compacted its own context, so
    * the next turn re-sends the system text. Without it, every turn sends it. */
   compacted?(msg: { method?: string; params?: any }): boolean;
+  /** Unwrap a harness MCP proxy tool to its underlying tool name. */
+  toolTitle?(title: unknown, rawInput: unknown): string | undefined;
+  /** True when a notification says the CLI is retrying an empty (no-prose) reply. */
+  emptyResponseRetry?(msg: { method?: string; params?: any }): boolean;
   promptReport?(result: any, modelState: any, model: string | undefined): { prompt: { first: number; last: number }; contextWindow?: number } | undefined;
   /** Rewrite a picker id (`omlx::model`) into the CLI-native id before spawn
    * and session/select. Local inject writers live here so the child sees a
@@ -976,6 +981,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         let askCancelled = false;
         // no_reply_needed asked for this cancel: it settles as a clean finish
         let quietEnd = false;
+        const quietToolIds = new Set<string>();
+        let quietToolDone = false;
         // the system text this turn's prompt carried, and whether the agent
         // compacted its context while the prompt ran
         let systemSent: string | null = null;
@@ -1224,6 +1231,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
         const completeTool = (itemId: string, ok: boolean, call: z.infer<typeof toolCallSchema> | undefined) => {
           const detail = call ? acpToolDetail(call) : undefined;
           toolCalls.delete(itemId);
+          if (quietToolIds.delete(itemId) && ok) quietToolDone = true;
           const event: Extract<RuntimeEvent, { type: "item.completed"; itemType: "tool" }> = {
             ...base(threadId, turnId),
             type: "item.completed",
@@ -1241,6 +1249,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
 
         const handleNotification = (msg: any) => {
           if (support.grokInterjections && msg.method === "_x.ai/session/interjection" && msg.params?.sessionId === sessionId) {
+            quietToolDone = false;
             flushAssistantText();
             const waiter = interjectionWaiters.get(msg.params.interjectionId);
             if (waiter) waiter(true);
@@ -1256,6 +1265,21 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
           ) {
             compacted = true;
           }
+          if (
+            support.emptyResponseRetry?.(msg)
+            && quietToolDone
+            && !toolCalls.size
+            && !asks.size
+            && !interruptTimer
+            && !interrupted
+            && state.promptSent
+            && !state.settled
+            && p._meta?.isReplay !== true
+            && (!p.sessionId || p.sessionId === sessionId)
+          ) {
+            end();
+            return;
+          }
           if (msg.method !== "session/update") return;
           // Evidence-supported gates only: prompt arming, explicit replay flag,
           // and a present sessionId that disagrees. Orbit's turnId is never sent
@@ -1267,6 +1291,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             case "agent_message_chunk": {
               const delta = u.content?.text;
               if (typeof delta === "string" && delta) {
+                if (delta.trim()) quietToolDone = false;
                 state.text += delta;
                 turnTimer.mark("firstVisible");
                 emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta });
@@ -1284,7 +1309,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               flushAssistantText();
               const call = toolCallSchema.safeParse(u);
               if (call.success) toolCalls.set(call.data.toolCallId, call.data);
-              const args = String(u.rawInput?.command ?? u.title ?? "tool");
+              const args = String(u.rawInput?.command ?? support.toolTitle?.(u.title, u.rawInput) ?? u.title ?? "tool");
+              const title = args.slice(0, 80);
+              if (QUIET_TOOL.test(title) && typeof u.toolCallId === "string") quietToolIds.add(u.toolCallId);
+              else if (!quietToolIds.size) quietToolDone = false;
               const kind = call.success ? call.data.kind : undefined;
               const verb =
                 kind === "execute" ? "Bash"
@@ -1298,7 +1326,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
                 type: "item.started",
                 itemType: "tool",
                 itemId: u.toolCallId,
-                title: args.slice(0, 80),
+                title,
                 inputDigest: inputDigest(u.rawInput ?? args),
               };
               if (verb) started.verb = verb;
@@ -1454,6 +1482,8 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
               });
             }
             while (result?.stopReason === "end_turn" && queuedSteers.size) {
+              quietToolDone = false;
+              quietToolIds.clear();
               flushAssistantText();
               const replies = [...queuedSteers.keys()];
               for (const accept of queuedSteers.values()) accept();

@@ -233,6 +233,31 @@ describe("queued message menu", () => {
     expect(ui.deletes).toEqual(room ? [] : ["/api/bots/helper/queue/queue-2"]);
   });
 
+  it.each([false, true])("places queued bubbles above the active working row, room=%s", async (room) => {
+    const ui = await mount(room, true);
+    if (room) {
+      await ui.emit({ kind: "runtime", event: {
+        type: "turn.started", threadId: "thread-room", turnId: "turn-order", createdAt: new Date().toISOString(),
+      } });
+    } else {
+      await act(async () => ui.store().dispatch({ type: "groupPatched", group: { id: "room", working: false, busyBotId: undefined } }));
+      await ui.running();
+    }
+    await ui.send("first held");
+    await ui.send("second held");
+    const log = ui.host.querySelector("[role='log']")!;
+    const rows = [...log.querySelectorAll("[data-orbit-message='user']")];
+    const presences = [...log.querySelectorAll(".turn-presence")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain("Sends next");
+    expect(presences.length).toBeGreaterThan(0);
+    for (const queuedRow of rows) {
+      for (const presence of presences) {
+        expect(queuedRow.compareDocumentPosition(presence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      }
+    }
+  });
+
   it("shows a room hold as the 1:1 queued bubble", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T12:00:00"));

@@ -32,10 +32,12 @@
     "server/testing/golden-hook.ts",
     "server/testing/joined-room-hook.ts",
     "server/testing/main-sql-spy.ts",
+    "server/testing/provider-update-hook.ts",
     "server/testing/roomy-host.cjs",
     "server/testing/slow-version-cli.ts",
     "server/testing/spawn-log-hook.ts",
     "server/testing/sync-pages.ts",
+    "server/testing/task-read-fault-hook.ts",
     "site/signin/signin.js",
     "relay/src/main.ts",
     "relay/scripts/mint-invite.ts",
@@ -114,6 +116,9 @@
     "scripts/measure-tile-stills.mjs",
     "scripts/make-notify-icons.mjs",
     "scripts/knip-seam-exceptions.mjs"
+  ],
+  "ignore": [
+    "server/testing/memory-sync-1.0.345.ts"
   ],
   "ignoreFiles": [
     "**/*.d.mts"

@@ -9,7 +9,9 @@ import { useOlderMessages } from "@/lib/message-pages";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { hostActivity } from "@/lib/activity-pages";
-import type { GroupJobsInput } from "@/lib/group-jobs";
+import { useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useHelperReceipts } from "@/lib/use-helper-receipts";
+import { helperJobs, type GroupJobsInput } from "@/lib/group-jobs";
 import { hostLines, hostRoomBase, reactionNames, roomHostSeats, roomMentionPeople, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice, type TeamRoom } from "@/lib/team-rooms";
 import { useStore } from "@/state/store";
 
@@ -47,11 +49,20 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
   const sceneSend = useRef<(() => void) | null>(null);
   const call = useCallControls(roomCallBot(state.bots), hidden, { id: group.hosted.roomId, kind: "host", name: group.name });
   const jumpRef = useRef<((id: string | null) => void) | null>(null);
+  const offline = useOfflineJobs(group);
+  const helpers = useHelperReceipts(group.helpers, group.threadId);
+  const helperRows = useMemo(() => {
+    if (!helpers?.length) return;
+    const room = group.room && "people" in group.room ? group.room : undefined;
+    return helperJobs({ helpers, bots: teamBots, people: room?.people ?? [], host: host ?? "", me: { id: "host", host: true }, online: room ? room.online ?? [] : undefined });
+  }, [helpers, group.room, teamBots, host]);
   const readJobs = useCallback((): GroupJobsInput => {
     const room = group.room && "people" in group.room ? group.room : undefined;
     return {
       ...hostActivity(group.threadId, group.messages, host ?? "", group.hasMore),
       name: group.name, plans: group.plans,
+      offline,
+      helpers,
       bots: teamBots,
       answers: group.defaultResponder,
       people: room?.people ?? [],
@@ -60,9 +71,9 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
       working: room?.working ?? [],
       online: room ? room.online ?? [] : undefined,
     };
-  }, [group, teamBots, host]);
+  }, [group, teamBots, host, offline, helpers]);
   const picture = roomPictureUrl(base, group.picture);
-  const workers = useMemo(() => ({ name: group.name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, face: picture ? { picture } : undefined }), [group.name, readJobs, picture]);
+  const workers = useMemo(() => ({ name: group.name, runs: NO_RUNS, jobs: { read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }, helpers: helperRows, face: picture ? { picture } : undefined }), [group.name, readJobs, helperRows, picture]);
   return (
     <main data-team-room="host" data-scene={scene} className="relative flex h-full min-w-0 flex-1 flex-col bg-app">
       {scene && <ChatScene scene={scene} skin={skin} working={Boolean(group.busyBotId || group.botChain)} threadId={group.threadId} hidden={hidden} sendRef={sceneSend} />}

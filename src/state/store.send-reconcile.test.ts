@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { withAcceptedMessages } from "@/lib/send-accept";
 import { askUserStatus } from "@/lib/open-question";
 import { reloadHeld } from "@/lib/reload-hold";
-import { rememberQueuedDraft, takeQueuedDraft } from "@/lib/drafts";
+import { botDraftId, rememberQueuedDraft, replyDraft, storedDraft, takeQueuedDraft } from "@/lib/drafts";
 import { ConnectionError } from "@/lib/error-text";
 import { api, StoreProvider, useStore, type Bot, type Group, type Message, type OptionCardData } from "./store";
 
@@ -204,6 +204,18 @@ it("leaves a group card open when the single choice send is refused", async () =
 });
 
 describe("send reject after the server accepted", () => {
+  it("returns a send stopped in another window with its quote", async () => {
+    const threadId = bot.threadId;
+    const draftId = botDraftId(bot.id, threadId);
+    const sendId = "stopped-elsewhere";
+    await mount(() => Response.json({ messages: [] }), async () => Response.json({ ok: true, cancelled: true, threadId }, { status: 202 }));
+    rememberQueuedDraft(sendId, { text: "follow up", attachments: [] });
+    await act(async () => store.dispatch({ type: "send", botId: bot.id, threadId, sendId, text: "follow up", replyToId: "quote", keep: { draftId, text: "follow up" } }));
+    expect(storedDraft(draftId)).toBe("follow up");
+    expect(replyDraft(threadId)).toBe("quote");
+    expect(store.state.acceptedSends[threadId]).toBeUndefined();
+  });
+
   it("releases the held draft when the bot POST and recovery both fail", async () => {
     await mount(() => Response.json({ messages: [], hasMore: false }));
     const sendId = "failed-draft";

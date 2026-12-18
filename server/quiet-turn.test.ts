@@ -123,6 +123,32 @@ describe("quiet turns", () => {
     expect(chat).toEqual(["delta:Merged.", "Merged.", "delta:CI failed.", "CI failed."]);
   });
 
+  it("keeps assistant text after a subsequent non-quiet tool once no_reply_needed finishes, while muting parallel siblings and immediate text", () => {
+    wake();
+    publish({ type: "item.started", itemType: "tool", itemId: "q1", title: "no_reply_needed" });
+    publish({ type: "item.started", itemType: "tool", itemId: "r1", title: "mcp__agents__react" });
+    publish({ type: "item.completed", itemType: "tool", itemId: "q1", ok: true });
+    publish({ type: "item.completed", itemType: "tool", itemId: "r1", ok: true });
+    text("ok");
+    publish({ type: "item.started", itemType: "tool", itemId: "c1", title: "view_file" });
+    publish({ type: "item.completed", itemType: "tool", itemId: "c1", ok: true });
+    text("Build failed.");
+    publish({ type: "item.started", itemType: "tool", itemId: "q2", title: "no_reply_needed" });
+    publish({ type: "item.completed", itemType: "tool", itemId: "q2", ok: true });
+    text("ok");
+    expect(chat).toEqual(["delta:Build failed.", "Build failed."]);
+  });
+
+  it("keeps assistant text after a system stage following no_reply_needed", () => {
+    wake();
+    publish({ type: "item.started", itemType: "tool", itemId: "q1", title: "no_reply_needed" });
+    publish({ type: "item.completed", itemType: "tool", itemId: "q1", ok: true });
+    text("ok");
+    publish({ type: "turn.stage", stage: "system" });
+    text("Background command exited 0.");
+    expect(chat).toEqual(["delta:Background command exited 0.", "Background command exited 0."]);
+  });
+
   it("matches only the agents tool, not a command quoting it", () => {
     wake();
     tool('grep -n "no_reply_needed" server/index.ts');

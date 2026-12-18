@@ -8,6 +8,7 @@ import { paneNotesForTurn, paneNoteText } from "./context-compaction.ts";
 import type { ProviderAdapter, ProviderInstance } from "./contracts.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
 import { CodexDriver } from "./drivers/codex.ts";
+import { GrokAgentDriver } from "./drivers/acp/grok.ts";
 import { PaneWakeScheduler, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting } from "./pane-wake.ts";
 import { NoteSteerer, steerUntilTaken } from "./note-steer.ts";
 import { composeUserTurnPrompt, userTurnReactionKeys } from "./replies.ts";
@@ -16,6 +17,7 @@ import { recordEvents, type EventRecorder } from "./testing/events.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-claude-cli.ts");
 const FAKE_CODEX = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-codex-app-server.ts");
+const FAKE_ACP = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 
 interface HarnessState {
   live?: string;
@@ -670,5 +672,111 @@ describe("steering into the Codex driver (fake app-server)", () => {
     await report("tests pass").arrived;
     expect(reads).toEqual([true]);
     expect(await wakes()).toEqual([]);
+  });
+});
+
+describe("steering into the Grok driver (fake ACP CLI)", () => {
+  let instance: ProviderInstance | undefined;
+  let recorder: EventRecorder | undefined;
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    recorder?.stop();
+    await instance?.dispose();
+    instance = undefined;
+  });
+
+  async function liveTurn(mode: "steer" | "steer-env-gate" | "steer-original-first" | "steer-removed") {
+    ensureDirs();
+    chmodSync(FAKE_ACP, 0o755);
+    const grok = await GrokAgentDriver.create({
+      instanceId: "grok-steer",
+      displayName: "Grok",
+      enabled: true,
+      environment: { FAKE_ACP_MODE: mode, GROK_FOLLOW_UP_BEHAVIOR: "queue" },
+      config: { cli: FAKE_ACP, fullAuto: true },
+    });
+    instance = grok;
+    const adapter = grok.adapter;
+    const events = recordEvents(adapter);
+    recorder = events;
+    const store = new Store(() => ({ instanceId: "grok-steer", model: "grok-4.7" }));
+    const bot = store.createBot();
+    let live: string | undefined;
+    adapter.onEvent((event) => {
+      if (event.type === "turn.started") live = event.turnId;
+      if (event.type === "turn.completed") live = undefined;
+    });
+    const delivered = () => store.taskByThread(bot.id, bot.threadId)?.paneNotesDeliveredId ?? undefined;
+    const nextPrefix = () => paneNotesForTurn(store.activePath(bot.threadId), new Set(), delivered(), false).notes;
+    const woken: string[][] = [];
+    const scheduler = new PaneWakeScheduler({
+      enabled: () => true,
+      busy: (_botId, threadId) => adapter.hasSession(threadId),
+      hasNotes: () => paneNoteWaiting(store, bot.id, bot.threadId),
+      wake() {
+        woken.push(nextPrefix());
+        store.markPaneNotesDelivered(bot.id, bot.threadId, store.activePath(bot.threadId).at(-1)!.id);
+      },
+    });
+    const asked: Array<Parameters<PaneWakeScheduler["noteArrived"]>> = [];
+    const steerer = new NoteSteerer({
+      enabled: () => true,
+      paused: () => false,
+      liveTurn: () => live,
+      busy: (_botId, threadId) => adapter.hasSession(threadId),
+      steer: (_botId, threadId, text) => steerUntilTaken(adapter, threadId, text),
+      messages: (threadId) => store.activePath(threadId),
+      deliveredId: delivered,
+      markDelivered: (botId, threadId, noteId) => store.markPaneNotesDelivered(botId, threadId, noteId),
+      wake: (...wake) => asked.push(wake),
+    });
+    await adapter.sendTurn({ threadId: bot.threadId, text: "work" });
+    await events.until((event) => event.type === "content.delta" && event.delta === "working");
+    const report = (name: string) => {
+      const stored = store.appendMessage(bot.threadId, { role: "bot", kind: "note", text: `[pane abcdef01] DONE: ${name}` });
+      return { line: paneNoteText(stored.text!), id: stored.id, arrived: steerer.noteArrived(bot.id, bot.threadId, "abcdef01") };
+    };
+    const wakes = async () => {
+      await events.until((event) => event.type === "turn.completed");
+      vi.useFakeTimers();
+      for (const wake of asked) scheduler.noteArrived(...wake);
+      for (let turn = 0; turn < 2; turn++) {
+        scheduler.settled();
+        await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+      }
+      return woken;
+    };
+    return { adapter, events, bot, delivered, nextPrefix, report, wakes };
+  }
+
+  it("interjects a helper report mid-turn once GROK_FOLLOW_UP_BEHAVIOR=steer is enabled and never wakes after", async () => {
+    const { events, delivered, nextPrefix, report, wakes } = await liveTurn("steer-env-gate");
+    const { id, line, arrived } = report("42");
+    await arrived;
+    // delivered during the running prompt, before the follow-up ran after end_turn
+    expect(events.events.some((event) => event.type === "turn.completed")).toBe(false);
+    expect(events.events).toContainEqual(expect.objectContaining({ type: "content.delta", delta: line }));
+    expect(delivered()).toBe(id);
+    expect(await wakes()).toEqual([]);
+    expect(nextPrefix()).toEqual([]);
+  });
+
+  it("marks a queued Grok report delivered without a duplicate post-turn wake when it runs after end_turn", async () => {
+    const { delivered, nextPrefix, report, wakes } = await liveTurn("steer-original-first");
+    const { id, arrived } = report("42");
+    await arrived;
+    expect(delivered()).toBe(id);
+    expect(await wakes()).toEqual([]);
+    expect(nextPrefix()).toEqual([]);
+  });
+
+  it("wakes once when a mid-turn Grok report is removed without interjection", async () => {
+    const { adapter, bot, delivered, report, wakes } = await liveTurn("steer-removed");
+    const { line, arrived } = report("42");
+    await arrived;
+    expect(delivered()).toBeUndefined();
+    await adapter.interruptTurn(bot.threadId);
+    expect(await wakes()).toEqual([[line]]);
   });
 });

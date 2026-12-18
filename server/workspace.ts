@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR } from "./config.ts";
 import { applyPicks, PICKS_FILE, picksBlock, pinnedGoals, timelineHolds, type PinnedGoal } from "./picks.ts";
+import { isMemoryTopicName, memoryPathSafe, memoryTopicNames } from "./memory-topics.ts";
 import { currentTurnTrace } from "./turn-timing.ts";
 
 export const WORKSPACES_DIR = join(DATA_DIR, "workspaces");
@@ -35,6 +36,7 @@ const MEMORY_WARN_SHARE = 0.8;
 const MEMORY_NEWEST_SHARE = 0.25;
 /** A copy memory sync set aside when one file changed on two PCs (memory-sync.ts park). */
 export const PARKED_COPY = /\.conflict-[0-9a-f]{8}\.md$/;
+export const DELETED_COPY = "<!-- memory sync: the other PC had deleted it";
 /** memory/done-YYYY-MM.md: Wink's log of closed asks and finished work, found by recall, never loaded. */
 export const DONE_LOG = /^done-\d{4}-\d{2}\.md$/;
 /** An "Only this bot" import (about-you.ts), a side file so MEMORY.md stays the bot's own notes. */
@@ -294,29 +296,13 @@ export function memoryFileRaw(botId: string): string {
   }
 }
 
-// One path segment, starts with a word character, plain characters only,
-// ends in .md. No slashes or backslashes means no traversal; no leading dot
-// means no dotfiles and no bare "..". This is the single gate every topic
-// name passes — listing and reading agree on it by construction.
-const TOPIC_NAME = /^[\w][\w .-]{0,199}\.md$/;
-
-export function isMemoryTopicName(name: string): boolean {
-  return TOPIC_NAME.test(name);
-}
+export { isMemoryTopicName };
 
 /** The bot's memory/ topic files, name + size only — contents are fetched
  * one at a time so listing stays cheap however large the notes grow. */
 export function listMemoryTopics(botId: string): Array<{ name: string; bytes: number }> {
-  let entries: string[];
   const end = currentTurnTrace()?.span("memory_read", "topics");
-  try {
-    entries = readdirSync(join(workspaceDir(botId), "memory"));
-  } catch (error) {
-    end?.((error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "error");
-    return [];
-  }
-  const topics = entries
-    .filter(isMemoryTopicName)
+  const topics = (memoryTopicNames(workspaceDir(botId)) ?? [])
     .flatMap((name) => {
       try {
         const stat = statSync(join(workspaceDir(botId), "memory", name));
@@ -352,28 +338,19 @@ export function memoryHealthOf(text: string, names: string[]): MemoryHealth {
   const longLines = text.split("\n").filter((line) => Buffer.byteLength(line, "utf8") > MEMORY_LINE_MAX_BYTES).length;
   // a parked copy already gets its own notice; the timeline and an import ride in the prompt themselves, and recall reads the done log
   const checked = names.filter((name) => !PARKED_COPY.test(name) && name !== PICKS_FILE && name !== IMPORT_FILE && !DONE_LOG.test(name));
-  const orphans = checked.filter((name) => !namesStem(text, name.slice(0, -".md".length)));
+  const orphans = checked.filter((name) => !namesStem(text, name.slice(0, name.lastIndexOf(".")) || name));
   // the prompt's rule reads a side file only when a line says when, so a bare pointer leaves it unread
   // "memory/x.md. Read before any reply": the sentence after a pointer can say when
   const saysWhen = text.split("\n").filter((line) => TRIGGER.test(line)).flatMap((line) => {
     const sentences = line.split(/(?<=[.!?]) /);
     return sentences.filter((sentence, index) => TRIGGER.test(sentence) || TRIGGER.test(sentences[index + 1] ?? ""));
   }).join("\n");
-  const untriggered = checked.filter((name) => !orphans.includes(name) && !namesStem(saysWhen, name.slice(0, -".md".length)));
+  const untriggered = checked.filter((name) => !orphans.includes(name) && !namesStem(saysWhen, name.slice(0, name.lastIndexOf(".")) || name));
   return { longLines, orphans, untriggered };
 }
 
 export function memoryHealth(botId: string): MemoryHealth {
-  let names: string[];
-  try {
-    // names only: listMemoryTopics stats every file, which costs milliseconds on Windows
-    names = readdirSync(join(workspaceDir(botId), "memory"), { withFileTypes: true })
-      .filter((entry) => entry.isFile() && isMemoryTopicName(entry.name))
-      .map((entry) => entry.name)
-      .sort((a, b) => a.localeCompare(b));
-  } catch {
-    names = [];
-  }
+  const names = (memoryTopicNames(workspaceDir(botId)) ?? []).sort((a, b) => a.localeCompare(b));
   const memory = loadMemory(botId);
   return memoryHealthOf(memory ? [memory.text, memory.newest ?? ""].join("\n") : "", names);
 }
@@ -382,7 +359,7 @@ export function memoryHealth(botId: string): MemoryHealth {
  * route — a future caller must not be able to turn this into a read of an
  * arbitrary path. Null for an invalid name or a missing file. */
 export function readMemoryTopic(botId: string, name: string): string | null {
-  if (!isMemoryTopicName(name)) return null;
+  if (!isMemoryTopicName(name) || !memoryPathSafe(workspaceDir(botId), `memory/${name}`)) return null;
   try {
     return readFileSync(join(workspaceDir(botId), "memory", name), "utf8");
   } catch (error) {
@@ -437,7 +414,9 @@ export function memorySystemPrompt(botId: string, readOnly = false, notesEnabled
   const parked = listMemoryTopics(botId)
     .map((topic) => `memory/${topic.name}`)
     // sync merges timeline copies itself; one it could not merge still needs the bot
-    .filter((name) => PARKED_COPY.test(name) && !(/^memory\/decisions\.conflict-/.test(name) && timelineHolds(readOptionalMemoryTopic(botId, PICKS_FILE), readOptionalMemoryTopic(botId, name.slice("memory/".length)) ?? "")));
+    .filter((name) => PARKED_COPY.test(name) && !(/^memory\/decisions\.conflict-/.test(name) && timelineHolds(readOptionalMemoryTopic(botId, PICKS_FILE), readOptionalMemoryTopic(botId, name.slice("memory/".length)) ?? "")))
+    .map((name) => name.includes(".deleted.conflict-") && readOptionalMemoryTopic(botId, name.slice("memory/".length))?.startsWith(DELETED_COPY)
+      ? `${name} (the other PC had deleted it)` : name);
   const memoryFile = join(workspaceDir(botId), "MEMORY.md");
   const topicDir = join(workspaceDir(botId), "memory");
   const current = picksPrompt(botId);

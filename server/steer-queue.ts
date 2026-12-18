@@ -43,6 +43,14 @@ interface SteerItem {
   sentAfterId?: string | null;
 }
 
+/** A pending ask alone, or the exact answer a handoff follows. */
+export type ChainAsk = string | { askId?: string; answerId: string };
+
+function sameChain(left?: ChainAsk, right?: ChainAsk) {
+  if (typeof left !== "object" || typeof right !== "object") return left === right;
+  return left.askId === right.askId && left.answerId === right.answerId;
+}
+
 interface RoomItem {
   kind: "room";
   messageId: string;
@@ -54,7 +62,7 @@ interface RoomItem {
   onDispatchError?: (message: string) => void;
   instructionId?: string;
   askId?: string;
-  chainAsk?: string;
+  chainAsk?: ChainAsk;
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
 }
@@ -218,7 +226,7 @@ export interface RoomDrain {
   onDispatchError?: (message: string) => void;
   instructionId?: string;
   askId?: string;
-  chainAsk?: string;
+  chainAsk?: ChainAsk;
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
 }
@@ -300,7 +308,7 @@ export function queueRoomParticipation(
     onDispatchError?: (message: string) => void;
     instructionId?: string;
     askId?: string;
-    chainAsk?: string;
+    chainAsk?: ChainAsk;
     ready?: () => Promise<boolean>;
     spoken?: Set<string>;
   },
@@ -308,7 +316,7 @@ export function queueRoomParticipation(
   const entry = entryFor(botId, threadId);
   // a chain hop folds only into its own ask's chain: a teammate's limits never ride on another's
   const existing = options.askId ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId &&
-    item.chainAsk === options.chainAsk && item.turnRootId === options.turnRootId &&
+    sameChain(item.chainAsk, options.chainAsk) && item.turnRootId === options.turnRootId &&
     (!options.turnRootId || item.hop === (options.hop ?? 0)));
   if (existing) {
     // the lower hop keeps its root; a tie goes to the newer participation, rootless included

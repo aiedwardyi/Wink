@@ -1,3 +1,4 @@
+import { activeWorker } from "./worker-state.ts";
 import type { MessageKey } from "./i18n-catalog.ts";
 import { parseWorkerLabel, workerRuns, type WorkerShownState } from "./worker-runs.ts";
 
@@ -7,7 +8,7 @@ type Translate = (key: MessageKey, vars?: Record<string, string | number>) => st
 export const openWorkerCount = (runs: readonly unknown[], panes?: ReadonlySet<string> | null): number => panes?.size ?? runs.length;
 
 function workerStatusText(runs: readonly { state: WorkerShownState }[], t: Translate): string {
-  if (!runs.some(({ state }) => state === "working" || state === "waiting")) return "";
+  if (!runs.some(({ state }) => activeWorker(state))) return "";
   const count = openWorkerCount(runs);
   return t(count === 1 ? "workers.countOne" : "workers.countMany", { count });
 }
@@ -27,5 +28,5 @@ export function sidebarWorkerStatus(messages: Parameters<typeof workerRuns>[0], 
       if (nick && !names.has(nick)) names.set(nick, state);
     }
   }
-  return workerStatusText(labels.map(label => ({ state: names.get(parseWorkerLabel(label).nick ?? "") ?? "working" })), t);
+  return workerStatusText(labels.map(label => ({ state: names.get(parseWorkerLabel(label).nick ?? "") ?? "unknown" })), t);
 }

@@ -16,12 +16,13 @@ import { PassThrough, Writable } from "node:stream";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ensureDirs, PROVIDER_CREDENTIAL_ENV, WORKSPACE_CREDENTIAL_ENV } from "../../config.ts";
-import type { PrepareTurn, ProviderDriver, ProviderInstance, SendTurnInput } from "../../contracts.ts";
+import type { PrepareTurn, ProviderDriver, ProviderInstance, RuntimeEvent, SendTurnInput } from "../../contracts.ts";
 import { applyPicks, currentPicks, picksBlock, type PickChange } from "../../picks.ts";
 import { createQuietEnd } from "../../quiet-end.ts";
+import { createQuietTurns } from "../../quiet-turn.ts";
 import type { Message } from "../../store.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
-import { createAcpDriver, probeCliVersion, skipSubscriptionAuthForLocalInject, wslSessionPaths, type AcpSupport } from "./core.ts";
+import { acpChildEnv, createAcpDriver, probeCliVersion, skipSubscriptionAuthForLocalInject, wslSessionPaths, type AcpSupport } from "./core.ts";
 import { toWslPath } from "../../env-path.ts";
 import { GrokAgentDriver, grokSupport } from "./grok.ts";
 import { MuseAgentDriver } from "./muse.ts";
@@ -1005,6 +1006,7 @@ describe("SPEED4 warm session reuse (fake CLI)", () => {
     delete process.env.FAKE_ACP_LATE_TEXT;
     delete process.env.FAKE_ACP_BILLING_DELAY_MS;
     delete process.env.FAKE_ACP_BILLING_END;
+    delete process.env.FAKE_ACP_RETRY_METHOD;
     delete process.env.FAKE_ACP_BILLING_PERCENT;
     await removeTempDir(scratch);
   });
@@ -1617,6 +1619,7 @@ describe("ACP turns (fake CLI)", () => {
     delete process.env.FAKE_ACP_PERMISSION_KINDS;
     delete process.env.FAKE_ACP_BILLING_PERCENT;
     delete process.env.FAKE_ACP_BILLING_END;
+    delete process.env.FAKE_ACP_RETRY_METHOD;
     for (const name of FOREIGN_CREDENTIALS) delete process.env[name];
     recorder?.stop();
     await instance?.dispose();
@@ -2438,6 +2441,84 @@ describe("ACP turns (fake CLI)", () => {
       const next = await instance.adapter.sendTurn({ threadId: "t-quiet-end", text: "hello" });
       await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId)).resolves.toMatchObject({ ok: true, stopReason: null });
     }
+  });
+
+  it("unwraps Grok use_tool only for agents tools and resolves catalog tools inside it", async () => {
+    await create(GrokAgentDriver, "use-tool-unwrap");
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-use-tool", text: "go" });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    const titles = recorder.events
+      .filter((e): e is Extract<RuntimeEvent, { type: "item.started" }> => e.type === "item.started" && e.itemType === "tool")
+      .map((e) => e.title);
+    expect(titles).toEqual([
+      "agents__no_reply_needed",
+      "agents__update_task_state",
+      "agents__generate_image",
+      "agents__call_wink_tool",
+      "use_tool",
+      "use_tool",
+    ]);
+  });
+
+  it("ends a woken Grok turn cleanly when no_reply_needed is wrapped in use_tool and mutes stray text", async () => {
+    await create(GrokAgentDriver, "quiet-use-tool");
+    const quietTurnText = createQuietTurns(() => []);
+    const quietEnd = createQuietEnd(() => [], () => instance.adapter);
+    const visible: RuntimeEvent[] = [];
+    instance.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    const { turnId } = await instance.adapter.sendTurn({ threadId: "t-quiet-use-tool", text: "wake" });
+    const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    expect(done).toMatchObject({ ok: true, stopReason: null });
+    expect(recorder.events.filter((e) => e.type === "item.started" && e.title === "agents__no_reply_needed")).toHaveLength(1);
+    expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
+    expect(visible.filter((e) => e.type === "content.delta" || (e.type === "item.completed" && e.itemType === "assistant_text"))).toEqual([]);
+    const next = await instance.adapter.sendTurn({ threadId: "t-quiet-use-tool", text: "hello" });
+    await expect(recorder.until((e) => e.type === "turn.completed" && e.turnId === next.turnId)).resolves.toMatchObject({ ok: true, stopReason: null });
+  });
+
+  it.each(["_x.ai/session_notification", "_x.ai/session/update"] as const)(
+    "settles a user-typed Grok turn quietly when empty_response retries follow no_reply_needed (%s)",
+    async (method) => {
+      process.env.FAKE_ACP_RETRY_METHOD = method;
+      await create(GrokAgentDriver, "quiet-empty-retry");
+      const typed = [{ id: "m1", role: "user", kind: "text", text: "run silently", at: Number.MAX_SAFE_INTEGER }] as unknown as Message[];
+      instance.adapter.onEvent(createQuietEnd(() => typed, () => instance.adapter));
+      const { turnId } = await instance.adapter.sendTurn({ threadId: `t-empty-${method}`, text: "quiet" });
+      const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+      expect(done).toMatchObject({ ok: true, stopReason: null });
+      expect(recorder.events.some((e) => e.type === "runtime.error")).toBe(false);
+      expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toEqual([]);
+    },
+  );
+
+  it.each([
+    ["no quiet tool called", "plain"],
+    ["a later tool ran after no_reply_needed", "quiet then-tool"],
+    ["assistant text followed no_reply_needed", "quiet then-text"],
+    ["the retry is not empty_response", "quiet rate-limit"],
+  ] as const)("does not cancel Grok retry_state as a quiet end when %s", async (_label, prompt) => {
+    await create(GrokAgentDriver, "quiet-empty-retry");
+    const { turnId } = await instance.adapter.sendTurn({ threadId: `t-retry-keep-${prompt}`, text: prompt });
+    const done = await recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    expect(done).toMatchObject({ ok: true, stopReason: null });
+    expect(recorder.events.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining("recovered") }),
+    );
+  });
+
+  it("sets GROK_FOLLOW_UP_BEHAVIOR=steer in Grok child env", async () => {
+    const env = acpChildEnv(grokSupport, { cli: "grok", fullAuto: false }, { PATH: "/bin", GROK_FOLLOW_UP_BEHAVIOR: "queue" });
+    expect(env.GROK_FOLLOW_UP_BEHAVIOR).toBe("steer");
+    await create(GrokAgentDriver);
+    const dump = join(scratch, "grok-env.json");
+    process.env.FAKE_ACP_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-grok-env", text: "hi" });
+    await recorder.until((e) => e.type === "turn.completed");
+    expect(JSON.parse(readFileSync(dump, "utf8")).env.GROK_FOLLOW_UP_BEHAVIOR).toBe("steer");
   });
 
   it("an exit before result becomes runtime.error + failed turn", async () => {

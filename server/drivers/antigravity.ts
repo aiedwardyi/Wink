@@ -59,6 +59,7 @@ import { antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignI
 import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
 import { AGY_INLINE_BYTES, makePromptDir, writePromptOverflow } from "./antigravity-prompt.ts";
 import { removeWorkspaceDir } from "../workspace.ts";
+import { QUIET_TOOL } from "../quiet-turn.ts";
 import { unrestated } from "../turn-reply.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiKeyRuns, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
@@ -1421,6 +1422,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       let deltaText = "";
       let streamed = "";
       const steps = new Map<number, string>();
+      const quietSteps = new Set<number>();
+      const activeQuietTools = new Set<string>();
       const streamDelta = (delta: string) => {
         deltaText += delta;
         if (cancelledTool) return;
@@ -1495,21 +1498,31 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             lastStepType = payload.step_type;
             lastStepState = payload.state;
             if (payload.step_type === "checkpoint") checkpointed = true;
-            if (payload.step_type === "tool") {
+            if (payload.step_type === "system_message") {
+              // A background-task wake keeps the same agy turn alive; disarm quietEnd so a real report lands.
+              quietEnd = false;
+              emit({ ...base(threadId, turnId), type: "turn.stage", stage: "system" });
+            } else if (payload.step_type === "tool") {
               toolRan = true;
               cancelledTool ||= isCancelledTool(payload);
               const itemId = `${conversationId ?? o.conversation_id ?? "conv"}:${payload.step_index}`;
               if (payload.state === "ACTIVE") {
-                emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", itemId, title: antigravityToolTitle(payload.tool_name, payload.tool_info?.parameters) });
+                const title = antigravityToolTitle(payload.tool_name, payload.tool_info?.parameters);
+                if (QUIET_TOOL.test(title ?? "")) activeQuietTools.add(itemId);
+                else if (activeQuietTools.size === 0) quietEnd = false;
+                emit({ ...base(threadId, turnId), type: "item.started", itemType: "tool", itemId, title });
               } else if (payload.state === "DONE") {
+                activeQuietTools.delete(itemId);
                 emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: true });
               } else if (payload.state === "ERROR") {
+                activeQuietTools.delete(itemId);
                 emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: false });
               }
             } else if (payload.step_type === "agent_response") {
               if (typeof payload.text_delta === "string") {
                 steps.set(payload.step_index, (steps.get(payload.step_index) ?? "") + payload.text_delta);
-                streamDelta(payload.text_delta);
+                if (quietEnd) quietSteps.add(payload.step_index);
+                else streamDelta(payload.text_delta);
               }
               if (payload.usage) {
                 if (!(o.conversation_id != null && conversationId != null && o.conversation_id !== conversationId)) {
@@ -1528,7 +1541,17 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             // result.response is every text_delta joined; a later step restating an earlier one drops it
             const joined = typeof payload.response === "string" ? payload.response : "";
             const parts = [...steps.values()];
-            const response = stripAntigravitySystemNotices(parts.join("") === joined ? unrestated(parts).join("") : joined);
+            const rawParts = parts.join("");
+            let responseText: string;
+            if (quietSteps.size === 0) {
+              responseText = rawParts === joined ? unrestated(parts).join("") : joined;
+            } else {
+              const audible = [...steps.entries()].filter(([index]) => !quietSteps.has(index)).map(([, text]) => text);
+              if (joined === rawParts) responseText = unrestated(audible).join("");
+              else if (joined.startsWith(rawParts)) responseText = unrestated(quietEnd ? audible : [...audible, joined.slice(rawParts.length)]).join("");
+              else responseText = unrestated(audible).join("") || (quietEnd ? "" : joined);
+            }
+            const response = stripAntigravitySystemNotices(responseText);
             const realResponse = Boolean(response.trim()) && !cancelledTool;
             const parsedError = z.string().safeParse(payload.error);
             const agyError = parsedError.success ? parsedError.data : "";

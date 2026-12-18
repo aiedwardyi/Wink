@@ -140,6 +140,15 @@ describe("corpus", () => {
     expect(ask(lookup, botId, "zeppelin orchard")[0]).toContain("east wing");
   });
 
+  it("recalls eight-deep text topics using the shared topic walk", async () => {
+    const botId = `bot-${randomUUID()}`;
+    const name = "a/b/c/d/e/f/g/한글/Q&A (old).TXT";
+    mkdirSync(join(ensureWorkspace(botId), "memory", name, ".."), { recursive: true });
+    sideFile(botId, name, "- COBALT WALRUS: invoice goes to the north office");
+    const { lookup } = await lookupFor(FILLER, { botId });
+    expect(ask(lookup, botId, "cobalt walrus")[0]).toContain(`memory/${name}`);
+  });
+
   it("searches side files and skips parked copies", async () => {
     const botId = `bot-${randomUUID()}`;
     sideFile(botId, "topic.md", "- COBALT WALRUS: invoice goes to the north office");

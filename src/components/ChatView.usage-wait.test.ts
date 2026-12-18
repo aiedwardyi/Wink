@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { I18nProvider, translate, type LocaleId } from "@/lib/i18n";
+import { StoreProvider, useStoreDispatch, type Bot, type InstanceInfo, type Message } from "@/state/store";
 import type { UsageWaitView } from "../../server/limit-wait-store";
-import { ErrorRow } from "./ChatView";
+import { ChatView, ErrorRow } from "./ChatView";
+import { RoomToolChip } from "./GroupView";
 import { usageLimitReset } from "@/lib/usage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,13 +19,13 @@ it("L6: the Korean weekly line says the limit is still reached", () => {
   expect(translate("ko", "chat.usageWaitWeekly", { time: "금 3:40" })).toContain("아직");
 });
 
-async function mount(locale: LocaleId, view?: UsageWaitView, onRetry?: () => void, model?: boolean, limited = true) {
+async function mount(locale: LocaleId, view?: UsageWaitView, onRetry?: () => void, model?: boolean, limited = true, extra?: { driverKind?: string; setupInstance?: InstanceInfo }) {
   localStorage.setItem("omb-locale", locale);
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   const reset = Date.now() + 60 * 60_000;
-  const render = async (usageWait?: UsageWaitView) => act(async () => root.render(createElement(I18nProvider, null,
-    createElement(ErrorRow, { botId: "bot", message: "Provider detail", usageLimit: limited ? { resetsAt: reset, model } : undefined, usageWait, onRetry }))));
+  const render = async (usageWait?: UsageWaitView, override = extra) => act(async () => root.render(createElement(I18nProvider, null,
+    createElement(ErrorRow, { botId: "bot", message: "Provider detail", usageLimit: limited ? { resetsAt: reset, model } : undefined, usageWait, onRetry, ...override }))));
   await render(view);
   return { host, render, reset, close: async () => { await act(async () => root.unmount()); host.remove(); } };
 }
@@ -127,7 +129,127 @@ it.each(["en", "ko"] as const)("keeps scans cancellable and shows only the accou
     for (const state of ["dispatching", "finished"] as const) {
       await view.render({ ...base, state, account: "Claude 2" });
       expect(view.host.textContent).toBe(locale === "en" ? "Continuing with the Claude 2 account." : "Claude 2 계정으로 이어갈게요.");
-      expect(view.host.querySelector("button, svg")).toBeNull();
+      expect(view.host.querySelector('button, svg:not([aria-hidden="true"])')).toBeNull();
     }
   } finally { await view.close(); }
+});
+
+it.each(["en", "ko"] as const)("renders the continuation notice as a centered hairline status pill highlighting only the account (%s)", async (locale) => {
+  const view = await mount(locale, { ...base, state: "finished", account: "Claude 2" }, undefined, undefined, true, { driverKind: "claudeAgent" });
+  try {
+    const notice = view.host.querySelector<HTMLElement>("[data-usage-wait]");
+    expect(notice).not.toBeNull();
+    expect(notice!.getAttribute("role")).toBe("status");
+    expect(notice!.className).toContain("flex");
+    expect(notice!.className).toContain("items-center");
+    expect(notice!.className).toContain("gap-2");
+    expect(notice!.className).toContain("py-0.5");
+    expect(notice!.className).toContain("text-[12px]");
+    expect(notice!.className).toContain("leading-4");
+    expect(notice!.className).toContain("text-ink-secondary");
+    expect(notice!.querySelector('[data-usage-wait-rule="left"]')?.getAttribute("aria-hidden")).toBe("true");
+    expect(notice!.querySelector('[data-usage-wait-rule="right"]')?.getAttribute("aria-hidden")).toBe("true");
+    const pill = notice!.children[1];
+    expect(pill).toBeTruthy();
+    expect(pill.className).toContain("rounded-full");
+    expect(pill.className).toContain("border");
+    expect(pill.className).toContain("border-hairline/");
+    expect(pill.className).toContain("bg-app");
+    expect(pill.className).toContain("px-3");
+    expect(pill.className).toContain("py-1");
+    const emphasized = notice!.querySelectorAll("strong, .text-ink");
+    expect(emphasized).toHaveLength(1);
+    expect(emphasized[0].textContent).toBe("Claude 2");
+    expect(emphasized[0].classList.contains("font-medium")).toBe(true);
+    expect(emphasized[0].classList.contains("text-ink")).toBe(true);
+    expect(notice!.textContent).toBe(locale === "en" ? "Continuing with the Claude 2 account." : "Claude 2 계정으로 이어갈게요.");
+    expect(view.host.querySelector('button, svg:not([aria-hidden="true"])')).toBeNull();
+  } finally { await view.close(); }
+});
+
+it.each(["claudeAgent", "codex", "antigravityAgent", "geminiAgent", "grok", "grokAgent", "museAgent"] as const)(
+  "renders a decorative provider mark for %s",
+  async (driverKind) => {
+    const view = await mount("en", { ...base, state: "finished", account: "Claude 2" }, undefined, undefined, true, { driverKind });
+    try {
+      const icon = view.host.querySelector<HTMLElement>("[data-usage-wait] [data-handoff-provider]");
+      expect(icon).not.toBeNull();
+      expect(icon!.getAttribute("data-handoff-provider")).toBe(driverKind);
+      expect(icon!.getAttribute("aria-hidden")).toBe("true");
+      expect(icon!.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
+      expect(view.host.querySelector('button, svg:not([aria-hidden="true"])')).toBeNull();
+    } finally { await view.close(); }
+  },
+);
+
+it("omits the provider mark when driverKind is absent and keeps literal braces safe", async () => {
+  const view = await mount("en", { ...base, state: "finished", account: "Team {account}" }, undefined, undefined, false);
+  try {
+    expect(view.host.querySelector("[data-handoff-provider]")).toBeNull();
+    expect(view.host.querySelector("button, svg")).toBeNull();
+    expect(view.host.querySelector("[data-usage-wait]")?.getAttribute("role")).toBe("status");
+    expect(view.host.querySelector("strong")?.textContent).toBe("Team {account}");
+    expect(view.host.textContent).toBe("Continuing with the Team {account} account.");
+  } finally { await view.close(); }
+});
+
+it("resolves driverKind in ChatView and GroupView with instanceId and setupInstance fallbacks", async () => {
+  vi.stubGlobal("EventSource", class { close() {} });
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const claudeInstance: InstanceInfo = {
+    instanceId: "acct-claude-2",
+    driverKind: "claudeAgent",
+    displayName: "Claude",
+    snapshot: { state: "available", authenticated: true },
+    models: { default: "opus", options: [{ id: "opus", label: "Opus" }] },
+    capabilities: { rateLimits: false },
+  };
+  const missingCliCodex: InstanceInfo = {
+    ...claudeInstance,
+    instanceId: "codex-cli",
+    driverKind: "codex",
+    displayName: "Codex",
+    snapshot: { state: "unavailable", authenticated: false },
+  };
+  const makeMsg = (id: string, account: string, instanceId?: string): Message => ({
+    id,
+    at: resumesAt,
+    role: "bot",
+    kind: "activity",
+    turnModel: instanceId ? { instanceId, model: "opus" } : undefined,
+    tool: { name: "error: Plan spent", ok: false, usageLimit: { resetsAt: null }, usageWait: { ...base, state: "finished", account } },
+  });
+  const bot: Bot = {
+    id: "bot-1", threadId: "thread-1", name: "Wink", title: "", description: "", color: "blue",
+    notifications: false, unread: false, busy: false, cwd: "/repo",
+    modelSelection: { instanceId: "acct-claude-2", model: "opus" },
+    messages: [makeMsg("m-chat", "Claude 2", "acct-claude-2")],
+  };
+  function Seed({ children }: { children: ReactNode }) {
+    const dispatch = useStoreDispatch();
+    useEffect(() => { dispatch({ type: "instances", instances: [claudeInstance] }); }, [dispatch]);
+    return createElement("div", null, children);
+  }
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null, createElement(Seed, null,
+      createElement("div", { "data-case": "chat" }, createElement(ChatView, { bot })),
+      createElement("div", { "data-case": "group-resolved" }, createElement(RoomToolChip, { message: makeMsg("m-g1", "Claude 2", "acct-claude-2") })),
+      createElement("div", { "data-case": "group-fallback" }, createElement(RoomToolChip, { message: makeMsg("m-g2", "Codex 1", "codex") })),
+      createElement("div", { "data-case": "group-none" }, createElement(RoomToolChip, { message: makeMsg("m-g3", "Other") })),
+      createElement("div", { "data-case": "setup-fallback" }, createElement(ErrorRow, {
+        botId: "bot-1", message: "Plan spent", setupInstance: missingCliCodex, usageWait: { ...base, state: "finished", account: "Codex 2" },
+      })),
+    )))));
+    expect(host.querySelector('[data-case="chat"] [data-usage-wait] [data-handoff-provider]')?.getAttribute("data-handoff-provider")).toBe("claudeAgent");
+    expect(host.querySelector('[data-case="group-resolved"] [data-usage-wait] [data-handoff-provider]')?.getAttribute("data-handoff-provider")).toBe("claudeAgent");
+    expect(host.querySelector('[data-case="group-fallback"] [data-usage-wait] [data-handoff-provider]')?.getAttribute("data-handoff-provider")).toBe("codex");
+    expect(host.querySelector('[data-case="group-none"] [data-usage-wait] [data-handoff-provider]')).toBeNull();
+    expect(host.querySelector('[data-case="setup-fallback"] [data-usage-wait] [data-handoff-provider]')?.getAttribute("data-handoff-provider")).toBe("codex");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

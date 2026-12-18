@@ -25,6 +25,7 @@ export interface DoorEntry {
   text: string;
   replyToId?: string;
   turnRootId?: string;
+  requestIds?: string[];
   files?: RoomFile[];
   typed?: string;
   askEnd?: AskEnd;
@@ -56,6 +57,8 @@ export interface LineReactions {
 }
 
 /** A bot answering now, on any PC in the room; `since` is when the host first saw it. A host bot also says whose ask ("host" or "person:<id>") and its step; older hosts send neither. */
+import type { HelperStatus } from "../../shared/helper-job.ts";
+
 export interface RoomWorking {
   id: string;
   since: number;
@@ -67,7 +70,7 @@ export interface RoomWorking {
 /** Older guests drop an unknown kind, so this never breaks their stream. A `reset` frame starts a full set. `status` is who is on now and which bots are answering. */
 export type DoorFrame =
   | { kind: "steps"; plan?: GroupPlan }
-  | { kind: "status"; working: RoomWorking[]; online: string[]; waiting?: string[] }
+  | { kind: "status"; working: RoomWorking[]; online: string[]; waiting?: string[]; helpers?: HelperStatus[]; offset?: number; more?: boolean }
   | { kind: "entry"; entry: DoorEntry }
   | { kind: "state"; state: DoorState }
   | { kind: "reactions"; reset?: true; lines: LineReactions[] }
@@ -112,6 +115,7 @@ export const doorEntry = (entry: RoomEntry, bots = true): DoorEntry => ({
   text: entry.text,
   ...(entry.replyToId ? { replyToId: entry.replyToId } : {}),
   ...(bots && entry.turnRootId ? { turnRootId: entry.turnRootId } : {}),
+  ...(bots && entry.requestIds ? { requestIds: entry.requestIds } : {}),
   ...(entry.files ? { files: entry.files } : {}),
   ...(entry.typed === undefined ? {} : { typed: entry.typed }),
   ...(entry.askEnd ? { askEnd: entry.askEnd } : {}),
@@ -151,7 +155,7 @@ function write(stream: DoorStream, chunk: string): void {
 }
 
 function frameText(stream: DoorStream, frame: DoorFrame): string {
-  const sent = frame.kind === "entry" ? { kind: "entry", entry: compatibleDoorEntry({ ...frame.entry, author: wireAuthor(frame.entry.author, stream.bots), turnRootId: stream.bots ? frame.entry.turnRootId : undefined }, stream.largeFiles !== false, stream.media !== false) } : frame;
+  const sent = frame.kind === "entry" ? { kind: "entry", entry: compatibleDoorEntry({ ...frame.entry, author: wireAuthor(frame.entry.author, stream.bots), turnRootId: stream.bots ? frame.entry.turnRootId : undefined, requestIds: stream.bots ? frame.entry.requestIds : undefined }, stream.largeFiles !== false, stream.media !== false) } : frame;
   return `data: ${JSON.stringify(sent)}\n\n`;
 }
 
@@ -238,8 +242,20 @@ export function broadcastDoorPlan(roomId: string, plan: GroupPlan): void {
   for (const stream of roomStreams(roomId)) deliver(stream, { kind: "steps", plan });
 }
 
-export function broadcastDoorStatus(roomId: string, status: { working: RoomWorking[]; online: string[]; waiting?: string[] }): void {
-  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "status", ...status });
+type RoomStatus = { working: RoomWorking[]; online: string[]; waiting?: string[]; helpers?: HelperStatus[] };
+export function statusFrames(status: RoomStatus): DoorFrame[] {
+  const { helpers, ...base } = status;
+  if (!helpers || helpers.length <= 200) return [{ kind: "status", ...status }];
+  const frames: DoorFrame[] = [];
+  for (let offset = 0; offset < helpers.length; offset += 200) {
+    frames.push({ kind: "status", ...base, helpers: helpers.slice(offset, offset + 200), offset, more: offset + 200 < helpers.length });
+  }
+  return frames;
+}
+
+export function broadcastDoorStatus(roomId: string, status: RoomStatus): void {
+  const frames = statusFrames(status);
+  for (const stream of roomStreams(roomId)) for (const frame of frames) deliver(stream, frame);
 }
 
 const teamWorking = new Map<string, Map<string, { owner: string; since: number }>>();

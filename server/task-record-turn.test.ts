@@ -82,7 +82,7 @@ function summarizedChat() {
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
       continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
       taskRecord: undefined, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
-      closes: { notes: () => [] },
+      closes: { notes: () => [] }, lane: false, myRoomBotTurns: { workerAsk: () => undefined }, crossChatPause: { orderOf: () => undefined, pauseFor: () => null },
     });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "ok" });
     return turn;

@@ -238,6 +238,55 @@ describe("room records over profile sync", () => {
     expect(store.groups.map((other) => other.id)).toEqual([group.id]);
   });
 
+  it("keeps the other PC's last line until the shared group takes it", async () => {
+    const id = "room-at-share";
+    remote(id, created(id), T0);
+    sync();
+    const thread = store.group(id)!.threadId;
+    const line = store.appendMessage(thread, { role: "user", kind: "text", text: "one more thing" });
+    remote(id, { hosted: true, room: "hosted-1" }, T0 + 1_000);
+    const carry = vi.fn(async () => false);
+    const pc = { ...host(), syncing: () => true, joined: () => true, carry };
+    const pass = () => importRooms(pc, state(), folder);
+    pass();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(store.group(id)).toBeTruthy();
+    expect(store.messagesFor(thread)).toContainEqual(line);
+    expect(carry).toHaveBeenCalledWith("hosted-1", id, thread, [line]);
+    carry.mockResolvedValue(true);
+    pass();
+    const later = store.appendMessage(thread, { role: "user", kind: "text", text: "and another" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(store.group(id)).toBeTruthy();
+    pass();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(carry).toHaveBeenLastCalledWith("hosted-1", id, thread, [line, later]);
+    expect(store.group(id)).toBeFalsy();
+  });
+
+  it("drops the other PC's copy as before once no line can reach the shared group", () => {
+    const setUp = (id: string) => {
+      remote(id, created(id), T0);
+      sync();
+      store.appendMessage(store.group(id)!.threadId, { role: "user", kind: "text", text: "one more thing" });
+      remote(id, { hosted: true, room: `hosted-${id}` }, T0 + 1_000);
+    };
+    const carry = vi.fn(async () => false);
+    const pc = (extra: Partial<RoomSyncHost>) => ({ ...host(), syncing: () => true, joined: () => true, carry, ...extra });
+    // left the shared room here by hand
+    setUp("room-left");
+    expect(importRooms(pc({ left: () => true }), state(), folder)).toEqual({ deferred: false });
+    expect(store.group("room-left")).toBeFalsy();
+    // the host refused this PC's seat
+    setUp("room-refused");
+    const scope = `${settings.workspaceId}:${folder}`;
+    writeFileSync(join(DATA_DIR, "room-sync.json"), JSON.stringify({ version: 1, scope, marked: [], applied: {}, pending: [], unresolved: {}, pointers: {}, seats: {}, sealed: {},
+      joins: { "room-refused": { room: "hosted-room-refused", state: "refused" } } }));
+    expect(importRooms(pc({ joined: () => false }), state(), folder)).toEqual({ deferred: false });
+    expect(store.group("room-refused")).toBeFalsy();
+    expect(carry).not.toHaveBeenCalled();
+  });
+
   it("drops a team room's copy even while chat sync still holds its thread", () => {
     remote("room-1", created("room-1"), T0);
     sync();

@@ -55,7 +55,7 @@ async function page(answer: (post: Post) => Promise<Response>, conversations: { 
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const path = String(url);
     if (path === "/api/bots?messages=200") return Response.json({ bots: conversations.bots ?? [bot], groups: conversations.groups ?? [group], computerControl: {} });
-    if (init?.method === "POST" && path.endsWith("/messages")) {
+    if (init?.method === "POST" && (path.endsWith("/messages") || path.endsWith("/send"))) {
       const post = { path, body: JSON.parse(String(init.body)) };
       posts.push(post);
       return answer(post);
@@ -96,6 +96,39 @@ const waiting = () => {
   const all = JSON.parse(localStorage.getItem("omb-failed-sends") ?? "{}") as Record<string, { sending?: unknown }[]>;
   return Object.values(all).flat().filter((send) => send.sending);
 };
+
+it.each([true, false])("settles a guest message after a reload with its original send id (accepted %s)", async (accepted) => {
+  const draftId = "joined:r9";
+  const threadId = "/api/joined/rooms/r9";
+  const text = "@Mina answer";
+  const send = { sendId: "guest-send-123456", text, replyToId: "e1", mentionIds: ["p2"] };
+  localStorage.setItem("omb-failed-sends", JSON.stringify({ [draftId]: [{
+    ...send, id: "held", threadId, requestText: text, sending: { room: { chipIds: [], fileIds: [] } },
+  }] }));
+  const back = await page(async () => Response.json({}, { status: accepted ? 200 : 503 }));
+  expect(back.posts).toEqual([{ path: threadId + "/send", body: send }]);
+  expect(waiting()).toEqual([]);
+  const later = await page(never);
+  const drafts = await import("@/lib/drafts");
+  expect(later.posts).toEqual([]);
+  expect(drafts.storedDraft(draftId)).toBe(accepted ? "" : text);
+  expect(drafts.replyDraft(threadId)).toBe(accepted ? undefined : "e1");
+  expect(drafts.mentionPicks(draftId)).toEqual(accepted ? undefined : ["p2"]);
+  expect(drafts.restoredSendId(draftId)).toBe(accepted ? undefined : send.sendId);
+});
+
+it.each([false, true])("never posts a guest message without its file on reload (uploaded %s)", async (uploaded) => {
+  const id = "joined:r9";
+  const fileIds = uploaded ? ["file"] : undefined;
+  localStorage.setItem("omb-failed-sends", JSON.stringify({ [id]: [{
+    id: "held", threadId: "/api/joined/rooms/r9", text: "notes", requestText: "notes",
+    sendId: "guest-send-123456", sending: { room: { chipIds: ["chip"], fileIds } },
+  }] }));
+  const back = await page(async () => Response.json({}));
+  expect(back.posts.map((post) => post.body.fileIds)).toEqual(uploaded ? [fileIds] : []);
+  expect((await import("@/lib/drafts")).storedDraft(id)).toBe(uploaded ? "" : "notes");
+  expect(waiting()).toEqual([]);
+});
 
 const sends = [
   {

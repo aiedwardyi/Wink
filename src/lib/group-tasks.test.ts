@@ -58,6 +58,7 @@ it("links a file only to one answer by the same bot on the completed turn", () =
 it("marks only an open question the reader can answer", () => {
   const input = { plans: [{ botId: "a", updatedAt: 2, plan }], needs: new Set(["a"]),
     questions: new Map([["a", { id: "q", at: 2, card: { title: "Ready?" } }]]) };
+  expect(tasks(input)?.current).toEqual([]);
   expect(tasks(input)?.next[0]).toMatchObject({ waiting: true, detail: "Ready?", target: "q" });
   expect(tasks({ ...input, answerable: new Set() })?.next[0]?.waiting).toBeFalsy();
   expect(tasks({ ...input, needs: new Set() })?.next[0]?.waiting).toBeFalsy();

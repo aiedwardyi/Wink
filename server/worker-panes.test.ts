@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 import { terminalPaneCountsGrant } from "./terminal-grant.ts";
@@ -5,6 +6,42 @@ import * as panes from "./worker-panes.ts";
 
 const ACCESS = { url: "http://127.0.0.1:52150", token: "bridge-secret" };
 const RUN = { botId: "bot-1", paneId: "pane", label: "builder", engine: "claude", accountId: "claude.fixture", accountGeneration: 3, state: "busy" };
+
+it("checks engine starts from an idle shell without intercepting running command input", async () => {
+  const source = readFileSync(new URL("../electron/terminal-host.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const start = source.indexOf("      if (!person && workerLaunch", source.indexOf("    sendBot(botId,"));
+  const body = source.slice(start, source.indexOf("\n    },", start));
+  const workerLaunch = vi.fn(async () => { throw new Error("updating"); });
+  const write = vi.fn();
+  const session = { worker: false, shellExecuting: false, commandInput: "gr" };
+  const send = new Function("person", "workerLaunch", "workerAccountsEnabled", "botId", "input", "session", "terminalEnvironment", "env", "botWrite", "snapshot", body);
+  const run = async () => send(false, workerLaunch, false, "bot", { text: "ok\r" }, session, () => ({}), {}, write, () => ({}));
+  await expect(run()).rejects.toThrow("updating");
+  expect(write).not.toHaveBeenCalled();
+  session.shellExecuting = true;
+  await run();
+  expect(workerLaunch).toHaveBeenCalledOnce();
+  expect(write).toHaveBeenCalledWith(session, "ok\r");
+});
+
+it("counts local openings and active panes without blocking on remote engines", () => {
+  const source = readFileSync(new URL("../electron/terminal-host.mjs", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const body = source.split("activeWorkerEngines() {")[1].split("\n    },")[0];
+  const engines = new Function("openingEngines", "sessions", "active", body);
+  const local = { botPane: true, key: "here", id: "1", exitCode: null, engine: "grok" };
+  const remote = { ...local, key: "there", id: "2", engine: "claude", remote: { host: "work" } };
+  const active = new Map([[local.key, local.id], [remote.key, remote.id]]);
+  expect(engines([{ engine: "muse" }], [local, remote], active)).toEqual(["muse", "grok"]);
+});
+
+it("checks workers across engines and skips updates if the desktop cannot confirm", async () => {
+  const workers = async () => Response.json({ engines: ["muse", "agy", "grok"] });
+  expect(await panes.workerEngineInUse(ACCESS, "muse", workers)).toBe(true);
+  expect(await panes.workerEngineInUse(ACCESS, "codex", workers)).toBe(false);
+  expect(await panes.workerEngineInUse(ACCESS, "codex", async () => Response.json({}))).toBe(true);
+  expect(await panes.workerEngineInUse(ACCESS, "codex", async () => { throw Error(); })).toBe(true);
+  expect(await panes.workerEngineInUse(null, "muse", workers)).toBe(false);
+});
 
 describe("live worker runs", () => {
   it("reports an old host as unknown, not empty", async () => {

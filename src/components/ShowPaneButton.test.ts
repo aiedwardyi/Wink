@@ -140,7 +140,7 @@ it("badge number is every open worker, the same number the sidebar line says", a
   const done = (i: number): Message => ({ id: `d${i}`, at: i * 2 + 2, role: "bot", kind: "note", text: `[pane ${pane(i)}] [W${i} | Opus 5.5 | high] from Ada (ada): DONE W${i} branch=x sha=y dirty=no` });
   const messages = Array.from({ length: 27 }, (_, i) => (i >= 19 ? [launch(i), done(i)] : [launch(i)])).flat();
   const runs = workerRuns(messages).map((run) => ({ run, state: run.state }));
-  expect(runs.filter(({ state }) => state === "working")).toHaveLength(19);
+  expect(runs.filter(({ state }) => state === "starting")).toHaveLength(19);
   workers = { name: "Ada", runs, livePanes: new Set(runs.map(({ run }) => run.sessionId!)) };
   await render("b5");
   const labels = Array.from({ length: 27 }, (_, i) => `W${i} | Opus 5.5 | high`);
@@ -148,7 +148,7 @@ it("badge number is every open worker, the same number the sidebar line says", a
   expect(host.querySelector("[data-worker-badge]")?.textContent).toBe("27");
 });
 
-it.each([["BLOCKED", "waiting", "bg-warning text-app"], ["FAIL", "failed", "bg-danger"]] as const)("badge number takes the %s state's fill and ink while another worker runs", async (word, shown, classes) => {
+it.each([["BLOCKED", "blocked", "bg-warning text-app"], ["FAIL", "failed", "bg-danger"]] as const)("badge number takes the %s state's fill and ink while another worker runs", async (word, shown, classes) => {
   const launch = (i: number): Message => ({ id: `l${i}`, at: i * 2 + 1, role: "bot", kind: "launch", text: `Launched W${i} | Opus 5.5 | high\nSession: ${String(i).padStart(8, "0")}-1` });
   const note: Message = { id: "n1", at: 10, role: "bot", kind: "note", text: `[pane 00000001] [W1 | Opus 5.5 | high] from Ada (ada): ${word} W1 branch=x sha=y dirty=no\nstuck` };
   const runs = workerRuns([launch(1), launch(2), note]).map((run) => ({ run, state: run.state }));
@@ -160,7 +160,7 @@ it.each([["BLOCKED", "waiting", "bg-warning text-app"], ["FAIL", "failed", "bg-d
   expect(badge.className).toContain(classes);
 });
 
-it.each([["DONE", "done"], ["FAIL", "failed"]] as const)("no badge while the only open worker is %s, not running", async (word, shown) => {
+it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "blocked"]] as const)("no badge while the only open worker is %s, not running", async (word, shown) => {
   const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", text: "Launched W1 | Opus 5.5 | high\nSession: 00000001-1" };
   const note: Message = { id: "n1", at: 10, role: "bot", kind: "note", text: `[pane 00000001] [W1 | Opus 5.5 | high] from Ada (ada): ${word} W1 branch=x sha=y dirty=no\nstuck` };
   const runs = workerRuns([launch, note]).map((run) => ({ run, state: run.state }));
@@ -173,7 +173,7 @@ it.each([["DONE", "done"], ["FAIL", "failed"]] as const)("no badge while the onl
 it("counts both waiting workers on the header and the open pane toggle", async () => {
   const messages = [1, 2].flatMap((i): Message[] => [
     { id: "l" + i, at: i, role: "bot", kind: "launch", text: "Launched W" + i + " | Opus 5.5 | high\nSession: 0000000" + i + "-1" },
-    { id: "n" + i, at: i + 2, role: "bot", kind: "note", text: "[pane 0000000" + i + "] [W" + i + " | Opus 5.5 | high] from Ada (ada): BLOCKED W" + i + " branch=x sha=y dirty=no" },
+    { id: "n" + i, at: i + 2, role: "bot", kind: "note", workerPermission: "open", workerSessionId: "0000000" + i + "-1", text: "[pane 0000000" + i + "] [W" + i + " | Opus 5.5 | high] from Ada (ada): PERMISSION: Review" },
   ]);
   const runs = workerRuns(messages).map(run => ({ run, state: run.state }));
   workers = { name: "Ada", runs, livePanes: new Set(["00000001-1", "00000002-1"]) };
@@ -211,9 +211,9 @@ it("reopens on Workers when it was the chat's last tab, with no worker listed", 
   expect([state[1], crew]).toEqual([null, "b9"]);
 });
 
-it("keeps the Working badge and sidebar line for an open pane whose run is past the loaded page", async () => {
+it("hides the Working badge and sidebar line for an open pane whose run is past the loaded page", async () => {
   workers = { name: "Ada", runs: [], livePanes: new Set(["00000009-1"]), paneLabels: new Map([["00000009-1", "OLD | Opus 5.5 | high"]]) };
   await render("b8");
-  expect(host.querySelector("[data-worker-badge]")?.textContent).toBe("1");
-  expect(sidebarWorkerStatus([], ["OLD | Opus 5.5 | high"], (key, vars) => translate("en", key, vars))).toBe("1 worker");
+  expect(host.querySelector("[data-worker-badge]")).toBeNull();
+  expect(sidebarWorkerStatus([], ["OLD | Opus 5.5 | high"], (key, vars) => translate("en", key, vars))).toBe("");
 });

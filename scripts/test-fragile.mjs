@@ -66,7 +66,7 @@ const keep = [
   ["K27c", "src/fragile-pane.test.ts", "opens Find in a 1:1 chat"],
 ];
 
-const knownBreaks = new Set(["A1", "A2", "A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5", "G1", "G1b", "G2", "G3"]);
+const knownBreaks = new Set(["A2", "A3", "A4", "A5", "B1", "B2", "B3", "B4", "B5", "G1", "G1b", "G3"]);
 const cases = [
   ...breaks.map(([id, file, title]) => ({ id, file, title: `${id} ${title}`, group: "BREAKS" })),
   ...keep.map(([id, file, title]) => ({ id, file, title, group: "KEEP" })),

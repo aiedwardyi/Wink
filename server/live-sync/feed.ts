@@ -1,0 +1,746 @@
+// SSE peer-feed producer for live chat sync.
+// Streams masked assistant preview deltas and post-commit local sync packets
+// with per-client eligibility rechecks, replay cursoring, bounded backpressure,
+// and preview coalescing so a slow receiver never stalls local commits.
+import { randomBytes } from "node:crypto";
+import type { IncomingMessage, ServerResponse } from "node:http";
+
+import { StreamSecretMasker } from "../../shared/redact.ts";
+import { realClock, type Cancel, type Clock } from "../phone-relay/clock.ts";
+import { THREAD_SYNC_V2_HEAD_BYTES } from "../thread-sync-v2.ts";
+import type { RawSyncPacket } from "../thread-sync-v2-engine.ts";
+import type { LiveThreadProgress, LocalCommitNotice } from "../thread-sync-v2-store.ts";
+import {
+  LIVE_SYNC_AUTH_HEADER,
+  LIVE_SYNC_CHALLENGE_PATH,
+  LIVE_SYNC_FEED_PATH,
+  LIVE_SYNC_OWNER_PROOF_HEADER,
+  type LiveSyncAuth,
+  type LiveSyncChallengeResponse,
+  type VerifiedPeerSession,
+} from "./auth.ts";
+import {
+  formatLiveSyncCursor,
+  LIVE_SYNC_MAX_DELTA_CHARS,
+  LIVE_SYNC_MAX_FRAME_BYTES,
+  LIVE_SYNC_MAX_PACKETS_PER_FRAME,
+  LIVE_SYNC_MAX_THREADS_PER_PROGRESS,
+  LIVE_SYNC_PROTOCOL_VERSION,
+  parseLiveSyncCursor,
+  type LiveSyncDeltaFrame,
+  type LiveSyncFrame,
+  type LiveSyncHelloFrame,
+  type LiveSyncPacketsFrame,
+  type LiveSyncPreviewClearFrame,
+  type LiveSyncPreviewClearReason,
+} from "./protocol.ts";
+
+const DEFAULT_HEARTBEAT_MS = 15_000;
+const DEFAULT_REPLAY_LIMIT = 1_000;
+const DEFAULT_REPLAY_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_PENDING_FRAMES = 256;
+const DEFAULT_MAX_PENDING_BYTES = 2 * 1024 * 1024;
+const DEFAULT_MAX_CLIENTS = 16;
+const DEFAULT_CHALLENGE_MAX_BYTES = 4_096;
+// Room left in a frame for the hello/progress fields around the thread list.
+const PROGRESS_FRAME_ENVELOPE_BYTES = 4_096;
+
+export interface LocalPacketRange {
+  botSyncId: string;
+  threadId: string;
+  writerId: string;
+  packets: RawSyncPacket[];
+}
+
+export interface LiveSyncPacketSource {
+  readonly writerId: string;
+  localPackets(threadId: string, afterSeq?: number, limit?: number): LocalPacketRange | null;
+  progress(): LiveThreadProgress[];
+}
+
+export interface LiveSyncDeltaInput {
+  threadId: string;
+  turnId: string;
+  itemId: string;
+  text: string;
+  streamKind?: string;
+}
+
+export interface LiveSyncFeedStats {
+  clients: number;
+  coalescedDeltas: number;
+  droppedPreviews: number;
+  evictedSlowClients: number;
+  lastSeq: number;
+  streamId: string;
+}
+
+export interface LiveSyncFeedOptions {
+  auth: LiveSyncAuth;
+  source: LiveSyncPacketSource;
+  streamId?: string;
+  clock?: Clock;
+  heartbeatMs?: number;
+  replayLimit?: number;
+  replayMaxBytes?: number;
+  maxPendingFrames?: number;
+  maxPendingBytes?: number;
+  maxClients?: number;
+  maxPacketFrameBytes?: number;
+  challengeMaxBytes?: number;
+  isThreadEligible?(threadId: string): boolean;
+}
+
+export interface LiveSyncFeed {
+  handle(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
+  publishDelta(input: LiveSyncDeltaInput): boolean;
+  publishCommit(commit: LocalCommitNotice): void;
+  clearPreview(input: { threadId: string; turnId?: string; itemId?: string; reason: LiveSyncPreviewClearReason }): void;
+  publishProgress(): void;
+  recheckEligibility(): number;
+  stats(): LiveSyncFeedStats;
+  close(): void;
+}
+
+interface QueuedFrame {
+  kind: LiveSyncFrame["kind"];
+  sse: string;
+  bytes: number;
+  threadId?: string;
+  previewKey?: string;
+  delta?: LiveSyncDeltaFrame;
+  clear?: LiveSyncPreviewClearFrame;
+}
+
+interface ReplaySlot {
+  seq: number;
+  frame: QueuedFrame;
+}
+
+interface FeedClient {
+  res: ServerResponse;
+  session: VerifiedPeerSession;
+  draining: boolean;
+  queue: QueuedFrame[];
+  queuedBytes: number;
+  closed: boolean;
+  cancelHeartbeat: Cancel | null;
+  /** Previews this peer has every update of; any other preview gets a full-text refresh first. */
+  previews: Set<string>;
+}
+
+interface MaskerEntry {
+  masker: StreamSecretMasker;
+  offset: number;
+  /** Last masked characters sent, enough for one full-text refresh frame. */
+  tail: string;
+  threadId: string;
+  turnId: string;
+  itemId: string;
+}
+
+function previewKeyFor(threadId: string, turnId: string, itemId: string): string {
+  return `${threadId}\0${turnId}\0${itemId}`;
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  if (!value) return undefined;
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function encodeSse(frame: LiveSyncFrame, cursor?: string) {
+  const payload = JSON.stringify(frame);
+  const sse = cursor ? `id: ${cursor}\ndata: ${payload}\n\n` : `data: ${payload}\n\n`;
+  return { sse, bytes: Buffer.byteLength(sse, "utf8") };
+}
+
+function sendJson(res: ServerResponse, status: number, body: { error: string } | LiveSyncChallengeResponse): void {
+  res.writeHead(status, {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+  });
+  res.end(JSON.stringify(body));
+}
+
+function readTextBody(req: IncomingMessage, maxBytes: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let done = false;
+    const finish = (value: string | null) => {
+      if (done) return;
+      done = true;
+      resolve(value);
+    };
+    req.on("data", (chunk: Buffer) => {
+      if (done) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        finish(null);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => finish(Buffer.concat(chunks, size).toString("utf8")));
+    req.on("error", () => finish(null));
+  });
+}
+
+function splitPacketChunks(packets: readonly RawSyncPacket[], maxBytes: number): RawSyncPacket[][] {
+  const chunks: RawSyncPacket[][] = [];
+  let current: RawSyncPacket[] = [];
+  let currentBytes = 0;
+  for (const packet of packets) {
+    const decodedBytes = Math.floor((packet.bytes.length * 3) / 4);
+    if (current.length > 0 && (currentBytes + decodedBytes > maxBytes || current.length >= LIVE_SYNC_MAX_PACKETS_PER_FRAME)) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(packet);
+    currentBytes += decodedBytes;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+// Big accounts outgrow one frame, so progress goes out as several frames a receiver accepts.
+function splitProgress(threads: readonly LiveThreadProgress[]): LiveThreadProgress[][] {
+  const budget = LIVE_SYNC_MAX_FRAME_BYTES - PROGRESS_FRAME_ENVELOPE_BYTES;
+  const chunks: LiveThreadProgress[][] = [];
+  let current: LiveThreadProgress[] = [];
+  let currentBytes = 0;
+  for (const thread of threads) {
+    const bytes = Buffer.byteLength(JSON.stringify(thread), "utf8") + 1;
+    if (current.length > 0 && (currentBytes + bytes > budget || current.length >= LIVE_SYNC_MAX_THREADS_PER_PROGRESS)) {
+      chunks.push(current);
+      current = [];
+      currentBytes = 0;
+    }
+    current.push(thread);
+    currentBytes += bytes;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
+  const { auth, source } = options;
+  const clock = options.clock ?? realClock;
+  const streamId = options.streamId ?? randomBytes(6).toString("hex");
+  const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
+  const replayLimit = options.replayLimit ?? DEFAULT_REPLAY_LIMIT;
+  const replayMaxBytes = options.replayMaxBytes ?? DEFAULT_REPLAY_BYTES;
+  const maxPendingFrames = options.maxPendingFrames ?? DEFAULT_MAX_PENDING_FRAMES;
+  const maxPendingBytes = options.maxPendingBytes ?? DEFAULT_MAX_PENDING_BYTES;
+  const maxClients = options.maxClients ?? DEFAULT_MAX_CLIENTS;
+  const maxPacketFrameBytes = options.maxPacketFrameBytes ?? THREAD_SYNC_V2_HEAD_BYTES;
+  const challengeMaxBytes = options.challengeMaxBytes ?? DEFAULT_CHALLENGE_MAX_BYTES;
+
+  const clients = new Set<FeedClient>();
+  const maskers = new Map<string, MaskerEntry>();
+  const replayBuffer: ReplaySlot[] = [];
+  const publishedSeq = new Map<string, number>();
+  const dirtyThreads = new Set<string>();
+  let flushHandle: ReturnType<typeof setImmediate> | null = null;
+  let replayBytes = 0;
+  let replayFloor = 0;
+  let lastSeq = 0;
+  let everConnected = false;
+  let closed = false;
+  let coalescedDeltas = 0;
+  let droppedPreviews = 0;
+  let evictedSlowClients = 0;
+
+  function closeClient(client: FeedClient): void {
+    if (client.closed) return;
+    client.closed = true;
+    client.cancelHeartbeat?.();
+    client.cancelHeartbeat = null;
+    client.queue.length = 0;
+    client.queuedBytes = 0;
+    clients.delete(client);
+    try {
+      client.res.destroy();
+    } catch {
+      // Socket may already be torn down.
+    }
+  }
+
+  function removeQueuedAt(client: FeedClient, index: number): QueuedFrame {
+    const [removed] = client.queue.splice(index, 1);
+    client.queuedBytes -= removed!.bytes;
+    return removed!;
+  }
+
+  function evictVolatile(client: FeedClient): boolean {
+    for (let i = 0; i < client.queue.length; i++) {
+      const kind = client.queue[i]!.kind;
+      if (kind === "delta" || kind === "heartbeat") {
+        const removed = removeQueuedAt(client, i);
+        if (kind === "delta") {
+          droppedPreviews++;
+          if (removed.previewKey) client.previews.delete(removed.previewKey);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function clearMatches(entry: QueuedFrame, clear: LiveSyncPreviewClearFrame): boolean {
+    if (entry.kind !== "delta" || !entry.delta || entry.delta.threadId !== clear.threadId) return false;
+    if (clear.turnId !== undefined && entry.delta.turnId !== clear.turnId) return false;
+    if (clear.itemId !== undefined && entry.delta.itemId !== clear.itemId) return false;
+    return true;
+  }
+
+  function writeNow(client: FeedClient, frame: QueuedFrame): boolean {
+    try {
+      const ok = client.res.write(frame.sse);
+      if (!ok) client.draining = true;
+      return true;
+    } catch {
+      closeClient(client);
+      return false;
+    }
+  }
+
+  /** Returns false when the frame will never reach this client. */
+  function enqueue(client: FeedClient, frame: QueuedFrame): boolean {
+    if (client.closed) return false;
+    if (!auth.isSessionEligible(client.session)) {
+      closeClient(client);
+      return false;
+    }
+    if (!client.draining && client.queue.length === 0) {
+      return writeNow(client, frame);
+    }
+    if (frame.kind === "heartbeat") return false;
+
+    if (frame.kind === "delta" && frame.delta && frame.previewKey) {
+      for (let i = client.queue.length - 1; i >= 0; i--) {
+        const queued = client.queue[i]!;
+        if (queued.threadId === frame.threadId && (queued.kind === "packets" || queued.kind === "preview.clear")) break;
+        if (queued.kind === "delta" && queued.previewKey === frame.previewKey && queued.delta) {
+          const contiguous = queued.delta.offset + queued.delta.text.length === frame.delta.offset;
+          const mergedLength = queued.delta.text.length + frame.delta.text.length;
+          if (contiguous && mergedLength <= LIVE_SYNC_MAX_DELTA_CHARS) {
+            const merged: LiveSyncDeltaFrame = { ...queued.delta, text: queued.delta.text + frame.delta.text };
+            const encoded = encodeSse(merged);
+            client.queuedBytes += encoded.bytes - queued.bytes;
+            queued.delta = merged;
+            queued.sse = encoded.sse;
+            queued.bytes = encoded.bytes;
+            coalescedDeltas++;
+            return true;
+          }
+          break;
+        }
+      }
+      while (client.queue.length >= maxPendingFrames || client.queuedBytes + frame.bytes > maxPendingBytes) {
+        if (!evictVolatile(client)) {
+          droppedPreviews++;
+          return false;
+        }
+      }
+      client.queue.push(frame);
+      client.queuedBytes += frame.bytes;
+      return true;
+    }
+
+    if (frame.kind === "preview.clear" && frame.clear) {
+      for (let i = client.queue.length - 1; i >= 0; i--) {
+        const queued = client.queue[i]!;
+        if (clearMatches(queued, frame.clear)) {
+          removeQueuedAt(client, i);
+          droppedPreviews++;
+        } else if (queued.kind === "preview.clear" && queued.sse === frame.sse) {
+          removeQueuedAt(client, i);
+        }
+      }
+    }
+
+    while (client.queue.length >= maxPendingFrames || client.queuedBytes + frame.bytes > maxPendingBytes) {
+      if (!evictVolatile(client)) {
+        evictedSlowClients++;
+        closeClient(client);
+        return false;
+      }
+    }
+    client.queue.push(frame);
+    client.queuedBytes += frame.bytes;
+    return true;
+  }
+
+  function flushClient(client: FeedClient): void {
+    if (client.closed) return;
+    client.draining = false;
+    while (client.queue.length > 0 && !client.closed) {
+      if (!auth.isSessionEligible(client.session)) {
+        closeClient(client);
+        return;
+      }
+      const next = removeQueuedAt(client, 0);
+      if (!writeNow(client, next)) return;
+      if (client.draining) return;
+    }
+  }
+
+  function scheduleHeartbeat(client: FeedClient): void {
+    if (closed || client.closed || heartbeatMs <= 0) return;
+    client.cancelHeartbeat = clock.schedule(heartbeatMs, () => {
+      client.cancelHeartbeat = null;
+      if (closed || client.closed) return;
+      const frame: LiveSyncFrame = { v: LIVE_SYNC_PROTOCOL_VERSION, kind: "heartbeat", now: clock.now() };
+      const encoded = encodeSse(frame);
+      enqueue(client, { kind: "heartbeat", sse: encoded.sse, bytes: encoded.bytes });
+      scheduleHeartbeat(client);
+    });
+  }
+
+  function recordReplay(frame: QueuedFrame, seq: number): void {
+    if (replayLimit <= 0 || replayMaxBytes <= 0 || frame.bytes > replayMaxBytes) {
+      replayFloor = seq;
+      replayBuffer.length = 0;
+      replayBytes = 0;
+      return;
+    }
+    replayBuffer.push({ seq, frame });
+    replayBytes += frame.bytes;
+    while (replayBuffer.length > replayLimit || replayBytes > replayMaxBytes) {
+      const evicted = replayBuffer.shift()!;
+      replayBytes -= evicted.frame.bytes;
+      replayFloor = evicted.seq;
+    }
+  }
+
+  function broadcast(frame: QueuedFrame): void {
+    for (const client of clients) enqueue(client, { ...frame });
+  }
+
+  function deltaFrame(entry: MaskerEntry, previewKey: string, offset: number, text: string, replace: boolean): QueuedFrame {
+    const delta: LiveSyncDeltaFrame = {
+      v: LIVE_SYNC_PROTOCOL_VERSION,
+      kind: "delta",
+      source: auth.deviceId,
+      threadId: entry.threadId,
+      turnId: entry.turnId,
+      itemId: entry.itemId,
+      offset,
+      text,
+    };
+    if (replace) delta.replace = true;
+    const encoded = encodeSse(delta);
+    return { kind: "delta", sse: encoded.sse, bytes: encoded.bytes, threadId: entry.threadId, previewKey, delta };
+  }
+
+  function emitMaskedText(entry: MaskerEntry, masked: string): boolean {
+    if (!masked) return false;
+    const previewKey = previewKeyFor(entry.threadId, entry.turnId, entry.itemId);
+    for (let index = 0; index < masked.length; index += LIVE_SYNC_MAX_DELTA_CHARS) {
+      const slice = masked.slice(index, index + LIVE_SYNC_MAX_DELTA_CHARS);
+      const offset = entry.offset;
+      entry.offset += slice.length;
+      entry.tail = (entry.tail + slice).slice(-LIVE_SYNC_MAX_DELTA_CHARS);
+      const next = deltaFrame(entry, previewKey, offset, slice, false);
+      let refresh: QueuedFrame | null = null;
+      for (const client of clients) {
+        // A peer that missed an update, or joined mid-reply, cannot stitch this slice on, so it gets the text so far.
+        const frame = offset === 0 || client.previews.has(previewKey)
+          ? next
+          : (refresh ??= deltaFrame(entry, previewKey, entry.offset - entry.tail.length, entry.tail, true));
+        if (enqueue(client, { ...frame })) client.previews.add(previewKey);
+        else client.previews.delete(previewKey);
+      }
+    }
+    return true;
+  }
+
+  function publishDelta(input: LiveSyncDeltaInput): boolean {
+    if (closed || !everConnected || clients.size === 0) return false;
+    if (input.streamKind !== undefined && input.streamKind !== "assistant_text") return false;
+    if (!input.text) return false;
+    if (options.isThreadEligible && !options.isThreadEligible(input.threadId)) return false;
+
+    const key = previewKeyFor(input.threadId, input.turnId, input.itemId);
+    let entry = maskers.get(key);
+    if (!entry) {
+      entry = {
+        masker: new StreamSecretMasker(),
+        offset: 0,
+        tail: "",
+        threadId: input.threadId,
+        turnId: input.turnId,
+        itemId: input.itemId,
+      };
+      maskers.set(key, entry);
+    }
+    const masked = entry.masker.push(input.text);
+    return emitMaskedText(entry, masked);
+  }
+
+  function clearPreview(input: { threadId: string; turnId?: string; itemId?: string; reason: LiveSyncPreviewClearReason }): void {
+    if (closed || !everConnected) return;
+    for (const [key, entry] of maskers) {
+      if (entry.threadId !== input.threadId) continue;
+      if (input.turnId !== undefined && entry.turnId !== input.turnId) continue;
+      if (input.itemId !== undefined && entry.itemId !== input.itemId) continue;
+      maskers.delete(key);
+      if (input.reason === "completed") {
+        const tail = entry.masker.flush();
+        emitMaskedText(entry, tail);
+      }
+      for (const client of clients) client.previews.delete(key);
+    }
+    if (clients.size === 0 && replayLimit <= 0) return;
+    const seq = ++lastSeq;
+    const cursor = formatLiveSyncCursor(streamId, seq);
+    const clear: LiveSyncPreviewClearFrame = {
+      v: LIVE_SYNC_PROTOCOL_VERSION,
+      kind: "preview.clear",
+      source: auth.deviceId,
+      threadId: input.threadId,
+      reason: input.reason,
+    };
+    if (input.turnId !== undefined) clear.turnId = input.turnId;
+    if (input.itemId !== undefined) clear.itemId = input.itemId;
+    const encoded = encodeSse(clear, cursor);
+    const queued: QueuedFrame = { kind: "preview.clear", sse: encoded.sse, bytes: encoded.bytes, threadId: input.threadId, clear };
+    recordReplay(queued, seq);
+    broadcast(queued);
+  }
+
+  function flushDirtyThreads(): void {
+    flushHandle = null;
+    if (closed || !everConnected) {
+      dirtyThreads.clear();
+      return;
+    }
+    const threads = [...dirtyThreads];
+    dirtyThreads.clear();
+    for (const threadId of threads) {
+      if (options.isThreadEligible && !options.isThreadEligible(threadId)) continue;
+      let cursorSeq = publishedSeq.get(threadId) ?? 0;
+      for (;;) {
+        const range = source.localPackets(threadId, cursorSeq, LIVE_SYNC_MAX_PACKETS_PER_FRAME);
+        if (!range || range.packets.length === 0) break;
+        const chunks = splitPacketChunks(range.packets, maxPacketFrameBytes);
+        for (const chunk of chunks) {
+          const seq = ++lastSeq;
+          const cursor = formatLiveSyncCursor(streamId, seq);
+          const frame: LiveSyncPacketsFrame = {
+            v: LIVE_SYNC_PROTOCOL_VERSION,
+            kind: "packets",
+            source: auth.deviceId,
+            botSyncId: range.botSyncId,
+            threadId: range.threadId,
+            writerId: range.writerId,
+            firstSeq: chunk[0]!.seq,
+            lastSeq: chunk.at(-1)!.seq,
+            packets: chunk,
+          };
+          const encoded = encodeSse(frame, cursor);
+          const queued: QueuedFrame = { kind: "packets", sse: encoded.sse, bytes: encoded.bytes, threadId: range.threadId };
+          recordReplay(queued, seq);
+          broadcast(queued);
+        }
+        cursorSeq = range.packets.at(-1)!.seq;
+        publishedSeq.set(threadId, cursorSeq);
+        if (range.packets.length < LIVE_SYNC_MAX_PACKETS_PER_FRAME) break;
+      }
+    }
+  }
+
+  function publishCommit(commit: LocalCommitNotice): void {
+    if (closed || !everConnected) return;
+    if (commit.writerId !== source.writerId) return;
+    if (options.isThreadEligible && !options.isThreadEligible(commit.threadId)) return;
+    const prior = publishedSeq.get(commit.threadId);
+    if (prior === undefined) publishedSeq.set(commit.threadId, Math.max(0, commit.firstSeq - 1));
+    dirtyThreads.add(commit.threadId);
+    if (!flushHandle) {
+      flushHandle = setImmediate(flushDirtyThreads);
+      flushHandle.unref();
+    }
+  }
+
+  function progressFrame(threads: LiveThreadProgress[]): QueuedFrame {
+    const frame: LiveSyncFrame = {
+      v: LIVE_SYNC_PROTOCOL_VERSION,
+      kind: "progress",
+      source: auth.deviceId,
+      writerId: source.writerId,
+      threads,
+    };
+    const encoded = encodeSse(frame);
+    return { kind: "progress", sse: encoded.sse, bytes: encoded.bytes };
+  }
+
+  function publishProgress(): void {
+    if (closed || clients.size === 0) return;
+    const chunks = splitProgress(source.progress());
+    for (const threads of chunks.length > 0 ? chunks : [[]]) broadcast(progressFrame(threads));
+  }
+
+  function recheckEligibility(): number {
+    let removed = 0;
+    for (const client of clients) {
+      if (!auth.isSessionEligible(client.session)) {
+        closeClient(client);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+    const url = new URL(req.url ?? "/", "https://live-sync.invalid");
+    const method = req.method ?? "GET";
+
+    if (url.pathname === LIVE_SYNC_CHALLENGE_PATH) {
+      if (method !== "POST") {
+        sendJson(res, 405, { error: "method-not-allowed" });
+        return true;
+      }
+      if (closed) {
+        sendJson(res, 503, { error: "unavailable" });
+        return true;
+      }
+      const body = await readTextBody(req, challengeMaxBytes);
+      const parsedRequest = body === null ? null : auth.parseChallengeRequest(body);
+      if (!parsedRequest) {
+        sendJson(res, 400, { error: "bad-request" });
+        return true;
+      }
+      const issued = auth.issueChallenge(parsedRequest);
+      if (!issued.ok) {
+        sendJson(res, issued.status, { error: issued.error });
+        return true;
+      }
+      sendJson(res, 200, issued.response);
+      return true;
+    }
+
+    if (url.pathname !== LIVE_SYNC_FEED_PATH) return false;
+    if (method !== "GET") {
+      sendJson(res, 405, { error: "method-not-allowed" });
+      return true;
+    }
+    if (closed) {
+      sendJson(res, 503, { error: "unavailable" });
+      return true;
+    }
+
+    const authHeader = firstHeader(req.headers[LIVE_SYNC_AUTH_HEADER]);
+    const ownerProof = firstHeader(req.headers[LIVE_SYNC_OWNER_PROOF_HEADER]);
+    const verified = await auth.verifyHandshake(authHeader, ownerProof);
+    if (!verified.ok) {
+      sendJson(res, verified.status, { error: verified.error });
+      return true;
+    }
+    recheckEligibility();
+    if (clients.size >= maxClients) {
+      sendJson(res, 503, { error: "too-many-peers" });
+      return true;
+    }
+
+    const session = verified.session;
+    if (!auth.isSessionEligible(session)) {
+      sendJson(res, 403, { error: "revoked" });
+      return true;
+    }
+
+    everConnected = true;
+    const rawHeaderCursor = firstHeader(req.headers["last-event-id"]);
+    const rawCursor = rawHeaderCursor !== undefined ? rawHeaderCursor : (url.searchParams.get("since") ?? undefined);
+    const offered = parseLiveSyncCursor(rawCursor);
+    const resumed = offered !== null && offered.streamId === streamId && offered.seq <= lastSeq && offered.seq >= replayFloor;
+
+    const hello: LiveSyncHelloFrame = {
+      v: LIVE_SYNC_PROTOCOL_VERSION,
+      kind: "hello",
+      streamId,
+      cursor: formatLiveSyncCursor(streamId, lastSeq),
+      resumed,
+      source: auth.deviceId,
+      writerId: source.writerId,
+      workspaceId: session.workspaceId,
+      now: clock.now(),
+    };
+    const [firstProgress = [], ...moreProgress] = resumed ? [] : splitProgress(source.progress());
+    if (!resumed) hello.progress = firstProgress;
+
+    req.socket.setTimeout(0);
+    req.socket.setNoDelay(true);
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-store",
+      connection: "keep-alive",
+      "x-accel-buffering": "no",
+    });
+    res.flushHeaders();
+
+    const client: FeedClient = {
+      res,
+      session,
+      draining: false,
+      queue: [],
+      queuedBytes: 0,
+      closed: false,
+      cancelHeartbeat: null,
+      previews: new Set(),
+    };
+    res.on("drain", () => flushClient(client));
+    res.on("close", () => closeClient(client));
+    res.on("error", () => closeClient(client));
+    clients.add(client);
+
+    const encodedHello = encodeSse(hello);
+    enqueue(client, { kind: "hello", sse: encodedHello.sse, bytes: encodedHello.bytes });
+    for (const threads of moreProgress) enqueue(client, progressFrame(threads));
+
+    if (resumed && offered) {
+      for (const slot of replayBuffer) {
+        if (client.closed) break;
+        if (slot.seq > offered.seq) enqueue(client, { ...slot.frame });
+      }
+    }
+    scheduleHeartbeat(client);
+    return true;
+  }
+
+  function close(): void {
+    if (closed) return;
+    closed = true;
+    if (flushHandle) {
+      clearImmediate(flushHandle);
+      flushHandle = null;
+    }
+    dirtyThreads.clear();
+    for (const client of clients) closeClient(client);
+    maskers.clear();
+    replayBuffer.length = 0;
+    replayBytes = 0;
+    auth.clear();
+  }
+
+  return {
+    handle,
+    publishDelta,
+    publishCommit,
+    clearPreview,
+    publishProgress,
+    recheckEligibility,
+    stats: () => ({
+      clients: clients.size,
+      coalescedDeltas,
+      droppedPreviews,
+      evictedSlowClients,
+      lastSeq,
+      streamId,
+    }),
+    close,
+  };
+}

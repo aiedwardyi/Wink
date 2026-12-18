@@ -31,7 +31,7 @@ import { GuestClient } from "./guest-client.ts";
 import * as invites from "./invites.ts";
 import { barRoomPerson, closeInvitesDb, createInvite, revokeGuestKeys, roomCode } from "./invites.ts";
 import { joinedRoute } from "./joined-routes.ts";
-import { addJoinedEntries, closeJoinedDb, joinedCode, joinedCursor, joinedEntries, joinedKey, joinedRoom, saveJoined } from "./joined.ts";
+import { addJoinedEntries, closeJoinedDb, joinedCode, joinedCursor, joinedEntries, joinedKey, joinedRoom, resetJoined, saveJoined } from "./joined.ts";
 import { publishTurnAnswer } from "./multiplayer.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { MyRoomBotTurns } from "./my-room-bots.ts";
@@ -65,6 +65,7 @@ let doorHeaders: IncomingHttpHeaders[] = [];
 let client: GuestClient | null = null;
 let changes: unknown[] = [];
 let ownName = "Mina";
+let loseBotReceipt = false;
 let refusePicture: (() => Promise<number>) | undefined;
 let hostAlert = vi.fn();
 let guestAlert = vi.fn();
@@ -95,9 +96,18 @@ async function app(req: IncomingMessage, res: ServerResponse) {
   if (isRelayRequest(req)) {
     doorHeaders.push(req.headers);
     if (req.url?.endsWith("/steps")) stepPosts++;
+    if (olderHost && req.url?.endsWith("/carried")) {
+      req.resume();
+      res.writeHead(404);
+      return res.end();
+    }
     if (olderHost && req.url?.includes("/stream?")) {
       const write = res.write.bind(res);
       res.write = ((data: string) => data.startsWith('data: {"kind":"steps"') || write(data)) as typeof res.write;
+    }
+    if (loseBotReceipt && req.url?.endsWith("/bot-send")) {
+      loseBotReceipt = false;
+      res.end = (() => res.destroy()) as typeof res.end;
     }
     if (refusePicture && req.url?.split("?")[0]?.endsWith("/bot-picture")) {
       const status = await refusePicture();
@@ -174,6 +184,7 @@ const close = () => {
 let skew = 0;
 
 beforeEach(() => {
+  loseBotReceipt = false;
   refusePicture = undefined;
   vi.useFakeTimers({ toFake: ["Date"], shouldAdvanceTime: true });
   vi.setSystemTime(Date.now() + (skew += 2 * 60_000));
@@ -273,10 +284,57 @@ async function joinedTeam(name = "Mina") {
 }
 
 describe("teammate and the real door", () => {
+  it("loads more than 200 teammate bots live and on a fresh join", async () => {
+    const { c, group, roomId } = await joinedTeam();
+    for (let i = 0; i < 205; i++) addTeamBot(roomId, `p${Math.floor(i / 5)}`, `Bot ${i}`, "teal", []);
+    hostNameChanged();
+    hostSays(group, "after the bots");
+    await until(() => texts(roomId).includes("after the bots"));
+    expect(c.room(roomId)?.state?.teamBots).toHaveLength(205);
+    c.stop();
+    resetJoined(roomId);
+    hostSays(group, "while away");
+    const again = teammate();
+    again.start();
+    await live(again, roomId);
+    expect(again.room(roomId)?.state?.teamBots).toHaveLength(205);
+    expect(texts(roomId)).toContain("while away");
+  });
+
   function ownerCode(roomId: string) {
     const { id, secret } = invites.ownerRoomCode(roomId, device);
     return `wkr1:${HOST}:${id}.${secret}`;
   }
+
+  it("carries only missing owner lines into the same shared task once", async () => {
+    const group = teamRoom();
+    const { roomId } = group.hosted;
+    const c = teammate();
+    expect((await c.seat(ownerCode(roomId), roomId)).ok).toBe(true);
+    await live(c, roomId);
+    const first = hostSays(group, "already here");
+    const original = store.messagesFor(group.threadId).find((row) => row.roomEntryId === first.id)!;
+    const line: Message = { id: "last-local-message", role: "user", kind: "text", at: 1, text: "one more thing", replyToId: original.id };
+    const shared = { ...original, author: undefined, roomEntryId: undefined };
+    const carry = () => c.carry(roomId, group.id, group.threadId, [shared, line]);
+    // nothing can reach a group or task the host does not have: done, so the copy goes as before
+    expect(await c.carry(roomId, "another-group", group.threadId, [line])).toBe(true);
+    expect(await c.carry(roomId, group.id, "another-task", [line])).toBe(true);
+    expect(await c.carry(roomId, group.id, group.threadId, [{ ...line, text: "x".repeat(ROOM_TEXT_MAX + 1) }])).toBe(false);
+    // an older host has no way to take the lines; it never will, so the copy goes as before
+    olderHost = true;
+    expect(await carry()).toBe(true);
+    expect((await c.send(roomId, "ordinary send")).ok).toBe(true);
+    olderHost = false;
+    expect(await carry()).toBe(true);
+    expect(await carry()).toBe(true);
+    expect(recentRoomEntries(roomId, 10).map((entry) => [entry.text, entry.replyToId])).toEqual([["already here", undefined], ["ordinary send", undefined], ["one more thing", first.id]]);
+    // a line that can never be carried does not hold back the rest, or the copy, forever
+    const attached = { ...line, id: "attached-local", replyToId: undefined, text: '<attached-file name="a.txt" />' };
+    const after = { ...line, id: "after-attached", replyToId: undefined, text: "and this" };
+    expect(await c.carry(roomId, group.id, group.threadId, [attached, after])).toBe(true);
+    expect(recentRoomEntries(roomId, 10).map((entry) => entry.text).slice(-1)).toEqual(["and this"]);
+  });
 
   it("sends a hosted sidebar pin only to the owner across edits and a new door", async () => {
     const group = teamRoom();
@@ -766,6 +824,19 @@ describe("teammate and the real door", () => {
     expect(texts(roomId)).toEqual(["welcome", "unseen", "mine"]);
   });
 
+  it("remembers a guest message accepted just before the host went offline", async () => {
+    const { c, roomId } = await joinedTeam();
+    const sent = await c.send(roomId, "on my way");
+    expect(sent.ok).toBe(true);
+    c.stop();
+    closeJoinedDb();
+    hop.up = false;
+    hop.drop();
+    const again = teammate();
+    expect(await again.send(roomId, "on my way", undefined, sent.sendId)).toEqual(sent);
+    expect(recentRoomEntries(roomId, 10).map((entry) => entry.text)).toEqual(["welcome", "on my way"]);
+  });
+
   it("fails a send while the host is offline and never sends it later", async () => {
     const { c, roomId } = await joinedTeam();
     hop.up = false;
@@ -1169,6 +1240,40 @@ describe("bots in two homes hand work to each other", () => {
     return { roomId, group, answer, log, joinedLog, turns, thread, c };
   }
 
+  it("keeps both bot answers through a restart while the host is away", async () => {
+    let count = 0;
+    const { group, roomId, c, thread } = await homes(() => "", () => ++count === 1 ? "First." : "Second.", async () => {
+      hop.up = false;
+      hop.drop();
+    });
+    const first = hostSays(group, "@스타줌 one");
+    const second = hostSays(group, "@스타줌 two");
+    await until(() => thread.length === 4 && !c.rooms()[0]?.myBots?.[0]?.working);
+    expect(c.rooms()[0]?.myBots?.[0]?.error).toBeUndefined();
+    c.stop();
+    closeJoinedDb();
+    hop.up = true;
+    loseBotReceipt = true;
+    const again = teammate();
+    again.start();
+    await live(again, roomId);
+    const { nextBotAnswer } = await import("./joined.ts");
+    await until(() => joinedEntries(roomId, 10).length === 4 && !nextBotAnswer(roomId));
+    expect(loseBotReceipt).toBe(false);
+    const answers = recentRoomEntries(roomId, 10).filter((entry) => entry.author.kind === "bot");
+    expect(answers.map((entry) => [entry.replyToId, entry.text])).toEqual([[first.id, "First."], [second.id, "Second."]]);
+  });
+
+  it("continues a long teammate answer under the same question", async () => {
+    const text = "a".repeat(ROOM_TEXT_MAX - 1) + "🌙done";
+    const { group, roomId, c } = await homes(() => "", () => text);
+    const ask = hostSays(group, "@스타줌 details");
+    await until(() => recentRoomEntries(roomId, 5).length === 3 && !c.rooms()[0]?.myBots?.[0]?.working);
+    const answers = recentRoomEntries(roomId, 5).slice(1);
+    expect(answers.map((entry) => entry.replyToId)).toEqual([ask.id, ask.id]);
+    expect(answers.map((entry) => entry.text).join("") === text).toBe(true);
+  });
+
   it("shows both PCs which bots are working and who has the room open", async () => {
     let finish!: () => void;
     const held = new Promise<void>((resolve) => (finish = resolve));
@@ -1213,6 +1318,14 @@ describe("bots in two homes hand work to each other", () => {
     await until(() => joinedEntries(home.roomId, 100).some((entry) => entry.askEnd === "failed"));
     expect(joinedEntries(home.roomId, 100).at(-1)).toMatchObject({ text: "Rando couldn't finish this.", askEnd: "failed" });
     expect(joinedEntries(home.roomId, 100).at(-1)).not.toHaveProperty("askWhy");
+    home.c.stop();
+  });
+
+  it("tells a teammate's PC which requests a host bot's answer took along, as a field on its line", async () => {
+    const home = await homes(() => "Booked.", () => "Done.");
+    const { entry } = hostedSend(home.group, { kind: "person", id: roomPeople(home.roomId)[0]!.id }, "@Rando book Mapo");
+    await until(() => joinedEntries(home.roomId, 100).some((line) => line.text === "Booked."));
+    expect(joinedEntries(home.roomId, 100).at(-1)).toMatchObject({ text: "Booked.", requestIds: [entry.id] });
     home.c.stop();
   });
 
@@ -1387,7 +1500,7 @@ describe("bots in two homes hand work to each other", () => {
       "스타줌: Done: Sat 7:30 at Mapo. @Edward @JJ",
     ]);
     expect(joinedLog()).toEqual(log());
-    expect(prompts[0]).toContain('"Rando" ("Edward"\'s bot) asked you: @\u200B스타줌 Edward is free Sat after 6');
+    expect(prompts[0]).toContain('"Rando" ("Edward"\'s bot) asked you: "@\u200B스타줌 Edward is free Sat after 6');
   });
 
   it("answers the host's @ on the teammate's PC, and runs a teammate's two asks in a row", async () => {

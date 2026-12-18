@@ -281,7 +281,7 @@ const ActivityItem = memo(function ActivityItem({ selected, time, onPick, ...job
   const exceptional = ["failed", "cancelled", "waiting", "unreachable"].includes(job.state);
   return (
     <li>
-      <button type="button" data-activity-row={job.id} data-target={target} aria-current={selected || undefined}
+      <button type="button" data-activity-row={job.id} data-job-state={job.state} data-target={target} aria-current={selected || undefined}
         aria-disabled={!target || undefined} aria-label={[`${job.bot} ${words}`, extra, when].filter(Boolean).join(", ")} title={`${job.bot} ${words}\n${extra}`}
         className={cn("flex w-full items-center gap-3 px-4 py-2.5 text-left", target && "hover:bg-raised/50")}
         onClick={() => target && onPick(job, target)}>

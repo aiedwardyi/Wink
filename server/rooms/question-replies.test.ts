@@ -168,7 +168,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         },
         cfg: {}, RoomTurnDeadline, roomTurnTimeoutMessage, roomTurnTimeoutMinutes: () => 1,
         roomStallCompletions: new RoomTurnStallRegistry(), watchdog: { watch: noop, settle: noop },
-        ownTurnReply, staleTurnEvent: () => false, authority: undefined, chainAsk: undefined, workers: { delivered: noop }, lane: false, hop: 0,
+        ownTurnReply, staleTurnEvent: () => false, authority: undefined, chainAsk: undefined, requestId: undefined, workers: { delivered: noop }, lane: false, hop: 0,
         rootId: null, rootForStart: noop, verifyDoc: { fixTurn: noop }, text: line.text, typed: true,
         accountNotices: { forTurn: () => ({ commit: noop }) }, usageStats: { capturing: () => false },
         dispatchAdapterTurn: (_id: string, send: () => Promise<unknown>) => Promise.resolve().then(send),
@@ -179,7 +179,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         topics: "", voteInstruction: "Vote", detailedRepliesEnabled: () => true, roomSystem: "", isUnattended: () => false,
         integrations: {}, memberTurnSelection: noop, bindInterruptedTurn: noop, askPrs: { closing: noop },
         closes: { ids: [] }, roomMail: [], markMailRead: noop, roomContext: "", stampShownAsks: noop,
-        releaseStarting: noop, liveTurnIdByThread: new Map(),
+        releaseStarting: noop, liveTurnIdByThread: new Map(), roomPauseNotice: () => "",
       });
     });
     await Promise.race([ready.promise, done]);

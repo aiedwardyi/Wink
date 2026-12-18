@@ -5,7 +5,7 @@ import { isOpenRequest } from "../../shared/open-question";
 import { typedText } from "../../shared/room-routing";
 import { busyRetryLabel } from "./activity-runs";
 import { detectChatOptions } from "./chat-options";
-import { composeMessage, pasteAttachment, pasteImageAttachment, type Attachment } from "./composer-attachments";
+import { composeMessage, pasteImageAttachment, type Attachment } from "./composer-attachments";
 import { showToolCallsEnabled } from "./feature-flags";
 import { t as translate, useI18n } from "./i18n";
 import { liveActivityLabel } from "./live-activity";
@@ -17,12 +17,6 @@ import { isShownMessage } from "./shown-message";
 import { useSkin } from "./skins";
 import { useThreadTurn } from "./thread-stream";
 import { liveReply, sameLiveReply, turnPhase, turnStageLabel } from "./turn-stage";
-
-/** The window's own words travel as a paste: shown as plain lines, never read as what the user typed. */
-function spotWords({ title, text }: { title: string; text: string }) {
-  const window = translate("pointAsk.window", { title });
-  return pasteAttachment(text ? window + "\n" + translate("pointAsk.spot", { text }) : window);
-}
 
 type Conversation = { session: string; botId: string; threadId: string; questions: PointRow[] };
 type Chats = Pick<AppState, "bots" | "connected" | "config" | "acceptedSends">;
@@ -125,7 +119,6 @@ export function PointAsk({ bot, state, dispatch }: { bot?: Bot; state: Chats; di
       if (!available() || (spot && !images?.length)) return failed();
       try {
         const attachments: Attachment[] = [];
-        if (spot) attachments.push(spotWords(spot));
         for (const image of images ?? []) {
           const attachment = await pasteImageAttachment(new File([new Uint8Array(image)], "screen.png", { type: "image/png" }));
           if (!attachment || !available()) return failed();

@@ -34,11 +34,23 @@ const fragmentSchema = versionSchema.extend({
     hash: z.string().regex(/^[a-f0-9]{64}$/), data: z.string().regex(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/),
   }).strict(),
 });
+const packetSchema = z.union([versionSchema, fragmentSchema]);
 const headSchema = z.object({
   v: z.literal(2), threadId: threadIdSchema, writerId: idSchema, generation: integer.positive(),
   sealedThrough: integer, firstSeq: integer.positive(), lastSeq: integer, seen: seenSchema,
-  versions: z.array(z.union([versionSchema, fragmentSchema])),
+  versions: z.array(packetSchema),
 }).strict();
+
+export interface RawSyncPacket {
+  seq: number;
+  hash: string;
+  bytes: string;
+}
+
+export interface LivePacketIngestResult extends SyncApplyResult {
+  staged: number;
+  duplicates: number;
+}
 
 export const syncOptionsSchema = z.object({ folder: z.string().min(1), dataDir: z.string().min(1), deviceId: idSchema, headBytes: integer.optional(), staged: z.boolean().optional() });
 
@@ -311,18 +323,25 @@ export function createSyncEngine(input: SyncOptions) {
     return { ...version, value: redactToolMessage(version.value as Message) };
   }
 
+  function validatePacket(packet: SyncPacket, writer: string): void {
+    if ((packet.seen[writer] ?? 0) >= packet.seq) throw new Error("Invalid version sequence");
+    if (packet.kind === "fragment") {
+      const part = packet.value;
+      if (part.index >= part.count || packet.seq !== part.firstSeq + part.index || !part.data
+        || (packet.seen[writer] ?? 0) >= part.firstSeq) throw new Error("Invalid fragment range");
+      return;
+    }
+    validateVersion(packet);
+  }
+
   function validateHead(bytes: Buffer, scope: SyncScope, writer: string): SyncHead {
     if (bytes.length > headBytes) throw new Error("Oversized sync file");
     const head: SyncHead = headSchema.parse(JSON.parse(bytes.toString("utf8")));
     if (head.threadId !== scope.threadId || head.writerId !== writer || head.firstSeq !== head.sealedThrough + 1
       || head.lastSeq !== head.firstSeq + head.versions.length - 1) throw new Error("Invalid sync range");
     for (const [index, version] of head.versions.entries()) {
-      if (version.seq !== head.firstSeq + index || (version.seen[writer] ?? 0) >= version.seq) throw new Error("Invalid version sequence");
-      if (version.kind === "fragment") {
-        const part = version.value;
-        if (part.index >= part.count || version.seq !== part.firstSeq + part.index || !part.data
-          || (version.seen[writer] ?? 0) >= part.firstSeq) throw new Error("Invalid fragment range");
-      } else validateVersion(version);
+      if (version.seq !== head.firstSeq + index) throw new Error("Invalid version sequence");
+      validatePacket(version, writer);
     }
     return head;
   }
@@ -661,6 +680,44 @@ export function createSyncEngine(input: SyncOptions) {
     }
   }
 
+  function storeValidatedPackets(
+    scope: SyncScope,
+    writer: string,
+    entries: ReadonlyArray<{ packet: SyncPacket; quarantineBytes: Buffer }>,
+    result: SyncApplyResult,
+    afterInsert?: () => void,
+  ): { ok: true; staged: number; duplicates: number } | { ok: false } {
+    const prepared = entries.map(({ packet, quarantineBytes }) => ({
+      packet,
+      quarantineBytes,
+      wireHash: hash(JSON.stringify(packet)),
+    }));
+    let conflicted = false;
+    let staged = 0;
+    let duplicates = 0;
+    withMessageTransaction(() => {
+      for (const { packet, quarantineBytes, wireHash } of prepared) {
+        const known = get(hashSchema, "SELECT hash FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq = ?", scope.threadId, writer, packet.seq);
+        if (known && known.hash !== wireHash) {
+          result.quarantined += quarantine(scope.threadId, writer, quarantineBytes, `Conflicting bytes for sequence ${packet.seq}`);
+          result.rejected++;
+          conflicted = true;
+          return;
+        }
+      }
+      for (const { packet, wireHash } of prepared) {
+        // Preserve peer byte fingerprints while storing scrubbed row content.
+        const json = JSON.stringify(packet.kind === "fragment" ? packet : previewVersion(packet));
+        const inserted = Number(sql("INSERT OR IGNORE INTO sync_v2_packets(thread, writer, seq, json, hash) VALUES (?, ?, ?, ?, ?)")
+          .run(scope.threadId, writer, packet.seq, json, wireHash).changes);
+        if (inserted > 0) staged++;
+        else duplicates++;
+      }
+      afterInsert?.();
+    });
+    return conflicted ? { ok: false } : { ok: true, staged, duplicates };
+  }
+
   function ingest(scope: SyncScope, writer: string, head: SyncHead, bytes: Buffer, segment: boolean, result: SyncApplyResult): boolean {
     const prior = get(peerHeadSchema.optional(), "SELECT generation, cut, last_seq, hash FROM sync_v2_heads WHERE thread = ? AND writer = ?", scope.threadId, writer);
     if (!segment && prior) {
@@ -672,26 +729,84 @@ export function createSyncEngine(input: SyncOptions) {
       }
       if (head.generation === prior.generation) return true;
     }
-    for (const packet of head.versions) {
-      const known = get(hashSchema, "SELECT hash FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq = ?", scope.threadId, writer, packet.seq);
-      if (known && known.hash !== hash(JSON.stringify(packet))) {
-        result.quarantined += quarantine(scope.threadId, writer, bytes, `Conflicting bytes for sequence ${packet.seq}`);
-        result.rejected++;
-        return false;
-      }
+    const saved = storeValidatedPackets(
+      scope,
+      writer,
+      head.versions.map((packet) => ({ packet, quarantineBytes: bytes })),
+      result,
+      segment ? undefined : () => {
+        sql("INSERT INTO sync_v2_heads VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(thread, writer) DO UPDATE SET generation = excluded.generation, cut = excluded.cut, last_seq = excluded.last_seq, hash = excluded.hash")
+          .run(scope.threadId, writer, head.generation, head.sealedThrough, head.lastSeq, hash(bytes));
+      },
+    );
+    return saved.ok;
+  }
+
+  /** Reads this PC's own committed packet range without forwarding peer imports. */
+  function localPackets(threadId: string, afterSeq = 0, limit = 128): RawSyncPacket[] {
+    threadIdSchema.parse(threadId);
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 128) throw new Error("Invalid packet range");
+    return all(
+      z.object({ seq: integer.positive(), json: z.string(), hash: z.string().regex(/^[a-f0-9]{64}$/) }),
+      "SELECT seq, json, hash FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq > ? ORDER BY seq LIMIT ?",
+      threadId, writerId, afterSeq, limit,
+    ).map((row) => ({ seq: row.seq, hash: row.hash, bytes: Buffer.from(row.json, "utf8").toString("base64") }));
+  }
+
+  /** Validates and stages a peer packet range directly without touching mirror files, heads, or holds. */
+  function ingestLivePackets(scope: SyncScope, writer: string, packets: readonly RawSyncPacket[]): LivePacketIngestResult {
+    const result: LivePacketIngestResult = { ...emptyResult(), staged: 0, duplicates: 0 };
+    const before = totalChanges();
+    if (!idSchema.safeParse(scope.botSyncId).success || !threadIdSchema.safeParse(scope.threadId).success || !idSchema.safeParse(writer).success) {
+      result.rejected += Math.max(1, packets.length);
+      return result;
     }
-    withMessageTransaction(() => {
-      for (const packet of head.versions) {
-        // Preserve peer byte fingerprints while storing scrubbed row content.
-        const wire = JSON.stringify(packet);
-        const json = JSON.stringify(packet.kind === "fragment" ? packet : previewVersion(packet));
-        sql("INSERT OR IGNORE INTO sync_v2_packets(thread, writer, seq, json, hash) VALUES (?, ?, ?, ?, ?)")
-          .run(scope.threadId, writer, packet.seq, json, hash(wire));
+    if (writer === writerId || packets.length === 0 || packets.length > 128) {
+      result.rejected += Math.max(1, packets.length);
+      return result;
+    }
+    const knownBot = get(botSchema, "SELECT bot FROM sync_v2_threads WHERE thread = ?", scope.threadId)?.bot;
+    if (knownBot && knownBot !== scope.botSyncId) {
+      result.rejected += packets.length;
+      return result;
+    }
+    const firstSeq = packets[0]!.seq;
+    if (!integer.positive().safeParse(firstSeq).success) {
+      result.rejected += packets.length;
+      return result;
+    }
+    const maxEncoded = Math.ceil(headBytes / 3) * 4;
+    const decoded: Array<{ packet: SyncPacket; quarantineBytes: Buffer }> = [];
+    let totalBytes = 0;
+    try {
+      for (const [index, entry] of packets.entries()) {
+        if (entry.seq !== firstSeq + index || !/^[a-f0-9]{64}$/.test(entry.hash)) throw new Error("Invalid live packet header");
+        if (!entry.bytes || entry.bytes.length > maxEncoded) throw new Error("Oversized live packet");
+        const raw = Buffer.from(entry.bytes, "base64");
+        if (raw.length === 0 || raw.length > headBytes || raw.toString("base64") !== entry.bytes) throw new Error("Invalid live packet encoding");
+        totalBytes += raw.length;
+        if (packets.length > 1 && totalBytes > headBytes) throw new Error("Oversized live packet batch");
+        if (hash(raw) !== entry.hash) throw new Error("Live packet hash mismatch");
+        const packet: SyncPacket = packetSchema.parse(JSON.parse(raw.toString("utf8")));
+        if (packet.seq !== entry.seq) throw new Error("Live packet sequence mismatch");
+        validatePacket(packet, writer);
+        decoded.push({ packet, quarantineBytes: raw });
       }
-      if (!segment) sql("INSERT INTO sync_v2_heads VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(thread, writer) DO UPDATE SET generation = excluded.generation, cut = excluded.cut, last_seq = excluded.last_seq, hash = excluded.hash")
-        .run(scope.threadId, writer, head.generation, head.sealedThrough, head.lastSeq, hash(bytes));
-    });
-    return true;
+    } catch {
+      result.rejected += packets.length;
+      return result;
+    }
+    scopeDir(scope);
+    const saved = storeValidatedPackets(scope, writer, decoded, result);
+    if (!saved.ok) {
+      result.sqlRowsTouched = totalChanges() - before;
+      return result;
+    }
+    result.staged = saved.staged;
+    result.duplicates = saved.duplicates;
+    if (!options.staged) drain(scope, result);
+    result.sqlRowsTouched = totalChanges() - before;
+    return result;
   }
 
   const stored = (scope: SyncScope, writer: string, versions: SyncPacket[]) => versions.every((packet) =>
@@ -918,5 +1033,5 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   const recover = (scope: SyncScope, mutations: SyncRecovery[], crash?: string) => commit(scope, mutations, crash, undefined, true);
-  return { commit, recover, flush, pull, state, deletion, seen, variants, automatic, changes, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
+  return { writerId, commit, recover, flush, pull, localPackets, ingestLivePackets, state, deletion, seen, variants, automatic, changes, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
 }

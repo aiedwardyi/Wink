@@ -27,6 +27,25 @@ export interface OpenedChat {
 
 const NONE: NeedsYou = { question: null, questions: [], request: false };
 const cache = new WeakMap<readonly Message[], { head?: string; more: boolean; result: NeedsYou }>();
+const requests = new WeakMap<readonly Message[], readonly Message[]>();
+
+/** Only People and Workers need every request. Other readers stop at the first. */
+export function openRequests(messages: readonly Message[]): readonly Message[] {
+  const known = requests.get(messages);
+  if (known) return known;
+  const open = messages.filter(isOpenRequest);
+  requests.set(messages, open);
+  return open;
+}
+
+/** Carry a pane's request list across a single append or replacement. Snapshots and paging get a fresh lookup. */
+export function updateOpenRequests(before: readonly Message[], after: readonly Message[], changed: Message) {
+  const known = requests.get(before);
+  if (!known) return;
+  const next = known.filter(request => request.id !== changed.id);
+  if (isOpenRequest(changed)) next.push(changed);
+  requests.set(after, next);
+}
 
 /** What in this chat is waiting on the person, memoized per message array. */
 export function needsYou({ messages, pageHead, hasMore = false }: OpenedChat): NeedsYou {
@@ -37,7 +56,8 @@ export function needsYou({ messages, pageHead, hasMore = false }: OpenedChat): N
   const rows = head > 0 ? messages.slice(head) : messages;
   const questions = [...askStates(rows, rows.length, undefined, head > 0 || hasMore)].flatMap(([card, status]) => (status.state === "waiting" ? [card] : []));
   const question = questions.at(-1) ?? null;
-  const request = messages.some(isOpenRequest);
+  const indexed = requests.get(messages);
+  const request = indexed ? indexed.length > 0 : messages.some(isOpenRequest);
   const result = question || request ? { question, questions, request } : NONE;
   cache.set(messages, { head: pageHead, more: hasMore, result });
   return result;

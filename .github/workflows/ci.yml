@@ -69,39 +69,38 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24
-          cache: pnpm
-      - name: Read Electron version
-        id: electron
+      - name: Enable pinned pnpm
+        id: pnpm
         run: |
-          $lock = Get-Content pnpm-lock.yaml -Raw
-          $version = [regex]::Match($lock, '(?m)^      electron:\r?\n        specifier: .+\r?\n        version: ([^\r\n]+)').Groups[1].Value
-          if (-not $version) { throw 'Electron version missing from lockfile' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Cache Electron downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ steps.electron.outputs.version }}-v1
-      - run: pnpm install --frozen-lockfile
-      # an empty list would run the whole suite, so a failed split stops here
-      - run: |
-          $files = node scripts/vitest-shards.mjs ${{ matrix.shard }} ${{ strategy.job-total }}
+          corepack enable pnpm
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          node --require=./scripts/node-test-windows.cjs node_modules/vitest/vitest.mjs run $files --reporter=default --reporter=json --outputFile.json=vitest-${{ matrix.shard }}.json
+          $store = pnpm store path --silent
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "store=$store" >> $env:GITHUB_OUTPUT
+      # Share setup-node's Windows x64 cache with the other jobs.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm install --frozen-lockfile
+      - name: Run the shard
+        run: |
+          # Windows PowerShell hooks need the inbox cmdlets before the runner's third-party modules.
+          $env:PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules;$env:PSModulePath"
+          $files = node scripts/vitest-shards.mjs ${{ matrix.shard }} ${{ strategy.job-total }} --ci
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --require=./scripts/node-test-windows.cjs node_modules/vitest/vitest.mjs run $files --reporter=default --reporter=json
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ always() }}
         with:
           name: vitest-${{ matrix.shard }}
-          path: vitest-${{ matrix.shard }}.json
+          path: vitest-${{ matrix.shard }}-*.json
           overwrite: true
           if-no-files-found: error
           retention-days: 7
@@ -181,9 +180,13 @@ jobs:
           EOF
 
   node-tests:
-    name: node tests (Windows)
+    name: node tests (Windows, ${{ matrix.group }})
     runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [cleanup, sessions, terminal]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: pnpm/action-setup@ff378ebe6b225b0680b81c1ad4498ae0d1d3a5e3 # v6.0.10
@@ -191,29 +194,22 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - name: Read Electron version
-        id: electron
-        run: |
-          $lock = Get-Content pnpm-lock.yaml -Raw
-          $version = [regex]::Match($lock, '(?m)^      electron:\r?\n        specifier: .+\r?\n        version: ([^\r\n]+)').Groups[1].Value
-          if (-not $version) { throw 'Electron version missing from lockfile' }
-          "version=$version" >> $env:GITHUB_OUTPUT
-      - name: Cache Electron downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/AppData/Local/electron/Cache
-            ~/AppData/Local/electron-builder/Cache
-          key: ${{ runner.os }}-${{ runner.arch }}-electron-${{ steps.electron.outputs.version }}-v1
       - run: pnpm install --frozen-lockfile
-      - run: pnpm test:updater
-      - run: pnpm test:desktop-viewer
-      - run: pnpm test:package-link
-      - run: pnpm test:open-file
-      - run: pnpm test:server-boot-probe
-      - run: pnpm test:packaged-server
-      - run: pnpm test:terminal
-      - run: pnpm test:model-watch
+      - name: Run desktop and server tests
+        if: matrix.group == 'sessions'
+        run: |
+          pnpm test:updater &&
+          pnpm test:desktop-viewer &&
+          pnpm test:package-link &&
+          pnpm test:open-file &&
+          pnpm test:server-boot-probe &&
+          pnpm test:packaged-server &&
+          pnpm test:model-watch
+      - name: Run terminal tests
+        run: |
+          $files = node scripts/terminal-tests.mjs ${{ matrix.group }}
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test --require=./scripts/node-test-windows.cjs $files
 
   test:
     name: typecheck + test (Windows)

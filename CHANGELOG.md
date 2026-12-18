@@ -2,6 +2,28 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.346] - 2026-12-18
+
+### Added
+- Update an outdated AI app from Connections with one click, once it is idle.
+
+### Changed
+- Timed jobs, wakes and webhooks go on with your next sign-in when a plan is used up, instead of failing.
+- A message that waits to be sent now sits above the bot's working row, with Sends next under it.
+- The line that says a chat goes on with another sign-in is a small centered pill.
+- Pausing a bot in its private chat or a group carries over to the other one.
+- Alt + right click sends only what you typed and the picture.
+- The Workers list shows clearly when a helper is starting, working, waiting or done.
+
+### Fixed
+- Notes between PCs stay the same when one PC edits a note and another deletes it, also with an older Wink.
+- A group copy left on a PC that can never reach the host goes away.
+- Group messages and bot answers are kept until the group receives them, and reconnect within a minute after the network returns.
+- Group helpers keep their PC access after a picture hand-off, and their status is right when they start slowly.
+- Group helper jobs that never start leave the list an hour after their last contact.
+- A chat keeps working when its task record cannot be read.
+- Grok ends quiet turns, reads helper reports while it works, and Gemini keeps its reply after a helper wakes it.
+
 ## [1.0.345] - 2026-12-18
 
 ### Added

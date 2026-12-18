@@ -241,6 +241,7 @@ export interface Group {
   waitingBotIds?: string[];
   replying?: { id: string; since: number; slot: string }[];
   replyDrafts?: Message[];
+  helpers?: import("../../shared/helper-job").HelperStatus[];
   /** A team room's live bot handoff: bot lines since a person spoke. */
   botChain?: number;
   workerPermissions?: Message[];

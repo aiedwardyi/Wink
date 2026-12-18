@@ -1,6 +1,5 @@
 import { MESSAGE_PAGE, type Group, type Message } from "@/state/store";
-import { isOpenRequest } from "../../shared/open-question";
-import { needsYou } from "./open-question";
+import { needsYou, openRequests } from "./open-question";
 import { request } from "./api-request";
 import { hostJobLines, joinedJobLines, type GroupJobsInput, type JobPage } from "./group-jobs";
 import { fetchOlderPage } from "./message-pages";
@@ -20,7 +19,8 @@ export function hostActivity(threadId: string, messages: readonly Message[], hos
 
 export function localActivity(group: Group, room: Omit<GroupJobsInput, "lines">, label: string): GroupJobsInput {
   const page = hostActivity(group.threadId, group.messages, room.host, group.hasMore);
-  const questions = [...needsYou(group).questions, ...group.messages.filter(isOpenRequest)];
+  const open = needsYou(group);
+  const questions = [...open.questions, ...(open.request ? openRequests(group.messages) : [])];
   const pending = new Map(questions.flatMap(row => row.from ? [[row.from.botId, row] as const] : []));
   const { busyBotId, taskState } = group;
   const turn = !group.replying?.length && busyBotId && group.messages.findLast(row => row.from?.botId === busyBotId && row.turnLineId);

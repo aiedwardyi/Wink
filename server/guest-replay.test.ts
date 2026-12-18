@@ -236,6 +236,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       taskPacketForWrite: (id: string) => packets.get(id) ?? null, persistTaskPacket: (packet: Parameters<typeof recordTaskCompletion>[0]) => (packets.set(threadId, packet), packet),
       isRecoveringPacket, recordTaskInstruction, seedTaskResumePacket, lastUserInstruction, unsettledRequest, isStatusTurn, taskRecordBlock: turns.taskRecordBlock,
       closeMergedAsks: () => ({ shown: (packet: unknown) => packet }), roomTaskThreads: () => new Set([threadId]), unstampedAsGuest,
+      lane: true, noteOwnerPrivateMessage: () => {},
     });
     const activeMessages = rec.messagesBeforeSummary;
     const prepared = await context.prepareModelContext({ messages: activeMessages, contextWindow: 200_000, taskRecordText: rec.durableTaskRecordText, excludeIds: skipTranscript, userName: "Peter", referenceMessages: rec.taskRows(store.messagesFor(threadId)) });
@@ -249,7 +250,8 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       text: prompt, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
       compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
-      clearUnattended: () => {}, resumePaneWakes: () => {},
+      clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
+      crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
       rewound: false, recovering: rec.recovering, unsettled: rec.unsettled, recoveryLatestUserText: rec.recoveryLatestUserText,
       continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,

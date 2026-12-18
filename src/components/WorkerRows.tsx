@@ -15,8 +15,9 @@ import { shownModelSelection, type Bot as DirectoryBot, type Message } from "@/s
 import type { PaneNote } from "../../shared/pane-note";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import { sameModelSelection } from "../../shared/model-selection";
-import { roomBotPc, roomBotReachable, type GroupJobsInput, type GroupJobsSource, type JobBot } from "@/lib/group-jobs";
+import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot } from "@/lib/group-jobs";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
+import { finishedWorker } from "@/lib/worker-state";
 import { openWorkerCount } from "@/lib/worker-status";
 import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { compactSidebarModelLabel } from "./BotModelLine";
@@ -31,6 +32,10 @@ import { shortcutLabel } from "@/lib/shortcuts";
 
 // `ink` is the number on a count badge filled with `dot`. "" only where a .bg-x rule in styles.css already sets the color (it beats a text-x utility): bg-accent and bg-danger.
 export const WORKER_STATUS = {
+  starting: { key: "workers.starting", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
+  unknown: { key: "workers.unknown", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
+  helpers: { key: "workers.helpers", text: "text-warning", dot: "bg-warning", ink: "text-app" },
+  blocked: { key: "workers.blocked", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   working: { key: "workers.working", text: "text-accent", dot: "bg-accent", ink: "" },
   waiting: { key: "workers.waiting", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   failed: { key: "workers.failed", text: "text-danger", dot: "bg-danger", ink: "" },
@@ -67,8 +72,8 @@ function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   return (
     <span aria-hidden data-worker-mark className="flex size-3 shrink-0 items-center justify-center">
       {state === "working" ? <span className={cn("size-2 rounded-full", WORKER_STATUS.working.dot)} />
-        : state === "ended" ? <span className="size-2 rounded-full border border-current" />
-        : state === "waiting" ? <span className="flex gap-0.5"><span className="h-2.5 w-0.5 bg-current" /><span className="h-2.5 w-0.5 bg-current" /></span>
+        : state === "ended" || state === "unknown" || state === "starting" ? <span className="size-2 rounded-full border border-current" />
+        : state === "waiting" || state === "helpers" || state === "blocked" ? <span className="flex gap-0.5"><span className="h-2.5 w-0.5 bg-current" /><span className="h-2.5 w-0.5 bg-current" /></span>
         : state === "failed" ? <AlertTriangle size={12} />
         : <Check size={12} />}
     </span>
@@ -139,7 +144,7 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
   const [localOpen, setLocalOpen] = useState(false);
   const open = expanded ?? localOpen;
   const jump = live && run.sessionId && onOpenTerminalPane ? run.sessionId : null;
-  const finished = state === "done" || state === "failed" || state === "ended";
+  const finished = finishedWorker(state) || state === "ended";
   const where = finished ? "chat.launchRanIn" : live ? "chat.launchRunningIn" : "chat.launchFolder";
   return (
     <div data-worker-run={run.id} className="flex w-full flex-col">
@@ -327,16 +332,22 @@ function WorkerList({ title, runs, livePanes, onClose, onOpenTerminalPane, onOpe
 type WorkerFace = { bot: BotAvatarProps["bot"] } | { picture: string; retry?: unknown };
 
 /** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs. */
-export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined; rosterIdentity?: PeopleRosterIdentity };
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; helpers?: readonly GroupJob[]; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined; rosterIdentity?: PeopleRosterIdentity };
 
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
-export const workerCounts = (listed: readonly ShownRun[]) => ({
-  working: listed.filter((shown) => shown.state === "working").length,
-  waiting: listed.filter((shown) => shown.state === "waiting").length,
-  failed: listed.filter((shown) => shown.state === "failed").length,
-  done: listed.filter((shown) => shown.state === "done").length,
-});
+export function workerStripLabel(listed: readonly ShownRun[], t: Translate) {
+  const counts = new Map<WorkerShownState, number>();
+  for (const { state } of listed) counts.set(state, (counts.get(state) ?? 0) + 1);
+  if (counts.has("starting") || counts.has("helpers") || counts.has("blocked") || counts.has("unknown")) {
+    const summary = [...counts].map(([state, count]) => t("workers.stateCount", { count, state: t(WORKER_STATUS[state].key) })).join(", ");
+    return t("workers.stateSummary", { summary });
+  }
+  return t("workers.stripAria", {
+    working: counts.get("working") ?? 0, waiting: counts.get("waiting") ?? 0,
+    failed: counts.get("failed") ?? 0, done: counts.get("done") ?? 0,
+  });
+}
 
 type SharedWorkerSource = WorkerSource & { rosterVersion: symbol };
 
@@ -348,7 +359,7 @@ const emitSources = () => { for (const listener of sourceListeners) listener(); 
 /** The pane renders in App, away from the chat that owns the runs and terminal callbacks, so the chat shares them by thread. */
 export function useShareWorkers(threadId: string, source: WorkerSource | undefined) {
   const on = source !== undefined;
-  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, readRoster, rosterIdentity } = source ?? {};
+  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster, rosterIdentity } = source ?? {};
   const hasRoster = Boolean(readRoster);
   const latestRoster = useRef({ threadId, readRoster, rosterIdentity });
   const [rosterVersion, setRosterVersion] = useState(() => Symbol());
@@ -362,7 +373,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
     const readSharedRoster = () => {
       if (latestRoster.current.threadId === threadId) return latestRoster.current.readRoster?.();
     };
-    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, readRoster: hasRoster ? readSharedRoster : undefined, rosterVersion };
+    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster: hasRoster ? readSharedRoster : undefined, rosterVersion };
     sources.set(threadId, shared);
     emitSources();
     return () => {
@@ -370,7 +381,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
       sources.delete(threadId);
       emitSources();
     };
-  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, face, hasRoster, rosterVersion]);
+  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, hasRoster, rosterVersion]);
 }
 
 export function useSharedWorkers(threadId: string | undefined): SharedWorkerSource | undefined {
@@ -397,6 +408,7 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
   }, [onClose, phone]);
   const listed = source ? listedFor(source) : [];
   const count = openWorkerCount(listed, source?.livePanes);
+  const helpers = source?.helpers ?? [];
   return (
     <div data-worker-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined} data-kept={kept}>
       <div className="verify-watch-bar show-frame-bar">
@@ -406,9 +418,10 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
           {count > 0 && <p>{t(count === 1 ? "workers.countOne" : "workers.countMany", { count })}</p>}
         </div>
       </div>
+      {helpers.length > 0 && <HelperJobEntries jobs={helpers} />}
       {listed.length > 0
         ? <WorkerEntries inset nickFirst pane runs={listed} livePanes={source?.livePanes ?? null} onOpenTerminalPane={source?.onOpenTerminalPane} onClose={onClose} />
-        : source && (
+        : source && !helpers.length && (
           <div className="show-workers-empty">
             <p><span aria-hidden><Bot size={14} /></span>{t("terminal.workersEmpty", { name: source.name })}</p>
             <i aria-hidden /><i aria-hidden /><i aria-hidden />
@@ -423,12 +436,12 @@ export interface PeopleRosterPerson { id: string; name: string; role?: string; h
 export interface PeopleRosterBot {
   id: string; name: string; avatar: PeopleRosterAvatar;
   modelText?: string | null; modelAccent?: string;
-  busy: boolean; unreachablePc?: string; isLead: boolean;
+  status: "working" | "waiting" | "queued" | "idle"; unreachablePc?: string; isLead: boolean;
 }
 export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleRosterPerson[]; bots: PeopleRosterBot[] }
 
 type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "modelSelection" | "pendingModelSelection" | "hidden">;
-type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live">;
+type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live" | "needs" | "queued">;
 
 type RosterInputs = {
   name: string; face?: WorkerFace; leadId?: string;
@@ -438,6 +451,7 @@ type RosterInputs = {
 };
 
 export type PeopleRosterIdentity = RosterInputs & {
+  activeIds?: readonly string[]; waitingIds?: readonly string[]; queuedIds?: readonly string[];
   members?: RosterRoom["bots"]; teamBots?: RosterRoom["bots"]; people?: RosterRoom["people"];
   host?: string; meId?: string; meHost?: boolean; live?: boolean; online?: RosterRoom["online"]; localBots?: readonly { id: string }[];
 };
@@ -448,7 +462,17 @@ function sameRows<T>(a: readonly T[] | undefined, b: readonly T[] | undefined, s
   return a.length === b.length && a.every((row, index) => same(row, b[index]!));
 }
 
-const sameOnline = (a: RosterRoom["online"], b: RosterRoom["online"]) => a === b || Boolean(a && b && a.length === b.length && a.every((id, i) => id === b[i] || b.includes(id)));
+function sameOnline(a: RosterRoom["online"], b: RosterRoom["online"]): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.length === b.length && a.every((id, i) => id === b[i])) return true;
+  // Presence and status depend on membership, regardless of order or repeated IDs.
+  const left = new Set(a);
+  const right = new Set(b);
+  if (left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
+}
 
 const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name === b.name && a.owner === b.owner && a.color === b.color && a.mascotStyle === b.mascotStyle && a.portrait === b.portrait && Boolean(a.hidden) === Boolean(b.hidden));
 
@@ -463,6 +487,7 @@ function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): b
 function sameRosterIdentity(a: PeopleRosterIdentity | undefined, b: PeopleRosterIdentity | undefined): boolean {
   if (a === b) return true;
   if (!a || !b || a.name !== b.name || a.face !== b.face || a.leadId !== b.leadId || a.host !== b.host || a.meId !== b.meId || a.meHost !== b.meHost || a.t !== b.t) return false;
+  if (!sameOnline(a.activeIds, b.activeIds) || !sameOnline(a.waitingIds, b.waitingIds) || !sameOnline(a.queuedIds, b.queuedIds)) return false;
   if (a.live !== b.live || !sameOnline(a.online, b.online) || !sameRows(a.localBots, b.localBots, (left, right) => left.id === right.id)) return false;
   if (!sameRows(a.members, b.members, sameMember) || !sameRows(a.teamBots, b.teamBots, sameMember)) return false;
   if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name)) return false;
@@ -490,7 +515,7 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
     ...(room.me.host ? [] : [{ id: "host", name: room.host, role: t("teamRoom.host"), here: room.live === true }]),
     ...room.people.filter((person) => person.id !== room.me.id).map((person) => ({ id: person.id, name: person.name, role: undefined, here: online.has(person.id) })),
   ];
-  const bots: PeopleRosterBot[] = room.bots.map((bot) => {
+  const bots = room.bots.map<PeopleRosterBot>((bot) => {
     const known = directory.find((candidate) => candidate.id === bot.id);
     const face = known ?? bot;
     // Same text BotModelLine shows, resolved here: the tab must not subscribe to the store.
@@ -503,7 +528,8 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
       modelText: label && compactSidebarModelLabel(label),
       modelAccent: label && engine ? modelFamilyAccent(engine.driverKind) : undefined,
       unreachablePc: roomBotReachable(bot, room) ? undefined : roomBotPc(bot, room) ?? "",
-      busy: working.has(bot.id), isLead: bot.id === input.leadId,
+      status: room.needs?.has(bot.id) ? "waiting" : working.has(bot.id) ? "working" : room.queued?.includes(bot.id) ? "queued" : "idle",
+      isLead: bot.id === input.leadId,
     };
   }).sort((a, b) => Number(b.isLead) - Number(a.isLead));
   return { name: input.name, face: input.face, people, bots };
@@ -553,8 +579,9 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
                 )}
               </span>
               {bot.unreachablePc !== undefined
-                ? <WorkerStatus state="failed" label={t("groupJobs.cantReach", { name: bot.unreachablePc })} />
-                : <WorkerStatus state={bot.busy ? "working" : "ended"} label={bot.busy ? undefined : t("show.idle")} />}
+                ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
+                : bot.status === "idle" ? <WorkerStatus state="ended" label={t("show.idle")} />
+                : <WorkerStatus state={JOB_MARK[bot.status]} label={t(JOB_LABEL[bot.status])} />}
             </div>
           </li>
         ))}
@@ -563,6 +590,34 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
   );
 });
 
+const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", cancelled: "ended", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
+const JOB_LABEL = { queued: "workers.queued", working: "workers.working", waiting: "workers.needsSomeone", done: "workers.done", failed: "workers.failed", cancelled: "workers.cancelled", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;
+
+/** Registered shared helper receipts for a group, never read from chat history. */
+function HelperJobEntries({ jobs }: { jobs: readonly GroupJob[] }) {
+  const { t } = useI18n();
+  return (
+    <ul data-group-jobs className="min-h-0 shrink-0 overflow-y-auto">
+      {jobs.map((job) => {
+        const time = new Date(job.since);
+        return (
+          <li key={job.id}>
+            <div data-group-job={job.id} data-job-state={job.state} className={cn(ENTRY_CLASS, "px-3")}>
+              <WorkerMark provider={null} />
+              <span className="flex min-w-0 flex-1 flex-col">
+                <span className="break-words font-medium text-ink">{job.bot} · {job.id.slice(7)}</span>
+                <span data-job-meta className="break-words text-[12.5px] text-ink-secondary">
+                  {job.pc} · <time dateTime={time.toISOString()}>{time.toLocaleString()}</time>
+                </span>
+              </span>
+              <WorkerStatus state={job.state === "unreachable" ? "ended" : JOB_MARK[job.state]} label={t(job.state === "unreachable" ? "groupJobs.unknown" : JOB_LABEL[job.state])} />
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 /** A terminal header's chip for its listed panes. Opens the worker list. */
 export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPanes, waitForLive = false, onOpenTerminalPane, onOpenTerminal, hotkeyOf, className }: { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; endedPanes?: ReadonlySet<string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; hotkeyOf?: (sessionId: string | null) => number | undefined; className?: string }) {
   const { t } = useI18n();
@@ -656,7 +711,6 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
   }, [open]);
   if (!shown) return null;
   const first = listed[0];
-  const counts = workerCounts(listed);
   const count = openWorkerCount(listed, livePanes);
   const close = () => setOpen(false);
   return (
@@ -668,7 +722,7 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
         onClick={() => setOpen((current) => !current)}
         aria-expanded={open}
         aria-haspopup="dialog"
-        aria-label={t("workers.stripAria", counts)}
+        aria-label={workerStripLabel(listed, t)}
         title={t("workers.tooltip")}
         data-tip-key={shortcutLabel("workers")}
         className={cn("relative flex shrink-0 items-center whitespace-nowrap", className)}

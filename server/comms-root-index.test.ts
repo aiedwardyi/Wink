@@ -178,7 +178,7 @@ it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queue
   expect(loop).toBeTruthy();
   const script = ts.transpileModule(loop.getText(source), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const run = new Function("scope", `with (scope) { ${script}; return rootId; }`);
-  const adopted = run({ store, threadId, rootId, folded, queued: folded, adoptHumanRoot });
+  const adopted = run({ store, bot, threadId, rootId, folded, queued: folded, adoptHumanRoot, turnMessageOrder: undefined, deliveredPauseSeq: 0, crossChatPause: { orderOf: () => undefined } });
   expect(adopted).toBe(rootForStart(threadId, { kind: "human", messageKey: "fold-last-000001" }));
   expect(callerSnapshot(bot.id, threadId)?.rootId).toBe(adopted);
   expect(snapshot?.rootId).toBe(rootId);

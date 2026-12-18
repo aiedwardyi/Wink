@@ -447,12 +447,17 @@ describe("ChatView send order", () => {
     expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
   });
 
-  it("still shows Sends next for a line queued with Ctrl+Enter", async () => {
+  it("still shows Sends next for a line queued with Ctrl+Enter above the working row", async () => {
     await mount("claude", true, history(2));
     await act(async () => store.dispatch({ type: "send", botId: "b1", text: "다음에", sendId: "s1", after: true }));
-    expect(host.querySelector('[data-mid="s1"]')?.textContent).toContain("Sends next");
+    const optimistic = host.querySelector('[data-mid="s1"]')!;
+    const presence = host.querySelector(".turn-presence")!;
+    expect(optimistic.textContent).toContain("Sends next");
+    expect(optimistic.compareDocumentPosition(presence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await act(() => answer("s1", { queued: true, threadId: "t1", queueId: "q1" }));
-    expect(host.querySelector('[data-mid="q1"]')?.textContent).toContain("Sends next");
+    const confirmed = host.querySelector('[data-mid="q1"]')!;
+    expect(confirmed.textContent).toContain("Sends next");
+    expect(confirmed.compareDocumentPosition(host.querySelector(".turn-presence")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("renders two first replies with distinct keys", async () => {
@@ -466,10 +471,13 @@ describe("ChatView send order", () => {
     expect(errors.mock.calls.flat().join(" ")).not.toContain("same key");
   });
 
-  it.each([60, 125])("keeps a Ctrl+Enter line and its Sends next after a reload with %i later rows", async (later) => {
+  it.each([60, 125])("keeps a Ctrl+Enter line and its Sends next above the working row after a reload with %i later rows", async (later) => {
     const earlier = history(later + 2);
     await mount("claude", true, earlier, [{ queueId: "q1", text: "다음에", sendId: "s1", at: earlier[1]!.at + 1, waited: true }]);
-    expect(host.querySelector('[data-mid="q1"]')?.textContent).toContain("Sends next");
+    const row = host.querySelector('[data-mid="q1"]')!;
+    const presence = host.querySelector(".turn-presence")!;
+    expect(row.textContent).toContain("Sends next");
+    expect(row.compareDocumentPosition(presence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("keeps Send now and Cancel on a plain line the engine could not take that instant", async () => {
@@ -482,10 +490,13 @@ describe("ChatView send order", () => {
     expect(document.querySelector("[data-menu-cancel-queued]")).not.toBeNull();
   });
 
-  it("still shows Sends next on an engine that cannot take a line mid-turn", async () => {
+  it("still shows Sends next above the working row on an engine that cannot take a line mid-turn", async () => {
     await mount("acp", false, history(2));
     await act(async () => store.dispatch({ type: "send", botId: "b1", text: "기다려", sendId: "s1" }));
     await act(() => answer("s1", { queued: true, threadId: "t1", queueId: "q1" }));
-    expect(host.querySelector('[data-mid="q1"]')?.textContent).toContain("Sends next");
+    const row = host.querySelector('[data-mid="q1"]')!;
+    const presence = host.querySelector(".turn-presence")!;
+    expect(row.textContent).toContain("Sends next");
+    expect(row.compareDocumentPosition(presence) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

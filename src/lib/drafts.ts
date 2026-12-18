@@ -38,6 +38,8 @@ export interface FailedComposerSend {
 }
 /** Where an unanswered send goes and the stamps it went with, so sending it again draws it where it was. */
 export interface UnconfirmedSend {
+  /** A guest send waiting for uploads has no file ids yet. */
+  room?: { chipIds: string[]; fileIds?: string[] };
   botId?: string;
   groupId?: string;
   actedAt?: number;
@@ -493,7 +495,7 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
 }
 
 /** A room send's text left the box at send. Success drops its chips; failure puts the text back ahead of anything typed since. */
-export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<string>, failed: boolean, picks?: readonly string[]): void {
+export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<string>, failed: boolean, picks?: readonly string[], sendId?: string): void {
   const store = getStore();
   const typed = getDraft(store, id);
   const attachments = getDraftAttachments(store, id);
@@ -501,6 +503,7 @@ export function settleRoomSend(id: string, text: string, chipIds: ReadonlySet<st
   const restored = [text, typed].filter((part) => part.trim()).join("\n\n");
   setMentionPicks(id, [...(picks ?? []), ...(mentionPicks(id) ?? [])], restored);
   restoreComposerDraft(id, { text: restored, attachments });
+  if (sendId && !typed) setStoredSendId(store, id, sendId);
 }
 
 function subscribeToDraftRestores(id: string, listener: DraftRestoreListener): () => void {
@@ -537,6 +540,10 @@ function isFailedSend(value: unknown): value is FailedComposerSend {
 function isUnconfirmedSend(value: unknown): value is UnconfirmedSend {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const send = value as Record<string, unknown>;
+  if (send.room !== undefined) {
+    const room = send.room as UnconfirmedSend["room"];
+    return Array.isArray(room?.chipIds) && isIdList(room.chipIds) && isIdList(room.fileIds);
+  }
   return typeof send.botId === "string" || typeof send.groupId === "string";
 }
 

@@ -4,7 +4,7 @@
 // bot left off still looks up the Import Memory lines past what every prompt
 // carries, and its own import's. The index is rebuilt after a reply settles or
 // an import lands, never at send.
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
@@ -13,13 +13,14 @@ import { latestTaskAsks } from "../shared/task-ask-list.ts";
 import { aboutYouFile, aboutYouPastTheCut, botImportFile, botImportPastTheCut } from "./about-you.ts";
 import { DREAMED_FILE } from "./dream-archive.ts";
 import { secretLike, userTyping, withoutBlocks } from "./memory-pass.ts";
-import { isSyncedFile } from "./memory-sync.ts";
+import { memoryTopicNames } from "./memory-topics.ts";
 import { currentOnly, PICKS_FILE } from "./picks.ts";
 import { clean, hiddenFromRecall, words } from "./recall-row.ts";
 import { redactSecretsInText } from "./redact.ts";
 import { appendRotatingLog } from "./rotating-log.ts";
 import { parseJson } from "./schema.ts";
 import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
+import { viewTaskState } from "./task-view.ts";
 import { DONE_LOG, IMPORT_FILE, loadMemory, memoryFileRaw, PARKED_COPY, workspaceDir } from "./workspace.ts";
 
 // Its own file: bots.json and profile-sync.json are parsed strictly by older builds.
@@ -49,7 +50,6 @@ const TITLE_CHARS = 140;
 const PARAGRAPH_CHARS = 400;
 const PARAGRAPH_LINES = 6;
 const YIELD_EVERY = 200;
-const SIDE_DEPTH = 3;
 // past this many postings the search is cheaper than ruling it out
 const SCAN_POSTINGS = 2_000;
 // copies kept for undo: their lines were taken out of memory on purpose
@@ -444,7 +444,8 @@ export function botAsks(
 ): TaskAsk[] {
   if (!bot) return [];
   const threads = new Set([bot.threadId, ...(bot.tasks ?? []).map((task) => task.threadId)].filter((threadId) => !notOwner.has(threadId)));
-  return latestTaskAsks([...threads].flatMap((threadId) => read(threadId) ?? []), (ask) => ask.ask);
+  // a chat whose record will not read sits out; the rest still reach memory and the repos they cite
+  return latestTaskAsks([...threads].flatMap((threadId) => viewTaskState(threadId, read) ?? []), (ask) => ask.ask);
 }
 
 function parkedAsksFile(asks: readonly TaskAsk[], now: number): NoteFile | null {
@@ -484,16 +485,11 @@ export function searchable(text: string): string {
   return kept.join(" ");
 }
 
-// every side file sync carries: any language, up to 3 folders deep, set-aside copies and undo backups left out
-async function sideFiles(memoryDir: string, folder = "memory", depth = 0): Promise<string[]> {
-  const entries = await readdir(join(memoryDir, ...folder.split("/").slice(1)), { withFileTypes: true }).catch(() => []);
-  const found = await Promise.all(entries.map(async (entry) => {
-    const file = `${folder}/${entry.name}`;
-    if (BACKUP.test(entry.name)) return [];
-    if (entry.isFile()) return isSyncedFile(file) && !PARKED_COPY.test(entry.name) ? [file] : [];
-    return entry.isDirectory() && depth < SIDE_DEPTH ? sideFiles(memoryDir, file, depth + 1) : [];
-  }));
-  return found.flat().sort();
+// Set-aside copies have their own notice. Undo backups stay out of recall.
+function sideFiles(root: string): string[] {
+  return (memoryTopicNames(root) ?? [])
+    .filter((name) => !PARKED_COPY.test(name) && !name.split("/").some((part) => BACKUP.test(part)))
+    .map((name) => `memory/${name}`).sort();
 }
 
 // the saved lines past the cut, oldest first, as many as the room left in the corpus holds
@@ -571,14 +567,14 @@ export function createMemoryLookup(deps: MemoryLookupDeps): MemoryLookup {
   };
 
   const sourcesOf = async (botId: string, own: boolean, overflow: boolean, ownOverflow: boolean): Promise<Source[]> => {
-    const memoryDir = join(workspaceDir(botId), "memory");
+    const root = workspaceDir(botId);
     const notes = deps.notesPath(botId);
     const found = await Promise.all(!own ? [
       ...(overflow ? [statSource(ABOUT_YOU_SOURCE, 0, aboutYouFile())] : []),
       ...(ownOverflow ? [statSource(IMPORT_SOURCE, 0, botImportFile(botId))] : []),
     ] : [
       statSource("MEMORY.md", 0, join(workspaceDir(botId), "MEMORY.md")),
-      ...doneMonthsNewestFirst(await sideFiles(memoryDir)).map((file) => statSource(file, 0, join(memoryDir, file.slice("memory/".length)))),
+      ...doneMonthsNewestFirst(sideFiles(root)).map((file) => statSource(file, 0, join(root, file))),
       ...(notes ? [statSource(basename(notes), 1, notes)] : []),
       ...(overflow ? [statSource(ABOUT_YOU_SOURCE, 0, aboutYouFile())] : []),
     ]);

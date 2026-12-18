@@ -66,7 +66,7 @@ test("Windows worker hooks belong to the pane's direct or npm Codex launch", { s
       account: { id: "codex", generation: 0 } }, pane, dir, url);
     const payload = { pane, launchGeneration: stale ? randomUUID() : launchGeneration, session_id: nativeId, cwd: dir, source, transcript_path: null,
       turn: "turn", operation: "a".repeat(64), eventId: randomUUID(), started: Date.now() };
-    const env = { PATHEXT: process.env.PATHEXT, WINDIR: process.env.WINDIR, ComSpec: process.env.ComSpec,
+    const env = { PATHEXT: process.env.PATHEXT, WINDIR: process.env.WINDIR, ComSpec: process.env.ComSpec, PSModulePath: process.env.PSModulePath,
       APPDATA: dir, LOCALAPPDATA: dir, SystemRoot: process.env.SystemRoot, USERPROFILE: dir, HOME: dir, TMP: dir, TEMP: dir,
       PATH: [program === "direct" ? path.dirname(direct) : dir, path.dirname(process.execPath), path.dirname(shell), system].join(";"),
       HOOK_INPUT: JSON.stringify(payload), PROVIDER: exe, ...worker.env };
@@ -476,6 +476,22 @@ test("registered helper session gets permission events without becoming resumabl
   assert.ok(resumeSessionReason(f.read()[0]));
 });
 
+test("a shared-round Claude helper shows its activity and approval waits without becoming resumable", async t => {
+  const f = await fixture(t, "claude");
+  const pane = await f.host.openForBot("bot", { command: "claude task", helperRun: randomUUID() });
+  assert.equal(f.read()[0].session, undefined);
+  const hook = f.payload(0, f.read()[0].helperSession?.nativeId ?? randomUUID());
+  const read = () => f.host.readBot("bot", { panesOnly: true }).panes.find(p => p.sessionId === pane.sessionId).workerActivity;
+  const timestamp = new Date().toISOString();
+  fs.writeFileSync(hook.transcript_path, JSON.stringify({ timestamp, type: "assistant", sessionId: hook.session_id, message: { content: [{ type: "tool_use", id: "w", name: "Agent" }] } }) + "\n");
+  assert.equal((await f.post(0, hook)).status, 200);
+  await t.waitFor(() => assert.deepEqual(read(), { state: "helpers", at: Date.parse(timestamp) }));
+  assert.equal((await f.post(0, { ...hook, source: "permission_prompt", started: Date.now() })).status, 200);
+  assert.equal(read().state, "waiting");
+  assert.equal(f.read()[0].session, undefined);
+  assert.ok(resumeSessionReason(f.read()[0]));
+});
+
 function runPermissionHook(f, tool_name, tool_input) {
   return new Promise((resolve, reject) => {
     const child = execFile(path.join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path.join(f.binDir, "orbit-session.ps1")],
@@ -605,6 +621,24 @@ test("same command, different requests survive reconnect, cancellation and resta
 });
 
 for (const engine of ["claude", "codex"]) {
+  test(`${engine} reports a helper wait through the verified session and pane roster`, async t => {
+    const f = await fixture(t, engine);
+    const pane = await f.open();
+    const hook = f.payload(0, f.read()[0].session.nativeId ?? randomUUID());
+    if (engine === "codex") hook.transcript_path = path.join(f.dir, `rollout-test-${hook.session_id}.jsonl`);
+    const read = () => f.host.readBot("bot", { panesOnly: true }).panes.find(p => p.sessionId === pane.sessionId).workerActivity;
+    const timestamp = new Date().toISOString();
+    const event = engine === "codex"
+      ? { type: "response_item", payload: { type: "function_call", call_id: "w", name: "wait_agent" } }
+      : { type: "assistant", sessionId: hook.session_id, message: { content: [{ type: "tool_use", id: "w", name: "Agent" }] } };
+    fs.writeFileSync(hook.transcript_path, JSON.stringify({ timestamp, ...event }) + "\n");
+    assert.equal(read().state, "starting");
+    assert.equal((await f.post(0, { ...hook, launchGeneration: randomUUID() })).status, 409);
+    assert.equal(read().state, "starting");
+    assert.equal((await f.post(0, hook)).status, 200);
+    await t.waitFor(() => assert.deepEqual(read(), { state: "helpers", at: Date.parse(timestamp) }));
+  });
+
   test(`${engine} captures its hook id and launch metadata through the bridge`, async (t) => {
     const f = await fixture(t, engine);
     const pane = await f.open();
@@ -687,6 +721,23 @@ for (const engine of ["claude", "codex"]) {
     assert.equal(f.read()[0].session, undefined);
   });
 }
+
+test("a Claude permission prompt waits until the worker receives its tool result", async t => {
+  const f = await fixture(t, "claude");
+  await f.open();
+  const hook = f.payload(0, f.read()[0].session.nativeId);
+  fs.writeFileSync(hook.transcript_path, "");
+  assert.equal((await f.post(0, hook)).status, 200);
+  const read = () => f.host.readBot("bot", { panesOnly: true }).panes[0].workerActivity.state;
+  const prompt = { ...hook, source: "permission_prompt", started: Date.now() };
+  assert.equal((await f.post(0, { ...prompt, session_id: randomUUID() })).status, 409);
+  assert.equal(read(), "starting");
+  assert.equal((await f.post(0, prompt)).status, 200);
+  assert.equal(read(), "waiting");
+  const result = { type: "user", sessionId: hook.session_id, timestamp: new Date().toISOString(), message: { content: [{ type: "tool_result", tool_use_id: "build" }] } };
+  fs.appendFileSync(hook.transcript_path, JSON.stringify(result) + "\n");
+  await t.waitFor(() => assert.equal(read(), "working"));
+});
 
 test("callbacks reject the wrong pane, generation, id, cwd and grant", async (t) => {
   const f = await fixture(t, "claude");
@@ -786,14 +837,14 @@ for (const inline of [false, true]) {
     const value = { permissions: { allow: ["Read"] }, model: "custom", hooks: { SessionStart: [startup], Stop: stop } };
     const args = claudeSessionArgs(settingsArgs(JSON.stringify(value)), "C:/bin");
     const merged = JSON.parse(inline ? args[0].slice(11) : args[1]);
-    assert.deepEqual(merged, { ...value, hooks: { ...value.hooks, SessionStart: [startup, merged.hooks.SessionStart.at(-1)] } });
+    assert.deepEqual(merged, { ...value, hooks: { ...value.hooks, SessionStart: [startup, merged.hooks.SessionStart.at(-1)], Notification: JSON.parse(claudeSessionSettings("C:/bin")).hooks.Notification } });
     assert.equal(merged.hooks.SessionStart.length, 2);
     assert.equal(merged.hooks.SessionStart[1].matcher, "startup|resume");
     assert.match(merged.hooks.SessionStart[1].hooks[0].command, /orbit-session\.ps1/);
   });
 }
 
-test("Claude without settings gets only the session hook", () => {
+test("Claude without settings gets session and prompt hooks", () => {
   const args = ["--model", "fixture", "task"];
   const updated = claudeSessionArgs(args, "C:/bin");
   assert.deepEqual(updated.slice(0, -2), args);
@@ -801,7 +852,8 @@ test("Claude without settings gets only the session hook", () => {
   assert.equal(updated.at(-1), path.join("C:/bin", "claude-session.json"));
   const settings = JSON.parse(claudeSessionSettings("C:/bin"));
   assert.deepEqual(Object.keys(settings), ["hooks"]);
-  assert.deepEqual(Object.keys(settings.hooks), ["SessionStart"]);
+  assert.deepEqual(Object.keys(settings.hooks), ["SessionStart", "Notification"]);
+  assert.equal(settings.hooks.Notification[0].matcher, "permission_prompt");
   assert.equal(settings.hooks.SessionStart.length, 1);
   assert.equal(settings.hooks.SessionStart[0].matcher, "startup|resume");
 });

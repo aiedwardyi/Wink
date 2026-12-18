@@ -555,8 +555,7 @@ export function createBotRoutes(deps: BotRouteDeps) {
       // Decode before validating: a UI-sent name arrives percent-encoded
       // ("my notes.md" → "my%20notes.md"), and an encoded traversal
       // ("..%2F..") must be judged by what it decodes TO, not slip through
-      // as an opaque token. The name gate then rejects anything that is not
-      // a single plain-markdown path segment.
+      // as an opaque token. Nested topics use encoded slashes.
       let name: string;
       try {
         name = decodeURIComponent(m[2]);

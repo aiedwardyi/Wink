@@ -113,6 +113,7 @@ interface Session {
   ready: boolean;
   authSent: boolean;
   draining: boolean;
+  unreachable: boolean;
   /** Why this session ended, when we know better than "closed". */
   error: string | null;
   sessionId: string;
@@ -299,6 +300,7 @@ export class RelayClient {
       socket,
       ready: false,
       authSent: false,
+      unreachable: true,
       draining: false,
       error: null,
       sessionId: "",
@@ -324,6 +326,7 @@ export class RelayClient {
         if (!session.ready) this.closeSession(session, "relay did not answer in time");
       }),
     );
+    socket.once("connect", () => { session.unreachable = false; });
     socket.once("secureConnect", () => {
       if (socket.alpnProtocol !== ALPN_CONTROL) {
         this.closeSession(session, "relay did not accept the control protocol");
@@ -346,6 +349,7 @@ export class RelayClient {
       }
     });
     socket.on("error", (error) => {
+      if ((error as NodeJS.ErrnoException).code === "ECONNREFUSED") session.unreachable = false;
       session.error ??= message(error);
     });
     socket.once("close", () => this.onControlClosed(session));
@@ -492,24 +496,26 @@ export class RelayClient {
       this.scheduleRetry(DRAIN_MIN_MS + this.random() * (DRAIN_MAX_MS - DRAIN_MIN_MS));
       return;
     }
-    this.backoff(connectedFor);
+    this.backoff(connectedFor, session.unreachable && !session.authSent);
   }
 
   private fail(gen: number, reason: string): void {
     if (gen !== this.gen || this.stopped) return;
     this.lastError = reason;
     this.endSession();
-    this.backoff(0);
+    this.backoff(0, true);
   }
 
-  private backoff(connectedFor: number): void {
+  private backoff(connectedFor: number, unreachable: boolean): void {
     const now = this.clock.now();
     if (connectedFor >= STABLE_AFTER_MS) {
       this.attempts = 0;
       this.failingSince = null;
     }
     this.failingSince ??= now;
-    const cap = now - this.failingSince >= LONG_FAILURE_MS ? BACKOFF_LONG_CAP_MS : BACKOFF_CAP_MS;
+    // Leave time for a connection attempt after the network returns. A relay that answered still gets the long backoff.
+    const cap = unreachable ? BACKOFF_CAP_MS - CONNECT_TIMEOUT_MS
+      : now - this.failingSince >= LONG_FAILURE_MS ? BACKOFF_LONG_CAP_MS : BACKOFF_CAP_MS;
     const ceiling = Math.min(cap, BACKOFF_BASE_MS * 2 ** Math.min(this.attempts, 20));
     this.attempts++;
     this.scheduleRetry(this.random() * ceiling);

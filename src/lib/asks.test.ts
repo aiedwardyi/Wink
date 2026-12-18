@@ -40,6 +40,17 @@ describe("botAsks", () => {
     expect(asks.map((each) => each.text)).toEqual(["Real"]);
   });
 
+  it("keeps two same-time asks whose shown words clip alike apart by their full words, one copy of each across tasks", () => {
+    const shown = "Review the release notes for every checkout and billing flow before publishing…";
+    const french = "a".repeat(64);
+    const german = "b".repeat(64);
+    const asks = botAsks(bot(
+      task("t1", 5, [{ ask: shown, at: 10, status: "waiting-for-user", matchKey: french }, { ask: shown, at: 10, status: "open", ref: "DE", matchKey: german }]),
+      task("t2", 3, [{ ask: shown, at: 10, status: "open", matchKey: french }]),
+    ));
+    expect(asks.map((each) => [each.status, each.ref])).toEqual([["waiting-for-user", undefined], ["open", "DE"]]);
+  });
+
   it("is empty for a bot with no tasks", () => {
     expect(botAsks({ id: "b", threadId: "t", messages: [] } as unknown as Bot)).toEqual([]);
   });

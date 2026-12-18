@@ -84,7 +84,7 @@ export type RuntimeEvent = RuntimeEventBase &
     | { type: "session.exited"; reason?: string }
     | { type: "turn.started" }
     | { type: "turn.notice"; notice: "codex-astra-update" | "codex-astra-fallback" }
-    | { type: "turn.stage"; stage: "setup" | "prompt-sent" | "finishing" }
+    | { type: "turn.stage"; stage: "setup" | "prompt-sent" | "finishing" | "system" }
     | {
         type: "turn.retrying";
         /** 1-based: the retry about to be launched (1 = first relaunch). */

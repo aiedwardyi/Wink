@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from "react";
 
 import { uploadAttachment, type UploadAttachment } from "./composer-attachments";
-import { draftRevision } from "./drafts";
-import type { RoomProblem } from "./team-rooms";
+import { confirmUnconfirmedSend, draftRevision, keepUnconfirmedSend, restoreReplyDraft, settleRoomSend, takeRestoredSendId, type FailedComposerSend } from "./drafts";
+import { holdReload } from "./reload-hold";
+import { sendToRoom } from "./team-rooms";
 
 // File handles survive navigation; after a reload the stored chip needs a re-pick.
 const handles = new Map<string, File>();
@@ -32,19 +33,48 @@ export function useRoomSending(id: string) {
 }
 
 /** null while a send is already in flight; a retry of an unedited draft reuses its send id. */
-export function startRoomSend(id: string, work: (sendId: string) => Promise<RoomProblem | null>) {
+export function startRoomSend(id: string, base: string, text: string, files: File[], chipIds: string[], replyToId?: string, mentionIds?: string[]) {
   const current = sends.get(id);
   if (current?.sending) return null;
   const revision = draftRevision(id);
-  const pending = current?.revision === revision ? current : { sendId: crypto.randomUUID(), revision, sending: false };
-  pending.sending = true;
+  const sendId = takeRestoredSendId(id) ?? (current?.revision === revision ? current.sendId : crypto.randomUUID());
+  const pending = { sendId, revision, sending: true };
+  const keep = (fileIds?: string[]) => keepUnconfirmedSend(id, {
+    sendId, text, requestText: text, threadId: base, replyToId, mentionIds, sending: { room: { chipIds, fileIds } },
+  });
+  const guest = base.startsWith("/api/joined/rooms/");
+  // a browser that keeps no site data still sends, as a bot send does, just without picking it up after a reload
+  if (guest) keep(files.length ? undefined : []);
   sends.set(id, pending);
   publish();
-  return Promise.resolve().then(() => work(pending.sendId)).then((problem) => {
+  const uploads = guest && files.length ? { ready: (fileIds: string[]) => (keep(fileIds), true) } : undefined;
+  return holdReload(sendToRoom(base, text, files, sendId, replyToId, mentionIds, uploads).then((problem) => {
+    settleRoomSend(id, text, new Set(chipIds), Boolean(problem), mentionIds, guest ? sendId : undefined);
+    if (guest) confirmUnconfirmedSend(id, sendId);
     if (!problem) sends.delete(id);
     return problem;
   }).finally(() => {
     pending.sending = false;
     publish();
-  });
+  }));
+}
+
+/** Reuse the original post, including already uploaded files. A lost file handle needs a re-pick. */
+export async function resumeRoomSend(id: string, send: FailedComposerSend) {
+  const { threadId, sendId, text, replyToId, mentionIds } = send;
+  const room = send.sending?.room;
+  const match = /^\/api\/joined\/rooms\/([\w-]+)$/.exec(threadId);
+  if (!room || !match || id !== `joined:${match[1]}`) return;
+  if (sends.get(id)?.sending) return;
+  sends.set(id, { sending: true, sendId, revision: draftRevision(id) });
+  publish();
+  try {
+    const failed = !room.fileIds || await sendToRoom(threadId, text, [], sendId, replyToId, mentionIds, { fileIds: room.fileIds });
+    settleRoomSend(id, text, new Set(room.chipIds), Boolean(failed), mentionIds, sendId);
+    if (failed && replyToId) restoreReplyDraft(threadId, replyToId);
+    confirmUnconfirmedSend(id, sendId);
+  } finally {
+    sends.delete(id);
+    publish();
+  }
 }

@@ -60,6 +60,25 @@ afterEach(() => {
 });
 
 describe("useLivePanes", () => {
+  it("stops polling a starting worker once the roster confirms capture is unavailable", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const sessionId = "beefbeef-0000-4000-8000-000000000002";
+    const runs = workerRuns([{ id: "l", at: 1, role: "bot", kind: "launch", text: "Launched A | Sonnet 5.5 | low\nSession: " + sessionId }]);
+    expect(runs[0]?.state).toBe("starting");
+    const workerActivity = { state: "unknown", at: 1, unavailable: true };
+    const readBot = vi.fn(async () => ({ panes: [{ sessionId, main: false, exited: false, workerActivity }] }));
+    vi.stubGlobal("ogb", { platform: "win32", terminal: { readBot } });
+    const seen: (string[] | null)[] = [];
+    const probe = await mountProbe("file-settings", seen, runs);
+    try {
+      expect(seen.at(-1)).toEqual([sessionId]);
+      await act(async () => { vi.advanceTimersByTime(9_000); });
+      expect(readBot).toHaveBeenCalledTimes(1);
+    } finally {
+      await probe.unmount();
+    }
+  });
+
   it("renders the cached set on switch and drops panes closed while away", async () => {
     const { resolvers } = stubBridge();
     const seen: (string[] | null)[] = [];
@@ -102,8 +121,8 @@ describe("useLivePanes", () => {
   });
 
   it.each([
-    ["desktop", "STALLED"], ["desktop", "FAIL"], ["phone", "STALLED"], ["phone", "FAIL"],
-  ] as const)("reads panes only on the %s beat after a %s, until the pane moves on or the report is final", async (path, status) => {
+    ["desktop", "launch"], ["desktop", "FAIL"], ["phone", "launch"], ["phone", "FAIL"],
+  ] as const)("refreshes engine status only for live runs on %s after %s", async (path, status) => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const reads: Array<(snapshot: Snapshot & { panes: { changedAt: number }[] }) => void> = [];
     const readBot = vi.fn(() => new Promise((resolve) => { reads.push(resolve); }));
@@ -118,8 +137,10 @@ describe("useLivePanes", () => {
       vi.stubGlobal("fetch", vi.fn(async () => Response.json(await readBot())));
     }
     const pane = "beefbeef-0000-4000-8000-000000000001";
-    const text = status === "FAIL" ? "FAIL A branch=x sha=y dirty=no" : "STALLED: no screen change for 2 min and no report.";
-    const runs = workerRuns([{ id: "n1", at: 200_000, role: "bot", kind: "note", text: `[pane beefbeef] from Wink (beat): ${text}` }]);
+    const runs = workerRuns([
+      { id: "l", at: 1, role: "bot", kind: "launch", text: `Launched A | Astra\nSession: ${pane}` },
+      ...(status === "FAIL" ? [{ id: "n1", at: 2, role: "bot" as const, kind: "note" as const, text: "[pane beefbeef] FAIL A branch=x sha=y dirty=no" }] : []),
+    ]);
     const reply = async (n: number, changedAt: number) => {
       await vi.waitFor(() => expect(reads.length).toBeGreaterThan(n));
       await act(async () => { reads[n]!({ panes: [{ sessionId: pane, main: false, exited: false, changedAt }] }); await sleep(10); });
@@ -128,18 +149,16 @@ describe("useLivePanes", () => {
     const probe = await mountProbe(botId, [], runs);
     try {
       await reply(0, 1_000);
-      if (status === "STALLED") {
-        await reply(1, 1_000);
-        await act(async () => { vi.advanceTimersByTime(15_000); });
-        await reply(2, 300_000);
+      if (status === "FAIL") {
+        await act(async () => { vi.advanceTimersByTime(60_000); await sleep(10); });
+        expect(reads).toHaveLength(1);
+        return;
       }
-      const settled = reads.length;
-      await act(async () => { vi.advanceTimersByTime(60_000); await sleep(10); });
-      expect(reads).toHaveLength(settled);
-      const last = status === "STALLED" ? 3 : 1;
-      if (status === "FAIL") expect(settled).toBe(last);
-      if (path === "desktop") expect(readBot).toHaveBeenNthCalledWith(last, botId, { panesOnly: true });
-      else expect(fetch).toHaveBeenNthCalledWith(last, `/api/bots/${botId}/terminal?panes=1`, expect.anything());
+      await reply(1, 1_000);
+      await act(async () => { vi.advanceTimersByTime(3_000); });
+      await reply(2, 300_000);
+      if (path === "desktop") expect(readBot).toHaveBeenNthCalledWith(3, botId, { panesOnly: true });
+      else expect(fetch).toHaveBeenNthCalledWith(3, `/api/bots/${botId}/terminal?panes=1`, expect.anything());
     } finally {
       await probe.unmount();
     }

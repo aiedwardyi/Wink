@@ -323,7 +323,7 @@ describe("joinRunningTurn", () => {
   function joining(live: Pick<ProviderInstance, "instanceId" | "driverKind"> & { adapter: Pick<ProviderAdapter, "hasSession" | "steer" | "capabilities"> }, turnId: string, threadId = turn.threadId) {
     const workerTurns = createWorkerTurns();
     const scope = {
-      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, myRoomBotTurns: { workerAsk: () => undefined }, joinRunningTurn, turnStartedByUser, lane: false,
+      bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, myRoomBotTurns: { workerAsk: () => undefined }, joinRunningTurn, turnStartedByUser, lane: false, pauseTarget: null,
       folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(),
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
       opts: { sendId: "send", commsDepth: 0 }, isUnattended: () => false, isSendCancelled: () => false,

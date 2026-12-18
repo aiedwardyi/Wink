@@ -1,10 +1,11 @@
 // Store persistence contract: bots.json + messages-<threadId>.json are
 // the durable record — everything here must survive a process restart
 // except `busy`, which never does (no turn survives one either).
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { postAskUser } from "./ask-user.ts";
 import * as atomic from "./atomic.ts";
@@ -18,9 +19,11 @@ import { _resetSteerQueue, drainSteeredMessages, queueSteeredMessage } from "./s
 import { closeJoinedDb, roomTaskThreads, setMyRoomBotTurn } from "./rooms/joined.ts";
 import { asksNudge } from "./task-asks.ts";
 import { agentRoster, Store, titleFromMessage, type BotRecord, type StoreChange } from "./store.ts";
+import { shutdownStampsForClose } from "./task-recovery-flush.ts";
+import { viewTaskState } from "./task-view.ts";
 import { nextWinkAvatar } from "../shared/bot-avatar.ts";
 import * as taskState from "./task-state.ts";
-import { readTaskResumePacket, type TaskResumePacket } from "./task-state.ts";
+import { readTaskResumePacket, TASK_STATE_DIR, type TaskResumePacket } from "./task-state.ts";
 import { buildResumeFallback, engineIsFresh } from "./turn-context.ts";
 import { workspaceDir } from "./workspace.ts";
 import * as compactionSchema from "../shared/context-compaction.ts";
@@ -53,6 +56,22 @@ const taskPacket = (
   turnsAtWrite: 0,
   ...overrides,
 });
+
+// a thread's record, stage and marks fail to read, as on a disk read error or a lasting hold, until the returned undo
+// runs; its reads() counts the reads of that record tried so far
+const unreadableTaskRecord = (threadId: string, code: "EIO" | "EBUSY" = "EIO") => {
+  const read = fs.readFileSync as (...args: unknown[]) => unknown;
+  const prefix = join(TASK_STATE_DIR, `${threadId}.`);
+  const fault = vi.spyOn(fs, "readFileSync").mockImplementation(((path: unknown, ...rest: unknown[]) => {
+    if (typeof path === "string" && path.startsWith(prefix)) throw Object.assign(new Error(`${code}: read failed '${path}'`), { code });
+    return read(path, ...rest);
+  }) as never);
+  syncBuiltinESMExports();
+  return Object.assign(() => {
+    fault.mockRestore();
+    syncBuiltinESMExports();
+  }, { reads: () => fault.mock.calls.filter(([path]) => typeof path === "string" && path.startsWith(prefix)).length });
+};
 
 // what older builds seeded into a new chat; old chats still hold it
 const OLD_QUIZ = { title: "What do you mostly want help with?", subtitle: "Pick whatever's closest; we can always expand from there.", options: ["Work & projects", "Writing & research", "Life admin", "A bit of everything"] };
@@ -931,6 +950,181 @@ describe("Store", () => {
     expect(restarted.group(room.id)?.memberIds).toEqual([replacement.id]);
     expect(restarted.taskPacket(room.threadId)).toEqual(expected);
     expect(readTaskResumePacket(room.threadId)).toEqual(expected);
+  });
+
+  describe("a task record that cannot be read", () => {
+    // a failed read is not tried again for a few seconds; this moves the clock past that
+    const passHold = () => vi.setSystemTime(Date.now() + 5_000);
+    beforeEach(() => vi.useFakeTimers({ toFake: ["Date"] }));
+    afterEach(() => vi.useRealTimers());
+
+    it("starts after a crash and marks that record at its next read", () => {
+      const store = new Store(selection);
+      const held = store.createBot();
+      const other = store.createBot();
+      store.writeTaskPacket(taskPacket(held.id, held.threadId, { updatedAt: 123 }));
+      store.writeTaskPacket(taskPacket(other.id, other.threadId, { updatedAt: 456 }));
+      store.setActivity(held.id, "working");
+      store.setActivity(other.id, "working");
+      const raw = readFileSync(join(TASK_STATE_DIR, `${held.threadId}.json`), "utf8");
+
+      const restore = unreadableTaskRecord(held.threadId);
+      let recovered: Store;
+      try {
+        recovered = new Store(selection);
+        expect(recovered.bot(held.id)?.activity).toBe("idle");
+        expect(() => recovered.taskPacket(held.threadId)).toThrow(/EIO/);
+      } finally {
+        restore();
+      }
+
+      expect(readFileSync(join(TASK_STATE_DIR, `${held.threadId}.json`), "utf8")).toBe(raw);
+      expect(recovered.taskPacket(other.threadId)).toMatchObject({ flushReason: "crash", updatedAt: 456 });
+      passHold();
+      expect(recovered.taskPacket(held.threadId)).toMatchObject({ flushReason: "crash", updatedAt: 123 });
+      expect(new Store(selection).taskPacket(held.threadId)).toMatchObject({ flushReason: "crash", updatedAt: 123 });
+    });
+
+    it("finishes a room membership change and repairs the owner at the next read", () => {
+      const store = new Store(selection);
+      const owner = store.createBot();
+      const replacement = store.createBot();
+      const room = store.createGroup("Release", [owner.id, replacement.id]);
+      const saved = store.writeTaskPacket(taskPacket(owner.id, room.threadId))!;
+      const file = join(TASK_STATE_DIR, `${room.threadId}.json`);
+      const raw = readFileSync(file, "utf8");
+      const cold = new Store(selection);
+      const events: string[] = [];
+      cold.onChange((change) => events.push(change.type));
+
+      const restore = unreadableTaskRecord(room.threadId);
+      let patched: ReturnType<Store["patchGroup"]> = null;
+      try {
+        patched = cold.patchGroup(room.id, { memberIds: [replacement.id] });
+      } finally {
+        restore();
+      }
+
+      expect(patched?.memberIds).toEqual([replacement.id]);
+      expect(events).toEqual(["group"]);
+      expect(readFileSync(file, "utf8")).toBe(raw);
+      expect(new Store(selection).group(room.id)?.memberIds).toEqual([replacement.id]);
+      passHold();
+      expect(cold.taskPacket(room.threadId)).toEqual({ ...saved, botId: replacement.id });
+    });
+
+    it("deletes a bot whose room record cannot be read", () => {
+      const store = new Store(selection);
+      const owner = store.createBot();
+      const replacement = store.createBot();
+      const room = store.createGroup("Release", [owner.id, replacement.id]);
+      const saved = store.writeTaskPacket(taskPacket(owner.id, room.threadId))!;
+      const cold = new Store(selection);
+
+      const restore = unreadableTaskRecord(room.threadId);
+      try {
+        expect(cold.deleteBot(owner.id)).toBe(true);
+      } finally {
+        restore();
+      }
+
+      const restarted = new Store(selection);
+      expect(restarted.bot(owner.id)).toBeNull();
+      expect(restarted.group(room.id)?.memberIds).toEqual([replacement.id]);
+      expect(restarted.taskPacket(room.threadId)).toEqual({ ...saved, botId: replacement.id });
+    });
+
+    it("pays one waited read, not one per view, while a record stays held, and shows it intact a short time after it reads", () => {
+      const store = new Store(selection);
+      const bot = store.createBot();
+      const saved = store.writeTaskPacket(taskPacket(bot.id, bot.threadId))!;
+      const cold = new Store(selection);
+      const view = () => viewTaskState(bot.threadId, (threadId) => cold.taskPacket(threadId));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const waits = vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
+      const held = unreadableTaskRecord(bot.threadId, "EBUSY");
+      try {
+        for (let frame = 0; frame < 20; frame++) expect(view()).toBeUndefined();
+        expect({ reads: held.reads(), waits: waits.mock.calls.length }).toEqual({ reads: 6, waits: 5 });
+        // a writer, and close, still get the failure, never "no record", and touch no disk for it
+        expect(() => cold.taskPacket(bot.threadId)).toThrow(/EBUSY/);
+        expect(shutdownStampsForClose({ bots: cold.bots, groups: cold.groups, packetFor: (threadId) => cold.taskPacket(threadId) })).toEqual([]);
+        expect({ reads: held.reads(), waits: waits.mock.calls.length }).toEqual({ reads: 6, waits: 5 });
+        expect(log.mock.calls.filter(([line]) => String(line).includes("not read again for"))).toHaveLength(1);
+
+        passHold();
+        for (let frame = 0; frame < 20; frame++) expect(view()).toBeUndefined();
+        expect({ reads: held.reads(), waits: waits.mock.calls.length }).toEqual({ reads: 12, waits: 10 });
+      } finally {
+        held();
+      }
+      try {
+        expect(() => cold.taskPacket(bot.threadId)).toThrow(/EBUSY/);
+        passHold();
+        expect(view()).toEqual(saved);
+        expect(cold.taskPacket(bot.threadId)).toEqual(saved);
+        expect(readTaskResumePacket(bot.threadId)).toEqual(saved);
+      } finally {
+        waits.mockRestore();
+        log.mockRestore();
+      }
+    });
+
+    it("forgets a deleted chat's unreadable record and its waiting crash mark", () => {
+      const store = new Store(selection);
+      const bot = store.createBot();
+      const chat = store.createTask(bot.id, "Second chat")!;
+      store.writeTaskPacket(taskPacket(bot.id, chat.threadId));
+      store.setActivity(bot.id, "working");
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      const leftOut = () => log.mock.calls.filter(([line]) => String(line).includes(`${chat.threadId} could not be read; left out`)).length;
+      const unreadable = () => {
+        throw Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+      };
+      const restore = unreadableTaskRecord(chat.threadId);
+      let recovered: Store;
+      try {
+        recovered = new Store(selection);
+        expect(viewTaskState(chat.threadId, (threadId) => recovered.taskPacket(threadId))).toBeUndefined();
+      } finally {
+        restore();
+      }
+      const memory = recovered as unknown as { crashMarks: Map<string, unknown>; failedTaskReads: { failed: Map<string, unknown> } };
+      try {
+        expect([memory.crashMarks.has(chat.threadId), memory.failedTaskReads.failed.has(chat.threadId), leftOut()]).toEqual([true, true, 1]);
+        expect(recovered.deleteTask(bot.id, chat.threadId)).not.toBeNull();
+        expect([memory.crashMarks.has(chat.threadId), memory.failedTaskReads.failed.has(chat.threadId)]).toEqual([false, false]);
+        // the view no longer holds it either: a new failure under that id is logged again
+        expect(viewTaskState(chat.threadId, unreadable)).toBeUndefined();
+        expect(leftOut()).toBe(2);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it("leaves that chat's asks out of another chat's turn and brings them back once it reads", () => {
+      const store = new Store(selection);
+      const bot = store.createBot();
+      const ask = (id: string, text: string) => ({ id, ask: text, status: "open" as const, at: 100, changedAt: 100 });
+      const first = bot.threadId;
+      store.writeTaskPacket(taskPacket(bot.id, first, { asks: [ask("A1", "make the header smaller on phone")], lastAskId: 1 }));
+      const second = store.createTask(bot.id, "Second chat")!;
+      store.writeTaskPacket(taskPacket(bot.id, second.threadId, { asks: [ask("A1", "add dark mode to settings")], lastAskId: 1 }));
+      const third = store.createTask(bot.id, "Third chat")!;
+      const cold = new Store(selection);
+
+      const restore = unreadableTaskRecord(first);
+      let elsewhere: string[] = [];
+      try {
+        elsewhere = cold.otherChatAsks(bot.id, third.threadId, new Set()).map((row) => row.ask);
+      } finally {
+        restore();
+      }
+
+      expect(elsewhere).toEqual(["add dark mode to settings"]);
+      passHold();
+      expect(cold.otherChatAsks(bot.id, third.threadId, new Set()).map((row) => row.ask).sort()).toEqual(["add dark mode to settings", "make the header smaller on phone"]);
+    });
   });
 
   it("re-owns a complete room task packet when its owner bot is deleted", () => {

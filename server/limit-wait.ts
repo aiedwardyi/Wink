@@ -12,13 +12,15 @@ import { TASK_RESUME_PROMPT } from "./turn-context.ts";
 const MINUTE = 60_000;
 const PROBES = [5, 15, 30, 60, 120, 240];
 const MARGIN = 30_000;
+export type WaitScope = { threadId?: string; origin?: LimitWait["origin"] };
+const immediate = (row: Pick<LimitWait, "origin">) => Boolean(row.origin.routineRunId);
 type Current = { threadId: string; controlKey: string; requestKey?: string; busy: boolean };
 type Tracked = { botId: string; threadId: string; selection: ModelSelection; controlKey: string; requestKey?: string; ownerDeviceId: string; origin: LimitWait["origin"]; waitId?: string; loginKey?: string; generation?: number; effectiveModel?: string; modelCap?: boolean; turnId?: string; failure?: Pick<LimitWait, "refusedAt" | "resetsAt" | "messageId" | "requiredWindows" | "loginKey" | "refused"> };
 type Handoff = { selection: ModelSelection; loginKey: string; controlKey: string; activate(): void };
 type Scan = { sameEngine?: boolean; modelCap?: boolean; first?: boolean; follow?: boolean };
 type Deps = {
   file?: string; store?: LimitWaitStore; now?(): number; deviceId(): string;
-  current(botId: string, instanceId?: string): Current | null;
+  current(botId: string, instanceId?: string, scope?: WaitScope): Current | null;
   canRead?(selection: ModelSelection): boolean;
   /** undefined for engines without a binding, null for an unverified login. */
   loginKey?(instanceId: string): string | null | undefined;
@@ -49,8 +51,12 @@ export class LimitWaits {
   }
 
   track(botId: string, threadId: string, selection: ModelSelection, waitId?: string, origin: LimitWait["origin"] = {}, binding?: Pick<Tracked, "loginKey" | "generation" | "effectiveModel">): void {
-    const current = this.deps.current(botId, selection.instanceId);
+    const current = this.currentFor(botId, selection.instanceId, { threadId, origin });
     if (current?.threadId === threadId) this.turns.set(threadId, { botId, threadId, selection: { ...selection }, controlKey: current.controlKey, requestKey: current.requestKey, ownerDeviceId: this.deps.deviceId(), waitId, origin, ...binding });
+  }
+
+  private currentFor(botId: string, instanceId: string | undefined, scope?: WaitScope): Current | null {
+    return this.deps.current(botId, instanceId, scope);
   }
 
   bind(threadId: string, turnId?: string): void {
@@ -100,7 +106,7 @@ export class LimitWaits {
     const row = this.store.get(turn.waitId);
     if (!chain || slot?.id !== instanceId || !row || !this.valid(row)) return;
     // Stopping the account changes its settings. Keep checking the unchanged request against the base.
-    const requestKey = this.deps.current(row.botId, slot.base)?.requestKey;
+    const requestKey = this.currentFor(row.botId, slot.base, row)?.requestKey;
     if (requestKey) chain.rejected = { slot, requestKey };
   }
 
@@ -120,10 +126,10 @@ export class LimitWaits {
       return;
     }
     if (!turn.failure || ok || interrupted) {
-      if (previous) this.save({ ...previous, state: "manual" }, ok);
+      if (previous) this.save({ ...previous, state: "manual" }, ok || immediate(previous));
       return;
     }
-    const current = this.deps.current(turn.botId, turn.selection.instanceId);
+    const current = this.currentFor(turn.botId, turn.selection.instanceId, turn);
     if (current?.threadId !== threadId || (turn.requestKey ? turn.requestKey !== current.requestKey : turn.controlKey !== current.controlKey) || turn.ownerDeviceId !== this.deps.deviceId() || (turn.waitId && !previous)) return;
     const now = this.now();
     const reset = turn.failure.resetsAt;
@@ -138,7 +144,8 @@ export class LimitWaits {
     if (previous && previous.loginKey === row.loginKey) row.requiredWindows = [...new Set([...previous.requiredWindows, ...row.requiredWindows])];
     if (this.deps.rotation && (!previous || chain || row.refused)) {
       if (!this.sameLogin(row) || (previous && previous.loginKey !== row.loginKey)) {
-        this.save({ ...row, state: "manual" });
+        if (immediate(row)) this.chains.delete(row.id);
+        this.save({ ...row, state: "manual" }, immediate(row));
         return;
       }
       this.scan(row, { modelCap: turn.modelCap, first: !previous }, chain);
@@ -146,6 +153,10 @@ export class LimitWaits {
     }
     const target = !previous && turn.selection.mode === "automatic" && this.deps.handoff?.(row, []);
     if (!target) {
+      if (immediate(row)) {
+        this.save({ ...row, state: "manual" }, true);
+        return;
+      }
       // Another cap cannot silently drop a previously observed window or
       // rebind an in-flight continuation to a new login.
       const verified = (!previous || previous.loginKey === row.loginKey) && this.sameLogin(row);
@@ -161,7 +172,7 @@ export class LimitWaits {
     catch { this.dispatchFailed(row.id); return; }
     // Let the completing turn release its live process and busy flag.
     queueMicrotask(() => {
-      if (this.deps.current(row.botId)?.busy) this.dispatchFailed(row.id);
+      if (this.currentFor(row.botId, undefined, row)?.busy) this.dispatchFailed(row.id);
       else void this.dispatch(claimed);
     });
   }
@@ -174,7 +185,7 @@ export class LimitWaits {
     this.chains.set(row.id, chain);
     if (!this.save(claim)) return;
     // Claude can release its busy flag after declining the old prompt.
-    if (options.sameEngine !== undefined && this.deps.current(row.botId)?.busy) {
+    if (options.sameEngine !== undefined && this.currentFor(row.botId, undefined, row)?.busy) {
       chain.afterRelease = () => this.enqueue(claim, chain, options);
     } else this.enqueue(claim, chain, options);
   }
@@ -197,15 +208,15 @@ export class LimitWaits {
     if (!source) return this.dispatchFailed(id);
     const rejected = chain.rejected?.slot === source;
     const wait = () => {
-      if (rejected || row.refused) return this.dispatchFailed(id);
-      const current = this.deps.current(row.botId, source.id);
+      if (rejected || row.refused || immediate(row)) return this.dispatchFailed(id);
+      const current = this.currentFor(row.botId, source.id, row);
       if (current) this.save({ ...row, state: "waiting", controlKey: current.controlKey });
       else this.dispatchFailed(id);
     };
     const unchanged = (slot: Login) => rotation.allowed(slot) &&
       (rejected && slot === source ? rotation.stopped?.(slot) === true : sameLogin(slot, rotation.login(slot.id, slot.id === row.refused)));
     const active = () => this.store.get(id) === row && !this.faulted.has(id) && this.valid(row)
-      && !this.deps.current(row.botId)?.busy && unchanged(source)
+      && !this.currentFor(row.botId, undefined, row)?.busy && unchanged(source)
       && (rejected && rotation.main(source.base) === source.id || rotation.current(row, rotation.main(source.base)));
     const stop = () => { if (this.store.get(id) === row) this.dispatchFailed(id); };
     if (this.store.get(id) !== row) return;
@@ -298,13 +309,13 @@ export class LimitWaits {
       requiredWindows: [], probe: 0, resetsAt: null, weekly: false, nextCheckAt: 0 };
     if (handoff) {
       // The bot patch broadcasts synchronously. Persist its exact destination first.
-      const priorControlKey = this.deps.current(row.botId, target.id)?.controlKey;
+      const priorControlKey = this.currentFor(row.botId, target.id, row)?.controlKey;
       if (!priorControlKey) return stop();
       if (!this.save({ ...to, requestKey: undefined, priorControlKey })) return;
       if (!unchanged(target) || !unchanged(source) || this.chains.get(id) !== chain) return this.dispatchFailed(id);
       handoff.activate();
     }
-    const current = this.deps.current(row.botId, target.id);
+    const current = this.currentFor(row.botId, target.id, row);
     if (this.store.get(id)?.state !== "dispatching" || this.chains.get(id) !== chain) return;
     if (!current || current.busy) return this.dispatchFailed(id);
     const claimed = { ...to, requestKey: current.requestKey };
@@ -318,6 +329,8 @@ export class LimitWaits {
 
   held(botId: string, threadId?: string): boolean { return this.store.all().some((row) => row.botId === botId && (!threadId || row.threadId === threadId) && !this.faulted.has(row.id) && (row.state === "waiting" || row.state === "dispatching")); }
 
+  holdingRun(runId: string): boolean { return this.store.all().some((row) => row.origin.routineRunId === runId && !this.faulted.has(row.id) && row.state === "dispatching"); }
+
   view(row: LimitWait): UsageWaitView {
     const account = this.continuation(row.id)?.started;
     return { id: row.id, ownerDeviceId: row.ownerDeviceId, state: this.faulted.has(row.id) ? "manual" : row.state,
@@ -327,15 +340,16 @@ export class LimitWaits {
   }
 
   private show(row: LimitWait, view = this.view(row)) {
-    // A refusal has no reset to announce: the provider's own words stay until the chat goes on.
-    this.deps.changed?.(row, row.refused && !view.account ? undefined : view);
+    // A refusal or routine has no reset wait to announce: the provider's own words stay until the turn goes on.
+    this.deps.changed?.(row, (row.refused || immediate(row)) && !view.account ? undefined : view);
   }
 
   cancel(botId: string, waitId?: string, preserveTurn = false): void {
-    if (waitId && !this.store.all().some((row) => row.id === waitId && row.botId === botId && row.ownerDeviceId === this.deps.deviceId())) return;
+    const target = waitId ? this.store.all().find((row) => row.id === waitId && row.botId === botId && row.ownerDeviceId === this.deps.deviceId()) : undefined;
+    if (waitId && !target) return;
     for (const [id, bot] of this.faulted) if (bot === botId && (!waitId || id === waitId)) this.faulted.delete(id);
-    for (const [thread, turn] of this.turns) if (turn.botId === botId) {
-      const current = preserveTurn ? this.deps.current(botId, turn.selection.instanceId) : null;
+    for (const [thread, turn] of this.turns) if (turn.botId === botId && (!waitId || turn.waitId === waitId || (target && thread === target.threadId && turn.origin.routineRunId === target.origin.routineRunId))) {
+      const current = preserveTurn ? this.currentFor(botId, turn.selection.instanceId, turn) : null;
       if (current?.threadId === thread) { turn.controlKey = current.controlKey; turn.requestKey = current.requestKey; turn.waitId = undefined; }
       else this.turns.delete(thread);
     }
@@ -358,8 +372,8 @@ export class LimitWaits {
       if (row.selection.instanceId !== instanceId || this.restoring.has(row.id) || row.ownerDeviceId !== this.deps.deviceId()) continue;
       if (!this.deps.rotation) this.cancel(row.botId, row.id);
       else {
-        const current = this.deps.current(row.botId, instanceId);
-        if (current?.threadId === row.threadId) this.save({ ...row, state: "manual", controlKey: current.controlKey, requestKey: current.requestKey });
+        const current = this.currentFor(row.botId, instanceId, row);
+        if (current?.threadId === row.threadId) this.save({ ...row, state: "manual", controlKey: current.controlKey, requestKey: current.requestKey }, immediate(row));
       }
     }
   }
@@ -377,7 +391,7 @@ export class LimitWaits {
       if (!row || row.ownerDeviceId !== this.deps.deviceId() || this.sameLogin(row)) continue;
       // A changed sign-in also changes the account configuration. Keep the manual prompt
       // through reconciliation, without ever rebinding an automatic continuation.
-      const current = this.deps.current(row.botId, row.selection.instanceId);
+      const current = this.currentFor(row.botId, row.selection.instanceId, row);
       this.save({ ...row, state: "manual", controlKey: current?.controlKey ?? row.controlKey, requestKey: current?.requestKey });
     }
     this.restoring.clear();
@@ -387,20 +401,20 @@ export class LimitWaits {
   verifyLogins(instanceId?: string): void {
     for (const row of this.store.all()) {
       if (row.ownerDeviceId !== this.deps.deviceId() || row.state === "manual" || (instanceId && row.selection.instanceId !== instanceId)) continue;
-      if (!this.restoring.has(row.id) && !this.chains.get(row.id)?.rejected && !this.sameLogin(row)) this.save({ ...row, state: "manual" });
+      if (!this.restoring.has(row.id) && !this.chains.get(row.id)?.rejected && !this.sameLogin(row)) this.save({ ...row, state: "manual" }, immediate(row));
     }
   }
 
   private reconcileControl(row: LimitWait) {
     if (this.valid(row)) {
       const chain = this.chains.get(row.id);
-      if (chain?.afterRelease && !this.deps.current(row.botId)?.busy) {
+      if (chain?.afterRelease && !this.currentFor(row.botId, undefined, row)?.busy) {
         const start = chain.afterRelease;
         chain.afterRelease = undefined;
         start();
       }
       if (this.deps.rotation && row.state === "waiting" && !this.faulted.has(row.id)) {
-        const current = this.deps.current(row.botId, row.selection.instanceId);
+        const current = this.currentFor(row.botId, row.selection.instanceId, row);
         if (current && !current.busy && current.controlKey !== row.controlKey) {
           this.scan(row, { follow: true });
           return false;
@@ -408,7 +422,7 @@ export class LimitWaits {
       }
       return true;
     }
-    const current = this.deps.current(row.botId, row.selection.instanceId);
+    const current = this.currentFor(row.botId, row.selection.instanceId, row);
     const beforeHandoff = row.state === "manual" && row.priorControlKey === current?.controlKey && !!row.priorControlKey;
     if (current?.threadId === row.threadId && beforeHandoff && this.now() < row.expiresAt) {
       // A crash separated the handoff claim and the bot patch.
@@ -431,7 +445,7 @@ export class LimitWaits {
     if (!rotation || rotation.current(row)) return true;
     // A reset can reopen the original login without changing Main back for everyone.
     const slot = rotation.login(row.selection.instanceId);
-    return !!slot && !this.chains.has(row.id) && row.controlKey === this.deps.current(row.botId, slot.id)?.controlKey
+    return !!slot && !this.chains.has(row.id) && row.controlKey === this.currentFor(row.botId, slot.id, row)?.controlKey
       && rotation.current(row, rotation.main(slot.base)) && rotation.eligible(slot, row);
   }
 
@@ -460,7 +474,11 @@ export class LimitWaits {
 
   dispatchFailed(id: string, expected?: LimitWait): void {
     const row = this.store.get(id);
-    if ((!expected || row === expected) && row?.state === "dispatching") { this.turns.delete(row.threadId); this.save({ ...row, state: "manual" }); }
+    if ((!expected || row === expected) && row?.state === "dispatching") {
+      this.turns.delete(row.threadId);
+      if (immediate(row)) this.chains.delete(row.id);
+      this.save({ ...row, state: "manual" }, immediate(row));
+    }
   }
 
   tick(): Promise<void> {
@@ -472,7 +490,7 @@ export class LimitWaits {
   private valid(row: LimitWait): boolean {
     const rejected = this.chains.get(row.id)?.rejected;
     const leaving = rejected?.slot.id === row.selection.instanceId && row.state === "dispatching";
-    const current = this.deps.current(row.botId, leaving ? rejected.slot.base : row.selection.instanceId);
+    const current = this.currentFor(row.botId, leaving ? rejected.slot.base : row.selection.instanceId, row);
     const requestKey = leaving ? rejected.requestKey : row.requestKey;
     return row.ownerDeviceId === this.deps.deviceId() && current?.threadId === row.threadId &&
       (requestKey ? current.requestKey === requestKey : current.controlKey === row.controlKey) && this.now() < row.expiresAt;
@@ -480,7 +498,12 @@ export class LimitWaits {
 
   private save(row: LimitWait, remove = false): boolean {
     const held = this.held(row.botId);
-    if (row.state === "waiting" && (row.nextCheckAt >= row.expiresAt || this.deps.canRead?.(row.selection) === false)) row = { ...row, state: "manual" };
+    const previous = immediate(row) ? this.store.get(row.id) : undefined;
+    const rowHeld = Boolean(previous && !this.faulted.has(row.id) && (previous.state === "waiting" || previous.state === "dispatching"));
+    if (row.state === "waiting" && (immediate(row) || row.nextCheckAt >= row.expiresAt || this.deps.canRead?.(row.selection) === false)) {
+      if (immediate(row)) remove = true;
+      row = { ...row, state: "manual" };
+    }
     try { this.store.set(row, remove); this.faulted.delete(row.id); }
     catch (error) { this.faulted.set(row.id, row.botId); console.error("limit-waits: save failed", error); }
     const finishedAccount = remove && !this.faulted.has(row.id) ? this.continuation(row.id)?.started : undefined;
@@ -492,7 +515,8 @@ export class LimitWaits {
       if (finishedAccount) view.account = finishedAccount;
     }
     this.show(row, view);
-    if (held && !this.held(row.botId)) this.deps.released?.(row);
+    const rowStillHeld = Boolean(immediate(row) && !remove && !this.faulted.has(row.id) && (row.state === "waiting" || row.state === "dispatching"));
+    if ((held && !this.held(row.botId)) || (rowHeld && !rowStillHeld)) this.deps.released?.(row);
     return !this.faulted.has(row.id);
   }
 
@@ -507,7 +531,7 @@ export class LimitWaits {
       if (row.ownerDeviceId !== this.deps.deviceId() || this.faulted.has(row.id) || this.restoring.has(row.id)) continue;
       if (this.store.get(row.id) !== row || !this.reconcileControl(row)) continue;
       if (row.state === "waiting" && this.deps.canRead?.(row.selection) === false) { this.save({ ...row, state: "manual" }); continue; }
-      if (row.state !== "waiting" || this.now() < row.nextCheckAt || this.deps.current(row.botId)?.busy) continue;
+      if (row.state !== "waiting" || this.now() < row.nextCheckAt || this.currentFor(row.botId, undefined, row)?.busy) continue;
       if (!this.sameLogin(row)) { this.save({ ...row, state: "manual" }); continue; }
       const rotation = this.deps.rotation;
       const slot = rotation?.login(row.selection.instanceId);
@@ -522,7 +546,7 @@ export class LimitWaits {
       const read = slot ? this.deps.usage(row, { identity: slot.identity, valid: () =>
         this.store.get(row.id) === row && this.sameLogin(row) && this.valid(row) }) : this.deps.usage(row);
       const result = await read.catch(() => ({ retryAt: this.now() + MARGIN }));
-      if (this.store.get(row.id) !== row || this.faulted.has(row.id) || !this.valid(row) || this.deps.current(row.botId, row.selection.instanceId)?.busy) continue;
+      if (this.store.get(row.id) !== row || this.faulted.has(row.id) || !this.valid(row) || this.currentFor(row.botId, row.selection.instanceId, row)?.busy) continue;
       if (!this.sameLogin(row)) { this.save({ ...row, state: "manual" }); continue; }
       const report = "report" in result ? result.report : undefined;
       const windows = report?.windows.filter((window) => applicable(window.id, row.selection.model)) ?? [];

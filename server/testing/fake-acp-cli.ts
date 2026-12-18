@@ -133,6 +133,7 @@ const dumpEnv = Object.fromEntries(
     "OPENROUTER_API_KEY",
     "ANTHROPIC_API_KEY",
     "XAI_API_KEY",
+    "GROK_FOLLOW_UP_BEHAVIOR",
     "BOX_TOKEN",
     "OMB_TTS_KEY",
     "FACTORY_API_KEY",
@@ -497,7 +498,7 @@ function handle(msg: any) {
             out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: msg.params.prompt[0].text } } } });
             setTimeout(() => { const id = runningPromptId; runningPromptId = undefined; result(id, { stopReason: "end_turn" }); }, 30);
           }, 10);
-        } else if (mode === "steer-original-first") {
+        } else if (mode === "steer-original-first" || (mode === "steer-env-gate" && process.env.GROK_FOLLOW_UP_BEHAVIOR !== "steer")) {
           // the running prompt ends before Grok interjects, so the queued one runs as its own prompt
           result(runningPromptId, { stopReason: "end_turn" });
           runningPromptId = undefined;
@@ -593,9 +594,28 @@ function handle(msg: any) {
         runningPromptId = msg.id;
         return;
       }
-      if (mode === "quiet-loop" && JSON.stringify(msg.params?.prompt).includes("wake")) {
+      if (mode === "use-tool-unwrap") {
+        const calls: Array<[string, string, unknown]> = [
+          ["u1", "agents__no_reply_needed", {}],
+          ["u2", "agents__update_task_state", { goal: "check" }],
+          ["u3", "agents__call_wink_tool", { name: "generate_image", arguments: { prompt: "cat" } }],
+          ["u4", "agents__call_wink_tool", { name: "react", arguments: { emoji: "+" } }],
+          ["u5", "other__no_reply_needed", {}],
+          ["u6", "terminal__terminal_read", { id: "p1" }],
+        ];
+        for (const [toolCallId, tool_name, tool_input] of calls) {
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId, title: "use_tool", rawInput: { tool_name, tool_input } } } });
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed" } } });
+        }
+        result(msg.id, { stopReason: "end_turn" });
+        return;
+      }
+      if ((mode === "quiet-loop" || mode === "quiet-use-tool") && JSON.stringify(msg.params?.prompt).includes("wake")) {
         const quiet = (toolCallId: string) => {
-          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId, title: "no_reply_needed" } } });
+          const update = mode === "quiet-use-tool"
+            ? { sessionUpdate: "tool_call", toolCallId, title: "use_tool", rawInput: { tool_name: "agents__no_reply_needed", tool_input: {} } }
+            : { sessionUpdate: "tool_call", toolCallId, title: "no_reply_needed" };
+          out({ jsonrpc: "2.0", method: "session/update", params: { update } });
           out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed" } } });
         };
         quiet("q1");
@@ -606,6 +626,45 @@ function handle(msg: any) {
           out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "No response requested." } } } });
           result(msg.id, { stopReason: "end_turn" });
         }, 500);
+        return;
+      }
+      if (mode === "quiet-empty-retry") {
+        const promptText = String(msg.params?.prompt?.[0]?.text ?? "");
+        const run = (toolCallId: string, update: Record<string, unknown>) => {
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call", toolCallId, ...update } } });
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "tool_call_update", toolCallId, status: "completed" } } });
+        };
+        run("t1", { title: "run_terminal_command", kind: "execute", rawInput: { command: "Write-Output 1" } });
+        if (promptText.includes("quiet")) {
+          run("q1", { title: "use_tool", rawInput: { tool_name: "agents__no_reply_needed", tool_input: {} } });
+        }
+        if (promptText.includes("then-tool")) {
+          run("t2", { title: "run_terminal_command", kind: "execute", rawInput: { command: "Write-Output 2" } });
+        }
+        if (promptText.includes("then-text")) {
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "All green." } } } });
+        }
+        out({
+          jsonrpc: "2.0",
+          method: process.env.FAKE_ACP_RETRY_METHOD ?? "_x.ai/session_notification",
+          params: {
+            sessionId: msg.params.sessionId,
+            update: {
+              sessionUpdate: "retry_state",
+              type: "retrying",
+              attempt: 1,
+              max_retries: 15,
+              reason: promptText.includes("rate-limit") ? "rate limited" : "empty response from model (reasoning_only)",
+              error_type: promptText.includes("rate-limit") ? "rate_limit" : "empty_response",
+            },
+          },
+        });
+        runningPromptId = msg.id;
+        quietLoop = setTimeout(() => {
+          runningPromptId = undefined;
+          out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { text: "recovered" } } } });
+          result(msg.id, { stopReason: "end_turn" });
+        }, 300);
         return;
       }
       if (mode === "fail-after-text") {
@@ -843,9 +902,9 @@ function handle(msg: any) {
       break;
     case "session/cancel":
       // the interrupted prompt resolves as cancelled
-      if ((mode === "stop-replies" || mode === "quiet-loop") && runningPromptId !== undefined) {
+      if ((mode === "stop-replies" || mode === "quiet-loop" || mode === "quiet-use-tool" || mode === "quiet-empty-retry") && runningPromptId !== undefined) {
         clearTimeout(quietLoop);
-        result(runningPromptId, { stopReason: "cancelled", _meta: { cancellationCategory: "UserRequested" } });
+        result(runningPromptId, { stopReason: "cancelled", _meta: { cancellationCategory: mode === "quiet-empty-retry" ? "MidTurnAbort" : "UserRequested" } });
         runningPromptId = undefined;
       }
       break;

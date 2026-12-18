@@ -5,6 +5,7 @@ import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 
 import { harnessTestHome, requireTestHome } from "../../companion/src/test-profile.ts";
+import { waitForExit } from "./cleanup.ts";
 import { scrubProfileEnv } from "./profile-env.ts";
 
 const profilePreload = new URL("./harness-profile.ts", import.meta.url).href;
@@ -72,6 +73,11 @@ export function spawnHarness(command: string, args: string[], options: SpawnOpti
     if (tokens.get(origin) === token) tokens.delete(origin);
   });
   return child;
+}
+
+export async function stopHarness(child: ChildProcess | undefined) {
+  if (child?.connected) child.send("wink:test-shutdown", () => {});
+  await waitForExit(child);
 }
 
 export async function runTestNode(args: string[], options: SpawnOptions = {}) {

@@ -15,6 +15,7 @@ import { createOutputHistory, createTerminalHost, createTerminalOutputParser, pa
 import { createPaneRuns } from "./pane-runs.mjs";
 import { createPaneCleanup } from "./pane-cleanup.mjs";
 import { createTerminalScreen } from "./terminal-screen.mjs";
+import { createTerminalBridge, terminalReadGrant } from "./terminal-bridge.mjs";
 import { createRemoteHosts } from "./terminal-remote.mjs";
 import { installOrbitMsg, mailboxGrant, postPaneNote } from "./terminal-mailbox.mjs";
 import { spawnTerminalPty } from "./terminal-pty.mjs";
@@ -42,6 +43,51 @@ function fixture(options = {}) {
   return { host, event, owner, children, events, input: { botId: "bot-1", cols: 80, rows: 24 } };
 }
 
+for (const failure of ["missing folder", "oversized prompt"]) {
+  test(`registered launch rejects ${failure} before publishing a pane and permits retry`, { skip: process.platform !== "win32" }, async t => {
+    let ready = failure !== "missing folder";
+    const f = fixture({ platform: "win32", owner: () => f.owner,
+      mailbox: () => ({ profile: os.tmpdir(), token: "fixture", url: "http://127.0.0.1:9" }),
+      resolveCwd: async () => ready ? os.tmpdir() : path.join(os.tmpdir(), randomUUID()) });
+    const bridge = createTerminalBridge({ host: f.host });
+    t.after(async () => { await bridge.close(); await f.host.dispose(); });
+    const access = await bridge.start();
+    const open = (prompt) => fetch(access.url + "/v1/bots/bot-1/terminal/open", {
+      method: "POST", headers: { authorization: "Bearer " + terminalReadGrant(access.token, "bot-1") },
+      body: JSON.stringify({ label: "Review", command: "codex " + prompt, helperRun: randomUUID() }),
+    });
+    const rejected = await open(ready ? "a".repeat(9500) : "review");
+    assert.equal(rejected.ok, false);
+    const body = await rejected.json();
+    assert.match(body.error, ready ? /too long/ : /folder is unavailable/);
+    assert.equal(f.events.filter(([name]) => name === "terminal:opened").length, 0);
+    assert.equal(f.children.length, 0);
+    assert.equal(body.notDispatched, true);
+    ready = true;
+    assert.equal((await open("review")).ok, true);
+    assert.equal(f.children.length, 1);
+    assert.equal(f.children[0].writes.length, 1);
+  });
+}
+
+test("a possible first write never permits a second launch", { skip: process.platform !== "win32" }, async t => {
+  let writes = 0;
+  const f = fixture({ platform: "win32", owner: () => f.owner });
+  f.owner.send = channel => {
+    if (channel === "terminal:opened") f.children[0].write = () => { writes++; throw new Error("write interrupted"); };
+  };
+  const bridge = createTerminalBridge({ host: f.host });
+  t.after(async () => { await bridge.close(); await f.host.dispose(); });
+  const access = await bridge.start();
+  const response = await fetch(access.url + "/v1/bots/bot-1/terminal/open", {
+    method: "POST", headers: { authorization: "Bearer " + terminalReadGrant(access.token, "bot-1") },
+    body: JSON.stringify({ label: "Review", command: "codex review", helperRun: randomUUID() }),
+  });
+  assert.equal(writes, 1);
+  assert.equal(response.ok, false);
+  assert.equal((await response.json()).notDispatched, undefined);
+});
+
 describe("captured worker account projections", () => {
   test("normalizes supported engines and excludes other managed engines from account runs", async (t) => {
     let owner;
@@ -50,8 +96,56 @@ describe("captured worker account projections", () => {
     owner = f.owner;
     t.after(() => f.host.dispose());
     for (const command of ["grok", "muse", "agy", "Claude", "CODEX"]) await f.host.openForBot("bot-1", { label: command, command });
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok", "muse", "agy", "claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "claude" }).map((run) => run.label), ["Claude"]);
+  });
+
+  test("never opens or types a worker the server holds for an engine update", async (t) => {
+    let owner;
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "hold", hold: "Held: updating" }) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    for (const command of ["grok", "codex"]) assert.deepEqual(await f.host.openForBot("bot-1", { label: command, command }), { hold: "Held: updating" });
+    assert.equal(f.children.length, 0);
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
+  test("an engine counts as in use while its pane is still opening, once for each open", async (t) => {
+    let owner;
+    const folders = [];
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }),
+      resolveCwd: () => new Promise((resolve, reject) => folders.push({ resolve, reject })) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const first = f.host.openForBot("bot-1", { label: "one", command: "grok" });
+    const second = f.host.openForBot("bot-1", { label: "two", command: "grok" });
+    while (folders.length < 2) await wait(5);
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    folders[0].reject(new Error("no folder"));
+    await assert.rejects(first);
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    folders[1].resolve(os.tmpdir());
+    await second;
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    f.children[0].exit({ exitCode: 0 });
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
+  test("a worker started in a pane whose last command finished counts as in use until it ends", async (t) => {
+    let owner;
+    const f = fixture({ owner: () => owner, workerAccountsEnabled: false, workerLaunch: async () => ({ kind: "unrouted" }) });
+    owner = f.owner;
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { label: "reuse", command: "npm test" });
+    f.children[0].data(startedMark(pane, "npm test"));
+    f.children[0].data(finishedMark(pane));
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+    await f.host.sendBot("bot-1", { sessionId: pane.sessionId, generation: pane.generation, text: "grok\r" });
+    f.children[0].data(startedMark(pane, "grok"));
+    assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
+    f.children[0].data(finishedMark(pane, 2));
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
   });
 
   test("uses captured worker accounts in both account-runs and Panes", async (t) => {
@@ -5886,10 +5980,21 @@ describe("remote panes", () => {
     assert.ok((await f.host.openForBot("bot-1", { host: "far", command: "claude" })).sessionId);
   });
 
+  test("opens a registered Codex job on the selected PC without exposing its grant", async (t) => {
+    const f = remoteFixture(t, { commandEcho: false });
+    const pane = await f.host.openForBot("bot-1", { host: "work", command: "codex 'Read the card'", helperRun: "a".repeat(36) });
+    assert.equal(f.host.readBot("bot-1").panes.find(row => row.sessionId === pane.sessionId).host, "work");
+    const child = f.children[0];
+    assert.ok(!child.writes[0].includes(child.options.env.ORBIT_MSG_AUTH));
+    const script = Buffer.from(child.writes[0].match(/FromBase64String\('([^']+)'\)/)[1], "base64").toString("utf8");
+    assert.match(script, /codex\.exe/);
+    assert.match(script, /Send-HelperReceipt 'exit'/);
+  });
+
   test("rejects unknown hosts and other launches before spawning a pane", async (t) => {
     const f = remoteFixture(t);
     await assert.rejects(f.host.openForBot("bot-1", { host: "dad", command: "claude" }), /Unknown terminal host: dad/);
-    await assert.rejects(f.host.openForBot("bot-1", { host: "work", command: "codex" }), /one-line claude command/);
+    await assert.rejects(f.host.openForBot("bot-1", { host: "work", command: "codex test; echo bad" }), /single worker command/);
     await assert.rejects(f.host.openForBot("bot-1", { host: "work" }), /one-line claude command/);
     await assert.rejects(f.host.openForBot("bot-1", { host: 7, command: "claude" }), /Invalid terminal host/);
     assert.equal(f.children.length, 0);

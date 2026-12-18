@@ -434,16 +434,20 @@ describe("harness playbook", () => {
     expect(prompt).toContain("its progress file and \"continue from the uncommitted changes already here\"");
   });
 
-  it("respawns workers after an app restart and leaves other bots' processes alone", () => {
+  it("checks worker identity after an app restart and leaves other bots' processes alone", () => {
     const prompt = loadHarnessPlaybook();
     expect(prompt).toContain("Running panes survive an app update or restart;");
     expect(prompt).not.toContain("closes every pane");
-    expect(prompt).toContain("respawn any worker still working past its report, on the same engine");
+    expect(prompt).toContain("check job ID and PC before answering or retrying");
     expect(prompt).toContain("close only the ones you can prove it started");
   });
 
   it("reads the pane before calling a worker still running", () => {
     expect(loadHarnessPlaybook().replace(/\s+/g, " ")).toContain("Reports join your running turn at its next step (Gemini, Muse: when it ends); read the pane before you say a worker is still running.");
+  });
+
+  it("requires fresh evidence before calling a worker still running", () => {
+    expect(loadHarnessPlaybook()).toContain("fresh running evidence or a confirmed exit");
   });
 
   it("says background subagents end with the turn", () => {
@@ -530,6 +534,18 @@ describe("harness playbook", () => {
     const prompt = loadHarnessPlaybook(undefined, join("D:", "wt"));
     expect(prompt).toContain(join("D:", "wt", "<name>"));
     expect(prompt).not.toContain("{{WORKTREE}}");
+  });
+
+  it("keeps the registration rule mounted and checks execution separately from reports", () => {
+    for (const platform of ["win32", "linux"] as const) {
+      const full = loadHarnessPlaybook(undefined, undefined, platform);
+      const short = harnessPlaybookPrompt(true, full);
+      expect(short).toContain("unregistered SSH");
+      expect(short).toContain("Missing evidence means unknown");
+      expect(full).toContain("An open shell proves no start");
+      expect(full).toContain("queued successor");
+      expect(full).not.toContain("That line is the guarantee");
+    }
   });
 
   it("routes reports through orbit-msg on Windows and the pane elsewhere", () => {

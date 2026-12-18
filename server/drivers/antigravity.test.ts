@@ -4461,6 +4461,133 @@ process.stdin.on("end", async () => {
     }
   });
 
+  it("keeps a real report after a post-no_reply_needed system_message without leaking prior quiet echoes", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(2, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(2, { state: "DONE" }),
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 3, state: "DONE", step_type: "system_message" } },
+        agentStep(4, { state: "ACTIVE", text_delta: "Build passed.\n" }),
+        agentStep(4, { state: "DONE", usage: { input_tokens: 10_000, output_tokens: 5, cache_read_tokens: 0 } }),
+        resultLine({ status: "SUCCESS", response: "ok\nBuild passed.\n" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietTurnText = createQuietTurns(() => messages);
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const visible: RuntimeEvent[] = [];
+    const unsub = instance!.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-wake-report", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: true, stopReason: "SUCCESS" });
+      expect(visible.flatMap((e) => (e.type === "content.delta" ? [e.delta] : []))).toEqual(["Build passed.\n"]);
+      expect(visible.flatMap((e) => (e.type === "item.completed" && e.itemType === "assistant_text" ? [e.text] : []))).toEqual(["Build passed.\n"]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("keeps repeated quiet echoes muted across system_message wakes when each wake ends with no_reply_needed", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(2, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(2, { state: "DONE" }),
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 3, state: "DONE", step_type: "system_message" } },
+        ...mcpToolLines(4, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(5, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(5, { state: "DONE" }),
+        resultLine({ status: "SUCCESS", response: "ok\nok\n" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietTurnText = createQuietTurns(() => messages);
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const visible: RuntimeEvent[] = [];
+    const unsub = instance!.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-multi-echo", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: true, stopReason: null });
+      expect(visible.filter((e) => e.type === "content.delta")).toEqual([]);
+      expect(visible.filter((e) => e.type === "item.completed" && e.itemType === "assistant_text")).toEqual([]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("keeps a real report after a subsequent non-quiet tool following no_reply_needed", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        agentStep(2, { state: "ACTIVE", text_delta: "ok\n" }),
+        agentStep(2, { state: "DONE" }),
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 3, state: "ACTIVE", step_type: "tool", tool_name: "view_file" } },
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 3, state: "DONE", step_type: "tool", tool_name: "view_file" } },
+        agentStep(4, { state: "ACTIVE", text_delta: "Found issue.\n" }),
+        agentStep(4, { state: "DONE" }),
+        resultLine({ status: "SUCCESS", response: "ok\nFound issue.\n" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietTurnText = createQuietTurns(() => messages);
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const visible: RuntimeEvent[] = [];
+    const unsub = instance!.adapter.onEvent((event) => {
+      if (quietTurnText(event)) return;
+      quietEnd(event);
+      visible.push(event);
+    });
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-later-tool", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: true, stopReason: "SUCCESS" });
+      expect(visible.flatMap((e) => (e.type === "content.delta" ? [e.delta] : []))).toEqual(["Found issue.\n"]);
+      expect(visible.flatMap((e) => (e.type === "item.completed" && e.itemType === "assistant_text" ? [e.text] : []))).toEqual(["Found issue.\n"]);
+    } finally {
+      unsub();
+    }
+  });
+
+  it("clears quietEnd after a system_message so an empty post-wake turn still reports no_final_text", async () => {
+    await start([{
+      lines: [
+        initLine(),
+        ...mcpToolLines(1, "openmausbot-agents", "no_reply_needed", {}),
+        { event: "step_update", conversation_id: CONV, step_update: { conversation_id: CONV, step_index: 2, state: "DONE", step_type: "system_message" } },
+        resultLine({ status: "SUCCESS", response: "" }),
+      ],
+    }]);
+    const messages: Message[] = [{ id: "m1", role: "user", kind: "text", text: "wake", from: { botId: "peer-1", name: "Peer", color: "#000000" }, at: 1 }];
+    const quietEnd = createQuietEnd(() => messages, () => instance!.adapter);
+    const unsub = instance!.adapter.onEvent((event) => quietEnd(event));
+    try {
+      await instance!.adapter.sendTurn({ threadId: "t-quiet-wake-empty", text: "wake", hosted: true });
+      const done = await recorder!.until((e) => e.type === "turn.completed");
+      expect(done).toMatchObject({ type: "turn.completed", ok: false, stopReason: "no_final_text" });
+      expect(recorder!.events).toContainEqual(expect.objectContaining({
+        type: "item.completed",
+        itemType: "assistant_text",
+        text: "The bot stopped before finishing.",
+      }));
+    } finally {
+      unsub();
+    }
+  });
+
   it("keeps the stopped note and no_final_text on a user-typed turn where createQuietEnd does not call endTurn", async () => {
     await start([{
       lines: [

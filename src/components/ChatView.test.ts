@@ -507,7 +507,7 @@ describe("ChatView worker rows", () => {
     const current = { ...botA, messages: [userMsg("ua", "go"), launch("p1", LABEL), launch("p2", "B"), launch("p3", "C | script")] } as Bot;
     const { host, unmount } = await mountChat(current);
     try {
-      expect(rows(host).map((b) => b.textContent)).toEqual(["THEME-CYCLESonnet 5.5 · MediumMedWorking", "BWorking", "CscriptWorking"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["THEME-CYCLESonnet 5.5 · MediumMedStarting", "BWorking", "CscriptWorking"]);
       await act(async () => { rows(host)[0]!.click(); });
       expect(host.querySelector("[data-orbit-worker]")?.textContent).toBe("Folder: C:\\repo");
       expect(host.textContent).not.toContain("Launched");
@@ -629,7 +629,7 @@ describe("ChatView worker rows", () => {
     ] };
     const { host, unmount } = await mountChat(current);
     try {
-      expect(states(host)).toEqual(["ended", "ended", "done", "failed"]);
+      expect(states(host)).toEqual(["ended", "blocked", "done", "failed"]);
       expect(paneLabel(host)).toBe("Side pane");
     } finally {
       await unmount();
@@ -677,17 +677,17 @@ describe("ChatView worker rows", () => {
       launch(b, "GUIDE | Opus 5.5 | high", 2),
       launch(c, "COPY | Gemini 3.8 | high", 3),
       launch(d, "SHIP | Grok 4.7 | high", 4),
-      note("n1", b, "BLOCKED GUIDE branch=x sha=y dirty=no\nWhich skin?", 5),
+      { ...note("n1", b, "PERMISSION: Review", 5, "GUIDE | Opus 5.5 | high"), workerSessionId: b, workerPermission: "open" },
       note("n2", c, "DONE COPY branch=x sha=y dirty=no", 6),
       note("n3", d, "FAIL SHIP branch=x sha=y dirty=no", 7),
     ] } as Bot;
     const { host, unmount } = await mountChat(current);
     try {
-      expect(states(host)).toEqual(["working", "waiting", "done", "failed"]);
+      expect(states(host)).toEqual(["starting", "waiting", "done", "failed"]);
       expect(host.querySelector("[data-worker-strip]")).toBeNull();
       const button = host.querySelector<HTMLButtonElement>("[data-show-pane-button]")!;
       expect(button.closest("[class*='@container/chathead']")).not.toBeNull();
-      expect(button.getAttribute("aria-label")).toBe("1 working, 1 waiting, 0 failed, 0 done. Show workers");
+      expect(button.getAttribute("aria-label")).toBe("1 Waiting, 1 Starting. Show workers");
       const badge = button.querySelector("[data-worker-badge]")!;
       expect(badge.textContent).toBe("2");
       expect(badge.classList.contains("bg-warning")).toBe(true);
@@ -695,7 +695,7 @@ describe("ChatView worker rows", () => {
       const list = await paneList();
       expect(list.querySelector("h2")?.textContent).toBe("A's workers");
       expect(Array.from(list.querySelectorAll("li")).map((li) => li.textContent)).toEqual([
-        "GUIDEOpus 5.5 · HighWaiting", "BUILDGPT-6 Astra · HighWorking",
+        "GUIDEOpus 5.5 · HighWaiting", "BUILDGPT-6 Astra · HighStarting",
       ]);
       await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
       expect(workerList()).toBeNull();
@@ -704,7 +704,7 @@ describe("ChatView worker rows", () => {
     }
   });
 
-  it("counts all working workers on the pane button", async () => {
+  it("counts all starting workers on the pane button", async () => {
     stubDom();
     // SAFETY: botA is a full Bot fixture; only messages is replaced, with valid Messages.
     const current = { ...botA, messages: [userMsg("ua", "go"), ...Array.from({ length: 7 }, (_, i) => launch(`${i}0000000-1`, `W${i} | Opus 5.5 | high`, i + 1))] } as Bot;
@@ -712,8 +712,8 @@ describe("ChatView worker rows", () => {
     try {
       const badge = host.querySelector("[data-show-pane-button] [data-worker-badge]")!;
       expect(badge.textContent).toBe("7");
-      expect(badge.classList.contains("bg-accent")).toBe(true);
-      expect(paneLabel(host)).toBe("7 working, 0 waiting, 0 failed, 0 done. Show workers");
+      expect(badge.classList.contains("bg-ink-secondary")).toBe(true);
+      expect(paneLabel(host)).toBe("7 Starting. Show workers");
     } finally {
       await unmount();
     }
@@ -1040,13 +1040,13 @@ describe("ChatView worker rows", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(StoreProvider, null, createElement(GroupView, { group }), createElement(WorkersPane))));
-      expect(rows(host).map((b) => b.textContent)).toEqual(["REVIEWGPT-6.1 Sol · HighWorking", "CHECKOpus 5.5 · HighDone"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["REVIEWGPT-6.1 Sol · HighStarting", "CHECKOpus 5.5 · HighDone"]);
       expect(host.textContent).not.toContain("Green.");
       expect(host.querySelector("[data-worker-strip]")).toBeNull();
       const button = host.querySelector("[data-show-pane-button]")!;
       expect(button.closest("[class*='@container/chathead']")).not.toBeNull();
       expect(button.querySelector("[data-worker-badge]")?.textContent).toBe("1");
-      expect(button.getAttribute("aria-label")).toBe("1 working, 0 waiting, 0 failed, 0 done. Show workers");
+      expect(button.getAttribute("aria-label")).toBe("1 Starting. Show workers");
       await act(async () => button.dispatchEvent(new MouseEvent("click", { bubbles: true })));
       const list = await paneList();
       expect(list).not.toBeNull();
@@ -1858,21 +1858,22 @@ describe("ChatView queued sends", () => {
     return { host, root, order, row };
   };
 
-  it("keeps a waiting send below the thinking row and the reply above it", async () => {
+  it("keeps a waiting send above the thinking row and the reply above it", async () => {
     const { host, root, order, row } = await mount(false);
     try {
-      expect(order()).toEqual(["ua", "thinking", "q1"]);
+      expect(order()).toEqual(["ua", "q1", "thinking"]);
       expect(row("q1")?.textContent).toContain("Sends next");
       const waiting = row("q1");
 
       live.current = { streaming: { "thread-a": "answer for A" }, reasoning: {}, signal: { "thread-a": "started" }, turn: { "thread-a": "0:ua" } };
       await act(async () => show({ ...botA }));
       expect(order()).toEqual(["ua", "stream:thread-a:ua", "thinking", "q1"]);
+      expect(host.querySelector(".turn-presence")).toBeNull();
       expect(row("q1")).toBe(waiting);
 
       live.current = { streaming: {}, reasoning: {}, signal: { "thread-a": "started" }, turn: {} };
       await act(async () => show({ ...botA, messages: [...botA.messages, replyA], activeLeafId: "reply-a" }));
-      expect(order()).toEqual(["ua", "reply-a", "thinking", "q1"]);
+      expect(order()).toEqual(["ua", "reply-a", "q1", "thinking"]);
       expect(row("q1")).toBe(waiting);
       expect(row("q1")?.textContent).toContain("Sends next");
     } finally {
@@ -1885,7 +1886,7 @@ describe("ChatView queued sends", () => {
     const { host, root, order, row } = await mount(false);
     try {
       await act(async () => show({ ...botA, messages: [...botA.messages, replyA], activeLeafId: "reply-a" }));
-      expect(order()).toEqual(["ua", "reply-a", "thinking", "q1"]);
+      expect(order()).toEqual(["ua", "reply-a", "q1", "thinking"]);
       await act(async () => {
         send({ type: "consumePendingQueued", threadId: "thread-a", queueId: "q1" });
         show({ ...botA, messages: [...botA.messages, replyA, drained], activeLeafId: "ub" });
@@ -1898,10 +1899,10 @@ describe("ChatView queued sends", () => {
     }
   });
 
-  it("puts a send that waits for a steering engine's turn below the thinking row", async () => {
+  it("puts a send that waits for a steering engine's turn above the thinking row", async () => {
     const { host, root, order, row } = await mount(true);
     try {
-      expect(order()).toEqual(["ua", "thinking", "q1"]);
+      expect(order()).toEqual(["ua", "q1", "thinking"]);
       expect(row("q1")?.textContent).toContain("Sends next");
     } finally {
       await act(async () => root.unmount());
@@ -1913,9 +1914,43 @@ describe("ChatView queued sends", () => {
     const { host, root, order, row } = await mount(false);
     try {
       await act(async () => send({ type: "pendingQueued", threadId: "thread-a", queueId: "q2", text: "waiting C", at: 3 }));
-      expect(order()).toEqual(["ua", "thinking", "q1", "q2"]);
+      expect(order()).toEqual(["ua", "q1", "q2", "thinking"]);
       expect(row("q1")?.textContent).toContain("Sends next");
       expect(row("q2")?.textContent).not.toContain("Sends next");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it.each([
+    ["claudeAgent", true],
+    ["codex", true],
+    ["antigravityAgent", false],
+    ["grokAgent", true],
+    ["grokAgent", false],
+    ["museAgent", false],
+  ])("places queued bubbles above the working row for %s (queueing=%s) across tool steps and sync holds", async (driverKind, queueing) => {
+    const { host, root, order, row } = await mount(queueing);
+    const toolStep: Message = { id: "tool-1", parentId: "ua", at: 2, role: "bot", kind: "activity", tool: { name: "Read" } };
+    try {
+      await act(async () => {
+        send({ type: "instances", instances: [{ ...instance(queueing), driverKind }] });
+        show({ ...botA, messages: [...botA.messages, toolStep], activeLeafId: "tool-1" });
+      });
+      const queuedEl = row("q1")!;
+      const presenceEl = host.querySelector(".turn-presence")!;
+      expect(queuedEl.textContent).toContain("Sends next");
+      expect(queuedEl.compareDocumentPosition(presenceEl) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+
+      await act(async () => {
+        send({ type: "consumePendingQueued", threadId: "thread-a", queueId: "q1" });
+        send({ type: "pendingQueued", threadId: "thread-a", queueId: "q-sync", text: "after sync", at: 3, reason: "sync" });
+      });
+      const syncEl = row("q-sync")!;
+      expect(syncEl.textContent).toContain("Sends after sync");
+      expect(syncEl.compareDocumentPosition(host.querySelector(".turn-presence")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(order().at(-1)).toBe("thinking");
     } finally {
       await act(async () => root.unmount());
       host.remove();

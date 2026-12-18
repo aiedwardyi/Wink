@@ -17,7 +17,7 @@ import {
 } from "./profile-sync.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
 import { isOwnerRoomCode, isSeatKey, openSeat, sealSeat, seatKey } from "./rooms/seat-key.ts";
-import { UNTITLED_TASK, type GroupDefaultResponder, type GroupRecord, type Store } from "./store.ts";
+import { UNTITLED_TASK, type GroupDefaultResponder, type GroupRecord, type Message, type Store } from "./store.ts";
 
 const ROOM_SYNC_FILE = "room-sync.json";
 
@@ -30,6 +30,8 @@ export interface RoomSyncHost {
   working(group: GroupRecord): boolean;
   /** Chat sync holds this thread and has not taken its delete. */
   syncing?(threadId: string): boolean;
+  /** The owner's other PC checks what the host took before giving up its copy; true once nothing more can reach the host. */
+  carry?(roomId: string, groupId: string, threadId: string, lines: Message[]): Promise<boolean>;
   /** The code of a team room this PC hosts, or null while it cannot be reached. */
   invite?(roomId: string, deviceId: string): string | null;
   /** Joins a team room as a guest seat, unless this PC has one there by then. */
@@ -282,6 +284,37 @@ function removeRoom(store: Store, group: GroupRecord): void {
   }
 }
 
+const carrying = new WeakSet<GroupRecord>();
+
+function ownerLines(store: Store, group: GroupRecord) {
+  return [...roomThreads(group)].map((threadId) => ({
+    threadId,
+    lines: store.activePath(threadId).filter((row) => row.role === "user" && row.kind === "text" && !row.origin && !row.author && !row.comm && !row.quick),
+  })).filter(({ lines }) => lines.length);
+}
+
+/** Chat sync stops at Share. An open thread alone says nothing about which lines the host has. Waits only while a carry can still happen. */
+function carryBeforeRemoval(host: RoomSyncHost, group: GroupRecord, room: string | null, seat: RoomSyncFile["joins"][string] | undefined): boolean {
+  const { store, carry } = host;
+  if (carrying.has(group)) return true;
+  const tasks = ownerLines(store, group);
+  if (!tasks.length) return false;
+  // no room named, a room left here by hand, or a seat the host refused can take no lines: the copy goes as before
+  if (!room || host.left?.(room) || (seat?.room === room && seat.state === "refused")) return false;
+  if (!carry || !host.joined?.(room)) return true;
+  const before = JSON.stringify(tasks);
+  carrying.add(group);
+  void (async () => {
+    for (const { threadId, lines } of tasks) {
+      if (!await carry(room, group.id, threadId, lines)) return;
+    }
+    const current = store.group(group.id);
+    if (current !== group || current.hosted || host.working(current) || load(host).joins[group.id]?.room !== room) return;
+    if (JSON.stringify(ownerLines(store, current)) === before) removeRoom(store, current);
+  })().catch(() => {}).finally(() => carrying.delete(group));
+  return true;
+}
+
 function syncedRecord(remote: SyncedRoom): GroupRecord {
   const threadId = String(remote.threadId);
   const createdAt = Number(remote.createdAt);
@@ -336,11 +369,15 @@ export function importRooms(host: RoomSyncHost, state: ProfileSyncState, folder:
         deferred = true;
         continue;
       }
-      if (group) removeRoom(store, group);
-      forget(file, marked, id);
       // a pointer naming no room came from an earlier build; a seat taken or left here could not be told from it
       const room = typeof remote.room === "string" && remote.room ? remote.room : null;
       if (room) point(host, file, id, room, openSeat(host.dataDir, remote[`${SEAL}${host.settings().deviceId}`], `${id}:${room}`));
+      if (group && carryBeforeRemoval(host, group, room, file.joins[id])) {
+        deferred = true;
+        continue;
+      }
+      if (group) removeRoom(store, group);
+      forget(file, marked, id);
       continue;
     }
     if (!group) {

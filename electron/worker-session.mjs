@@ -1,5 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
+import { workerActivity, workerModelEvent } from "./worker-activity.mjs";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const canonical = (cwd) => process.platform === "win32" ? path.resolve(cwd).toLowerCase() : path.resolve(cwd);
@@ -18,6 +19,9 @@ try {
   if ($hook.hook_event_name -eq 'SessionStart' -and @('startup','resume') -contains $hook.source) {
     $fields.source = $hook.source
     $fields.transcript_path = $hook.transcript_path
+  } elseif ($hook.hook_event_name -eq 'Notification' -and $hook.notification_type -eq 'permission_prompt') {
+    $fields.source = 'permission_prompt'
+    $fields.started = ([DateTimeOffset][Diagnostics.Process]::GetCurrentProcess().StartTime).ToUnixTimeMilliseconds()
   } elseif (@('PermissionRequest','PreModelRequest','Stop','Interrupt') -contains $hook.hook_event_name -and $hook.turn_id) {
     $fields.source = $hook.hook_event_name
     $fields.turn = $hook.turn_id
@@ -52,8 +56,8 @@ export const engineStatusLine = (line) => /^(?:◆ |\u25b0)/.test(line);
 export const quoteWindows = (value) => `'${value.replace(/./gsu, (mark) => isWindowsQuote(mark) ? mark + mark : mark)}'`;
 
 /** Claude's startup and resume hook; Codex builds its own in codexSessionArgs. */
-export function workerSessionHook(dir) {
-  return `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(dir, "orbit-session.ps1").replace(/\\/g, "/")}" web`;
+export function workerSessionHook(dir, mode = "web") {
+  return `powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${path.join(dir, "orbit-session.ps1").replace(/\\/g, "/")}" ${mode}`;
 }
 
 function claudeSettings(args) {
@@ -68,7 +72,17 @@ function claudeSettings(args) {
 
 const claudeSessionHook = (dir) => ({ matcher: "startup|resume", hooks: [{ type: "command", command: workerSessionHook(dir), timeout: 15 }] });
 
-export const claudeSessionSettings = (dir) => `${JSON.stringify({ hooks: { SessionStart: [claudeSessionHook(dir)] } }, null, 2)}\n`;
+export const claudePromptHook = dir => ({ type: "command", command: workerSessionHook(dir, "prompt"), timeout: 15 });
+
+function claudeHooks(dir, hooks = {}) {
+  return {
+    ...hooks,
+    SessionStart: [...(hooks.SessionStart ?? []), claudeSessionHook(dir)],
+    Notification: [...(hooks.Notification ?? []), { matcher: "permission_prompt", hooks: [claudePromptHook(dir)] }],
+  };
+}
+
+export const claudeSessionSettings = (dir) => `${JSON.stringify({ hooks: claudeHooks(dir) }, null, 2)}\n`;
 
 export function claudeSessionArgs(args, dir) {
   const existing = claudeSettings(args);
@@ -76,7 +90,7 @@ export function claudeSessionArgs(args, dir) {
   const { index, inline, value } = existing;
   // Windows PowerShell 5.1 strips the double quotes from an inline JSON argument, so the hook alone goes by file.
   if (index < 0) return [...args, "--settings", path.join(dir, "claude-session.json")];
-  const settings = JSON.stringify({ ...value, hooks: { ...value.hooks, SessionStart: [...(value.hooks?.SessionStart ?? []), claudeSessionHook(dir)] } });
+  const settings = JSON.stringify({ ...value, hooks: claudeHooks(dir, value.hooks) });
   args[inline ? index : index + 1] = inline ? `--settings=${settings}` : settings;
   return args;
 }
@@ -138,8 +152,18 @@ export function captureWorkerSession(sessions, runs, authorization, input) {
   const expected = Buffer.from(`Bearer ${capture.auth}`);
   // A pane kept through a restart still holds the credential it was launched with; only its hash was saved.
   if (capture.auth === null ? !workerSessionAuthorized(capture.run.authHash, authorization) : received.length !== expected.length || !timingSafeEqual(received, expected)) return false;
+  if (input.source === "permission_prompt") {
+    const run = capture.run;
+    if (run.engine !== "claude" || !run.nativeId || !matchesSession(run, input)
+      || !Number.isSafeInteger(input.started) || input.started < session.spawnedAt) return false;
+    workerModelEvent(session, input);
+    return true;
+  }
   if (!runs.capture(input, authorization)) return false;
+  // A resumed launch learns its native ID only when the ledger accepts the session.
+  capture.run.nativeId = input.session_id;
   capture.confirmed = input.source;
+  workerActivity(session, input);
   return true;
 }
 
@@ -163,15 +187,20 @@ export function resumeSessionReason(run) {
   return null;
 }
 
+function matchesSession(session, input) {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hook identity and working directory arrive over HTTP.
+  return input.launchGeneration === session.launchGeneration && typeof input.session_id === "string" && UUID.test(input.session_id)
+    && (!session.nativeId || session.nativeId.toLowerCase() === input.session_id.toLowerCase())
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Only paths can be canonicalized.
+    && typeof input.cwd === "string" && canonical(input.cwd) === canonical(session.cwd);
+}
+
 export function capturedSession(run, input, permissionEvent = false) {
   const session = run?.session ?? run?.helperSession;
   // A report can arrive while the provider is still running. Only its verified
   // events can settle the outstanding batch, never the report itself.
   if (!session || (run.state !== "running" && !(permissionEvent && run.state === "reported"))
-    || input?.pane !== run.id || input.launchGeneration !== session.launchGeneration
-    || typeof input.session_id !== "string" || !UUID.test(input.session_id)
-    || (session.nativeId && session.nativeId.toLowerCase() !== input.session_id.toLowerCase())
-    || typeof input.cwd !== "string" || canonical(input.cwd) !== canonical(session.cwd)
+    || input?.pane !== run.id || !matchesSession(session, input)
     || !["startup", "resume"].includes(input.source)
     || (input.transcript_path !== null && (typeof input.transcript_path !== "string" || input.transcript_path.length > 4096 || !path.isAbsolute(input.transcript_path)))) return null;
   return { ...session, nativeId: input.session_id, transcriptPath: input.transcript_path, source: input.source };

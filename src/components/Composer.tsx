@@ -23,7 +23,6 @@ import {
   returnSendsToComposer,
   setMentionPicks,
   setRoomHolds,
-  settleRoomSend,
   takeRestoredSendId,
   updateDraftAttachment,
   useComposerDraft,
@@ -96,7 +95,7 @@ import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
-import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, sendToRoom, type RoomProblem } from "@/lib/team-rooms";
+import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, type RoomProblem } from "@/lib/team-rooms";
 import { holdReload } from "@/lib/reload-hold";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -857,7 +856,7 @@ export function Composer({
     if (!liveText && !files.length) return;
     const sentReply = replyTo ?? null;
     const picks = mentionPicks(draftId);
-    const request = startRoomSend(draftId, (sendId) => sendToRoom(target.base, liveText, files, sendId, sentReply?.roomEntryId ?? sentReply?.id, picks));
+    const request = startRoomSend(draftId, target.base, liveText, files, held.map((chip) => chip.id), sentReply?.roomEntryId ?? sentReply?.id, picks);
     if (!request) return;
     setMentionPicks(draftId, undefined);
     if (mentionsAnyone(liveText, target.bots ?? [])) trackFeature("mention.use");
@@ -867,7 +866,6 @@ export function Composer({
     restoreComposerDraft(draftId, { text: "", attachments: held });
     const failed = await request;
     showRoomProblem(failed);
-    settleRoomSend(draftId, liveText, new Set(held.map((attachment) => attachment.id)), Boolean(failed), picks);
     if (failed) {
       if (sentReply) onRestoreReply?.(sentReply, target.base);
       return;

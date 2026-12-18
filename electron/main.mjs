@@ -358,7 +358,7 @@ async function paneMailbox() {
   if (!token) return null;
   const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);
   const binDir = await installOrbitMsg(path.join(app.getPath("home"), ".orbit", "bin"), process.platform, app.getPath("userData")).catch(() => null);
-  return { url: `http://127.0.0.1:${port}`, token, binDir };
+  return { url: `http://127.0.0.1:${port}`, token, binDir, profile: app.getPath("userData") };
 }
 async function paneBotNames() {
   const port = app.isPackaged ? SERVER_PORT : Number(process.env.OMB_PORT || process.env.OGB_PORT || SERVER_PORT);

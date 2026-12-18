@@ -349,6 +349,51 @@ describe("join", () => {
 });
 
 describe("sync", () => {
+  it("assembles 221 active helpers and recent finishes without exposing a partial update", async () => {
+    let stream!: ServerResponse;
+    const { c } = await liveRoom(res => reply(res, 200, {}), (req, res) => {
+      quietDoor(req, res);
+      stream = res;
+    });
+    const helpers = Array.from({ length: 241 }, (_, n) => ({
+      id: "job-" + n, botId: "pixel", pc: "Home", at: 100 + n, state: n < 221 ? "queued" : "done",
+    }));
+    const send = (offset: number, end: number) => stream.write(`data: ${JSON.stringify({
+      kind: "status", working: [], online: [], helpers: helpers.slice(offset, end), offset, more: end < helpers.length,
+    })}\n\n`);
+    send(0, 200);
+    const sync = () => (c as unknown as { syncs: Map<string, { partialHelpers?: unknown[] }> }).syncs.get("r1");
+    await until(() => sync()?.partialHelpers?.length === 200);
+    expect(c.room("r1")?.helpers).toBeUndefined();
+    send(200, 241);
+    await until(() => c.room("r1")?.helpers?.length === 241);
+    expect(c.room("r1")?.helpers).toEqual(helpers);
+  });
+
+  it("shows a remote finish and queued successor to the joined room and its own bot thread only", async () => {
+    const { setMyRoomBotTurn } = await import("./joined.ts");
+    let stream!: ServerResponse;
+    const { c } = await liveRoom(res => reply(res, 200, {}), (req, res) => {
+      quietDoor(req, res);
+      stream = res;
+    });
+    const teamBots = [{ id: "tb-a", name: "Mochi", color: "blue", owner: STATE.me.id }];
+    setJoinedState("r1", { ...STATE, teamBots });
+    setMyRoomBotTurn("r1", "tb-a", "group-thread", 1);
+    const helpers = [
+      { id: "one", botId: "pixel", pc: "Home", state: "done", at: 110 },
+      { id: "two", botId: "pixel", pc: "Home", state: "queued", at: 120, after: "one" },
+    ];
+    stream.write(`data: ${JSON.stringify({ kind: "status", working: [], online: [], helpers })}\n\n`);
+    await until(() => c.room("r1")?.helpers?.length === 2);
+    expect(c.helperRows("a", "group-thread")).toEqual(helpers);
+    expect(c.helperRows("a", "private-thread")).toBeUndefined();
+    expect(c.helperRows("b", "group-thread")).toBeUndefined();
+    expect(c.room("other")).toBeNull();
+    endJoined("r1", "removed");
+    expect(c.helperRows("a", "group-thread")).toBeUndefined();
+  });
+
   const statusTail = (c: GuestClient) => (c as unknown as { statusPosts: Map<string, Promise<unknown>> }).statusPosts.get("r1");
 
   async function liveRoom(onStatus: (res: ServerResponse, bots: string[]) => void, onStream = quietDoor) {
@@ -1017,9 +1062,155 @@ describe("bot lines", () => {
     expect((await c.join(CODE)).ok).toBe(true);
     await until(() => onStop.mock.calls.length === 1);
     expect(c.room("r1")!.entries).toHaveLength(3);
+    saveMyRoomBot("r1", "tb-pete", "local");
     await c.botSend("r1", "tb-pete", "@Wink yours");
     expect(onLine.mock.calls.map(([roomId, entry]) => [roomId, entry.id])).toEqual([["r1", "e2"], ["r1", "e3"], ["r1", "e4"]]);
     expect(onStop).toHaveBeenCalledWith("r1");
+  });
+
+  it("backs off and unrefs live-stream bot answer retries, resets on success, and clears on stop", async () => {
+    const mine = { kind: "bot", id: "tb-pete", name: "Pete", owner: "p1" } as const;
+    route = quietDoor;
+    const c = guest({ timing: { retryMs: 1_000, maxRetryMs: 2_500, silenceMs: 60_000 } });
+    expect((await c.join(CODE)).ok).toBe(true);
+    await until(() => c.room("r1")?.link === "live");
+    saveMyRoomBot("r1", "tb-pete", "local");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const scheduled: Array<{ delay: unknown; unref: ReturnType<typeof vi.spyOn> }> = [];
+      const realSetTimeout = globalThis.setTimeout;
+      vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        const handle = realSetTimeout(fn, delay, ...args);
+        scheduled.push({ delay, unref: vi.spyOn(handle, "unref") });
+        return handle;
+      }) as typeof setTimeout);
+      const responses = [
+        ...Array.from({ length: 6 }, () => ({ status: 503, body: { error: "busy" } })),
+        { status: 200, body: { entry: { seq: 1, id: "e1", at: 1, author: mine, text: "first" } } },
+        { status: 429, body: { error: "slow down" } },
+        { status: 429, body: { error: "slow down" } },
+      ];
+      let posts = 0;
+      const realRequest = transport.httpsRequest;
+      vi.spyOn(transport, "httpsRequest").mockImplementation(async (req, deps) => {
+        if (!req.url.endsWith("/bot-send")) return realRequest(req, deps);
+        const next = responses[posts++];
+        if (!next) throw new Error(`unexpected bot-send #${posts}`);
+        return { status: next.status, contentType: "application/json", body: Buffer.from(JSON.stringify(next.body)) };
+      });
+
+      await c.botSend("r1", "tb-pete", "first");
+      expect(posts).toBe(2);
+      expect(scheduled.map((t) => t.delay)).toEqual([1_000]);
+      expect(scheduled[0]!.unref).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(999);
+      expect(posts).toBe(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(posts).toBe(4);
+      expect(scheduled.map((t) => t.delay)).toEqual([1_000, 2_000]);
+      expect(scheduled[1]!.unref).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(posts).toBe(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(posts).toBe(6);
+      expect(scheduled.map((t) => t.delay)).toEqual([1_000, 2_000, 2_500]);
+      expect(scheduled[2]!.unref).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(posts).toBe(7);
+      expect(scheduled).toHaveLength(3);
+
+      await c.botSend("r1", "tb-pete", "second");
+      expect(posts).toBe(8);
+      expect(scheduled.map((t) => t.delay)).toEqual([1_000, 2_000, 2_500, 1_000]);
+      expect(scheduled[3]!.unref).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(posts).toBe(9);
+      expect(scheduled.map((t) => t.delay)).toEqual([1_000, 2_000, 2_500, 1_000, 2_000]);
+      expect(scheduled[4]!.unref).toHaveBeenCalledTimes(1);
+
+      c.stop();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(posts).toBe(9);
+    } finally {
+      c.stop();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears pending bot answer retry timer and backoff when the stream disconnects", async () => {
+    let stream: ServerResponse | null = null;
+    route = (req, res) => {
+      if (req.url?.includes("/stream")) stream = res;
+      quietDoor(req, res);
+    };
+    const waiters: Array<{ want: string; resolve: () => void }> = [];
+    const c = guest({
+      timing: { retryMs: 1_000, maxRetryMs: 4_000, silenceMs: 60_000 },
+      onChange: () => {
+        const link = c.room("r1")?.link;
+        for (let i = waiters.length - 1; i >= 0; i--) {
+          if (waiters[i]!.want === link) waiters.splice(i, 1)[0]!.resolve();
+        }
+      },
+    });
+    const waitLink = (want: string) =>
+      c.room("r1")?.link === want ? Promise.resolve() : new Promise<void>((resolve) => waiters.push({ want, resolve }));
+    expect((await c.join(CODE)).ok).toBe(true);
+    await waitLink("live");
+    saveMyRoomBot("r1", "tb-pete", "local");
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const delays: unknown[] = [];
+      const realSetTimeout = globalThis.setTimeout;
+      vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+        delays.push(delay);
+        return realSetTimeout(fn, delay, ...args);
+      }) as typeof setTimeout);
+      const cleared: unknown[] = [];
+      const realClearTimeout = globalThis.clearTimeout;
+      vi.spyOn(globalThis, "clearTimeout").mockImplementation(((handle?: NodeJS.Timeout) => {
+        if (handle) cleared.push(handle);
+        return realClearTimeout(handle);
+      }) as typeof clearTimeout);
+      let posts = 0;
+      const realRequest = transport.httpsRequest;
+      vi.spyOn(transport, "httpsRequest").mockImplementation(async (req, deps) => {
+        if (!req.url.endsWith("/bot-send")) return realRequest(req, deps);
+        posts += 1;
+        return { status: 429, contentType: "application/json", body: Buffer.from(JSON.stringify({ error: "slow down" })) };
+      });
+
+      await c.botSend("r1", "tb-pete", "retry me");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(posts).toBe(2);
+      expect(delays).toEqual([1_000, 2_000]);
+
+      const clearedBefore = cleared.length;
+      const offline = waitLink("offline");
+      stream!.destroy();
+      await offline;
+      expect(cleared.length).toBeGreaterThan(clearedBefore);
+
+      // Reconnect timer fires at 1_000 ms; once live, postAnswers restarts backoff at 1_000 ms (not 4_000 ms).
+      delays.length = 0;
+      const liveAgain = waitLink("live");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await liveAgain;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(posts).toBe(3);
+      expect(delays.filter((d) => d !== 60_000)).toEqual([1_000]);
+    } finally {
+      c.stop();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
   });
 
   it("never posts a picture's caption to a host that can't take the picture", async () => {

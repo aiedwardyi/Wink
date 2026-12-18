@@ -9,6 +9,8 @@ import {
   closeJoinedDb,
   dropMyRoomBot,
   endJoined,
+  keepBotAnswer,
+  nextBotAnswer,
   joinedEntries,
   joinedEntry,
   joinedCursor,
@@ -48,6 +50,26 @@ beforeAll(() => mkdirSync(DATA_DIR, { recursive: true }));
 afterEach(() => closeJoinedDb());
 
 describe("joined.db", () => {
+  it.each(["leave", "remove bot"])("drops waiting answers on %s", (action) => {
+    const room = "waiting";
+    saveJoined(room, HOST, ME, KEY);
+    saveMyRoomBot(room, "bot", "local");
+    expect(keepBotAnswer(room, "bot", "question", [{ sendId: "send", text: "answer" }])).toBe(true);
+    if (action === "leave") endJoined(room, "left");
+    else dropMyRoomBot(room, "bot");
+    closeJoinedDb();
+    expect(nextBotAnswer(room)).toBeUndefined();
+  });
+
+  it("keeps starterLimited on queued bot answers across restart", () => {
+    const room = "limited";
+    saveJoined(room, HOST, ME, KEY);
+    saveMyRoomBot(room, "bot", "local");
+    expect(keepBotAnswer(room, "bot", "q1", [{ sendId: "s1", text: "one" }], true)).toBe(true);
+    closeJoinedDb();
+    expect(JSON.parse(nextBotAnswer(room)!.body)).toEqual({ botId: "bot", replyToId: "q1", starterLimited: true, sendId: "s1", text: "one" });
+  });
+
   it("keeps a moved host in the saved code exactly as given", () => {
     saveJoined("r1", HOST, ME, KEY, `wkr1:${HOST}:inv1.secret`);
     moveJoined("r1", KEY, "a$&b.app.test");

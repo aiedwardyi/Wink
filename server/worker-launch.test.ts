@@ -51,6 +51,36 @@ async function fixture() {
   return { accounts, bases, third, turns, rateLimits, refresh, available, prepare, input };
 }
 
+it("holds a new engine command sent to a reused shell while its installer runs", async () => {
+  let updating = true;
+  const prepare = workers!.createWorkerLaunch({
+    enabled: () => false, bases: () => ({}), available: () => true, resolveWorkerTurn: () => undefined, usage: vi.fn(),
+    pendingUpdate: kind => updating && kind === "grokAgent" ? new Promise<void>(() => {}) : undefined,
+  });
+  const send = (command: string) => prepare({ botId: "bot", command, environment: {}, mode: "send" });
+  await expect(send("grok\r")).rejects.toThrow("updating");
+  await expect(send("claude\r")).resolves.toBeNull();
+  updating = false;
+  await expect(send("grok\r")).resolves.toBeNull();
+});
+
+it("holds a launch of an updating engine instead of waiting past the desktop's request", async () => {
+  let updating: Promise<void> | undefined = new Promise<void>(() => {});
+  const prepare = workers!.createWorkerLaunch({
+    enabled: () => false, bases: () => ({}), available: () => true,
+    resolveWorkerTurn: () => undefined, usage: vi.fn(),
+    pendingUpdate: (driver) => driver === "claudeAgent" ? updating : undefined,
+  });
+  const outcome = (command: string) => Promise.race([
+    prepare({ botId: "bot", command, environment: {} }).then((launch) => launch?.kind ?? "none"),
+    new Promise((resolve) => setTimeout(() => resolve("waited"), 500)),
+  ]);
+  expect(await outcome("claude 'task'")).toBe("hold");
+  expect(await outcome("grok 'task'")).not.toMatch(/hold|waited/);
+  updating = undefined;
+  expect(await outcome("claude 'task'")).not.toMatch(/hold|waited/);
+});
+
 it("skips an account marked for an API credit promo before refreshing usage", async () => {
   const f = await fixture();
   writeFileSync(join(f.third.home, ".wink-codex-promo.json"), JSON.stringify({ generation: f.third.generation }));

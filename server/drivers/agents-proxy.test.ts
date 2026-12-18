@@ -138,6 +138,11 @@ beforeAll(async () => {
       res.writeHead(401, { "content-type": "application/json" });
       return res.end(JSON.stringify({ error: "unauthorized" }));
     }
+    if (req.method === "POST" && req.url === "/api/internal/helper-jobs") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ helpers: [{ id: "two", botId: "pixel", pc: "Home", state: "queued", at: 120 }] }));
+      return;
+    }
     if (req.method === "GET" && req.url?.startsWith("/api/internal/agents")) {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(
@@ -884,6 +889,12 @@ describe("agents-proxy MCP surface", () => {
       "sunday",
     ]);
     expect(create.description).toContain("does NOT enable");
+  });
+
+  it("checks a group job without terminal access or a new tool grant", async () => {
+    const res = await callTool("list_bots", { jobId: "two" });
+    expect(JSON.parse(res.result.content[0].text)).toEqual([{ id: "two", botId: "pixel", pc: "Home", state: "queued", at: 120 }]);
+    expect(lastAuth).toBe(`Bearer ${TOKEN}`);
   });
 
   it("list_bots renders the roster and authenticates with the shared token", async () => {

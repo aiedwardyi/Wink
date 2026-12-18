@@ -31,7 +31,7 @@ it.each([["DONE", "done"], ["FAIL", "failed"], [null, "ended"]] as const)("settl
     const chip = rosterChip(runs, [{ sessionId: PANE, label, exited, changedAt: 90_000 }]);
     return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes).map(row => row.state);
   };
-  expect(read(false)).toEqual(["working"]);
+  expect(read(false)).toEqual(["starting"]);
   if (status) rows.push({ ...note("report", 2, report(status, "Check"), label), workerSessionId: PANE });
   expect.soft(read(!status)).toEqual([final]);
   if (status) rows.push({ ...note("late", 3, STALLED, label), workerSessionId: PANE });
@@ -58,17 +58,17 @@ describe("Codex permission waits", () => {
     const progress = { ...note("plain", 8, "**PASS** static review only", label), workerSessionId: PANE };
     const end = { ...progress, queuedReport: { sentAt: 5, turnEnded: true as const } };
     const state = (rows: Parameters<typeof workerRuns>[0]) => latestPaneRun(workerRuns(rows), PANE)?.state;
-    expect(state([start, progress])).toBe("working");
+    expect(state([start, progress])).toBe("starting");
     expect(state([start, { ...ask, workerSessionId: PANE }, end])).toBe("waiting");
-    expect(state([start, { ...end, workerSessionId: OTHER }])).toBe("working");
-    expect(state([start, { ...end, workerSessionMatch: "inferred" }])).toBe("working");
-    expect(state([start, { ...end, workerSessionMatch: "ambiguous" }])).toBe("working");
-    expect(state([start, { ...end, workerSessionId: PANE.slice(0, 8) + OTHER.slice(8) }])).toBe("working");
+    expect(state([start, { ...end, workerSessionId: OTHER }])).toBe("starting");
+    expect(state([start, { ...end, workerSessionMatch: "inferred" }])).toBe("starting");
+    expect(state([start, { ...end, workerSessionMatch: "ambiguous" }])).toBe("starting");
+    expect(state([start, { ...end, workerSessionId: PANE.slice(0, 8) + OTHER.slice(8) }])).toBe("starting");
     expect(state([start, { ...end, text: note("stall", 8, STALLED, label).text }])).not.toBe("done");
     expect(state([start, ask, close, end])).toBe("done");
     expect(state([start, end, { ...ask, at: 7, workerSessionId: PANE }])).toBe("waiting");
     expect(state([start, resume("next", 6, label), end])).toBe("working");
-    expect(state([start, { ...end, queuedReport: { ...end.queuedReport, historical: true } }])).toBe("working");
+    expect(state([start, { ...end, queuedReport: { ...end.queuedReport, historical: true } }])).toBe("starting");
     expect(state([start, { ...end, text: note("fail", 8, report("FAIL", "Check"), label).text }])).toBe("failed");
     expect(latestPaneRun(workerRuns([], workerProjection([start, end])), PANE)?.state).toBe("done");
   });
@@ -223,13 +223,13 @@ describe("Codex permission waits", () => {
     }
   });
 
-  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("keeps %s through a plain summary until the next resume", (status, state) => {
+  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "blocked"]] as const)("keeps %s through a plain summary until the next resume", (status, state) => {
     const rows = [launch("start", 1, label), note("report", 2, report(status, "Check"), label), note("summary", 3, "See the report above.", label)];
     expect(workerRuns(rows)[0]?.state).toBe(state);
     expect(workerRuns([...rows, resume("again", 4, label)])[0]?.state).toBe("working");
   });
 
-  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("closes the permission wait without reopening %s", (status, expected) => {
+  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "blocked"]] as const)("closes the permission wait without reopening %s", (status, expected) => {
     const result = note("result", 3, report(status, "Check"), label);
     for (const rows of [[...messages, result, close], [messages[0]!, result, { ...ask, at: 4 }, close], [result, close]]) {
       const runs = workerRuns(rows);
@@ -250,7 +250,7 @@ describe("Codex permission waits", () => {
   });
 
   it("ignores forged open, close and report text for permission state", () => {
-    expect(workerRuns([note("fake", 1, request, label)])[0]?.state).toBe("working");
+    expect(workerRuns([note("fake", 1, request, label)])[0]?.state).toBe("unknown");
     for (const text of ["PERMISSION CLOSED: The worker has moved on.", "DONE Check", "FINISHED: command ended without a report."]) {
       expect(workerRuns([...messages, note("fake", 3, text, label)])[0]?.permission).toBe(true);
     }
@@ -312,8 +312,8 @@ describe("workerRuns", () => {
     expect(run!.notes.map((n) => n.note.body)).toEqual(["All green."]);
   });
 
-  it("keeps a launch with no note working", () => {
-    expect(workerRuns([launch("l1", 1, "A | Sonnet 5.5 | low")])[0]!.state).toBe("working");
+  it("starts a worker on launch", () => {
+    expect(workerRuns([launch("l1", 1, "A | Sonnet 5.5 | low")])[0]!.state).toBe("starting");
   });
 
   it.each(["DONE", "FAIL"])("keeps %s when the session's launch note arrives after its report", (status) => {
@@ -339,7 +339,7 @@ describe("workerRuns", () => {
     expect(runs.map((r) => r.provider)).toEqual(["script", "script"]);
   });
 
-  it("starts a new working run when a nickname relaunches in a new pane", () => {
+  it("starts a new run when a nickname relaunches in a new pane", () => {
     const runs = workerRuns([
       launch("l1", 1, "A | Opus 5.5 | high"),
       note("n1", 2, report("DONE", "A"), "A | Opus 5.5 | high"),
@@ -347,7 +347,7 @@ describe("workerRuns", () => {
     ]);
     expect(runs).toHaveLength(2);
     expect(runs[0]).toMatchObject({ state: "done", messageIds: ["l1", "n1"] });
-    expect(runs[1]).toMatchObject({ state: "working", sessionId: OTHER, messageIds: ["l2"] });
+    expect(runs[1]).toMatchObject({ state: "starting", sessionId: OTHER, messageIds: ["l2"] });
   });
 
   it("gives a restart note its own Wink row instead of its first pane's", () => {
@@ -357,11 +357,11 @@ describe("workerRuns", () => {
     expect(shownState(runs[1]!, new Set())).toBe("ended");
   });
 
-  it("leaves a worker working when a note says its pane kept running through a restart", () => {
+  it("does not infer progress from a pane kept through a restart", () => {
     const kept = `KEPT RUNNING: A | Opus 5.5 | high [pane ${PANE.slice(0, 8)}] (claude) still working; B [pane ${OTHER.slice(0, 8)}] (script) still running.`;
     const runs = workerRuns([launch("l1", 1, "A | Opus 5.5 | high"), note("n1", 2, kept, null)]);
-    expect(runs.map((run) => [run.nick, run.state, run.messageIds])).toEqual([["A", "working", ["l1", "n1"]]]);
-    expect(shownState(runs[0]!, new Set([PANE]))).toBe("working");
+    expect(runs.map((run) => [run.nick, run.state, run.messageIds])).toEqual([["A", "starting", ["l1", "n1"]]]);
+    expect(shownState(runs[0]!, new Set([PANE]))).toBe("starting");
   });
 
   it("lets DONE replace a stalled note", () => {
@@ -373,10 +373,10 @@ describe("workerRuns", () => {
     expect(runs[0]).toMatchObject({ state: "done", provider: "codex" });
   });
 
-  it("reads a stalled, limit, waiting or blocked newest note as waiting", () => {
+  it("does not treat a screen alert as an approval request", () => {
     const label = "A | Gemini 3.8 | high";
-    for (const text of [STALLED, LIMIT, "WAITING: this worker is stuck on an on-screen prompt (permission check).", report("BLOCKED", "A", "Which skin?")]) {
-      expect(workerRuns([launch("l1", 1, label), note("n1", 2, text, label)])[0]!.state).toBe("waiting");
+    for (const text of [STALLED, LIMIT, "WAITING: this worker is stuck on an on-screen prompt (permission check)."]) {
+      expect(workerRuns([launch("l1", 1, label), note("n1", 2, text, label)])[0]!.state).toBe("unknown");
     }
   });
 
@@ -394,7 +394,7 @@ describe("workerRuns", () => {
 
   it("makes a run from a note whose launch is not loaded", () => {
     const run = workerRuns([note("n1", 5, report("BLOCKED", "OLD-JOB"), "OLD-JOB | Muse 1.3 | high")])[0]!;
-    expect(run).toMatchObject({ nick: "OLD-JOB", model: "Muse 1.3", provider: "museAgent", state: "waiting", at: 5, sessionId: null, messageIds: ["n1"] });
+    expect(run).toMatchObject({ nick: "OLD-JOB", model: "Muse 1.3", provider: "museAgent", state: "blocked", at: 5, sessionId: null, messageIds: ["n1"] });
   });
 
   it("files a nickless note under the newest run in its pane", () => {
@@ -404,7 +404,7 @@ describe("workerRuns", () => {
       note("n2", 3, report("BLOCKED", "POST-166")),
       note("n3", 4, STALLED),
     ]);
-    expect(runs.map((r) => [r.nick, r.state])).toEqual([["REL-CHAIN-166", "done"], ["POST-166", "waiting"]]);
+    expect(runs.map((r) => [r.nick, r.state])).toEqual([["REL-CHAIN-166", "done"], ["POST-166", "blocked"]]);
     expect(runs[1]!.messageIds).toEqual(["n2", "n3"]);
   });
 
@@ -419,7 +419,7 @@ describe("workerRuns", () => {
       ["pane", null, null, "working"],
       ["77777777", null, null, "working"],
       ["X", null, null, "working"],
-      ["5d09c0d0", null, null, "working"],
+      ["5d09c0d0", null, null, "unknown"],
     ]);
   });
 
@@ -536,7 +536,7 @@ describe("workerRuns", () => {
       { ...launch("l2", 2, "A | Opus 5.5 | high"), from: from("b2") },
       { ...note("n1", 3, report("DONE", "A"), "A | Opus 5.5 | high"), from: from("b2") },
     ]);
-    expect(runs.map((r) => [r.botId, r.state])).toEqual([["b1", "working"], ["b2", "done"]]);
+    expect(runs.map((r) => [r.botId, r.state])).toEqual([["b1", "starting"], ["b2", "done"]]);
   });
 });
 
@@ -598,15 +598,15 @@ describe("workerProvider", () => {
 
 describe("shownState", () => {
   const [run] = workerRuns([launch("l1", 1, "A | Opus 5.5 | high")]);
-  it("ends a working run whose pane closed, and keeps it while unknown", () => {
-    expect(shownState(run!, null)).toBe("working");
-    expect(shownState(run!, new Set([PANE]))).toBe("working");
+  it("ends a starting run whose pane closed, and keeps it while unknown", () => {
+    expect(shownState(run!, null)).toBe("starting");
+    expect(shownState(run!, new Set([PANE]))).toBe("starting");
     expect(shownState(run!, new Set())).toBe("ended");
   });
 
   it("matches a note-only run by pane prefix and never ends a final report", () => {
     const [orphan] = workerRuns([note("n1", 1, STALLED)]);
-    expect(shownState(orphan!, new Set([PANE]))).toBe("waiting");
+    expect(shownState(orphan!, new Set([PANE]))).toBe("unknown");
     expect(shownState(orphan!, new Set())).toBe("ended");
     const [done] = workerRuns([note("n1", 1, report("DONE", "A"))]);
     expect(shownState(done!, new Set())).toBe("done");
@@ -615,39 +615,39 @@ describe("shownState", () => {
   const label = "A | Opus 5.5 | high";
   const listed = (messages: Message[], changedAt: number) => {
     const live = new Set([PANE]);
-    const changed = new Map([[PANE, changedAt]]);
-    return listedRuns(workerRuns(messages).map((run) => ({ run, state: shownState(run, live, changed) })), live).map((shown) => shown.state);
+    const chip = rosterChip(workerRuns(messages), [{ sessionId: PANE, changedAt }]);
+    return listedRuns(chip.runs, live).map((shown) => shown.state);
   };
 
-  it("lists a run working once its pane's screen moves on after a stall, limit or prompt note", () => {
+  it("ignores screen movement after a stall, limit or prompt", () => {
     for (const text of [STALLED, LIMIT, "WAITING: this worker is stuck on an on-screen prompt (permission check)."]) {
       const messages = [launch("l1", 1_000, label), note("n1", 200_000, text, label)];
-      expect(listed(messages, 1_000)).toEqual(["waiting"]);
-      expect(listed(messages, 300_000)).toEqual(["working"]);
+      expect(listed(messages, 1_000)).toEqual(["unknown"]);
+      expect(listed(messages, 300_000)).toEqual(["unknown"]);
     }
   });
 
   it("keeps the screen change that raised a prompt note from reading as the pane moving on", () => {
     const messages = [launch("l1", 1_000, label), note("n1", 200_000, "WAITING: this worker is stuck on an on-screen prompt (permission check).", label)];
-    expect(listed(messages, 210_000)).toEqual(["waiting"]);
+    expect(listed(messages, 210_000)).toEqual(["unknown"]);
   });
 
-  it("keeps a BLOCKED report waiting whatever its pane's screen does", () => {
-    expect(listed([launch("l1", 1_000, label), note("n1", 200_000, report("BLOCKED", "A", "Which skin?"), label)], 300_000)).toEqual(["waiting"]);
+  it("keeps a BLOCKED report final whatever its pane's screen does", () => {
+    expect(listed([launch("l1", 1_000, label), note("n1", 200_000, report("BLOCKED", "A", "Which skin?"), label)], 300_000)).toEqual(["blocked"]);
   });
 
   it("leaves done runs as they are when their pane's screen moves", () => {
     expect(listed([launch("l1", 1_000, label), note("n1", 200_000, report("DONE", "A"), label)], 300_000)).toEqual(["done"]);
   });
 
-  it("keeps a failed run failed when its pane redraws", () => {
+  it("keeps failures after a screen change", () => {
     const failed = note("n1", 200_000, report("FAIL", "A"), label);
     for (const messages of [[failed], [launch("l1", 1_000, label), failed]]) {
       expect(listed(messages, 300_000)).toEqual(["failed"]);
     }
   });
 
-  it("keeps a quiet live pane failed, including changes within the note settle time", () => {
+  it("keeps a quiet live pane failed, across later changes", () => {
     const messages = [launch("l1", 1_000, label), note("n1", 200_000, report("FAIL", "A"), label)];
     for (const changedAt of [1_000, 200_000, 210_000, 230_000]) {
       expect(listed(messages, changedAt)).toEqual(["failed"]);
@@ -657,20 +657,19 @@ describe("shownState", () => {
 
   it("keeps a failed report when its pane is closed or its liveness is unknown", () => {
     const [failed] = workerRuns([launch("l1", 1_000, label), note("n1", 200_000, report("FAIL", "A"), label)]);
-    const changed = new Map([[PANE, 300_000]]);
-    expect(shownState(failed!, new Set(), changed)).toBe("failed");
-    expect(shownState(failed!, null, changed)).toBe("failed");
+    expect(shownState(failed!, new Set())).toBe("failed");
+    expect(shownState(failed!, null)).toBe("failed");
   });
 
-  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "waiting"]] as const)("lets a newer %s report replace a failed run that moved on", (status, state) => {
+  it.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "blocked"]] as const)("lets a newer %s report replace a failed run that moved on", (status, state) => {
     const messages = [launch("l1", 1_000, label), note("n1", 200_000, report("FAIL", "A"), label)];
     expect(listed([...messages, note("n2", 400_000, report(status, "A"), label)], 300_000)).toEqual([state]);
   });
 
-  it("goes back to waiting when a resumed pane stalls again", () => {
+  it("does not infer progress between repeated stalls", () => {
     const resumed = [launch("l1", 1_000, label), note("n1", 200_000, STALLED, label)];
-    expect(listed(resumed, 450_000)).toEqual(["working"]);
-    expect(listed([...resumed, note("n2", 600_000, STALLED, label)], 450_000)).toEqual(["waiting"]);
+    expect(listed(resumed, 450_000)).toEqual(["unknown"]);
+    expect(listed([...resumed, note("n2", 600_000, STALLED, label)], 450_000)).toEqual(["unknown"]);
   });
 });
 
@@ -683,7 +682,7 @@ describe("byUrgency", () => {
       launch("c", 4, "C | Opus 5.5 | high", "cccccccc"),
       note("cn", 5, report("FAIL", "C"), "C | Opus 5.5 | high", "cccccccc"),
       launch("d", 6, "D | Opus 5.5 | high", "dddddddd"),
-      note("dn", 7, STALLED, "D | Opus 5.5 | high", "dddddddd"),
+      { ...note("dn", 7, "PERMISSION: Review", "D | Opus 5.5 | high", "dddddddd"), workerPermission: "open" },
       launch("e", 8, "E | Opus 5.5 | high", "eeeeeeee"),
     ]);
     const sorted = runs.map((run) => ({ run, state: shownState(run, null) })).sort(byUrgency);
@@ -706,7 +705,7 @@ describe("byUrgency", () => {
       launch("ws", 1, "WS | script", "11111111"),
       launch("wa", 2, "WA | Grok 4.7 | high", "22222222"),
       launch("ts", 3, "TS | script", "33333333"),
-      note("tn", 4, STALLED, "TS | script", "33333333"),
+      { ...note("tn", 4, "PERMISSION: Review", "TS | script", "33333333"), workerPermission: "open" },
     ]);
     const sorted = runs.map((run) => ({ run, state: shownState(run, null) })).sort(byUrgency);
     expect(sorted.map((r) => r.run.nick)).toEqual(["TS", "WA", "WS"]);
@@ -723,7 +722,7 @@ describe("rosterChip", () => {
     expect([...chip.livePanes]).toEqual(["aaaaaaaa-1", "bbbbbbbb-1"]);
     expect([...chip.endedPanes]).toEqual(["bbbbbbbb-1"]);
     expect([...chip.paneLabels]).toEqual([["aaaaaaaa-1", "WORK | Opus 5.5 | high"]]);
-    expect(chip.runs.map((shown) => shown.state)).toEqual(["working", "ended"]);
+    expect(chip.runs.map((shown) => shown.state)).toEqual(["starting", "ended"]);
   });
 });
 
@@ -731,7 +730,7 @@ describe("listedRuns", () => {
   const runs = () => workerRuns([
     launch("a", 1, "WORK | Opus 5.5 | high", "aaaaaaaa-1"),
     launch("b", 2, "WAIT | Opus 5.5 | high", "bbbbbbbb-1"),
-    note("bn", 3, STALLED, "WAIT | Opus 5.5 | high", "bbbbbbbb-1"),
+    { ...note("bn", 3, "PERMISSION: Review", "WAIT | Opus 5.5 | high", "bbbbbbbb-1"), workerPermission: "open" },
     launch("c", 4, "COPY | Opus 5.5 | high", "cccccccc-1"),
     note("cn", 5, report("DONE", "COPY"), "COPY | Opus 5.5 | high", "cccccccc-1"),
     launch("d", 6, "SHIP | Opus 5.5 | high", "dddddddd-1"),
@@ -745,7 +744,7 @@ describe("listedRuns", () => {
 
   it("lists ended panes last as ended, placeholders included", () => {
     const listed = listedRuns(runs(), new Set(["aaaaaaaa-1", "cccccccc-1", "eeeeeeee-1"]), new Map([["eeeeeeee-1", "CI-WAIT | script"]]), new Set(["cccccccc-1", "eeeeeeee-1"]));
-    expect(listed.map((shown) => [shown.run.nick, shown.state])).toEqual([["WORK", "working"], ["COPY", "done"], ["CI-WAIT", "ended"]]);
+    expect(listed.map((shown) => [shown.run.nick, shown.state])).toEqual([["WORK", "starting"], ["COPY", "done"], ["CI-WAIT", "ended"]]);
     expect(listed[2].run.provider).toBe("script");
   });
 
@@ -760,7 +759,7 @@ describe("listedRuns", () => {
       note("n1", 2, report("BLOCKED", "CHAIN-GP2"), "GO-GOOGLE | GPT-6.1 Sol | high"),
     ]).map((run) => ({ run, state: run.state }));
     expect(listedRuns(runs, new Set([PANE])).map((shown) => shown.run.nick)).toEqual(["CHAIN-GP2"]);
-    expect(listedRuns(runs, null).map((shown) => shown.run.nick)).toEqual(["CHAIN-GP2", "GO-GOOGLE"]);
+    expect(listedRuns(runs, null).map((shown) => shown.run.nick)).toEqual([]);
   });
 
   it.each(["launch", "resume", "note"])("keeps the run with the newest %s event when a pane is reused", (kind) => {
@@ -824,10 +823,10 @@ describe("listedRuns", () => {
     const WORK = "aaaaaaaa-1";
     const bare = (ids: string[], labels?: ReadonlyMap<string, string>) => listedRuns(runs(), new Set([WORK, ...ids]), labels);
 
-    it("adds one working row for a live pane with no transcript run", () => {
+    it("adds one unknown row for a live pane with no transcript run", () => {
       const [first, extra] = bare(["eeeeeeee-1"]);
       expect(first!.run.nick).toBe("WORK");
-      expect(extra).toMatchObject({ state: "working", run: { id: "pane:eeeeeeee-1", nick: "eeeeeeee", model: null, provider: null, sessionId: "eeeeeeee-1", pane8: "eeeeeeee", messageIds: [], notes: [] } });
+      expect(extra).toMatchObject({ state: "unknown", run: { id: "pane:eeeeeeee-1", nick: "eeeeeeee", model: null, provider: null, sessionId: "eeeeeeee-1", pane8: "eeeeeeee", messageIds: [], notes: [] } });
     });
 
     it("titles the row with the pane label and takes its model and provider", () => {

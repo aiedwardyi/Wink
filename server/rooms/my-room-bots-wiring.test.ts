@@ -68,6 +68,9 @@ it("asks one helper whether a turn is the bot's room lane turn", () => {
   // a lane turn that cannot start leaves the bot's own running turn working
   expect(source).toContain('if (event.setup && bot && !onRoomLane(bot.id, event.threadId)) store.setActivity(bot.id, "dead");');
   expect(source).toContain("lane: onRoomLane,");
-  const asks = source.match(/roomLanes\.thread\b/g) ?? [];
-  expect(asks.length).toBe(1);
+  const checks = source.match(/roomLanes\.thread\([^)]*\)\s*[!=]=/g) ?? [];
+  expect(checks.length).toBe(1);
+  // steerOtherChat reads the bot's active room lane slot to route a private pause
+  expect(between("function steerOtherChat(", "\n}\n")).toContain("roomLanes.thread(botId)");
+  expect(source.match(/roomLanes\.thread\b/g)).toHaveLength(2);
 });

@@ -63,6 +63,7 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
   const taken = new Set<Item>();
   for (const job of jobs) {
     if (lines.has(job.id)) break;
+    if (job.state === "waiting" && !input.working.some(entry => entry.id === job.botId) && !input.queued?.includes(job.botId)) continue;
     const bot = bots.get(job.botId)!;
     const work = input.working.find(entry => entry.id === bot.id);
     const active = work && steps.find(item => item.status === "active" && item.owner.bot?.id === bot.id);

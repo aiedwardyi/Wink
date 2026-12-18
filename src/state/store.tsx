@@ -23,7 +23,7 @@ import {
 import { sameModelSelection } from "../../shared/model-selection";
 import { isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
-import { canAnswerCard } from "@/lib/open-question";
+import { canAnswerCard, updateOpenRequests } from "@/lib/open-question";
 import { usageInstances, usageReport } from "./usage-instances";
 import { routineChatOnScreen, unseenRunsInChat, unseenWakeChat, wakeReplyId } from "@/lib/routine-ring";
 import { currentCall, turnCompleted } from "@/lib/call";
@@ -58,6 +58,7 @@ import { trackReplyText, trackStream } from "@/lib/usage-stats";
 import { trackAction } from "@/lib/usage-stats-actions";
 import { holdReload } from "@/lib/reload-hold";
 import { usageBoardFrame, usageBoardReconnected } from "@/lib/usage-board-client";
+import { resumeRoomSend } from "@/lib/room-drafts";
 import { botDraftId, confirmUnconfirmedSend, keepUnconfirmedSend, recoverFailedComposerSend, rememberFailedComposerSend, returnSendsToComposer, takeClosedRoomHold, takeQueuedDraft, unconfirmedSends } from "@/lib/drafts";
 import { hapticTick } from "@/lib/phone-swipe";
 import { bulletinSaved } from "@/lib/room-bulletin";
@@ -102,7 +103,7 @@ import {
 } from "@/lib/turn-stage";
 import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
 import { needsPointFlush } from "@/lib/point-stream";
-import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
+import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
@@ -664,11 +665,13 @@ export function reducer(state: AppState, action: Action): AppState {
         const group = state.groups.find((g) => g.threadId === action.threadId);
         if (!group) return state;
         if (group.messages.some((m) => m.id === action.message.id)) return state;
+        const messages = [...group.messages, action.message];
+        updateOpenRequests(group.messages, messages, action.message);
         return {
           ...state,
           groups: state.groups.map((g) => {
             if (g.id !== group.id) return g;
-            const chat = { ...g, messages: [...g.messages, action.message] };
+            const chat = { ...g, messages };
             return workerEvent(action.message) ? withWorkerProjection(chat) : chat;
           }),
         };
@@ -721,7 +724,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ...holdOlderPatch(state, group, action.message),
           groups: state.groups.map((g) =>
             g.id === group.id
-              ? patchMessage(g, action.message)
+              ? patchMessage({ ...g, messages: patchGroupMessage(g.messages, action.message.id, () => action.message) }, action.message)
               : g,
           ),
         };
@@ -1688,12 +1691,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           postingBotSends.current.set(sendId, pending);
           let retainDraft = false;
           const restoreStopped = async (cancelled: boolean) => {
-            if (!pending.stop || typeof threadId !== "string") return false;
-            const { removed, returned } = await pending.stop;
-            if (returned) return true;
-            if (!removed && !cancelled) return false;
+            if (typeof threadId !== "string") return false;
+            const stopped = await pending.stop;
+            if (stopped?.returned) return true;
+            if (!stopped?.removed && !cancelled) return false;
             returnSendsToComposer(botDraftId(action.botId, threadId), threadId, [
-              { ...(takeQueuedDraft(sendId) ?? { text: action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
+              { ...(takeQueuedDraft(sendId) ?? { text: keep?.text ?? action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
             ]);
             return true;
           };
@@ -1723,7 +1726,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               if (body?.message && typeof body.threadId === "string") {
                 rawDispatch({ type: "messageAdded", threadId: body.threadId, message: body.message });
-              } else if (pending.stop) {
+              } else if (pending.stop || (keep && body?.cancelled === true)) {
                 const deleted = body?.queued && typeof body.queueId === "string" &&
                   await api(`/api/bots/${action.botId}/queue/${body.queueId}`, { method: "DELETE" }).catch(() => null);
                 await restoreStopped(body?.cancelled === true || Boolean(deleted?.send));
@@ -2393,6 +2396,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const fresh = stateRef.current;
     for (const { draftId, send } of abandonedSends) {
       const { sending, sendId, text, requestText, replyToId, threadId, after, mentionIds } = send;
+      if (sending.room) {
+        void holdReload(resumeRoomSend(draftId, send));
+        continue;
+      }
       const owner = sending.groupId
         ? fresh.groups.find((group) => group.id === sending.groupId)
         : fresh.bots.find((bot) => bot.id === sending.botId);

@@ -10,7 +10,8 @@ import { readOsMachineId } from "./device-sync.ts";
 import { DREAMED_FILE } from "./dream-archive.ts";
 import { mergeTimelines, PICKS_FILE } from "./picks.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
-import { DONE_LOG, isMemoryTopicName, MEMORY_SEED } from "./workspace.ts";
+import { isMemoryTopicName, memoryPathSafe, memoryTopicNames } from "./memory-topics.ts";
+import { DELETED_COPY, DONE_LOG, MEMORY_SEED } from "./workspace.ts";
 
 // each PC writes only its own snapshot here; builds before it share one copy per file under "memory" and never read this folder
 const MEMORY_SYNC_DIR = "memory-v2";
@@ -21,23 +22,24 @@ const LEGACY_SYNC_DIR = "memory";
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
 const DEVICE = /^[0-9a-f]{12}$/;
 const SNAPSHOT_FILE = /^([0-9a-f]{12})\.json$/;
-const PARKED_FILE = /^memory\/(.+)\.conflict-[0-9a-f]{8}\.md$/;
+const PARKED_FILE = /^memory\/([\s\S]*)\.conflict-[0-9a-f]{8}\.md$/;
 const PARKED_NOTE = "<!-- memory sync:";
 const MEMORY_FILE = "MEMORY.md";
 
-// any language's letters, up to 3 folders deep; never "..", a hidden name or a folder Windows would rename
-const TOPIC_NAME = /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_ .-]{0,199}\.md$/u;
-const TOPIC_FOLDER = /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_ .-]{0,99}(?<![ .])$/u;
-const TOPIC_DEPTH = 3;
-
 /** MEMORY.md, or a side file under memory/ that sync carries. */
-export const isSyncedFile = (file: string) => {
-  if (file === MEMORY_FILE) return true;
-  const parts = file.split("/");
-  return parts[0] === "memory" && parts.length >= 2 && parts.length <= TOPIC_DEPTH + 2 && TOPIC_NAME.test(parts.at(-1)!) && parts.slice(1, -1).every((part) => TOPIC_FOLDER.test(part));
-};
-// older builds reject a whole snapshot that names a file outside their rule, so those files ride under a key they skip
-const isOlderBuildFile = (file: string) => file === MEMORY_FILE || (file.startsWith("memory/") && isMemoryTopicName(file.slice("memory/".length)));
+export const isSyncedFile = (file: string) => file === MEMORY_FILE || (file.startsWith("memory/") && isMemoryTopicName(file.slice("memory/".length)));
+
+// Snapshot routing only. Older readers reject the entire snapshot if files contains a wider name.
+const isOlderBuildFile = (file: string) => file === MEMORY_FILE || /^memory\/[\w][\w .-]{0,199}\.md$/.test(file);
+
+// 1.0.344 validates both files and wide. Route names it cannot read through an optional field it skips.
+function snapshotList(file: string): "files" | "wide" | "extra" {
+  if (isOlderBuildFile(file)) return "files";
+  const parts = file.split("/").slice(1);
+  const leaf = parts.pop()!;
+  return parts.length <= 3 && /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_ .-]{0,199}\.md$/u.test(leaf)
+    && parts.every((part) => /^[\p{L}\p{N}_][\p{L}\p{N}\p{M}_ .-]{0,99}(?<![ .])$/u.test(part)) ? "wide" : "extra";
+}
 
 /** Device id -> the newest edit from that PC a copy includes. */
 const versionsSchema = z.record(z.string().regex(DEVICE), z.number().int().positive().max(Number.MAX_SAFE_INTEGER));
@@ -52,11 +54,12 @@ type Rank = z.infer<typeof rankSchema>;
 const lineage = { joined: z.array(z.string()).optional(), edits: z.array(z.object({ from: z.string(), cut: z.array(z.string()) })).optional() };
 type Lineage = { joined?: string[]; edits?: Array<{ from: string; cut: string[] }> };
 
+// an older PC may publish a name this build cannot hold (aux.md on a Mac); only that entry is skipped, not the whole snapshot
 const filesSchema = z.record(
-  z.string().refine(isSyncedFile),
+  z.string(),
   // tidied: the versions an idle tidy removed lines from, when that is all that changed since them
   z.object({ vv: versionsSchema, at: time, text: z.string().nullable(), by: rankSchema.optional(), tidied: versionsSchema.optional(), ...lineage }),
-);
+).transform((files) => Object.fromEntries(Object.entries(files).filter(([file]) => isSyncedFile(file))));
 
 const snapshotSchema = z.object({
   format: z.literal(FORMAT),
@@ -66,9 +69,10 @@ const snapshotSchema = z.object({
   talkedAt: time,
   files: filesSchema,
   wide: filesSchema.optional(),
+  extra: filesSchema.optional(),
   // this build joins copies by line, so a set-aside copy in its snapshot is one it meant to keep apart
   joins: z.literal(1).optional(),
-}).transform(({ wide, ...snapshot }) => ({ ...snapshot, files: { ...snapshot.files, ...wide } }));
+}).transform(({ wide, extra, ...snapshot }) => ({ ...snapshot, files: { ...snapshot.files, ...wide, ...extra } }));
 type Snapshot = z.infer<typeof snapshotSchema>;
 
 const ledgerSchema = z.object({
@@ -166,24 +170,21 @@ function writeText(path: string, text: string | null): void {
   writeFileAtomic(path, text, { mode: 0o600 });
 }
 
+// Windows maps overlong paths and NTFS components (> 255 UTF-16 units) to ENOENT.
+function isPathTooLong(error: unknown, fallbackPath: string): boolean {
+  if (!(error instanceof Error && "code" in error)) return false;
+  if (error.code === "ENAMETOOLONG") return true;
+  if (process.platform !== "win32" || error.code !== "ENOENT") return false;
+  const seen = [fallbackPath];
+  if ("path" in error && typeof error.path === "string") seen.push(error.path);
+  if ("dest" in error && typeof error.dest === "string") seen.push(error.dest);
+  return seen.some((candidate) => candidate.length >= 248 || candidate.split(/[\\/]/).some((part) => part.length > 255));
+}
+
 // MEMORY.md plus every synced file under memory/; undefined when a topic folder exists but cannot be listed
 function memoryFiles(root: string): string[] | undefined {
-  const files = [MEMORY_FILE];
-  const walk = (folder: string, depth: number): boolean => {
-    if (!existsSync(join(root, folder))) return true;
-    try {
-      for (const entry of readdirSync(join(root, folder), { withFileTypes: true })) {
-        const file = `${folder}/${entry.name}`;
-        if (entry.isDirectory()) {
-          if (depth < TOPIC_DEPTH && TOPIC_FOLDER.test(entry.name) && !walk(file, depth + 1)) return false;
-        } else if (isSyncedFile(file)) files.push(file);
-      }
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  return walk("memory", 0) ? files : undefined;
+  const names = memoryTopicNames(root);
+  return names && [MEMORY_FILE, ...names.map((name) => `memory/${name}`)];
 }
 
 function readRaw(path: string): string | null {
@@ -411,12 +412,23 @@ function olderBuildDeletes(folder: string, botSyncId: string, now: number): Map<
   return deletes;
 }
 
+// Keep the folder intact even when its path is longer than the set-aside label.
+function copyStem(file: string): string {
+  if (file === MEMORY_FILE) return "MEMORY";
+  const start = file.lastIndexOf("/") + 1;
+  const folder = file.slice("memory/".length, start);
+  const leaf = file.slice(start, file.lastIndexOf("."));
+  const label = Array.from(leaf).slice(0, 170).join("");
+  return folder + (Buffer.byteLength(label + ".deleted.conflict-00000000.md") > 255 ? "copy" : label);
+}
+
 // named by its contents, so two PCs setting aside the same copy write the same file
-function park(workspace: string, file: string, text: string, at: number) {
-  const stem = file === MEMORY_FILE ? "MEMORY" : file.slice("memory/".length, -".md".length);
+function park(workspace: string, file: string, text: string, at: number, deleted = false) {
+  const stem = copyStem(file);
   const when = at ? `, last edited ${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC` : "";
-  const body = `${PARKED_NOTE} a copy of ${file} set aside when two PCs changed it at once${when} -->\n${text}`;
-  const name = `memory/${stem.slice(0, 170)}.conflict-${hash(body)!.slice(0, 8)}.md`;
+  const body = `${deleted ? DELETED_COPY + "," : PARKED_NOTE} a copy of ${file} set aside when two PCs changed it at once${when} -->\n${text}`;
+  const name = `memory/${stem}${deleted ? ".deleted" : ""}.conflict-${hash(body)!.slice(0, 8)}.md`;
+  if (!memoryPathSafe(workspace, name)) throw new Error("Cannot set aside a memory copy through a link");
   if (!existsSync(join(workspace, name))) writeText(join(workspace, name), body);
   return { name, body };
 }
@@ -438,11 +450,36 @@ function counts(lines: string[]): Map<string, number> {
 // what the other copy's own edits cut stays cut
 function without(text: string, cut: string[]): string {
   const left = counts(cut);
-  return linesOf(text).filter((line) => {
+  return text.split("\n").filter((raw) => {
+    const line = raw.replace(/\r$/, "");
     const n = left.get(line) ?? 0;
     if (n) left.set(line, n - 1);
     return !n;
   }).join("\n");
+}
+
+// Only remove lines cut since the last shared text. A line both sides cut
+// and the winner wrote again belongs to the new edit.
+function applyTieCuts(text: string, kept: Lineage, other: string, lost: Lineage): string {
+  const theirs = lost.edits ?? [];
+  const ours = kept.edits ?? [];
+  for (let i = ours.length - 1; i >= 0; i--) {
+    // Returning to an earlier text after a rewrite is not another shared edit.
+    if (ours.findIndex((edit) => edit.from === ours[i]!.from) !== i) continue;
+    const j = theirs.findIndex((edit) => edit.from === ours[i]!.from);
+    if (j < 0) continue;
+    const removed = counts(theirs.slice(j).flatMap((edit) => edit.cut));
+    const here = counts(ours.slice(i).flatMap((edit) => edit.cut));
+    const remaining = counts(linesOf(other));
+    const cut: string[] = [];
+    for (const [line, n] of counts(linesOf(text))) {
+      const missing = n - (remaining.get(line) ?? 0);
+      const extra = (removed.get(line) ?? 0) - (here.get(line) ?? 0);
+      for (let k = 0; k < Math.min(missing, extra); k++) cut.push(line);
+    }
+    return without(text, cut);
+  }
+  return text;
 }
 
 // a copy only its own PC ever edited, and not one the older build handed over
@@ -563,26 +600,29 @@ function recent(edits: NonNullable<Lineage["edits"]>): Lineage["edits"] {
 
 // an older build that lost a tie to this PC's first copy, or won it, set the other copy aside under the same versions
 function setAsideTwin(snapshot: Snapshot, file: string, vv: Versions): string | null {
-  const stem = file === MEMORY_FILE ? "MEMORY" : file.slice("memory/".length, -".md".length);
+  const stem = copyStem(file);
   const same = (other: Versions) => covers(other, vv) && covers(vv, other);
   for (const [name, entry] of Object.entries(snapshot.files)) {
-    if (PARKED_FILE.exec(name)?.[1] === stem.slice(0, 170) && entry.text?.startsWith(PARKED_NOTE) && same(entry.vv)) return entry.text.slice(entry.text.indexOf("\n") + 1);
+    if (PARKED_FILE.exec(name)?.[1] === stem && entry.text?.startsWith(PARKED_NOTE) && same(entry.vv)) return entry.text.slice(entry.text.indexOf("\n") + 1);
   }
   return null;
 }
 
 // a set-aside copy its file already holds has nothing left to merge
-function dropMergedCopies(workspace: string, files: Iterable<string>): string[] {
+function dropMergedCopies(workspace: string, texts: Map<string, string | null>, changed: Set<string>): string[] {
   const dropped: string[] = [];
-  for (const file of files) {
+  for (const [file, parked] of texts) {
     const stem = PARKED_FILE.exec(file)?.[1];
-    const parked = stem ? readText(join(workspace, file), file) : null;
-    if (!stem || !parked) continue;
-    const source = stem === "MEMORY" ? MEMORY_FILE : `memory/${stem}.md`;
-    const main = readText(join(workspace, source), source);
+    if (stem === undefined || !parked || parked.startsWith(DELETED_COPY)) continue;
+    const original = /^<!-- memory sync: a copy of (.+) set aside when two PCs changed it at once/.exec(parked)?.[1];
+    const source = original ?? (stem === "MEMORY" ? MEMORY_FILE : `memory/${stem}.md`);
+    if (!changed.has(source)) continue;
+    const main = texts.get(source);
     if (!main) continue;
     const body = parked.startsWith(PARKED_NOTE) ? parked.slice(parked.indexOf("\n") + 1) : parked;
     if (!covered(main, body)) continue;
+    // A writer may have changed either file during this pass.
+    if (readText(join(workspace, source), source) !== main || readText(join(workspace, file), file) !== parked) continue;
     rmSync(join(workspace, file), { force: true });
     dropped.push(file);
   }
@@ -655,14 +695,17 @@ export function syncBotMemory(
   ].sort();
   const results: Record<string, MemorySyncResult> = {};
   const texts = new Map<string, string | null>();
+  const changed = new Set<string>();
   for (const file of files) {
     const path = join(workspace, file);
-    let text = readText(path, file);
+    let text = isSyncedFile(file) && memoryPathSafe(workspace, file) ? readText(path, file) : undefined;
     if (text === undefined) {
       results[file] = "skipped";
       continue;
     }
-    let state: FileState | undefined = bot.files[file];
+    const saved = bot.files[file];
+    let state: FileState | undefined = saved;
+    const previous = state?.hash;
     let result: MemorySyncResult = "current";
     const localHash = hash(text);
     const tidy = file === MEMORY_FILE ? bot.tidy : undefined;
@@ -693,133 +736,166 @@ export function syncBotMemory(
     } else if (!state && deletes.has(file)) {
       state = bot.files[file] = { vv: { [me]: tick(ledger) }, hash: null, at: deletes.get(file)!, by: { device: me, talkedAt: 0 } };
     }
-    for (const snapshot of remotes) {
-      const entry = snapshot.files[file];
-      if (!entry) continue;
-      const theirs = hash(entry.text);
-      const by = from(snapshot, entry);
-      const newer: boolean = state ? covers(entry.vv, state.vv) : true;
-      // an older build broke a tie against this PC's untouched first copy and set the other copy aside: both copies' lines, as this build would have joined them
-      const twin: string | null = state && text !== null && entry.text !== null && newer && !snapshot.joins && firstCopy(state.vv, state.by) && Object.keys(entry.vv).length > 1 ? setAsideTwin(snapshot, file, entry.vv) : null;
-      if (state && twin !== null && entry.text !== null) {
-        const both = joinCopies(entry.text, twin);
-        if (!covered(both, entry.text)) {
-          const parked = park(workspace, file, entry.text, entry.at);
-          if (!bot.files[parked.name]) {
-            bot.files[parked.name] = { vv: entry.vv, hash: hash(parked.body), at: entry.at };
-            texts.set(parked.name, parked.body);
-          }
-        }
-        writeText(path, both);
-        text = both;
-        state = bot.files[file] = { vv: { ...joined(state.vv, entry.vv), [me]: tick(ledger) }, hash: hash(both), at: Math.max(state.at, entry.at), joined: [short(entry.text), short(twin)].sort() };
-        result = "pulled";
-        continue;
-      }
-      if (!state || theirs === state.hash) {
-        // nothing here yet, or the same text: take what it knows
-        if (!state && theirs !== null) {
-          writeText(path, entry.text);
-          text = entry.text;
-          result = "pulled";
-        }
-        state = bot.files[file] = state ? { ...state, vv: joined(state.vv, entry.vv) } : { vv: entry.vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
-        continue;
-      }
-      const older = covers(state.vv, entry.vv);
-      if (older && !newer) continue;
-      // a copy built on this one's exact text holds every change of it, whatever the versions say
-      const mineCopy: Copy = { ...state, legacy: state.by?.device === me };
-      const theirCopy = { ...entry, legacy: entry.by?.device === snapshot.device };
-      const related = joinsOrJoined(mineCopy, theirCopy);
-      const grewFromMine = related && text !== null && ancestors(entry).includes(short(text));
-      if (grewFromMine || (newer && !older)) {
-        writeText(path, entry.text);
-        text = entry.text;
-        state = bot.files[file] = { vv: grewFromMine ? joined(state.vv, entry.vv) : entry.vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
-        result = "pulled";
-        continue;
-      }
-      if (related && entry.text !== null && ancestors(state).includes(short(entry.text))) {
-        state = bot.files[file] = { ...state, vv: joined(state.vv, entry.vv) };
-        continue;
-      }
-      // changed on two PCs at once, or the same versions with different text from a copied ledger
-      const timeline = file === `memory/${PICKS_FILE}`;
-      // the archive only ever gains lines, so its two copies join even when no lineage settles them, and a deleted copy joins as an empty one
-      const archive = file === DREAMED_FILE || DONE_LOG.test(file.replace(/^memory\//, ""));
-      const [here, there]: [string | null, string | null] = archive ? [text ?? "", entry.text ?? ""] : [text, entry.text];
-      const cuts: [string[], string[]] | undefined = here === null || there === null || timeline ? undefined : joinCuts(mineCopy, theirCopy) ?? (archive ? [[], []] : undefined);
-      const merged: string | null = here === null || there === null
-        ? null
-        : timeline ? mergeTimelines(here, there) : cuts ? joinCopies(here, there, cuts[0], cuts[1]) : null;
-      if (merged !== null) {
-        // a line the join dropped or moved, beyond what a side cut on purpose, keeps a set-aside copy
-        if (cuts) {
-          for (const [copy, at, cut] of [[here!, state.at, cuts[1]], [there!, entry.at, cuts[0]]] as const) {
-            if (covered(merged, without(copy, cut))) continue;
-            const parked = park(workspace, file, copy, at);
+    try {
+      for (const snapshot of remotes) {
+        const entry = snapshot.files[file];
+        if (!entry) continue;
+        const theirs = hash(entry.text);
+        const by = from(snapshot, entry);
+        const newer: boolean = state ? covers(entry.vv, state.vv) : true;
+        // an older build broke a tie against this PC's untouched first copy and set the other copy aside: both copies' lines, as this build would have joined them
+        const twin: string | null = state && text !== null && entry.text !== null && newer && !snapshot.joins && firstCopy(state.vv, state.by) && Object.keys(entry.vv).length > 1 ? setAsideTwin(snapshot, file, entry.vv) : null;
+        if (state && twin !== null && entry.text !== null) {
+          const both = joinCopies(entry.text, twin);
+          if (!covered(both, entry.text)) {
+            const parked = park(workspace, file, entry.text, entry.at);
             if (!bot.files[parked.name]) {
-              bot.files[parked.name] = { vv: joined(state.vv, entry.vv), hash: hash(parked.body), at };
+              bot.files[parked.name] = { vv: entry.vv, hash: hash(parked.body), at: entry.at };
               texts.set(parked.name, parked.body);
             }
           }
+          writeText(path, both);
+          text = both;
+          state = bot.files[file] = { vv: { ...joined(state.vv, entry.vv), [me]: tick(ledger) }, hash: hash(both), at: Math.max(state.at, entry.at), joined: [short(entry.text), short(twin)].sort() };
+          result = "pulled";
+          continue;
         }
-        writeText(path, merged);
-        const inputs = [short(here!), short(there!)].sort();
-        text = merged;
-        const next: FileState = { vv: { ...joined(state.vv, entry.vv), [me]: tick(ledger) }, hash: hash(merged), at: Math.max(state.at, entry.at) };
-        if (cuts) next.joined = inputs;
-        state = bot.files[file] = next;
-        result = "pulled";
-        continue;
-      }
-      const vv = joined(state.vv, entry.vv);
-      // a copy the idle tidy only took lines out of gives way, with nothing set aside, to a copy that holds every line it started from
-      const ours: boolean = Boolean(state.tidied && !entry.tidied && covers(entry.vv, state.tidied));
-      if (ours || (entry.tidied && !state.tidied && covers(state.vv, entry.tidied))) {
-        if (ours) {
+        if (!state || theirs === state.hash) {
+          // nothing here yet, or the same text: take what it knows
+          if (!state && theirs !== null) {
+            writeText(path, entry.text);
+            text = entry.text;
+            result = "pulled";
+          }
+          state = bot.files[file] = state ? { ...state, vv: joined(state.vv, entry.vv) } : { vv: entry.vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
+          continue;
+        }
+        const older = covers(state.vv, entry.vv);
+        if (older && !newer) continue;
+        // a copy built on this one's exact text holds every change of it, whatever the versions say
+        const mineCopy: Copy = { ...state, legacy: state.by?.device === me };
+        const theirCopy = { ...entry, legacy: entry.by?.device === snapshot.device };
+        const related = joinsOrJoined(mineCopy, theirCopy);
+        const grewFromMine: boolean = related && text !== null && ancestors(entry).includes(short(text));
+        if (grewFromMine || (newer && !older)) {
           writeText(path, entry.text);
           text = entry.text;
+          state = bot.files[file] = { vv: grewFromMine ? joined(state.vv, entry.vv) : entry.vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
+          result = "pulled";
+          continue;
+        }
+        if (related && entry.text !== null && ancestors(state).includes(short(entry.text))) {
+          state = bot.files[file] = { ...state, vv: joined(state.vv, entry.vv) };
+          continue;
+        }
+        // changed on two PCs at once, or the same versions with different text from a copied ledger
+        const timeline = file === `memory/${PICKS_FILE}`;
+        // the archive only ever gains lines, so its two copies join even when no lineage settles them, and a deleted copy joins as an empty one
+        const archive = file === DREAMED_FILE || DONE_LOG.test(file.replace(/^memory\//, ""));
+        const [here, there]: [string | null, string | null] = archive ? [text ?? "", entry.text ?? ""] : [text, entry.text];
+        const cuts: [string[], string[]] | undefined = here === null || there === null || timeline ? undefined : joinCuts(mineCopy, theirCopy) ?? (archive ? [[], []] : undefined);
+        const merged: string | null = here === null || there === null
+          ? null
+          : timeline ? mergeTimelines(here, there) : cuts ? joinCopies(here, there, cuts[0], cuts[1]) : null;
+        if (merged !== null) {
+          // a line the join dropped or moved, beyond what a side cut on purpose, keeps a set-aside copy
+          if (cuts) {
+            for (const [copy, at, cut] of [[here!, state.at, cuts[1]], [there!, entry.at, cuts[0]]] as const) {
+              if (covered(merged, without(copy, cut))) continue;
+              const parked = park(workspace, file, copy, at);
+              if (!bot.files[parked.name]) {
+                bot.files[parked.name] = { vv: joined(state.vv, entry.vv), hash: hash(parked.body), at };
+                texts.set(parked.name, parked.body);
+              }
+            }
+          }
+          writeText(path, merged);
+          const inputs = [short(here!), short(there!)].sort();
+          text = merged;
+          const next: FileState = { vv: { ...joined(state.vv, entry.vv), [me]: tick(ledger) }, hash: hash(merged), at: Math.max(state.at, entry.at) };
+          if (cuts) next.joined = inputs;
+          state = bot.files[file] = next;
+          result = "pulled";
+          continue;
+        }
+        const vv = joined(state.vv, entry.vv);
+        // a copy the idle tidy only took lines out of gives way, with nothing set aside, to a copy that holds every line it started from
+        const ours: boolean = Boolean(state.tidied && !entry.tidied && covers(entry.vv, state.tidied));
+        if (ours || (entry.tidied && !state.tidied && covers(state.vv, entry.tidied))) {
+          if (ours) {
+            writeText(path, entry.text);
+            text = entry.text;
+            result = "pulled";
+          }
+          state = bot.files[file] = ours ? { vv, hash: theirs, at: entry.at, by, joined: entry.joined, edits: entry.edits } : { ...state, vv };
+          continue;
+        }
+        // A side file edited while another PC deleted it needs review even
+        // though the copy we set aside contains the same lines as the file.
+        // An unedited set-aside copy stays itself instead of nesting another `.deleted.conflict-` wrapper.
+        const sideDeleted: boolean = file !== MEMORY_FILE && !mineCopy.legacy && !theirCopy.legacy && (text === null || entry.text === null);
+        const uneditedParked: boolean = sideDeleted && PARKED_FILE.test(file) && file.endsWith(`.conflict-${hash((text ?? entry.text)!)!.slice(0, 8)}.md`);
+        const deleted: boolean = sideDeleted && !uneditedParked;
+        const keep: boolean = sideDeleted ? text !== null : wins({ ...(state.by ?? mine), at: state.at }, { ...(by ?? mine), at: entry.at });
+        const winner: string | null = keep ? text : entry.text;
+        const lost: string | null = keep ? entry.text : text;
+        const review = uneditedParked ? null : deleted ? winner : lost;
+        const lostAt = (deleted ? keep : !keep) ? state.at : entry.at;
+        const parked = review === null ? null : park(workspace, file, review, lostAt, deleted);
+        // both PCs park the same copy under the same versions, so either bot deleting it deletes it everywhere
+        if (parked && !bot.files[parked.name]) {
+          bot.files[parked.name] = { vv, hash: hash(parked.body), at: lostAt };
+          texts.set(parked.name, parked.body);
+        }
+        const resolved: string | null = winner !== null && lost !== null
+          ? applyTieCuts(winner, keep ? mineCopy : theirCopy, lost, keep ? theirCopy : mineCopy)
+          : winner;
+        if (resolved !== text) writeText(path, resolved);
+        text = resolved;
+        state = bot.files[file] = keep ? { ...state, vv } : { vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
+        // an older build settles an edit against a delete by rank and time; a newer version here makes it take the edit too
+        if (sideDeleted) state = bot.files[file] = { ...state, vv: { ...vv, [me]: tick(ledger) } };
+        if (winner !== null && resolved !== null && winner !== resolved) {
+          // Omit `by` so this PC owns the merged copy without matching the legacy sentinel (`by.device === me`).
+          state = bot.files[file] = {
+            vv: { ...vv, [me]: tick(ledger) },
+            hash: hash(resolved),
+            at: now,
+            ...(state.joined ? { joined: state.joined } : {}),
+            edits: recent([...(state.edits ?? []), { from: short(winner), cut: cutLines(winner, resolved) }]),
+          };
+        }
+        result = "conflict";
+        console.warn(
+          `memory sync: ${botSyncId}/${file} changed on two PCs; kept ${keep ? "this" : "the other"} PC's copy${parked ? `, set the other aside as ${parked.name}` : ""}`,
+        );
+      }
+      if (file === `memory/${PICKS_FILE}` && typeof text === "string") {
+        for (const copy of files.filter((name) => /^memory\/decisions\.conflict-[0-9a-f]{8}\.md$/.test(name))) {
+          const body = texts.get(copy);
+          const merged: string | null = body ? mergeTimelines(text, body.replace(/^<!-- memory sync:[^\n]*\n/, "")) : null;
+          if (merged === null || merged === text) continue;
+          writeText(path, merged);
+          text = merged;
+          state = bot.files[file] = { vv: { ...state?.vv, [me]: tick(ledger) }, hash: hash(merged), at: now };
           result = "pulled";
         }
-        state = bot.files[file] = ours ? { vv, hash: theirs, at: entry.at, by, joined: entry.joined, edits: entry.edits } : { ...state, vv };
-        continue;
       }
-      const keep = wins({ ...(state.by ?? mine), at: state.at }, { ...(by ?? mine), at: entry.at });
-      const lost = keep ? entry.text : text;
-      const lostAt = keep ? entry.at : state.at;
-      const parked = lost === null ? null : park(workspace, file, lost, lostAt);
-      // both PCs park the same copy under the same versions, so either bot deleting it deletes it everywhere
-      if (parked && !bot.files[parked.name]) {
-        bot.files[parked.name] = { vv, hash: hash(parked.body), at: lostAt };
-        texts.set(parked.name, parked.body);
-      }
-      if (!keep) {
-        writeText(path, entry.text);
-        text = entry.text;
-      }
-      state = bot.files[file] = keep ? { ...state, vv } : { vv, hash: theirs, at: entry.at, by, tidied: entry.tidied, joined: entry.joined, edits: entry.edits };
-      result = "conflict";
-      console.warn(
-        `memory sync: ${botSyncId}/${file} changed on two PCs; kept ${keep ? "this" : "the other"} PC's copy${parked ? `, set the other aside as ${parked.name}` : ""}`,
-      );
-    }
-    if (file === `memory/${PICKS_FILE}` && typeof text === "string") {
-      for (const copy of files.filter((name) => /^memory\/decisions\.conflict-[0-9a-f]{8}\.md$/.test(name))) {
-        const body = texts.get(copy) ?? readText(join(workspace, copy), copy);
-        const merged: string | null = body ? mergeTimelines(text, body.replace(/^<!-- memory sync:[^\n]*\n/, "")) : null;
-        if (merged === null || merged === text) continue;
-        writeText(path, merged);
-        text = merged;
-        state = bot.files[file] = { vv: { ...state?.vv, [me]: tick(ledger) }, hash: hash(merged), at: now };
-        result = "pulled";
-      }
+    } catch (error) {
+      if (!isPathTooLong(error, path)) throw error;
+      if (saved) bot.files[file] = saved;
+      else delete bot.files[file];
+      if (tidy) bot.tidy = tidy;
+      results[file] = "skipped";
+      console.warn(`memory sync: skipped ${botSyncId}/${file} because the path is too long for this PC`);
+      continue;
     }
     results[file] = result;
+    // Discovering files on the first pass is not a merge.
+    if (result === "conflict" || result === "pulled" || (previous !== undefined && previous !== state?.hash)) changed.add(file);
     texts.set(file, text);
   }
-  for (const file of dropMergedCopies(workspace, texts.keys())) {
+  for (const file of dropMergedCopies(workspace, texts, changed)) {
     const state = bot.files[file];
     texts.set(file, null);
     if (state?.hash) bot.files[file] = { vv: { ...state.vv, [me]: tick(ledger) }, hash: null, at: now };
@@ -827,14 +903,17 @@ export function syncBotMemory(
   }
   const published: Snapshot["files"] = {};
   const wide: Snapshot["files"] = {};
+  const extra: Snapshot["files"] = {};
+  const lists = { files: published, wide, extra };
   for (const [file, state] of Object.entries(bot.files)) {
     const text = texts.get(file);
     // unreadable this pass: keep what this PC last published rather than claim a delete
     const entry = text === undefined ? own?.files[file] : { vv: state.vv, at: state.at, text, by: state.by, tidied: state.tidied, joined: state.joined, edits: state.edits };
-    if (entry) (isOlderBuildFile(file) ? published : wide)[file] = entry;
+    if (entry && isSyncedFile(file)) lists[snapshotList(file)][file] = entry;
   }
   const snapshot: z.input<typeof snapshotSchema> = { format: FORMAT, version: 1, device: me, talkedAt, files: published, joins: 1 };
   if (Object.keys(wide).length) snapshot.wide = wide;
+  if (Object.keys(extra).length) snapshot.extra = extra;
   const body = `${JSON.stringify(snapshot)}\n`;
   const path = join(dir, `${me}.json`);
   // a replayed, half-written or placeholder copy of this PC's snapshot is rewritten, not trusted

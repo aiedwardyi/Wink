@@ -112,6 +112,7 @@ export interface JoinedView {
   online?: string[];
   /** Host bots waiting on a person's answer or approval. */
   waiting?: string[];
+  helpers?: import("../../shared/helper-job").HelperStatus[];
   /** The host answered Leave with 404: the room was deleted. */
   gone?: boolean;
 }
@@ -370,11 +371,11 @@ export function roomFileRefusal(error: unknown): string | null {
 const uploaded = new WeakMap<File, { base: string; uploadId: string; id?: string }>();
 
 /** Uploads each file, then sends one message. A retry reuses `sendId`, so it never posts twice. */
-export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[]): Promise<RoomProblem | null> {
+export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[], uploads?: { ready?: (ids: string[]) => boolean; fileIds?: string[] }): Promise<RoomProblem | null> {
   const ahead = roomTextProblem(text) ?? filesProblem(files);
   if (ahead) return ahead;
   try {
-    const fileIds: string[] = [];
+    const fileIds: string[] = uploads?.fileIds ?? [];
     for (const file of files) {
       let held = uploaded.get(file);
       if (held?.base !== base) uploaded.set(file, held = { base, uploadId: crypto.randomUUID() });
@@ -387,6 +388,7 @@ export async function sendToRoom(base: string, text: string, files: readonly Fil
       }
       fileIds.push(held.id!);
     }
+    if (uploads?.ready && !uploads.ready(fileIds)) return { key: "teamRoom.sendFailed" };
     const res = await fetchResponse(`${base}/send`, { method: "POST", body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}) }) });
     if (res.ok) {
       // an older host PC cuts a line and still answers 200

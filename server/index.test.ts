@@ -1243,6 +1243,13 @@ describe("harness HTTP API", () => {
     }
   });
 
+  it("never offers or installs an update for a custom CLI or a shadow instance", async () => {
+    for (const method of ["GET", "POST"]) {
+      expect(await api(method, "/api/instances/claude/update")).toMatchObject({ status: 200, body: { update: null } });
+      expect((await api(method, "/api/instances/ghost/update")).status).toBe(404);
+    }
+  });
+
   it("describes the configured fleet, shadows included", async () => {
     const { status, body } = await api("GET", "/api/instances");
     expect(status).toBe(200);
@@ -4933,13 +4940,19 @@ describe("bot memory API", () => {
       mkdirSync(memDir, { recursive: true });
       writeFileSync(join(memDir, "deploys.md"), "- deploy = pnpm ship\n");
       writeFileSync(join(memDir, "my notes.md"), "spaced");
-      writeFileSync(join(memDir, "notes.txt"), "not a topic");
+      writeFileSync(join(memDir, "notes.txt"), "text notes");
+      writeFileSync(join(memDir, "notes.log"), "other file");
       const listed = await api("GET", `/api/bots/${bot.id}/memory`);
       expect(listed.body.topics).toEqual([
         { name: "deploys.md", bytes: 21 },
         { name: "my notes.md", bytes: 6 },
+        { name: "notes.txt", bytes: 10 },
       ]);
 
+      const nested = "계획/Q&A (old).conflict-0123abcd.md";
+      mkdirSync(join(memDir, "계획"));
+      writeFileSync(join(memDir, nested), "review");
+      expect((await api("GET", `/api/bots/${bot.id}/memory/topics/${encodeURIComponent(nested)}`)).body).toEqual({ name: nested, text: "review" });
       const topic = await api("GET", `/api/bots/${bot.id}/memory/topics/deploys.md`);
       expect(topic.status).toBe(200);
       expect(topic.body).toEqual({ name: "deploys.md", text: "- deploy = pnpm ship\n" });

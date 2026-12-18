@@ -37,14 +37,17 @@ import { CallWidgetSlot } from "./CallSlots";
 import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
+import { useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
-import { isAskUserCard, pinnedQuestion, shownAnswer } from "@/lib/open-question";
+import { isAskUserCard, needsYou, openRequests, pinnedQuestion, shownAnswer } from "@/lib/open-question";
 import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
 import { groupPresenceResponder, groupResponseHint } from "@/lib/group-routing";
 import { localActivity } from "@/lib/activity-pages";
+import { helperJobs, type GroupJobsInput } from "@/lib/group-jobs";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { ChatOptionChips } from "./ChatOptionChips";
@@ -104,7 +107,7 @@ import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChat
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
 import { inSendOrder, turnPresenceWaiting, withAcceptedMessages } from "@/lib/send-accept";
-import { picturedReplies } from "@/lib/show-pane";
+import { picturedReplies, useGroupTab } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
 import { useRoomTurnStage } from "@/lib/room-turn";
 import { useLiveReplies, useLiveReply, useThreadTurn } from "@/lib/thread-stream";
@@ -196,6 +199,10 @@ export function RoomToolChip({
   const member = message.from?.botId ? state.bots.find((bot) => bot.id === message.from?.botId) : undefined;
   const accountId = tool.accountId;
   const setupId = accountId ?? (tool.setup || tool.signIn ? member?.modelSelection?.instanceId : undefined);
+  const turnInstanceId = message.turnModel?.instanceId;
+  const driverKind = turnInstanceId
+    ? state.instances.find((instance) => instance.instanceId === turnInstanceId)?.driverKind ?? turnInstanceId
+    : undefined;
   return (
     <ErrorRow
       botId={member?.id ?? ""}
@@ -207,6 +214,7 @@ export function RoomToolChip({
       bound={Boolean(accountId)}
       usageLimit={tool.usageLimit}
       usageWait={tool.usageWait}
+      driverKind={driverKind}
       signIn={tool.signIn}
       accountRefused={tool.accountRefused}
       identities={state.instances.map((instance) => instance.snapshot.account)}
@@ -1247,9 +1255,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
   const room = group.room && "teamBots" in group.room ? group.room : undefined;
-  const teamWorking = (room?.working ?? []).flatMap((work) => {
+  const teamWorking = (room?.working ?? []).flatMap((work, at, all) => {
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
-    return bot ? [{ ...work, bot }] : [];
+    return bot && all.findIndex((each) => each.id === work.id) === at ? [{ ...work, bot }] : [];
   });
   const replying = useMemo(() => (group.replying ?? []).map(({ id, since: at, slot }): Message => {
     const bot = members.find((candidate) => candidate.id === id);
@@ -1263,21 +1271,38 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const hostName = state.config?.profile?.name ?? "";
   const busyBotId = group.busyBotId;
   const online = room ? room.online ?? NO_ONLINE : undefined;
+  const { messages: history, pageHead, hasMore } = group;
+  const readWaitingIds = useMemo(() => {
+    let ids: string[] | undefined;
+    return () => {
+      if (ids) return ids;
+      const open = needsYou({ messages: history, pageHead, hasMore });
+      const requests = open.request ? openRequests(history) : [];
+      ids = [...new Set([...open.questions, ...requests].flatMap((message) => message.from?.botId ?? []))];
+      return ids;
+    };
+  }, [history, pageHead, hasMore]);
+  const waitingIds = useGroupTab(group.threadId) === "people" ? readWaitingIds() : undefined;
+  const working = useMemo(() => [...(group.replying?.length ? group.replying : busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])], [group.replying, busyBotId, since, room?.working]);
+  const queuedIds = group.waitingBotIds;
   const readMembers = useCallback(() => ({
     bots: [...members, ...(room?.teamBots ?? [])],
     people: room?.people ?? [],
     host: hostName,
     me: { id: "host", host: true },
-    working: [...(group.replying?.length ? group.replying : busyBotId ? [{ id: busyBotId, since }] : []), ...(room?.working ?? [])],
-    online,
-  }), [members, room, hostName, busyBotId, group.replying, since, online]);
-  const readJobs = useCallback(() => localActivity(group, readMembers(), activityLabel), [group, readMembers, activityLabel]);
+    working, online, queued: queuedIds, needs: new Set(readWaitingIds()),
+  }), [members, room, hostName, working, online, queuedIds, readWaitingIds]);
+  const offline = useOfflineJobs(group);
+  const helpers = useHelperReceipts(group.helpers, group.threadId);
+  const helperRows = useMemo(() => helpers?.length ? helperJobs({ helpers, bots: [...members, ...(room?.teamBots ?? [])], people: room?.people ?? [], host: hostName, me: { id: "host", host: true }, online }) : undefined, [helpers, members, room?.teamBots, room?.people, hostName, online]);
+  const readJobs = useCallback((): GroupJobsInput => ({ ...localActivity(group, readMembers(), activityLabel), offline, helpers }), [group, readMembers, activityLabel, offline, helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    activeIds: working.map(bot => bot.id), waitingIds, queuedIds,
     name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, online, directory: state.bots, instances: state.instances, t,
-  }), [groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
+  }), [working, waitingIds, queuedIds, groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;
@@ -1502,7 +1527,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, livePanes, paneLabels, jobs: group.dm ? undefined : jobs, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, livePanes, paneLabels, jobs: group.dm ? undefined : jobs, helpers: group.dm ? undefined : helperRows, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
         </div>
       </div>
 
@@ -1677,6 +1702,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               </button>
             </div>
           )}
+          <div ref={setHeldSlot} className="contents" />
           {(speaker || waiting) && !replying.length && !jump.messages && (
             <TurnPresence
               avatar={
@@ -1707,7 +1733,6 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               since={started}
             />
           ))}
-          <div ref={setHeldSlot} className="contents" />
         </div>
         )}
       </div>

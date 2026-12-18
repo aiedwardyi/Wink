@@ -2,14 +2,14 @@
 // names hold:<name> and answers once the test writes that file.
 import { createHash } from "node:crypto";
 import type { ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { listedRuns, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
 import { voteInstruction } from "./rooms/verdict.ts";
-import { spawnHarness as spawn, harnessFetch as fetch } from "./testing/harness-auth.ts";
+import { spawnHarness as spawn, harnessFetch as fetch, stopHarness } from "./testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 import { GROUP_BUSY_LINE } from "./room-lane.ts";
 
@@ -153,13 +153,8 @@ async function boot() {
 }
 
 afterAll(async () => {
-  for (const name of ["beforeCrash", "otherCrash", "gemini", "one1", "room1", "one2", "room2", "one3", "room3", "one4", "room4", "one5", "one6", "x6", "y6", "a7", "b7", "one8", "room8", "again8"]) open(name);
-  child?.kill();
-  await new Promise<void>((resolve) => {
-    if (!child || child.exitCode !== null) return resolve();
-    child.on("close", () => resolve());
-    setTimeout(resolve, 5_000).unref?.();
-  });
+  for (const name of ["beforeCrash", "otherCrash", "gemini", "one1", "room1", "one2", "room2", "one3", "room3", "one4", "room4", "one5", "one6", "x6", "y6", "a7", "b7", "one8", "room8", "again8", "crossReview1", "crossPriv1", "crossLiveRoom", "crossLivePriv", "crossStateRun", "crossStatePriv", "crossPrivRun"]) open(name);
+  await stopHarness(child);
   await terminal?.close();
   removeTestData(home);
 });
@@ -483,6 +478,152 @@ describe("room lane", () => {
       expect(text).toMatch(/go ahead with the blue draft[\s\S]*pause the blue draft/);
       expect(text.match(/go ahead with the blue draft/g)).toHaveLength(1);
       expect(text + systemPrompt).not.toMatch(/hand_off|handed this off while busy|do the edits or new work it asked for/i);
+    }
+  }, 45_000);
+
+  it("carries a later private pause to a waiting group command without leaking private text", async () => {
+    const bot = await newBot("claude", "CrossGroup");
+    const waiting = await newRoom("Plans", [bot.id], true);
+    const running = await newRoom("Review", [bot.id], true);
+    const secret = "private-pause-canary-9182";
+    await post(running.id, "@CrossGroup hold:crossReview1 working");
+    try {
+      await poll(() => sent("hold:crossReview1")).toHaveLength(1);
+      await post(waiting.id, "@CrossGroup go on with the next step queued-mango");
+      await poll(async () => (await groupOf(waiting.id)).waitingBotIds).toContain(bot.id);
+      await say(bot.id, `pause, do nothing until I say so ${secret}`);
+      expect(sent("queued-mango")).toHaveLength(0);
+    } finally {
+      open("crossReview1");
+    }
+    await poll(() => sent("queued-mango").length).toBeGreaterThan(0);
+    await poll(async () => replies((await groupOf(waiting.id)).messages)).toBeGreaterThan(0);
+    await settled(bot.id, waiting.id);
+    for (const { text, systemPrompt } of sent("queued-mango")) {
+      expect(text).toMatch(/go on with the next step queued-mango[\s\S]*paused work in private chat/i);
+      expect(text + systemPrompt).not.toContain(secret);
+    }
+    expect(JSON.stringify(await groupOf(waiting.id))).not.toContain(secret);
+    for (const file of readdirSync(join(home, ".orbit")).filter((name) => name.startsWith("rooms"))) {
+      expect(readFileSync(join(home, ".orbit", file)).includes(secret), file).toBe(false);
+    }
+  }, 45_000);
+
+  it("carries a later group pause to a waiting private command", async () => {
+    const bot = await newBot("claude", "CrossPrivate");
+    const room = await newRoom("Trip", [bot.id], true);
+    await holdOneOnOne(bot, "crossPriv1");
+    try {
+      const queued = await api("POST", `/api/bots/${bot.id}/messages`, { text: "go on with the next step queued-lemon", deliver: "after" });
+      expect(queued.status).toBe(202);
+      expect(queued.body.queued).toBe(true);
+      await post(room.id, "@CrossPrivate pause, do nothing until I say so");
+      await poll(() => sent("queued-lemon")).toHaveLength(0);
+    } finally {
+      open("crossPriv1");
+    }
+    await poll(() => sent("queued-lemon").length).toBeGreaterThan(0);
+    await settled(bot.id, room.id);
+    expect(sent("queued-lemon")[0]!.text).toMatch(/go on with the next step queued-lemon[\s\S]*paused work in "Trip"/i);
+  }, 45_000);
+
+  it("steers a later cross-chat pause into a live turn after a steered go, both ways", async () => {
+    const bot = await newBot("claude", "CrossLive");
+    const room = await newRoom("TripLive", [bot.id], true);
+    const secret = "live-private-canary-4410";
+    const allPrompts = () => existsSync(prompts)
+      ? readFileSync(prompts, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { pid: number; text: string })
+      : [];
+
+    await post(room.id, "@CrossLive hold:crossLiveRoom wait");
+    try {
+      await poll(() => sent("hold:crossLiveRoom")).toHaveLength(1);
+      const roomPid = sent("hold:crossLiveRoom")[0]!.pid;
+      await post(room.id, "@CrossLive go on with the next step live-mango");
+      await poll(() => sent("live-mango")).toHaveLength(1);
+      await say(bot.id, `pause, do nothing until I say so ${secret}`);
+      await poll(() => allPrompts().filter((entry) => entry.pid === roomPid && /paused work in private chat/i.test(entry.text)).length).toBe(1);
+      const roomLog = allPrompts().filter((entry) => entry.pid === roomPid).map((entry) => entry.text);
+      expect(roomLog.findIndex((text) => text.includes("live-mango"))).toBeLessThan(roomLog.findIndex((text) => /paused work in private chat/i.test(text)));
+      expect(roomLog.join("\n")).not.toContain(secret);
+    } finally {
+      open("crossLiveRoom");
+    }
+    await settled(bot.id, room.id);
+    for (const file of readdirSync(join(home, ".orbit")).filter((name) => name.startsWith("rooms"))) {
+      expect(readFileSync(join(home, ".orbit", file)).includes(secret), file).toBe(false);
+    }
+
+    await holdOneOnOne(bot, "crossLivePriv");
+    try {
+      const privPid = sent("hold:crossLivePriv")[0]!.pid;
+      await say(bot.id, "go on with the next step live-lemon");
+      await poll(() => sent("live-lemon")).toHaveLength(1);
+      await post(room.id, "@CrossLive pause, do nothing until I say so");
+      await poll(() => allPrompts().filter((entry) => entry.pid === privPid && /paused work in "TripLive"/i.test(entry.text)).length).toBe(1);
+      const privLog = allPrompts().filter((entry) => entry.pid === privPid).map((entry) => entry.text);
+      expect(privLog.findIndex((text) => text.includes("live-lemon"))).toBeLessThan(privLog.findIndex((text) => /paused work in "TripLive"/i.test(text)));
+    } finally {
+      open("crossLivePriv");
+    }
+    await settled(bot.id, room.id);
+  }, 60_000);
+
+  it("carries a task-state pause_automatic_wakes call across chats without a pause keyword", async () => {
+    const bot = await newBot("claude", "CrossState");
+    const waiting = await newRoom("PlansState", [bot.id], true);
+    const running = await newRoom("ReviewState", [bot.id], true);
+    rmSync(dump, { force: true });
+    await say(bot.id, "ready");
+    await poll(() => existsSync(dump)).toBe(true);
+    await settled(bot.id);
+    const token = JSON.parse(readFileSync(dump, "utf8")).mcpConfig.mcpServers.agents.env.OMB_COMMS_TOKEN;
+    await post(running.id, "@CrossState hold:crossStateRun working");
+    try {
+      await poll(() => sent("hold:crossStateRun")).toHaveLength(1);
+      await post(waiting.id, "@CrossState go on with the next step state-mango");
+      await poll(async () => (await groupOf(waiting.id)).waitingBotIds).toContain(bot.id);
+      await say(bot.id, "take a breather on everything");
+      await poll(async () => replies((await botOf(bot.id)).messages)).toBe(2);
+      await settled(bot.id);
+      const updated = await fetch(`${BASE}/api/internal/task-state`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ fromBotId: bot.id, fromThreadId: bot.threadId, pause_automatic_wakes: true }),
+      });
+      expect(updated.status).toBe(200);
+    } finally {
+      open("crossStateRun");
+    }
+    await poll(() => sent("state-mango").length).toBeGreaterThan(0);
+    await settled(bot.id, waiting.id);
+    expect(sent("state-mango")[0]!.text).toMatch(/go on with the next step state-mango[\s\S]*paused work in private chat/i);
+  }, 45_000);
+
+  it("keeps unrelated private text out of a waiting hosted group prompt and storage", async () => {
+    const bot = await newBot("claude", "CrossPrivacy");
+    const waiting = await newRoom("HostedQuiet", [bot.id], true);
+    const running = await newRoom("HostedBusy", [bot.id], true);
+    const secret = "unrelated-private-secret-7731";
+    await post(running.id, "@CrossPrivacy hold:crossPrivRun working");
+    try {
+      await poll(() => sent("hold:crossPrivRun")).toHaveLength(1);
+      await post(waiting.id, "@CrossPrivacy go on with the next step quiet-mango");
+      await poll(async () => (await groupOf(waiting.id)).waitingBotIds).toContain(bot.id);
+      await say(bot.id, `private note: ${secret}`);
+      await poll(async () => replies((await botOf(bot.id)).messages)).toBe(1);
+    } finally {
+      open("crossPrivRun");
+    }
+    await poll(() => sent("quiet-mango").length).toBeGreaterThan(0);
+    await settled(bot.id, waiting.id);
+    for (const { text, systemPrompt } of sent("quiet-mango")) {
+      expect(text + systemPrompt).not.toContain(secret);
+      expect(text + systemPrompt).not.toMatch(/paused work in private chat/i);
+    }
+    expect(JSON.stringify(await groupOf(waiting.id))).not.toContain(secret);
+    for (const file of readdirSync(join(home, ".orbit")).filter((name) => name.startsWith("rooms"))) {
+      expect(readFileSync(join(home, ".orbit", file)).includes(secret), file).toBe(false);
     }
   }, 45_000);
 

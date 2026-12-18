@@ -1,16 +1,15 @@
 import type { Message } from "../../server/store.ts";
 import { parsePaneNote, type PaneNote } from "../../shared/pane-note.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
+import { activeWorker, finishedWorker, paneActivities, workerState, type WorkerActivity, type WorkerShownState, type WorkerState } from "./worker-state.ts";
+
+export type { WorkerShownState, WorkerState } from "./worker-state.ts";
 
 type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from" | "workerPermission" | "workerSessionId" | "verify" | "roomEcho" | "parentId" | "queuedReport" | "workerPermissionSettled"> & {
   workerSessionMatch?: "inferred" | "ambiguous";
 };
 
 type Submission = { submittedAt: number; afterMessageId?: string };
-
-export type WorkerState = "working" | "waiting" | "failed" | "done";
-/** `ended` only comes from client pane liveness, never from the transcript. */
-export type WorkerShownState = WorkerState | "ended";
 
 export type WorkerRun = {
   id: string;
@@ -22,6 +21,7 @@ export type WorkerRun = {
   /** A ProviderMark driver kind, "script", or null when the model names no known provider. */
   provider: string | null;
   state: WorkerState;
+  activitySince?: number;
   permission?: boolean;
   ambiguous?: boolean;
   at: number;
@@ -67,7 +67,7 @@ export function parseWorkerLabel(label: string | null | undefined) {
   return { nick: nick || null, model: model || null, effort: normalizeEffort(effort, workerProvider(model || null)) };
 }
 
-const URGENCY = { waiting: 0, failed: 1, working: 2, done: 3, ended: 4 } satisfies Record<WorkerShownState, number>;
+const URGENCY = { waiting: 0, blocked: 1, failed: 1, helpers: 2, starting: 2, working: 2, done: 3, unknown: 4, ended: 5 } satisfies Record<WorkerShownState, number>;
 
 export function byUrgency<T extends { run: WorkerRun; state: WorkerShownState }>(a: T, b: T): number {
   return URGENCY[a.state] - URGENCY[b.state] || Number(a.run.provider === "script") - Number(b.run.provider === "script") || a.run.at - b.run.at;
@@ -121,14 +121,27 @@ function paneRuns<T extends ShownLike>(runs: readonly T[], livePanes: ReadonlySe
   return panes;
 }
 
-/** Live panes in any state; one with no transcript run gets a working placeholder. Unknown liveness keeps today's working and waiting runs. Panes in `ended` list as ended. */
+/** Only a matched run can speak for an open pane. */
 export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<string> | null, labels?: ReadonlyMap<string, string>, ended?: ReadonlySet<string>): ShownLike[] {
-  if (!livePanes) return runs.filter((shown) => shown.state === "working" || shown.state === "waiting").sort(byUrgency);
+  if (!livePanes) {
+    // A differently named result may own the pane even before the roster loads.
+    const finished = new Map<string, WorkerRun["latest"]>();
+    const key = (run: WorkerRun) => `${run.botId ?? ""}:${run.sessionId}`;
+    for (const { run, state } of runs) {
+      if (!run.sessionId || !finishedWorker(state)) continue;
+      const prior = finished.get(key(run));
+      if (!prior || newestEvent(prior, run.latest) === run.latest) finished.set(key(run), run.latest);
+    }
+    return runs.filter(({ run, state }) => {
+      const result = finished.get(key(run));
+      return activeWorker(state) && (run.permission || !result || newestEvent(result, run.latest) === run.latest);
+    }).sort(byUrgency);
+  }
   const listed: ShownLike[] = [];
   const panes = paneRuns(runs, livePanes, listed);
   for (const [sessionId, shown] of panes) {
     const run = shown.run.sessionId ? shown.run : { ...shown.run, sessionId };
-    const state = ended?.has(sessionId) && shown.state !== "done" && shown.state !== "failed" ? "ended" : shown.state;
+    const state = ended?.has(sessionId) && !finishedWorker(shown.state) ? "ended" : shown.state;
     listed.push(run === shown.run && state === shown.state ? shown : { run, state });
   }
   const claimed = new Set(panes.keys());
@@ -137,20 +150,19 @@ export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<st
     const pane8 = sessionId.slice(0, 8);
     const { nick, model, effort } = parseWorkerLabel(labels?.get(sessionId));
     listed.push({
-      state: ended?.has(sessionId) ? "ended" : "working",
-      run: { id: `pane:${sessionId}`, nick: nick ?? pane8, model, effort, provider: workerProvider(model), state: "working", at: Number.MAX_SAFE_INTEGER, latest: { at: 0, index: 0 }, pane8, sessionId, folder: null, botId: null, messageIds: [], notes: [] },
+      state: ended?.has(sessionId) ? "ended" : "unknown",
+      run: { id: `pane:${sessionId}`, nick: nick ?? pane8, model, effort, provider: workerProvider(model), state: "unknown", at: Number.MAX_SAFE_INTEGER, latest: { at: 0, index: 0 }, pane8, sessionId, folder: null, botId: null, messageIds: [], notes: [] },
     });
   }
   return listed.sort(byUrgency);
 }
 
-type RosterPane = { sessionId: string; label?: string | null; exited?: boolean; changedAt?: number };
+type RosterPane = { sessionId: string; label?: string | null; exited?: boolean; changedAt?: number; workerActivity?: WorkerActivity };
 
 /** A terminal view's chip input from its own pane roster: exited panes stay listed so their last screen can still open. */
 export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPane[]) {
   const live = new Set(panes.filter((pane) => !pane.exited).map((pane) => pane.sessionId));
-  const changedAt = new Map(panes.flatMap((pane) => (pane.changedAt ? [[pane.sessionId, pane.changedAt] as const] : [])));
-  const shown = shownWorkers(runs, live, changedAt);
+  const shown = shownWorkers(runs, live, paneActivities(panes));
   const livePanes = new Set(panes.map((pane) => pane.sessionId));
   const listed = panePrefixes(livePanes);
   const permissionPanes = new Set<string>();
@@ -194,39 +206,18 @@ export function samePaneRun(before: WorkerRun | undefined, after: WorkerRun | un
   return before.latest.at === after.latest.at && before.latest.index === after.latest.index;
 }
 
-// Alerts a pane can move past on its own: a stall, a usage limit, an on-screen prompt.
-const SCREEN_ALERTS = new Set(["stalled", "limit", "waiting"]);
-// The stall watcher stamps a change on its next check, so the prompt behind a WAITING note can land just after the note.
-const NOTE_SETTLE_MS = 30_000;
-
-/** Live pane and note time of a run waiting on a screen alert. */
-function screenWait(run: WorkerRun, livePanes: Set<string>, lookup: ReturnType<typeof panePrefixes>): { sessionId: string; at: number } | null {
-  if (run.permission) return null;
-  const last = run.notes.findLast(({ note }) => !note.permission && noteState(note) !== null);
-  if (run.state !== "waiting" || !last?.note.alert || !SCREEN_ALERTS.has(last.note.alert.kind)) return null;
-  const sessionId = listedSessionId(run, livePanes, lookup);
-  return sessionId ? { sessionId, at: last.at } : null;
-}
-
-/** Screen movement can clear a temporary alert. Only new work can clear a final report. */
-export function waitingOnScreen(runs: readonly WorkerRun[], livePanes: Set<string> | null, changedAt?: ReadonlyMap<string, number>): boolean {
-  if (!livePanes) return false;
-  const lookup = panePrefixes(livePanes);
-  return runs.some((run) => screenWait(run, livePanes, lookup) !== null && shownState(run, livePanes, changedAt, lookup) === run.state);
-}
-
-export function shownState(run: WorkerRun, livePanes: Set<string> | null, changedAt?: ReadonlyMap<string, number>, lookup?: ReturnType<typeof panePrefixes>): WorkerShownState {
-  if (!livePanes || run.state === "done" || run.state === "failed") return run.state;
+export function shownState(run: WorkerRun, livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>, lookup?: ReturnType<typeof panePrefixes>): WorkerShownState {
+  if (!livePanes || finishedWorker(run.state)) return run.state;
   lookup ??= panePrefixes(livePanes);
   const live = run.sessionId ? livePanes.has(run.sessionId) : !run.pane8 || lookup(run.pane8) !== undefined;
-  const wait = screenWait(run, livePanes, lookup);
-  if (wait && (changedAt?.get(wait.sessionId) ?? 0) > wait.at + NOTE_SETTLE_MS) return "working";
-  return live ? run.state : "ended";
+  if (!live) return "ended";
+  const activity = run.sessionId ? activities?.get(run.sessionId) : undefined;
+  return workerState(run.state, activity && activity.at >= (run.activitySince ?? 0) ? activity : undefined);
 }
 
-export function shownWorkers(runs: readonly WorkerRun[], livePanes: Set<string> | null, changedAt?: ReadonlyMap<string, number>) {
+export function shownWorkers(runs: readonly WorkerRun[], livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>) {
   const lookup = livePanes ? panePrefixes(livePanes) : undefined;
-  return runs.map(run => ({ run, state: shownState(run, livePanes, changedAt, lookup) }));
+  return runs.map(run => ({ run, state: shownState(run, livePanes, activities, lookup) }));
 }
 
 /** Each run renders at its newest mounted message; null folds its other messages. */
@@ -246,9 +237,8 @@ export function workerAnchors<T extends { run: WorkerRun }>(workers: readonly T[
 
 export function noteState(note: PaneNote): WorkerState | null {
   if (note.permission === "closed") return null;
-  if (note.status === "done") return "done";
-  if (note.status === "failed") return "failed";
-  if (note.status === "blocked" || (note.alert && note.alert.kind !== "kept")) return "waiting";
+  if (note.status) return note.status;
+  if (note.alert && note.alert.kind !== "kept") return "unknown";
   return null;
 }
 
@@ -264,8 +254,8 @@ export function parseWorkerLaunch(message: Pick<WorkerMessage, "text" | "at">) {
   return { label, sessionId, pane8: sessionId?.slice(0, 8) ?? null, folder: field("Working folder"), resumedAt, submitted: Number.isSafeInteger(parsed) };
 }
 
-type WorkerEvent = { at: number; index: number; state: WorkerState; launch?: boolean; resume?: boolean; report?: boolean; permission?: PaneNote["permission"] };
-const newestEvent = (a: WorkerEvent, b: WorkerEvent) => b.at > a.at || (b.at === a.at && b.index > a.index) ? b : a;
+type WorkerEvent = { at: number; index: number; state: WorkerState; launch?: boolean; resume?: boolean; permission?: PaneNote["permission"] };
+const newestEvent = <T extends WorkerRun["latest"]>(a: T, b: T) => b.at > a.at || (b.at === a.at && b.index > a.index) ? b : a;
 
 type Launch = ReturnType<typeof parseWorkerLaunch>;
 
@@ -439,7 +429,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     }
     // Only an authenticated completion can retire a wait. Do not infer
     // permission changes from a label, a prefix or a historical delivery.
-    if (scoped && note.status === "done" && !turnEnded) {
+    if (scoped && !turnEnded) {
       const times = completions.get(pane) ?? new Map<string, number>();
       times.set(sessionId, Math.max(times.get(sessionId) ?? 0, row.at));
       completions.set(pane, times);
@@ -561,7 +551,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
   const add = (pane: string, key: string, seed: Omit<WorkerRun, "id" | "state" | "latest" | "messageIds" | "notes">, index: number, rank = true): WorkerRun => {
     let run = runs.get(key);
     if (!run) {
-      run = { ...seed, id: key, state: "working", latest: { at: 0, index: -1 }, messageIds: [], notes: [] };
+      run = { ...seed, id: key, state: "unknown", latest: { at: 0, index: -1 }, messageIds: [], notes: [] };
       runs.set(key, run);
       events.set(run, []);
       paneByRun.set(run, pane);
@@ -591,7 +581,8 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       if (launched) launched.push(message.id);
       else launches.set(run, [message.id]);
       run.at = Math.min(run.at, message.at);
-      events.get(run)!.push({ at: message.at, index, state: "working", launch: true });
+      const state = run.provider === "codex" || run.provider === "claudeAgent" ? "starting" : "working";
+      events.get(run)!.push({ at: message.at, index, state, launch: true });
       return;
     }
     if (!note?.pane8) return;
@@ -614,7 +605,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     const state = note.permission ? "working" : noteState(note);
     if (!state) return;
     // Closing a wait defaults to working only when the run has no report.
-    events.get(run)!.push({ at, index, state, permission: note.permission, report: !!note.status });
+    events.get(run)!.push({ at, index, state, permission: note.permission });
     if (note.permission || !note.status) return;
     const newest = paneNotes.get(pane);
     if (!newest || at > newest.at || (at === newest.at && index > newest.index)) paneNotes.set(pane, { at, index });
@@ -632,11 +623,10 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     }
     // A fast pane's final report can land before its launch note.
     const reported = run.notes.some(({ note }) => note.status && !note.permission);
-    const updates = reported ? current.filter((event) => !event.launch && !event.permission) : current;
-    // A delayed screen alert cannot undo a final report. An actual resume can.
-    const lastTask = updates.filter(event => event.resume || event.report);
-    const task = lastTask.length ? lastTask.reduce(newestEvent) : undefined;
-    run.state = task?.state === "done" || task?.state === "failed" ? task.state : updates.reduce(newestEvent).state;
+    const updates = reported ? current.filter((event) => !event.launch && !event.permission && event.state !== "unknown") : current;
+    const currentEvent = updates.reduce(newestEvent);
+    run.state = currentEvent.state;
+    if (currentEvent.resume) run.activitySince = currentEvent.at;
     if (run.permission) run.state = "waiting";
   }
   return [...runs.values()];

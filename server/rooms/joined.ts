@@ -2,6 +2,7 @@
 // no bot, routine or continuation here sees host content, except this PC's own
 // bot in the room, and only when this PC's person asks it. The guest key lives
 // only in this file and is dropped once the room ends.
+import { createHash } from "node:crypto";
 import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -18,6 +19,8 @@ export interface JoinedEntry {
   text: string;
   replyToId?: string;
   turnRootId?: string;
+  /** Every request a host bot's line answers; an older host sends none. */
+  requestIds?: string[];
   files?: JoinedFile[];
   /** From a host that shows an unshared file by name; an older host sends none. */
   typed?: string;
@@ -120,6 +123,13 @@ function open(): DatabaseSync {
       body TEXT NOT NULL,
       PRIMARY KEY (room_id, seq)
     );
+    CREATE TABLE IF NOT EXISTS joined_receipts (
+      room_id TEXT NOT NULL,
+      receipt TEXT NOT NULL,
+      seq INTEGER NOT NULL,
+      PRIMARY KEY (room_id, receipt),
+      FOREIGN KEY (room_id, seq) REFERENCES entries(room_id, seq) ON DELETE CASCADE
+    );
     CREATE TABLE IF NOT EXISTS joined_codes (
       room_id TEXT PRIMARY KEY,
       code TEXT NOT NULL
@@ -175,6 +185,14 @@ function open(): DatabaseSync {
       seen_seq INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (room_id, id)
     );
+    CREATE TABLE IF NOT EXISTS bot_answers (
+      room_id TEXT NOT NULL,
+      id TEXT NOT NULL,
+      send_id TEXT PRIMARY KEY,
+      body TEXT NOT NULL,
+      FOREIGN KEY (room_id, id) REFERENCES my_room_bots(room_id, id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS answers_by_room ON bot_answers(room_id);
     CREATE TABLE IF NOT EXISTS room_task_threads (thread_id TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS pictures (
       room_id TEXT NOT NULL,
@@ -338,12 +356,22 @@ export function joinedKey(roomId: string): { relayHost: string; key: string } | 
   return row ? { relayHost: row.relay_host, key: row.key } : null;
 }
 
+const receiptOf = (body: string) => createHash("sha256").update(body).digest("base64url");
+
+/** A page can lose the reply even though this PC already has the accepted line. */
+export function joinedReceipt(roomId: string, body: string): JoinedEntry | null {
+  const row = db().prepare("SELECT body FROM joined_receipts JOIN entries USING(room_id, seq) WHERE room_id = ? AND receipt = ?")
+    .get(roomId, receiptOf(body)) as { body: string } | undefined;
+  return row ? JSON.parse(row.body) as JoinedEntry : null;
+}
+
 /** Same-seq entries are kept as held. Only snapshot and stream move `cursor`: a send reply can be ahead of unseen entries. */
-export function addJoinedEntries(roomId: string, entries: readonly JoinedEntry[], cursor?: number): number {
+export function addJoinedEntries(roomId: string, entries: readonly JoinedEntry[], cursor?: number, sentBody?: string): number {
   return transaction((database) => {
     const insert = database.prepare("INSERT OR IGNORE INTO entries (room_id, seq, body) VALUES (?, ?, ?)");
     let added = 0;
     for (const entry of entries) added += Number(insert.run(roomId, entry.seq, JSON.stringify(entry)).changes);
+    if (sentBody && entries.length === 1) database.prepare("INSERT OR IGNORE INTO joined_receipts (room_id, receipt, seq) VALUES (?, ?, ?)").run(roomId, receiptOf(sentBody), entries[0]!.seq);
     if (cursor !== undefined) database.prepare("UPDATE joined SET cursor = MAX(cursor, ?) WHERE room_id = ?").run(cursor, roomId);
     return added;
   });
@@ -521,6 +549,7 @@ export function setJoinedState(roomId: string, state: JoinedState): boolean {
 export function endJoined(roomId: string, status: "removed" | "left"): boolean {
   return transaction((database) => {
     const ended = database.prepare("UPDATE joined SET status = ?, key = NULL WHERE room_id = ? AND status = 'joined'").run(status, roomId).changes > 0;
+    if (ended) database.prepare("DELETE FROM bot_answers WHERE room_id = ?").run(roomId);
     if (ended && status === "left") database.prepare("INSERT OR IGNORE INTO left_rooms (room_id) VALUES (?)").run(roomId);
     return ended;
   });
@@ -586,6 +615,31 @@ export function saveMyRoomBot(roomId: string, id: string, botId: string): void {
 
 export function dropMyRoomBot(roomId: string, id: string): void {
   db().prepare("DELETE FROM my_room_bots WHERE room_id = ? AND id = ?").run(roomId, id);
+}
+
+/** Keep every part and mark the question taken together, before the first post. */
+export function keepBotAnswer(roomId: string, id: string, replyToId: string | undefined, parts: { sendId: string; text: string }[], starterLimited?: boolean): boolean {
+  return transaction((database) => {
+    if (!joinedKey(roomId) || !myRoomBots(roomId).some((bot) => bot.id === id)) return false;
+    const add = database.prepare("INSERT INTO bot_answers (room_id, id, send_id, body) VALUES (?, ?, ?, ?)");
+    for (const part of parts) add.run(roomId, id, part.sendId, JSON.stringify({ botId: id, replyToId, starterLimited, ...part }));
+    const ask = replyToId && joinedEntry(roomId, replyToId);
+    if (ask) database.prepare("UPDATE my_room_bots SET seen_seq = MAX(seen_seq, ?) WHERE room_id = ? AND id = ?").run(ask.seq, roomId, id);
+    return true;
+  });
+}
+
+export function nextBotAnswer(roomId: string) {
+  return db().prepare("SELECT send_id AS sendId, body FROM bot_answers WHERE room_id = ? ORDER BY rowid LIMIT 1")
+    .get(roomId) as { sendId: string; body: string } | undefined;
+}
+
+export function finishBotAnswer(sendId: string, seq?: number): void {
+  transaction((database) => {
+    if (seq) database.prepare(`UPDATE my_room_bots SET seen_seq = MAX(seen_seq, ?)
+      WHERE (room_id, id) IN (SELECT room_id, id FROM bot_answers WHERE send_id = ?)`).run(seq, sendId);
+    database.prepare("DELETE FROM bot_answers WHERE send_id = ?").run(sendId);
+  });
 }
 
 export function setMyRoomBotTurn(roomId: string, id: string, threadId: string, seenSeq: number): void {

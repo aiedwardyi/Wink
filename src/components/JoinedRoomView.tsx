@@ -11,9 +11,11 @@ import { useI18n } from "@/lib/i18n";
 import { useJoinedRoom } from "@/lib/joined-rooms";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
+import { hasRoomPresence, useOfflineJobs } from "@/lib/use-offline-jobs";
+import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
 import { joinedActivity } from "@/lib/activity-pages";
-import { roomByName, type GroupJobsInput } from "@/lib/group-jobs";
+import { helperJobs, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
 import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPictureUrl, setJoinedNotice, workingLine } from "@/lib/team-rooms";
 import { shouldClearSelectedUnread, useStore } from "@/state/store";
 
@@ -113,14 +115,16 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle, portrait: listed?.portrait };
   });
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
-  const others = (status === null ? room?.working ?? [] : []).flatMap((work) => {
-    const bot = bots?.find((candidate) => candidate.id === work.id);
+  const others = (status === null ? room?.working ?? [] : []).flatMap((work, at, all) => {
+    const bot = all.findIndex((each) => each.id === work.id) === at ? bots?.find((candidate) => candidate.id === work.id) : undefined;
     const asker = work.asker === undefined ? undefined : roomByName(work.asker, { me: room?.me, host, people, hostSeats });
     return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, portrait: bot.portrait, label: workingLine(bot.name, asker, work.step) }] : [];
   });
   const chain = status === null ? room?.botChain : undefined;
   const jumpRef = useRef<((id: string | null) => void) | null>(null);
-  const live = phase === "live";
+  const offline = useOfflineJobs(room);
+  // Until the host confirms its status, work remembered from before stays unreachable in People as in Workers.
+  const live = phase === "live" && (!offline?.length || Boolean(room && hasRoomPresence(room)));
   // An older host sends no list, and an offline one says nothing about who is here.
   const online = live && room?.online?.length ? room.online : undefined;
   const readMembers = useCallback(() => ({
@@ -131,8 +135,10 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     here: new Set((myBots ?? []).map((bot) => bot.id)),
     working: [...(room?.working ?? []), ...(myBots ?? []).filter((bot) => bot.working)],
     online,
-    live,
-  }), [bots, people, host, meId, meHost, room?.working, myBots, online, live]);
+    live, needs: new Set(room?.waiting),
+  }), [bots, people, host, meId, meHost, room?.working, myBots, online, live, room?.waiting]);
+  const helpers = useHelperReceipts(room?.helpers, room ? `${room.roomId}:${room.me.id}` : undefined);
+  const helperRows = useMemo(() => helpers?.length ? helperJobs({ helpers, bots: bots ?? [], people: people ?? [], host: host ?? "", me: { id: meId ?? "", host: meHost }, here: new Set((myBots ?? []).map((bot) => bot.id)), online, live }) : undefined, [helpers, bots, people, host, meId, meHost, myBots, online, live]);
   const readJobs = useCallback((): GroupJobsInput => ({
     ...readMembers(),
     ...joinedActivity(base, entries ?? [], room?.hasMore),
@@ -140,18 +146,21 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     answers: room?.state?.answers,
     needs: new Set([...(room?.waiting ?? []), ...(myBots ?? []).filter(bot => bot.waiting).map(bot => bot.id)]),
     answerable: new Set(meHost ? room?.waiting : []),
+    offline,
+    helpers,
     heard: entries?.at(-1)?.at,
-  }), [readMembers, name, meHost, room?.plans, entries, room?.waiting, myBots, base, room?.hasMore, room?.state?.answers]);
+  }), [readMembers, name, meHost, room?.plans, entries, room?.waiting, myBots, base, room?.hasMore, room?.state?.answers, offline, helpers]);
   const jobs = useMemo(() => ({ read: readJobs, onJump: (id: string) => jumpRef.current?.(id) }), [readJobs]);
   const picture = roomPictureUrl(base, room?.state?.picture);
   const face = useMemo(() => picture ? { picture, retry: room?.link } : undefined, [picture, room?.link]);
   const leadId = room?.state?.answers?.kind === "member" ? room.state.answers.botId : undefined;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
+    activeIds: readMembers().working.map(bot => bot.id), waitingIds: room?.waiting,
     name, face, leadId, members: bots, people, host, meId, meHost, live, online, localBots: myBots, directory: state.bots, instances: state.instances, t,
-  }), [name, face, leadId, bots, people, host, meId, meHost, live, online, myBots, state.bots, state.instances, t]);
+  }), [readMembers, room?.waiting, name, face, leadId, bots, people, host, meId, meHost, live, online, myBots, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
   const hasRoom = Boolean(room);
-  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs, face, readRoster: hasRoom ? readRoster : undefined, rosterIdentity: hasRoom ? rosterIdentity : undefined }), [name, jobs, face, hasRoom, readRoster, rosterIdentity]);
+  const workers = useMemo(() => ({ name, runs: NO_RUNS, jobs, helpers: helperRows, face, readRoster: hasRoom ? readRoster : undefined, rosterIdentity: hasRoom ? rosterIdentity : undefined }), [name, jobs, helperRows, face, hasRoom, readRoster, rosterIdentity]);
   const skin = useSkin();
   const scene = sceneOf(skin);
   const sceneSend = useRef<(() => void) | null>(null);

@@ -189,6 +189,9 @@ export interface RoutineManagerOptions {
   /** Projects every durable transition into the source conversation and says where the card landed. */
   onRunChanged?: (run: RoutineRun) => { threadId: string; messageId: string } | null | void;
   onRunFailed?: (run: RoutineRun) => void;
+  /** True while a run is moving to another subscription between attempts. */
+  isRunHeld?: (runId: string) => boolean;
+  onRunCancelled?: (run: RoutineRun) => void;
   /** Rides the 10-second timer only, not the event-driven ticks. */
   onInterval?: () => void;
 }
@@ -294,6 +297,10 @@ function routineFireLine(run: Pick<RoutineRun, "routineName" | "scheduledFor">, 
   return `[Routine] ${run.routineName} fired at ${time} ${DAYS[at.getDay()]} ${MONTHS[at.getMonth()]} ${at.getDate()}: ${prompt}`;
 }
 
+export function routinePromptLine(run: Pick<RoutineRun, "wake" | "routineName" | "scheduledFor" | "late">, prompt: string, now: number): string {
+  return run.wake ? wakeFireLine(run, prompt, now) : routineFireLine(run, prompt);
+}
+
 export function routineRunCard(run: RoutineRun): RoutineRunCardData {
   const visibleSummary = run.status === "waiting" ? run.attention : run.output;
   const summary = visibleSummary ? visibleSummary.slice(0, 2_000) : undefined;
@@ -324,6 +331,7 @@ export class RoutineManager {
   private runs: RoutineRun[] = [];
   // Provider identities are local to this process. A later wake can reuse the same chat.
   private readonly turnIds = new WeakMap<RoutineRun, string>();
+  private readonly removedRoutineIds = new Set<string>();
   private routineRequestReceipts: RoutineRequestReceipt[] = [];
   private wakeCardsFlagged = false;
   /** The file was there but did not load; the first save moves it aside instead of writing over it. */
@@ -414,11 +422,44 @@ export class RoutineManager {
       .map((r) => ({ ...r }));
   }
 
+  getRun(id: string): RoutineRun | undefined {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    return run ? { ...run } : undefined;
+  }
+
+  routinePrompt(routineId: string): string | undefined {
+    return this.routines.find((candidate) => candidate.id === routineId)?.prompt;
+  }
+
+  /** True while a run is live, within its time limit, and its routine has not been deleted. */
+  isRunLive(id: string): boolean {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    if (!run || !["running", "waiting"].includes(run.status)) return false;
+    if (this.removedRoutineIds.has(run.routineId)) return false;
+    return !expired(run, this.now());
+  }
+
+  /** Settles a run whose attempt ended and could not move to another subscription. */
+  failHeldRun(id: string): RoutineRun | null {
+    const run = this.runs.find((candidate) => candidate.id === id);
+    if (!run || !["running", "waiting"].includes(run.status)) return null;
+    if (expired(run, this.now())) {
+      void this.cancelRun(id);
+      return null;
+    }
+    this.turnIds.delete(run);
+    this.failRun(run, run.error ?? "The bot did not complete this run");
+    queueMicrotask(() => void this.tick());
+    return { ...run };
+  }
+
   /** Preparation can span the deadline between sweeps. Check just before dispatch too. */
   checkCancelled(id: string): boolean {
     const run = this.runs.find((candidate) => candidate.id === id);
     if (!run) return true;
-    if (expired(run, this.now())) void this.cancelRun(id);
+    if (expired(run, this.now()) || (["running", "waiting"].includes(run.status) && this.removedRoutineIds.has(run.routineId) && this.options.isRunHeld?.(run.id) === true)) {
+      void this.cancelRun(id);
+    }
     return run.status === "cancelled";
   }
 
@@ -595,18 +636,34 @@ export class RoutineManager {
     const at = this.routines.findIndex((r) => r.id === id);
     if (at === -1) return false;
     const cancelledRuns: RoutineRun[] = [];
+    const interruptedRuns: RoutineRun[] = [];
     this.commitMutation(() => {
       this.routines.splice(at, 1);
       for (const run of this.runs) {
-        if (run.routineId !== id || run.status !== "queued") continue;
+        if (run.routineId !== id) continue;
+        const queued = run.status === "queued";
+        const held = ["running", "waiting"].includes(run.status) && this.options.isRunHeld?.(run.id) === true;
+        if (!queued && !held) continue;
         run.status = "cancelled";
         run.attention = undefined;
         run.finishedAt = this.now();
         cancelledRuns.push(run);
+        if (held) interruptedRuns.push(run);
       }
       if (request) this.rememberRoutineRequest(request, id, this.now());
     });
-    for (const run of cancelledRuns) this.emitRun(run);
+    this.removedRoutineIds.add(id);
+    const interruptedTurns = interruptedRuns.map((run) => ({ run, turnId: this.turnIds.get(run) }));
+    for (const run of cancelledRuns) {
+      this.turnIds.delete(run);
+      this.options.onRunCancelled?.({ ...run });
+      this.emitRun(run);
+    }
+    for (const { run, turnId } of interruptedTurns) {
+      const threadId = runThread(run);
+      if (threadId) void this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", turnId).catch(() => {});
+    }
+    if (interruptedRuns.length) queueMicrotask(() => void this.tick());
     this.options.emit?.({ kind: "routine.deleted", routineId: id });
     return true;
   }
@@ -624,12 +681,15 @@ export class RoutineManager {
     for (const run of this.runs) {
       if (run.botId !== botId || !["queued", "running", "waiting"].includes(run.status)) continue;
       const threadId = run.status === "queued" ? run.threadId : runThread(run);
+      const turnId = this.turnIds.get(run);
+      this.turnIds.delete(run);
       run.status = "cancelled";
       run.attention = undefined;
       run.finishedAt = this.now();
       run.error = "The assigned bot was deleted";
+      this.options.onRunCancelled?.({ ...run });
       this.emitRun(run);
-      if (threadId) void this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus").catch(() => {});
+      if (threadId) void this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", turnId).catch(() => {});
       changed = true;
     }
     if (changed) this.save();
@@ -671,12 +731,15 @@ export class RoutineManager {
     const run = this.runs.find((r) => r.id === id);
     if (!run || !["queued", "running", "waiting"].includes(run.status)) return null;
     const threadId = run.status === "queued" ? undefined : runThread(run);
+    const turnId = this.turnIds.get(run);
+    this.turnIds.delete(run);
     run.status = "cancelled";
     run.attention = undefined;
     run.finishedAt = this.now();
     this.save();
+    this.options.onRunCancelled?.({ ...run });
     this.emitRun(run);
-    if (threadId) await this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", this.turnIds.get(run)).catch(() => {});
+    if (threadId) await this.options.interruptTurn?.(run.botId, threadId, run.runOn ?? "maus", turnId).catch(() => {});
     queueMicrotask(() => void this.tick());
     return { ...run };
   }
@@ -842,7 +905,7 @@ export class RoutineManager {
       queueMicrotask(() => void this.tick());
     };
     try {
-      const line = run.wake ? wakeFireLine(run, prompt, this.now()) : routineFireLine(run, prompt);
+      const line = routinePromptLine(run, prompt, this.now());
       await this.options.startChatTurn({ ...run, triggerSource }, line, fail);
     } catch (error) {
       if (error instanceof Error && isBusyRejection(error)) this.requeue(run);
@@ -882,7 +945,7 @@ export class RoutineManager {
     return { ...run };
   }
 
-  handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined, replyMessageId?: string): RoutineRun | null {
+  handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined, replyMessageId?: string, hold?: (runId: string) => boolean): RoutineRun | null {
     const run = this.liveRunFor(event, ownerBotId);
     if (!run) return null;
     if (event.type === "turn.started" && event.turnId) this.turnIds.set(run, event.turnId);
@@ -902,6 +965,18 @@ export class RoutineManager {
       // receipt-worthy failure, so keep the run running and stay quiet
       return null;
     } else if (event.type === "turn.completed") {
+      if (!event.ok && expired(run, this.now())) {
+        void this.cancelRun(run.id);
+        return null;
+      }
+      if (!event.ok && hold?.(run.id)) {
+        this.turnIds.delete(run);
+        run.status = "running";
+        run.attention = undefined;
+        run.error = redactSecretsInText(event.stopReason ?? run.error ?? "The bot did not complete this run").slice(0, 500);
+        return null;
+      }
+      this.turnIds.delete(run);
       run.cost = event.cost;
       run.denials = event.denials;
       if (!event.ok) {

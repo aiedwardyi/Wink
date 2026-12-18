@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyLocale, useI18n, type Translate } from "@/lib/i18n";
 import { uploadAttachment } from "@/lib/composer-attachments";
-import { clearReplyDraft, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
+import { clearReplyDraft, setMentionPicks, unconfirmedSends, getDraft, setDraft, setDraftAttachments } from "@/lib/drafts";
 import { focusComposerOnActivation } from "@/lib/focus-composer";
 import * as usageStats from "@/lib/usage-stats";
 import type { JoinedView, TeamRoom } from "@/lib/team-rooms";
@@ -830,6 +830,22 @@ describe("room reply target", () => {
   beforeEach(() => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     (joined.view as unknown as { entries: unknown[] }).entries = [entry];
+  });
+
+  it("keeps a guest message with its quote and picks until accepted", async () => {
+    let finish!: (response: Response) => void;
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { finish = resolve; })));
+    await render("joined");
+    await pick();
+    await type("@Mina answer");
+    setMentionPicks("joined:r9", ["p2"], box().value);
+    await send();
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0]![1]?.body));
+    const held = unconfirmedSends();
+    expect(box().value).toBe("");
+    await act(async () => finish(reply({ ok: true })));
+    expect(held).toMatchObject([{ draftId: "joined:r9", send: { text: "@Mina answer", replyToId: "e1", mentionIds: ["p2"], sendId: body.sendId } }]);
+    expect(unconfirmedSends()).toEqual([]);
   });
 
   it("keeps the chip on Escape, like a 1:1 chat", async () => {

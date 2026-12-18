@@ -82,7 +82,7 @@ type BotChatRouteDeps = {
   turnStartClaims: Map<string, string | undefined>;
   botHasActiveTurn: (botId: string, threadId?: string) => boolean;
   taskResumes: TaskResumeScheduler;
-  startTurn: (botId: string, text: string, opts?: { queuedModel?: BotRecord["modelSelection"]; threadId?: string; userMessage?: Message; replyTo?: Message; sendId?: string; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean }) => Promise<StartedTurn>;
+  startTurn: (botId: string, text: string, opts?: { queuedModel?: BotRecord["modelSelection"]; threadId?: string; userMessage?: Message; replyTo?: Message; sendId?: string; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; ownerOrder?: number }) => Promise<StartedTurn>;
   resolveAndSendRoutine: (res: ServerResponse, args: { botId: string; botName?: string; threadId: string; requestId: string; behavior: string }) => boolean;
   approvalBus: ApprovalBus;
   startGroupCardContinuation: (groupId: string, threadId: string, botId: string, prompt: string, owedLine?: string) => void;
@@ -93,6 +93,8 @@ type BotChatRouteDeps = {
   resumeSecretCard: (botId: string, threadId: string, messageId: string, outcome: "provided" | "dismissed") => void;
   quick?: QuickRouting;
   queuePressure?: Pick<QueuePressure, "note">;
+  nextOwnerOrder?: () => number;
+  onOwnerMessage?: (input: { botId: string; threadId: string; text: string; order: number; messageId?: string; queueId?: string; steered?: boolean }) => void;
 };
 
 type QuickRouting = { ask: QuickAsk; accountReady: (bot: BotRecord, threadId: string) => boolean; usage?: QuickDeps["usage"] };
@@ -142,7 +144,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     answerRequest,
     closeOpenApprovals,
     requestBehavior,
-    taskPacketForWrite,
+    taskPacketForWrite = (threadId: string) => store.taskPacket(threadId),
     persistTaskPacket,
     paneNoteTurnThreads,
     bumpTurnEpoch,
@@ -169,6 +171,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     cancelUsageWait,
     quick,
     queuePressure,
+    nextOwnerOrder,
+    onOwnerMessage,
   } = deps;
   const workingTask = (bot: BotRecord) => workingThreadId({
     busy: Boolean(bot.busy),
@@ -201,7 +205,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     bot: BotRecord,
     threadId: string,
     text: string,
-    { adapter, replyTo, sendId, queueId, after, ask, call, answersCard, actedAt, sendSeq, sentAfterId, waited, covered, queuedModel = bot.pendingModelSelection ?? bot.modelSelection }: { queuedModel?: BotRecord["modelSelection"]; adapter: ProviderInstance["adapter"] | undefined; replyTo?: Message; sendId?: string; queueId?: string; after: boolean; ask?: Message; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; covered?: boolean },
+    { adapter, replyTo, sendId, queueId, after, ask, call, answersCard, actedAt, sendSeq, sentAfterId, waited, covered, ownerOrder, queuedModel = bot.pendingModelSelection ?? bot.modelSelection }: { queuedModel?: BotRecord["modelSelection"]; adapter: ProviderInstance["adapter"] | undefined; replyTo?: Message; sendId?: string; queueId?: string; after: boolean; ask?: Message; call?: CallTag; answersCard?: string; actedAt?: number; sendSeq?: number; sentAfterId?: string | null; waited?: boolean; covered?: boolean; ownerOrder?: number },
   ) => {
     const stop = latestStop.get(bot);
     const ownsReply = () => latestStop.get(bot) === stop && !isSendCancelled(sendId) && !isSendCancelled(queueId);
@@ -316,6 +320,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (covered) takeLine(store, threadId, bot.id, message);
       peerInput?.accept(message);
       cancelUsageWait?.(bot.id, undefined, true);
+      if (ownerOrder !== undefined) onOwnerMessage?.({ botId: current.id, threadId, text, order: ownerOrder, messageId: message.id, steered: true });
       markChatLatency({ sendId, threadId, userMessageId: message.id }, "queue.decided");
       return { ok: true as const, steered: true as const, threadId, message };
     }
@@ -325,7 +330,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     if (!current.busy && !botHasActiveTurn(bot.id, threadId)) {
       // an idle bot takes the ask as an ordinary turn
       const userMessage = (ask && store.patchMessage(threadId, ask.id, { quick: undefined })) || undefined;
-      const started = await startTurn(bot.id, text, { threadId, queuedModel, replyTo, sendId, userMessage, call, answersCard, actedAt, sendSeq, sentAfterId, waited });
+      const started = await startTurn(bot.id, text, { threadId, queuedModel, replyTo, sendId, userMessage, call, answersCard, actedAt, sendSeq, sentAfterId, waited, ...(ownerOrder !== undefined ? { ownerOrder } : {}) });
       return sendPostReceipt(started, threadId);
     }
     const queued = queueId ? { id: queueId, skipped: false } : queueSteeredMessage(current.id, threadId, text, {
@@ -346,6 +351,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       return { ok: true as const, cancelled: true as const, threadId };
     }
     if (ask) store.patchMessage(threadId, ask.id, { quick: { state: "handoff" }, queueId: queued.id });
+    if (ownerOrder !== undefined) onOwnerMessage?.({ botId: current.id, threadId, text, order: ownerOrder, ...(ask ? { messageId: ask.id } : {}), queueId: queued.id });
     if (busyResumeThreads.has(threadId)) void adapter?.interruptTurn(threadId).catch(() => {});
     markChatLatency({ sendId, threadId }, "queue.decided", { queueId: queued.id });
     return { ok: true as const, queued: true as const, queueId: queued.id, threadId, actedAt, sentAfterId, waited: switched || waited };
@@ -498,6 +504,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
             }
 
             const adapter = instanceForBot(currentAtStart, threadId)?.adapter;
+            const ownerOrder = nextOwnerOrder?.();
             const switched = hasQueuedSwitch(currentAtStart, threadId, queuedModel);
             const steering = Boolean(currentAtStart.busy && !switched && steersSend(adapter, currentAtStart.busy, body.deliver === "after"));
             cancelUsageWait?.(bot.id, undefined, steering);
@@ -516,13 +523,14 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
               } : undefined;
               if (quick && gate && routesQuick(gate)) {
                 const message = store.appendMessage(threadId, { role: "user", kind: "text", text, sendId, quick: { state: "asked" }, call, answersCard, actedAt, sendSeq, sentAfterId });
+                if (ownerOrder !== undefined) onOwnerMessage?.({ botId: bot.id, threadId, text, order: ownerOrder, messageId: message.id });
                 markChatLatency({ sendId, threadId, userMessageId: message.id }, "queue.decided");
                 startQuick(quick, bot.id, threadId, message);
                 return { ok: true as const, quick: true as const, threadId, message };
               }
               // a call line is spoken back and a peer-watched turn owes the person its own tagged line, so only other typed sends get the note to answer now
               const ack = Boolean(quick && gate && !call && !hasPeerWatch(threadId) && routesAck(gate));
-              return await deliverBusy(currentAtStart, threadId, text, { queuedModel, adapter, replyTo, sendId, queueId, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, covered: ack });
+              return await deliverBusy(currentAtStart, threadId, text, { queuedModel, adapter, replyTo, sendId, queueId, after, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, covered: ack, ownerOrder });
             }
             const syncUntil = !queueId && threadSyncGate.enabled ? syncHold.until(threadId) : undefined;
             if (syncUntil !== undefined) {
@@ -530,10 +538,11 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
                 replyToId: replyTo?.id, sendId, selection: queuedModel, syncUntil, call, answersCard, actedAt, sendSeq, sentAfterId, waited: true,
                 prompt: promptWithReply(text, replyTo, cfg.profile?.name?.trim() || "User"),
               });
+              if (ownerOrder !== undefined) onOwnerMessage?.({ botId: bot.id, threadId, text, order: ownerOrder, queueId: held.id });
               markChatLatency({ sendId, threadId }, "queue.decided", { queueId: held.id });
               return { ok: true as const, queued: true as const, reason: "sync" as const, queueId: held.id, threadId, actedAt, sentAfterId };
             }
-            const started = await startTurn(bot.id, text, { threadId, queuedModel: queuedModel === currentAtStart.modelSelection ? undefined : queuedModel, replyTo, sendId, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited });
+            const started = await startTurn(bot.id, text, { threadId, queuedModel: queuedModel === currentAtStart.modelSelection ? undefined : queuedModel, replyTo, sendId, call, answersCard, actedAt, sendSeq, sentAfterId, waited: queuedSend?.waited, ...(ownerOrder !== undefined ? { ownerOrder } : {}) });
             return sendPostReceipt(started, threadId);
           }),
         ).finally(() => { if (queueId) drainQueuedSends(); });
@@ -584,6 +593,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       if (!source || source.role !== "user" || source.kind !== "text") {
         return json(res, 404, { error: "only user messages can be edited" });
       }
+      // read the task record before the edit is saved, as a send does: one that will not read refuses the edit
+      // instead of leaving the edited message without a reply
+      taskPacketForWrite(bot.threadId);
       if (!instanceForBot(bot)) {
         return json(res, 409, {
           error: `provider instance "${bot.modelSelection.instanceId}" is unavailable - pick another model in settings`,
@@ -595,7 +607,8 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       latestStop.set(bot, { selection: null, threadId: bot.threadId, settled: false });
       store.patchBot(bot.id, { rewound: true });
       const replyTo = message.replyToId ? resolveReplyTarget(bot.threadId, message.replyToId) : undefined;
-      await startTurn(bot.id, text, { userMessage: message, replyTo });
+      const ownerOrder = nextOwnerOrder?.();
+      await startTurn(bot.id, text, { userMessage: message, replyTo, ...(ownerOrder !== undefined ? { ownerOrder } : {}) });
       return json(res, 202, { ok: true });
     },
     activeBranch: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
@@ -802,7 +815,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
         const active = claimed ?? workingTask(current);
         if (!canSwitchWhileWorking(m[2], active)) return json(res, 409, { error: "this bot is working - stop it before switching tasks" });
       } else pullSyncedThread(m[2]);
-      if (bot.threadId !== m[2] && store.taskByThread(bot.id, m[2]!)) cancelUsageWait?.(bot.id);
+      if (bot.threadId !== m[2] && store.taskByThread(bot.id, m[2]!) && runThread(routines!.activeRunForBot(bot.id) ?? {}) !== m[2]) cancelUsageWait?.(bot.id);
       const switched = store.switchTask(bot.id, m[2]);
       if (!switched) return json(res, 404, { error: "no such task" });
       if (url.searchParams.get("messages") !== "0") return json(res, 200, { bot: await taskFrame(switched, botWithThread, { answer: true }) });

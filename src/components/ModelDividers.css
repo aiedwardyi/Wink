@@ -8,6 +8,20 @@
   padding-top: 0;
 }
 
+[data-model-change] + [data-usage-wait] {
+  margin-top: -6px;
+}
+
+/* Softly tapered flanking rules keep the handoff divider above primary. */
+[data-usage-wait-rule] {
+  --rule-ink: color-mix(in srgb, var(--color-hairline) 72%, transparent);
+  background: linear-gradient(90deg, transparent 0%, var(--rule-ink) 55%, var(--rule-ink) 100%);
+}
+
+[data-usage-wait-rule="right"] {
+  background: linear-gradient(90deg, var(--rule-ink) 0%, var(--rule-ink) 45%, transparent 100%);
+}
+
 /* Logo colors (see NOTICE), with darker tints on light surfaces. */
 [data-handoff-provider] {
   --provider: var(--color-ink);

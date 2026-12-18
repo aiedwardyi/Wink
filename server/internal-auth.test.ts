@@ -6,8 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { agentsHeaders } from "./testing/agents-caller.ts";
-import { waitForExit } from "./testing/cleanup.ts";
-import { harnessFetch, harnessToken, spawnHarness as spawn } from "./testing/harness-auth.ts";
+import { harnessFetch, harnessToken, spawnHarness as spawn, stopHarness } from "./testing/harness-auth.ts";
 import { freePortBlock } from "./testing/ports.ts";
 import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
@@ -78,7 +77,7 @@ beforeAll(async () => {
 }, 30_000);
 
 afterAll(async () => {
-  await waitForExit(child, { signal: "SIGTERM" });
+  await stopHarness(child);
   removeTestData(home);
 });
 
