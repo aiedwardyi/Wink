@@ -163,18 +163,55 @@ it("starts a reply whose opening sentence is about 2 s from the first phrase alo
     expect(first.bytes.length).toBeGreaterThanOrEqual(32_768);
   }
 });
+it("starts a reply whose opening sentence is under 2 s from the first phrase alone", async () => {
+  const { readingEncoder } = await import("./mp3.ts");
+  for (const opening of [0.8, 1.2, 1.6, 1.9]) {
+    const lengths = [Math.round(44100 * opening), 44100 * 4, 44100 * 4];
+    const first = readingEncoder(lengths)(new Float32Array(lengths[0]));
+    expect(first.bytes.length).toBeGreaterThanOrEqual(32_768);
+    expect(first.bytes.length - tagLength(first.bytes)).toBeGreaterThanOrEqual(55 * 288);
+    expect(first.available).toBe((first.bytes.length - tagLength(first.bytes)) / 8);
+  }
+});
+it("caps the added opening pause at 1.2 s and leaves longer, single or later phrases unchanged", async () => {
+  const { readingEncoder } = await import("./mp3.ts");
+  const audioMs = (bytes: Buffer) => (bytes.length - tagLength(bytes)) / 8;
+  const rawMs = (samples: number) => encoder().push(new Float32Array(samples)).length / 8;
+  for (const opening of [0.4, 0.8, 1.2, 1.6, 1.9]) {
+    const n = Math.round(44100 * opening);
+    const first = readingEncoder([n, 44100 * 4, 44100 * 4])(new Float32Array(n));
+    const added = (audioMs(first.bytes) - rawMs(n)) / 1000;
+    expect(added).toBeGreaterThan(0);
+    expect(added).toBeLessThanOrEqual(1.2);
+  }
+  for (const opening of [2.5, 3]) {
+    const n = Math.round(44100 * opening);
+    const first = readingEncoder([n, 44100 * 4, 44100 * 4])(new Float32Array(n));
+    expect(audioMs(first.bytes)).toBe(rawMs(n));
+  }
+  const single = readingEncoder([Math.round(44100 * 0.8)])(new Float32Array(Math.round(44100 * 0.8)));
+  expect(audioMs(single.bytes)).toBe(byteLength([Math.round(44100 * 0.8)]) / 8);
+  const later = [44100 * 3, Math.round(44100 * 0.8), 44100 * 3];
+  const mp3 = readingEncoder(later);
+  const parts = later.map((n) => mp3(new Float32Array(n)));
+  expect(parts.reduce((n, p) => n + p.bytes.length, 0) - tagLength(parts[0].bytes)).toBe(byteLength(later));
+});
 it("lands a seek on the clicked time and lasts as long as the voice after a short opening", async () => {
   const { readingEncoder } = await import("./mp3.ts");
-  for (const opening of [0.8, 2.6, 3, 3.5, 4]) {
+  for (const opening of [0.8, 1.2, 2.6, 3, 3.5, 4]) {
     const lengths = [Math.round(44100 * opening), Math.round(44100 * 4.5), Math.round(44100 * 4.5)];
     const mp3 = readingEncoder(lengths);
-    const stream = Buffer.concat(lengths.map((n) => mp3(new Float32Array(n)).bytes));
+    const chunks = lengths.map((n) => mp3(new Float32Array(n)));
+    const stream = Buffer.concat(chunks.map((c) => c.bytes));
     // FFmpeg's fast MP3 seek: byte = time × first-frame bitrate after the leading tag.
     const start = tagLength(stream);
     const frames: number[] = [];
     for (let pos = start; pos < stream.length; pos += [0,32,40,48,56,64,80,96,112,128,160,192,224,256,320][stream[pos+2]>>4] * 4.5) frames.push(pos);
     const length = (stream.length - start) / 8000;
+    expect(stream.length).toBe(chunks[0].total);
+    expect(chunks.at(-1)!.available / 1000).toBeCloseTo(frames.length * 0.036, 3);
     expect(length).toBeGreaterThanOrEqual(frames.length * 0.036 - 0.1);
+    if (opening < 2) expect(frames.length * 0.036).toBeGreaterThan(opening + 9 + 0.5);
     for (let time = 0; time < length; time += 0.25) {
       const frame = frames.findIndex((pos) => pos >= start + time * 8000);
       expect(Math.abs((frame < 0 ? frames.length : frame) * 0.036 - time)).toBeLessThan(0.1);

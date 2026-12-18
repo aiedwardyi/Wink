@@ -120,7 +120,10 @@ export const KEPT_LIMITS: Limits = {
   "server/thread-events.ts": { MAX_LIMIT: FILE, MAX_TAIL_BYTES: FILE },
   "server/thread-sync-v2-engine.ts": { "Sync batches are limited to 128 changes": "Crash: one sync transaction size across PCs." },
   "server/thread-sync-v2.ts": { "Sync batches are limited to 128 changes": "Crash: one sync transaction size across PCs." },
-  "server/tts/local/mp3.ts": { MAX_AUDIO_BYTES: "Playback: caps only the silent padding at the start of a reply's audio; the audio itself is never cut." },
+  "server/tts/local/mp3.ts": {
+    MAX_PAUSE_FRAMES: "Playback: limits the silence added after a short opening sentence.",
+    MAX_AUDIO_BYTES: "Playback: caps only the silent padding at the start of a reply's audio; the audio itself is never cut.",
+  },
   "server/turn-context.ts": { MAX_MEMORY_RECORDED_BYTES: "Crash: recorded refs can fill the prompt; the rest are counted, and the record still lists its newest files." },
   "server/uploads.ts": { MAX_NAME_CHARS: "Crash: Windows path length for the saved file name; the name is shortened, never refused." },
   "server/verify-app.ts": { MAX_URLS: AUTO },

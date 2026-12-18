@@ -170,7 +170,7 @@ describe("terminal proxy", () => {
     expect(description).toContain(workerModelsText());
     expect(description).toContain("Muse Ember 1.1 = muse-ember-1.1");
     expect(workerModelsText().length).toBeLessThan(1100);
-    expect(description).toContain("Gemini: Gemini 4 Carbon = gemini-4-carbon-<effort>, Gemini 4 Neon = gemini-4-neon-<effort>, Gemini 4 Hydrogen = gemini-4-hydrogen-<effort> (effort high/medium/low, part of the id; Neon and Hydrogen also have xhigh).");
+    expect(description).toContain("Gemini: Gemini 4 Carbon = gemini-4-carbon-<effort>, Gemini 4 Neon = gemini-4-neon-<effort>, Gemini Helium = gemini-helium-<effort>, Gemini 4 Hydrogen = gemini-4-hydrogen-<effort> (effort high/medium/low, part of the id; Neon, Helium and Hydrogen also have xhigh).");
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
     for (const family of WORKER_GEMINI_FAMILIES) {
       for (const effort of WORKER_GEMINI_EFFORTS) expect(ids).toContain(`${family.id}-${effort}`);

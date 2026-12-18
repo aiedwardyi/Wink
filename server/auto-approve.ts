@@ -238,10 +238,89 @@ function cleanable(path: string, workspace: string): boolean {
 }
 
 type BlockedDelete = { target: string; outside: boolean };
+const DYNAMIC_PATH = /[$%`(]|^~(?![\\/]|$)/;
+const XARGS_ARG_SWITCH = /^(?:-[IJLnPsEda]|--replace|--max-lines|--max-args|--max-procs|--max-chars|--eof|--delimiter|--arg-file)$/;
+const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+
+function findDeletePaths(
+  tail: string[],
+  place: (path: string, dir: string | null) => string | null,
+  dir: string | null,
+): { word: string; at: string | null }[] {
+  let deletes = false;
+  const extra: string[] = [];
+  for (let j = 0; j < tail.length; j++) {
+    const word = tail[j];
+    if (word === "-delete") {
+      deletes = true;
+    } else if (FIND_EXEC.has(word)) {
+      let k = j + 1;
+      while (k < tail.length && (RUNNERS.has(programName(tail[k])) || ELEVATORS.has(programName(tail[k])))) k += 1;
+      const execProgram = programName(tail[k] ?? "");
+      if (DELETE_PROGRAMS.has(execProgram) || LAUNCHERS.has(execProgram)) {
+        deletes = true;
+        if (DELETE_PROGRAMS.has(execProgram)) {
+          for (let m = k + 1; m < tail.length && tail[m] !== ";" && tail[m] !== "+"; m++) {
+            const arg = tail[m];
+            if (!arg.startsWith("-") && !CMD_SWITCH.test(arg) && !arg.includes("{}")) extra.push(arg);
+          }
+        }
+      }
+    }
+  }
+  if (!deletes) return [];
+  let start = 0;
+  while (start < tail.length && /^-(?:[HLP]|O\S*|D)$/.test(tail[start])) start += tail[start] === "-D" ? 2 : 1;
+  const roots: string[] = [];
+  for (let j = start; j < tail.length && !/^[-!(,)]/.test(tail[j]); j++) roots.push(tail[j]);
+  const targets = roots.length ? roots : ["."];
+  return [...targets, ...extra].map((word) => ({ word, at: DYNAMIC_PATH.test(word) ? null : place(word, dir) }));
+}
+
+function gitCleanPaths(
+  tail: string[],
+  place: (path: string, dir: string | null) => string | null,
+  dir: string | null,
+): { word: string; at: string | null }[] {
+  let cwd = dir;
+  let workTree: string | null | undefined;
+  let j = 0;
+  while (j < tail.length && tail[j].startsWith("-")) {
+    const opt = tail[j];
+    if (opt === "-C" || (opt.startsWith("-C") && opt.length > 2)) {
+      const value = opt === "-C" ? tail[++j] : opt.slice(2);
+      cwd = !value || DYNAMIC_PATH.test(value) ? null : place(value, cwd);
+    } else if (opt === "--work-tree" || opt.startsWith("--work-tree=")) {
+      const value = opt === "--work-tree" ? tail[++j] : opt.slice("--work-tree=".length);
+      workTree = !value || DYNAMIC_PATH.test(value) ? null : place(value, cwd);
+    } else if (/^(?:-c|--git-dir|--namespace|--super-prefix|--config-env|--list-cmds)$/.test(opt)) {
+      j += 1;
+    }
+    j += 1;
+  }
+  if (tail[j]?.toLowerCase() !== "clean") return [];
+  const target = workTree !== undefined ? workTree : cwd;
+  const out: { word: string; at: string | null }[] = [{ word: target ?? "git clean", at: target }];
+  let afterDoubleDash = false;
+  for (let m = j + 1; m < tail.length; m++) {
+    const arg = tail[m];
+    if (!afterDoubleDash && arg === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && (arg === "-e" || arg === "--exclude")) {
+      m += 1;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("-")) continue;
+    out.push({ word: arg, at: DYNAMIC_PATH.test(arg) ? null : place(arg, target) });
+  }
+  return out;
+}
 
 /** Follows cd across a request and strips deletes that only clear worktrees before the destructive check. */
-function checkDeletes(tool: string, summary: string, workspace: string) {
-  const root = resolve(workspace);
+function checkDeletes(tool: string, summary: string, workspace?: string) {
+  const root = workspace ? resolve(workspace) : null;
   const real = (path: string | null) => {
     try {
       return path === null ? null : realpathSync.native(path);
@@ -249,14 +328,18 @@ function checkDeletes(tool: string, summary: string, workspace: string) {
       return null;
     }
   };
-  const live = real(root);
+  const resolved = real(root);
+  const home = real(homedir());
+  // a missing folder, the home folder, or a drive root is not a project boundary
+  const live = resolved !== null && dirname(resolved) !== resolved && (home === null || relative(home, resolved) !== "") ? resolved : null;
   // a relative path under a folder we lost track of could be anywhere
-  const place = (path: string, dir: string | null) => (dir === null && !isRooted(path) ? null : resolve(dir ?? root, expandHome(path)));
+  const place = (path: string, dir: string | null) => (dir === null && !isRooted(path) ? null : resolve(dir ?? "", expandHome(path)));
   const bare = tool.replace(/^mcp__[^_]+__/, "").toLowerCase();
   const segments: { text: string; paths: { word: string; at: string | null }[] }[] = [];
   if (DELETE_TOOLS.has(bare)) {
     // an ACP title, not a command line; only a word that is plainly a path counts
-    segments.push({ text: summary, paths: argWords(summary).filter(looksLikePath).map((word) => ({ word, at: place(word, root) })) });
+    const found = argWords(summary).filter(looksLikePath).map((word) => ({ word, at: DYNAMIC_PATH.test(word) ? null : place(word, root) }));
+    segments.push({ text: summary, paths: found.length ? found : live === null ? [{ word: bare, at: null }] : [] });
   } else if (COMMAND_TOOLS.has(bare)) {
     let dir: string | null = root;
     const stack: (string | null)[] = [];
@@ -276,15 +359,17 @@ function checkDeletes(tool: string, summary: string, workspace: string) {
       let i = 0;
       let branch = false;
       let away = false;
+      let piped = (parts[k - 1] ?? "") === "|";
       for (;;) {
         const name = programName((words[i] ?? "").replace(/^@/, ""));
         if (BRANCHES.has(name)) branch = true;
         else if (!RUNNERS.has(name) && !ELEVATORS.has(name) && !/^[A-Z_][A-Z0-9_]*=/.test(words[i] ?? "")) break;
+        if (name === "xargs") piped = true;
         i += 1;
-        // a runner's own switches and numbers: timeout 5, nice -n 10, env -C dir
+        // a runner's own switches and numbers: timeout 5, nice -n 10, env -C dir, xargs -I {}
         while (RUNNERS.has(name) && /^-|^\d+(?:\.\d+)?[smhd]?$/i.test(words[i] ?? "")) {
           if (/^(?:-C|--chdir)/.test(words[i])) away = true;
-          i += /^(?:-C|--chdir)$/.test(words[i]) ? 2 : 1;
+          i += /^(?:-C|--chdir)$/.test(words[i]) || (name === "xargs" && XARGS_ARG_SWITCH.test(words[i])) ? 2 : 1;
         }
       }
       const program = programName((words[i] ?? "").replace(/^@/, ""));
@@ -312,7 +397,17 @@ function checkDeletes(tool: string, summary: string, workspace: string) {
         stack.length = 0;
       }
       if (dir === null) lose();
-      segments.push({ text, paths: DELETE_PROGRAMS.has(program) ? args.map((word) => ({ word, at: place(word, away ? null : dir) })) : [] });
+      const targetDir = away ? null : dir;
+      const paths = DELETE_PROGRAMS.has(program)
+        ? (piped || args.length === 0
+            ? [{ word: args[0] ?? program, at: null }]
+            : args.map((word) => ({ word, at: DYNAMIC_PATH.test(word) ? null : place(word, targetDir) })))
+        : program === "find"
+          ? findDeletePaths(tail, place, targetDir)
+          : program === "git"
+            ? gitCleanPaths(tail, place, targetDir)
+            : [];
+      segments.push({ text, paths });
       // past the end of an && chain the shell is wherever a skipped or failed move left it
       const after = parts[k + 1] ?? "\n";
       if (after !== "&&") {
@@ -481,8 +576,7 @@ export function autoVerdict(
   }
   if (context?.unattended && context.webhook && bot.autoApprove) {
     if (context.refused) return { approve: null, source: "unattended-deny", rule: context.refused };
-    // no folder (an API engine, a cloud run): nothing to hold deletes to
-    const { blocked } = context.workspace ? checkDeletes(tool, summary, context.workspace) : { blocked: null };
+    const { blocked } = checkDeletes(tool, summary, context.workspace);
     if (blocked) return { approve: null, source: "unattended-deny", rule: blocked.target };
   }
   if (context?.unattended && !bot.autoApprove) {

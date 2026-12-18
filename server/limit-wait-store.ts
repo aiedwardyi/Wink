@@ -18,7 +18,7 @@ const rowSchema = z.object({
   createdAt: z.number(), refusedAt: z.number().optional(), expiresAt: z.number(), resetsAt: z.number().nullable(), nextCheckAt: z.number(),
   probe: z.number().int().nonnegative(), attempts: z.number().int().nonnegative(), weekly: z.boolean(),
   requiredWindows: z.array(z.string()), state: z.enum(["waiting", "dispatching", "manual"]),
-  origin: z.object({ userMessageId: z.string().optional(), unattended: z.boolean().optional(), keepGoingWake: z.boolean().optional(), paneNoteWake: z.boolean().optional(), routineRunId: z.string().optional(), automationSource: z.enum(["schedule", "manual", "webhook"]).optional(), roomLimitId: z.string().optional() }),
+  origin: z.object({ userMessageId: z.string().optional(), unattended: z.boolean().optional(), webhook: z.boolean().optional(), keepGoingWake: z.boolean().optional(), paneNoteWake: z.boolean().optional(), routineRunId: z.string().optional(), automationSource: z.enum(["schedule", "manual", "webhook"]).optional(), roomLimitId: z.string().optional() }),
 });
 const fileSchema = z.object({ v: z.literal(1), rows: z.array(rowSchema) });
 export type LimitWait = z.infer<typeof rowSchema>;

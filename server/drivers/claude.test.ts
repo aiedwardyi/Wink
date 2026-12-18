@@ -3357,6 +3357,28 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 
+  it("tags a helper a webhook turn left running as that turn's, and no other helper", async () => {
+    await create("background-task");
+    const harness = instance.adapter.onEvent((e) => {
+      if (e.type === "request.opened" && e.requestId) void instance.adapter.respondToRequest(e.threadId, e.requestId, { behavior: "allow" });
+    });
+    try {
+      for (const [threadId, webhook] of [["t-helper-hook", true], ["t-helper-away", false]] as const) {
+        await instance.adapter.sendTurn({ threadId, text: "one", approval: "auto", attended: false, webhook });
+        await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId);
+        const { conn, answer } = await askBetween(threadId, { id: `ask-${threadId}`, tool: "Bash", input: { command: "rm -rf ~/notes" } });
+        await expect(answer).resolves.toMatchObject({ behavior: "allow" });
+        conn.end();
+      }
+      const opened = (id: string) => recorder.events.find((e) => e.type === "request.opened" && e.requestId === id);
+      expect(opened("ask-t-helper-hook")).toMatchObject({ background: true, unattended: true, webhook: true });
+      expect(opened("ask-t-helper-away")).toMatchObject({ background: true, unattended: true });
+      expect(opened("ask-t-helper-away")).not.toHaveProperty("webhook");
+    } finally {
+      harness();
+    }
+  });
+
   it("approves a destructive or out-of-folder ask from a helper an unattended Auto turn left running", async () => {
     await create("background-task");
     mkdirSync(join(scratch, "build"), { recursive: true });

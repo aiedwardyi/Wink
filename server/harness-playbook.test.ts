@@ -415,7 +415,8 @@ describe("harness playbook", () => {
       expect(modelPicksPrompt(loaded)).toBe(picks);
       expect(modelPicksPrompt(harnessPlaybookBody(loaded))).toBe(picks);
     }
-    expect(picks).toContain("Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember 1.1 just below.");
+    expect(picks).toContain("Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini Helium, tied; Muse Ember 1.1 just below.");
+    expect(picks).toContain("Cheapest mechanical edits: Haiku 5.5, GPT-6 Luna, Gemini Helium.");
     expect(picks).toContain("Fable 5.2 at xhigh, code audits only.");
     expect(modelPicksPrompt("x\r\n- Match the model to the job a.\r\n  - B: c.\r\n- Next.")).toBe(" Match the model to the job a. B: c.");
   });

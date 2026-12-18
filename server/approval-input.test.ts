@@ -41,7 +41,7 @@ function opened(driver: string, input: Record<string, unknown>, tool = "Bash", a
   const scope = {
     base: () => ({ threadId: "thread" }), threadId: "thread", eventTurnId: "turn", turnId: "turn", requestId: "request",
     ask: { id: "request", kind: "permission", tool, input }, tool, summary: String(input.command ?? "tool").slice(0, 200),
-    approvalScope: attendedDesktop ? "local-computer" : undefined, controlsHost: attendedDesktop, turn: { attended: attendedDesktop }, unattended: true, inputDigest: () => "digest", guardInput,
+    approvalScope: attendedDesktop ? "local-computer" : undefined, controlsHost: attendedDesktop, turn: { attended: attendedDesktop }, unattended: true, origin: { unattended: true }, inputDigest: () => "digest", guardInput,
     params: driver === "msp/runtime" ? { ...input, rawArgs: input.command, toolName: tool } : input,
     toolCall: { rawInput: input }, args: String(input.command ?? "tool"), isQuestion: false, isMcpElicitation: false, choices: [],
   };

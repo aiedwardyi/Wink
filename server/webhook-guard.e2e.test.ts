@@ -4,6 +4,7 @@
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
@@ -14,7 +15,7 @@ import { createFixtureHome, removeTestData } from "./testing/test-home.ts";
 
 const SERVER_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(SERVER_DIR, "..");
-const KINDS = ["big", "helper", "in", "out", "ps"];
+const KINDS = ["big", "clean", "helper", "in", "out", "ps"];
 
 let child: ChildProcess | undefined;
 let home: string;
@@ -22,12 +23,16 @@ let holds: string;
 let port = 0;
 let stderr = "";
 let bots: Awaited<ReturnType<typeof newBots>>;
+let hook2: Awaited<ReturnType<typeof newBot>>;
+let sharedGroupId = "";
 
 interface ApiBody {
   name?: string;
   text?: string;
   prompt?: string;
   botId?: string;
+  memberIds?: string[];
+  hosted?: boolean;
   runOn?: "maus";
   enabled?: boolean;
   autoApprove?: boolean;
@@ -44,8 +49,14 @@ const poll = <T>(fn: () => T | Promise<T>, timeout = 20_000) => expect.poll(fn, 
 const verdicts = (name: string) => lines("decisions").filter((line) => line.startsWith(`origin-guard-${name}-`)).sort();
 async function answered(name: string, skipped: boolean) {
   await poll(() => verdicts(name).length).toBe(KINDS.length);
-  expect(verdicts(name)).toEqual(KINDS.map((kind) => `origin-guard-${name}-${kind} ${skipped && kind !== "in" ? "deny" : "allow"}`));
+  expect(verdicts(name)).toEqual(KINDS.map((kind) => `origin-guard-${name}-${kind} ${skipped && kind !== "in" && kind !== "clean" ? "deny" : "allow"}`));
 }
+const queued = () => {
+  const file = join(home, ".orbit", "delegations.json");
+  if (!existsSync(file)) return [];
+  const data: Record<string, { message: string }[]> = JSON.parse(readFileSync(file, "utf8"));
+  return Object.values(data).flat().map((item) => item.message).sort();
+};
 const settled = (botId: string) => poll(async () => (await api("GET", "/api/bots?messages=0")).body.bots.find((bot: any) => bot.id === botId)?.busy, 30_000).toBe(false);
 
 async function boot() {
@@ -93,34 +104,48 @@ beforeAll(async () => {
   }));
   await boot();
   bots = await newBots();
+  const members = Object.values(bots).map((bot) => bot.id);
+  expect((await api("POST", "/api/groups", { name: "Solo", memberIds: members })).status).toBe(201);
+  const shared = await api("POST", "/api/groups", { name: "Shared", memberIds: members, hosted: true });
+  expect(shared.status).toBe(201);
+  sharedGroupId = shared.body.group.id;
+  await stopHarness(child);
+  const db = new DatabaseSync(join(home, ".orbit", "rooms.db"));
+  db.prepare("INSERT INTO people (room_id, id, name, level, joined_at, works) VALUES (?, 'p-carol', 'Carol', 'member', 1, 0)").run(shared.body.group.hosted.roomId);
+  db.close();
+  await boot();
 }, 60_000);
 
 afterAll(async () => {
-  for (const name of ["owner", "ownerask", "sched", "manual", "web", "webask", "webdel", "wake"]) open(`guard-${name}`);
+  for (const name of ["owner", "ownerask", "sched", "manual", "web", "webask", "webdel", "wake", "web2", "busyown", "sched2", "qask", "qdel", "wake2", "roomwake"]) open(`guard-${name}`);
+  for (const gate of ["go2", "late2"]) open(gate);
   await stopHarness(child);
   removeTestData(home);
 });
 
 it("keeps full access for an owner chat, its bot ask, and scheduled and manual routine runs", async () => {
   const { hook, peer } = bots;
-  expect((await api("POST", `/api/bots/${hook.id}/messages`, { text: `hold:guard-owner ask:${peer.id}:ownerask` })).status).toBe(202);
+  expect((await api("POST", `/api/bots/${hook.id}/messages`, { text: `hold:guard-owner post:Shared:ownpost ask:${peer.id}:ownerask` })).status).toBe(202);
   await answered("owner", false);
   await answered("ownerask", false);
+  await poll(() => lines("posts")).toContain("ownpost 200");
   open("guard-ownerask");
   open("guard-owner");
   await settled(hook.id);
   await settled(peer.id);
 
-  const scheduled = await api("POST", "/api/routines", { name: "Nightly", prompt: "hold:guard-sched", botId: hook.id, runOn: "maus", schedule: { type: "once", at: Date.now() } });
+  const scheduled = await api("POST", "/api/routines", { name: "Nightly", prompt: "hold:guard-sched post:Shared:schedpost", botId: hook.id, runOn: "maus", schedule: { type: "once", at: Date.now() } });
   expect(scheduled.status).toBe(201);
   await answered("sched", false);
+  await poll(() => lines("posts")).toContain("schedpost 200");
   open("guard-sched");
   await settled(hook.id);
 
-  const manual = await api("POST", "/api/routines", { name: "By hand", prompt: "hold:guard-manual", botId: hook.id, runOn: "maus", enabled: false, schedule: { type: "once", at: Date.now() + 3_600_000 } });
+  const manual = await api("POST", "/api/routines", { name: "By hand", prompt: "hold:guard-manual post:Shared:manpost", botId: hook.id, runOn: "maus", enabled: false, schedule: { type: "once", at: Date.now() + 3_600_000 } });
   expect(manual.status).toBe(201);
   expect((await api("POST", `/api/routines/${manual.body.routine.id}/run`)).status).toBeLessThan(300);
   await answered("manual", false);
+  await poll(() => lines("posts")).toContain("manpost 200");
   open("guard-manual");
   await settled(hook.id);
 }, 120_000);
@@ -132,12 +157,12 @@ it("skips outside deletes in a webhook run and in what it starts, while a wake k
   const data = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { version: 1, routines: [], runs: [] };
   const now = Date.now();
   data.runs.push({
-    id: "webhook-run", routineId: "wh-1", routineName: "Deploy hook", prompt: `hold:guard-web ask:${peer.id}:webask delegate:${worker.id}:webdel`,
+    id: "webhook-run", routineId: "wh-1", routineName: "Deploy hook", prompt: `hold:guard-web post:Solo:websolo post:Shared:webshared ask:${peer.id}:webask delegate:${worker.id}:webdel`,
     durationMinutes: 30, botId: hook.id, runOn: "maus", scheduledFor: now,
     status: "queued", manual: false, triggerSource: "webhook", webhookId: "wh-1", deliveryId: "del-1", createdAt: now,
   });
   data.routines.push({
-    id: "wake-1", name: "Wake", prompt: "hold:guard-wake", botId: waker.id, runOn: "maus", enabled: true, schedule: { type: "once", at: now },
+    id: "wake-1", name: "Wake", prompt: "hold:guard-wake post:Shared:wakeshared", botId: waker.id, runOn: "maus", enabled: true, schedule: { type: "once", at: now },
     durationMinutes: 30, sourceThreadId: waker.threadId, wake: true, nextRunAt: now, createdAt: now, updatedAt: now,
   });
   writeFileSync(file, JSON.stringify(data));
@@ -146,10 +171,11 @@ it("skips outside deletes in a webhook run and in what it starts, while a wake k
   await answered("wake", false);
   await answered("web", true);
   await answered("webask", true);
+  await poll(() => lines("posts")).toEqual(expect.arrayContaining(["wakeshared 200", "websolo 200", "webshared 403"]));
   for (const kind of ["out", "ps", "big", "helper"]) expect(lines("notes")).toContain(`origin-guard-web-${kind} ${WEBHOOK_DENY_NOTE}`);
   const run = (await api("GET", "/api/routines")).body.runs.find((entry: any) => entry.id === "webhook-run");
   const rows = (await api("GET", `/api/threads/${run.threadId}/messages`)).body.messages;
-  expect(rows.filter((row: any) => row.tool?.name?.startsWith("Skipped while you were away: "))).toHaveLength(4);
+  expect(rows.filter((row: any) => row.tool?.name?.startsWith("Skipped while you were away: "))).toHaveLength(5);
 
   open("guard-webask");
   open("guard-web");
@@ -157,4 +183,70 @@ it("skips outside deletes in a webhook run and in what it starts, while a wake k
   open("guard-webdel");
   open("guard-wake");
   for (const bot of [hook, peer, waker, worker]) await settled(bot.id);
+}, 120_000);
+
+it("keeps a webhook run's mark through a later scheduled turn in its chat, and on what it left once the owner typed there", async () => {
+  hook2 = await newBot("hook2");
+  const busy = await newBot("busy");
+  await stopHarness(child);
+  const file = join(home, ".orbit", "routines.json");
+  const data = JSON.parse(readFileSync(file, "utf8"));
+  const now = Date.now();
+  data.runs.push({
+    id: "webhook-run-2", routineId: "wh-2", routineName: "Deploy hook 2", prompt: `hold:guard-web2 after:go2 ask:${busy.id}:qask delegate:${busy.id}:qdel wake:wake2 later:late2`,
+    durationMinutes: 30, botId: hook2.id, runOn: "maus", scheduledFor: now,
+    status: "queued", manual: false, triggerSource: "webhook", webhookId: "wh-2", deliveryId: "del-2", createdAt: now,
+  });
+  writeFileSync(file, JSON.stringify(data));
+  await boot();
+  await answered("web2", true);
+
+  expect((await api("POST", `/api/bots/${busy.id}/messages`, { text: "hold:guard-busyown" })).status).toBe(202);
+  await answered("busyown", false);
+  open("go2");
+  await poll(queued).toEqual(["hold:guard-qask", "hold:guard-qdel"]);
+  open("guard-web2");
+  await settled(hook2.id);
+
+  const scheduled = await api("POST", "/api/routines", { name: "Nightly 2", prompt: "hold:guard-sched2", botId: hook2.id, runOn: "maus", schedule: { type: "once", at: Date.now() } });
+  expect(scheduled.status).toBe(201);
+  await answered("sched2", true);
+  open("guard-sched2");
+  await settled(hook2.id);
+
+  expect((await api("POST", `/api/bots/${hook2.id}/messages`, { text: "thanks" })).status).toBe(202);
+  await settled(hook2.id);
+  open("late2");
+  await poll(() => lines("decisions")).toContain("origin-guard-web2-late deny");
+
+  open("guard-busyown");
+  await answered("qask", true);
+  open("guard-qask");
+  await answered("qdel", true);
+  open("guard-qdel");
+  await settled(busy.id);
+}, 180_000);
+
+it("skips outside deletes in the wake a webhook run set, after a restart, also when it rings in a group", async () => {
+  const member = await newBot("member");
+  const room = await api("POST", "/api/groups", { name: "Ops", memberIds: [member.id] });
+  expect(room.status).toBe(201);
+  expect((await api("PATCH", `/api/groups/${sharedGroupId}`, { memberIds: [...Object.values(bots).map((bot) => bot.id), hook2.id, member.id] })).status).toBe(200);
+  await stopHarness(child);
+  const file = join(home, ".orbit", "routines.json");
+  const data = JSON.parse(readFileSync(file, "utf8"));
+  const now = Date.now();
+  const wake = data.routines.find((routine: any) => routine.wake && routine.botId === hook2.id);
+  Object.assign(wake, { prompt: `${wake.prompt} post:Shared:wake2shared`, schedule: { type: "once", at: now }, nextRunAt: now });
+  data.routines.push({ ...wake, id: "wake-room", prompt: "hold:guard-roomwake post:Shared:roomwakeshared", botId: member.id, sourceThreadId: room.body.group.threadId });
+  writeFileSync(file, JSON.stringify(data));
+  await boot();
+
+  await answered("wake2", true);
+  await answered("roomwake", true);
+  await poll(() => lines("posts")).toEqual(expect.arrayContaining(["wake2shared 403", "roomwakeshared 403"]));
+  open("guard-wake2");
+  open("guard-roomwake");
+  await settled(hook2.id);
+  await settled(member.id);
 }, 120_000);

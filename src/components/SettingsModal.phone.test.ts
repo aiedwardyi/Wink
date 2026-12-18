@@ -193,6 +193,32 @@ describe("phone Settings navigation", () => {
     applyTerminalMatch(false);
   });
 
+  it.each([false, true])("places Reading voice last in Advanced and opens its license dialog (phone=%s)", async (isPhone) => {
+    phone = isPhone;
+    await open();
+    if (isPhone) await tap("General");
+    expect(dialog()!.textContent).not.toContain("Reading voice");
+    expect(dialog()!.textContent).not.toContain("Free AI voice, made on your PC.");
+    await tap("Advanced");
+    const rows = [...dialog()!.querySelectorAll<HTMLElement>("[data-settings-preferences] .divide-y > *")];
+    const last = rows.at(-1)!;
+    expect(last.textContent).toContain("Reading voice");
+    expect(last.textContent).toContain("Free AI voice, made on your PC.");
+    expect(last.className).not.toContain("bg-card");
+    const licenseButton = [...last.querySelectorAll("button")].find((node) => node.textContent === "License")!;
+    expect(licenseButton).toBeDefined();
+    const licenseDialog = last.querySelector<HTMLDialogElement>("dialog")!;
+    expect(licenseDialog).not.toBeNull();
+    expect(licenseDialog.open).toBe(false);
+    await act(async () => licenseButton.click());
+    expect(licenseDialog.open).toBe(true);
+    expect(licenseDialog.textContent).toContain("BigScience Open RAIL-M License");
+    const closeButton = [...licenseDialog.querySelectorAll("button")].find((node) => node.textContent === "Close")!;
+    expect(closeButton).toBeDefined();
+    await act(async () => closeButton.click());
+    expect(licenseDialog.open).toBe(false);
+  });
+
   it("pushes a page and pops with the button before Escape closes Settings", async () => {
     await open();
     await tap("General");

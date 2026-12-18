@@ -36,6 +36,8 @@ import settingsThemesLightClip from "@/assets/whats-new/1.0.332-themes-light.mp4
 import switchModelsClip from "@/assets/whats-new/1.0.332-models.mp4";
 import switchModelsLightClip from "@/assets/whats-new/1.0.332-models-light.mp4";
 import askClip from "@/assets/whats-new/1.0.344-ask.mp4";
+import heliumClip from "@/assets/whats-new/1.0.347-helium.mp4";
+import heliumLightClip from "@/assets/whats-new/1.0.347-helium-light.mp4";
 import { newerRelease } from "../../shared/release-order";
 import type { LocaleId } from "./i18n";
 import type { SkinId } from "./skins";
@@ -433,6 +435,19 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   },
   "1.0.345": { tile: "none", reason: "Play, group and sign-in work; no feature tile this release." },
   "1.0.346": { tile: "none", reason: "Sync, group helper and timed job fixes; no feature tile this release." },
+  "1.0.347": {
+    title: { en: "New in Wink 1.0.347", ko: "Wink 1.0.347 새 기능" },
+    tiles: [
+      {
+        clip: heliumClip,
+        lightClip: heliumLightClip,
+        title: { en: "Gemini Helium is here", ko: "Gemini Helium 추가" },
+        line: { en: "Google's faster, lower-cost Gemini for everyday work.", ko: "일상 작업에 더 빠르고 합리적인 Google Gemini." },
+        show: "models",
+      },
+    ],
+    more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
+  },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

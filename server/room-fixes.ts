@@ -5,9 +5,9 @@ import { z } from "zod";
 
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { writeFileAtomic } from "./atomic.ts";
-import { committedRoomText, ROOM_TEXT_MAX } from "./rooms/db.ts";
+import { committedRoomText, ROOM_TEXT_MAX, roomPeople } from "./rooms/db.ts";
 import type { GuestResult } from "./rooms/guest-client.ts";
-import { joinedBotGroups, type JoinedBotGroup, type JoinedEntry } from "./rooms/joined.ts";
+import { joinedBotGroups, joinedRoom, type JoinedBotGroup, type JoinedEntry } from "./rooms/joined.ts";
 import { linkRoomEntry } from "./rooms/mirror.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { APP_REPO } from "./unlanded.ts";
@@ -35,6 +35,7 @@ const fixSchema = z.object({
 type RoomFix = z.infer<typeof fixSchema>;
 
 export const groupPostSchema = z.object({ group: z.string().trim().min(1), text: z.string().trim().min(1).max(ROOM_TEXT_MAX) }).strict();
+const WEBHOOK_GROUP_POST_DENY_NOTE = "Wink: this run was started from outside Wink, so posting to groups with other people is off.";
 type GroupPost = z.infer<typeof groupPostSchema>;
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 
@@ -84,6 +85,12 @@ function roomFor(store: RoomFixStore, bot: BotRecord, name: string | undefined, 
 type PostTarget =
   | { kind: "hosted"; group: GroupRecord }
   | { kind: "joined"; room: JoinedBotGroup };
+
+function hasOtherPeople(target: PostTarget): boolean {
+  if (target.kind === "hosted") return Boolean(target.group.hosted && roomPeople(target.group.hosted.roomId).length > 0);
+  const room = joinedRoom(target.room.roomId);
+  return !room?.me.host || (room.state?.people.length ?? 0) > 0;
+}
 
 function groupForPost(store: RoomFixStore, bot: BotRecord, name: string, canSendJoined: boolean): PostTarget | { error: string } {
   const wanted = name.trim().toLowerCase();
@@ -182,13 +189,25 @@ export function createRoomFixes(deps: RoomFixDeps) {
     }
   };
   return {
-    async postToGroup(botId: string, input: GroupPost): Promise<{ text: string } | { error: string }> {
+    async postToGroup(botId: string, input: GroupPost, context?: { threadId?: string; webhook?: boolean }): Promise<{ text: string } | { error: string; skipped?: true }> {
       const bot = deps.store.bot(botId);
       if (!bot) return { error: "unknown sender" };
       const text = committedRoomText("bot", input.text);
       if (!text) return { error: "post_to_group needs nonblank text." };
       const target = groupForPost(deps.store, bot, input.group, Boolean(deps.botSend));
       if ("error" in target) return target;
+      if (context?.webhook && hasOtherPeople(target)) {
+        const name = target.kind === "hosted" ? target.group.name : target.room.name;
+        const threadId = context.threadId ?? bot.threadId;
+        const activity: Omit<Message, "id" | "at"> = {
+          role: "bot",
+          kind: "activity",
+          tool: { name: `Skipped while you were away: post_to_group ${name.slice(0, 100)}`, ok: false },
+        };
+        if (deps.store.groupByThread(threadId)) activity.from = { botId: bot.id, name: bot.name, color: bot.color };
+        deps.store.appendMessage(threadId, activity);
+        return { error: WEBHOOK_GROUP_POST_DENY_NOTE, skipped: true };
+      }
       if (target.kind === "hosted") {
         postRoomText(deps.store, target.group, bot, text);
         return { text: `Posted in "${target.group.name}".` };

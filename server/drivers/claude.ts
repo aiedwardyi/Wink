@@ -1004,9 +1004,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       /** the last turn sendTurn started was in Auto, and attended */
       auto: boolean;
       autoAttended: boolean;
+      webhook: boolean;
       /** backgrounded task_id -> start time, and whether the turn that
        * started it was Auto and attended; such tasks die with this process */
-      background: Map<string, { at: number; auto: boolean; autoAttended: boolean }>;
+      background: Map<string, { at: number; auto: boolean; autoAttended: boolean; webhook: boolean }>;
       closing: boolean;
       /** a task_notification landed between turns; the CLI's wake is due by then */
       wakeDeadline: number | null;
@@ -1066,6 +1067,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const live = liveBackground(s);
       return live.length > 0 && live.every((task) => task.auto);
     };
+    const backgroundWebhook = (s: Session) => liveBackground(s).some((task) => task.webhook);
 
     const ackSteers = (s: Session, taken: boolean) => {
       for (const pending of s.steerAcks.splice(0)) {
@@ -1256,6 +1258,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const asks = (turn.approval === "ask" && config.permissionMode !== "bypassPermissions") || turn.readOnly === true;
       const auto = turn.approval === "auto" && !turn.readOnly;
       const autoAttended = auto && turn.attended === true;
+      const webhook = turn.webhook === true;
       const turnEnvironment: NodeJS.ProcessEnv = { ...process.env, ...input.environment };
       turnEnvironment.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT ??= "300000";
       // Wink's acceptEdits default yields to a defaultMode the user set in their own settings;
@@ -1490,6 +1493,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         live.turn = { turnId, settled: false, sawStreamDelta: false, timer: turnTimer, trace, launch: { request: turn, retry, abort: retryAbort } };
         live.auto = auto;
         live.autoAttended = autoAttended;
+        live.webhook = webhook;
         active.set(threadId, {
           stop: () => {
             retry.cancelled = true;
@@ -1559,8 +1563,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             const eventTurnId = s?.turn?.turnId ?? turnId;
             // a helper keeps the origin of the turn that started it
             const unattended = s ? (ask.background ? !backgroundAutoAttended(s) : s.auto && !s.autoAttended) : true;
+            const fromWebhook = Boolean(s && (ask.background ? backgroundWebhook(s) : s.webhook));
             askTools.set(ask.id, typeof ask.tool === "string" ? ask.tool : undefined);
             const approvalScope = askScope(ask.tool);
+            const origin: Pick<Extract<RuntimeEvent, { type: "request.opened" }>, "background" | "unattended" | "webhook"> = {};
+            if (ask.background) {
+              origin.background = true;
+              origin.unattended = unattended;
+              if (fromWebhook) origin.webhook = true;
+            } else if (unattended) {
+              origin.unattended = true;
+              if (fromWebhook) origin.webhook = true;
+            }
             emit({
               ...base(threadId, eventTurnId),
               type: "request.opened",
@@ -1572,7 +1586,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               approvalScope,
               ...guardInput(ask.input),
               choices: Array.isArray(ask.input?.choices) ? (ask.input.choices as string[]).slice(0, 5) : undefined,
-              ...(ask.background ? { background: true, unattended } : unattended ? { unattended: true } : {}),
+              ...origin,
             });
           },
           onResolve: (resolved) => {
@@ -1662,6 +1676,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         idleTimer: null,
         auto,
         autoAttended,
+        webhook,
         background: new Map(),
         closing: false,
         wakeDeadline: null,
@@ -1956,6 +1971,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 at: Date.now(),
                 auto: session.turn ? session.auto : backgroundAuto(session),
                 autoAttended: session.turn ? session.autoAttended : backgroundAutoAttended(session),
+                webhook: session.turn ? session.webhook : backgroundWebhook(session),
               });
             } else if (o.subtype === "task_notification" && typeof o.task_id === "string") {
               const tracked = session.background.delete(o.task_id);
@@ -2666,6 +2682,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         hasBackgroundWork: (threadId) => {
           const s = sessions.get(threadId);
           return Boolean(s && (hasLiveBackgroundWork(s) || wakeDue(s)));
+        },
+        hasWebhookBackgroundWork: (threadId) => {
+          const s = sessions.get(threadId);
+          return Boolean(s && backgroundWebhook(s));
         },
         stopAll: async () => {
           for (const { stop } of active.values()) stop();

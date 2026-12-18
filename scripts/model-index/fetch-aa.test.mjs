@@ -248,7 +248,7 @@ describe("AA refresh integration", () => {
           const parsed = new URL(url);
           if (parsed.hostname === "artificialanalysis.ai") {
             const pages = {
-              "artificial-analysis-intelligence-index": "Artificial Analysis Intelligence Index v5.0.2",
+              "artificial-analysis-intelligence-index": "Artificial Analysis Intelligence Index v5.1",
               "terminalbench-4-1": "Terminal-Bench 4.1 Benchmark",
               "frontiercode-2-0": "FrontierCode-AA 2.0 Benchmark",
               "gdpval-aa": "GDPval-AA v2.1 Benchmark",
@@ -288,7 +288,7 @@ describe("AA refresh integration", () => {
       assert(webdev.rows.some((row) => row.model === "gpt-6.1-terra" && row.score_date && row.value === 1672.6547058209349));
       assert(!run.stdout.includes("lmarena-webdev:"));
       const design = JSON.parse(readFileSync(join(dir, "shared/model-index-sources/rams-index.json")));
-      assert.equal(design.rows.length, 17);
+      assert.equal(design.rows.length, 18);
       assert(design.rows.every((row) => row.cost_per_task > 0 && row.interval));
       const legal = JSON.parse(readFileSync(join(dir, "shared/model-index-sources/vals-legal-research.json")));
       const legalBefore = JSON.parse(readFileSync(join(root, "shared/model-index-sources/vals-legal-research.json")));

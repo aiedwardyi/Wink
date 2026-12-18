@@ -445,7 +445,7 @@ describe("People tab: Bots management", () => {
     await act(async () => removeButtons()[1]!.click());
     await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')!.click());
     await confirm("Remove");
-    expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1"] } });
+    expect(mock.dispatched).toContainEqual({ type: "removeGroupBot", groupId: "group-1", botId: "b3" });
   });
 
   it("adds nothing on Cancel and nothing twice on a double tap of Add", async () => {
@@ -474,7 +474,7 @@ describe("People tab: Bots management", () => {
   it("asks before taking a bot out, and Cancel keeps it", async () => {
     mock.state.bots = [bot("b1", "Wink"), bot("b2", "Ada")];
     await openPeople({ group: { ...group, memberIds: ["b1", "b2"] } });
-    const removals = () => mock.dispatched.filter((action) => action.type === "patchGroup");
+    const removals = () => mock.dispatched.filter((action) => action.type === "removeGroupBot");
     await clickBotRemove("Ada");
     expect(document.querySelector('[role="dialog"]')!.textContent).toContain("Remove Ada?");
     expect(removals()).toEqual([]);
@@ -482,7 +482,7 @@ describe("People tab: Bots management", () => {
     expect(removals()).toEqual([]);
     await clickBotRemove("Ada");
     await confirm("Remove");
-    expect(removals()).toEqual([{ type: "patchGroup", groupId: "group-1", patch: { memberIds: ["b1"] } }]);
+    expect(removals()).toEqual([{ type: "removeGroupBot", groupId: "group-1", botId: "b2" }]);
   });
 
   it("tells two bots with the same name apart by their model", async () => {
@@ -551,7 +551,7 @@ describe("People tab: Bots management", () => {
     await act(async () => toggle.click());
     await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')!.click());
     await confirm("Remove");
-    expect(mock.dispatched.filter((action) => action.type === "patchGroup")).toEqual([{ type: "patchGroup", groupId: "group-1", patch: { memberIds: [] } }]);
+    expect(mock.dispatched.filter((action) => action.type === "removeGroupBot")).toEqual([{ type: "removeGroupBot", groupId: "group-1", botId: "b1" }]);
   });
 
   it.each([
@@ -1077,7 +1077,7 @@ describe("every bot Remove in People tab", () => {
     }],
   ];
   const removes = () => [...host.querySelectorAll<HTMLButtonElement>("[data-room-bot] button")];
-  const changes = () => [...calls.filter((call) => call.method !== "GET"), ...mock.dispatched.filter((action) => action.type === "patchGroup")];
+  const changes = () => [...calls.filter((call) => call.method !== "GET"), ...mock.dispatched.filter((action) => action.type === "patchGroup" || action.type === "removeGroupBot")];
   const ways: Array<[string, () => Promise<void>]> = [
     ["Cancel", () => act(async () => button("Cancel").click())],
     ["Escape", () => act(async () => void document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })))],

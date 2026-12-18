@@ -1,14 +1,21 @@
 import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
+import { PassThrough } from "node:stream";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
+import { CodexDriver } from "./drivers/codex.ts";
+import { createWarmPool } from "./drivers/warm-pool.ts";
 import { cliLauncher, findCliCandidates, refreshPathCache, resetCliPath, resetPathCacheForTests } from "./env-path.ts";
+import { ProviderRegistry } from "./harness/registry.ts";
 import * as procs from "./procs.ts";
 import { cliVersion, resolveCli } from "./procs.ts";
 import { providerVersion } from "../shared/provider-update.ts";
 import { ProviderUpdates, latestRelease, probeProvider, waitForInstaller } from "./provider-updates.ts";
 import { keepLauncher, keptLaunchers } from "./engine-restore.ts";
+import { createStartupTiming } from "./startup-timing.ts";
 import { testHome } from "./testing/test-home.ts";
 
 const row = {
@@ -480,4 +487,168 @@ it("keeps another engine on the later PATH hit that answered while probing the u
   writeFileSync(updated, 'console.log("2.0.0");');
   expect(await probeProvider(`"${process.execPath}" "${updated}"`)).toBe("2.0.0");
   expect(JSON.stringify(resolveCli("other-cli"))).toContain("path-two");
+});
+
+function writeProbeLauncher(bin: string, cli: string, tag: string, body: string) {
+  const js = join(bin, `${cli}-${tag}.js`);
+  writeFileSync(js, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
+  if (process.platform === "win32") {
+    const cmd = join(bin, `${cli}.cmd`);
+    writeFileSync(cmd, `@"%~dp0\\${basename(js)}" %*\r\n`);
+    return cmd;
+  }
+  const file = join(bin, cli);
+  writeFileSync(file, `#!/usr/bin/env node\n${body}\n`, { mode: 0o755 });
+  chmodSync(file, 0o755);
+  return file;
+}
+
+it.each(["slow", "missing", "nonzero"] as const)("keeps a launcher that answers --version after the time limit, and still restores %s", async (mode) => {
+  const root = join(testHome(), `launcher-timeout-${mode}-${Date.now()}`);
+  const [bin, data] = [join(root, "bin"), join(root, "data")];
+  mkdirSync(bin, { recursive: true });
+  vi.stubEnv("OMB_EXTRA_PATH", bin);
+  resetPathCacheForTests();
+  try {
+    const cli = `probe-${mode}-${Date.now()}`;
+    const launcher = writeProbeLauncher(bin, cli, "old", 'console.log("0.9.0");');
+    keepLauncher(cliLauncher(cli), { dir: data, kind: "codex", cli });
+    renameSync(launcher, `${launcher}.old`);
+    if (mode === "slow") {
+      const mark = JSON.stringify(join(root, "scanned"));
+      writeProbeLauncher(bin, cli, "new", `const fs = require("node:fs"); if (!fs.existsSync(${mark})) { fs.writeFileSync(${mark}, "1"); setTimeout(() => console.log("0.10.0"), 10500); } else console.log("0.10.0");`);
+    } else if (mode === "nonzero") {
+      writeProbeLauncher(bin, cli, "fail", "process.exit(1);");
+    }
+    await new ProviderUpdates({ ...fixture(), probe: (target: string) => probeProvider(target, 150) }).recover(keptLaunchers(data));
+    expect(existsSync(join(data, "engine-restore")) ? readdirSync(join(data, "engine-restore")) : []).toEqual([]);
+    expect(await probeProvider(cli)).toBe(mode === "slow" ? "0.10.0" : "0.9.0");
+  } finally {
+    resetPathCacheForTests();
+  }
+});
+
+it("does not block app startup on launcher recovery and only holds launches of the recovering AI", async () => {
+  const d = launcherDirs("launcher-startup");
+  keepLauncher(d.launcher, { dir: d.data, kind: "codex", cli: "codex" });
+  const pool = createWarmPool({ totalmem: () => 64 * 1024 ** 3, freemem: () => 32 * 1024 ** 3, cpus: () => 16 });
+  let settleCodex!: (version: string | null) => void;
+  const providerUpdates = new ProviderUpdates({
+    nativeMuse: () => true,
+    latest: async () => null,
+    probe: () => new Promise<string | null>((resolve) => { settleCodex = resolve; }),
+    install: async () => {},
+    hold: (engine) => pool.update(engine, "CLI update"),
+  });
+  const codexCatalog = vi.fn();
+  const codexGenerate = vi.fn(async () => "codex-ok");
+  const codexSnapshot = vi.fn(async () => ({ state: "available" as const }));
+  const claudeGenerate = vi.fn(async () => "claude-ok");
+  const claudeSnapshot = vi.fn(async () => ({ state: "available" as const }));
+  const fakeDriver = (kind: string, hooks: { catalog?: () => void; generate: () => Promise<string>; snapshot: () => Promise<{ state: "available" }> }) => ({
+    driverKind: kind,
+    metadata: { displayName: kind },
+    models: { default: "m1", options: [{ id: "m1", label: "M1" }] },
+    defaultConfig: () => ({ cli: kind }),
+    decodeConfig: (raw: { cli?: string }) => ({ cli: raw.cli ?? kind }),
+    async create(input: { instanceId: string; enabled: boolean; deferCatalog?: Promise<void> }) {
+      const modelsReady = input.deferCatalog ? input.deferCatalog.then(() => hooks.catalog?.()) : undefined;
+      if (!modelsReady) hooks.catalog?.();
+      return {
+        instanceId: input.instanceId, driverKind: kind, displayName: kind, enabled: input.enabled,
+        models: { default: "m1", options: [{ id: "m1", label: "M1" }] },
+        modelsReady,
+        adapter: { capabilities: {} },
+        generateText: hooks.generate,
+        snapshot: hooks.snapshot,
+        refreshModels: async () => hooks.catalog?.(),
+        dispose: async () => {},
+      };
+    },
+  });
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  const start = source.lastIndexOf("\n", source.indexOf("providerUpdates.recover(")) + 1;
+  const slice = source.slice(start, source.indexOf("const bundledSkills"));
+  let booted = false;
+  let registry!: ProviderRegistry;
+  // SAFETY: the VM snippet runs server/index.ts's boot slice and returns its ProviderRegistry.
+  const boot = (runInNewContext(`(async () => { ${ts.transpile(slice, { target: ts.ScriptTarget.ES2022 })}\n return registry; })()`, {
+    providerUpdates, keptLaunchers, DATA_DIR: d.data, ProviderRegistry,
+    BUILT_IN_DRIVERS: [
+      fakeDriver("codex", { catalog: codexCatalog, generate: codexGenerate, snapshot: codexSnapshot }),
+      fakeDriver("claudeAgent", { generate: claudeGenerate, snapshot: claudeSnapshot }),
+    ],
+    startupTiming: createStartupTiming({ write: () => {} }),
+    instanceConfigs: () => ({ codex: { driver: "codex" }, claude: { driver: "claudeAgent" } }),
+    cfg: {}, accounts: { snapshot: [] },
+  }) as Promise<ProviderRegistry>).then((loaded) => { registry = loaded; booted = true; });
+  try {
+    await new Promise(setImmediate);
+    expect(booted).toBe(true);
+    expect(providerUpdates.pending("codex")).toBeDefined();
+    expect(providerUpdates.pending("claudeAgent")).toBeUndefined();
+    expect(codexCatalog).not.toHaveBeenCalled();
+
+    const claude = registry.get("claude")!;
+    const codex = registry.get("codex")!;
+    const captured = { generation: 0, incarnation: "a", identity: "x" };
+    expect(await claude.generateText!("hi")).toBe("claude-ok");
+    expect(await claude.snapshot()).toEqual({ state: "available" });
+    const claudeLease = pool.reserve({ engine: "claudeAgent", instanceId: "claude", threadId: "t1" }, "fp", captured, "kept");
+    expect(claudeLease).not.toBe("denied");
+    if (claudeLease === "busy" || claudeLease === "denied") throw new Error(claudeLease);
+    claudeLease.release("done");
+
+    const codexText = codex.generateText!("hi");
+    const codexSnap = codex.snapshot();
+    await new Promise(setImmediate);
+    expect(codexGenerate).not.toHaveBeenCalled();
+    expect(codexSnapshot).not.toHaveBeenCalled();
+    expect(pool.reserve({ engine: "codex", instanceId: "codex", threadId: "t2" }, "fp", captured, "kept")).toBe("denied");
+
+    settleCodex("codex-cli 0.10.0");
+    expect(await codexText).toBe("codex-ok");
+    expect(await codexSnap).toEqual({ state: "available" });
+    await codex.modelsReady;
+    expect(codexCatalog).toHaveBeenCalledOnce();
+    expect(providerUpdates.pending("codex")).toBeUndefined();
+    expect(d.records()).toEqual([]);
+    const codexLease = pool.reserve({ engine: "codex", instanceId: "codex", threadId: "t2" }, "fp", captured, "kept");
+    expect(codexLease).not.toBe("denied");
+    if (codexLease === "busy" || codexLease === "denied") throw new Error(codexLease);
+    codexLease.release("done");
+  } finally {
+    settleCodex?.("codex-cli 0.10.0");
+    await boot;
+    await registry?.disposeAll();
+    resetPathCacheForTests();
+  }
+});
+
+it("defers Codex startup catalog spawn until launcher recovery settles", async () => {
+  let settle!: () => void;
+  const deferCatalog = new Promise<void>((resolve) => { settle = resolve; });
+  const spawn = vi.spyOn(procs, "spawnCli").mockImplementation(() => {
+    const [stdin, stdout, stderr] = [new PassThrough(), new PassThrough(), new PassThrough()];
+    const stdio: [PassThrough, PassThrough, PassThrough, null, null] = [stdin, stdout, stderr, null, null];
+    const child = Object.assign(new ChildProcess(), {
+      stdin, stdout, stderr, stdio,
+      kill: vi.fn<ChildProcess["kill"]>(() => true),
+    });
+    queueMicrotask(() => child.emit("close", 1));
+    return child;
+  });
+  const instance = await CodexDriver.create({
+    instanceId: "codex", displayName: "Codex", environment: {}, enabled: true,
+    config: CodexDriver.defaultConfig(), deferCatalog,
+  });
+  try {
+    expect(spawn).not.toHaveBeenCalled();
+    settle();
+    await instance.modelsReady;
+    expect(spawn).toHaveBeenCalledOnce();
+  } finally {
+    spawn.mockRestore();
+    await instance.dispose();
+  }
 });

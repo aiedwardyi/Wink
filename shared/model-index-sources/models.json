@@ -143,6 +143,24 @@
       ]
     }
   },
+  "gemini-helium": {
+    "provider": "google",
+    "label": "Gemini Helium",
+    "sources": {
+      "vals": [
+        "google/gemini-helium"
+      ],
+      "lmarena": [
+        "Gemini Helium"
+      ],
+      "list-prices": [
+        "gemini-helium"
+      ],
+      "aa": [
+        "gemini-helium"
+      ]
+    }
+  },
   "gemini-4-argon": {
     "provider": "google",
     "label": "Gemini 4 Argon",

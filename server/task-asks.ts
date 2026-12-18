@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 
 import { z } from "zod";
 
+import { isOrder } from "./quick-route.ts";
+
 const ASK_STATUSES = ["open", "building", "waiting-for-user", "done", "declined"] as const;
 // parked is saved as open with until, so the user's screen shows it as before
 export const ASK_UPDATE_STATUSES = [...ASK_STATUSES, "parked"] as const;
@@ -160,7 +162,8 @@ function bundleOf(text: string): string[] {
     const chorded = isModifier(left, inChord, title) &&
       (isKey(right, loose, pointer) || (isModifier(right, true, title) && /^\s+\+\s/.test(text.slice(end + after.length, end + after.length + 64))));
     chord = chorded ? { end: end + after.length, loose } : undefined;
-    if (chorded || (isAtom(left) && isAtom(right)) || (!title && isName(left) && isName(right)) || SIGN_BEFORE.test(left) || SIGN_AFTER.test(right)) continue;
+    const names = !title && isName(left) && isName(right) && !(capital(right) && isOrder(right) && end + after.length < text.length);
+    if (chorded || (isAtom(left) && isAtom(right)) || names || SIGN_BEFORE.test(left) || SIGN_AFTER.test(right)) continue;
     parts.push(text.slice(from, at).trim());
     from = end;
   }

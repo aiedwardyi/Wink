@@ -44,8 +44,13 @@ export function CommsNotice({ text }: { text: string }) {
   ));
 }
 
-function TermNotice({ text, failed, comms = false }: { text: string; failed: boolean; comms?: boolean }) {
-  return <div className="term-notice" data-term-notice={failed ? "failed" : "ok"} style={comms ? { textWrap: "balance", wordBreak: "keep-all" } : undefined}>{comms ? <CommsNotice text={text} /> : text}</div>;
+function TermNotice({ text, failed, comms = false, raw }: { text: string; failed: boolean; comms?: boolean; raw?: string }) {
+  return (
+    <div className="term-notice" data-term-notice={failed ? "failed" : "ok"} style={comms ? { textWrap: "balance", wordBreak: "keep-all" } : undefined}>
+      {comms ? <CommsNotice text={text} /> : text}
+      {raw && <ErrorDetails raw={raw} />}
+    </div>
+  );
 }
 
 /** One step inside an open run. A running step ticks its elapsed time, then
@@ -69,13 +74,13 @@ export const ActivityStep = memo(function ActivityStep({ message, notices }: { m
   if (terminal && notice) {
     if (notice.kind === "approval" && notice.label !== "review" && tool.ok !== false) return null;
     const text = notice.kind === "approval" ? t(APPROVAL_WORD[notice.label]) : localizeServerLine(tool.name, t, names);
-    return <TermNotice text={text} failed={tool.ok === false} />;
+    return <TermNotice text={text} failed={tool.ok === false} raw={serverLineRaw(tool.name)} />;
   }
   const Icon = stepIcon(tool.name);
   const elapsed = running ? Math.max(0, now - new Date(message.at).getTime()) : tool.durationMs;
   const shown = localizeServerLine(tool.name, t, names);
-  if (terminal) return <TermStep name={shown} rawVerb={tool.verb} summary={tool.summary} ok={tool.ok} elapsed={elapsed} detail={tool.detail} notices={notices} />;
   const raw = serverLineRaw(tool.name);
+  if (terminal) return <TermStep name={shown} raw={raw} rawVerb={tool.verb} summary={tool.summary} ok={tool.ok} elapsed={elapsed} detail={tool.detail} notices={notices} />;
   const row = (
     <div title={approvalHover(notices, t)} className="flex max-w-[min(42rem,100%)] items-center gap-2 px-3 py-0.5 text-[13px] text-ink-secondary">
       <Icon size={13} className="shrink-0" />
@@ -97,7 +102,7 @@ export const ActivityStep = memo(function ActivityStep({ message, notices }: { m
 type ToolDetail = NonNullable<Message["tool"]>["detail"];
 
 /** Expands only the captured preview; discarded output cannot be recovered. */
-function TermStep({ name, rawVerb, summary, ok, elapsed, detail, notices }: { name: string; rawVerb?: string; summary?: string; ok: boolean | undefined; elapsed: number | undefined; detail?: ToolDetail; notices?: LinkedApproval[] }) {
+function TermStep({ name, raw, rawVerb, summary, ok, elapsed, detail, notices }: { name: string; raw?: string; rawVerb?: string; summary?: string; ok: boolean | undefined; elapsed: number | undefined; detail?: ToolDetail; notices?: LinkedApproval[] }) {
   const { t } = useI18n();
   const verb = termVerb(rawVerb ?? name).replace(/ \(MCP\)$/, "");
   const state = termStepState(ok);
@@ -105,6 +110,7 @@ function TermStep({ name, rawVerb, summary, ok, elapsed, detail, notices }: { na
   const args = termHeaderArgs(verb, summary, detail, rawVerb ? name : undefined);
   const block = termBlock(detail, state === "failed");
   const call = [
+    raw,
     rawVerb && name !== rawVerb && name !== args && name !== summary ? name : undefined,
     summary && summary !== args ? summary : undefined,
     detail?.input && detail.input !== args ? detail.input : undefined,

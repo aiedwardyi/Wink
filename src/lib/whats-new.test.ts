@@ -83,6 +83,12 @@ describe("unseen release notes", () => {
     expect(unseenRelease("1.0.344", "1.0.343")).toBe("1.0.344");
     expect(unseenRelease("1.0.344", "1.0.344")).toBeNull();
   });
+
+  it("shows the 1.0.347 Gemini Helium card once on upgrade from 1.0.346 or 1.0.344", () => {
+    expect(unseenRelease("1.0.347", "1.0.346")).toBe("1.0.347");
+    expect(unseenRelease("1.0.347", "1.0.344")).toBe("1.0.347");
+    expect(unseenRelease("1.0.347", "1.0.347")).toBeNull();
+  });
 });
 
 it("calls a worker 작업자 in Korean, as the rest of the app does", () => {
@@ -138,6 +144,16 @@ describe("what's new tiles", () => {
     const picker = WHATS_NEW["1.0.332"].tiles[1]!;
     expect(picker.title).toEqual({ en: "Model picker", ko: "모델 선택" });
     expect(picker.line).toEqual({ en: "A new dial design and new picker colors.", ko: "새 다이얼 디자인과 새 색상을 만나보세요." });
+  });
+
+  it("introduces Gemini Helium in 1.0.347 with dark and light clips and opens the model picker", () => {
+    const entry = WHATS_NEW["1.0.347"];
+    expect(entry.tiles).toHaveLength(1);
+    const tile = entry.tiles[0]!;
+    expect(tile.title).toEqual({ en: "Gemini Helium is here", ko: "Gemini Helium 추가" });
+    expect(tile.clip).toContain("1.0.347-helium.mp4");
+    expect(tile.lightClip).toContain("1.0.347-helium-light.mp4");
+    expect("show" in tile && tile.show).toBe("models");
   });
 
   it("ships every tile after 1.0.278 as a moving clip with a Show me that opens the feature", () => {

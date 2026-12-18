@@ -652,11 +652,11 @@ const providerUpdates = new ProviderUpdates({
   // Idle warm children close now; one serving a turn finishes it and is not kept, so the next reply starts the new version.
   hold: (engine) => warmPool.update(engine, "CLI update"),
 });
-await providerUpdates.recover(keptLaunchers(DATA_DIR));
+void providerUpdates.recover(keptLaunchers(DATA_DIR));
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS.map(driver => ({
   ...driver,
   async create(input: Parameters<typeof driver.create>[0]) {
-    const instance = await driver.create(input);
+    const instance = await driver.create({ ...input, deferCatalog: providerUpdates.pending(driver.driverKind)?.then(() => {}) });
     providerUpdates.guardHelpers(instance);
     return instance;
   },
@@ -939,7 +939,7 @@ function askBotAndWait(
   message: string,
   depth: number,
   fromBotId?: string,
-  peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean; forumScope?: ForumPeerScope },
+  peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean; forumScope?: ForumPeerScope; webhook?: boolean },
 ): Promise<AskReply> {
   const target = store.bot(targetBotId);
   if (!target) return Promise.resolve({ text: "(no such bot)", replied: false });
@@ -959,7 +959,7 @@ function askBotAndWait(
       commsRoot: peer?.commsRoot ?? null,
       reservation: peer?.reservation,
       unattended: isUnattended(fromBotId, peer?.sourceThreadId, (peer?.taskId && findDelegationReceipt(peer.taskId)?.source?.turnId) ?? ""),
-      webhook: webhookTurn(peer?.sourceThreadId),
+      webhook: peer?.webhook ?? webhookTurn(peer?.sourceThreadId),
       transcriptText: peer?.transcriptText,
       ...peerAttribution(peer?.sender, peer?.channel),
       onDispatchError,
@@ -4651,10 +4651,10 @@ const turnCwdByThread = new Map<string, string>();
 
 function markUnattended(threadId: string, webhook = false) {
   const now = Date.now();
-  for (const [id, { at }] of unattendedThreads) {
-    if (now - at > UNATTENDED_TTL_MS && !turnRegistry.current(id)) unattendedThreads.delete(id);
+  for (const [id, { at, webhook: hook }] of unattendedThreads) {
+    if (!hook && now - at > UNATTENDED_TTL_MS && !turnRegistry.current(id)) unattendedThreads.delete(id);
   }
-  unattendedThreads.set(threadId, { at: now, webhook });
+  unattendedThreads.set(threadId, { at: now, webhook: webhook || unattendedThreads.get(threadId)?.webhook === true });
 }
 function clearUnattended(botId: string, threadId: string) {
   unattendedThreads.delete(threadId);
@@ -4668,7 +4668,7 @@ function isUnattended(botId?: string | null, threadId?: string, turnId?: string)
   }
   const since = unattendedThreads.get(threadId);
   if (since === undefined) return false;
-  if (Date.now() - since.at > UNATTENDED_TTL_MS && !turnRegistry.current(threadId)) {
+  if (!since.webhook && Date.now() - since.at > UNATTENDED_TTL_MS && !turnRegistry.current(threadId)) {
     unattendedThreads.delete(threadId);
     return false;
   }
@@ -4678,6 +4678,11 @@ function isUnattended(botId?: string | null, threadId?: string, turnId?: string)
 /** The chat's unattended window carries a webhook's outside text. */
 function webhookTurn(threadId?: string): boolean {
   return Boolean(threadId && unattendedThreads.get(threadId)?.webhook);
+}
+function webhookPostTurn(botId: string, threadId: string): boolean {
+  if (webhookTurn(threadId)) return true;
+  const bot = store.bot(botId);
+  return Boolean(bot && !turnRegistry.current(threadId)?.attended && botAccounts.instance(bot, threadId)?.adapter.hasWebhookBackgroundWork?.(threadId));
 }
 let routines: RoutineManager | null = null;
 let botTrash: BotTrash | null = null;
@@ -5170,7 +5175,7 @@ bus.subscribe((event: RuntimeEvent) => {
       // tee; SSE/broadcast (PR72) redacts the client copy. Masking first
       // hid `.aws/credentials` from sensitive-guard while the provider
       // still ran the raw command.
-      const webhook = unattended && webhookTurn(event.threadId);
+      const webhook = unattended && (event.webhook === true || (event.webhook !== false && (webhookTurn(event.threadId) || webhookTurn(roomThreadId))));
       const verdict = permission && asker && event.requestId && !readOnly && (!cardless || asker.autoApprove)
         ? autoVerdict(asker, event.tool, webhook ? event.action ?? "" : event.approvalScope ? event.action ?? event.summary : event.summary, { unattended, webhook, scope: event.approvalScope, refused: event.actionRefused ?? (webhook && event.action === undefined ? "unreadable" : undefined), workspace: turnCwdByThread.get(event.threadId) })
         : null;
@@ -5948,7 +5953,7 @@ watchSkippedQuestions(store, saveHarnessAsks);
 /** How a drained delegation becomes a real turn on the target. Shared by
  * the settle-time drain and the boot-time drain of what a previous process
  * left queued. */
-const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text, commsDepth, sourceThreadId, channel, taskId, sourceBotId, transcriptText, root, reservation, ownerChats, attended, forumScope) => {
+const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text, commsDepth, sourceThreadId, channel, taskId, sourceBotId, transcriptText, root, reservation, ownerChats, attended, forumScope, webhook) => {
     // startTurn REJECTS on an ordinary condition — busy target, deleted bot,
     // unavailable provider. Unhandled, that rejection is fatal to the
     // harness (Node's default), which in the packaged app kills the server
@@ -6001,7 +6006,7 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
       ownerChats,
       peerForum: { scope: forumScope, sourceThreadId },
       unattended: attended !== true,
-      webhook: webhookTurn(sourceThreadId),
+      webhook: webhook === true,
       transcriptText,
       ...peerAttribution(store.bot(sourceBotId) ?? undefined, channel),
       // startTurn schedules provider/integration setup after marking the bot
@@ -8092,7 +8097,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           && (opts?.limitWaitId || ["claudeAgent", "codex", "grokAgent", "antigravityAgent", "museAgent"].includes(instance.driverKind))) {
           const geminiKeyEnv = instance.driverKind === "antigravityAgent" ? instanceConfigs(cfg, accounts.snapshot)[instanceId]?.environment : undefined;
           limitWaits.track(bot.id, threadId, selection, opts?.limitWaitId, {
-            userMessageId, unattended: isUnattended(bot.id, threadId), keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake,
+            userMessageId, unattended: isUnattended(bot.id, threadId), webhook: (isUnattended(bot.id, threadId) && webhookTurn(threadId)) || undefined, keepGoingWake: opts?.keepGoingWake, paneNoteWake: opts?.paneNoteWake,
             ...(trackRoutine && routineRunId ? { routineRunId, automationSource: opts!.automationSource } : {}),
           }, {
             effectiveModel: instance.modelForTurn?.(selection.model) ?? selection.model,
@@ -8187,6 +8192,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
             approval,
             ...(readOnly ? { readOnly } : {}),
             attended: !isUnattended(bot.id, threadId),
+            webhook: isUnattended(bot.id, threadId) && webhookTurn(threadId),
             integrations,
             cwd,
           });
@@ -8472,7 +8478,7 @@ routines = new RoutineManager({
     if (source.group) {
       // Wait in the routine queue, never the room's: only this one can cancel the run and keeps its trigger.
       if (botWorking(source.bot.id, source.threadId)) throw busyRejection("the room is busy");
-      if (routineTriggerIsUnattended(automationSource)) markUnattended(source.threadId);
+      if (routineTriggerIsUnattended(automationSource)) markUnattended(source.threadId, automationSource === "webhook" || run.webhook === true);
       else clearUnattended(source.bot.id, source.threadId);
       // claimed synchronously; the scheduler must not wait out the turn and its chained replies
       void runGroupMemberTurn(
@@ -8498,6 +8504,7 @@ routines = new RoutineManager({
         ? run.id : undefined,
       cardContinuation: true,
       automationSource,
+      webhook: automationSource === "webhook" || run.webhook === true,
       rootStart: { kind: "scheduled", fireKey: run.id },
       excludeMessageIds: run.cardMessageId ? [run.cardMessageId] : undefined,
       onDispatchError,
@@ -9256,7 +9263,10 @@ async function runClaimedGroupMemberTurn(
     member.active = true;
   }
   store.patchGroup(group.id, { busyBotId: bot.id }); // the store's change stream carries the frame
-  if (typed) unattendedThreads.delete(slot);
+  if (typed) {
+    unattendedThreads.delete(slot);
+    unattendedThreads.delete(threadId);
+  }
   const deliverWake = cardContinuation === PANE_WAKE_PROMPT ? workers.delivered : undefined;
   groupSpeakers.set(slot, { botId: bot.id, name: bot.name, color: bot.color, deliverWake });
 
@@ -9474,6 +9484,7 @@ async function runClaimedGroupMemberTurn(
         hosted: true,
         ...access,
         attended: !isUnattended(bot.id, threadId),
+        webhook: isUnattended(bot.id, threadId) && (webhookTurn(threadId) || webhookTurn(roomThreadId)),
         cwd,
         integrations,
         ...memberTurnSelection(selection, bot.leanStartup),
@@ -10348,6 +10359,7 @@ const internalRoutes = createInternalRoutes({
   answeredLine: (threadId, botId) => roomTurnInstruction.get(roomReplies.slot(threadId, botId)),
   turnText: (botId, threadId) => askTexts.last(botId, threadId),
   runDelegatedTurn,
+  webhookTurn,
   ownerSearch: (botId, threadId) => searchGrants.has(`${botId} ${threadId}`),
   resolveCommsCaller: (header) => commsCallers.resolve(header),
   cfg,
@@ -10860,8 +10872,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const body = groupPostSchema.safeParse(await readBody(req));
         if (guestRoomTurn(source.botId, source.threadId)) return json(res, 403, { error: "Only the owner can ask you to post to a group." });
         if (!body.success) return json(res, 400, { error: `post_to_group needs a group name and text up to ${ROOM_TEXT_MAX} characters.` });
-        const posted = await roomFixes!.postToGroup(source.botId, body.data);
-        return "error" in posted ? json(res, posted.error === "unknown sender" ? 403 : 400, posted) : json(res, 200, posted);
+        const posted = await roomFixes!.postToGroup(source.botId, body.data, { threadId: source.threadId, webhook: webhookPostTurn(source.botId, source.threadId) });
+        return "error" in posted ? json(res, posted.error === "unknown sender" || posted.skipped ? 403 : 400, { error: posted.error }) : json(res, 200, posted);
       }
       // terminal_spawn, before the pane opens: the playbook hold, or the engine's usage left.
       if (method === "POST" && path === "/api/internal/spawn-usage") {

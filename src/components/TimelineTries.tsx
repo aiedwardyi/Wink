@@ -1,4 +1,5 @@
 // The Timeline's Tries lane: each problem a bot worked on, as one card of what it expected and what it got, try by try.
+import { memo } from "react";
 import { ArrowUpRight, GitPullRequest, MonitorCheck, Terminal } from "lucide-react";
 import { z } from "zod";
 
@@ -96,7 +97,7 @@ function Title({ problem: each }: { problem: Problem }) {
 const files = (each: Step) => each.files.map(baseName).join(", ");
 
 /** One problem: a single try reads expected -> got; more tries fold into a #1 #2 #3 trail, with bars where the reading is a count. */
-export function TryCard({ problem: each, tag }: { problem: Problem; tag?: string }) {
+export const TryCard = memo(function TryCard({ problem: each, tag }: { problem: Problem; tag?: string }) {
   const words = useWords();
   const latest = each.steps.at(-1)!;
   const project = tag && <span className="try-proj-tag">{tag}</span>;
@@ -150,7 +151,7 @@ export function TryCard({ problem: each, tag }: { problem: Problem; tag?: string
       </div>
     </article>
   );
-}
+});
 
 /** All | This project, in the search bar: All first and on by default. */
 export function ScopeToggle({ scope, onChange }: { scope: Scope; onChange: (next: Scope) => void }) {

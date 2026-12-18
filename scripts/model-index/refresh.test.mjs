@@ -172,11 +172,12 @@ describe("vals legal research page", () => {
     const benchmark = "vals-legal-research";
     const { id } = vals.BENCHMARKS[benchmark];
     const page = vals.parsePage(fixture("vals-legal-research-v2.html"), id);
-    expect([page.version, page.updated]).toEqual(["2", "2026-12-10"]);
+    expect([page.version, page.updated]).toEqual(["2", "2026-12-17"]);
     expect(() => vals.parsePage(fixture("vals-legal-research.html"), id)).toThrow(Unverifiable);
-    const { snapshot, unmapped } = vals.buildSnapshot({ page, models: lib.readModels(), retrievedAt: "2026-12-12T00:00:00Z", previous: lib.readSnapshot(benchmark), benchmark });
+    const { snapshot, unmapped } = vals.buildSnapshot({ page, models: lib.readModels(), retrievedAt: "2026-12-18T17:23:42Z", previous: lib.readSnapshot(benchmark), benchmark });
     expect(snapshot.rows.find((row) => row.model === "gpt-6.3-astra")).toMatchObject({ effort: "all", value: 58.173, cost_per_task: 21.635382 });
-    expect(snapshot.rows.some((row) => row.model === "muse-ember-1.1")).toBe(false);
+    expect(snapshot.rows.find((row) => row.model === "gemini-helium")).toMatchObject({ effort: "all", value: 62.019, cost_per_task: 1.288498 });
+    expect(snapshot.rows.find((row) => row.model === "muse-ember-1.1")).toMatchObject({ effort: "all", value: 50, cost_per_task: 0.042317 });
     expect(unmapped).toContain("meta/muse-ember");
   });
 
@@ -229,16 +230,32 @@ describe("list price parsers", () => {
     });
   });
 
-  it("reads the Standard tab of Google's Markdoc table, with prices wrapped over two lines", () => {
+  it("reads the Standard tab of Google's Markdoc table, including escaped HTML tables", () => {
     const row = (label, free, paid) => ` * ${label}\n * ${free}\n * ${paid}\n\n ---\n`;
     const tab = (title, input) => [` {% tab title="${title}" %}`, row("Input price", "Free of charge", input), row("Output price (including thinking tokens)", "Free of charge", "$3.75 through December 31, 2026. \n $7.50 starting January 1, 2027."), row("Context caching price", "Free of charge", "$0.075 through December 31, 2026. \n $0.15 starting January 1, 2027. \n $0.50 / 1,000,000 tokens per hour (storage price) through December 31, 2026."), " {% /tab %}"].join("\n");
-    const page = ["Gemini Developer API pricing", "## Gemini 3.8 Flash {% id=\"gemini-3.8-flash\" %}", " *[`gemini-3.8-flash`](/docs/models/gemini-3.8-flash)*", tab("Standard", "$0.75 through December 31, 2026. \n $1.50 starting January 1, 2027."), tab("Batch", "$0.38 through December 31, 2026. \n $0.75 starting January 1, 2027.")].join("\n");
-    expect(listPrices.parseGoogle(page, ["gemini-3.8-flash"])["gemini-3.8-flash"]).toEqual({
-      input: 0.75,
-      cachedInput: 0.075,
-      output: 3.75,
-      until: "2026-12-31",
-      next: { from: "2027-01-01", input: 1.5, cachedInput: 0.15, output: 7.5 },
+    const page = [
+      "Gemini Developer API pricing",
+      "## Gemini 3.8 Flash {% id=\"gemini-3.8-flash\" %}",
+      " *[`gemini-3.8-flash`](/docs/models/gemini-3.8-flash)*",
+      tab("Standard", "$0.75 through December 31, 2026. \n $1.50 starting January 1, 2027."),
+      tab("Batch", "$0.38 through December 31, 2026. \n $0.75 starting January 1, 2027."),
+      "## Gemini Helium {#gemini-helium}",
+      " *[`gemini-helium`](/docs/models/gemini-helium)*",
+      "{% tab title=\"Standard\" %}",
+      "&lt;table&gt;&lt;tr&gt;&lt;td&gt;Input price&lt;/td&gt;&lt;td&gt;Free of charge&lt;/td&gt;&lt;td&gt;$1.50&lt;/td&gt;&lt;/tr&gt;",
+      "&lt;tr&gt;&lt;td&gt;Output price (including thinking tokens)&lt;/td&gt;&lt;td&gt;Free of charge&lt;/td&gt;&lt;td&gt;$7.50&lt;/td&gt;&lt;/tr&gt;",
+      "&lt;tr&gt;&lt;td&gt;Context caching price&lt;/td&gt;&lt;td&gt;Free of charge&lt;/td&gt;&lt;td&gt;$0.075&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;",
+      "{% /tab %}",
+    ].join("\n");
+    expect(listPrices.parseGoogle(page, ["gemini-3.8-flash", "gemini-helium"])).toEqual({
+      "gemini-3.8-flash": {
+        input: 0.75,
+        cachedInput: 0.075,
+        output: 3.75,
+        until: "2026-12-31",
+        next: { from: "2027-01-01", input: 1.5, cachedInput: 0.15, output: 7.5 },
+      },
+      "gemini-helium": { input: 1.5, cachedInput: 0.075, output: 7.5 },
     });
   });
 
@@ -283,6 +300,14 @@ describe("list price parsers", () => {
     expect(listPrices.parseMeta(contribOnly, ["muse-spark-1.3"])["muse-spark-1.3"]).toBeUndefined();
     const dangling = `<p>Models: muse-spark-1.3-contributor in Contributor mode; muse-spark-1.2.</p><p>${table}</p>`;
     expect(() => listPrices.parseMeta(dangling, ["muse-spark-1.2"])).toThrow(Unverifiable);
+  });
+
+  it("reads Meta single-column Standard mode tables when Contributor mode is absent", () => {
+    const html = "<p>Models: muse-spark-1.3 , in Standard mode.</p>"
+      + "<p>Usage Standard mode (per 1M tokens) Cached input $0.15 Input $1.25 Output $4.25</p>";
+    expect(listPrices.parseMeta(html, ["muse-spark-1.3", "muse-spark-1.3-contributor"])).toEqual({
+      "muse-spark-1.3": { input: 1.25, cachedInput: 0.15, output: 4.25 },
+    });
   });
 
   it("reads Meta's mode columns in either order", () => {

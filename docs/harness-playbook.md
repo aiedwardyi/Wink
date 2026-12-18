@@ -145,8 +145,8 @@ The exact shape of its final message, plus one line: what it reused.
   - Architecture follows the build defaults.
   - Code and security audits use GPT-6.3 Astra at max effort. Fallbacks are GPT-6.2 Sol, Gemini 4 Neon and Gemini 4 Carbon. Fable 5.2 at xhigh, code audits only.
   - Design and UI use GPT-6.3 Astra at max effort. Fallbacks are Opus 5.5 at max and Gemini 4 Neon.
-  - Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini 4 Hydrogen, tied; Muse Ember 1.1 just below.
-  - Cheapest mechanical edits: Haiku 5.5, GPT-6 Luna, Gemini 4 Hydrogen.
+  - Fast work (quick answers, searches, small edits): Grok 4.7 and Gemini Helium, tied; Muse Ember 1.1 just below.
+  - Cheapest mechanical edits: Haiku 5.5, GPT-6 Luna, Gemini Helium.
 - Default workers to high effort. Astra audits and design use max effort by default. Use max for QA and verification in max mode.
 
 ## Audit cards

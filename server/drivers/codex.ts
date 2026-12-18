@@ -391,7 +391,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         // Keep the last usable catalog when a local provider is down.
       }
     };
-    await refreshModels();
+    const modelsReady = input.deferCatalog ? input.deferCatalog.then(() => { if (!disposed) return refreshModels(); }, () => { if (!disposed) return refreshModels(); }) : undefined;
+    if (!modelsReady) await refreshModels();
     const text = createCodexText(config.cli, childEnv, () => models.default, input.account, beginAstra);
     const listeners = new Set<RuntimeEventListener>();
     interface Turn {
@@ -1429,6 +1430,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     get models() {
       return models;
     },
+    modelsReady,
     refreshModels,
     confirmedModel: (model) => {
       if (model !== CODEX_ASTRA.id) return false;

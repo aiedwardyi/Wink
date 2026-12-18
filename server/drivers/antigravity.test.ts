@@ -205,7 +205,7 @@ const FOREIGN_CREDENTIALS = [
 ];
 
 describe("readAntigravityModelCatalog", () => {
-  it("lists the three Gemini 4 Carbon tiers first, then Neon and Hydrogen (with XHigh) ahead of the legacy entries", () => {
+  it("lists the three Gemini 4 Carbon tiers first, then Neon, Helium and Hydrogen (with XHigh) ahead of the legacy entries", () => {
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
     expect(STATIC_ANTIGRAVITY_MODELS.default).toBe("gemini-4-carbon-high");
     expect(STATIC_ANTIGRAVITY_MODELS.options.slice(0, 3)).toEqual([
@@ -220,6 +220,12 @@ describe("readAntigravityModelCatalog", () => {
       { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", contextWindow: 1_048_576 },
     ]);
     expect(STATIC_ANTIGRAVITY_MODELS.options.slice(7, 11)).toEqual([
+      { id: "gemini-helium-high", label: "Gemini Helium (High)", contextWindow: 1_048_576 },
+      { id: "gemini-helium-medium", label: "Gemini Helium (Medium)", contextWindow: 1_048_576 },
+      { id: "gemini-helium-low", label: "Gemini Helium (Low)", contextWindow: 1_048_576 },
+      { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)", contextWindow: 1_048_576 },
+    ]);
+    expect(STATIC_ANTIGRAVITY_MODELS.options.slice(11, 15)).toEqual([
       { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", contextWindow: 1_048_576 },
       { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", contextWindow: 1_048_576 },
       { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", contextWindow: 1_048_576 },
@@ -229,12 +235,12 @@ describe("readAntigravityModelCatalog", () => {
       expect(option.contextWindow, option.id).toBeGreaterThanOrEqual(128_000);
     }
     expect(ids.some((id) => /^gemini-(?:3\.[15678]-|4-argon-)/.test(id))).toBe(false);
-    expect(ids).toHaveLength(11);
+    expect(ids).toHaveLength(15);
   });
 
-  // Ids taken verbatim from `agy models` on a real 1.5.20 install.
+  // Ids taken verbatim from `agy models` on a real 1.6.0 install.
   // Update this list only after re-running `agy models` and pasting the output.
-  const AGY_MODELS_OUTPUT_1_5_20 = [
+  const AGY_MODELS_OUTPUT_1_6_0 = [
     "gemini-4-carbon-high",
     "gemini-4-carbon-medium",
     "gemini-4-carbon-low",
@@ -242,6 +248,10 @@ describe("readAntigravityModelCatalog", () => {
     "gemini-4-neon-medium",
     "gemini-4-neon-low",
     "gemini-4-neon-xhigh",
+    "gemini-helium-high",
+    "gemini-helium-medium",
+    "gemini-helium-low",
+    "gemini-helium-xhigh",
     "gemini-4-hydrogen-high",
     "gemini-4-hydrogen-medium",
     "gemini-4-hydrogen-low",
@@ -250,7 +260,7 @@ describe("readAntigravityModelCatalog", () => {
 
   it("has no id outside a real `agy models` run", () => {
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
-    expect(ids.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_5_20.slice().sort());
+    expect(ids.slice().sort()).toEqual(AGY_MODELS_OUTPUT_1_6_0.slice().sort());
   });
 
   it("returns the official list when settings are missing", () => {

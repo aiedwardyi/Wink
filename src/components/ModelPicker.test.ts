@@ -273,6 +273,10 @@ describe("ModelPicker friends chip", () => {
           { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
           { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
           { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
+          { id: "gemini-helium-high", label: "Gemini Helium (High)" },
+          { id: "gemini-helium-medium", label: "Gemini Helium (Medium)" },
+          { id: "gemini-helium-low", label: "Gemini Helium (Low)" },
+          { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)" },
           { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
           { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)" },
           { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)" },
@@ -303,16 +307,20 @@ describe("ModelPicker friends chip", () => {
     expect(list).not.toContain('model-cross-name">Gemini 4 Argon<');
     expect(list).not.toContain('model-cross-name">Gemini 3.8 Flash<');
     expect(list).toContain('model-cross-name">Gemini 4 Hydrogen<');
+    expect(list).toContain('model-cross-name">Gemini Helium<');
     expect(list).toContain('model-cross-name">Gemini 4 Carbon<');
     expect(list).toContain('model-cross-name">Gemini 4 Neon<');
     expect(list.indexOf("Gemini 4 Carbon")).toBeLessThan(list.indexOf("Gemini 4 Neon"));
-    expect(list.indexOf("Gemini 4 Neon")).toBeLessThan(list.indexOf("Gemini 4 Hydrogen"));
+    expect(list.indexOf("Gemini 4 Neon")).toBeLessThan(list.indexOf("Gemini Helium"));
+    expect(list.indexOf("Gemini Helium")).toBeLessThan(list.indexOf("Gemini 4 Hydrogen"));
     expect(list.indexOf("Gemini 4 Hydrogen")).toBeLessThan(list.indexOf("Gemini 4 Argon"));
     expect(list.match(/model-cross-note/g)).toHaveLength(1);
     for (const tier of ["low", "medium", "high"]) {
       expect(list).toContain(`data-model-tier="gemini-4-argon-${tier}"`);
     }
     expect(list).toContain('data-model-cell="gemini-4-hydrogen-high"');
+    expect(list).toContain('data-model-cell="gemini-helium-high"');
+    expect(list).toContain("gemini-helium-xhigh");
     expect(list).toContain('data-model-cell="gemini-4-carbon-high"');
     expect(list).toContain('data-model-cell="gemini-4-neon-high"');
     expect(list).toContain("gemini-4-neon-xhigh");

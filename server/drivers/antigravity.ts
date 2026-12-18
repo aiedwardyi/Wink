@@ -131,11 +131,11 @@ export interface AntigravityConfig {
   auth?: "key";
 }
 
-// model catalog from `agy models` (agy 1.5.20)
+// model catalog from `agy models` (agy 1.6.0)
 export const STATIC_ANTIGRAVITY_MODELS: ModelCatalog = {
   default: "gemini-4-carbon-high",
   options: [
-    // Carbon, Neon and Hydrogen ids confirmed against `agy models` on agy 1.5.20
+    // Carbon, Neon, Helium and Hydrogen ids confirmed against `agy models` on agy 1.6.0
     { id: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)", contextWindow: 1_048_576 },
     { id: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon (Low)", contextWindow: 1_048_576 },
@@ -143,6 +143,10 @@ export const STATIC_ANTIGRAVITY_MODELS: ModelCatalog = {
     { id: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", contextWindow: 1_048_576 },
     { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)", contextWindow: 1_048_576 },
+    { id: "gemini-helium-high", label: "Gemini Helium (High)", contextWindow: 1_048_576 },
+    { id: "gemini-helium-medium", label: "Gemini Helium (Medium)", contextWindow: 1_048_576 },
+    { id: "gemini-helium-low", label: "Gemini Helium (Low)", contextWindow: 1_048_576 },
+    { id: "gemini-helium-xhigh", label: "Gemini Helium (XHigh)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen (Medium)", contextWindow: 1_048_576 },
     { id: "gemini-4-hydrogen-low", label: "Gemini 4 Hydrogen (Low)", contextWindow: 1_048_576 },
@@ -165,9 +169,9 @@ function antigravityEnvironment(overrides: NodeJS.ProcessEnv = {}, keyMode = fal
 
 const AGY_MODEL_ID = /^[a-z0-9][a-z0-9._:/-]*$/i;
 const AGY_ORCHESTRATOR_ID = /^gemini-pro-orchestrator\b/;
-const AGY_FAMILY_ORDER = ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"];
+const AGY_FAMILY_ORDER = ["gemini-4-carbon", "gemini-4-neon", "gemini-helium", "gemini-4-hydrogen"];
 const AGY_TIER_ORDER = ["high", "medium", "low", "xhigh"];
-const AGY_DEFAULT_ORDER = ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-4-hydrogen-high"];
+const AGY_DEFAULT_ORDER = ["gemini-4-carbon-high", "gemini-4-neon-high", "gemini-helium-high", "gemini-4-hydrogen-high"];
 const LIVE_MODELS_CACHE_MAX = 32;
 const liveModelsCache = new Map<string, ModelCatalog>();
 const liveModelsInFlight = new Map<string, Promise<ModelCatalog | null>>();

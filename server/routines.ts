@@ -57,6 +57,8 @@ export interface Routine {
   sourceThreadId?: string;
   /** A bot's one-off wake_me: set without a card, gone once it fires. */
   wake?: true;
+  /** Set during a webhook run, so its turn keeps the webhook guard. */
+  webhook?: true;
   nextRunAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -82,6 +84,8 @@ export interface RoutineRun {
    * webhook runs execute on the separate `threadId`. */
   sourceThreadId?: string;
   wake?: true;
+  /** Set by a webhook run's wake, so its turn keeps the webhook guard. */
+  webhook?: true;
   /** A wake that rang after Wink was off at its time. */
   late?: true;
   /** A self-wake accepted for a turn in an owner chat. */
@@ -555,7 +559,7 @@ export class RoutineManager {
     );
   }
 
-  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> & { requestedBy?: string[] }, wake?: { threadId: string }): Routine {
+  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> & { requestedBy?: string[] }, wake?: { threadId: string; webhook?: boolean }): Routine {
     if (request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt) {
@@ -574,11 +578,14 @@ export class RoutineManager {
       // API cannot choose an arbitrary transcript as a reporting target.
       sourceThreadId: request?.threadId ?? wake?.threadId,
       ...(request?.requestedBy && { requestedBy: request.requestedBy }),
-      ...(wake ? { wake: true as const } : {}),
       nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, at) : null,
       createdAt: at,
       updatedAt: at,
     };
+    if (wake) {
+      routine.wake = true;
+      if (wake.webhook) routine.webhook = true;
+    }
     this.commitMutation(() => {
       this.routines.unshift(routine);
       if (request) this.rememberRoutineRequest(request, routine.id, at);
@@ -1077,9 +1084,10 @@ export class RoutineManager {
       manual,
       triggerSource: manual ? "manual" : "schedule",
       sourceThreadId: routine.sourceThreadId,
-      ...(routine.wake ? { wake: true as const } : {}),
       createdAt: this.now(),
     };
+    if (routine.wake) run.wake = true;
+    if (!manual && routine.webhook) run.webhook = true;
     this.runs.push(run);
     if (this.runs.length > MAX_RUNS) this.runs.splice(0, this.runs.length - MAX_RUNS);
     return run;

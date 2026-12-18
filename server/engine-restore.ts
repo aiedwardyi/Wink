@@ -13,7 +13,7 @@ export interface KeptLauncher {
   settle(): void;
 }
 
-const noteSchema = z.object({ cli: z.string(), file: z.string(), before: z.string() });
+const noteSchema = z.object({ kind: z.string().optional(), cli: z.string(), file: z.string(), before: z.string() });
 const notesDir = (dir: string) => join(dir, "engine-restore");
 
 const identity = (file: string) => {
@@ -61,14 +61,14 @@ export function keepLauncher(file: string | null, saved?: { dir: string; kind: s
   if (note && file && before) {
     try {
       mkdirSync(dirname(note), { recursive: true });
-      writeFileAtomic(note, JSON.stringify({ cli: saved.cli, file, before }));
+      writeFileAtomic(note, JSON.stringify({ kind: saved.kind, cli: saved.cli, file, before }));
     } catch { /* the in-memory note still covers this run */ }
   }
   return kept(file, before || null, note);
 }
 
 /** The notes an update left when Wink stopped during it. A note outside the folders Wink searches for AIs is dropped. */
-export function keptLaunchers(dir: string): { cli: string; kept: KeptLauncher }[] {
+export function keptLaunchers(dir: string): { kind: string; cli: string; kept: KeptLauncher }[] {
   const folder = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
   const searched = new Set(augmentedPath().split(delimiter).filter(Boolean).map(folder));
   let names: string[];
@@ -82,7 +82,7 @@ export function keptLaunchers(dir: string): { cli: string; kept: KeptLauncher }[
     try {
       const note = noteSchema.parse(JSON.parse(readFileSync(path, "utf8")));
       if (existsSync(dirname(note.file)) && searched.has(folder(dirname(note.file)))) {
-        return [{ cli: note.cli, kept: kept(note.file, note.before, path) }];
+        return [{ kind: note.kind ?? basename(name, ".json"), cli: note.cli, kept: kept(note.file, note.before, path) }];
       }
     } catch { /* unreadable: dropped below */ }
     rmSync(path, { force: true });

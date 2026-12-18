@@ -15,6 +15,7 @@
       "systemUpdate": "",
       "approval": "auto",
       "attended": true,
+      "webhook": false,
       "integrations": {
         "agents": {
           "command": "<node>",
@@ -126,6 +127,7 @@
       "systemUpdate": "",
       "approval": "auto",
       "attended": true,
+      "webhook": false,
       "integrations": {
         "agents": {
           "command": "<node>",
@@ -185,6 +187,7 @@
       "systemUpdate": "",
       "approval": "auto",
       "attended": true,
+      "webhook": false,
       "integrations": {
         "agents": {
           "command": "<node>",
@@ -300,6 +303,7 @@
       "hosted": true,
       "approval": "auto",
       "attended": true,
+      "webhook": false,
       "cwd": "<home>\\.orbit\\workspaces\\<id15>",
       "integrations": {
         "agents": {

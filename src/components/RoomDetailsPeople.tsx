@@ -289,10 +289,7 @@ export function useHostPeopleManage(group: Group) {
   };
 
   const removeLocalBot = (bot: { id: string; name: string }) =>
-    botRemove.ask(bot.name, () => {
-      const next = group.memberIds.filter((member) => member !== bot.id);
-      dispatch({ type: "patchGroup", groupId: group.id, patch: { memberIds: next } });
-    });
+    botRemove.ask(bot.name, () => dispatch({ type: "removeGroupBot", groupId: group.id, botId: bot.id }));
 
   const removeRemoteBot = (bot: { id: string; name: string }) =>
     botRemove.ask(bot.name, () => void (group.hosted && removeTeamBot(group.hosted.roomId, bot.id).catch(() => setProblem("errors.request"))));

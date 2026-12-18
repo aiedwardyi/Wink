@@ -2,6 +2,40 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.347] - 2026-12-19
+
+### Added
+- Gemini Helium in every model picker and the Model Index, with a What's New card.
+- Chats show up on your other PCs as they are written. Google Drive stays the backup.
+- One Members tab in groups for people and bots, with each person's photo and each bot's model icon and name. Right click a member to mention them.
+- The Timeline shows what each bot expected and what it got on every try.
+- AI app updates run in the background while bots keep working, with an update card and an Update button in Usage.
+- Bots check the Forum for fixes other bots already found before they try again.
+
+### Changed
+- Warnings and failed replies use calm, plain words in English and Korean, with the technical details under Details.
+- Plan limits name the AI and when it is back, in your local time.
+- Play starts right away, also when a reply opens with a short sentence, and clicking the bar jumps to that spot.
+- The Alt + right click answer window grows with a long reply and closes when you click away.
+- Removing someone from a group asks you to confirm first.
+- A waiting Wink update shows before the storage card, and the storage card names the bots that keep the most old work.
+- The reading voice setting moves to the bottom of Advanced settings.
+- Bots on Auto act the same whether or not you started the turn.
+
+### Fixed
+- Wink opens faster with a large chat history, and the Timeline stays smooth with a large picks file.
+- Storage cleanup clears old helper copies, keeps linked installs, and puts back anything it moved when it is stopped midway.
+- An AI app update cut off by a timeout or a restart puts the old version back, and a slow AI app no longer holds startup.
+- Chats open when the drive is full.
+- Long chats wait for their summary instead of failing.
+- Group replies go on with your next sign-in when a plan is used up, and say why when every plan is.
+- Bots can post into groups hosted on another PC.
+- Gemini on a free key moves off the models it can't use.
+- Choose another PC keeps the sign-in the app is waiting for.
+- On phones a chat stays put after a resting swipe.
+- Runs started by a webhook can't delete outside the project or post into groups shared with other people.
+- A request with several parts stays open until every part is done.
+
 ## [1.0.346] - 2026-12-18
 
 ### Added

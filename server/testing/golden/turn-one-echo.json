@@ -11,6 +11,7 @@
       "systemUpdate": "",
       "approval": "auto",
       "attended": true,
+      "webhook": false,
       "integrations": {
         "agents": {
           "command": "<node>",

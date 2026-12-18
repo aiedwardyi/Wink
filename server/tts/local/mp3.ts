@@ -53,9 +53,10 @@ function packFrames(block: Buffer, extra: number) {
   return output;
 }
 
-// Chromium waits for 32 KB before opening a raw MP3 stream. Fill a short opening with an
-// empty ID3v2 tag, which FFmpeg leaves out of its bitrate-based duration and seek position.
+// Chromium waits for 32 KB and 55 frames (~1.98 s) before opening a raw MP3 stream.
 const PROBE_BYTES = 33_120;
+const START_FRAMES = 57;
+const MAX_PAUSE_FRAMES = 33;
 const MAX_AUDIO_BYTES = 8_000_000;
 
 function emptyTag(size: number) {
@@ -76,7 +77,17 @@ export function readingEncoder(lengths: number[]) {
     let tag = 0;
     // Announce the measured opening and reserve all unrendered samples.
     if (first) {
-      total = byteLength([pcm.length, ...lengths.slice(1)]);
+      let pause = 0;
+      const base = byteLength([pcm.length, ...lengths.slice(1)]);
+      if (!done && block.length < START_FRAMES * 288) {
+        const room = Math.max(0, Math.floor((MAX_AUDIO_BYTES - base) / 288));
+        const extra = Math.min(START_FRAMES - block.length / 288, MAX_PAUSE_FRAMES, room);
+        if (extra > 0) {
+          pause = Math.ceil(extra * 1587.6);
+          block = Buffer.concat([block, mp3.push(new Float32Array(pause))]);
+        }
+      }
+      total = pause ? byteLength([pcm.length, pause, ...lengths.slice(1)]) : base;
       if (!done && block.length < PROBE_BYTES) {
         tag = Math.min(PROBE_BYTES - block.length, MAX_AUDIO_BYTES - total);
         if (tag < 10) tag = 0;

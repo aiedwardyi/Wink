@@ -156,6 +156,8 @@ export type RuntimeEvent = RuntimeEventBase &
         background?: boolean;
         /** asked by an Auto turn nobody started, or by work such a turn left running */
         unattended?: boolean;
+        /** asked by a webhook run or by background work it left running */
+        webhook?: boolean;
       }
     | {
         type: "request.resolved";
@@ -248,6 +250,8 @@ export interface SendTurnInput {
   /** A person is present for this turn. Only then does background work it
    * starts keep Auto approvals for desktop control after it settles. */
   attended?: boolean;
+  /** The turn carries a webhook's outside text, so background work it starts does too. */
+  webhook?: boolean;
   /** Per-bot integrations the driver may hand to the agent as tools. */
   integrations?: {
     /** A local stdio bridge owns the remote Composio transport. Keeping the
@@ -419,6 +423,8 @@ export interface ProviderAdapter {
   /** True while the thread's live session still runs background work (a
    * backgrounded subagent or command) that would die with it. Absent = false. */
   hasBackgroundWork?(threadId: ThreadId): boolean;
+  /** True while a background task started by a webhook turn is still live on this thread. */
+  hasWebhookBackgroundWork?(threadId: ThreadId): boolean;
   /** Ends the thread's native session and resolves once it has exited. Only team room asks call it. */
   endSession?(threadId: ThreadId): Promise<void>;
   stopAll(): Promise<void>;
@@ -490,6 +496,7 @@ export interface ModelCatalog extends ModelDestinations {
 export interface DriverCreateInput<Config> {
   account?: import("./account-policy.ts").AccountContext;
   deferAccountAuth?: boolean;
+  deferCatalog?: Promise<void>;
   instanceId: InstanceId;
   /** registry.incarnation(instanceId) for this instance; Captured.incarnation must equal it. Absent outside the registry (tests): the driver mints its own. */
   incarnation?: string;

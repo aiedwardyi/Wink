@@ -1139,6 +1139,7 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, createBotOpen: false };
     case "duplicateBot":
     case "createGroup":
+    case "removeGroupBot":
     case "deleteGroup":
     case "markRoutineRunSeen":
     case "holdError":
@@ -1603,6 +1604,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
 
     const wrapped: React.Dispatch<Action> = (dispatched) => {
+      if (dispatched.type === "removeGroupBot") {
+        const { groupId, botId } = dispatched;
+        const group = stateRef.current.groups.find((g) => g.id === groupId);
+        if (!group?.memberIds.includes(botId)) return;
+        return wrapped({ type: "patchGroup", groupId, patch: { memberIds: group.memberIds.filter((id) => id !== botId) } });
+      }
       const rawAction: Action = dispatched.type === "send" ? stampSend(stateRef.current, dispatched, sendStamps.current) : dispatched.type === "sendGroup" ? stampGroupSend(stateRef.current, dispatched, sendStamps.current) : dispatched;
       const action =
         (rawAction.type === "send" || rawAction.type === "sendGroup") && !rawAction.sendId

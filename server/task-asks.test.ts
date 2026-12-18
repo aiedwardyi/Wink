@@ -898,7 +898,7 @@ describe("ask parts", () => {
   });
 
   it("closes an ask whose + joins two names as one ask, by a done with a ref and by its PR merging", () => {
-    for (const words of ["Add C + C++ highlighting", "Workers + People = one tab"]) {
+    for (const words of ["C + C++", "Add C + C++ highlighting", "Workers + People = one tab", "Claude + Codex"]) {
       const filed = saved(mergeTaskAsks(undefined, [{ ask: words, status: "building", ref: "PR #12" }], NOW)).asks;
       expect(filed[0], words).not.toHaveProperty("parts");
       expect(mergeTaskAsks({ asks: filed }, [{ id: "A1", status: "done", ref: "PR #12" }], NOW), words).toMatchObject({ asks: [{ status: "done", ref: "PR #12" }] });
@@ -913,8 +913,15 @@ describe("ask parts", () => {
     expect(mergeTaskAsks({ asks: filed }, [{ id: "A1", ask: "step 10 + step 11", status: "building" }], NOW)).toEqual({ error: "A1 holds at most 8 parts; add the rest as a new ask." });
   });
 
+  it.each(["Rename the Settings + Fix the crash", "fix login + add logout", "Fix Settings + Add dark mode"])("keeps both actions in %s", (words) => {
+    const filed = saved(mergeTaskAsks(undefined, [{ ask: words, status: "building" }], NOW)).asks[0]!;
+    expect(filed.parts?.map((part) => part.ask)).toEqual(words.split(" + "));
+  });
+
   it("joins parts at a spaced + outside a key chord, a sum of two numbers or letters, and a mention of the sign", () => {
     const cases: Array<[string, string[]]> = [
+      ["Ctrl + Shift + K", []],
+      ["Alt + right click", []],
       ["Ship dark mode + documentation", ["Ship dark mode", "documentation"]],
       ["Polish the settings tab + home tab", ["Polish the settings tab", "home tab"]],
       ["Add a dark mode option + update docs", ["Add a dark mode option", "update docs"]],

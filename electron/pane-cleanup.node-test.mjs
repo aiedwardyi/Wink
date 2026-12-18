@@ -3504,6 +3504,112 @@ test("a probe whose own name is taken leaves both folders untouched and is logge
   assert.deepEqual(f.warnings, []);
 });
 
+test("a nested worktree left under its probe name by a stop between the two renames is put back on the next pass, and a failed put-back is held and reported", { skip: process.platform !== "win32" && "the move probe is Windows-only" }, async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f, "host/inner");
+  await eligible(f);
+  let stopped;
+  const stopping = new Promise((resolve) => { stopped = resolve; });
+  const probe = await strandProbe(t, target, () => { stopped(); return new Promise(() => {}); });
+  const first = createPaneCleanup(f.options);
+  first.start(() => []);
+  void first.sweep();
+  await stopping;
+  first.dispose();
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.existsSync(probe()), true);
+
+  const promises = await import("node:fs/promises");
+  const rename = promises.default.rename;
+  t.mock.method(promises.default, "rename", (from, to) => {
+    if (path.resolve(String(from)) === path.resolve(probe()) && path.resolve(String(to)) === path.resolve(target)) {
+      return Promise.reject(Object.assign(new Error("held"), { code: "EPERM" }));
+    }
+    return rename(from, to);
+  });
+  const held = createPaneCleanup(f.options);
+  held.start(() => [{ id: "other", label: "OTHER", cwd: target }]);
+  t.after(() => held.dispose());
+  await held.sweep();
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.readFileSync(path.join(probe(), "file"), "utf8"), "saved");
+  assert.equal(events(f).filter((line) => line.kind === "hold" && line.reason === "busy" && path.resolve(line.path) === path.resolve(probe())).length, 1);
+  assert.deepEqual(f.warnings, []);
+
+  const restarted = createPaneCleanup(f.options);
+  restarted.start(() => [{ id: "other", label: "OTHER", cwd: target }]);
+  t.after(() => restarted.dispose());
+  await restarted.sweep();
+  assert.equal(fs.existsSync(probe()), false);
+  assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "saved");
+  assert.match(git(main, "worktree", "list"), /worktrees[\\/]host[\\/]inner/);
+  assert.equal(git(target, "status", "--porcelain"), "");
+  assert.deepEqual(fs.readdirSync(path.join(f.worktreeRoot, "host")), ["inner"]);
+  assert.equal(events(f).filter((line) => line.kind === "restored" && path.resolve(line.path) === path.resolve(target)).length, 1);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a Temp wink- folder left under its probe name is put back on the next pass, and a failed put-back is held and reported", async (t) => {
+  const f = fixture(t);
+  const probe = path.join(f.tempRoot, ".pane-cleanup-probe-0123456789ab-wink-TEST");
+  fs.renameSync(f.scratch, probe);
+  f.open([{ id: "live", label: "TEST", cwd: f.scratch }]);
+
+  const promises = await import("node:fs/promises");
+  const rename = promises.default.rename;
+  t.mock.method(promises.default, "rename", (from, to) => {
+    if (path.resolve(String(from)) === path.resolve(probe) && path.resolve(String(to)) === path.resolve(f.scratch)) {
+      return Promise.reject(Object.assign(new Error("held"), { code: "EPERM" }));
+    }
+    return rename(from, to);
+  });
+  await f.cleanup.sweep();
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(f.scratch), false);
+  assert.equal(fs.readFileSync(path.join(probe, "file"), "utf8"), "scratch");
+  assert.equal(events(f).filter((line) => line.kind === "hold" && line.reason === "busy" && path.resolve(line.path) === path.resolve(probe)).length, 1);
+  assert.deepEqual(f.warnings, []);
+
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(probe), false);
+  assert.equal(fs.readFileSync(path.join(f.scratch, "file"), "utf8"), "scratch");
+  assert.equal(events(f).filter((line) => line.kind === "restored" && path.resolve(line.path) === path.resolve(f.scratch)).length, 1);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a stranded nested or Temp probe whose own name is taken leaves both folders untouched and is logged once", { skip: process.platform !== "win32" && "the move probe is Windows-only" }, async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f, "host/inner");
+  await eligible(f);
+  const nestedProbe = await strandProbe(t, target, async () => { throw Object.assign(new Error("held"), { code: "EPERM" }); });
+  await f.cleanup.sweep();
+  t.mock.restoreAll();
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, "other"), "other");
+  const tempProbe = path.join(f.tempRoot, ".pane-cleanup-probe-0123456789ab-wink-TEST");
+  fs.mkdirSync(tempProbe);
+  fs.writeFileSync(path.join(tempProbe, "file"), "scratch");
+  fs.mkdirSync(f.scratch);
+  fs.writeFileSync(path.join(f.scratch, "other"), "new-scratch");
+  f.open([{ id: "live", label: "TEST", cwd: f.scratch }]);
+
+  for (let pass = 0; pass < 2; pass++) {
+    f.advance(DAY_MS);
+    await f.cleanup.sweep();
+  }
+  assert.equal(fs.readFileSync(path.join(nestedProbe(), "file"), "utf8"), "saved");
+  assert.deepEqual(fs.readdirSync(target), ["other"]);
+  assert.equal(fs.readFileSync(path.join(target, "other"), "utf8"), "other");
+  assert.equal(fs.readFileSync(path.join(tempProbe, "file"), "utf8"), "scratch");
+  assert.deepEqual(fs.readdirSync(f.scratch), ["other"]);
+  assert.equal(fs.readFileSync(path.join(f.scratch, "other"), "utf8"), "new-scratch");
+  assert.equal(events(f).filter((line) => line.kind === "hold" && line.reason === "name taken" && path.resolve(line.path) === path.resolve(nestedProbe())).length, 1);
+  assert.equal(events(f).filter((line) => line.kind === "hold" && line.reason === "name taken" && path.resolve(line.path) === path.resolve(tempProbe)).length, 1);
+  assert.deepEqual(f.warnings, []);
+});
+
 test("a partial removal restores real node_modules as the same folder", async (t) => {
   const f = fixture(t);
   const { main, target } = repo(f);

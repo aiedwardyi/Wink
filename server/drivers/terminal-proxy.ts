@@ -84,6 +84,7 @@ const REPORT_TEXT = workerReportText(process.platform);
 export const WORKER_GEMINI_FAMILIES = [
   { name: "Gemini 4 Carbon", id: "gemini-4-carbon" },
   { name: "Gemini 4 Neon", id: "gemini-4-neon" },
+  { name: "Gemini Helium", id: "gemini-helium" },
   { name: "Gemini 4 Hydrogen", id: "gemini-4-hydrogen" },
 ];
 export const WORKER_GEMINI_EFFORTS = ["high", "medium", "low"];
@@ -97,7 +98,7 @@ export function workerModelsText(): string {
     line("Codex", STATIC_CODEX_MODELS),
     line("Muse", MSP_MUSE_MODELS, ` (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")})`, (id) => id.startsWith("muse-ember-")),
     line("Grok", STATIC_GROK_MODELS, ` (effort ${grokSupport.effortLevels?.join("/")})`),
-    `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon and Hydrogen also have xhigh).`,
+    `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon, Helium and Hydrogen also have xhigh).`,
   ].join(" ");
 }
 

@@ -806,6 +806,21 @@ describe("Acceptance 4: Every Remove path asks first (Cancel, Escape, backdrop r
     });
   }
 
+  it("keeps a bot added on another PC while Remove is open", async () => {
+    await boot({ groups: [ownGroup()] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-own" }));
+    const list = await openMembersTab();
+    await click(list.querySelector('[data-room-bot="scout"] [data-member-more]'));
+    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    await click(menu.querySelector('[data-menu-action="remove"]'));
+    const dialog = await found(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(dialog.textContent).toContain("Remove Scout?");
+    await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-own", memberIds: ["scout", "juno", "muse"] } }));
+    await click([...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Remove"));
+    expect(mutations()).toEqual([{ method: "PATCH", path: "/api/groups/g-own", body: { memberIds: ["juno", "muse"] } }]);
+    expect(store.groups[0].memberIds).toEqual(["juno", "muse"]);
+  });
+
   it("own-bot group (desktop): bot ⋯ menu Remove confirms before removing", async () => {
     await boot({ groups: [ownGroup()] });
     await act(async () => store.dispatch!({ type: "select", id: "g-own" }));

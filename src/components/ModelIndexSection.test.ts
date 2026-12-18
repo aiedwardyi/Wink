@@ -350,7 +350,7 @@ describe("score vs cost", () => {
     expect(rank).toBeTruthy();
     act(() => host.querySelector<HTMLButtonElement>('[data-mi-choice="medium"]')!.click());
     expect(details().textContent).not.toMatch(/#\d+/);
-    expect(details().querySelector("[data-mi-callout]")?.textContent).toContain("57.2");
+    expect(details().querySelector("[data-mi-callout]")?.textContent).toContain("53.7");
     expect(host.querySelector('[data-mi-stop="gpt-6.3-astra:medium"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector("[data-mi-effort][data-mi-selected]")?.getAttribute("data-mi-effort")).toBe("gpt-6.3-astra");
     act(() => host.querySelector<HTMLButtonElement>('[data-mi-choice="max"]')!.click());
@@ -384,12 +384,12 @@ describe("score vs cost", () => {
         const grok = host.querySelector<SVGElement>('[aria-label="Grok 4.7 default"]')!;
         act(() => grok.focus());
         const tip = host.querySelector('[role="tooltip"]')?.textContent;
-        expect(tip).toContain("86.9");
-        expect(tip).toContain("82.1-89.5");
+        expect(tip).toContain("86.7");
+        expect(tip).toContain("83.7-89.1");
         expect(tip).toContain("$0.13");
-        expect(tip).not.toContain("86.9%");
+        expect(tip).not.toContain("86.7%");
         pick(chart, locale === "en" ? "Ranked" : "순위");
-        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(12);
+        expect(host.querySelectorAll('[tabindex="0"]')).toHaveLength(13);
       } finally {
         vi.unstubAllGlobals();
       }

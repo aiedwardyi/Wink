@@ -362,19 +362,30 @@ it("an update error shows before the storage card, and the storage card shows on
   expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("big");
 });
 
-it("a cleanup already started keeps its card when an update arrives; the update card shows after it", async () => {
-  onStorageGet = () => Response.json(bigReport);
-  await mount();
-  const cleanButton = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!;
-  await act(async () => cleanButton.click());
-  await act(async () => pushUpdater({ status: "downloaded", version: "1.0.347" }));
-  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("done");
-  expect(updateCard()).toBeNull();
+for (const state of ["cleaning", "done"]) {
+  it.each(["Wink", "AI"])(`shows the %s update before the ${state} card and brings it back after Later`, async (kind) => {
+    let report = bigReport;
+    onStorageGet = () => Response.json(report);
+    onStorageClean = () => {
+      report = state === "cleaning" ? { ...bigReport, cleaning: true } : cleanedEmpty;
+      return Response.json(report);
+    };
+    await mount();
+    const cleanButton = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!;
+    await act(async () => cleanButton.click());
+    const storage = () => host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card");
+    expect(storage()).toBe(state);
 
-  await act(async () => host.querySelector<HTMLButtonElement>('[data-storage-card] button[title="Close"]')!.click());
-  expect(host.querySelector("[data-storage-card]")).toBeNull();
-  expect(host.textContent).toContain("1.0.347");
-});
+    if (kind === "Wink") await act(async () => pushUpdater({ status: "downloaded", version: "1.0.347" }));
+    else await act(async () => { await checkAiUpdate(claude); });
+    expect(host.textContent).toContain(kind === "Wink" ? "1.0.347" : "Claude");
+    expect(storage()).toBeUndefined();
+
+    await act(async () => laterOnUpdateCard().click());
+    expect(updateCard()).toBeNull();
+    expect(storage()).toBe(state);
+  });
+}
 
 it("phones show neither card", async () => {
   phone = true;

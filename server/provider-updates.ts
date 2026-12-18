@@ -58,10 +58,13 @@ interface Row {
   install?: EngineInstall;
 }
 
+const PROBE_TIMEOUT = Symbol("probe-timeout");
+type ProbeResult = string | null | typeof PROBE_TIMEOUT;
+
 interface Dependencies {
   nativeMuse(cli: string): boolean;
   latest(kind: string): Promise<string | null>;
-  probe(cli: string): Promise<string | null>;
+  probe(cli: string): Promise<ProbeResult>;
   /** Keeps new warm children of the engine from starting during the install; running work is never waited on. */
   hold(kind: string): (() => void) | Promise<() => void>;
   install(kind: string, command: string): Promise<void>;
@@ -72,13 +75,18 @@ interface Dependencies {
 export class ProviderUpdates {
   private releases = new Map<string, { until: number; value: Promise<string | null> }>();
   private running = new Map<string, Promise<ProviderUpdate>>();
+  private recovering = new Map<string, Promise<void>>();
   private installs = new Map<string, number>();
 
   private readonly deps: Dependencies;
   constructor(deps: Dependencies) { this.deps = deps; }
 
-  pending(kind: string) {
-    return this.running.get(kind);
+  pending(kind: string): Promise<ProviderUpdate | void> | undefined {
+    return this.running.get(kind) ?? this.recovering.get(kind);
+  }
+
+  private probeVersion(result: ProbeResult) {
+    return result === PROBE_TIMEOUT ? null : providerVersion(result);
   }
 
   // Helpers can be selected before installation and run without a warm child.
@@ -139,7 +147,7 @@ export class ProviderUpdates {
   // An installer that leaves an older copy (npm, Homebrew) first on PATH: run the copy it installed, and keep the other.
   private async updatedCopy(cli: string, latest: string) {
     for (const file of findCliCandidates(cli).slice(1)) {
-      const version = providerVersion(await this.deps.probe(file));
+      const version = this.probeVersion(await this.deps.probe(file));
       if (!version || newer(latest, version)) continue;
       useUpdatedCli(cli, file);
       return version;
@@ -150,9 +158,10 @@ export class ProviderUpdates {
   private async update(kind: string, cli: string, command: string, offer: ProviderUpdate): Promise<ProviderUpdate> {
     const failed = { ...offer, status: "failed" as const };
     try {
+      await this.recovering.get(kind);
       // Work already running on this AI is not a reason to wait: each AI's installer puts the new
       // version next to the one in use, and running replies and worker panes keep their files.
-      const before = providerVersion(await this.deps.probe(cli));
+      const before = this.probeVersion(await this.deps.probe(cli));
       if (!before) return { ...failed, installed: null };
       if (!newer(offer.latest, before)) return { ...offer, installed: before, status: "current" };
       const release = await this.deps.hold(kind);
@@ -168,11 +177,12 @@ export class ProviderUpdates {
           exited = error?.exited;
           return false;
         });
-        let installed = providerVersion(await this.deps.probe(cli));
+        const probed = await this.deps.probe(cli);
+        let installed = this.probeVersion(probed);
         // A timed-out installer may still be writing: put the launcher back only after it exits.
         const noted = kept;
         if (exited && noted) void exited.then(() => this.putBack(cli, noted, () => this.installs.get(kind) === attempt));
-        else if (!installed && kept?.restore()) installed = providerVersion(await this.deps.probe(cli));
+        else if (probed !== PROBE_TIMEOUT && !installed && kept?.restore()) installed = this.probeVersion(await this.deps.probe(cli));
         if (ok && installed && newer(offer.latest, installed)) installed = await this.updatedCopy(cli, offer.latest) ?? installed;
         const updated = ok && installed && !newer(offer.latest, installed);
         return { ...offer, installed, status: updated ? "updated" : "failed" };
@@ -185,26 +195,44 @@ export class ProviderUpdates {
     }
   }
 
-  /** Settles the launchers updates noted before Wink stopped during them, before any work can use those AIs. */
-  async recover(noted: { cli: string; kept: KeptLauncher }[]) {
-    await Promise.all(noted.map(({ cli, kept }) => this.putBack(cli, kept)));
+  /** Settles the launchers updates noted before Wink stopped during them, holding only those AIs until each settles. */
+  recover(noted: { kind: string; cli: string; kept: KeptLauncher }[]): Promise<void> {
+    const runs = noted.map(({ kind, cli, kept }) => {
+      const run = (async () => {
+        let release: (() => void) | undefined;
+        try {
+          release = await this.deps.hold(kind);
+          await this.putBack(cli, kept);
+        } catch {
+          // Startup recovery runs unawaited; never leak a rejection or leave the AI held.
+        } finally {
+          release?.();
+        }
+      })().finally(() => {
+        if (this.recovering.get(kind) === run) this.recovering.delete(kind);
+      });
+      this.recovering.set(kind, run);
+      return run;
+    });
+    return Promise.all(runs).then(() => {});
   }
 
   private async putBack(cli: string, kept: KeptLauncher, owns = () => true) {
-    const answers = providerVersion(await this.deps.probe(cli).catch(() => null));
+    const probed = await this.deps.probe(cli).catch(() => null);
     // A later Update owns the launcher, and its note, now.
     if (!owns()) return;
-    if (!answers) kept.restore();
+    // A slow first run (such as a virus scan) is not proof the new launcher is broken.
+    if (probed !== PROBE_TIMEOUT && !this.probeVersion(probed)) kept.restore();
     kept.settle();
   }
 }
 
-export function probeProvider(cli: string): Promise<string | null> {
+export function probeProvider(cli: string, timeout = 10_000): Promise<ProbeResult> {
   resetCliPath(cli);
   clearVersionCache();
   const env = { ...scrubbedEnv(process.env), PATH: augmentedPath(), MUSE_NO_AUTO_UPDATE: "1", MUSE_LOGIN: "0", AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
   return new Promise((resolve) => {
-    cliVersion(cli, { env, timeout: 10_000 }, resolve);
+    cliVersion(cli, { env, timeout, stopOnTimeout: true }, (version, slow) => resolve(slow ? PROBE_TIMEOUT : version));
   });
 }
 

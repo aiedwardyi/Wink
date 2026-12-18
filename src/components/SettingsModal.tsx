@@ -675,7 +675,6 @@ export function SettingsModal({
             {section === "general" && (
               <>
                 <LanguagePicker />
-                <ReadingVoice />
                 {!window.ogb && <Card><PhoneNotificationSettings /></Card>}
                 <VibrationRow />
                 <UpdatesRow />
@@ -708,6 +707,7 @@ export function SettingsModal({
                         <ToolCallsRow />
                         <DetailedRepliesRow />
                         {showTerminalAlerts() && <NotificationsRow />}
+                        <ReadingVoice />
                       </div>
                       <StartFreshRow />
                     </Card>

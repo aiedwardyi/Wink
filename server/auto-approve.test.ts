@@ -4,11 +4,12 @@
 // question is never answered by the machine.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive, WEBHOOK_DENY_NOTE } from "./auto-approve.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { testHome } from "./testing/test-home.ts";
 
 describe("looksDestructive", () => {
   const dangerous = [
@@ -390,11 +391,38 @@ describe("webhook runs", () => {
     ["powershell", `Remove-Item -Recurse -Force -Path "${outside}"`],
     ["delete", `Delete ${outside}`],
   ];
+  const slipped = [
+    ["Bash", "echo ~/notes | xargs rm -rf"],
+    ["Bash", `ls "${outside}" | xargs -I {} rm -rf {}`],
+    ["Bash", `find "${outside}" -delete`],
+    ["Bash", `find "${outside}" -name "*.js" -exec rm {} +`],
+    ["Bash", `git -C "${outside}" clean -fdx`],
+    ["Bash", `cd "${outside}" && git clean -fdx`],
+    ["Bash", 'rm -rf "$TARGET"'],
+    ["Bash", "rm -rf $(cat list.txt)"],
+    ["PowerShell", "Get-ChildItem | Remove-Item -Recurse"],
+  ];
   afterAll(() => rmSync(base, { recursive: true, force: true }));
 
   it("skips a delete outside the project folder", () => {
     for (const [tool, summary] of outsideDeletes) {
       expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+    }
+  });
+
+  it("skips a delete that comes through a pipe, find or git clean, or names a target it can't read", () => {
+    for (const [tool, summary] of slipped) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+    }
+  });
+
+  it("skips every delete when the run has no folder, or its folder is the home folder or a drive root", () => {
+    const home = testHome();
+    for (const folder of [undefined, home, parse(home).root]) {
+      for (const summary of ["rm build/out.js", `rm -rf "${join(home, "notes")}"`, "git clean -fdx"]) {
+        expect(autoVerdict(bot, "Bash", summary, { ...hook, workspace: folder }), `${folder} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+      }
+      expect(autoVerdict(bot, "Bash", "npm test", { ...hook, workspace: folder })).toEqual({ approve: "auto-approved Bash", source: "auto-mode" });
     }
   });
 
@@ -411,6 +439,8 @@ describe("webhook runs", () => {
       ["PowerShell", "Remove-Item -Recurse build"],
       ["Bash", "npm test"],
       ["Bash", "git reset --hard"],
+      ["Bash", "git clean -fdx"],
+      ["Bash", 'find build -name "*.map" -delete'],
       ["Write", JSON.stringify({ file_path: join(outside, "notes.md"), content: "rm -rf /" })],
     ]) {
       expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toEqual({ approve: `auto-approved ${tool}`, source: "auto-mode" });
@@ -418,8 +448,8 @@ describe("webhook runs", () => {
   });
 
   it("leaves every turn a webhook did not start as it was", () => {
-    for (const [tool, summary] of outsideDeletes) {
-      for (const context of [{ unattended: true, workspace }, { workspace }, { unattended: false, webhook: true, workspace }]) {
+    for (const [tool, summary] of [...outsideDeletes, ...slipped]) {
+      for (const context of [{ unattended: true, workspace }, { unattended: true }, { workspace }, { unattended: false, webhook: true, workspace }]) {
         expect(autoVerdict(bot, tool, summary, context), `${tool} ${summary} ${JSON.stringify(context)}`).toEqual({ approve: `auto-approved ${tool}`, source: "auto-mode" });
       }
       expect(autoVerdict({}, tool, summary, hook)).toEqual(autoVerdict({}, tool, summary, { unattended: true, workspace }));

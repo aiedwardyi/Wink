@@ -221,6 +221,16 @@ describe("ActivityStep in the Terminal skin", () => {
     expect(html).not.toContain("font-semibold");
   });
 
+  it.each([
+    ["Skipped while you were away: git clean -fd", "skipped one step while you were away", "git clean -fd"],
+    ["Same call repeated 5× \u2014 Bash: npm test \u2014 it may be stuck", "keeps repeating the same step", "Bash: npm test"],
+    ["retrying \u2014 attempt 2/5 in 3s \u2014 rate_limited", "Trying again in 3 sec", "rate_limited"],
+  ])("keeps the calm line and the original detail for %s", (name, calm, detail) => {
+    const html = render("terminal", createElement(ActivityStep, { message: step(name, undefined, false, 0) }));
+    expect(html).toContain(calm);
+    expect(html).toContain(detail);
+  });
+
   it("renders a retry and a failed stuck notice as dim lines", () => {
     const retry = render("terminal", createElement(ActivityStep, { message: step("retrying \u2014 attempt 2/5 in 3s \u2014 reset", undefined, true, 0) }));
     expect(retry).toContain("This AI is busy. Trying again in 3 sec (2 of 5).");

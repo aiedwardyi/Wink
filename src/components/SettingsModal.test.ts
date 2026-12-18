@@ -117,6 +117,8 @@ describe("SettingsModal friends chrome", () => {
     expect(html).not.toContain("Work Steps");
     expect(html).not.toContain("Longer Replies");
     expect(html).not.toContain("Terminal Alerts");
+    expect(html).not.toContain("Reading voice");
+    expect(html).not.toContain("Free AI voice, made on your PC.");
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain("data-settings-preferences");
     expect(html).toContain(">Auto<");
@@ -247,12 +249,13 @@ describe("SettingsModal friends chrome", () => {
   it("groups Advanced preferences in one card without repeated titles", () => {
     const html = markup("general", true);
     const advanced = html.slice(html.indexOf("data-settings-preferences"));
-    expect((advanced.match(/bg-card/g) ?? [])).toHaveLength(1);
+    expect((advanced.replace(/<dialog[\s\S]*?<\/dialog>/g, "").match(/bg-card/g) ?? [])).toHaveLength(1);
     expect(advanced).not.toContain(">Tool Calls<");
     expect(advanced).not.toContain(">Replies<");
     for (const label of ["Bot List Side", "Reply Style", "Work Steps", "Longer Replies"]) {
       expect(advanced).toContain(`aria-label="${label}"`);
     }
+    expect(advanced).toContain("Reading voice");
   });
 
   it("picks the chat box ring from Off, Rainbow and Theme colors on Themes, theme by default", () => {
@@ -367,9 +370,12 @@ describe("SettingsModal friends chrome", () => {
   it("orders General with Bot List Side and Reply Style first under Advanced", () => {
     const source = readFileSync(join(here, "SettingsModal.tsx"), "utf8");
     const general = source.slice(source.indexOf('section === "general"'), source.indexOf('section === "connections"'));
-    const order = ["<LanguagePicker", "<PhoneNotificationSettings", "<VibrationRow", "<UpdatesRow", "data-settings-preferences", "<SidebarSideRow", "<ReplyStyleRow", "<ToolCallsRow", "<DetailedRepliesRow", "<StartFreshRow"].map((marker) => general.indexOf(marker));
+    const order = ["<LanguagePicker", "<PhoneNotificationSettings", "<VibrationRow", "<UpdatesRow", "data-settings-preferences", "<SidebarSideRow", "<ReplyStyleRow", "<ToolCallsRow", "<DetailedRepliesRow", "<NotificationsRow", "<ReadingVoice", "<StartFreshRow"].map((marker) => general.indexOf(marker));
     expect(order.every((at) => at > -1)).toBe(true);
     expect(order).toEqual([...order].sort((a, b) => a - b));
+    const list = general.slice(general.indexOf('className="divide-y'), general.indexOf("<StartFreshRow"));
+    expect(list.indexOf("<ReadingVoice")).toBeGreaterThan(list.indexOf("<NotificationsRow"));
+    expect(list.indexOf("<ReadingVoice")).toBeLessThan(list.lastIndexOf("</div>"));
   });
 
   it("puts phone notifications on General outside Advanced", () => {

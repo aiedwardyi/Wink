@@ -18,7 +18,7 @@ async function* read(parts: Phrase[]) {
   stage = "loading";
   await model.prepare();
   const encode = readingEncoder(lengths);
-  let samples = 0;
+  let samples = 0, speech = 0;
   for (const [i,item] of plan.entries()) {
     stage = "synthesis";
     const start = performance.now();
@@ -26,9 +26,10 @@ async function* read(parts: Phrase[]) {
     stage = "encoding";
     const {total, bytes, available, done} = encode(pcm);
     samples += item.samples;
+    speech += pcm.length;
     const predict = measure(item.samples/44.1, performance.now()-start);
     const bufferMs = startupBuffer(lengths.slice(i+1).map(n=>n/44.1),available,predict,
-      (samples/44.1-available)/(i+1));
+      (samples-speech)/44.1/(i+1));
     yield { total, bytes, bufferMs, done, duration: done ? available/1000 : undefined };
   }
 }

@@ -135,7 +135,7 @@ export function StorageHeadsUp() {
     ? storageWarning(report)
     : null;
   const active = desktop && !phone && !dismissed && (cleaning || result !== null);
-  const showing = active || (!updaterBusy && !updateDue && warning !== null);
+  const showing = !updateDue && (active || (!updaterBusy && warning !== null));
 
   const kept = result ? keptFolderCount(result) : 0;
   const state = cleaning

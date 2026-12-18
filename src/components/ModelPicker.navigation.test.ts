@@ -243,7 +243,7 @@ describe("ModelPicker cross navigation", () => {
     }
   });
 
-  it.each([["en", "$9.08/Task", "$26.54/Task"], ["ko", "$9.08/작업", "$26.54/작업"]] as const)("shows the run cost at the picked effort in %s", async (locale, high, max) => {
+  it.each([["en", "$11.00/Task", "$32.63/Task"], ["ko", "$11.00/작업", "$32.63/작업"]] as const)("shows the run cost at the picked effort in %s", async (locale, high, max) => {
     vi.stubGlobal("localStorage", window.localStorage);
     persistPreference(locale);
     mock.instances = [engine("claude", "claudeAgent", ["claude-fable-5-2"], ["low", "medium", "high", "xhigh", "max"])];

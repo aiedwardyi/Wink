@@ -381,6 +381,14 @@ it("waits out a failed Claude read for five minutes while a Refresh tap still re
   expect(h.dispatch).not.toHaveBeenCalled();
 });
 
+it("keeps a webhook run's mark on the wait it left, through a restart", () => {
+  const h = harness();
+  h.waits.track("bot", "chat", h.selection, undefined, { unattended: true, webhook: true }); h.waits.bind("chat", "turn");
+  h.waits.failed("chat", "turn", { resetsAt: h.state.now + 60 * MINUTE }, "message", ["five_hour", "seven_day"]);
+  h.waits.settled("chat", "turn", false);
+  expect(new LimitWaitStore(join(h.dir, "limit-waits.json")).all().map((row) => row.origin)).toEqual([{ unattended: true, webhook: true }]);
+});
+
 it.each(['{"v":2,"rows":[]}', '{broken', '{"v":1,"rows":[{}]}'])("L9: starts empty with an unreadable wait file: %s", (content) => {
   const h = harness(); const file = join(h.dir, "corrupt.json"); writeFileSync(file, content);
   vi.spyOn(console, "error").mockImplementation(() => {});

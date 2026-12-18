@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { findTool, mspCall, parseAgy, parseCodex, parseGrok, parseMuse, runTool, watchModels, winkModels } from "./model-watch.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const agy = JSON.parse(readFileSync(path.join(root, "test/fixtures/recorded/antigravity/models-1.5.20.json"), "utf8")).reply.stdout;
+const agy = JSON.parse(readFileSync(path.join(root, "test/fixtures/recorded/antigravity/models-1.6.0.json"), "utf8")).reply.stdout;
 const museReply = JSON.parse(readFileSync(path.join(root, "test/fixtures/recorded/muse/model-list.json"), "utf8")).reply;
 const dirs = [];
 const tempDir = () => { const dir = mkdtempSync(path.join(tmpdir(), "model-watch-")); dirs.push(dir); return dir; };
@@ -75,10 +75,14 @@ describe("model watch", () => {
     assert.ok(!ids(modelNew).some((id) => /-(low|medium|high|xhigh)$/.test(id)));
   });
 
-  it("never reports agy's Claude rows or a retired agy model as new", async () => {
+  it("never reports agy's Claude rows, orchestrator aliases or a retired agy model as new, and reports no Gemini drift on agy 1.6.0", async () => {
     const listed = `${agy}\nclaude-sonnet-4-6\tClaude Sonnet 4.6 (Thinking)\ngpt-oss-120b-medium\tGPT-OSS 120B (Medium)\n`;
     const { report } = await watchModels({ tools: replay({ agy: listed }), wink: winkModels(), dir: tempDir() });
-    assert.ok(!ids(report.engines.antigravity.modelNew).some((id) => id.startsWith("claude-") || id.startsWith("gpt-oss-")));
+    assert.deepEqual(report.engines.antigravity.modelGone, []);
+    assert.deepEqual(report.engines.antigravity.modelNew, []);
+    assert.deepEqual(report.engines.antigravity.effortGone, []);
+    assert.deepEqual(report.engines.antigravity.effortNew, []);
+    assert.equal(report.drift, false);
   });
 
   it("never reports a model another Wink list already knows as new", async () => {
