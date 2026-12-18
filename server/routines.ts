@@ -95,6 +95,8 @@ export interface RoutineRun {
   /** Human-readable reason the detached execution is waiting. */
   attention?: string;
   error?: string;
+  /** The plan limit this run's turn hit, for its card. */
+  usageLimit?: { resetsAt: number | null; driverKind: string };
   cost?: number | null;
   denials?: string[];
   createdAt: number;
@@ -327,6 +329,7 @@ export function routineRunCard(run: RoutineRun): RoutineRunCardData {
   if (run.wake) card.wake = true;
   if (summary) card.summary = summary;
   if (error) card.error = error;
+  if (run.status === "failed" && run.usageLimit) card.usageLimit = run.usageLimit;
   return card;
 }
 
@@ -974,6 +977,7 @@ export class RoutineManager {
     const run = this.liveRunFor(event, ownerBotId);
     if (!run) return null;
     if (event.type === "turn.started") {
+      run.usageLimit = undefined;
       this.wakeRetries.delete(run.id);
       if (event.turnId) this.turnIds.set(run, event.turnId);
     }
@@ -988,6 +992,7 @@ export class RoutineManager {
       run.output = redactSecretsInText(event.text).trim().slice(0, 2_000);
     } else if (event.type === "runtime.error") {
       run.error = redactSecretsInText(event.message).slice(0, 500);
+      if (event.usageLimit && !event.usageLimit.model) run.usageLimit = { resetsAt: event.usageLimit.resetsAt, driverKind: event.provider };
     } else if (event.type === "turn.retrying") {
       // the driver will relaunch this same run; a transient blip is not a
       // receipt-worthy failure, so keep the run running and stay quiet
@@ -1018,6 +1023,7 @@ export class RoutineManager {
       run.attention = undefined;
       run.finishedAt = this.now();
       run.error = undefined;
+      run.usageLimit = undefined;
     } else {
       return null;
     }

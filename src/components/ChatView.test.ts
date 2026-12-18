@@ -1726,8 +1726,8 @@ describe("error row Retry", () => {
       expect(host.textContent).toContain("Plan used up for now");
       expect(host.querySelector("[data-engine-details]")).toBeNull();
       expect(host.querySelector("[data-engine-details-body]")?.textContent).toBe("Plan spent");
-      expect(host.textContent).toContain("Try again after it resets.");
-      expect(host.textContent).not.toContain("send Continue after it resets");
+      expect(host.textContent).toContain("This AI's plan is used up. It's back at ");
+      expect(host.textContent).not.toContain("Plan used up. Send Continue once it's back.");
       expect(host.textContent).not.toContain("Resumes at");
       expect([...host.querySelectorAll("button")].some((button) => button.textContent?.trim() === "Retry")).toBe(true);
     } finally {

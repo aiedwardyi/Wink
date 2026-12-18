@@ -897,6 +897,15 @@ describe("ask parts", () => {
     }
   });
 
+  it("closes an ask whose + joins two names as one ask, by a done with a ref and by its PR merging", () => {
+    for (const words of ["Add C + C++ highlighting", "Workers + People = one tab"]) {
+      const filed = saved(mergeTaskAsks(undefined, [{ ask: words, status: "building", ref: "PR #12" }], NOW)).asks;
+      expect(filed[0], words).not.toHaveProperty("parts");
+      expect(mergeTaskAsks({ asks: filed }, [{ id: "A1", status: "done", ref: "PR #12" }], NOW), words).toMatchObject({ asks: [{ status: "done", ref: "PR #12" }] });
+      expect(withClosed(filed, ["A1"], NOW)[0], words).toMatchObject({ status: "done" });
+    }
+  });
+
   it("keeps a ninth part inside the last, so a close settles every one", () => {
     const nine = Array.from({ length: 9 }, (_, index) => `step ${index + 1}`).join(" + ");
     const filed = saved(mergeTaskAsks(undefined, [{ ask: nine, status: "building" }], NOW)).asks;

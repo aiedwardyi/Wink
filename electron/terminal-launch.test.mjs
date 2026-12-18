@@ -70,7 +70,7 @@ describe("install window language", () => {
     expect(said(written(fake.calls[0]))).toEqual([
       "Claude Code 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요...",
       "Git은 설치하지 않았어요. 채팅은 Git 없이도 잘 돼요. 코딩 프로젝트에만 필요해요. 다시 하려면 G를 누르세요.",
-      "Wink에 필요한 도우미(Node.js)가 설치되지 않았어요. nodejs.org에서 받은 뒤 Wink에서 다시 해 보세요.",
+      "Wink에 필요한 도우미(Node.js)가 설치되지 않았어요. https://nodejs.org 에서 받은 뒤 Wink에서 다시 해 보세요.",
       "설치가 끝나지 않았어요. Wink에서 다시 해 볼 수 있어요. 무슨 일이 있었는지는 위 내용에 있어요.",
       "완료: Wink가 $winkDir 폴더를 PATH에 추가했어요.",
     ]);

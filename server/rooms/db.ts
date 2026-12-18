@@ -163,13 +163,11 @@ function open(): DatabaseSync {
   if (!columns.includes("ask_end")) db.exec("ALTER TABLE log ADD COLUMN ask_end TEXT");
   if (!columns.includes("ask_why")) db.exec("ALTER TABLE log ADD COLUMN ask_why TEXT");
   if (!columns.includes("request_ids")) db.exec("ALTER TABLE log ADD COLUMN request_ids TEXT");
+  const peopleColumns = db.prepare("PRAGMA table_info(people)").all().map((column) => String(column.name));
   // DEFAULT 1 keeps everyone already in a room at full power; every join inserts 0.
-  if (!(db.prepare("PRAGMA table_info(people)").all() as Array<{ name: string }>).some((column) => column.name === "works")) {
-    db.exec("ALTER TABLE people ADD COLUMN works INTEGER NOT NULL DEFAULT 1");
-  }
-  if (!(db.prepare("PRAGMA table_info(people)").all() as Array<{ name: string }>).some((column) => column.name === "portrait")) {
-    db.exec("ALTER TABLE people ADD COLUMN portrait TEXT; ALTER TABLE people ADD COLUMN portrait_v TEXT");
-  }
+  if (!peopleColumns.includes("works")) db.exec("ALTER TABLE people ADD COLUMN works INTEGER NOT NULL DEFAULT 1");
+  if (!peopleColumns.includes("portrait")) db.exec("ALTER TABLE people ADD COLUMN portrait TEXT");
+  if (!peopleColumns.includes("portrait_v")) db.exec("ALTER TABLE people ADD COLUMN portrait_v TEXT");
   // The host's own Settings photo, for the rooms this PC hosts; `source` is the Settings path it was made from.
   db.exec("CREATE TABLE IF NOT EXISTS host_portrait (id INTEGER PRIMARY KEY CHECK (id = 1), source TEXT NOT NULL, portrait TEXT NOT NULL, v TEXT NOT NULL)");
   return db;

@@ -89,13 +89,13 @@ export const WORKER_GEMINI_FAMILIES = [
 export const WORKER_GEMINI_EFFORTS = ["high", "medium", "low"];
 // Picker rows only; "Claude " and "Meta " prefixes are dropped to keep the list short.
 export function workerModelsText(): string {
-  const line = (engine: string, catalog: ModelCatalog, effort = "") =>
-    `${engine}: ${catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id)).map((option) => `${option.label.replace(/^(Claude|Meta) /, "")} = ${option.id}`).join(", ")}${effort}.`;
+  const line = (engine: string, catalog: ModelCatalog, effort = "", keep: (id: string) => boolean = () => true) =>
+    `${engine}: ${catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id) && keep(option.id)).map((option) => `${option.label.replace(/^(Claude|Meta) /, "")} = ${option.id}`).join(", ")}${effort}.`;
   return [
     "Worker models to launch in panes (not bots):",
     line("Claude", STATIC_CLAUDE_MODELS),
     line("Codex", STATIC_CODEX_MODELS),
-    line("Muse", MSP_MUSE_MODELS, ` (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")})`),
+    line("Muse", MSP_MUSE_MODELS, ` (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")})`, (id) => id.startsWith("muse-ember-")),
     line("Grok", STATIC_GROK_MODELS, ` (effort ${grokSupport.effortLevels?.join("/")})`),
     `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon and Hydrogen also have xhigh).`,
   ].join(" ");

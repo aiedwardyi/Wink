@@ -53,7 +53,7 @@ import { cliNotFound, newEventId, newId } from "../contracts.ts";
 import { safeToolErrorCode } from "../forum-use.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
 import { appendNative, finishNative } from "./native.ts";
-import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, textUsageError } from "./rate-limits.ts";
+import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, quotaReached, textUsageError } from "./rate-limits.ts";
 import { BUSY_RESUME_DELAYS_MS, busyResumeReason, interruptibleDelay, isResumeCursorRejected } from "./retry.ts";
 import { systemLedger } from "./system-ledger.ts";
 import { antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, readAntigravityAccount, readAntigravityKeyring, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
@@ -1619,7 +1619,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               } else if (freeQuota?.kind === "daily" || freeQuota?.kind === "model_unavailable") {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, planSpent: true, usageLimit: { resetsAt: freeQuota.resetsAt } });
               } else {
-                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, planSpent: (!keyMode && AGY_PLAN_SPENT.test(agyError)) || undefined });
+                const quota = keyMode ? null : quotaReached(agyError);
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, planSpent: (!keyMode && (AGY_PLAN_SPENT.test(agyError) || quota !== null)) || undefined, ...(quota && { usageLimit: quota }) });
               }
               if (busyReason && busyResumes > 0) emit({ ...base(threadId, turnId), type: "runtime.error", message: AGY_STILL_BUSY });
             }

@@ -504,6 +504,29 @@ describe("task resume packets", () => {
     expect(readTaskResumePacket("thread-2", { dir })?.asks).toEqual([first, second]);
   });
 
+  it("keeps a damaged parts file's readable entries when the save that keeps it aside fails to write", () => {
+    const owed = (id: string, at: number): TaskAsk => ({ id, ask: "Tall card + smooth release", status: "building", at, changedAt: at, parts: [{ ask: "Tall card", status: "building", changedAt: at }, { ask: "smooth release", status: "building", changedAt: at }] });
+    const [first, second] = [owed("A1", 130), owed("A2", 150)];
+    writeTaskResumePacket(packet({ asks: [first, second] }), { dir });
+    const file = join(dir, "thread-1.parts.json");
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const bad = JSON.stringify({ ...stored, A2: { ...stored.A2, parts: "shipped" } });
+    writeFileSync(file, bad);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const read = readTaskResumePacket("thread-1", { dir })!;
+    const real = atomic.writeFileAtomic;
+    const write = vi.spyOn(atomic, "writeFileAtomic").mockImplementation((path, ...rest) => {
+      if (String(path).endsWith(".parts.json")) throw new Error("disk full");
+      return real(path, ...rest);
+    });
+    expect(() => writeTaskResumePacket({ ...read, nextAction: "Saved after the damage" }, { dir })).toThrow("disk full");
+    write.mockRestore();
+    expect(readTaskResumePacket("thread-1", { dir })?.asks?.[0]).toEqual(first);
+    expect(readdirSync(dir).filter((item) => item.startsWith("thread-1.parts.json.unreadable-")).map((item) => readFileSync(join(dir, item), "utf8"))).toEqual([bad]);
+    writeTaskResumePacket({ ...read, nextAction: "Saved after the damage" }, { dir });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ A1: stored.A1 });
+  });
+
   it("keeps every promise and key mark that parses when one does not, and keeps a damaged marks file aside before a save replaces it", () => {
     const promise: TaskAsk = { id: "A5", ask: "I'll update the file src/Header.ts.", status: "open", kind: "promise", key: "b".repeat(64), at: 130, changedAt: 130 };
     const keyed: TaskAsk = { id: "A6", ask: "Can you ship it?", status: "open", key: "c".repeat(64), at: 140, changedAt: 140 };

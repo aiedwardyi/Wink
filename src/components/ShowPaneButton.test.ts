@@ -221,7 +221,7 @@ it("hides the Working badge and sidebar line for an open pane whose run is past 
 
 it.each([
   ["FAIL", "failed", "0 working, 0 waiting, 1 failed, 0 done. Show workers"],
-  ["BLOCKED", "blocked", "1 Blocked. Show workers"],
+  ["BLOCKED", "blocked", translate("en", "workers.stateSummary", { summary: translate("en", "workers.stateCount", { count: 1, state: translate("en", "workers.blocked") }) })],
   ["DONE", "done", "0 working, 0 waiting, 0 failed, 1 done. Show workers"],
 ] as const)("in a group, counts an open %s terminal worker matching Members, opens Members on click, and clears once closed", async (word, state, spoken) => {
   const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", from: { botId: "scout", name: "Scout", color: "blue" }, text: "Launched BUILD | Opus 5.5 | high\nSession: 00000001-1" };

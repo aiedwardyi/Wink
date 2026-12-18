@@ -958,6 +958,7 @@ describe("Antigravity turns (fake CLI)", () => {
     ["You have exhausted your quota on this model.", true],
     ["You've reached your quota limit. Resets in 3 hours.", true],
     ["You've reached your Gemini 3.1 Pro quota limit.", true],
+    ["Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 90h50m44s.", true],
     ["Quota exceeded for quota metric 'Generate requests'.", undefined],
     ["500 internal server error", undefined],
   ])("reports a used-up plan only in agy's own words: %s", async (error, planSpent) => {

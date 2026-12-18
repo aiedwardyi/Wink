@@ -26,7 +26,7 @@ import { canDeleteWhileWorking, runThread } from "../shared/working-thread.ts";
 import { CREDENTIAL_TARGETS, credentialCardTarget, credentialIsConfigured, customCredentialId, isCredentialTargetId, isOpenSecret, savedKeysPrompt, type CredentialConfig } from "../shared/credential-request.ts";
 import { credentialSaveResponse } from "./credential-save.ts";
 
-import { approvalKey, autoVerdict, AWAY_DESKTOP_DENY_NOTE, BACKGROUND_DENY_NOTE, UNCHECKED_DESKTOP_DENY_NOTE } from "./auto-approve.ts";
+import { approvalKey, autoVerdict, AWAY_DESKTOP_DENY_NOTE, BACKGROUND_DENY_NOTE, UNCHECKED_DESKTOP_DENY_NOTE, WEBHOOK_DENY_NOTE } from "./auto-approve.ts";
 import { requestReview, resolveAutoReviewMode, shouldReview } from "./auto-review.ts";
 import {
   hasExplicitProvider,
@@ -185,7 +185,7 @@ import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWai
 import { createSummaryRepair, logSummaryCall } from "./summary-repair.ts";
 import { summaryInstance } from "./summary-instance.ts";
 import { cliLauncher, findCliCandidates, resetPathCache } from "./env-path.ts";
-import { keepLauncher } from "./engine-restore.ts";
+import { keepLauncher, keptLaunchers } from "./engine-restore.ts";
 import { buildNotification, type Notification } from "./notify.ts";
 import { watchAskHold } from "./ask-hold.ts";
 import { askTurnTexts, closedAskNotes, memberClosedAskNotes, watchSkippedQuestions } from "./ask-user.ts";
@@ -647,10 +647,12 @@ if (!existsSync(join(DATA_DIR, "profile-sync.json"))) {
 }
 const providerUpdates = new ProviderUpdates({
   nativeMuse: (cli) => process.platform !== "win32" || findCliCandidates(cli).length > 0,
-  latest: latestRelease, probe: probeProvider, install: installProvider, keep: (cli) => keepLauncher(cliLauncher(cli)),
+  latest: latestRelease, probe: probeProvider, install: installProvider,
+  keep: (cli, kind) => keepLauncher(cliLauncher(cli), { dir: DATA_DIR, kind, cli }),
   // Idle warm children close now; one serving a turn finishes it and is not kept, so the next reply starts the new version.
   hold: (engine) => warmPool.update(engine, "CLI update"),
 });
+await providerUpdates.recover(keptLaunchers(DATA_DIR));
 const registry = new ProviderRegistry(BUILT_IN_DRIVERS.map(driver => ({
   ...driver,
   async create(input: Parameters<typeof driver.create>[0]) {
@@ -957,6 +959,7 @@ function askBotAndWait(
       commsRoot: peer?.commsRoot ?? null,
       reservation: peer?.reservation,
       unattended: isUnattended(fromBotId, peer?.sourceThreadId, (peer?.taskId && findDelegationReceipt(peer.taskId)?.source?.turnId) ?? ""),
+      webhook: webhookTurn(peer?.sourceThreadId),
       transcriptText: peer?.transcriptText,
       ...peerAttribution(peer?.sender, peer?.channel),
       onDispatchError,
@@ -4639,17 +4642,19 @@ function staleForumEvent(threadId: string, turnId: string | undefined): boolean 
   return live !== undefined && !interruptedTurnIds.has(live) && live !== turnId;
 }
 
-// A follow-up in the same chat inherits its unattended window. Live requests
-// use the turn that started them, even when another chat is active.
-const unattendedThreads = new Map<string, number>();
+// A follow-up in the same chat inherits its unattended window, and whether a
+// webhook started it. Live requests use the turn that started them, even when
+// another chat is active.
+const unattendedThreads = new Map<string, { at: number; webhook: boolean }>();
 const UNATTENDED_TTL_MS = 30 * 60_000;
+const turnCwdByThread = new Map<string, string>();
 
-function markUnattended(threadId: string) {
+function markUnattended(threadId: string, webhook = false) {
   const now = Date.now();
-  for (const [id, at] of unattendedThreads) {
+  for (const [id, { at }] of unattendedThreads) {
     if (now - at > UNATTENDED_TTL_MS && !turnRegistry.current(id)) unattendedThreads.delete(id);
   }
-  unattendedThreads.set(threadId, now);
+  unattendedThreads.set(threadId, { at: now, webhook });
 }
 function clearUnattended(botId: string, threadId: string) {
   unattendedThreads.delete(threadId);
@@ -4661,14 +4666,18 @@ function isUnattended(botId?: string | null, threadId?: string, turnId?: string)
     const live = turnRegistry.current(threadId);
     return !turnId || !live || live.botId !== botId || live.turnId !== turnId || live.attended !== true;
   }
-  const at = unattendedThreads.get(threadId);
-  if (at === undefined) return false;
-  if (Date.now() - at > UNATTENDED_TTL_MS && !turnRegistry.current(threadId)) {
+  const since = unattendedThreads.get(threadId);
+  if (since === undefined) return false;
+  if (Date.now() - since.at > UNATTENDED_TTL_MS && !turnRegistry.current(threadId)) {
     unattendedThreads.delete(threadId);
     return false;
   }
-  unattendedThreads.set(threadId, Date.now());
+  since.at = Date.now();
   return true;
+}
+/** The chat's unattended window carries a webhook's outside text. */
+function webhookTurn(threadId?: string): boolean {
+  return Boolean(threadId && unattendedThreads.get(threadId)?.webhook);
 }
 let routines: RoutineManager | null = null;
 let botTrash: BotTrash | null = null;
@@ -5161,14 +5170,17 @@ bus.subscribe((event: RuntimeEvent) => {
       // tee; SSE/broadcast (PR72) redacts the client copy. Masking first
       // hid `.aws/credentials` from sensitive-guard while the provider
       // still ran the raw command.
+      const webhook = unattended && webhookTurn(event.threadId);
       const verdict = permission && asker && event.requestId && !readOnly && (!cardless || asker.autoApprove)
-        ? autoVerdict(asker, event.tool, event.approvalScope ? event.action ?? event.summary : event.summary, { unattended, scope: event.approvalScope, refused: event.actionRefused })
+        ? autoVerdict(asker, event.tool, webhook ? event.action ?? "" : event.approvalScope ? event.action ?? event.summary : event.summary, { unattended, webhook, scope: event.approvalScope, refused: event.actionRefused ?? (webhook && event.action === undefined ? "unreadable" : undefined), workspace: turnCwdByThread.get(event.threadId) })
         : null;
       const skipNote = verdict?.source === "away-desktop-deny"
         ? AWAY_DESKTOP_DENY_NOTE
         : verdict?.source === "unchecked-desktop-deny" && event.actionRefused
           ? UNCHECKED_DESKTOP_DENY_NOTE[event.actionRefused]
-          : null;
+          : verdict?.source === "unattended-deny"
+            ? WEBHOOK_DENY_NOTE
+            : null;
       if (skipNote && verdict && asker && event.requestId) {
         const instance = event.providerInstanceId
           ? registry.get(event.providerInstanceId)
@@ -5188,7 +5200,7 @@ bus.subscribe((event: RuntimeEvent) => {
             pushMessage({
               role: "bot",
               kind: "activity",
-              tool: { name: `${verdict.source === "away-desktop-deny" ? "Skipped desktop control while you were away" : "Skipped a desktop action Auto mode couldn't check"}: ${summary.slice(0, 120)}`, ok: false },
+              tool: { name: `${verdict.source === "away-desktop-deny" ? "Skipped desktop control while you were away" : verdict.source === "unattended-deny" ? "Skipped while you were away" : "Skipped a desktop action Auto mode couldn't check"}: ${summary.slice(0, 120)}`, ok: false },
             });
             appendDecision(DATA_DIR, {
               threadId: event.threadId,
@@ -5989,6 +6001,7 @@ const runDelegatedTurn: Parameters<typeof drainDelegations>[3] = (toBotId, text,
       ownerChats,
       peerForum: { scope: forumScope, sourceThreadId },
       unattended: attended !== true,
+      webhook: webhookTurn(sourceThreadId),
       transcriptText,
       ...peerAttribution(store.bot(sourceBotId) ?? undefined, channel),
       // startTurn schedules provider/integration setup after marking the bot
@@ -6338,6 +6351,8 @@ type StartTurnOptions = {
   automationSource?: RoutineRunTrigger;
   /** the caller was already running unattended, so this turn is too */
   unattended?: boolean;
+  /** that unattended caller carries a webhook's outside text, so this turn does too */
+  webhook?: boolean;
   keepGoingWake?: boolean;
   /** A turn nobody typed and no peer asked must name its root; startTurn refuses one that doesn't. */
   rootStart?: Extract<RootStart, { kind: "scheduled" | "inherit-thread" }>;
@@ -6809,7 +6824,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   if (!lane) {
     // a scheduled or webhook turn begins with nobody watching, as does one
     // inherited from a bot already running unattended
-    if (routineTriggerIsUnattended(opts?.automationSource) || opts?.unattended) markUnattended(threadId);
+    if (routineTriggerIsUnattended(opts?.automationSource) || opts?.unattended) markUnattended(threadId, opts?.automationSource === "webhook" || opts?.webhook === true);
     // A new attended job replaces the previous window in this chat only.
     else if (turnStartedByUser(opts) || opts?.automationSource === "manual" || opts?.unattended === false) {
       unattendedThreads.delete(threadId);
@@ -8208,6 +8223,8 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         }
         trace?.input(currentPrompt, [...turnNotes, notesNotice, memoryNotice], durableTaskRecordText, systemUpdate);
         trace?.assembled(system, input.text);
+        if (cwd) turnCwdByThread.set(threadId, cwd);
+        else turnCwdByThread.delete(threadId);
         wordlessReply.dispatched(threadId, typed);
         return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {
           captureWorkerTurn();
@@ -9446,6 +9463,8 @@ async function runClaimedGroupMemberTurn(
       roomLimit?.track(live);
       workerTurns.capture(bot.id, threadId, live, works ? access : { approval: "ask", readOnly: true }, undefined, authority ?? (typeof chainAsk === "string" ? chainAsk : chainAsk?.askId));
       pendingInterruptThreads.started(threadId, turnKey, epoch);
+      if (cwd) turnCwdByThread.set(threadId, cwd);
+      else turnCwdByThread.delete(threadId);
       wordlessReply.dispatched(threadId, typed);
       return live.adapter.sendTurn(guestTurnInput({
         ...roomLimit?.input,
@@ -9604,6 +9623,7 @@ function settleRoomReply(run: RoomReply) {
   roomTurnInstruction.delete(slot);
   roomTurnLines.delete(slot);
   roomTurnRoots.delete(slot);
+  turnCwdByThread.delete(slot);
   statsTurns.delete(slot);
   lastReply.delete(slot);
   runningTurnIdByThread.delete(slot);

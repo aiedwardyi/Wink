@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { z } from "zod";
@@ -284,14 +284,14 @@ function readSidecar<T extends z.ZodType>(file: string, entry: T): Record<string
   return read;
 }
 
-/** Writes a sidecar, or removes it when empty, keeping aside first a file this build cannot read whole, so its entries are never lost blind. */
+/** Writes a sidecar, or removes it when empty, keeping a copy aside first of a file this build cannot read whole, so its entries are never lost blind. */
 function replaceSidecar(file: string, text: string, entry: z.ZodType): void {
   const current = fileText(file) ?? "";
   if (current === text) return;
   const { dropped } = sidecarEntries(current, entry);
   if (current && (!dropped || dropped.length)) {
     const aside = `${file}.unreadable-${Date.now()}`;
-    retryingBusy(() => renameSync(file, aside));
+    retryingBusy(() => copyFileSync(file, aside));
     console.error(`task state: kept ${file} aside as ${aside}: it does not parse whole`);
   }
   if (text) writeFileAtomic(file, text, { mode: 0o600 });

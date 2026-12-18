@@ -151,8 +151,17 @@ describe("terminal proxy", () => {
   it("lists every picker model of the four worker engines with its name and --model id", () => {
     const description = WORKER_LAUNCH_TEXT;
     const names = (catalog: { options: { id: string; label: string }[] }) => catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id)).map((option) => [option.label.replace(/^(Claude|Meta) /, ""), option.id]);
-    for (const [name, id] of [STATIC_CLAUDE_MODELS, STATIC_CODEX_MODELS, MSP_MUSE_MODELS, STATIC_GROK_MODELS].flatMap(names)) {
+    for (const [name, id] of [STATIC_CLAUDE_MODELS, STATIC_CODEX_MODELS, STATIC_GROK_MODELS].flatMap(names)) {
       expect(description, id).toContain(`${name} = ${id}`);
+    }
+    const museOptions = names(MSP_MUSE_MODELS);
+    expect(museOptions.some(([, id]) => id.startsWith("muse-ember-"))).toBe(true);
+    for (const [name, id] of museOptions) {
+      if (id.startsWith("muse-ember-")) expect(description, id).toContain(`${name} = ${id}`);
+      else {
+        expect(description, id).not.toContain(id);
+        expect(description, name).not.toContain(name);
+      }
     }
     expect(description).toContain("Astra = gpt-6.3-astra");
     expect(description).not.toContain("Fable 5 = claude-fable-5");
@@ -165,6 +174,16 @@ describe("terminal proxy", () => {
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
     for (const family of WORKER_GEMINI_FAMILIES) {
       for (const effort of WORKER_GEMINI_EFFORTS) expect(ids).toContain(`${family.id}-${effort}`);
+    }
+  });
+
+  it("lists only Muse Ember models in the worker models playbook", () => {
+    const museLine = workerModelsText().match(/Muse: .*?(?= Grok:)/)?.[0];
+    expect(museLine).toBe(`Muse: Muse Ember 1.1 = muse-ember-1.1 (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")}).`);
+    for (const text of [workerModelsText(), WORKER_LAUNCH_TEXT]) {
+      expect(text).not.toContain("muse-spark");
+      expect(text).not.toContain("Muse 1.3");
+      expect(text).not.toContain("Muse 1.2");
     }
   });
 

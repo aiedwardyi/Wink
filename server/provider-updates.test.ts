@@ -1,6 +1,6 @@
-import type { ChildProcess } from "node:child_process";
+import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { cliLauncher, findCliCandidates, refreshPathCache, resetCliPath, resetPathCacheForTests } from "./env-path.ts";
@@ -8,7 +8,7 @@ import * as procs from "./procs.ts";
 import { cliVersion, resolveCli } from "./procs.ts";
 import { providerVersion } from "../shared/provider-update.ts";
 import { ProviderUpdates, latestRelease, probeProvider, waitForInstaller } from "./provider-updates.ts";
-import { keepLauncher } from "./engine-restore.ts";
+import { keepLauncher, keptLaunchers } from "./engine-restore.ts";
 import { testHome } from "./testing/test-home.ts";
 
 const row = {
@@ -310,6 +310,49 @@ it("fails a Windows update whose installer cannot be stopped and releases the en
   }
 });
 
+it.each(["no launcher answers", "the launcher answers", "a later Update is installing"])("puts the launcher back only once a timed-out installer exits, unless %s", async (then) => {
+  const child = Object.assign(new ChildProcess(), { kill: vi.fn<ChildProcess["kill"]>(() => true) });
+  const stop = vi.spyOn(procs, "killCliTree").mockImplementation(() => {});
+  vi.useFakeTimers();
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  try {
+    const f = fixture();
+    const restores: ReturnType<typeof vi.fn<() => boolean>>[] = [];
+    const keep = () => ({ restore: restores[restores.push(vi.fn(() => true)) - 1]!, settle: vi.fn() });
+    const service = new ProviderUpdates({ ...f, keep });
+    f.probe.mockResolvedValueOnce("codex-cli 0.9.0").mockResolvedValue(null);
+    f.install.mockImplementationOnce(() => waitForInstaller(child));
+    const result = service.check(row, true);
+    await vi.advanceTimersByTimeAsync(310_000);
+    expect(child.kill).toHaveBeenCalled();
+    expect(await result).toMatchObject({ status: "failed" });
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(service.pending(row.driverKind)).toBeUndefined();
+    // Still alive and still writing: nothing is put back on a timer.
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(restores[0]).not.toHaveBeenCalled();
+    let finish!: () => void;
+    if (then === "the launcher answers") f.probe.mockResolvedValue("codex-cli 0.9.0");
+    if (then === "a later Update is installing") {
+      f.probe.mockResolvedValueOnce("codex-cli 0.9.0");
+      f.install.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+      void service.check(row, true);
+      await vi.waitFor(() => expect(f.install).toHaveBeenCalledTimes(2));
+    }
+    const probes = f.probe.mock.calls.length;
+    child.emit("exit", 1, null);
+    child.emit("close", 1, null);
+    await vi.waitFor(() => expect(f.probe).toHaveBeenCalledTimes(probes + 1));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(restores[0]).toHaveBeenCalledTimes(then === "no launcher answers" ? 1 : 0);
+    finish?.();
+  } finally {
+    stop.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 it("runs the copy an update installed when an older one stays first on PATH, and keeps the older one", async () => {
   const exe = process.platform === "win32" ? "codex.cmd" : "codex";
   const [npm, standalone] = ["npm", "standalone"].map((name) => join(testHome(), `codex-${name}-${Date.now()}`, exe));
@@ -353,6 +396,71 @@ it("puts back the launcher an interrupted install left under its aside name, so 
   expect(existsSync(launcher + ".old")).toBe(true);
   expect(await service.check(row, true)).toMatchObject({ status: "failed", installed: "0.9.0" });
   expect(f.install).toHaveBeenCalledTimes(2);
+});
+
+function launcherDirs(name: string) {
+  const root = join(testHome(), `${name}-${Date.now()}`);
+  const [bin, data] = [join(root, "bin"), join(root, "data")];
+  mkdirSync(bin, { recursive: true });
+  vi.stubEnv("OMB_EXTRA_PATH", bin);
+  resetPathCacheForTests();
+  const launcher = join(bin, "grok.exe");
+  writeFileSync(launcher, "0.9.0");
+  const read = (file: string) => existsSync(file) ? readFileSync(file, "utf8") || null : null;
+  const records = () => existsSync(join(data, "engine-restore")) ? readdirSync(join(data, "engine-restore")) : [];
+  return { bin, data, launcher, read, records };
+}
+
+it.each(["missing", "a different file", "in a folder Wink no longer searches", "answering"])("settles a launcher an update noted before Wink stopped during it (launcher %s)", async (state) => {
+  const d = launcherDirs("launcher-restart");
+  const f = fixture();
+  f.probe.mockImplementation(async () => d.read(d.launcher));
+  const service = new ProviderUpdates({ ...f, keep: (cli: string, kind: string) => keepLauncher(d.launcher, { dir: d.data, kind, cli }) });
+  // Wink stops while the installer has the launcher renamed aside.
+  f.install.mockImplementation(() => {
+    renameSync(d.launcher, d.launcher + ".old");
+    if (state === "a different file") writeFileSync(d.launcher, "");
+    if (state === "answering") writeFileSync(d.launcher, "0.10.0");
+    return new Promise<void>(() => {});
+  });
+  void service.check(row, true);
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalledOnce());
+  expect(d.records()).toEqual(["codex.json"]);
+  if (state === "in a folder Wink no longer searches") {
+    vi.stubEnv("OMB_EXTRA_PATH", "");
+    resetPathCacheForTests();
+  }
+  const after = fixture();
+  after.probe.mockImplementation(async () => d.read(d.launcher));
+  await new ProviderUpdates(after).recover(keptLaunchers(d.data));
+  expect(d.records()).toEqual([]);
+  const putBack = state === "missing" || state === "a different file";
+  expect(d.read(d.launcher)).toBe(putBack ? "0.9.0" : state === "answering" ? "0.10.0" : null);
+  expect(existsSync(d.launcher + ".old")).toBe(putBack ? state === "a different file" : true);
+  expect(after.probe).toHaveBeenCalledTimes(state === "in a folder Wink no longer searches" ? 0 : 1);
+  resetPathCacheForTests();
+});
+
+it.each(["updated", "failed with a launcher that answers", "failed and put back"])("leaves no launcher note once an update has %s", async (ending) => {
+  const d = launcherDirs("launcher-note");
+  const f = fixture();
+  f.probe.mockImplementation(async () => d.read(d.launcher));
+  const service = new ProviderUpdates({ ...f, keep: (cli: string, kind: string) => keepLauncher(d.launcher, { dir: d.data, kind, cli }) });
+  let noted: string[] = [];
+  f.install.mockImplementation(async () => {
+    noted = d.records();
+    if (ending === "updated") return writeFileSync(d.launcher, "0.10.0");
+    if (ending === "failed and put back") {
+      renameSync(d.launcher, d.launcher + ".old");
+      writeFileSync(d.launcher, "");
+    }
+    throw new Error("Provider installation failed");
+  });
+  expect(await service.check(row, true)).toMatchObject({ status: ending === "updated" ? "updated" : "failed" });
+  expect(noted).toEqual(["codex.json"]);
+  expect(d.records()).toEqual([]);
+  expect(d.read(d.launcher)).toBe(ending === "updated" ? "0.10.0" : "0.9.0");
+  resetPathCacheForTests();
 });
 
 it("keeps another engine on the later PATH hit that answered while probing the updated one", async () => {

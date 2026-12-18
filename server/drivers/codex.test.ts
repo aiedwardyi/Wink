@@ -21,6 +21,7 @@ import type { Message } from "../store.ts";
 import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { withSystemChanges } from "../turn-context.ts";
 import { CodexDriver } from "./codex.ts";
+import { resetFromText } from "./rate-limits.ts";
 import { accessRules } from "./turn-access.ts";
 import { warmPool } from "./warm-pool.ts";
 import { retireAppServer } from "./codex-catalog.ts";
@@ -1987,7 +1988,7 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-codex-reconnect", text: "hi" });
     await recorder.until((e) => e.type === "turn.completed");
 
-    expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ message: USAGE_LIMIT.params.error.message, usageLimit: { resetsAt: null } }]);
+    expect(recorder.events.filter((e) => e.type === "runtime.error")).toMatchObject([{ message: USAGE_LIMIT.params.error.message, usageLimit: { resetsAt: resetFromText(USAGE_LIMIT.params.error.message) } }]);
     expect(recorder.events.filter((e) => e.type === "turn.retrying")).toMatchObject([
       { attempt: 2, delayMs: 0, reason: "responseStreamDisconnected", maxAttempts: 6 },
       { attempt: 3, delayMs: 0, reason: "responseStreamDisconnected", maxAttempts: 6 },

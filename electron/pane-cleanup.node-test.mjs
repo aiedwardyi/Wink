@@ -436,13 +436,13 @@ test("superseded scratch entries do not scan roots before the eligible owner", a
   });
   await f.cleanup.sweep();
   assert.ok(stats <= 3, `${stats} root stats`);
-  assert.equal(reads, 1);
+  assert.equal(reads, 2);
   assert.equal(fs.existsSync(f.scratch), true);
   const first = stats;
   f.advance(4 * DAY_MS);
   await f.cleanup.sweep();
   assert.ok(stats > first && stats - first <= 10, `${stats - first} root stats`);
-  assert.equal(reads, 3);
+  assert.equal(reads, 5);
   assert.equal(fs.existsSync(f.scratch), false);
   assert.deepEqual(f.warnings, []);
 });
@@ -3415,6 +3415,93 @@ test("a worktree with a file open inside node_modules is kept untouched as in us
   } finally {
     await helper.stop();
   }
+});
+
+const probeName = (file) => path.basename(String(file)).startsWith(".pane-cleanup-probe-");
+
+async function strandProbe(t, target, stop) {
+  const promises = await import("node:fs/promises");
+  const rename = promises.default.rename;
+  let probe = null;
+  t.mock.method(promises.default, "rename", (from, to) => {
+    if (probe || !probeName(from) || path.resolve(to) !== path.resolve(target)) return rename(from, to);
+    probe = path.resolve(from);
+    return stop();
+  });
+  return () => probe;
+}
+
+test("a copy left under its probe name by a stop between the two renames is back under its own name after the next pass", { skip: process.platform !== "win32" && "the move probe is Windows-only" }, async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  fs.mkdirSync(path.join(target, "node_modules", "pkg"), { recursive: true });
+  fs.writeFileSync(path.join(target, "node_modules", "pkg", "index.js"), "dep");
+  await eligible(f);
+  let stopped;
+  const stopping = new Promise((resolve) => { stopped = resolve; });
+  const probe = await strandProbe(t, target, () => { stopped(); return new Promise(() => {}); });
+  const first = createPaneCleanup(f.options);
+  first.start(() => []);
+  void first.sweep();
+  await stopping;
+  first.dispose();
+  t.mock.restoreAll();
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.existsSync(probe()), true);
+
+  const restarted = createPaneCleanup(f.options);
+  restarted.start(() => [{ id: "other", label: "OTHER", cwd: target }]);
+  t.after(() => restarted.dispose());
+  await restarted.sweep();
+  assert.equal(fs.existsSync(probe()), false);
+  assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "saved");
+  assert.equal(fs.readFileSync(path.join(target, "node_modules", "pkg", "index.js"), "utf8"), "dep");
+  assert.match(git(main, "worktree", "list"), /worktrees[\\/]worker/);
+  assert.equal(git(target, "status", "--porcelain"), "");
+  assert.deepEqual(fs.readdirSync(f.worktreeRoot), ["worker"]);
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a failed rename back holds the copy as in use and the next pass puts it back", { skip: process.platform !== "win32" && "the move probe is Windows-only" }, async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  await eligible(f);
+  const probe = await strandProbe(t, target, async () => { throw Object.assign(new Error("held"), { code: "EPERM" }); });
+  await f.cleanup.sweep();
+  t.mock.restoreAll();
+  assert.equal(fs.readFileSync(path.join(probe(), "file"), "utf8"), "saved");
+  assert.equal(f.ledger().some((entry) => entry.kept === "remove error"), false);
+  assert.equal(events(f).filter((line) => line.kind === "hold" && line.reason === "busy" && path.basename(line.path) === "worker").length, 1);
+  assert.deepEqual(f.warnings, []);
+
+  f.open([{ id: "other", label: "OTHER", cwd: target }]);
+  f.advance(DAY_MS);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(probe()), false);
+  assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "saved");
+  assert.match(git(main, "worktree", "list"), /worktrees[\\/]worker/);
+  assert.equal(git(target, "status", "--porcelain"), "");
+  assert.deepEqual(f.warnings, []);
+});
+
+test("a probe whose own name is taken leaves both folders untouched and is logged once", { skip: process.platform !== "win32" && "the move probe is Windows-only" }, async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  await eligible(f);
+  const probe = await strandProbe(t, target, async () => { throw Object.assign(new Error("held"), { code: "EPERM" }); });
+  await f.cleanup.sweep();
+  t.mock.restoreAll();
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, "other"), "other");
+  for (let pass = 0; pass < 2; pass++) {
+    f.advance(DAY_MS);
+    await f.cleanup.sweep();
+  }
+  assert.equal(fs.readFileSync(path.join(probe(), "file"), "utf8"), "saved");
+  assert.deepEqual(fs.readdirSync(target), ["other"]);
+  assert.equal(fs.readFileSync(path.join(target, "other"), "utf8"), "other");
+  assert.equal(events(f).filter((line) => probeName(line.path)).length, 1);
+  assert.deepEqual(f.warnings, []);
 });
 
 test("a partial removal restores real node_modules as the same folder", async (t) => {

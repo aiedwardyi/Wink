@@ -1059,7 +1059,7 @@ describe("routine alarm copy", () => {
       ["routine.card.queued", "Starts when the current reply ends", "지금 답변이 끝나면 시작해요"],
       ["routine.card.rang", "Rang at 08:00", "08:00에 울렸어요"],
       ["routine.card.waiting", "Needs a reply below", "아래에서 답이 필요해요"],
-      ["routine.card.failed", "Failed: No engine", "실패했어요: No engine"],
+      ["routine.card.failed", "This run didn't finish. No engine", "이번 실행은 끝나지 않았어요. No engine"],
       ["routine.card.missed", "Missed 08:00, this PC was off", "08:00 알람을 놓쳤어요. PC가 꺼져 있었어요"],
       ["routine.card.cloud", "Ran on Cloud VM", "클라우드 VM에서 실행했어요"],
       ["routine.card.cloudRunning", "Running on Cloud VM", "클라우드 VM에서 실행 중이에요"],
@@ -1067,7 +1067,7 @@ describe("routine alarm copy", () => {
       ["routine.openBotList", "Open bot list, a routine rang", "봇 목록 열기, 루틴 알람이 울렸어요"],
       ["routine.expandSidebar", "Expand sidebar, a routine rang", "사이드바 펼치기, 루틴 알람이 울렸어요"],
     ] as const;
-    const vars = { time: "08:00", error: "No engine", name: "Career" };
+    const vars = { time: "08:00", error: "No engine", reason: "No engine", name: "Career" };
     const korean = resolveLocale("system", "ko-KR");
     expect(korean).toBe("ko");
     for (const [key, english, koreanText] of phrases) {

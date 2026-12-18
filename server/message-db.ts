@@ -69,11 +69,6 @@ function open(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS messages_bot_engine ON messages(thread_id, json_extract(json, '$.from.botId'), json_extract(json, '$.engine')) WHERE role = 'bot' AND kind = 'text';
     CREATE INDEX IF NOT EXISTS messages_routine_run ON messages(thread_id, json_extract(json, '$.routineRun.runId')) WHERE kind = 'routine.run';
     CREATE INDEX IF NOT EXISTS messages_wait ON messages(thread_id) WHERE kind = 'note' AND json_extract(json, '$.workerPermission') = 'open';
-    CREATE INDEX IF NOT EXISTS messages_note ON messages(thread_id) WHERE kind = 'note';
-    CREATE INDEX IF NOT EXISTS messages_note_at ON messages(at) WHERE kind = 'note' AND json_type(json, '$.mailbox.key') = 'text';
-    CREATE INDEX IF NOT EXISTS messages_quick_ask ON messages(thread_id) WHERE role = 'user' AND kind = 'text' AND json_extract(json, '$.quick.state') = 'asked';
-    CREATE INDEX IF NOT EXISTS messages_quick_answer ON messages(thread_id, json_extract(json, '$.quick.askId')) WHERE role = 'bot' AND kind = 'text' AND json_extract(json, '$.quick.askId') IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS messages_wake_reply ON messages(thread_id) WHERE kind = 'activity' AND text IS NOT NULL AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1;
     CREATE TABLE IF NOT EXISTS worker_steps AS
       SELECT m.thread_id, m.rowid AS position FROM messages AS m INDEXED BY messages_thread
       WHERE m.thread_id IN (SELECT thread_id FROM messages INDEXED BY messages_wait
@@ -127,6 +122,18 @@ function open(): DatabaseSync {
           (SELECT id FROM messages WHERE thread_id = m.thread_id AND rowid < m.rowid ORDER BY rowid DESC LIMIT 1)));
       COMMIT;
     `);
+  }
+  // Optional read-speedup indexes (never pinned with INDEXED BY): if building fails, open still succeeds and the next open retries.
+  try {
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS messages_note ON messages(thread_id) WHERE kind = 'note';
+      CREATE INDEX IF NOT EXISTS messages_note_at ON messages(at) WHERE kind = 'note' AND json_type(json, '$.mailbox.key') = 'text';
+      CREATE INDEX IF NOT EXISTS messages_quick_ask ON messages(thread_id) WHERE role = 'user' AND kind = 'text' AND json_extract(json, '$.quick.state') = 'asked';
+      CREATE INDEX IF NOT EXISTS messages_quick_answer ON messages(thread_id, json_extract(json, '$.quick.askId')) WHERE role = 'bot' AND kind = 'text' AND json_extract(json, '$.quick.askId') IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS messages_wake_reply ON messages(thread_id) WHERE kind = 'activity' AND text IS NOT NULL AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1;
+    `);
+  } catch (error) {
+    console.warn("messages db: could not build optional indexes; will retry on next open", error);
   }
   db.function("message_changed", (threadId, id, deleted) => {
     changes.set(String(threadId), (changes.get(String(threadId)) ?? 0) + 1);

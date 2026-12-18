@@ -5,6 +5,7 @@ import { delimiter, join } from "node:path";
 import { providerVersion, type ProviderUpdate } from "../shared/provider-update.ts";
 import { scrubbedEnv } from "./config.ts";
 import type { EngineInstall, ProviderInstance } from "./contracts.ts";
+import type { KeptLauncher } from "./engine-restore.ts";
 import { augmentedPath, findCliCandidates, resetCliPath, useUpdatedCli } from "./env-path.ts";
 import { grokChannel } from "./grok-channel.ts";
 import { clearVersionCache, cliVersion, killCliTree, resolveCli } from "./procs.ts";
@@ -64,13 +65,14 @@ interface Dependencies {
   /** Keeps new warm children of the engine from starting during the install; running work is never waited on. */
   hold(kind: string): (() => void) | Promise<() => void>;
   install(kind: string, command: string): Promise<void>;
-  /** Notes the launcher in use; the call it returns puts it back when the install left it unusable. */
-  keep?(cli: string): () => boolean;
+  /** Notes the launcher in use, on disk too, to put it back when the install left it unusable. */
+  keep?(cli: string, kind: string): KeptLauncher;
 }
 
 export class ProviderUpdates {
   private releases = new Map<string, { until: number; value: Promise<string | null> }>();
   private running = new Map<string, Promise<ProviderUpdate>>();
+  private installs = new Map<string, number>();
 
   private readonly deps: Dependencies;
   constructor(deps: Dependencies) { this.deps = deps; }
@@ -154,22 +156,46 @@ export class ProviderUpdates {
       if (!before) return { ...failed, installed: null };
       if (!newer(offer.latest, before)) return { ...offer, installed: before, status: "current" };
       const release = await this.deps.hold(kind);
+      let kept: KeptLauncher | undefined;
+      let exited: Promise<void> | undefined;
       try {
         // Leave the existing installation in place. Even on a nonzero exit,
         // report the version that actually answers on PATH.
-        const restore = this.deps.keep?.(cli);
-        const ok = await this.deps.install(kind, command).then(() => true, () => false);
+        kept = this.deps.keep?.(cli, kind);
+        const attempt = (this.installs.get(kind) ?? 0) + 1;
+        this.installs.set(kind, attempt);
+        const ok = await this.deps.install(kind, command).then(() => true, (error: { exited?: Promise<void> }) => {
+          exited = error?.exited;
+          return false;
+        });
         let installed = providerVersion(await this.deps.probe(cli));
-        if (!installed && restore?.()) installed = providerVersion(await this.deps.probe(cli));
+        // A timed-out installer may still be writing: put the launcher back only after it exits.
+        const noted = kept;
+        if (exited && noted) void exited.then(() => this.putBack(cli, noted, () => this.installs.get(kind) === attempt));
+        else if (!installed && kept?.restore()) installed = providerVersion(await this.deps.probe(cli));
         if (ok && installed && newer(offer.latest, installed)) installed = await this.updatedCopy(cli, offer.latest) ?? installed;
         const updated = ok && installed && !newer(offer.latest, installed);
         return { ...offer, installed, status: updated ? "updated" : "failed" };
       } finally {
+        if (!exited) kept?.settle();
         release();
       }
     } catch {
       return failed;
     }
+  }
+
+  /** Settles the launchers updates noted before Wink stopped during them, before any work can use those AIs. */
+  async recover(noted: { cli: string; kept: KeptLauncher }[]) {
+    await Promise.all(noted.map(({ cli, kept }) => this.putBack(cli, kept)));
+  }
+
+  private async putBack(cli: string, kept: KeptLauncher, owns = () => true) {
+    const answers = providerVersion(await this.deps.probe(cli).catch(() => null));
+    // A later Update owns the launcher, and its note, now.
+    if (!owns()) return;
+    if (!answers) kept.restore();
+    kept.settle();
   }
 }
 
@@ -205,6 +231,7 @@ export async function installProvider(kind: string, command: string) {
 }
 
 export function waitForInstaller(child: ChildProcess) {
+  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
   return new Promise<void>((resolve, reject) => {
     let escalation: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
@@ -217,7 +244,7 @@ export function waitForInstaller(child: ChildProcess) {
             else if (child.pid) process.kill(-child.pid, "SIGKILL");
           } catch { /* already gone */ }
         }
-        reject(new Error("Provider installation timed out"));
+        reject(Object.assign(new Error("Provider installation timed out"), { exited }));
       }, 10_000);
     }, 300_000);
     const clearTimers = () => {

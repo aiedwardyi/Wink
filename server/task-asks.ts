@@ -105,7 +105,8 @@ const clip = (text: string, max: number) => {
 };
 
 // a spaced + joins parts that ship apart, "tall state + smooth release", but not inside a key chord (Ctrl + Enter, Cmd/Ctrl + K,
-// ctrl + shift + k, Shift + click, Ctrl + Page Up), between two numbers or letters (15 + 27, A + B), or where it names the sign (the + button, + / -)
+// ctrl + shift + k, Shift + click, Ctrl + Page Up), between two numbers or letters (15 + 27, A + B), two names outside Title Case (C + C++,
+// Workers + People), or where it names the sign (the + button, + / -)
 const JOIN = /\s+\+\s+/g;
 // a short modifier is one in any case; one that is also a word (shift, option, windows) only capitalized outside Title Case, or inside a chord
 const SHORT_MODIFIER = /^(?:ctrl|ctl|cmd|alt|opt|fn|[⌘⌥⇧⌃])$/i;
@@ -135,6 +136,7 @@ const isModifier = (word: string, inChord: boolean, title: boolean) =>
 const isKey = (word: string, loose: boolean, pointer: boolean) => keysOf(word).every((key) =>
   [...key].length === 1 ? loose || !/\p{Ll}/u.test(key) : (pointer && POINTER.test(key)) || (KEY_NAME.test(key) && (loose || capital(key))));
 const isAtom = (word: string) => [...word].length === 1 || NUMBER.test(word);
+const isName = (word: string) => /^[\p{Lu}\p{N}]/u.test(word);
 // past the cap the last part keeps the rest of the words, so none fall outside a close; a single ask names none
 function bundleOf(text: string): string[] {
   const joins = [...text.matchAll(JOIN)];
@@ -158,7 +160,7 @@ function bundleOf(text: string): string[] {
     const chorded = isModifier(left, inChord, title) &&
       (isKey(right, loose, pointer) || (isModifier(right, true, title) && /^\s+\+\s/.test(text.slice(end + after.length, end + after.length + 64))));
     chord = chorded ? { end: end + after.length, loose } : undefined;
-    if (chorded || (isAtom(left) && isAtom(right)) || SIGN_BEFORE.test(left) || SIGN_AFTER.test(right)) continue;
+    if (chorded || (isAtom(left) && isAtom(right)) || (!title && isName(left) && isName(right)) || SIGN_BEFORE.test(left) || SIGN_AFTER.test(right)) continue;
     parts.push(text.slice(from, at).trim());
     from = end;
   }

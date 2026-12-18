@@ -1514,7 +1514,7 @@ describe("RemoteTerminalView", () => {
       await act(async () => click(button(host, "보내기")));
       const note = host.querySelector('[role="status"]')!;
       expect(note.textContent).toBe(translate("ko", "terminal.sendMayHaveRun"));
-      expect(note.textContent).not.toContain("Send may have run");
+      expect(note.textContent).not.toContain(translate("en", "terminal.sendMayHaveRun"));
       expect(note.classList.contains("truncate")).toBe(false);
     } finally {
       await act(async () => root.unmount());

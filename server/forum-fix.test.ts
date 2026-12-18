@@ -1314,6 +1314,7 @@ return build;
       peerTurnSource.set(_threadId, watched.sourceThreadId);
     },
     peerReplies: { start: () => ({ release() {} }) },
+    webhookTurn: () => false,
     finalizeDelegationWatch: () => true,
     failUnwatchedDelegation: () => false,
     commsBus: { store: opts.store, broadcast: () => {} },

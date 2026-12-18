@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createElement } from "react";
+import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -10,6 +10,7 @@ import { ErrorRow } from "./ChatView";
 import { RoomToolChip } from "./GroupView";
 
 const BOT = "Sunflower Research Assistant for the Quarterly Planning Team";
+const escaped = (text: string) => renderToStaticMarkup(createElement(Fragment, null, text));
 const outside = (html: string) => html.replace(/<details[\s\S]*?<\/details>/g, "");
 const details = (html: string) => /<details[^>]*>[\s\S]*?<\/details>/.exec(html)?.[0] ?? "";
 const row = (message: string, onRetry: (() => void) | undefined = () => {}) =>
@@ -115,7 +116,7 @@ describe("calm chat error cards", () => {
 
   it("Agentic Mode pause reads as its plain line, not the error card", () => {
     const html = row("Agentic Mode paused: two tries made no progress");
-    expect(html).toContain(translate("en", "chat.keepGoingPaused"));
+    expect(html).toContain(escaped(translate("en", "chat.keepGoingPaused")));
     expect(html).not.toContain("Retry");
     expect(html).not.toContain("bg-inset");
     expect(html).not.toContain("<details");

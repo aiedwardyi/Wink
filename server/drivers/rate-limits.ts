@@ -85,6 +85,44 @@ export function codexSingleWindow(snapshot: { primary?: unknown; secondary?: unk
     && windows.length === 1 && ["five_hour", "seven_day"].includes(windows[0].id) && windows[0].usedPercent >= 0;
 }
 
+const SAID_LIMIT = /(?:usage limit (?:reached|exceeded)|(?:you(?:['’]ve| have)? (?:hit|reached)|you(?:['’]re| are) (?:at|out of)) your (?:(?:usage|session|weekly) )?limit)/i;
+const MONTHS = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const UNIT_MS = new Map([["d", 86_400_000], ["h", 3_600_000], ["m", 60_000], ["s", 1_000]]);
+
+/** The reset a provider's own sentence names: "Resets in 90h50m44s", "try again in 4 days 3 hours",
+ * "try again at Dec 22nd, 9:00 AM" (the PC's own clock). Never guessed: no such sentence, no time. */
+export function resetFromText(text: string, now = Date.now()): number | null {
+  const span = /\b(?:resets|try again) in ([^\n]*?)(?:\.(?!\d)|\n|$)/i.exec(text)?.[1];
+  if (span) {
+    let total = 0;
+    for (const [, value, unit] of span.matchAll(/(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|ms|m|seconds?|secs?|s)(?![a-z])/gi)) {
+      const lower = unit.toLowerCase();
+      total += lower === "ms" ? 0 : Number(value) * (UNIT_MS.get(lower[0]) ?? 0);
+    }
+    if (total > 0) return now + Math.round(total);
+  }
+  const at = /\btry again at (?:([a-z]{3})[a-z]* (\d{1,2})(?:st|nd|rd|th)?,?\s*(?:(\d{4}),?\s*)?)?(\d{1,2}):(\d{2})\s*([ap])\.?m\b/i.exec(text);
+  if (!at) return null;
+  const [, month, day, year, hour, minute, period] = at;
+  const hours = Number(hour) % 12 + (period.toLowerCase() === "p" ? 12 : 0);
+  const today = new Date(now);
+  if (!month) {
+    const time = new Date(today.getFullYear(), today.getMonth(), today.getDate(), hours, Number(minute)).getTime();
+    return time < now ? time + 86_400_000 : time;
+  }
+  const index = MONTHS.indexOf(month.toLowerCase());
+  if (index < 0) return null;
+  const on = (y: number) => new Date(y, index, Number(day), hours, Number(minute)).getTime();
+  if (year) return on(Number(year));
+  return on(today.getFullYear()) < now - 86_400_000 ? on(today.getFullYear() + 1) : on(today.getFullYear());
+}
+
+/** A plan's own used-up line, as Antigravity words it for an individual plan:
+ * "Individual quota reached. ... Resets in 90h50m44s." */
+export function quotaReached(text: string, now = Date.now()): { resetsAt: number | null } | null {
+  return /\bquota reached\b/i.test(text) ? { resetsAt: resetFromText(text, now) } : null;
+}
+
 export function chatUsageLimit(
   provider: "claude" | "codex",
   failure: unknown,
@@ -107,12 +145,13 @@ export function chatUsageLimit(
   // A per-model cap (Fable, Opus...) leaves the account windows with room, so they cannot corroborate it.
   const modelCap = (provider === "claude" || (typed && /\b(?:gpt-[\w.-]+|astra) limit\b/i.test(message)))
     && /(?:you(?:['’]ve| have)? (?:hit|reached)|you(?:['’]re| are) (?:at|out of)) your (?!(?:usage|session|weekly) )[a-z][\w.-]* limit\b/i.test(message);
-  if (!typed && !modelCap && (provider !== "claude" || !/(?:usage limit (?:reached|exceeded)|(?:you(?:['’]ve| have)? (?:hit|reached)|you(?:['’]re| are) (?:at|out of)) your (?:(?:usage|session|weekly) )?limit)/i.test(message)
-    || (windows.length > 0 && spent.length === 0))) return null;
+  if (!typed && !modelCap && (!SAID_LIMIT.test(message) || (provider === "claude" && windows.length > 0 && spent.length === 0))) return null;
   const resets = [body, error, ...(isRecord(kind) ? [kind] : [])].flatMap((detail) =>
     ["resetsAt", "resets_at", "resetAt", "reset_at"].map((key) => epochMs(detail[key])));
   if (!modelCap) resets.push(...spent.map((w) => w.resetsAt));
   const known = resets.filter((at): at is number => at !== null);
+  const said = known.length ? null : resetFromText(message, now);
+  if (said !== null) known.push(said);
   return { message: message || "Usage limit reached", usageLimit: { resetsAt: known.length ? Math.max(...known) : null, ...(modelCap && { model: true }) } };
 }
 

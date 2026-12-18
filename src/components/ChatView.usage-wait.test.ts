@@ -10,7 +10,6 @@ import { chatUsageLimit } from "../../server/drivers/rate-limits";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { ChatView, ErrorRow } from "./ChatView";
 import { RoomToolChip } from "./GroupView";
-import { usageLimitReset } from "@/lib/usage";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); });
@@ -78,8 +77,7 @@ it.each(["ko", "en"] as const)("keeps the session reset separate from the later 
     expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe(locale === "ko"
       ? `5시간 한도에 도달했어요 · ${time} 초기화` : `You've hit your session limit · resets ${time} ${suffix}`);
     await view.render(undefined);
-    const countdown = usageLimitReset(session)!;
-    expect(view.host.textContent).toContain(translate(locale, countdown.key, countdown.vars));
+    expect(view.host.textContent).toContain(translate(locale, "limitNotice.planBack", { engine: translate(locale, "limitNotice.thisAi"), time }));
   } finally { await view.close(); }
 });
 
@@ -149,9 +147,9 @@ it.each(["en", "ko"] as const)("M1: only a live manual wait asks for Continue in
 it.each(["en", "ko"] as const)("M5: untracked and ACP limits retain their reset and Retry in %s", async (locale) => {
   const retry = vi.fn(); const view = await mount(locale, undefined, retry);
   try {
-    const reset = usageLimitReset(view.reset)!;
-    expect(view.host.textContent).toContain(translate(locale, "chat.usageLimitBody"));
-    expect(view.host.textContent).toContain(translate(locale, reset.key, reset.vars));
+    const time = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(view.reset!);
+    expect(view.host.textContent).toContain(translate(locale, "limitNotice.planBack", { engine: translate(locale, "limitNotice.thisAi"), time }));
+    expect(view.host.textContent).toContain(translate(locale, "limitNotice.switchUntil"));
     expect(view.host.textContent).not.toContain(translate(locale, "chat.usageWaitManual"));
     await act(async () => view.host.querySelector<HTMLButtonElement>("button")!.click());
     expect(retry).toHaveBeenCalledTimes(1);
@@ -161,7 +159,7 @@ it.each(["en", "ko"] as const)("M5: untracked and ACP limits retain their reset 
 it.each([["en", false], ["en", true], ["ko", false], ["ko", true]] as const)("a per-model cap gets its own body in %s (model %s)", async (locale, model) => {
   const view = await mount(locale, undefined, undefined, { model });
   try {
-    const [shown, hidden] = model ? ["chat.usageLimitModelBody", "chat.usageLimitBody"] as const : ["chat.usageLimitBody", "chat.usageLimitModelBody"] as const;
+    const [shown, hidden] = model ? ["chat.usageLimitModelBody", "limitNotice.switchUntil"] as const : ["limitNotice.switchUntil", "chat.usageLimitModelBody"] as const;
     expect(view.host.textContent).toContain(translate(locale, shown));
     expect(view.host.textContent).not.toContain(translate(locale, hidden));
   } finally { await view.close(); }
@@ -341,10 +339,10 @@ it.each(["en", "ko"] as const)("renders a Gemini free-tier daily quota limit wit
   try {
     await act(async () => root.render(createElement(I18nProvider, null,
       createElement(ErrorRow, { botId: "bot", botName: "Nova", message: raw, usageLimit: { resetsAt }, driverKind: "antigravityAgent" }))));
-    const reset = usageLimitReset(resetsAt)!;
+    const time = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(resetsAt);
     expect(host.textContent).toContain(translate(locale, "chat.usageLimit"));
-    expect(host.textContent).toContain(translate(locale, "chat.usageLimitBody"));
-    expect(host.textContent).toContain(translate(locale, reset.key, reset.vars));
+    expect(host.textContent).toContain(translate(locale, "limitNotice.planBack", { engine: "Gemini", time }));
+    expect(host.textContent).toContain(translate(locale, "limitNotice.switchUntil"));
     expect(host.textContent).not.toContain(translate(locale, "errors.unfinished", { bot: "Nova" }));
     expect(localizeServerLine("This model doesn't run on a Gemini API key, so this bot moved to Gemini 4 Hydrogen (Medium)", (key, vars) => translate(locale, key, vars)))
       .toBe(translate(locale, "chat.geminiKeyModelMoved"));

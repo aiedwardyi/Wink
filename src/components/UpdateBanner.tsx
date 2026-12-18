@@ -32,18 +32,10 @@ function friendlyError(t: Translate, message?: string): string {
   return t("settings.updates.error");
 }
 
-export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean }) {
-  const { t } = useI18n();
+/** What the update card shows; `due` is false when it has nothing to show. */
+export function useUpdateCard() {
   const s = useUpdaterState();
   const { updates, hidden } = useAiUpdates();
-  // A click has to go renderer → main → broadcast before the real status
-  // arrives. Latch the pressed button as busy on the same frame so it greys
-  // out immediately; the incoming status clears the latch.
-  const [pending, setPending] = useState<"download" | "install" | "check" | null>(null);
-  const status = s?.status;
-  useEffect(() => setPending(null), [status]);
-
-  if (suppressed) return null;
   // Later is per status+version, so the popup returns for the next update
   // (and when an available one finishes downloading)
   const quiet = s?.background && (s.status === "available" || s.status === "downloading");
@@ -55,6 +47,21 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
   const failed = shown.filter((each) => each.phase === "failed");
   // With Wink's update waiting, an AI's result shows only when it failed, and only once every AI update has ended.
   const finished = winkRow ? failed : [...failed, ...shown.filter((each) => each.phase === "done")];
+  const due = wink !== null || waiting.length + updating.length + finished.length > 0;
+  return { s, wink, winkRow, waiting, updating, finished, due };
+}
+
+export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean }) {
+  const { t } = useI18n();
+  const { s, wink, winkRow, waiting, updating, finished } = useUpdateCard();
+  // A click has to go renderer → main → broadcast before the real status
+  // arrives. Latch the pressed button as busy on the same frame so it greys
+  // out immediately; the incoming status clears the latch.
+  const [pending, setPending] = useState<"download" | "install" | "check" | null>(null);
+  const status = s?.status;
+  useEffect(() => setPending(null), [status]);
+
+  if (suppressed) return null;
   // Wink's download or restart owns the card; otherwise AI updates come before Wink's error or lone row.
   if (wink?.status !== "downloading" && wink?.status !== "installing") {
     if (waiting.length + (winkRow ? 1 : 0) > 1) {

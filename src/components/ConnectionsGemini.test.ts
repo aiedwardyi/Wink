@@ -75,9 +75,9 @@ it("keeps the failed result when a check started before the update finishes late
   await connections({ ...MODES.plan, version: "1.5.2" }, undefined);
   request.mockResolvedValueOnce({ update: { ...offer, status: "failed" } });
   await act(async () => host.querySelector<HTMLButtonElement>("[data-engine-head] button[aria-label^='Update ']")!.click());
-  expect(host.textContent).toContain("Update failed");
+  expect(host.textContent).toContain("The update didn't finish.");
   await act(async () => finish());
-  expect(host.textContent).toContain("Update failed");
+  expect(host.textContent).toContain("The update didn't finish.");
 });
 
 it("keeps a verified label only for an exact version match", async () => {
@@ -106,7 +106,7 @@ it("offers a desktop update only for a newer CLI and replaces it with the verifi
   refreshInstances.mockClear();
   request.mockResolvedValueOnce({ update: { ...offer, status: "failed" } });
   await act(async () => button()!.click());
-  expect(host.textContent).toContain("Update failed");
+  expect(host.textContent).toContain("The update didn't finish.");
   expect(host.textContent).not.toContain("In use");
   refreshInstances.mockClear();
   request.mockResolvedValueOnce({ update: { ...offer, status: "updated", installed: offer.latest } });

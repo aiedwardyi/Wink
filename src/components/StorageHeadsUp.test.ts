@@ -3,9 +3,10 @@ import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { checkAiUpdate, resetAiUpdates } from "@/lib/ai-updates";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import type { UpdaterState } from "@/lib/updater";
-import { StoreProvider, useStore } from "@/state/store";
+import { StoreProvider, useStore, type InstanceInfo } from "@/state/store";
 
 import { StorageHeadsUp } from "./StorageHeadsUp";
 
@@ -73,6 +74,10 @@ const cleanedKept: StubReport = {
   },
 };
 
+// SAFETY: the update check and card read only these fields.
+const claude = { instanceId: "claudeAgent-main", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available", version: "2.1.200" } } as InstanceInfo;
+const aiOffer = { status: "available", installed: "2.1.200", latest: "2.1.204" };
+
 class FakeEventSource {
   onmessage = null;
   close() {}
@@ -86,14 +91,19 @@ let onStorageClean: () => Promise<Response> | Response = () => Response.json(cle
 const fetchCalls: { url: string; method: string }[] = [];
 
 function stubDesktop(withUpdater = true) {
+  // Every useUpdaterState subscribes on its own, so a push reaches each one.
+  const listeners = new Set<(state: UpdaterState) => void>();
+  pushUpdater = (state) => {
+    for (const listener of listeners) listener(state);
+  };
   const updater = {
     check: vi.fn(async () => {}),
     download: vi.fn(async () => {}),
     install: vi.fn(async () => {}),
     onState: (cb: (state: UpdaterState) => void) => {
-      pushUpdater = cb;
+      listeners.add(cb);
       cb(winkState);
-      return () => {};
+      return () => void listeners.delete(cb);
     },
   };
   Object.defineProperty(window, "ogb", {
@@ -136,6 +146,7 @@ beforeEach(() => {
   onStorageGet = () => Response.json(okReport);
   onStorageClean = () => Response.json(cleanedEmpty);
   fetchCalls.length = 0;
+  resetAiUpdates();
   localStorage.clear();
   persistPreference("en");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -152,6 +163,7 @@ beforeEach(() => {
     fetchCalls.push({ url, method });
     if (url === "/api/storage" && method === "GET") return onStorageGet();
     if (url === "/api/storage/clean" && method === "POST") return onStorageClean();
+    if (url === "/api/instances/claudeAgent-main/update") return Response.json({ update: method === "POST" ? { ...aiOffer, status: "failed" } : aiOffer });
     return Response.json({ error: `no route ${url}` }, { status: 404 });
   });
   host = document.body.appendChild(document.createElement("div"));
@@ -267,17 +279,19 @@ it("stays quiet on phones and non-desktop browsers", async () => {
   expect(storageCalls()).toEqual([]);
 });
 
-it("shows one card at a time with an update card: storage first, then update after closing", async () => {
+const updateCard = () => host.querySelector("[data-ai-update], img[data-update-logo]");
+const laterOnUpdateCard = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Later" && !b.closest("[data-storage-card]"))!;
+
+it("shows one card at a time with an update card: update first, then storage after Later", async () => {
   winkState = { status: "available", version: "1.0.347" };
   onStorageGet = () => Response.json(bigReport);
   await mount();
-  expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Old bot work is using 42 GB");
-  expect(host.textContent).not.toContain("1.0.347");
-
-  const later = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Later")!;
-  await act(async () => later.click());
   expect(host.querySelector("[data-storage-card]")).toBeNull();
   expect(host.textContent).toContain("1.0.347");
+
+  await act(async () => laterOnUpdateCard().click());
+  expect(host.textContent).not.toContain("1.0.347");
+  expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Old bot work is using 42 GB");
 });
 
 it("does not replace an active Wink download or restart card", async () => {
@@ -288,7 +302,87 @@ it("does not replace an active Wink download or restart card", async () => {
   expect(host.textContent).toContain("40%");
 
   await act(async () => pushUpdater({ status: "downloaded", version: "1.0.347" }));
-  expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Old bot work is using 42 GB");
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(host.textContent).toContain("1.0.347");
+});
+
+for (const [kind, report] of [["big", bigReport], ["full", fullReport]] as const) {
+  for (const background of [false, true]) {
+    it(`a downloaded Wink update waiting for Restart shows before the ${kind} storage card${background ? " (downloaded in the background)" : ""}`, async () => {
+      winkState = { status: "downloaded", version: "1.0.347", background };
+      onStorageGet = () => Response.json(report);
+      await mount();
+      expect(host.querySelector("[data-storage-card]")).toBeNull();
+      expect(updateCard()).not.toBeNull();
+      expect(host.textContent).toContain("1.0.347");
+
+      await act(async () => laterOnUpdateCard().click());
+      expect(updateCard()).toBeNull();
+      expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe(kind);
+    });
+  }
+}
+
+it("an AI update offer shows before the storage card; the storage card follows its Later", async () => {
+  await checkAiUpdate(claude);
+  onStorageGet = () => Response.json(fullReport);
+  await mount();
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(host.querySelector("[data-ai-update]")?.getAttribute("data-ai-update")).toBe("available");
+
+  await act(async () => laterOnUpdateCard().click());
+  expect(updateCard()).toBeNull();
+  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("full");
+});
+
+it("an AI update that didn't finish keeps the spot until its Later, then the storage card shows", async () => {
+  await checkAiUpdate(claude);
+  onStorageGet = () => Response.json(bigReport);
+  await mount();
+  const update = [...host.querySelectorAll<HTMLButtonElement>("[data-ai-update] button")].find((b) => b.textContent?.trim() === "Update")!;
+  await act(async () => update.click());
+  await act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
+  expect(host.querySelector("[data-ai-update]")?.getAttribute("data-ai-update")).toBe("failed");
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+
+  await act(async () => laterOnUpdateCard().click());
+  expect(updateCard()).toBeNull();
+  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("big");
+});
+
+it("an update error shows before the storage card, and the storage card shows once nothing is left to show", async () => {
+  winkState = { status: "error", message: "net::ERR_INTERNET_DISCONNECTED" };
+  onStorageGet = () => Response.json(bigReport);
+  await mount();
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(updateCard()).not.toBeNull();
+
+  await act(async () => pushUpdater({ status: "checking" }));
+  expect(updateCard()).toBeNull();
+  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("big");
+});
+
+it("a cleanup already started keeps its card when an update arrives; the update card shows after it", async () => {
+  onStorageGet = () => Response.json(bigReport);
+  await mount();
+  const cleanButton = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!;
+  await act(async () => cleanButton.click());
+  await act(async () => pushUpdater({ status: "downloaded", version: "1.0.347" }));
+  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("done");
+  expect(updateCard()).toBeNull();
+
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-storage-card] button[title="Close"]')!.click());
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(host.textContent).toContain("1.0.347");
+});
+
+it("phones show neither card", async () => {
+  phone = true;
+  Reflect.deleteProperty(window, "ogb");
+  onStorageGet = () => Response.json(bigReport);
+  await mount();
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(updateCard()).toBeNull();
 });
 
 it("Clean up shows the progress bar with no buttons or X, then Freed with X", async () => {

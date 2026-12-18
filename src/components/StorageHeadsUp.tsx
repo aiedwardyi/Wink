@@ -14,12 +14,11 @@ import {
   wholeGb,
 } from "@/lib/storage-headsup";
 import { storageReportSchema, type StorageReport } from "@/lib/storage-report";
-import { useUpdaterState } from "@/lib/updater";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { api, useOptionalStoreDispatch, useStore } from "@/state/store";
 
 import { BotAvatar } from "./Avatar";
-import { UPDATE_CARD, UpdateBanner } from "./UpdateBanner";
+import { UPDATE_CARD, UpdateBanner, useUpdateCard } from "./UpdateBanner";
 
 const POLL_MS = 1_500;
 const RECHECK_MS = 30 * 60_000;
@@ -59,11 +58,11 @@ function BiggestBots({ bots }: { bots: StorageReport["bots"] }) {
   );
 }
 
-/** Desktop-only storage heads-up card; holds UpdateBanner's spot until closed. */
+/** Desktop-only storage heads-up card; waits while UpdateBanner has a card to show, then holds its spot until closed. */
 export function StorageHeadsUp() {
   const { t } = useI18n();
   const dispatch = useOptionalStoreDispatch();
-  const updater = useUpdaterState();
+  const { s: updater, due: updateDue } = useUpdateCard();
   const phone = useIsPhone();
   const desktop = Boolean(window.ogb);
   const [report, setReport] = useState<StorageReport | null>(null);
@@ -136,7 +135,7 @@ export function StorageHeadsUp() {
     ? storageWarning(report)
     : null;
   const active = desktop && !phone && !dismissed && (cleaning || result !== null);
-  const showing = active || (!updaterBusy && warning !== null);
+  const showing = active || (!updaterBusy && !updateDue && warning !== null);
 
   const kept = result ? keptFolderCount(result) : 0;
   const state = cleaning

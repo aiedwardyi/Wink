@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { applyLocale } from "@/lib/i18n";
+import { applyLocale, translate } from "@/lib/i18n";
 import type { Message } from "@/state/store";
 
 import { ConnectorCard } from "./ConnectorCard";
@@ -29,8 +29,8 @@ it("says a blocked connection page in Korean", async () => {
   await act(async () => root.render(createElement(ConnectorCard, { botId: "b1", threadId: "t1", message })));
   const connect = [...host.querySelectorAll("button")].find((button) => button.textContent?.includes("안전하게 연결"));
   await act(async () => connect!.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-  await vi.waitFor(() => expect(host.textContent).toContain("브라우저가 연결 페이지를 막았어요"));
-  expect(host.textContent).not.toContain("Your browser blocked");
+  await vi.waitFor(() => expect(host.textContent).toContain("브라우저가 로그인 창을 막았어요"));
+  expect(host.textContent).not.toContain(translate("en", "connector.popupBlocked"));
   await act(async () => root.unmount());
   host.remove();
 });

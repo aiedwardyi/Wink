@@ -57,9 +57,9 @@ const index = source("./index.ts");
 const verdict = find(index, (node) => ts.isVariableDeclaration(node) && node.name.getText(index) === "verdict"
   && !!node.initializer && node.initializer.getText(index).includes("autoVerdict(asker")) as ts.VariableDeclaration;
 
-function decide(event: Record<string, unknown>, unattended = true, bot: AutoApprover = { autoApprove: true }) {
+function decide(event: Record<string, unknown>, unattended = true, bot: AutoApprover = { autoApprove: true }, webhook = false) {
   const scope = {
-    permission: true, asker: bot, event, readOnly: false, cardless: false, unattended, autoVerdict,
+    permission: true, asker: bot, event, readOnly: false, cardless: false, unattended, webhook, autoVerdict,
     turnCwdByThread: new Map([["thread", project]]),
   };
   return new Function(...Object.keys(scope), js(`return (${verdict.initializer!.getText(index)});`))(...Object.values(scope)) as ReturnType<typeof autoVerdict>;
@@ -110,6 +110,35 @@ describe("approval input", () => {
       expect(decide(opened(driver, { command: "echo safe", script: "git reset --hard" }, "Bash", true), false)).toMatchObject({ source: "auto-mode" });
     });
   }
+});
+
+describe("webhook run input", () => {
+  const hook = (event: Parameters<typeof decide>[0]) => decide(event, true, undefined, true);
+
+  for (const driver of ["claude", "codex", "acp/core", "msp/runtime"]) {
+    it(`${driver} skips a delete outside the project folder past the card summary`, () => {
+      expect(hook(opened(driver, { command: `echo ${"a".repeat(205)}; rm -rf "${outside}"` }))).toMatchObject({ approve: null, source: "unattended-deny" });
+      expect(hook(opened(driver, { command: `Remove-Item -Recurse "${outside}"` }))).toMatchObject({ approve: null, source: "unattended-deny" });
+    });
+
+    it(`${driver} skips oversized input`, () => {
+      expect(hook(opened(driver, { command: `echo ${"a".repeat(65_536)}` }))).toMatchObject({ approve: null, source: "unattended-deny", rule: "too-large" });
+    });
+
+    it(`${driver} approves a delete inside the project folder`, () => {
+      expect(hook(opened(driver, { command: `rm "${join(project, "keep.txt")}"` }))).toMatchObject({ source: "auto-mode" });
+    });
+  }
+
+  it("skips missing or unreadable input", () => {
+    const event = { tool: "Bash", summary: "echo safe", requestId: "request", threadId: "thread" };
+    expect(hook(event)).toMatchObject({ approve: null, source: "unattended-deny", rule: "unreadable" });
+    expect(hook({ ...event, actionRefused: "unreadable" })).toMatchObject({ approve: null, source: "unattended-deny", rule: "unreadable" });
+  });
+
+  it("skips a delete through an in-project junction that leads outside", () => {
+    expect(hook(opened("claude", { command: `rm "${join(project, "shared", "keep.txt")}"` }))).toMatchObject({ approve: null, source: "unattended-deny" });
+  });
 });
 
 describe("unattended Auto delete paths", () => {

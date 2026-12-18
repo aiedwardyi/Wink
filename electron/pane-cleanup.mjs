@@ -14,6 +14,7 @@ const NICK_RE = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
 const KEEP_RE = /^(?:rel-|nm-)|^(?:relay-deploy|release-gate)$/i;
 const BACKUP_RE = /^\.pane-cleanup-/i;
 const BACKUP_NAME_RE = /^\.pane-cleanup-[a-z0-9]{6}(-discard)?$/i;
+const PROBE_RE = /^\.pane-cleanup-probe-[0-9a-f]{12}-(.+)$/;
 const MODULES = "node_modules";
 const MARK = ".wink-scratch";
 const RECHECK = new Set(["dirty", "unpushed", "ignored", "remove error"]);
@@ -242,7 +243,8 @@ async function restoreLinks(target, unlinked, expectedId = null) {
   const real = await directory(target);
   if (!real) return;
   if (expectedId !== null && await identity(target) !== expectedId) return;
-  for (const { file, relative, dest, dir } of unlinked) {
+  for (const { relative, dest, dir } of unlinked) {
+    const file = path.join(target, relative);
     if (!await absent(file)) continue;
     const parent = path.dirname(file);
     const relParent = path.dirname(relative);
@@ -256,16 +258,17 @@ async function restoreLinks(target, unlinked, expectedId = null) {
 }
 
 // Windows refuses a folder rename while any process has a working folder or open file inside.
+// The probe name ends in the copy's own name so a later pass can put back a copy a stop leaves under it.
 async function probeMovable(target) {
-  const probe = path.join(path.dirname(target), `.pane-cleanup-probe-${crypto.randomBytes(6).toString("hex")}`);
+  const probe = path.join(path.dirname(target), `.pane-cleanup-probe-${crypto.randomBytes(6).toString("hex")}-${path.basename(target)}`);
   try {
     await fsp.rename(target, probe);
   } catch (error) {
-    if (["EBUSY", "EPERM", "EACCES"].includes(error.code)) return false;
+    if (["EBUSY", "EPERM", "EACCES"].includes(error.code)) return {};
     throw error;
   }
-  await fsp.rename(probe, target);
-  return true;
+  try { await fsp.rename(probe, target); } catch (error) { return { probe, code: error.code }; }
+  return null;
 }
 
 // Every stat of the tree at once, settled so none rejects unheard; one at a time, hundreds of kept folders took minutes.
@@ -1077,9 +1080,9 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }
     const base = await norm(target);
     if (!contains(root.name, base) || base === root.name || !await directory(target)) return;
-    const hold = (reason) => {
+    const hold = (reason, detail = {}) => {
       retained.set(base, "");
-      return kept(entry, target, reason, {}, "hold");
+      return kept(entry, target, reason, detail, "hold");
     };
     const keep = (reason, detail) => {
       retained.set(base, reason);
@@ -1180,7 +1183,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (await isPinned(false)) return keep("pinned");
     const linked = await linkedInto(target, context);
     if (linked) return keep(linked.reason, linked);
-    if (process.platform === "win32" && !await probeMovable(target)) return hold("busy");
+    const probe = process.platform === "win32" && await probeMovable(target);
+    if (probe) return hold("busy", probe);
     const tracked = new Set(listed.map((file) => canonical(path.join(base, file))));
     const targetId = await identity(target);
     const unlinked = [];
@@ -1223,14 +1227,19 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
             held = { reason: "unpushed" };
             return false;
           }
-          if (process.platform === "win32" && !await probeMovable(target)) {
-            held = { reason: "busy", hold: true };
+          const probe = process.platform === "win32" && await probeMovable(target);
+          if (probe) {
+            if (probe.probe) {
+              await restoreLinks(probe.probe, unlinked, targetId).catch(warn);
+              unlinked.length = 0;
+            }
+            held = { reason: "busy", hold: probe };
             return false;
           }
           try { await moveSkipped(); } catch (error) {
             if (process.platform === "win32" && ["EBUSY", "EPERM", "EACCES"].includes(error.code)) {
               await restoreMoved();
-              held = { reason: "busy", hold: true };
+              held = { reason: "busy", hold: {} };
               return false;
             }
             throw error;
@@ -1240,7 +1249,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         if (removed === false || !await absent(target)) {
           release();
           save();
-          if (held) await (held.hold ? hold(held.reason) : keep(held.reason, held));
+          if (held) await (held.hold ? hold(held.reason, held.hold) : keep(held.reason, held));
           return;
         }
       } catch (error) {
@@ -1271,6 +1280,30 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     return null;
   };
   const unreadableLoose = new Set();
+  const stranded = new Set();
+  const restoreProbes = async () => {
+    for (const root of worktreeRoots) {
+      let names = [];
+      try { names = await fsp.readdir(root, { withFileTypes: true }); } catch (error) { if (!["ENOENT", "ENOTDIR"].includes(error.code)) throw error; }
+      for (const item of names) {
+        const own = PROBE_RE.exec(item.name)?.[1];
+        if (!own || !item.isDirectory()) continue;
+        const probe = path.join(root, item.name);
+        const target = path.join(root, own);
+        let reason = await absent(target) ? null : "name taken";
+        if (!reason) {
+          try { await fsp.rename(probe, target); } catch { reason = "busy"; }
+        }
+        if (!reason) {
+          stranded.delete(probe);
+          await record("restored", target, { probe });
+        } else if (!stranded.has(probe)) {
+          stranded.add(probe);
+          await record("hold", probe, { reason, target });
+        }
+      }
+    }
+  };
   const cleanLoose = async (target, root, context, measure) => {
     const reason = await looseReason(target);
     if (!reason) return { reason: "unsure", stable: true };
@@ -1513,6 +1546,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   // Settings' Clean up: every closed row through the sweep's own checks now, with no slice budget.
   const clean = () => cleaning ??= enqueue(() => fresh(async (context) => {
     const { norm } = context;
+    await restoreProbes().catch(warn);
     retry();
     const loose = (await discover(context, true).catch(warn))?.loose ?? new Map();
     const retained = new Map();
@@ -1572,6 +1606,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const cpu = process.threadCpuUsage();
     const begun = performance.now();
     const overBudget = () => context.stats.dirs - context.built.dirs > budget.dirs || performance.now() - begun - context.built.ms > budget.ms;
+    await restoreProbes().catch(warn);
     if (!cursor && !looseCursor) retry();
     if (!looseCursor) {
       const retained = new Map();

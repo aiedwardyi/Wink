@@ -74,7 +74,7 @@ const en = {
   "install.theEngine": "the engine",
   "install.gitFailed": "Git wasn't installed. Chat works fine without it; it's only needed for coding projects. Press G to try again.",
   "install.pathAdded": "Done: Wink added {folder} to your PATH.",
-  "install.nodeFailed": "A helper Wink needs (Node.js) didn't install. You can get it from nodejs.org, then try again in Wink.",
+  "install.nodeFailed": "A helper Wink needs (Node.js) didn't install. You can get it from https://nodejs.org, then try again in Wink.",
   "install.failed": "Installing didn't finish. You can try again in Wink. The text above shows what happened.",
 };
 
@@ -144,7 +144,7 @@ const ko = {
   "install.theEngine": "엔진",
   "install.gitFailed": "Git은 설치하지 않았어요. 채팅은 Git 없이도 잘 돼요. 코딩 프로젝트에만 필요해요. 다시 하려면 G를 누르세요.",
   "install.pathAdded": "완료: Wink가 {folder} 폴더를 PATH에 추가했어요.",
-  "install.nodeFailed": "Wink에 필요한 도우미(Node.js)가 설치되지 않았어요. nodejs.org에서 받은 뒤 Wink에서 다시 해 보세요.",
+  "install.nodeFailed": "Wink에 필요한 도우미(Node.js)가 설치되지 않았어요. https://nodejs.org 에서 받은 뒤 Wink에서 다시 해 보세요.",
   "install.failed": "설치가 끝나지 않았어요. Wink에서 다시 해 볼 수 있어요. 무슨 일이 있었는지는 위 내용에 있어요.",
 };
 

@@ -28,7 +28,7 @@ const ROWS: [string, string, string, string, string][] = [
   ["Claude closed early", "claude exited 1 before result: Error: stream closed", "chatNotice.closedEarly", "Claude closed before it finished. You can send it again.", "Claude가 끝내기 전에 닫혔어요. 다시 보내 볼 수 있어요."],
   ["Codex signed out", "Codex is not signed in.", "chatNotice.signedOut", "Codex is signed out on this PC. Sign in to keep going.", "이 PC에서 Codex 로그인이 풀렸어요. 로그인하면 이어서 할 수 있어요."],
   ["Codex needs ChatGPT Plus", "To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.", "chatNotice.codexPlus", "Codex needs a ChatGPT Plus plan or higher. You can upgrade on ChatGPT's site, or pick another AI.", "Codex를 쓰려면 ChatGPT Plus 이상 플랜이 필요해요. ChatGPT 사이트에서 업그레이드하거나 다른 AI를 골라 보세요."],
-  ["Agentic Mode pause", "Agentic Mode paused: two tries made no progress", "chat.keepGoingPaused", "Agentic Mode paused: two tries made no progress", "에이전트 모드 일시 중지됨: 두 번 시도에 진전 없음"],
+  ["Agentic Mode pause", "Agentic Mode paused: two tries made no progress", "chat.keepGoingPaused", en("chat.keepGoingPaused"), ko("chat.keepGoingPaused")],
 ];
 
 describe("each chat error reason says what happened", () => {

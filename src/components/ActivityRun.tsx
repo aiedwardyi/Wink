@@ -6,11 +6,12 @@
 import { Fragment, memo, useEffect, useState } from "react";
 import { Bot, ChevronDown, Check, FileText, Globe, Loader2, Pencil, Search, SquareTerminal, Wrench, X } from "lucide-react";
 import type { Message } from "@/state/store";
-import { classifyServerNotice, describeRun, isCommsNotice, describeSearch, localizeServerLine, sameNotices, type LinkedApproval } from "@/lib/activity-runs";
+import { classifyServerNotice, describeRun, isCommsNotice, describeSearch, localizeServerLine, sameNotices, serverLineRaw, type LinkedApproval } from "@/lib/activity-runs";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { APPROVAL_WORD, TERM_STEP_WORD, termBlock, termHeaderArgs, termResultLine, termStepAria, termStepState, termUpdatedLine, termVerb } from "@/lib/terminal-skin";
 import "./ActivityRun.css";
+import { ErrorDetails } from "./ErrorDetails";
 import { Fold } from "./Fold";
 
 function StepStatus({ ok }: { ok: boolean | undefined }) {
@@ -63,23 +64,32 @@ export const ActivityStep = memo(function ActivityStep({ message, notices }: { m
   }, [running]);
   if (!tool) return null;
   if (terminal && comms) return <TermNotice text={localizeServerLine(tool.name, t)} failed={false} comms />;
+  const names = { bot: message.from?.name, peer: message.comm?.withName ?? message.from?.name };
   const notice = classifyServerNotice(tool.name);
   if (terminal && notice) {
     if (notice.kind === "approval" && notice.label !== "review" && tool.ok !== false) return null;
-    const text = notice.kind === "approval" ? t(APPROVAL_WORD[notice.label]) : tool.name;
+    const text = notice.kind === "approval" ? t(APPROVAL_WORD[notice.label]) : localizeServerLine(tool.name, t, names);
     return <TermNotice text={text} failed={tool.ok === false} />;
   }
   const Icon = stepIcon(tool.name);
   const elapsed = running ? Math.max(0, now - new Date(message.at).getTime()) : tool.durationMs;
-  const shown = localizeServerLine(tool.name, t);
+  const shown = localizeServerLine(tool.name, t, names);
   if (terminal) return <TermStep name={shown} rawVerb={tool.verb} summary={tool.summary} ok={tool.ok} elapsed={elapsed} detail={tool.detail} notices={notices} />;
-  return (
+  const raw = serverLineRaw(tool.name);
+  const row = (
     <div title={approvalHover(notices, t)} className="flex max-w-[min(42rem,100%)] items-center gap-2 px-3 py-0.5 text-[13px] text-ink-secondary">
       <Icon size={13} className="shrink-0" />
-      <span className="shrink-0 text-ink">{shown}</span>
+      <span className={raw ? "min-w-0 text-ink" : "shrink-0 text-ink"}>{shown}</span>
       {tool.summary && <span className="min-w-0 truncate font-mono text-[12px]">{tool.summary}</span>}
       <StepStatus ok={tool.ok} />
       <span className="ml-auto shrink-0 pl-3 text-[12px] tabular-nums">{elapsed === undefined ? "" : formatDuration(elapsed)}</span>
+    </div>
+  );
+  if (!raw) return row;
+  return (
+    <div className="flex max-w-[min(42rem,100%)] flex-col">
+      {row}
+      <div className="pl-[34px] pr-3"><ErrorDetails raw={raw} /></div>
     </div>
   );
 }, (a, b) => a.message === b.message && sameNotices(a.notices, b.notices));

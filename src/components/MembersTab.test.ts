@@ -375,6 +375,10 @@ describe("Acceptance 1: One Members tab in place of People and Workers across al
   });
 });
 
+const workerSummary = (...states: ("failed" | "blocked" | "done")[]) => translate("en", "workers.stateSummary", {
+  summary: states.map((state) => translate("en", "workers.stateCount", { count: 1, state: translate("en", `workers.${state}`) })).join(", "),
+});
+
 describe("Acceptance 2: Group workers as compact sub-rows under their bot, strays, open ended runs kept, openers land on Members", () => {
   it("shows running/queued helpers under their bot with state and PC, hides finished ones, and opens Members from the pane button and Alt+W", async () => {
     const now = Date.now();
@@ -548,7 +552,7 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
 
     const list = await found(() => $("[data-people-list]"));
     const headerBtn = hostEl.querySelector<HTMLButtonElement>(":scope > div > [data-show-pane-button]")!;
-    expect(headerBtn.getAttribute("aria-label")).toBe("1 Failed, 1 Blocked. Show workers");
+    expect(headerBtn.getAttribute("aria-label")).toBe(workerSummary("failed", "blocked"));
     expect(headerBtn.querySelector("[data-worker-badge]")).toBeNull();
 
     const buildRow = list.querySelector<HTMLElement>('[data-member-worker="11111111-1"]')!;
@@ -558,14 +562,14 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     expect(buildRow.previousElementSibling?.getAttribute("data-room-bot")).toBe("scout");
     expect(deployRow.previousElementSibling).toBe(buildRow);
     expect(buildRow.textContent).toContain("BUILD");
-    expect(buildRow.querySelector('[data-worker-state="failed"]')?.textContent).toBe("Failed");
+    expect(buildRow.querySelector('[data-worker-state="failed"]')?.textContent).toBe(translate("en", "workers.failed"));
     expect(deployRow.textContent).toContain("DEPLOY");
-    expect(deployRow.querySelector('[data-worker-state="blocked"]')?.textContent).toBe("Blocked");
+    expect(deployRow.querySelector('[data-worker-state="blocked"]')?.textContent).toBe(translate("en", "workers.blocked"));
 
     // Closing DEPLOY's terminal removes DEPLOY and leaves BUILD counted and shown.
     await act(async () => root!.render(createElement(Harness, { livePanes: new Set(["11111111-1"]) })));
     expect(list.querySelector('[data-member-worker="22222222-1"]')).toBeNull();
-    expect(list.querySelector('[data-member-worker="11111111-1"] [data-worker-state="failed"]')?.textContent).toBe("Failed");
+    expect(list.querySelector('[data-member-worker="11111111-1"] [data-worker-state="failed"]')?.textContent).toBe(translate("en", "workers.failed"));
     expect(headerBtn.getAttribute("aria-label")).toBe("0 working, 0 waiting, 1 failed, 0 done. Show workers");
 
     // Closing BUILD's terminal removes the last row and returns the header button to its plain label.
@@ -602,13 +606,13 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     });
 
     const headerBtn = await found(() => $<HTMLButtonElement>("main [data-show-pane-button]"));
-    expect(headerBtn.getAttribute("aria-label")).toBe("1 Failed, 1 Blocked, 1 Done. Show workers");
+    expect(headerBtn.getAttribute("aria-label")).toBe(workerSummary("failed", "blocked", "done"));
 
     await click(headerBtn);
     const list = await found(() => $("[data-people-list]"));
     expect($("[data-pane-people] > [role=tab]")?.getAttribute("aria-selected")).toBe("true");
-    expect(list.querySelector('[data-member-worker="11111111-1"] [data-worker-state="failed"]')?.textContent).toBe("Failed");
-    expect(list.querySelector('[data-member-worker="22222222-1"] [data-worker-state="blocked"]')?.textContent).toBe("Blocked");
+    expect(list.querySelector('[data-member-worker="11111111-1"] [data-worker-state="failed"]')?.textContent).toBe(translate("en", "workers.failed"));
+    expect(list.querySelector('[data-member-worker="22222222-1"] [data-worker-state="blocked"]')?.textContent).toBe(translate("en", "workers.blocked"));
     expect(list.querySelector('[data-member-worker="33333333-1"] [data-worker-state="done"]')?.textContent).toBe("Done");
 
     await act(async () => {

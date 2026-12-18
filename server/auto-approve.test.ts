@@ -2,12 +2,12 @@
 // WITHOUT a human looking, so they get pinned down hard: what auto mode
 // waves through, what it refuses to wave through, and the fact that a
 // question is never answered by the machine.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive } from "./auto-approve.ts";
+import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive, WEBHOOK_DENY_NOTE } from "./auto-approve.ts";
 import { redactSecretsInText } from "./redact.ts";
 
 describe("looksDestructive", () => {
@@ -369,6 +369,67 @@ describe("unattended turns", () => {
     expect(autoDecision(bot, "Bash", "git status")).toBeTruthy();
     expect(autoDecision(bot, "Bash", "git status", { unattended: false })).toBeTruthy();
     expect(autoDecision(askBot, "Bash", "git log")).toBeTruthy();
+  });
+});
+
+describe("webhook runs", () => {
+  const bot = { autoApprove: true };
+  const base = realpathSync.native(mkdtempSync(join(process.env.ORBIT_SCRATCH ?? tmpdir(), "webhook-")));
+  const workspace = join(base, "project");
+  const outside = join(base, "outside");
+  mkdirSync(join(workspace, "build"), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(workspace, "build", "out.js"), "keep");
+  const hook = { unattended: true, webhook: true, workspace };
+  const outsideDeletes = [
+    ["Bash", `rm -rf "${outside}"`],
+    ["Bash", `npm test && rm -rf "${outside}"`],
+    ["Bash", "rm -rf ../outside"],
+    ["Bash", "cd .. && rm -rf outside"],
+    ["PowerShell", `Remove-Item -Recurse "${outside}"`],
+    ["powershell", `Remove-Item -Recurse -Force -Path "${outside}"`],
+    ["delete", `Delete ${outside}`],
+  ];
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+  it("skips a delete outside the project folder", () => {
+    for (const [tool, summary] of outsideDeletes) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+    }
+  });
+
+  it("skips an action the check could not read whole", () => {
+    expect(autoVerdict(bot, "Bash", "echo big", { ...hook, refused: "too-large" })).toEqual({ approve: null, source: "unattended-deny", rule: "too-large" });
+    expect(autoVerdict(bot, "Bash", "echo safe", { ...hook, refused: "unreadable" })).toEqual({ approve: null, source: "unattended-deny", rule: "unreadable" });
+  });
+
+  it("approves a delete inside the project folder and other work", () => {
+    for (const [tool, summary] of [
+      ["Bash", `rm "${join(workspace, "build", "out.js")}"`],
+      ["Bash", "rm build/out.js"],
+      ["Bash", "cd build && rm out.js"],
+      ["PowerShell", "Remove-Item -Recurse build"],
+      ["Bash", "npm test"],
+      ["Bash", "git reset --hard"],
+      ["Write", JSON.stringify({ file_path: join(outside, "notes.md"), content: "rm -rf /" })],
+    ]) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toEqual({ approve: `auto-approved ${tool}`, source: "auto-mode" });
+    }
+  });
+
+  it("leaves every turn a webhook did not start as it was", () => {
+    for (const [tool, summary] of outsideDeletes) {
+      for (const context of [{ unattended: true, workspace }, { workspace }, { unattended: false, webhook: true, workspace }]) {
+        expect(autoVerdict(bot, tool, summary, context), `${tool} ${summary} ${JSON.stringify(context)}`).toEqual({ approve: `auto-approved ${tool}`, source: "auto-mode" });
+      }
+      expect(autoVerdict({}, tool, summary, hook)).toEqual(autoVerdict({}, tool, summary, { unattended: true, workspace }));
+    }
+    expect(autoVerdict(bot, "Bash", "echo big", { unattended: true, refused: "too-large" })).toMatchObject({ source: "auto-mode" });
+    expect(autoVerdict(bot, "mcp__computer__click", "Click", { ...hook, scope: "local-computer" })).toEqual({ approve: null, source: "away-desktop-deny" });
+  });
+
+  it("tells the bot in one line what is off", () => {
+    expect(WEBHOOK_DENY_NOTE).toBe("Wink: this run was started from outside Wink, so deletes outside the project folder, and steps Wink can't read in full, are off.");
   });
 });
 

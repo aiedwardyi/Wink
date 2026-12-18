@@ -3836,7 +3836,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         ts.forEachChild(node, walk);
       });
       expect(init).toBeDefined();
-      const scope = { ...autoApprove, event, asker: owner, permission: true, readOnly: false, cardless: Boolean((event as { background?: boolean }).background), unattended: false, turnCwdByThread: new Map() };
+      const scope = { ...autoApprove, event, asker: owner, permission: true, readOnly: false, cardless: Boolean((event as { background?: boolean }).background), unattended: false, webhook: false, turnCwdByThread: new Map() };
       return new Function(...Object.keys(scope), js(`return (${init!.getText(index)});`))(...Object.values(scope)) as autoApprove.AutoVerdict | null;
     }
 
