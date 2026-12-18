@@ -8,34 +8,34 @@
     {
       "model": "claude-fable-5",
       "effort": "max",
-      "value": 1621.63,
+      "value": 1622.53,
       "cost_per_task": 7.745990148318164,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-1",
       "effort": "low",
-      "value": 1477.82,
+      "value": 1476.62,
       "cost_per_task": 1.426701374481728,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-1",
       "effort": "medium",
-      "value": 1557.19,
+      "value": 1557.75,
       "cost_per_task": 2.184169881694239,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -46,18 +46,18 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-1",
       "effort": "xhigh",
-      "value": 1743.62,
+      "value": 1742.37,
       "cost_per_task": 7.215166664909917,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -68,40 +68,40 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "low",
-      "value": 1548.33,
+      "value": 1547.92,
       "cost_per_task": 1.2446186008125584,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "medium",
-      "value": 1595.32,
+      "value": 1596.21,
       "cost_per_task": 1.690472630929529,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-fable-5-2",
       "effort": "high",
-      "value": 1719.15,
+      "value": 1718.8,
       "cost_per_task": 4.717777840321845,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -112,7 +112,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -123,51 +123,51 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-opus-5-5",
       "effort": "low",
-      "value": 1241.73,
+      "value": 1240.96,
       "cost_per_task": 0.21375396134987892,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-opus-5-5",
       "effort": "medium",
-      "value": 1592.33,
+      "value": 1592.73,
       "cost_per_task": 0.8564266374284287,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-opus-5-5",
       "effort": "high",
-      "value": 1710.42,
+      "value": 1710.06,
       "cost_per_task": 1.5426848886979925,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-opus-5-5",
       "effort": "xhigh",
-      "value": 1838.59,
+      "value": 1837.41,
       "cost_per_task": 4.211652288983978,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -178,18 +178,18 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-sonnet-5-5",
       "effort": "low",
-      "value": 1185.26,
+      "value": 1185.49,
       "cost_per_task": 0.2086153006259314,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -200,29 +200,29 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-sonnet-5-5",
       "effort": "high",
-      "value": 1552,
+      "value": 1550.89,
       "cost_per_task": 0.6884941985719686,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-sonnet-5-5",
       "effort": "xhigh",
-      "value": 1744.75,
+      "value": 1744.8,
       "cost_per_task": 1.9548290952926792,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -233,40 +233,40 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-haiku-5-5",
       "effort": "low",
-      "value": 1133.02,
+      "value": 1132.82,
       "cost_per_task": 0.011746143603377507,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-haiku-5-5",
       "effort": "medium",
-      "value": 1285.77,
+      "value": 1285.01,
       "cost_per_task": 0.030817019675263162,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "claude-haiku-5-5",
       "effort": "high",
-      "value": 1427.15,
+      "value": 1426.83,
       "cost_per_task": 0.09080260955890312,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -277,7 +277,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -288,7 +288,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -299,18 +299,18 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gemini-4-argon",
       "effort": "medium",
-      "value": 1581.18,
+      "value": 1580.14,
       "cost_per_task": 2.283791870228734,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -321,29 +321,29 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gemini-3.8-flash",
       "effort": "low",
-      "value": 1318.11,
+      "value": 1317.61,
       "cost_per_task": 0.6619432207884909,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gemini-3.8-flash",
       "effort": "medium",
-      "value": 1435.13,
+      "value": 1435.15,
       "cost_per_task": 1.4696748443632917,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -354,18 +354,18 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "muse-spark-1.3",
       "effort": "xhigh",
-      "value": 1633.1,
+      "value": 1631.54,
       "cost_per_task": 1.1578825570538633,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -376,62 +376,62 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-5.6-terra",
       "effort": "low",
-      "value": 1119.78,
+      "value": 1119.68,
       "cost_per_task": 0.10206699980324369,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-5.6-terra",
       "effort": "medium",
-      "value": 1276.04,
+      "value": 1275.86,
       "cost_per_task": 0.2042007288963886,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-5.6-terra",
       "effort": "high",
-      "value": 1391.09,
+      "value": 1391.4,
       "cost_per_task": 0.5324483321425613,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-5.6-terra",
       "effort": "xhigh",
-      "value": 1459.76,
+      "value": 1459.52,
       "cost_per_task": 0.8043250998813686,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-5.6-terra",
       "effort": "max",
-      "value": 1464.34,
+      "value": 1464.19,
       "cost_per_task": 1.2416013690202823,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -442,51 +442,51 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6-astra",
       "effort": "low",
-      "value": 1407.73,
+      "value": 1408.04,
       "cost_per_task": 0.854509247197223,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6-astra",
       "effort": "medium",
-      "value": 1505.41,
+      "value": 1506.52,
       "cost_per_task": 1.8224126078347798,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6-astra",
       "effort": "high",
-      "value": 1541.88,
+      "value": 1540.79,
       "cost_per_task": 2.4321981651397477,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6-astra",
       "effort": "xhigh",
-      "value": 1575.69,
+      "value": 1575.56,
       "cost_per_task": 3.0381411031489387,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -497,7 +497,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -508,7 +508,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -519,18 +519,18 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6-luna",
       "effort": "high",
-      "value": 1353.06,
+      "value": 1352.04,
       "cost_per_task": 0.03190170403500649,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -541,7 +541,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -552,51 +552,51 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.1-sol",
       "effort": "low",
-      "value": 1326.57,
+      "value": 1325.93,
       "cost_per_task": 0.10499175787579802,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.1-sol",
       "effort": "medium",
-      "value": 1467.04,
+      "value": 1465.69,
       "cost_per_task": 0.23116139731597238,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.1-sol",
       "effort": "high",
-      "value": 1525.8,
+      "value": 1524.29,
       "cost_per_task": 0.42773535751108593,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.1-sol",
       "effort": "xhigh",
-      "value": 1568.33,
+      "value": 1567.94,
       "cost_per_task": 0.558465178851431,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -607,40 +607,40 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.6",
       "effort": "low",
-      "value": 1424.17,
+      "value": 1424.25,
       "cost_per_task": 0.31660545690176817,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.6",
       "effort": "medium",
-      "value": 1622.83,
+      "value": 1623.45,
       "cost_per_task": 1.3781331935092045,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "grok-4.6",
       "effort": "high",
-      "value": 1630.48,
+      "value": 1630.83,
       "cost_per_task": 1.8850111412578139,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -651,7 +651,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -662,7 +662,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -673,7 +673,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -684,7 +684,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -695,18 +695,18 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.1-terra",
       "effort": "medium",
       "value": 1327.39,
-      "cost_per_task": 0.1058343301193943,
+      "cost_per_task": 0.10639368728999705,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -717,18 +717,18 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
       "model": "gpt-6.1-terra",
       "effort": "xhigh",
       "value": 1416.57,
-      "cost_per_task": 0.25962585411919814,
+      "cost_per_task": 0.26164659028386733,
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     },
     {
@@ -739,7 +739,7 @@
       "cost_benchmark": "aa-gdpval",
       "cost_source": "https://artificialanalysis.ai/evaluations/gdpval-aa",
       "source_url": "https://artificialanalysis.ai/evaluations/gdpval-aa",
-      "retrieved_at": "2026-12-14T15:43:53.715Z",
+      "retrieved_at": "2026-12-18T17:23:57.942Z",
       "kind": "independent"
     }
   ]

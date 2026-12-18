@@ -180,7 +180,7 @@ it.each(["en", "ko"] as const)("marks a promo account in Usage: %s", async (loca
   Object.assign(accountOf(server.board, "codex"), { codexPromo: true });
   await mount({ locale });
   const row = host.querySelector('[data-account-row="codex"]');
-  expect(row?.textContent).toContain(locale === "en" ? "Unavailable for Codex: API credit promo" : "Codex 사용 불가: API 크레딧 프로모션");
+  expect(row?.textContent).toContain(locale === "en" ? "Codex can't use this key's free credit" : "Codex는 이 키의 무료 크레딧을 쓸 수 없어요");
   expect(row?.querySelector("button[data-use], [data-main-check]")).toBeNull();
 });
 

@@ -7,6 +7,12 @@ import type { JoinedEntry, JoinedView } from "./team-rooms";
 
 export type JoinedRoomDetail = JoinedView & { entries: JoinedEntry[]; hasMore?: boolean; noticeEntry?: JoinedEntry };
 let lastDetail: { roomId: string; detail: JoinedRoomDetail | null } | undefined;
+const detailWatchers = new Set<() => void>();
+const emitDetail = () => { for (const watcher of [...detailWatchers]) watcher(); };
+const watchDetail = (watcher: () => void) => {
+  detailWatchers.add(watcher);
+  return () => void detailWatchers.delete(watcher);
+};
 
 type Listener = (roomId: string | null) => void;
 
@@ -44,7 +50,10 @@ async function loadRooms() {
   try {
     const { status, body } = await read("/api/joined/rooms");
     if (load === loads && status === 200 && Array.isArray(body?.rooms)) {
-      if (lastDetail && !body.rooms.some((room: JoinedView) => room.roomId === lastDetail!.roomId)) lastDetail = undefined;
+      if (lastDetail && !body.rooms.some((room: JoinedView) => room.roomId === lastDetail!.roomId)) {
+        lastDetail = undefined;
+        emitDetail();
+      }
       publish(body.rooms);
     }
   } catch {
@@ -54,13 +63,19 @@ async function loadRooms() {
 
 /** The room a join just returned, ahead of its first frame. */
 export function noteJoinedRoom(room: JoinedView) {
-  if (lastDetail?.roomId === room.roomId && lastDetail.detail === null) lastDetail = undefined;
+  if (lastDetail?.roomId === room.roomId && lastDetail.detail === null) {
+    lastDetail = undefined;
+    emitDetail();
+  }
   publish([...rooms.filter((each) => each.roomId !== room.roomId), room]);
 }
 
 export function forgetJoinedRoom(roomId: string) {
   ++loads;
-  if (lastDetail?.roomId === roomId) lastDetail = undefined;
+  if (lastDetail?.roomId === roomId) {
+    lastDetail = undefined;
+    emitDetail();
+  }
   publish(rooms.filter((each) => each.roomId !== roomId));
 }
 
@@ -80,6 +95,13 @@ export function useJoinedRooms(): JoinedView[] {
 /** The list as last loaded; never starts a load. */
 export function useLoadedJoinedRooms(): JoinedView[] {
   return useSyncExternalStore(watch, () => rooms);
+}
+
+/** The active joined room detail if already loaded by its view, otherwise its summary; never starts a load. */
+export function useActiveJoinedRoom(roomId: string): JoinedView | undefined {
+  const detail = useSyncExternalStore(watchDetail, () => (lastDetail?.roomId === roomId ? lastDetail.detail : undefined), () => undefined);
+  const summary = useLoadedJoinedRooms().find((room) => room.roomId === roomId);
+  return detail === null ? undefined : detail ?? summary;
 }
 
 /** undefined while loading, null once this PC no longer holds the room. `beforeOlder` runs just before a page of older rows lands. */
@@ -106,11 +128,13 @@ export function useJoinedRoom(roomId: string, limit = 200, beforeOlder?: RefObje
           else failedOlder?.current?.();
           oldest.current = { roomId, seq };
           lastDetail = { roomId, detail: { ...body.room, entries: entries.slice(-200), hasMore: body.room.hasMore === true || entries.length > 200 } };
+          emitDetail();
           setRoom({ roomId, detail: body.room });
         } else {
           failedOlder?.current?.();
           if (status !== 404) return;
           lastDetail = { roomId, detail: null };
+          emitDetail();
           setRoom(lastDetail);
         }
       } catch {

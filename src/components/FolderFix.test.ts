@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { applyLocale, I18nProvider } from "@/lib/i18n";
+import { applyLocale, I18nProvider, translate } from "@/lib/i18n";
 import { MOTION_FAST_MS } from "@/lib/motion";
 import { StoreProvider, type Bot, type Group, type Message } from "@/state/store";
 
@@ -142,7 +142,7 @@ describe("missing project folder", () => {
     setPicker(vi.fn(async () => replacement));
     const host = await mount();
     await click(choose(host));
-    expect(host.querySelector('[data-folder-fix="red"]')?.textContent).toContain("Folder is unavailable");
+    expect(host.querySelector('[data-folder-fix="red"]')?.textContent).toContain("Wink couldn't finish that. Try again.");
     await advance(2000);
     expect(retries()).toHaveLength(0);
     expect(choose(host).disabled).toBe(false);
@@ -218,7 +218,7 @@ describe("missing project folder", () => {
     const tail: Message = { id: "done", role: "bot", kind: "text", text: "Later reply", at: 3 };
     const host = await mount(undefined, { ...bot, messages: [...bot.messages, tail] });
     const row = host.querySelector('[data-mid="e1"]')!;
-    expect(row.textContent).toContain("Project folder not found");
+    expect(row.textContent).toContain(translate("en", "chat.folderMissing", { folder: missing }));
     expect(row.querySelector("button, input")).toBeNull();
   });
 });

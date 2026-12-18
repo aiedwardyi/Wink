@@ -21,7 +21,7 @@ const MODELS = new Map<string, string[]>(Object.entries({
   grokAgent: ["grok-4.7"],
   museAgent: ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"],
 }));
-const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
+const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-helium", "Gemini Helium"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
 
 /** Every model the picker grid offers; Gemini ids drop their -high/-medium/-low suffix. */
 export const PICKER_MODEL_IDS: readonly string[] = [

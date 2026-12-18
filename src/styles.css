@@ -5711,8 +5711,8 @@ button:disabled.bg-danger {
   .arrival-glow::before { animation: none; opacity: 0; }
 }
 
-/* A new question over the composer takes one quicker pulse. */
-[data-pending-question].arrival-glow::before { animation-duration: 1.2s; }
+/* A new question over the composer or a targeted mention takes one quicker pulse. */
+:is([data-pending-question], [data-composer-glow]).arrival-glow::before { animation-duration: 1.2s; }
 
 /* The phone menu sits flush with the chat title; pull its rings in so they never touch it. */
 [data-phone-menu].needs-you-glow::after,
@@ -5960,4 +5960,11 @@ html[data-orbit-idle] [data-turn-mascot] .orbit-ring,
 html[data-orbit-idle] [data-board-view] .orbit-ring,
 html[data-orbit-idle] [data-idle-hide] {
   visibility: hidden;
+}
+
+/* Storage heads-up tile and Settings pill: a hairline and soft glow in their own color, softer on light skins. */
+.storage-glow {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, currentColor 30%, transparent),
+    0 0 18px -3px light-dark(color-mix(in srgb, currentColor 22%, transparent), color-mix(in srgb, currentColor 50%, transparent));
 }

@@ -3,6 +3,7 @@ import { BriefcaseBusiness, ChevronRight, FolderInput, Pencil, RotateCcw, Trash2
 import { sameName, validName, type BinItem } from "../../shared/folders-pane";
 import { binItems, byName, copyDropped, dateText, deleteEntry, fileType, folderTree, moveEntry, nameOf, parentOf, pathText, renameEntry, restoreEntry, sizeText, within, type Dropped } from "@/lib/folders-pane";
 import { useI18n } from "@/lib/i18n";
+import { serverWords } from "@/lib/server-error-text";
 import { ConfirmDialog } from "./ConfirmDialog";
 
 export type Problem = "folders.invalid" | "folders.inUse" | "folders.busy" | "folders.failed";
@@ -14,7 +15,7 @@ export type Names = (folder: string) => readonly string[] | undefined;
 
 /** The words for a failed call; the server answers with a code. */
 function problemOf(error: unknown): Problem {
-  const code = error instanceof Error ? error.message : "";
+  const code = serverWords(error);
   return code === "busy" ? "folders.busy" : code === "exists" ? "folders.inUse" : code === "invalid" ? "folders.invalid" : "folders.failed";
 }
 
@@ -182,7 +183,7 @@ export function BinDialog({ botId, botName, onRestored, onCancel }: { botId: str
       onRestored((await restoreEntry(botId, item.id)).path);
     } catch (error) {
       setBusy(false);
-      const code = error instanceof Error ? error.message : "";
+      const code = serverWords(error);
       setWarn((all) => ({ ...all, [item.id]: code === "exists" ? "folders.restoreTaken" : code === "gone" ? "folders.restoreGone" : problemOf(error) }));
     }
   };
@@ -226,7 +227,7 @@ export function CopySheet({ drop, botId, botName, names, onDone, onCancel }: { d
       onDone((await copyDropped(botId, drop.to, drop.dropped)).path);
     } catch (error) {
       setBusy(false);
-      if (error instanceof Error && error.message === "exists") setTaken(true);
+      if (serverWords(error) === "exists") setTaken(true);
       else setFailed(problemOf(error));
     }
   };

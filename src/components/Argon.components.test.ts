@@ -143,7 +143,7 @@ it("C2 keeps an unknown cold inventory unavailable and retries, then retains a p
   unavailable = true;
   await click(host.querySelector('button[title="Refresh connection status"]'));
   expect(host.textContent).toContain("GitHub");
-  expect(host.textContent).toContain("Showing the last known connections");
+  expect(host.textContent).toContain("Showing the connections Wink saw last");
 });
 
 it("C3 sends to a desktop terminal with sharing off and hides the control with sharing on or no bridge", async () => {

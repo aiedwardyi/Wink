@@ -179,7 +179,7 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
         topics: "", voteInstruction: "Vote", detailedRepliesEnabled: () => true, roomSystem: "", isUnattended: () => false,
         integrations: {}, memberTurnSelection: noop, bindInterruptedTurn: noop, askPrs: { closing: noop },
         closes: { ids: [] }, roomMail: [], markMailRead: noop, roomContext: "", stampShownAsks: noop,
-        releaseStarting: noop, liveTurnIdByThread: new Map(), roomPauseNotice: () => "",
+        releaseStarting: noop, liveTurnIdByThread: new Map(), roomPauseNotice: () => "", roomLimit: undefined,
       });
     });
     await Promise.race([ready.promise, done]);

@@ -1162,6 +1162,83 @@ describe("RoutineManager", () => {
       expect(routineRunCard(h.changed.at(-1)).startedAt).toBeUndefined();
     }
   });
+
+  it.each(["throws", "reports"] as const)("retries a wake_me routine with backoff when its start %s instead of dropping it", async (dispatch) => {
+    const h = harness();
+    let failCount = 2;
+    const attempts: number[] = [];
+    h.options.startChatTurn = async (run, line, onDispatchError) => {
+      attempts.push(h.options.now!());
+      if (failCount > 0) {
+        failCount--;
+        if (dispatch === "throws") throw new Error("provider unavailable");
+        onDispatchError("provider unavailable");
+        return;
+      }
+      h.started.push({ botId: run.botId, threadId: run.sourceThreadId!, prompt: line });
+    };
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    const routine = h.manager.create({
+      name: "Wake",
+      prompt: "Check build progress",
+      botId: "maus-1",
+      schedule: { type: "once", at },
+    }, undefined, { threadId: "bot-chat" });
+    h.setNow(routine.nextRunAt!);
+    await h.manager.tick();
+
+    // First start failed: wake stays queued for retry (not failed, not dropped).
+    expect(h.manager.listRoutines()).toEqual([]);
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "queued", wake: true });
+    expect(h.manager.listRuns()[0]!.startedAt).toBeUndefined();
+    expect(h.failed).toEqual([]);
+    expect(attempts).toHaveLength(1);
+
+    // Does not hot-loop before the 1-minute backoff expires.
+    h.setNow(at + 59_000);
+    await h.manager.tick();
+    expect(attempts).toHaveLength(1);
+
+    // Retries at 1 minute, fails a second time -> waits 2 minutes.
+    h.setNow(at + 60_000);
+    await h.manager.tick();
+    expect(attempts).toHaveLength(2);
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "queued", wake: true });
+
+    h.setNow(at + 60_000 + 119_000);
+    await h.manager.tick();
+    expect(attempts).toHaveLength(2);
+
+    // Retries at +2 minutes and succeeds.
+    h.setNow(at + 60_000 + 120_000);
+    await h.manager.tick();
+    expect(attempts).toHaveLength(3);
+    expect(h.started).toHaveLength(1);
+    expect(h.started[0]!.prompt).toContain("Check build progress");
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "running", wake: true });
+  });
+
+  it.each([
+    "cancelled",
+    "The routine's chat no longer exists",
+    "The routine's room is no longer available",
+  ])("does not retry a wake_me routine after permanent start error %s", async (message) => {
+    const h = harness();
+    h.options.startChatTurn = async (_run, _line, onDispatchError) => {
+      onDispatchError(message);
+    };
+    const at = new Date(2026, 7, 17, 8, 1).getTime();
+    h.manager.create({
+      name: "Wake",
+      prompt: "Check build progress",
+      botId: "maus-1",
+      schedule: { type: "once", at },
+    }, undefined, { threadId: "bot-chat" });
+    h.setNow(at);
+    await h.manager.tick();
+
+    expect(h.manager.listRuns()[0]).toMatchObject({ status: "failed", error: message, wake: true });
+  });
 });
 
 // startChatTurn and the settle tick are private to index.ts, which these tests must not boot.

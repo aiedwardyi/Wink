@@ -12,6 +12,7 @@ import { groupPlanSchema, type GroupPlan } from "../../shared/group-steps.ts";
 import { groupPlans, sharedPlan } from "../group-steps.ts";
 import { handsOff } from "../../shared/bot-chain.ts";
 import { PORTRAIT_BYTES } from "../../shared/room-portrait.ts";
+import { roomModelSchema, type RoomModel } from "../../shared/room-model.ts";
 import { hostFor, LABEL_RE, labelFromHost, ROOM_CODE_RE } from "../../shared/relay-protocol.ts";
 import { TOOL_STEPS, type ToolStep } from "../../shared/tool-step.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
@@ -65,12 +66,15 @@ import { alertWhenUnread, roomLineText, type RoomAlert } from "./alerts.ts";
 import { cachedJoinedFile, dropJoinedFiles, keepJoinedFile, removeJoinedFiles } from "./joined-files.ts";
 import { NAME_MAX } from "./names.ts";
 import { isOwnerRoomCode } from "./seat-key.ts";
+import { PHOTO_VERSION, portraitBytes, portraitVersion, validPortrait } from "./portrait.ts";
 
 const CODE = /^wkr1:([a-z0-9.-]{1,253}):([\w-]{1,64})\.(wki_[A-Za-z0-9_-]{43})$/;
 const SEND_ID = /^[A-Za-z0-9_-]{16,80}$/;
 const REQUEST_MS = 15_000;
 const REPLY_BYTES = 32 * 1024 * 1024;
 const FRAME_BYTES = 256 * 1024;
+/** Photos kept in memory, a few KB each. */
+const PHOTOS_KEPT = 2_000;
 const SEND_TRIES = 2;
 const VIEW_ENTRIES = 200;
 const UPLOAD_MS = 10 * 60_000;
@@ -115,6 +119,8 @@ const entrySchema = z.object({
   askEnd: z.enum(["failed", "cancelled"]).optional().catch(undefined),
   askWhy: z.string().max(80).optional().catch(undefined),
 });
+// a bad model drops alone; the bot stays
+const modelSchema = roomModelSchema.optional().catch(undefined);
 const marksSchema = z.array(z.object({ emoji: z.string().max(16), by: z.string().max(80) })).max(2_000);
 const stateSchema = z.object({
   version: z.number().int().nonnegative(),
@@ -126,9 +132,10 @@ const stateSchema = z.object({
   host: name,
   me: meSchema.extend({ pinned: z.boolean().optional().catch(undefined) }),
   hostSeats: z.array(id).optional(),
-  people: z.array(personSchema.extend({ works: z.boolean().optional() })).max(100),
-  bots: z.array(z.object({ id, name, color: z.string().max(64), mascotStyle: z.string().max(64).optional() })).max(100).default([]),
-  teamBots: z.array(z.object({ id, name, color: z.string().max(64), owner: id, portrait: z.string().max(PORTRAIT_BYTES).optional(), mascotStyle: z.string().max(64).optional() })).optional(),
+  hostPhoto: z.string().regex(PHOTO_VERSION).optional().catch(undefined),
+  people: z.array(personSchema.extend({ works: z.boolean().optional(), photo: z.string().regex(PHOTO_VERSION).optional().catch(undefined) })).max(100),
+  bots: z.array(z.object({ id, name, color: z.string().max(64), mascotStyle: z.string().max(64).optional(), model: modelSchema })).max(100).default([]),
+  teamBots: z.array(z.object({ id, name, color: z.string().max(64), owner: id, portrait: z.string().max(PORTRAIT_BYTES).optional(), mascotStyle: z.string().max(64).optional(), model: modelSchema })).optional(),
 });
 const joinSchema = z.object({ roomId: id, person: meSchema, key: z.string().regex(/^wkg_[A-Za-z0-9_-]{43}$/), code: z.string().regex(CODE).optional() });
 const snapshotSchema = z.object({ head: z.number().int().nonnegative(), entries: z.array(entrySchema).max(1_000), state: stateSchema });
@@ -258,6 +265,7 @@ export class GuestClient {
   private readonly syncs = new Map<string, Sync>();
   private readonly statusPosts = new Map<string, Promise<unknown>>();
   private readonly sending = new Map<string, Promise<unknown>>();
+  private readonly photos = new Map<string, Promise<Buffer | null>>();
   private readonly pending = new Map<string, number>();
   private readonly alerts = new Map<string, RoomAlert>();
   /** Keys whose leave is in flight. */
@@ -576,6 +584,46 @@ export class GuestClient {
     return reply.ok ? { ok: true, value: true } : reply;
   }
 
+  /** This PC's bot's engine and model name, sent again whenever it moves to another model; none clears it. An older host answers 404. */
+  async updateModel(roomId: string, id: string, model?: RoomModel): Promise<GuestResult<boolean>> {
+    const creds = joinedKey(roomId);
+    if (!creds || !myRoomBots(roomId).some((bot) => bot.id === id)) return failed(404, "not found");
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/bot-model`, creds.key, JSON.stringify({ id, model }));
+    return reply.ok ? { ok: true, value: true } : reply;
+  }
+
+  /** This PC's person's Settings photo; none clears it. An older host answers 404. */
+  async updatePhoto(roomId: string, portrait?: string): Promise<GuestResult<boolean>> {
+    const creds = joinedKey(roomId);
+    if (!creds) return failed(404, "not found");
+    const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/photo`, creds.key, JSON.stringify({ portrait }));
+    return reply.ok ? { ok: true, value: true } : reply;
+  }
+
+  /** Someone's photo at the version the host named, asked of the host once. Only a busy or unreachable host is asked again. */
+  photo(roomId: string, personId: string, version: string): Promise<Buffer | null> {
+    const state = joinedRoom(roomId)?.state;
+    const named = personId === "host" ? state?.hostPhoto : state?.people.find((person) => person.id === personId)?.photo;
+    if (!named || named !== version) return Promise.resolve(null);
+    const key = `${roomId}/${personId}/${version}`;
+    const kept = this.photos.get(key);
+    if (kept) return kept;
+    const job = (async () => {
+      const creds = joinedKey(roomId);
+      if (!creds) return null;
+      const reply = await this.call(creds.relayHost, "GET", `/room/v1/rooms/${roomId}/photos/${personId}`, creds.key);
+      if (!reply.ok) {
+        if (reply.status === 408 || reply.status === 429 || reply.status >= 500) this.photos.delete(key);
+        return null;
+      }
+      const portrait = (reply.value as { portrait?: unknown } | null)?.portrait;
+      return validPortrait(portrait) && portraitVersion(portrait) === version ? portraitBytes(portrait) : null;
+    })();
+    this.photos.set(key, job);
+    if (this.photos.size > PHOTOS_KEPT) this.photos.delete(this.photos.keys().next().value!);
+    return job;
+  }
+
   /** The owner's Invite from this PC: the host hands back the room's code. */
   async invite(roomId: string): Promise<GuestResult<{ code: string; short?: string }>> {
     const creds = joinedKey(roomId);
@@ -652,7 +700,16 @@ export class GuestClient {
           break;
         }
         const posted = await this.sendBotEntry(roomId, "bot-send", part.body).catch(unavailable);
-        if (sync.stopped) break;
+        if (sync.stopped) {
+          // 401 ends the room inside sendBotEntry; surface permanent failures instead of claiming queued.
+          if (posted.ok) {
+            finishBotAnswer(part.sendId, posted.value.seq);
+            if (part.sendId === last) result = posted;
+          } else if (posted.status === 401 || (part.sendId === last && posted.status < 500 && posted.status !== 429 && posted.status !== 408)) {
+            result = posted;
+          }
+          break;
+        }
         if (!posted.ok && (posted.status >= 500 || posted.status === 429 || posted.status === 408)) {
           // A single post can fail while the room stream stays live.
           if (sync.link === "live") {

@@ -26,6 +26,8 @@ vi.mock("@/state/store", async (importOriginal) => {
 import { I18nProvider, applyLocale } from "@/lib/i18n";
 
 import { RoomToolChip } from "./GroupView";
+import { ErrorRow } from "./ChatView";
+import { chatUsageLimit } from "../../server/drivers/rate-limits";
 
 describe("RoomToolChip", () => {
   let host: HTMLDivElement;
@@ -99,6 +101,49 @@ describe("RoomToolChip", () => {
     expect(chips.map((chip) => chip.querySelector("span.truncate")?.textContent)).toEqual(["@Atlas에게 보낸 메시지", "@Atlas의 답장"]);
   });
 
+  const at = Date.UTC(2027, 0, 1, 5);
+  const session = at + 3600_000;
+  const weekly = at + 75 * 3600_000;
+  const la = "10pm (America/Los_Angeles)";
+  const dated = "Jan 4, 12am (America/Los_Angeles)";
+  const seoul = "9:20pm (Asia/Seoul)";
+  const suffix = "(error type rate_limit, HTTP 429)";
+  const clockOnly = chatUsageLimit("claude", `API Error: You've hit your session limit · resets ${seoul} ${suffix}`, [], true, Date.UTC(2027, 0, 1, 12))!;
+  const generic = chatUsageLimit("claude", `You've hit your limit · resets ${la} ${suffix}`, [
+    { id: "five_hour", usedPercent: 100, resetsAt: session },
+    { id: "seven_day", usedPercent: 100, resetsAt: weekly },
+  ], true, at)!;
+
+  describe.each(["ko", "en"] as const)("provider resets in chat and group (%s)", (locale) => {
+    it.each([
+      // Pre-update rows only stored the scheduling reset, possibly null.
+      [at, `You've hit your session limit · resets ${la} ${suffix}`, { resetsAt: weekly }, la, session],
+      [at, `You've hit your weekly limit · resets ${dated}`, { resetsAt: null }, dated, weekly],
+      [Date.UTC(2027, 0, 1, 12), clockOnly.message, clockOnly.usageLimit, seoul, Date.UTC(2027, 0, 1, 12, 20)],
+      [at, generic.message, generic.usageLimit, la, session],
+    ] as const)("uses the message received at %i: %s", async (receivedAt, message, usageLimit, reported, expected) => {
+      localStorage.setItem("omb-locale", locale);
+      const tool = { name: `error: ${message}`, usageLimit };
+      host = document.createElement("div");
+      root = createRoot(host);
+      await act(async () => root.render(createElement(I18nProvider, null,
+        createElement(ErrorRow, { botId: "bot", message, usageLimit, receivedAt }),
+        createElement(RoomToolChip, { message: { id: "limit", at: receivedAt, role: "bot", kind: "activity", tool } }))));
+      const clock = new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+      const time = clock.format(expected);
+      const english = reported.endsWith(`(${clock.resolvedOptions().timeZone})`) ? message : message.replace(reported, time);
+      const reasons = host.querySelectorAll("[data-engine-details-body]");
+      expect(reasons).toHaveLength(2);
+      for (const reason of reasons) {
+        if (locale === "en") expect.soft(reason.textContent).toBe(english);
+        else {
+          expect.soft(reason.textContent).toContain(`${time} 초기화`);
+          expect.soft(reason.textContent).not.toMatch(/[a-z]/i);
+        }
+      }
+    });
+  });
+
   it("titles the chip in Korean in a room", async () => {
     localStorage.setItem("omb-locale", "ko");
     const chips = await renderRows([sent]);
@@ -116,20 +161,20 @@ describe("RoomToolChip", () => {
     const labels = () => Array.from(host.querySelectorAll(".border-transparent > span")).map((span) => span.textContent);
     await renderRows(rows);
     expect(labels()).toEqual([
-      "Delegation to @Atlas denied by user",
-      "Delegation to @Atlas waiting \u2014 they're busy (retry 1/3 when they finish)",
+      "You turned down passing this to @Atlas.",
+      "@Atlas is busy, so this is waiting. Wink tries again when it's free (1 of 3).",
     ]);
-    expect(Array.from(host.querySelectorAll(".bg-inset.text-ink span.break-words")).map((span) => span.textContent)).toEqual(["The bot couldn't finish that.", "The bot couldn't finish that."]);
+    expect(Array.from(host.querySelectorAll(".bg-inset.text-ink span.break-words")).map((span) => span.textContent)).toEqual(["The bot stopped before finishing. You can send it again.", "The bot stopped before finishing. You can send it again."]);
     expect(Array.from(host.querySelectorAll("details div")).map((div) => div.textContent)).toEqual(["delegation failed \u2014 Atlas is offline", "the CLI exited"]);
     await act(async () => { root.unmount(); });
     host.remove();
     localStorage.setItem("omb-locale", "ko");
     await renderRows(rows);
     expect(labels()).toEqual([
-      "@Atlas에게 한 위임을 사용자가 거부했습니다",
-      "@Atlas에게 한 위임 대기 중 - 상대가 작업 중입니다 (끝나면 1/3번째 재시도)",
+      "@Atlas 봇에게 넘기는 것을 거절했어요.",
+      "@Atlas 봇이 바빠서 기다리는 중이에요. 일이 끝나면 다시 시도해요 (1/3).",
     ]);
-    expect(Array.from(host.querySelectorAll(".bg-inset.text-ink span.break-words")).map((span) => span.textContent)).toEqual(["봇의 작업이 끝나지 못했어요.", "봇의 작업이 끝나지 못했어요."]);
+    expect(Array.from(host.querySelectorAll(".bg-inset.text-ink span.break-words")).map((span) => span.textContent)).toEqual(["봇의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요.", "봇의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요."]);
     expect(Array.from(host.querySelectorAll("summary")).map((summary) => summary.textContent)).toEqual(["자세히", "자세히"]);
     expect(Array.from(host.querySelectorAll("details div")).map((div) => div.textContent)).toEqual(["delegation failed \u2014 Atlas is offline", "the CLI exited"]);
   });
@@ -232,7 +277,7 @@ describe("RoomToolChip", () => {
     });
 
     const shown = host.querySelector("span.break-words");
-    expect(shown?.textContent).toBe("The bot couldn't finish that.");
+    expect(shown?.textContent).toBe("The bot stopped before finishing. You can send it again.");
     expect(shown?.className).not.toMatch(/truncate|font-mono/);
     const details = host.querySelector("details")!;
     const toggle = details.querySelector("summary")!;

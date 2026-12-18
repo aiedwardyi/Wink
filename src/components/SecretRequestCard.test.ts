@@ -122,10 +122,10 @@ it("binds a synced card to the displayed host even when its target differs", asy
 });
 
 it.each([
-  ["en", "credential-rejected", "The service rejected this key. Check it and try again."],
-  ["ko", "credential-rejected", "서비스가 이 키를 거부했습니다. 확인한 다음 다시 시도해 주세요."],
-  ["en", "credential-save-timeout", "The key may not have been saved. Check the desktop app on this bot's PC before trying again."],
-  ["ko", "credential-save-timeout", "키가 저장되지 않았을 수 있습니다. 다시 시도하기 전에 이 봇이 있는 PC의 데스크톱 앱을 확인해 주세요."],
+  ["en", "credential-rejected", "The service didn't accept this key. Check it and try again."],
+  ["ko", "credential-rejected", "서비스에서 이 키를 받지 않았어요. 확인한 뒤 다시 해 보세요."],
+  ["en", "credential-save-timeout", "The key may not have saved. Check Wink on this bot's PC before trying again."],
+  ["ko", "credential-save-timeout", "키가 저장되지 않았을 수 있어요. 다시 하기 전에 이 봇이 있는 PC에서 Wink를 확인해 주세요."],
 ])("shows an honest %s message for %s", async (locale, error, text) => {
   Object.assign(window, { ogb: { getLocalePreference: () => locale } });
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error }), { status: 503 })));

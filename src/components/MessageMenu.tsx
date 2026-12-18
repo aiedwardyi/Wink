@@ -3,10 +3,10 @@
 // composer keep the native menu. Same dismiss contract as the sidebar menus.
 // On phones a hold opens it, and Select text hands one message back to the
 // phone's own selection.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { playReading, type Reading } from "@/lib/tts/reading";
-import { ArrowUp, Copy, Play, MessageSquareReply, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
+import { ArrowUp, Check, Copy, Play, MessageSquareReply, Pin, PinOff, SmilePlus, TextCursor, Trash2, X } from "lucide-react";
 import { EXTENDED_REACTIONS } from "../../shared/reactions";
 import type { Message } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
@@ -14,6 +14,7 @@ import { isBottomFollowScroll } from "@/lib/bottom-follow";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
 import { useBackLayer } from "@/lib/use-back-layer";
+import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { ReactionIcon } from "./ReactionIcon";
 import { showSelectHandles } from "./select-handles";
 
@@ -292,10 +293,11 @@ interface MenuBox {
   left: number;
 }
 
-function clampPoint(x: number, y: number, width: number, height: number): MenuBox {
+function clampPoint(x: number, y: number, width: number, height: number, align: "left" | "right" = "left"): MenuBox {
+  const left = align === "right" ? x - width : x;
   return {
     top: Math.max(EDGE, Math.min(y, window.innerHeight - height - EDGE)),
-    left: Math.max(EDGE, Math.min(x, window.innerWidth - width - EDGE)),
+    left: Math.max(EDGE, Math.min(left, window.innerWidth - width - EDGE)),
   };
 }
 
@@ -305,13 +307,14 @@ function useMenuPlacement(
   x: number,
   y: number,
   expanded = false,
+  align: "left" | "right" = "left",
 ): MenuBox {
-  const [box, setBox] = useState(() => clampPoint(x, y, 0, 0));
+  const [box, setBox] = useState(() => clampPoint(x, y, 0, 0, align));
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    setBox(clampPoint(x, y, el.offsetWidth, el.offsetHeight));
-  }, [ref, x, y, expanded]);
+    setBox(clampPoint(x, y, el.offsetWidth, el.offsetHeight, align));
+  }, [ref, x, y, expanded, align]);
   return box;
 }
 
@@ -707,6 +710,98 @@ export function SelectionMenu({
         {t("chat.copy")}
         <span className="ml-auto text-[12px] text-ink-secondary">{copyShortcutHint()}</span>
       </button>
+    </div>,
+    document.body,
+  );
+}
+
+export interface ContextActionItem {
+  id: string;
+  label: string;
+  icon?: ReactNode;
+  checked?: boolean;
+  danger?: boolean;
+  onSelect: () => void;
+}
+
+/** Shared context / overflow menu reusing MessageMenu's surface, placement, keyboard and dismiss rules. */
+export function ContextActionMenu({
+  x,
+  y,
+  opener,
+  anchor,
+  align = "left",
+  label,
+  items,
+  onClose,
+  closing = false,
+}: {
+  x: number;
+  y: number;
+  opener: HTMLElement;
+  anchor: string;
+  align?: "left" | "right";
+  label?: string;
+  items: readonly ContextActionItem[];
+  onClose: () => void;
+  closing?: boolean;
+}) {
+  const [touch] = useState(isTouchPrimary);
+  useBackLayer(!closing, onClose);
+  const ref = useRef<HTMLDivElement>(null);
+  const box = useMenuPlacement(ref, x, y, false, align);
+  useListMenuDismiss("[data-context-action-menu]", anchor, closing, onClose);
+
+  useLayoutEffect(() => {
+    if (!closing) ref.current?.querySelector("button")?.focus();
+  }, [closing]);
+
+  return createPortal(
+    <div
+      ref={ref}
+      role="menu"
+      aria-label={label}
+      data-context-action-menu={!closing || undefined}
+      data-closing={closing || undefined}
+      inert={closing}
+      style={{ top: box.top, left: box.left }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+          opener.focus({ preventScroll: true });
+          return;
+        }
+        menuKeyDown(ref, e);
+      }}
+      className={cn(MENU_CLASS, "z-[60] min-w-[168px]")}
+    >
+      {items.map((item) => {
+        const checkable = item.checked !== undefined;
+        return (
+          <button
+            key={item.id}
+            type="button"
+            role={checkable ? "menuitemcheckbox" : "menuitem"}
+            aria-checked={checkable ? item.checked : undefined}
+            data-menu-action={item.id}
+            onClick={() => {
+              item.onSelect();
+              closeMenu(opener, ref.current, onClose);
+            }}
+            className={cn(ROW_CLASS, item.danger && "text-danger", touch && "min-h-10")}
+          >
+            {item.icon}
+            <span className="flex-1 whitespace-nowrap">{item.label}</span>
+            {checkable && (
+              <span data-menu-check aria-hidden className="ml-2 flex size-4 shrink-0 items-center justify-center">
+                {item.checked && <Check size={15} className="text-accent-text" />}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>,
     document.body,
   );

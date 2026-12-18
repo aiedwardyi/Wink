@@ -9,6 +9,7 @@ import { cn } from "@/lib/cn";
 import { t as translate, useI18n, type Translate } from "@/lib/i18n";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { readCachedInventory, writeCachedInventory } from "@/lib/connected-apps-cache";
+import { serverWords } from "@/lib/server-error-text";
 
 interface ToolkitCard {
   slug: string;
@@ -443,7 +444,7 @@ export function PluginsPanel({ closing = false }: { closing?: boolean }) {
       await openConnectUrl(url);
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e);
-      if (requiresAccountAlias(message)) {
+      if (requiresAccountAlias(serverWords(e))) {
         // Recover gracefully if an existing account was discovered after the
         // button rendered. Show the label field and refresh only this app.
         setAliasSlug(slug);

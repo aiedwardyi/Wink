@@ -138,6 +138,7 @@ describe("one answer per member for the same group message", () => {
     const runGroupMemberTurn = load("runGroupMemberTurn", {
       store, hostedTurnRefused: () => false, botHasActiveTurn: () => false, threadHasLiveTurn: () => false,
       laneKey: (id: string) => id, roomLanes: { claim: () => true, releaser: () => vi.fn() },
+      newId: () => "rl-1", roomLimits: { holdingId: () => false, finish: vi.fn() },
       drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(),
       paneWake: { settled: vi.fn() }, summaryBuild: { onSettled: vi.fn() },
       takeStartingHold: () => () => {}, turnStartClaims: new Map(), continueQueuedDrainIfIdle: vi.fn(), drainQueuedSends: vi.fn(),

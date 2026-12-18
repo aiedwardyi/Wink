@@ -172,7 +172,7 @@ describe("ChatView Gemini key card", () => {
     }] };
     const view = await render(refused, [agy]);
     await act(async () => view.dispatch({ type: "configStatus", config: { gemini: { configured: true, chatAuth: "key" } } as never }));
-    expect(view.host.textContent).toContain("Google didn't accept the saved Gemini API key. Paste a new one.");
+    expect(view.host.textContent).toContain("Google didn't accept the saved Gemini key. You can paste a new key in Settings > AI apps.");
     expect(view.host.querySelector("[data-sign-in-card]")).toBeNull();
     expect(view.host.querySelectorAll("[data-get-key]")).toHaveLength(1);
     expect(view.host.querySelector("[data-gemini-key] [data-get-key]")).not.toBeNull();

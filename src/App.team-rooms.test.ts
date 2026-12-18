@@ -306,7 +306,7 @@ it("keeps the current host question through a late cancellation, stale page and 
   const activeRows = () => [...document.querySelectorAll<HTMLElement>("[data-activity-row]")]
     .filter(row => !["done", "failed", "cancelled"].includes(row.dataset.jobState ?? ""))
     .map(row => [row.dataset.activityRow, row.dataset.jobState]);
-  const helperRows = () => [...document.querySelectorAll<HTMLElement>("[data-worker-list] [data-group-job]")].map(row => [row.dataset.groupJob, row.dataset.jobState]);
+  const helperRows = () => [...document.querySelectorAll<HTMLElement>("[data-people-list] [data-group-job]")].map(row => [row.dataset.groupJob, row.dataset.jobState]);
   const current = ["reply", "waiting"];
   expect(activeRows()).toEqual([current]);
   await page(line("stale", author, "Late page"));
@@ -318,15 +318,16 @@ it("keeps the current host question through a late cancellation, stale page and 
   await sendFrame(frame);
   expect(activeRows()).toEqual([current]);
   await act(async () => showWorkers(threadId));
-  expect(helperRows()).toEqual([["helper:task", "done"]]);
+  // Finished helpers leave Members, and a replayed older working receipt cannot reopen them.
+  expect(helperRows()).toEqual([]);
   await update(true);
-  expect(helperRows()).toEqual([["helper:task", "done"]]);
+  expect(helperRows()).toEqual([]);
   await click($("[data-pane-activity] > [role=tab]"));
   expect(activeRows()).toEqual([]);
 });
 
 describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
-  it.each(["Workers", "People"])("leaves activity history unread with %s visible", async (tab) => {
+  it("leaves activity history unread with Members visible", async () => {
     const history = vi.spyOn(groupJobs, side === "group" ? "hostJobLines" : "joinedJobLines");
     const roster = vi.spyOn(workerRows, "buildPeopleRoster");
     const source = vi.spyOn(workerRows, "useSharedWorkers");
@@ -351,11 +352,7 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
     await found(() => $("[data-mid=msg-159]"));
     const key = () => window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyW", altKey: true, bubbles: true, cancelable: true }));
     await act(async () => { key(); });
-    await found(() => $("[data-worker-list]"));
-    if (tab === "People") {
-      await click($("[data-pane-people] > [role=tab]"));
-      await found(() => $("[data-people-list]"));
-    }
+    await found(() => $("[data-people-list]"));
 
     const counts = () => [history.mock.calls.length, history.mock.calls.reduce((sum, [rows]) => sum + rows.length, 0)];
     const initialSource = source.mock.results.at(-1)?.value;
@@ -385,7 +382,7 @@ describe.each(["group", "joined"] as const)("%s room pane history", (side) => {
       }
     }
     expect({ packets, notes: counts() }).toEqual({ packets: [0, 0], notes: [0, 0] });
-    if (side === "joined") expect({ publications, ...renders }).toEqual({ publications: 0, workers: 8, tabs: 8 });
+    if (side === "joined") expect({ publications, ...renders }).toEqual({ publications: 0, workers: 0, tabs: 8 });
     expect(roster).not.toHaveBeenCalled();
     expect(renderPeople).not.toHaveBeenCalled();
   });
@@ -529,27 +526,27 @@ it("shows unreachable bots in joined People and keeps their status current while
     const status = row.querySelector("[data-worker-state]");
     return [row.querySelector(".font-medium")?.textContent, status?.getAttribute("data-worker-state"), status?.textContent];
   });
-  const offline = [["Captain", "failed", "Can't reach Ada's PC"], ["Scout", "failed", "Can't reach Ben's PC"], ["Local", "working", "Working"]];
+  const offline = [["Local", "working", "Working"], ["Captain", "failed", "Can't reach Ada's PC"], ["Scout", "failed", "Can't reach Ben's PC"]];
   expect(statuses()).toEqual(offline);
 
   link = "live";
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()).toEqual(["Captain", "Scout", "Local"].map(name => [name, "working", "Working"])));
+  await vi.waitFor(() => expect(statuses()).toEqual(["Local", "Captain", "Scout"].map(name => [name, "working", "Working"])));
 
   waiting = ["captain"];
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "waiting", "Needs someone"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "waiting", "Needs someone"]));
   waiting = [];
   active = false;
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "ended", "Idle"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "ended", "Idle"]));
   active = true;
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()[0]).toEqual(["Captain", "working", "Working"]));
+  await vi.waitFor(() => expect(statuses()[1]).toEqual(["Captain", "working", "Working"]));
 
   online = ["p-mina"];
   await joinedFrame("r9");
-  await vi.waitFor(() => expect(statuses()).toEqual([["Captain", "working", "Working"], offline[1], ["Local", "working", "Working"]]));
+  await vi.waitFor(() => expect(statuses()).toEqual([["Local", "working", "Working"], ["Captain", "working", "Working"], offline[2]]));
   await click($("[data-pane-activity] > [role=tab]"));
   expect($('[data-activity-row="live:scout"]')?.textContent).toContain("Scout is offline");
   await click($("[data-pane-people] > [role=tab]"));
@@ -673,12 +670,15 @@ describe("Team rooms for the host", () => {
     expect($("[data-joined-room-row]")?.textContent).toContain(owner ? "You: Sent from Work" : "Edward: Sent from Work");
     await type($("main textarea"), "@Ed");
     expect([...document.querySelectorAll('[role="option"]')].map((option) => option.textContent?.trim())).toEqual(["EdwardPerson"]);
-    const details = await openDetails();
-    const people = [...details.querySelectorAll('[data-room-details-section="people"] li')].filter((row) => !row.querySelector("[data-group-invite]"));
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-people] > [role=tab]")));
+    const list = await found(() => $("[data-people-list]"));
+    const people = [...list.querySelectorAll('[data-member="person"]')];
     expect(people).toHaveLength(2);
-    expect(details.querySelector('[data-room-details-section="people"] [data-group-invite]') !== null).toBe(owner);
-    expect(people[0]?.textContent).toContain("Edward");
-    expect(people[0]?.firstElementChild?.textContent).toBe("E");
+    expect(list.querySelector("[data-group-invite]") !== null).toBe(owner);
+    const edward = people.find((row) => row.textContent?.includes("Edward"))!;
+    expect(edward).toBeTruthy();
+    expect(edward.firstElementChild?.firstElementChild?.textContent).toBe("E");
   });
 
   it("reads joined lines only on an active room and clears the row on every client frame", async () => {
@@ -879,30 +879,30 @@ describe("Team rooms for the host", () => {
       },
     });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-    const dialog = (await openDetails()).querySelector<HTMLElement>('[data-room-details-section="people"]')!;
-    expect(dialog.querySelector("input, textarea")).toBeNull();
+    const dialog = await openDetails();
+    expect(dialog.querySelector('input:not([type="file"])')).toBeNull();
     expect(button("Invite")).toBeUndefined();
     await vi.waitFor(() => expect($("[data-team-room-code]")?.textContent).toContain(CODE));
     expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(1);
     expect(dialog.textContent).toContain("Anyone with this code can join and read this chat, plus up to 200 messages from before it was shared.");
-    expect(dialog.textContent).toContain("No one yet.");
     await click(button("Copy"));
     expect(writeText).toHaveBeenCalledWith(CODE);
     expect($("[data-team-room-code]")!.textContent).toContain("Copied");
 
     people = [{ id: "p1", name: "Mina" }, { id: "p2", name: "Joon" }];
     await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g1", room: { name: "Design team", people, joins: [] } } }));
-    await vi.waitFor(() => expect(button("Remove Joon")).toBeTruthy());
-    expect(document.querySelectorAll("[data-team-room-code]")).toHaveLength(1);
-    expect($("[data-team-room-code]")!.textContent).toContain(CODE);
-    await click(button("Remove Mina"));
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-people] > [role=tab]")));
+    await vi.waitFor(() => expect(button("More actions for Joon")).toBeTruthy());
+    await click(button("More actions for Mina"));
+    await click(await found(() => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')));
     await click([...document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-labelledby] button')].find((candidate) => candidate.textContent === "Remove")!);
     expect(asked("DELETE", "/api/rooms/r1/people/p1")).toHaveLength(1);
-    await vi.waitFor(() => expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(2));
-    expect(button("Remove Mina")).toBeUndefined();
-    expect(button("Remove Joon")).toBeTruthy();
-    expect(asked("POST", "/api/rooms/r1/invites")).toHaveLength(2);
-    expect($("[data-team-room-code]")!.textContent).toContain(code);
+    expect(button("More actions for Mina")).toBeUndefined();
+    expect(button("More actions for Joon")).toBeTruthy();
+    await click(button("Design team, Open group details")!);
+    await found(() => $("aside[data-room-details]"));
+    await vi.waitFor(() => expect($("[data-team-room-code]")?.textContent).toContain(code));
     await click(button("Copy"));
     expect(writeText).toHaveBeenLastCalledWith(code);
   });
@@ -913,11 +913,13 @@ describe("Team rooms for the host", () => {
       route: (call) => (call.method === "DELETE" ? reply({ error: "room store is busy" }, 500) : undefined),
     });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
-    await openDetails();
-    await click(await found(() => button("Remove Mina")));
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-people] > [role=tab]")));
+    await click(await found(() => button("More actions for Mina")));
+    await click(await found(() => document.querySelector<HTMLButtonElement>('[role="menu"]:not([data-closing]) [data-menu-action="remove"]')));
     await click([...document.querySelectorAll<HTMLButtonElement>('[role="dialog"][aria-labelledby] button')].find((candidate) => candidate.textContent === "Remove")!);
-    await vi.waitFor(() => expect($('[data-room-details] [role="alert"]')?.textContent).toBe("Wink couldn't finish that. Try again."));
-    expect(button("Remove Mina")).toBeTruthy();
+    await vi.waitFor(() => expect($('[data-people-list] [role="alert"]')?.textContent).toBe("Wink couldn't finish that. Try again."));
+    expect(button("More actions for Mina")).toBeTruthy();
   });
 
   it("offers to turn on Phone Access in one line, only once Invite is tapped", async () => {
@@ -1206,7 +1208,7 @@ describe("Team rooms for a teammate", () => {
     view = joinedView("removed", null);
     await joinedFrame("r9");
     await vi.waitFor(() => expect(phase()).toBe("removed"));
-    expect(status()).toBe("You were removed from this group.");
+    expect(status()).toBe("You're no longer in this group.");
     expect(button("Leave")).toBeUndefined();
 
     view = joinedView("joined", "live");
@@ -1239,12 +1241,17 @@ describe("Team rooms for a teammate", () => {
     expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Settings|Manage members|Find in conversation|approve|model/i);
     const details = await openDetails();
-    expect(details.textContent).toContain("Edward");
-    expect(details.textContent).toContain("You");
     expect(details.textContent).not.toMatch(/Nova|Invite|New bot/);
     expect(button("Remove")).toBeUndefined();
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-people] > [role=tab]")));
+    const list = await found(() => $("[data-people-list]"));
+    expect(list.textContent).toContain("Edward");
+    expect(list.textContent).toContain("You");
+    expect(list.textContent).not.toMatch(/Nova|Invite|New bot/);
+    expect(button("Remove")).toBeUndefined();
     await click(button("Change your name"));
-    const input = $<HTMLInputElement>("aside[data-room-details] input")!;
+    const input = $<HTMLInputElement>("[data-people-list] input")!;
     expect(document.activeElement).toBe(input);
     await joinedFrame("r9");
     expect(document.activeElement).toBe(input);
@@ -1290,10 +1297,10 @@ describe("Group Activity tab", () => {
     vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(prefers-reduced-motion: reduce)" ? { matches: true } as MediaQueryList : matchMedia(query));
     if (!$("[data-side-panel]")) await click($("main [data-show-pane-button]"));
     await act(async () => { await vi.dynamicImportSettled(); });
-    const workerTab = $("[data-pane-tab=workers] > [role=tab]");
-    if (workerTab && $("[data-worker-list][data-kept]")) await click(workerTab);
-    await found(() => $("[data-worker-list]:not([data-kept])"));
-    return [...document.querySelectorAll<HTMLElement>("[data-worker-list] [data-group-job]")];
+    const membersTab = $("[data-pane-people] > [role=tab]");
+    if (membersTab && !$("[data-people-list]")) await click(membersTab);
+    await found(() => $("[data-people-list]"));
+    return [...document.querySelectorAll<HTMLElement>("[data-people-list] [data-group-job]")];
   };
 
   it("opens a group without helpers directly on Activity", async () => {
@@ -1316,7 +1323,7 @@ describe("Group Activity tab", () => {
     const toggle = () => click($("main [data-show-pane-button]"));
     await toggle();
     await found(tab);
-    expect($("[data-worker-list] li")?.textContent).toContain("Review");
+    expect($("[data-people-list] [data-member-worker]")?.textContent).toContain("Review");
     await click(tab());
     const workers = vi.spyOn(workerRows, "WorkerPage");
     await toggle();
@@ -1326,9 +1333,9 @@ describe("Group Activity tab", () => {
     expect(tab()).toBeNull();
     await select(group.id);
     expect(tab()?.getAttribute("aria-selected")).toBe("true");
-    expect(workers.mock.calls.filter(([props]) => props.source?.jobs).every(([props]) => props.kept)).toBe(true);
+    expect(workers.mock.calls.filter(([props]) => props.source?.jobs)).toEqual([]);
     for (const key of ["omb-pane-tabs", "omb-pane-tab"]) expect(localStorage.getItem(key) ?? "").not.toContain("activity");
-    await click($("[data-pane-tab=workers] > [role=tab]"));
+    await click($("[data-pane-people] > [role=tab]"));
     await toggle();
     await toggle();
     expect(tab()?.getAttribute("aria-selected")).toBe("false");
@@ -1673,17 +1680,15 @@ describe("Group Activity tab", () => {
     await boot({ groups: [group] });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     const shared = (await openWorkers()).filter(row => row.dataset.groupJob?.startsWith("helper:"));
-    expect(shared.map(row => [row.dataset.groupJob, row.dataset.jobState])).toEqual([["helper:two", "queued"], ["helper:one", "done"]]);
-    for (const row of shared) {
-      expect(row.textContent).toContain("Nova");
-      expect(row.textContent).toContain("Home");
-      expect(row.querySelector("time")).not.toBeNull();
-      expect(row.closest("button")).toBeNull();
-      expect(row.textContent).not.toContain("No answer posted");
-    }
+    expect(shared.map(row => [row.dataset.groupJob, row.dataset.jobState])).toEqual([["helper:two", "queued"]]);
+    expect(shared[0]!.closest("li")?.previousElementSibling?.getAttribute("data-room-bot")).toBe("nova");
+    expect(shared[0]!.textContent).toContain("two");
+    expect(shared[0]!.textContent).toContain("Home");
+    expect(shared[0]!.closest("button")).toBeNull();
+    expect(shared[0]!.textContent).not.toContain("No answer posted");
   });
 
-  it("keeps the last confirmed Home finish and marks a disconnected job unknown on a joined PC", async () => {
+  it("keeps the last confirmed Home finish out of Members and marks a disconnected active job unknown on a joined PC", async () => {
     const view = {
       roomId: "r9", status: "joined", link: "offline", me: ben,
       state: { roomName: "Design team", host: "Ada", people: [ben], bots: [{ id: "pixel", name: "Pixel", color: "blue" }], teamBots: [mochi] },
@@ -1700,10 +1705,10 @@ describe("Group Activity tab", () => {
     } });
     await act(async () => store.dispatch!({ type: "select", id: "joined:r9" }));
     const helperRows = await openWorkers();
-    expect(helperRows.map(row => row.dataset.jobState)).toEqual(["unreachable", "done"]);
+    expect(helperRows.map(row => row.dataset.jobState)).toEqual(["unreachable"]);
+    expect(helperRows[0]!.closest("li")?.previousElementSibling?.getAttribute("data-room-bot")).toBe("pixel");
     expect(helperRows[0]!.textContent).toContain("Unknown");
-    expect(helperRows[1]!.textContent).toContain("Pixel");
-    expect(helperRows[1]!.textContent).toContain("Home");
+    expect(helperRows[0]!.textContent).toContain("Home");
   });
 
   it("includes each posted answer once, including a post without an ask, files and pictures", async () => {
@@ -1911,7 +1916,7 @@ describe("Group Activity tab", () => {
       end("j12", 12, "j11", "Scout couldn't finish this.", "failed", "C:\\Users\\ada\\plan.md"),
     ]);
     const said = (id: string) => $(`[data-mid=${id}]`)!.textContent;
-    expect(said("j2")).toContain("Scout couldn't finish: it stopped responding. Ask again to retry.");
+    expect(said("j2")).toContain("Scout couldn't finish this: it stopped answering partway. You can ask again.");
     expect(said("j4")).toContain("Ada stopped this.");
     expect(said("j6")).toContain("You stopped this.");
     expect(said("j8")).toContain("Mina stopped this.");
@@ -1929,7 +1934,7 @@ describe("Group Activity tab", () => {
     ], "ko");
     await vi.waitFor(() => expect(presence()).toContain("Mina 님 요청으로 Scout 작업 중 · 명령 실행 중"));
     expect($("[data-mid=j2]")!.textContent).toContain("Ada 님이 멈췄어요.");
-    expect($("[data-mid=j4]")!.textContent).toContain("Scout 끝내지 못함: 시간이 다 됐어요. 다시 요청하면 다시 시도해요.");
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout 봇이 끝내지 못했어요. 시간이 다 됐어요. 다시 물어볼 수 있어요.");
     const activity = await openActivity();
     expect(activity[0]!.textContent).toContain("Mina 님 요청으로 작업 중");
     expect(activity[1]!.textContent).toContain("끝내지 못함");
@@ -1956,7 +1961,7 @@ describe("Group Activity tab", () => {
     expect($("[data-mid=j4]")!.textContent).toContain("시간이 다 됐어요.");
     await switchToEnglish();
     expect($("[data-mid=j2]")!.textContent).toContain("Ada stopped this.");
-    expect($("[data-mid=j4]")!.textContent).toContain("Scout couldn't finish: it ran out of time. Ask again to retry.");
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout couldn't finish this: it ran out of time. You can ask again.");
   });
 
   it("host shows an English stop line after switching from Korean to English", async () => {
@@ -1971,7 +1976,7 @@ describe("Group Activity tab", () => {
     expect($("[data-mid=m4]")!.textContent).toContain("시간이 다 됐어요.");
     await switchToEnglish();
     expect($("[data-mid=m2]")!.textContent).toContain("You stopped this.");
-    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish: it ran out of time. Ask again to retry.");
+    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish this: it ran out of time. You can ask again.");
   });
 
   it("tells the host who stopped an ask in the host's own words", async () => {
@@ -1983,7 +1988,58 @@ describe("Group Activity tab", () => {
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     await vi.waitFor(() => expect($("[data-mid=m4]")).not.toBeNull());
     expect($("[data-mid=m2]")!.textContent).toContain("You stopped this.");
-    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish: it couldn't start. Ask again to retry.");
+    expect($("[data-mid=m4]")!.textContent).toContain("Scout couldn't finish this: it couldn't start. You can ask again.");
+  });
+
+  it("words a used-up AI plan failure in English and Korean with each reader's local reset time", async () => {
+    const resetAt = new Date(2026, 11, 21, 3, 0, 0, 0).getTime();
+    const enTime = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric" }).format(resetAt);
+    const koTime = new Intl.DateTimeFormat("ko", { month: "short", day: "numeric", hour: "numeric" }).format(resetAt);
+    const end = (id: string, seq: number, ask: string, text: string, askWhy: string) => ({
+      seq, id, at: minute + seq * 1_000, author: scout, text, replyToId: ask, askEnd: "failed", askWhy,
+    });
+    await joinedFeedback(feedbackView([]), [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the deploy" },
+      end("j2", 2, "j1", "Scout couldn't finish this.", `limit:${resetAt}`),
+      { seq: 3, id: "j3", at: minute + 3_000, author: mina, text: "@Scout try again" },
+      end("j4", 4, "j3", "Scout couldn't finish this.", "limit"),
+      { seq: 5, id: "j5", at: minute + 5_000, author: ben, text: "@Scout bad why" },
+      end("j6", 6, "j5", "Scout couldn't finish this.", "limit:not-a-time"),
+    ]);
+    expect($("[data-mid=j2]")!.textContent).toContain(`Scout can't reply right now: its AI plan is used up until ${enTime}.`);
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout can't reply right now: its AI plan is used up. Try again later.");
+    expect($("[data-mid=j6]")!.textContent).toContain("Scout couldn't finish this.");
+
+    const resetMount = async () => {
+      if (root) await act(async () => root!.unmount());
+      host?.remove();
+      root = null;
+      host = null;
+      localStorage.clear();
+    };
+    await resetMount();
+    await joinedFeedback(feedbackView([]), [
+      { seq: 1, id: "j1", at: minute, author: ben, text: "@Scout check the deploy" },
+      end("j2", 2, "j1", "Scout couldn't finish this.", `limit:${resetAt}`),
+      { seq: 3, id: "j3", at: minute + 3_000, author: mina, text: "@Scout try again" },
+      end("j4", 4, "j3", "Scout couldn't finish this.", "limit"),
+    ], "ko");
+    expect($("[data-mid=j2]")!.textContent).toContain(`Scout 봇은 지금 답할 수 없어요. AI 플랜 사용량을 모두 썼어요. ${koTime}에 다시 쓸 수 있어요.`);
+    expect($("[data-mid=j4]")!.textContent).toContain("Scout 봇은 지금 답할 수 없어요. AI 플랜 사용량을 모두 썼어요. 나중에 다시 시도해 주세요.");
+
+    await resetMount();
+    const ask1 = line("m1", mina, "@Scout check the deploy");
+    const usedUp: Message = {
+      id: "m2", role: "bot", kind: "text", text: "Scout couldn't finish this.",
+      from: { botId: "nova", name: "Scout", color: "blue" }, replyToId: "m1",
+      askEnd: "failed", askWhy: `limit:${resetAt}`, at: minute + 1_000,
+    };
+    await boot({ groups: [{ ...teamRoom([{ id: "p-mina", name: "Mina" }], [ask1, usedUp]), memberIds: ["nova"] }], locale: "ko" });
+    await act(async () => store.dispatch!({ type: "select", id: "g1" }));
+    await found(() => $("[data-mid=m2]"));
+    expect($("[data-mid=m2]")!.textContent).toContain(`Scout 봇은 지금 답할 수 없어요. AI 플랜 사용량을 모두 썼어요. ${koTime}에 다시 쓸 수 있어요.`);
+    await switchToEnglish();
+    expect($("[data-mid=m2]")!.textContent).toContain(`Scout can't reply right now: its AI plan is used up until ${enTime}.`);
   });
 
   it("sorts a joined room's Lead first with its badge in People", async () => {

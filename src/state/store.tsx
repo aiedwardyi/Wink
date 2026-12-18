@@ -21,9 +21,10 @@ import {
   type ReactNode,
 } from "react";
 import { sameModelSelection } from "../../shared/model-selection";
-import { isVoiceLine } from "../../shared/live-call";
+import { SAME_BOT_SEND_PREFIX, isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
 import { canAnswerCard, updateOpenRequests } from "@/lib/open-question";
+import { usePeerPreviews } from "./peer-preview";
 import { usageInstances, usageReport } from "./usage-instances";
 import { routineChatOnScreen, unseenRunsInChat, unseenWakeChat, wakeReplyId } from "@/lib/routine-ring";
 import { currentCall, turnCompleted } from "@/lib/call";
@@ -769,6 +770,7 @@ export function reducer(state: AppState, action: Action): AppState {
           ? withMascotMotion(state, state.selectedId, "alert")
           : state),
         error: action.message,
+        errorRaw: action.raw,
       };
     // Bot settings and app settings share the right slot.
     case "toggleSettings": {
@@ -836,6 +838,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ...appSettingsNavigation(state, action),
         appSettingsSkins: open && action.skins ? action.skins : null,
         appSettingsShortcut: open && action.shortcut ? action.shortcut : null,
+        appSettingsStorage: open && Boolean(action.storage),
         settingsOpen: open ? false : state.settingsOpen,
         inspectorOpen: open ? false : state.inspectorOpen,
         pluginsOpen: open ? false : state.pluginsOpen,
@@ -1136,8 +1139,10 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, createBotOpen: false };
     case "duplicateBot":
     case "createGroup":
+    case "removeGroupBot":
     case "deleteGroup":
     case "markRoutineRunSeen":
+    case "holdError":
     // the dispatch wrapper holds the target in a ref until hydrate
     case "notificationSwitchPending":
       return state;
@@ -1187,6 +1192,7 @@ export const initialState: AppState = {
   appSettingsPage: false,
   appSettingsSkins: null,
   appSettingsShortcut: null,
+  appSettingsStorage: false,
   provisioning: {},
   focusMessage: null,
   connected: false,
@@ -1348,17 +1354,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [stream, setStream] = useState<TurnStreamState>(EMPTY_STREAM);
   const streamRef = useRef(stream);
   streamRef.current = stream;
+  // What the chats read: this PC's stream plus other PCs' previews.
+  const shownRef = useRef(stream);
   const streamListeners = useRef(new Set<() => void>());
   const streamSource = useMemo<StreamSource>(() => ({
-    get: () => streamRef.current,
+    get: () => shownRef.current,
     subscribe: (listener) => {
       streamListeners.current.add(listener);
       return () => streamListeners.current.delete(listener);
     },
   }), []);
+  // Set below once the tail lookup exists; it reads refs only, so an older copy answers the same.
+  const peerTail = useRef<(threadId: string) => string | undefined>(() => undefined);
+  const peerPreviews = usePeerPreviews(stream, (threadId) => peerTail.current(threadId));
+  shownRef.current = peerPreviews.shown;
   useLayoutEffect(() => {
     for (const listener of streamListeners.current) listener();
-  }, [stream]);
+  }, [peerPreviews.shown]);
   const deltaBuffer = useRef(new Map<string, PendingDeltas>());
   const deltaFlush = useRef<number | null>(null);
   // A settled reply waits for its live text to finish typing; the thread's
@@ -1422,6 +1434,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   };
   const streamTails = useRef<Record<string, string>>({});
   const liveTurns = useRef<Record<string, string>>({});
+  const sameBotReplyThreads = useRef(new Set<string>());
+  const noteCallSend = (threadId: string, row: Message) => {
+    if (row.role !== "user" || row.kind !== "text" || row.queued || row.placeholder || isVoiceLine(row)) return;
+    if (row.sendId?.startsWith(SAME_BOT_SEND_PREFIX)) sameBotReplyThreads.current.add(threadId);
+    else if (!row.steered) sameBotReplyThreads.current.delete(threadId);
+  };
   const [origins, updateOrigin] = useReducer(nextTurnOrigins, {});
   // a finished turn's origin is not the next send's; that one counts from its own dispatch
   const turnOrigin = useCallback((threadId: string) => origins[threadId]?.active ? origins[threadId].origin?.originMs : undefined, [origins]);
@@ -1432,11 +1450,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const group = stateRef.current.groups.find((candidate) => candidate.threadId === threadId);
     return group?.messages.at(-1)?.id ?? "";
   };
+  peerTail.current = (threadId) => lastMessageIdFor(threadId) || undefined;
   const noteStreamTail = (threadId: string, messageId?: string) => {
     if (!threadId || !messageId) return;
     streamTails.current = rememberStreamTail(streamTails.current, threadId, messageId);
   };
   const appendStreamRow = (threadId: string, message: Message, workerPermissions?: Message[]) => {
+    noteCallSend(threadId, message);
     const carriesStream = workerEvent(message) || message.quick?.state === "answer" ||
       (message.kind === "activity" && message.tool?.ok === undefined) ||
       (message.role === "user" && (message.steered || message.quick?.state === "asked"));
@@ -1502,7 +1522,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     });
   };
 
-  const errorBanner = useMemo(() => createErrorBanner((message) => rawDispatch({ type: "error", message })), []);
+  const errorBanner = useMemo(() => createErrorBanner((message, raw) => rawDispatch({ type: "error", message, raw })), []);
   useEffect(() => () => errorBanner.dispose(), [errorBanner]);
 
   const botPatchQueue = useMemo(
@@ -1584,6 +1604,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     };
 
     const wrapped: React.Dispatch<Action> = (dispatched) => {
+      if (dispatched.type === "removeGroupBot") {
+        const { groupId, botId } = dispatched;
+        const group = stateRef.current.groups.find((g) => g.id === groupId);
+        if (!group?.memberIds.includes(botId)) return;
+        return wrapped({ type: "patchGroup", groupId, patch: { memberIds: group.memberIds.filter((id) => id !== botId) } });
+      }
       const rawAction: Action = dispatched.type === "send" ? stampSend(stateRef.current, dispatched, sendStamps.current) : dispatched.type === "sendGroup" ? stampGroupSend(stateRef.current, dispatched, sendStamps.current) : dispatched;
       const action =
         (rawAction.type === "send" || rawAction.type === "sendGroup") && !rawAction.sendId
@@ -2340,6 +2366,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           }
           break;
         }
+        case "holdError":
+          errorBanner.hold(action.held);
+          break;
         default:
           break;
       }
@@ -2550,7 +2579,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const last = messages.at(-1)?.id;
           noteStreamTail(bot.threadId, last);
           const threadId = hydrationTurnThread(bot, groups ?? []);
+          sameBotReplyThreads.current.delete(bot.threadId);
           if (threadId) {
+            // A call can steer a turn that started with a typed message.
+            if (threadId === bot.threadId) for (const row of messages) noteCallSend(threadId, row);
             markTurnSignal(threadId, "hydrated");
             updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row: threadId === bot.threadId ? turnOriginRow(messages) : undefined, now: Date.now() } });
           } else updateOrigin({ threadId: bot.threadId, event: { type: "completed" } });
@@ -2652,6 +2684,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "board":
           window.dispatchEvent(new Event(BOARD_CHANGED_EVENT));
           break;
+        case "peer.preview":
+          peerPreviews.frame(frame);
+          break;
         case "devices":
           window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: frame.reset } }));
           break;
@@ -2668,6 +2703,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "message": {
           viewedReplies.current.note(stateRef.current, frame.threadId, frame.message, document.visibilityState === "visible" && document.hasFocus());
           if (frame.message) {
+            peerPreviews.row(frame.threadId, frame.message, lastMessageIdFor(frame.threadId) || undefined);
             appendStreamRow(frame.threadId, frame.message, frame.workerPermissions);
             updateOrigin({ threadId: frame.threadId, event: { type: "row", row: frame.message, now } });
           }
@@ -2694,7 +2730,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // Auto-speak is disabled during any call. Call mode owns both the
             // singleton speaker and microphone ordering for its whole lifetime.
             const owner = stateRef.current.bots.find((b) => b.threadId === frame.threadId);
-            if (owner?.speakReplies && currentCall() === null && autoSpeaks(frame)) {
+            if (owner?.speakReplies && currentCall() === null && !sameBotReplyThreads.current.has(frame.threadId) && autoSpeaks(frame)) {
               void speaker.speak(frame.message.text, {
                 botId: owner.id,
                 messageId: frame.message.id,
@@ -2715,6 +2751,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           rawDispatch({ type: "threadActive", threadId: frame.threadId, activeLeafId: frame.activeLeafId, workerPermissions: frame.workerPermissions });
           // a rewind also invalidates any half-streamed text from the old branch
           clearStream(frame.threadId, "rewound");
+          peerPreviews.thread(frame.threadId, frame.activeLeafId ?? null);
           if (frame.activeLeafId) noteStreamTail(frame.threadId, frame.activeLeafId);
           break;
         case "task.packet":
@@ -2828,6 +2865,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // flush any buffered tail before clearing so no tokens are lost
             flushDeltas();
             clearStream(event.threadId, "completed", event.ok !== false);
+            sameBotReplyThreads.current.delete(event.threadId);
             turnCompleted(event.threadId);
           } else if (event.type === "turn.started" || event.type === "turn.retrying") {
             if (!isReplacementTurnStart(liveTurns.current, event.threadId, event.turnId, event.createdAt)) break;
@@ -2931,6 +2969,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // abandoned generation. Keep the new generation behind hydrate().
         pendingFrames.splice(0);
         settling.current.clear();
+        peerPreviews.reset();
         // a held resume's task.resume frame may be lost in the gap
         for (const settle of pendingTaskResumes.current.values()) settle(null);
         noteJoinedFrame(null);
@@ -3141,7 +3180,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     <StoreContext.Provider value={value}>
       <DispatchContext.Provider value={dispatch}>
         <StreamSourceContext.Provider value={streamSource}>
-          <StreamContext.Provider value={stream}>{children}</StreamContext.Provider>
+          <StreamContext.Provider value={peerPreviews.shown}>{children}</StreamContext.Provider>
         </StreamSourceContext.Provider>
       </DispatchContext.Provider>
     </StoreContext.Provider>

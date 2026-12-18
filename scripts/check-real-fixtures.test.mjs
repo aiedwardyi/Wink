@@ -60,6 +60,16 @@ describe("recorded engine fixture gate", () => {
     expect(check(imports + loader, [seam.path], body)).toContain(seam.path);
   });
 
+  const madeOn = (sourcePc) => JSON.stringify({ stamp: { ...JSON.parse(recording).stamp, sourcePc }, reply: {} });
+
+  it.each(["home", "work", "5090"])("accepts a recording made on the %s PC", (pc) => {
+    expect(check(imports + loader, [seam.path], madeOn(pc))).toBeNull();
+  });
+
+  it("rejects a recording from an unnamed PC", () => {
+    expect(check(imports + loader, [seam.path], madeOn("somewhere"))).toContain(seam.path);
+  });
+
   it.each([
     'import reply from "../test/fixtures/recorded/claude/usage.json";',
     'readFileSync("test/fixtures/recorded/claude/usage.json", "utf8");',

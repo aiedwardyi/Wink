@@ -27,6 +27,7 @@ import { newId } from "./contracts.ts";
 import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
 import { peerReplyText } from "./peer-user-reply.ts";
 import { redactSecretsInText } from "./redact.ts";
+import type { ForumPeerScope } from "./rooms/guards.ts";
 import { hasQueuedPrivateSends } from "./steer-queue.ts";
 import { agentRoster, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 
@@ -39,11 +40,15 @@ export interface DelegationItem {
   root?: string;
   /** The turn that asked could search the owner's chats, so the job's turn can too. */
   ownerChats?: boolean;
+  /** Forum privacy scope captured when the caller queued this request. */
+  forumScope?: ForumPeerScope;
 }
 
 interface PendingDelegationItem extends DelegationItem {
   kind?: "ask" | "delegation";
   attended?: boolean;
+  /** The queueing turn carried a webhook's outside text. */
+  webhook?: boolean;
   turnId?: string;
   seq?: number;
   /** The bot that queued this item. Required for shared room threads. */
@@ -249,7 +254,10 @@ export function _loadPending(): void {
         if (typeof item.reason === "string") loaded.reason = item.reason;
         if (typeof item.root === "string") loaded.root = item.root;
         if (item.ownerChats === true) loaded.ownerChats = true;
+        if (item.forumScope === "private" || item.forumScope === "room" || item.forumScope === "guest" || item.forumScope === "closed") loaded.forumScope = item.forumScope;
         loaded.attended = item.attended === true;
+        // older builds wrote no webhook flag: fail closed so unknown origins keep the guard
+        loaded.webhook = item.webhook !== false;
         if (typeof item.turnId === "string") loaded.turnId = item.turnId;
         if (typeof item.seq === "number" && Number.isFinite(item.seq)) loaded.seq = item.seq;
         if (item.kind === "ask" || item.kind === "delegation") loaded.kind = item.kind;
@@ -309,7 +317,7 @@ export function queueDelegation(
   item: DelegationItem,
   maxDepth: number,
   sourceThreadId = from.threadId,
-  options: { kind?: "ask" | "delegation"; ready?: boolean; approved?: boolean; turnId?: string; turnLineId?: string; id?: string; reservation?: Reservation } = {},
+  options: { kind?: "ask" | "delegation"; ready?: boolean; approved?: boolean; turnId?: string; turnLineId?: string; id?: string; reservation?: Reservation; webhook?: boolean } = {},
 ): QueuedDelegation {
   if (item.toBotId === from.id) return { result: "self" };
   if (item.depth >= maxDepth) return { result: "too_deep" };
@@ -328,6 +336,7 @@ export function queueDelegation(
     fromBotId: from.id,
     turnId,
     attended: source?.attended === true && source.turnId === turnId,
+    webhook: options.webhook === true,
     kind: options.kind ?? "delegation",
     approved: options.approved,
     attempts: 0,
@@ -364,6 +373,8 @@ export function drainDelegations(
     reservation?: Reservation,
     ownerChats?: boolean,
     attended?: boolean,
+    forumScope?: ForumPeerScope,
+    webhook?: boolean,
   ) => void | Promise<void>,
   sourceBotId?: string,
   waitingOn?: string,
@@ -590,7 +601,22 @@ async function processOne(
     finishDelegatedTurn(bus, { taskId: item.id, toBotId: target.id, sourceThreadId, sourceBotId: sender.id, channelId: channel.id, ask: true }, true, answer.text);
     return;
   }
-  await runTarget(item.toBotId, delegatedPrompt(sender, item), item.depth + 1, sourceThreadId, channel, item.id, sender.id, `${item.message}${reasonLine(item)}`, item.root, takeReservation(item), item.ownerChats, item.attended);
+  const tail: [ForumPeerScope?, boolean?] = item.webhook ? [item.forumScope, true] : item.forumScope ? [item.forumScope] : [];
+  await runTarget(
+    item.toBotId,
+    delegatedPrompt(sender, item),
+    item.depth + 1,
+    sourceThreadId,
+    channel,
+    item.id,
+    sender.id,
+    `${item.message}${reasonLine(item)}`,
+    item.root,
+    takeReservation(item),
+    item.ownerChats,
+    item.attended,
+    ...tail,
+  );
 }
 
 const reasonLine = (item: PendingDelegationItem) => item.reason ? `\n\n[Reason: ${item.reason}]` : "";

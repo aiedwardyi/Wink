@@ -518,20 +518,20 @@ describe("live-sync scoped peer auth", () => {
 
     const cookieRes = new FakeResponse();
     await feed.handle(fakeRequest("GET", LIVE_SYNC_FEED_PATH, { cookie: `${PHONE_COOKIE}=session-token` }), asServerResponse(cookieRes));
-    expect(cookieRes.statusCode).toBe(401);
+    expect(cookieRes.statusCode).toBe(403);
     expect(cookieRes.recordedHeaders["content-type"]).toBe("application/json");
 
     const loadRes = new FakeResponse();
     await feed.handle(fakeRequest("GET", LIVE_SYNC_FEED_PATH, { [PC_LOAD_PROOF_HEADER]: loadHeaders[PC_LOAD_PROOF_HEADER] }), asServerResponse(loadRes));
-    expect(loadRes.statusCode).toBe(401);
+    expect(loadRes.statusCode).toBe(403);
 
     const stuffedRes = new FakeResponse();
     await feed.handle(fakeRequest("GET", LIVE_SYNC_FEED_PATH, { [LIVE_SYNC_AUTH_HEADER]: loadHeaders[PC_LOAD_PROOF_HEADER] }), asServerResponse(stuffedRes));
-    expect(stuffedRes.statusCode).toBe(401);
+    expect(stuffedRes.statusCode).toBe(403);
   });
 });
 
-async function connectPeer(feed: LiveSyncFeed, client: LiveSyncPeerClient, extraHeaders: Record<string, string> = {}, query = "", ownerProofFor?: (challenge: string) => string) {
+async function connectPeer(feed: LiveSyncFeed, client: LiveSyncPeerClient, extraHeaders: Record<string, string> = {}, query = "", ownerProofFor?: (challenge: string) => string, feedRes = new FakeResponse()) {
   const reqBody = client.createChallengeRequest()!;
   const chalRes = new FakeResponse();
   const handledChal = await feed.handle(fakeRequest("POST", LIVE_SYNC_CHALLENGE_PATH, { "content-type": "application/json" }, JSON.stringify(reqBody)), asServerResponse(chalRes));
@@ -544,7 +544,6 @@ async function connectPeer(feed: LiveSyncFeed, client: LiveSyncPeerClient, extra
   const headers = ownerProofFor
     ? { ...baseHeaders, [LIVE_SYNC_OWNER_PROOF_HEADER]: ownerProofFor(chal.challenge) }
     : baseHeaders;
-  const feedRes = new FakeResponse();
   const handledFeed = await feed.handle(fakeRequest("GET", `${LIVE_SYNC_FEED_PATH}${query}`, headers), asServerResponse(feedRes));
   expect(handledFeed).toBe(true);
   return feedRes;
@@ -712,7 +711,7 @@ describe("live-sync feed redaction, backpressure, coalescing, resume, and revoca
       ingestLivePackets: async () => ({ applied: 0, rowsTouched: 0, sqlRowsTouched: 0, conflicts: 0, quarantined: 0, rejected: 0, staged: 0, duplicates: 0, deferred: false }),
     };
     const make = (url: string, allowInsecureHttp?: boolean) => {
-      const opts: LiveSyncReceiverOptions = { url, allowInsecureHttp, peerClient, sink };
+      const opts: LiveSyncReceiverOptions = { url, allowInsecureHttp, peerClient, sink, hostWriterId: () => "writer-a" };
       return createLiveSyncReceiver(opts);
     };
     expect(() => make("http://127.0.0.1:9999")).toThrow(/https/i);
@@ -953,6 +952,39 @@ describe("live-sync progress on accounts with thousands of chats", () => {
     const later = parseSseFrames(res.chunks).flatMap((entry) => entry.frame.kind === "progress" ? entry.frame.threads : []);
     expect(later).toHaveLength(threads.length);
   });
+
+  it("catches up a peer whose progress is several frames long while its connection is slow", async () => {
+    const threads = manyThreads(16_000);
+    expect(Buffer.byteLength(JSON.stringify(threads), "utf8")).toBeGreaterThan(3 * 1024 * 1024);
+    const { feed, client } = feedPair({ source: { writerId: "writer-a", localPackets: () => null, progress: () => threads } });
+    const slow = new FakeResponse();
+    slow.pauseWrites = true;
+    await connectPeer(feed, client, {}, "", undefined, slow);
+    const received = () => parseSseFrames(slow.chunks).flatMap((entry) =>
+      entry.frame.kind === "hello" ? entry.frame.progress ?? [] : entry.frame.kind === "progress" ? entry.frame.threads : []);
+    for (let turn = 0; turn < 64 && received().length < threads.length && !slow.wasDestroyed; turn++) {
+      slow.releaseDrain();
+      slow.pauseWrites = true;
+    }
+    expect(slow.wasDestroyed).toBe(false);
+    expect(feed.stats().evictedSlowClients).toBe(0);
+    expect(received().map((thread) => thread.threadId)).toEqual(threads.map((thread) => thread.threadId));
+    expect(Math.max(...sseDataSizes(slow.chunks))).toBeLessThanOrEqual(LIVE_SYNC_MAX_FRAME_BYTES);
+
+    // A later progress update while the connection is still slow replaces, not piles up.
+    slow.chunks = [];
+    slow.pauseWrites = true;
+    feed.publishProgress();
+    feed.publishProgress();
+    feed.publishProgress();
+    for (let turn = 0; turn < 64 && !slow.wasDestroyed; turn++) {
+      if (parseSseFrames(slow.chunks).filter((entry) => entry.frame.kind === "progress").length >= 4 && turn > 8) break;
+      slow.releaseDrain();
+      slow.pauseWrites = true;
+    }
+    expect(slow.wasDestroyed).toBe(false);
+    expect(feed.stats().clients).toBe(1);
+  });
 });
 
 describe("live-sync receiver recovers from a host or PC that is not ready yet", () => {
@@ -1004,6 +1036,7 @@ describe("live-sync receiver recovers from a host or PC that is not ready yet", 
         workspaceId: () => "ws-1",
         hostPublicKey: () => (state.peerKnowsHost ? keyA : null),
       }),
+      hostWriterId: () => "writer-a",
       sink: { ingestLivePackets: async () => ({ applied: 0, rowsTouched: 0, sqlRowsTouched: 0, conflicts: 0, quarantined: 0, rejected: 0, staged: 0, duplicates: 0, deferred: false }) },
       isEligible: () => state.peerEligible,
       onRejected: (reason, status) => rejections.push({ reason, status }),
@@ -1018,7 +1051,7 @@ describe("live-sync receiver recovers from a host or PC that is not ready yet", 
   it("connects once the host has loaded its owner after boot", async () => {
     const { state, receiver, rejections } = await setup();
     receiver.start();
-    await vi.waitFor(() => expect(rejections).toContainEqual({ reason: "unauthorized", status: 403 }));
+    await vi.waitFor(() => expect(rejections).toContainEqual({ reason: "forbidden", status: 403 }));
     state.hostOwner = "owner-1";
     await vi.waitFor(() => expect(receiver.state()).toBe("connected"));
   });
@@ -1028,7 +1061,7 @@ describe("live-sync receiver recovers from a host or PC that is not ready yet", 
     state.hostOwner = "owner-1";
     state.hostKnowsPeer = false;
     receiver.start();
-    await vi.waitFor(() => expect(rejections).toContainEqual({ reason: "revoked", status: 403 }));
+    await vi.waitFor(() => expect(rejections).toContainEqual({ reason: "forbidden", status: 403 }));
     state.hostKnowsPeer = true;
     await vi.waitFor(() => expect(receiver.state()).toBe("connected"));
   });
@@ -1054,5 +1087,88 @@ describe("live-sync receiver recovers from a host or PC that is not ready yet", 
     await vi.waitFor(() => expect(feed.stats().clients).toBe(0));
     state.peerEligible = true;
     await vi.waitFor(() => expect(receiver.state()).toBe("connected"));
+  });
+});
+
+describe("live-sync takes packets only from the writer a PC publishes in its device record", () => {
+  it("refuses a host claiming another PC's writer, so that PC's real packets later are not quarantined", async () => {
+    const folder = tempDir("writer-folder-");
+    const dirB = tempDir("writer-recv-");
+    const dirL = tempDir("writer-host-");
+    const dirC = tempDir("writer-c-");
+    const writerL = "d0000000-0000-4000-8000-000000000000";
+    const writerC = "c0000000-0000-4000-8000-000000000000";
+    const now = Date.now();
+    writeDeviceRecord(folder, { deviceId: "pc-L", name: "L", host: "l.example.ts.net", loadKey: seatKey(dirL), syncWriter: writerL }, now);
+    writeDeviceRecord(folder, { deviceId: "pc-c", name: "C", host: "c.example.ts.net", loadKey: seatKey(dirC), syncWriter: writerC }, now);
+    const engineB = createSyncEngine({ folder: tempDir("writer-mirror-"), dataDir: dirB, deviceId: "pc-b", headBytes: 4096 });
+    const scope = { botSyncId: "bot-w", threadId: "thread-w" };
+    const row = (text: string) => JSON.stringify({ seq: 1, seen: {}, kind: "row", rowId: "c1", baseStamp: null, value: { id: "c1", role: "user", kind: "text", at: 10, text, parentId: null }, origin: "pc-c" });
+    const forged = rawPacket(1, row("forged by L"));
+    const real = rawPacket(1, row("written on C"));
+
+    // L (another PC) signs in as itself but names C's writer and serves a packet as C.
+    const auth = createLiveSyncAuth({
+      dataDir: dirL,
+      deviceId: "pc-L",
+      ownerSub: () => "owner-1",
+      workspaceId: () => "ws-1",
+      peerPublicKey: (peerId) => (peerId === "pc-b" ? seatKey(dirB) : null),
+    });
+    const feed = createLiveSyncFeed({
+      auth,
+      source: { writerId: writerC, localPackets: () => ({ ...scope, writerId: writerC, packets: [forged] }), progress: () => [] },
+      heartbeatMs: 0,
+    });
+    feeds.push(feed);
+    const server = createServer((req, res) => {
+      void feed.handle(req, res).then((handled) => {
+        if (!handled && !res.headersSent) {
+          res.writeHead(404);
+          res.end();
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    servers.push(server);
+    const ingested: string[] = [];
+    const rejections: string[] = [];
+    const recordOf = (id: string) => listDevices(folder, "pc-b", Date.now()).find((device) => device.deviceId === id);
+    const receiver = createLiveSyncReceiver({
+      // SAFETY: The server listens on an IPv4 loopback TCP port.
+      url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      allowInsecureHttp: true,
+      peerClient: createLiveSyncPeerClient({
+        dataDir: dirB,
+        deviceId: "pc-b",
+        hostDeviceId: "pc-L",
+        ownerSub: () => "owner-1",
+        workspaceId: () => "ws-1",
+        hostPublicKey: () => recordOf("pc-L")?.loadKey ?? null,
+      }),
+      hostWriterId: () => recordOf("pc-L")?.syncWriter ?? null,
+      sink: {
+        ingestLivePackets: async (input) => {
+          ingested.push(input.writerId);
+          return { ...engineB.ingestLivePackets(scope, input.writerId, [...input.packets]), rowsTouched: 0, sqlRowsTouched: 0, conflicts: 0, deferred: false };
+        },
+      },
+      onRejected: (reason) => rejections.push(reason),
+      staleMs: 0,
+      retryMinMs: 5,
+      retryMaxMs: 20,
+    });
+    receivers.push(receiver);
+    receiver.start();
+    await vi.waitFor(() => expect(rejections).toContain("writer-mismatch"));
+    feed.publishCommit({ ...scope, writerId: writerC, firstSeq: 1, lastSeq: 1 });
+    await vi.waitFor(() => expect(rejections.filter((reason) => reason === "writer-mismatch").length).toBeGreaterThan(2));
+    expect(receiver.state()).not.toBe("connected");
+    expect(ingested).toEqual([]);
+
+    // C's real packet arrives later the normal way and lands cleanly.
+    const landed = engineB.ingestLivePackets(scope, writerC, [real]);
+    expect(landed).toMatchObject({ applied: 1, quarantined: 0, rejected: 0 });
+    expect(engineB.state(scope).quarantined).toBe(0);
   });
 });

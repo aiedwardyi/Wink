@@ -48,7 +48,7 @@ function remoteImageMenu({ canceled = false, status = 200 } = {}) {
     clipboard: { writeText: (href) => links.push(href) },
     Menu: { buildFromTemplate: (template) => { items = template; return { popup: (options) => popups.push(options) }; } },
     app: { getPath: () => "downloads" },
-    dialog: { showSaveDialog: async () => ({ canceled, filePath: "saved.png" }), showErrorBox: (...args) => errors.push(args) },
+    dialog: { showSaveDialog: async () => ({ canceled, filePath: "saved.png" }), showMessageBox: async (parent, opts) => errors.push([parent, { ...opts }]) },
     saveImageCopy: (url, options) => saveImageCopy(url, { ...options, fsp: { writeFile: async (...args) => writes.push(args) } }),
   });
   return { callback, win, copies, fetches, writes, errors, popups, bytes, links, items: () => items };
@@ -88,7 +88,7 @@ test("remote image menu reports download failures without writing", async () => 
   menu.callback({}, remoteImageParams);
   await menu.items()[1].click();
   assert.deepEqual(menu.writes, []);
-  assert.deepEqual(menu.errors, [["native.saveCopyFailed", "That image could not be downloaded (401)"]]);
+  assert.deepEqual(menu.errors, [[menu.win, { type: "warning", title: "native.saveCopyFailed", message: "native.saveCopyFailedBody", detail: "That image could not be downloaded (401)" }]]);
 });
 
 test("remote image menu ignores non-image targets", () => {

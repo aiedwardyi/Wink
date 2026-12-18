@@ -604,7 +604,7 @@ describe("drainDelegations", () => {
   });
 });
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { _loadPending, _resetPending, discardDelegations, discardDelegationsFrom, discardOrphanedDelegations, pendingThreads } from "./delegations.ts";
@@ -705,6 +705,25 @@ describe("delegations survive a restart", () => {
     await waitFor(() => ran.length === 1 && pendingThreads().length === 0);
     expect(ran[0]).toContain("left over");
     expect(pendingThreads()).toEqual([]);
+  });
+
+  it("keeps a webhook run's mark on what it queued through a restart, and reads an older unmarked item as one", async () => {
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "delegated from the hook", depth: 0 }, 1, from.threadId, { webhook: true });
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "asked from the hook", depth: 0 }, 1, from.threadId, { kind: "ask", webhook: true });
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "from the owner", depth: 0 }, 1, from.threadId, { kind: "ask", webhook: false });
+    queueDelegation(buses.commsBus, from, { toBotId: target.id, message: "from an older build", depth: 0 }, 1, from.threadId, { webhook: false });
+    const onDisk: Record<string, Array<{ webhook?: boolean }>> = JSON.parse(readFileSync(file(), "utf8"));
+    delete onDisk[from.threadId][3].webhook;
+    writeFileSync(file(), JSON.stringify(onDisk));
+    _resetPending();
+    _loadPending();
+    const ran: [string, boolean | undefined][] = [];
+    drainDelegations(buses.commsBus, buses.approvalBus, from.threadId, async (...args) => {
+      ran.push([args[1], args[13]]);
+    });
+    await waitFor(() => ran.length === 4);
+    const marked = (message: string) => ran.find(([prompt]) => prompt.includes(message))?.[1] === true;
+    expect([marked("delegated from the hook"), marked("asked from the hook"), marked("from the owner"), marked("from an older build")]).toEqual([true, true, false, true]);
   });
 
   it("drops what a dead process left queued instead of running it with nobody present", () => {

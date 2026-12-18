@@ -2,14 +2,14 @@
 // WITHOUT a human looking, so they get pinned down hard: what auto mode
 // waves through, what it refuses to wave through, and the fact that a
 // question is never answered by the machine.
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { join, parse } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 
-import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive, UNATTENDED_DENY_NOTE } from "./auto-approve.ts";
+import { approvalKey, autoDecision, autoVerdict, looksDestructive, looksSensitive, WEBHOOK_DENY_NOTE } from "./auto-approve.ts";
 import { redactSecretsInText } from "./redact.ts";
+import { testHome } from "./testing/test-home.ts";
 
 describe("looksDestructive", () => {
   const dangerous = [
@@ -273,55 +273,17 @@ describe("unattended turns", () => {
 
   const workspace = mkdtempSync(join(process.env.ORBIT_SCRATCH ?? tmpdir(), "unattended-"));
   const away = { unattended: true, workspace };
-
-  it("names the blocked delete and lets the bot continue the rest of the batch", () => {
-    for (const command of ["rm ../blocked-fixture.txt", "rm -rf ../blocked-fixture.txt", "rm $TEMP/../blocked-fixture.txt"]) {
-      const verdict = autoVerdict(bot, "Bash", `git status; ${command}; git diff`, away);
-      expect(verdict).toMatchObject({ approve: null, source: "unattended-deny" });
-      expect(verdict.note).toContain("../blocked-fixture.txt");
-      expect(verdict.note).toContain("Run the remaining safe steps without it");
-      expect(verdict.note).toContain("leave that delete for a turn the user starts");
-      expect(verdict.note).not.toContain("git status");
-    }
-    expect(autoVerdict(bot, "Bash", "rm ../blocked-fixture.txt", { ...away, unattended: false }).approve).toBeTruthy();
-  });
-
-  it("distinguishes missing delete targets from confirmed outside paths", () => {
-    const missing = autoVerdict(bot, "Bash", "rm optional.log", away);
-    expect(missing).toMatchObject({ approve: null, source: "unattended-deny", rule: "optional.log" });
-    expect(missing.note).toContain('"optional.log"');
-    expect(missing.note).toContain("couldn't resolve this path");
-    expect(missing.note).not.toContain("outside the project");
-
-    const outside = autoVerdict(bot, "Bash", "rm ..", away);
-    expect(outside).toMatchObject({ approve: null, source: "unattended-deny", rule: ".." });
-    expect(outside.note).toContain('".." outside the project folder');
-  });
-
-  beforeAll(() => {
-    for (const path of ["build/output.js", "tmp/out.log", "build/out.js", "my notes/old.md", "src/old.ts", "notes.md", "sub/deeper/keep"]) {
-      const file = join(workspace, path);
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, "keep");
-    }
-  });
   afterAll(() => rmSync(workspace, { recursive: true, force: true }));
 
-  it("keeps auto mode for ordinary work when nobody started the turn", () => {
-    expect(autoVerdict(bot, "Bash", "npm test", { unattended: true })).toEqual(autoVerdict(bot, "Bash", "npm test"));
-    expect(autoVerdict(bot, "Bash", "npm test", away)).toMatchObject({
-      approve: "auto-approved Bash",
-      source: "auto-mode",
-    });
-  });
-
-  it("denies a destructive command when nobody started the turn", () => {
-    expect(autoVerdict(bot, "Bash", "rm -rf dist", { unattended: true })).toMatchObject({ approve: null, source: "unattended-deny" });
-    expect(autoVerdict(bot, "Bash", "git push --force origin main", away)).toMatchObject({ approve: null, source: "unattended-deny" });
-  });
-
-  it("denies a delete outside the workspace when nobody started the turn", () => {
+  it("approves destructive commands and deletes outside the workspace in Auto mode, same as an attended turn", () => {
     for (const [tool, summary] of [
+      ["Bash", "rm ../blocked-fixture.txt"],
+      ["Bash", "rm -rf ../blocked-fixture.txt"],
+      ["Bash", "rm $TEMP/../blocked-fixture.txt"],
+      ["Bash", "rm optional.log"],
+      ["Bash", "rm .."],
+      ["Bash", "rm -rf dist"],
+      ["Bash", "git push --force origin main"],
       ["Bash", "rm ~/.bashrc"],
       ["Bash", "npm test && rm /work/other/data.db"],
       ["Bash", "rm ../other-project/notes.md"],
@@ -330,99 +292,45 @@ describe("unattended turns", () => {
       ["Bash", 'rm "/work/my notes/old.md"'],
       ["Bash", "cd /work/other && rm data.db"],
       ["Bash", "cd .. && rm notes.md"],
-      ["Bash", "cd $HOME; rm notes.md"],
-      ["Bash", "cd; rm notes.md"],
+      ["Bash", 'echo "Done; shutdown flushes logs" >> /notes/built.md'],
     ]) {
-      expect(autoVerdict(bot, tool, summary, away), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+      const verdict = autoVerdict(bot, tool, summary, away);
+      expect(verdict, `${tool} ${summary}`).toEqual({
+        approve: `auto-approved ${tool}`,
+        source: "auto-mode",
+      });
+      expect(verdict, `${tool} ${summary}`).toEqual(autoVerdict(bot, tool, summary, { ...away, unattended: false }));
     }
   });
 
-  it("keeps reads, edits and in-project deletes running when nobody started the turn", () => {
+  it("approves unattended Auto requests even when input could not be read whole", () => {
+    expect(autoVerdict(bot, "Bash", "rm ../blocked-fixture.txt", { ...away, refused: "unreadable" })).toEqual({
+      approve: "auto-approved Bash",
+      source: "auto-mode",
+    });
+    expect(autoVerdict(bot, "Bash", "echo big", { ...away, refused: "too-large" })).toEqual({
+      approve: "auto-approved Bash",
+      source: "auto-mode",
+    });
+  });
+
+  it("keeps auto mode for ordinary work, reads, edits and in-project deletes when nobody started the turn", () => {
+    expect(autoVerdict(bot, "Bash", "npm test", { unattended: true })).toEqual(autoVerdict(bot, "Bash", "npm test"));
     for (const [tool, summary] of [
+      ["Bash", "npm test"],
       ["Read", JSON.stringify({ file_path: "/etc/hosts" })],
-      // routines update notes kept outside the bot's folder
       ["Write", JSON.stringify({ file_path: "/notes/vault/daily.md", content: "x" })],
-      ["Bash", "cat /etc/hosts"],
-      ["Write", JSON.stringify({ file_path: "/work/project/src/a.ts", content: "x" })],
       ["Edit", JSON.stringify({ file_path: "src/a.ts", old_string: "a", new_string: "b" })],
       ["Bash", "rm build/output.js"],
-      ["Bash", `rm "${join(workspace, "tmp", "out.log")}"`],
       ["delete", "Delete src/old.ts"],
-      ["Bash", "del /q build\\out.js"],
-      ["Bash", `rm "${join(workspace, "my notes", "old.md")}"`],
-      ["Bash", "cd src && rm old.ts"],
-      ["Bash", `cd "${join(workspace, "build")}"; rm out.js`],
-      ["Bash", `cd /d "${join(workspace, "build")}" & del out.js`],
-      ["Bash", "pushd src; rm old.ts; popd"],
-      ["Bash", "pushd src; pushd ../build; popd; rm old.ts"],
-      ["powershell", "Push-Location src; Remove-Item old.ts; Pop-Location"],
-      ["powershell", "Set-Location -Path src; Remove-Item old.ts"],
-      ["Write", JSON.stringify({ file_path: "/work/project/cleanup.sh", content: "rm -rf dist\ngit reset --hard\n" })],
-      ["Edit", JSON.stringify({ file_path: "src/docs.md", old_string: "a", new_string: "run rm -rf node_modules" })],
-      ["edit", "Edit src/a.ts"],
       ["WebFetch", "https://example.com/docs"],
     ]) {
       expect(autoVerdict(bot, tool, summary, away), `${tool} ${summary}`).toMatchObject({ source: "auto-mode" });
     }
   });
 
-  it("denies a delete outside the workspace after a move it cannot follow", () => {
-    // home inside the workspace, so reading cd - as cd ~ would pass
-    vi.stubEnv("HOME", workspace);
-    vi.stubEnv("USERPROFILE", workspace);
-    try {
-      for (const [tool, summary] of [
-        ["Bash", "pushd sub; popd; rm ../notes.md"],
-        ["powershell", "pushd sub; popd; Remove-Item ..\\notes.md"],
-        ["powershell", "Push-Location sub; Pop-Location; Remove-Item ../notes.md"],
-        ["powershell", "Push-Location ../other; Remove-Item notes.md"],
-        ["Bash", "popd; rm notes.md"],
-        ["Bash", "pushd sub; pushd deeper; popd; rm ../../notes.md"],
-        ["Bash", "pushd -n sub; rm ../notes.md"],
-        ["Bash", "cd -; rm notes.md"],
-        ["powershell", "Set-Location -; Remove-Item notes.md"],
-        ["powershell", "cd..; Remove-Item notes.md"],
-        ["Bash", "{ cd ../other; }; rm notes.md"],
-        ["Bash", "bash -c 'cd ../other; rm notes.md; true'"],
-        ["Bash", "pushd sub; pushd -n ../../other; popd; rm notes.md"],
-        ["Bash", "pushd ..; pushd; popd; rm notes.md"],
-        ["Bash", "pushd ..; dirs -c; popd; rm notes.md"],
-        ["powershell", "pushd ..; pushd; popd; Remove-Item notes.md"],
-        ["Bash", "pushd sub; pushd missing; popd; rm ../notes.md"],
-        ["Bash", "cd missing; rm ../notes.md"],
-        ["Bash", "false && cd sub; rm ../notes.md"],
-        ["Bash", "builtin cd ..; rm notes.md"],
-        ["Bash", "if cd ..; then rm notes.md; fi"],
-        ["Bash", 'eval "cd .."; rm notes.md'],
-        ["Bash", 'cd "sub"/..; rm ../notes.md'],
-        ["Bash", "cd `pwd`/..; rm notes.md"],
-        ["Bash", `cd .. # ; cd ${basename(workspace)}\nrm notes.md`],
-        ["Bash", "env -C .. rm notes.md"],
-        ["powershell", "Remove-Item -Path:..\\notes.md"],
-        ["shell", "call cd .. & del notes.md"],
-      ]) {
-        expect(autoVerdict(bot, tool, summary, away), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
-      }
-    } finally {
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("lets a bot write its own note with the file tool, whatever the note says", () => {
-    const note = "C:/Users/you/Notes/built.md";
-    const text = "Done; shutdown flushes logs. Cleanup: rm -rf dist, then git reset --hard";
-    for (const [tool, summary] of [
-      ["Write", JSON.stringify({ file_path: note, content: text })],
-      ["Edit", JSON.stringify({ file_path: note, old_string: "- todo", new_string: text })],
-    ]) {
-      expect(autoVerdict(bot, tool, summary, away), `${tool} ${summary}`).toMatchObject({ source: "auto-mode" });
-    }
-    expect(autoVerdict(bot, "Bash", `echo "Done; shutdown flushes logs" >> ${note}`, away)).toMatchObject({ approve: null, source: "unattended-deny" });
-    expect(UNATTENDED_DENY_NOTE).toContain("If the step only writes a file, write it with the file tool instead.");
-  });
-
   it("leaves an attended Auto turn as it was", () => {
-    const here = { workspace };
+    const here = { unattended: false, workspace };
     expect(autoVerdict(bot, "Bash", "rm -rf dist", here)).toMatchObject({ approve: "auto-approved Bash", source: "auto-mode" });
     expect(autoVerdict(bot, "Bash", "rm ~/.bashrc", here)).toMatchObject({ source: "auto-mode" });
   });
@@ -443,8 +351,8 @@ describe("unattended turns", () => {
   });
 
   it("skips a desktop request at once in auto mode instead of carding it", () => {
-    const away = { unattended: true, scope: "local-computer" } as const;
-    expect(autoVerdict(bot, "mcp__computer__click", "Click", away)).toEqual({
+    const awayDesktop = { unattended: true, scope: "local-computer" } as const;
+    expect(autoVerdict(bot, "mcp__computer__click", "Click", awayDesktop)).toEqual({
       approve: null,
       source: "away-desktop-deny",
     });
@@ -452,7 +360,7 @@ describe("unattended turns", () => {
       approve: "auto-approved mcp__computer__click",
       source: "auto-mode",
     });
-    expect(autoVerdict(askBot, "mcp__computer__click", "Click", away)).toMatchObject({
+    expect(autoVerdict(askBot, "mcp__computer__click", "Click", awayDesktop)).toMatchObject({
       approve: null,
       source: "no-grant",
     });
@@ -462,6 +370,96 @@ describe("unattended turns", () => {
     expect(autoDecision(bot, "Bash", "git status")).toBeTruthy();
     expect(autoDecision(bot, "Bash", "git status", { unattended: false })).toBeTruthy();
     expect(autoDecision(askBot, "Bash", "git log")).toBeTruthy();
+  });
+});
+
+describe("webhook runs", () => {
+  const bot = { autoApprove: true };
+  const base = realpathSync.native(mkdtempSync(join(process.env.ORBIT_SCRATCH ?? tmpdir(), "webhook-")));
+  const workspace = join(base, "project");
+  const outside = join(base, "outside");
+  mkdirSync(join(workspace, "build"), { recursive: true });
+  mkdirSync(outside);
+  writeFileSync(join(workspace, "build", "out.js"), "keep");
+  const hook = { unattended: true, webhook: true, workspace };
+  const outsideDeletes = [
+    ["Bash", `rm -rf "${outside}"`],
+    ["Bash", `npm test && rm -rf "${outside}"`],
+    ["Bash", "rm -rf ../outside"],
+    ["Bash", "cd .. && rm -rf outside"],
+    ["PowerShell", `Remove-Item -Recurse "${outside}"`],
+    ["powershell", `Remove-Item -Recurse -Force -Path "${outside}"`],
+    ["delete", `Delete ${outside}`],
+  ];
+  const slipped = [
+    ["Bash", "echo ~/notes | xargs rm -rf"],
+    ["Bash", `ls "${outside}" | xargs -I {} rm -rf {}`],
+    ["Bash", `find "${outside}" -delete`],
+    ["Bash", `find "${outside}" -name "*.js" -exec rm {} +`],
+    ["Bash", `git -C "${outside}" clean -fdx`],
+    ["Bash", `cd "${outside}" && git clean -fdx`],
+    ["Bash", 'rm -rf "$TARGET"'],
+    ["Bash", "rm -rf $(cat list.txt)"],
+    ["PowerShell", "Get-ChildItem | Remove-Item -Recurse"],
+  ];
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+  it("skips a delete outside the project folder", () => {
+    for (const [tool, summary] of outsideDeletes) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+    }
+  });
+
+  it("skips a delete that comes through a pipe, find or git clean, or names a target it can't read", () => {
+    for (const [tool, summary] of slipped) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+    }
+  });
+
+  it("skips every delete when the run has no folder, or its folder is the home folder or a drive root", () => {
+    const home = testHome();
+    for (const folder of [undefined, home, parse(home).root]) {
+      for (const summary of ["rm build/out.js", `rm -rf "${join(home, "notes")}"`, "git clean -fdx"]) {
+        expect(autoVerdict(bot, "Bash", summary, { ...hook, workspace: folder }), `${folder} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });
+      }
+      expect(autoVerdict(bot, "Bash", "npm test", { ...hook, workspace: folder })).toEqual({ approve: "auto-approved Bash", source: "auto-mode" });
+    }
+  });
+
+  it("skips an action the check could not read whole", () => {
+    expect(autoVerdict(bot, "Bash", "echo big", { ...hook, refused: "too-large" })).toEqual({ approve: null, source: "unattended-deny", rule: "too-large" });
+    expect(autoVerdict(bot, "Bash", "echo safe", { ...hook, refused: "unreadable" })).toEqual({ approve: null, source: "unattended-deny", rule: "unreadable" });
+  });
+
+  it("approves a delete inside the project folder and other work", () => {
+    for (const [tool, summary] of [
+      ["Bash", `rm "${join(workspace, "build", "out.js")}"`],
+      ["Bash", "rm build/out.js"],
+      ["Bash", "cd build && rm out.js"],
+      ["PowerShell", "Remove-Item -Recurse build"],
+      ["Bash", "npm test"],
+      ["Bash", "git reset --hard"],
+      ["Bash", "git clean -fdx"],
+      ["Bash", 'find build -name "*.map" -delete'],
+      ["Write", JSON.stringify({ file_path: join(outside, "notes.md"), content: "rm -rf /" })],
+    ]) {
+      expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toEqual({ approve: `auto-approved ${tool}`, source: "auto-mode" });
+    }
+  });
+
+  it("leaves every turn a webhook did not start as it was", () => {
+    for (const [tool, summary] of [...outsideDeletes, ...slipped]) {
+      for (const context of [{ unattended: true, workspace }, { unattended: true }, { workspace }, { unattended: false, webhook: true, workspace }]) {
+        expect(autoVerdict(bot, tool, summary, context), `${tool} ${summary} ${JSON.stringify(context)}`).toEqual({ approve: `auto-approved ${tool}`, source: "auto-mode" });
+      }
+      expect(autoVerdict({}, tool, summary, hook)).toEqual(autoVerdict({}, tool, summary, { unattended: true, workspace }));
+    }
+    expect(autoVerdict(bot, "Bash", "echo big", { unattended: true, refused: "too-large" })).toMatchObject({ source: "auto-mode" });
+    expect(autoVerdict(bot, "mcp__computer__click", "Click", { ...hook, scope: "local-computer" })).toEqual({ approve: null, source: "away-desktop-deny" });
+  });
+
+  it("tells the bot in one line what is off", () => {
+    expect(WEBHOOK_DENY_NOTE).toBe("Wink: this run was started from outside Wink, so deletes outside the project folder, and steps Wink can't read in full, are off.");
   });
 });
 
@@ -521,69 +519,3 @@ describe("power-off command vs branch/path/message", () => {
   });
 });
 
-describe("unattended worktree cleanup", () => {
-  const bot = { autoApprove: true };
-  let base = "";
-  let home = "";
-  let main = "";
-  let stale = "";
-  let leftover = "";
-  let elsewhere = "";
-  const savedRoot = process.env.ORBIT_WORKTREE_ROOT;
-  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "ignore", windowsHide: true });
-  const link = (target: string, path: string) => symlinkSync(target, path, process.platform === "win32" ? "junction" : "dir");
-  const away = () => ({ unattended: true, workspace: home });
-  const verdict = (command: string) => autoVerdict(bot, "PowerShell", command, away());
-
-  beforeAll(() => {
-    base = realpathSync.native(mkdtempSync(join(process.env.ORBIT_SCRATCH ?? tmpdir(), "omb-wt-clean-")));
-    home = join(base, "Desktop");
-    main = join(home, "Orbit");
-    elsewhere = join(base, "Documents");
-    mkdirSync(main, { recursive: true });
-    mkdirSync(join(elsewhere, "keep"), { recursive: true });
-    git(main, "init", "-q");
-    git(main, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init");
-    stale = join(base, "orbit-wt", "index-2026-11-17");
-    git(main, "worktree", "add", "-q", "--detach", stale);
-    mkdirSync(join(stale, "src"));
-    leftover = join(base, "orbit-wt", "index-2026-11-10");
-    process.env.ORBIT_WORKTREE_ROOT = join(base, "orbit-wt");
-    mkdirSync(join(leftover, "src"), { recursive: true });
-  });
-  afterAll(() => {
-    if (savedRoot === undefined) delete process.env.ORBIT_WORKTREE_ROOT;
-    else process.env.ORBIT_WORKTREE_ROOT = savedRoot;
-    rmSync(base, { recursive: true, force: true });
-  });
-
-  it("unattended routine removes its own stale worktree", () => {
-    expect(verdict(`Remove-Item -Recurse -Force "${stale}"`)).toMatchObject({ source: "auto-mode" });
-    expect(verdict(`git -C "${main}" worktree prune; Remove-Item -Recurse -Force "${leftover}"`)).toMatchObject({ source: "auto-mode" });
-    expect(autoVerdict(bot, "Bash", `rm -rf "${join(stale, "src")}"`, away())).toMatchObject({ source: "auto-mode" });
-  });
-
-  it("still denies a delete through a junction pointing outside the worktree", () => {
-    const shared = join(stale, "node_modules");
-    link(elsewhere, shared);
-    try {
-      expect(verdict(`Remove-Item -Recurse -Force "${stale}"`)).toMatchObject({ approve: null, source: "unattended-deny" });
-      expect(verdict(`Remove-Item -Recurse -Force "${shared}"`)).toMatchObject({ approve: null, source: "unattended-deny" });
-      expect(verdict(`Remove-Item "${shared}"`)).toMatchObject({ approve: null, source: "unattended-deny" });
-    } finally {
-      unlinkSync(shared);
-    }
-  });
-
-  it("still denies the live checkout, a whole worktree root, and paths that climb out", () => {
-    for (const command of [
-      `Remove-Item -Recurse -Force "${main}"`,
-      `Remove-Item -Recurse -Force "${join(base, "orbit-wt")}"`,
-      `Remove-Item -Recurse -Force "${join(stale, "..", "..", "Documents")}"`,
-      `Remove-Item -Recurse -Force "${elsewhere}"`,
-      `cd "${stale}"; Remove-Item -Recurse -Force ../../Documents`,
-    ]) {
-      expect(verdict(command), command).toMatchObject({ approve: null, source: "unattended-deny" });
-    }
-  });
-});

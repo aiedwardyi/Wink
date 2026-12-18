@@ -228,15 +228,22 @@ export function hostedTurnRefused(group: GroupRecord | null | undefined, threadI
   return Boolean(invalid);
 }
 
-/** The queued asks that wait behind `id` for a group's only bot, oldest first. */
+/** The queued asks that wait behind `id` for a group's only bot, oldest first; while running, the riders that started with it. */
 export function askRiders(id: string): RoomAsk[] {
   const { store } = need();
   const ask = askById(id);
-  const bots = ask ? store.groupByThread(ask.threadId)?.memberIds.filter((botId) => {
+  if (!ask) return [];
+  if (ask.state === "running") {
+    return (riding.get(id) ?? []).flatMap((riderId) => {
+      const row = askById(riderId);
+      return row?.state === "running" ? [row] : [];
+    });
+  }
+  const bots = store.groupByThread(ask.threadId)?.memberIds.filter((botId) => {
     const bot = store.bot(botId);
     return bot && !bot.hidden;
-  }) : [];
-  if (!ask || bots?.length !== 1) return [];
+  });
+  if (bots?.length !== 1) return [];
   return roomAsks(ask.roomId, ["queued"]).filter((row) => row.id !== id && row.threadId === ask.threadId && row.botId === ask.botId && row.grant === "work");
 }
 
@@ -265,11 +272,11 @@ export function startAsk(id: string, riders: readonly RoomAsk[] = [], readOnly =
 }
 
 /** The riders' own moves once their lead ask is over. */
-function endRiders(id: string, answered: boolean): void {
+function endRiders(id: string, answered: boolean, why?: AskWhy, line?: string): void {
   const riders = riding.get(id);
   riding.delete(id);
   runningRequests.delete(id);
-  for (const rider of riders ?? []) settleAsk(rider, answered);
+  for (const rider of riders ?? []) settleAsk(rider, answered, why, line);
 }
 
 /** A read-only answer cannot pass work on, even if the people involved are trusted elsewhere. */
@@ -393,12 +400,12 @@ function writeEnd(ask: RoomAsk, end: AskEnd, text: string, why?: AskWhy, request
 const endLine = (ask: RoomAsk, end: AskEnd) => askEndLine(end, botName(ask));
 
 /** A running ask whose turn settled on its own: done with an answer, else failed with its line. Null once stopping took it. */
-export function settleAsk(id: string, answered: boolean): RoomAsk | null {
+export function settleAsk(id: string, answered: boolean, why?: AskWhy, line?: string): RoomAsk | null {
   const ask = askById(id);
   if (!ask || !moveAsk(id, "running", answered ? "done" : "failed")) return null;
   // a silent turn's hand-off follows this line, so it names every request the turn took along, as an answer does
-  if (!answered) writeEnd(ask, "failed", endLine(ask, "failed"), undefined, askRequests(ask));
-  endRiders(id, answered);
+  if (!answered) writeEnd(ask, "failed", line ?? endLine(ask, "failed"), why, askRequests(ask));
+  endRiders(id, answered, why, line);
   return ask;
 }
 

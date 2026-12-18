@@ -96,7 +96,7 @@ async function mount(members: Bot[]) {
   return { posts, pickRow, send, alert };
 }
 
-const refused = "Direct image attachments are not supported by this engine.";
+const refused = "This AI can't take pictures directly. You can switch this bot to an AI that can.";
 
 describe("picture to one of two bots with one name", () => {
   it.each([

@@ -154,21 +154,34 @@ export function execCli(
   }
 }
 
+const timedOut = (err: (Error & { killed?: boolean; code?: string | number | null }) | null) =>
+  Boolean(err && ((err.killed && err.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") || err.code === "ETIMEDOUT"));
+
 /** `cli --version`, else the first later `cli` on PATH that answers, which every later spawn of `cli` then runs. */
-export function cliVersion(cli: string, opts: ExecFileOptions & AccountLaunchOptions, cb: (version: string | null) => void): void {
-  execCli(cli, ["--version"], opts, (err, stdout) => {
-    if (!err) return cb(stdout.trim());
+export function cliVersion(
+  cli: string,
+  opts: ExecFileOptions & AccountLaunchOptions & { stopOnTimeout?: boolean },
+  cb: (version: string | null, timedOut?: boolean) => void,
+): void {
+  const { stopOnTimeout, ...execOpts } = opts;
+  execCli(cli, ["--version"], execOpts, (err, stdout) => {
+    if (!err) return cb(stdout.trim(), false);
+    if (stopOnTimeout && timedOut(err)) return cb(null, true);
     // Two npm shims can both run node.exe; only the whole launch tells them apart.
     const launch = (file: string) => JSON.stringify(resolveCli(file));
     const failed = launch(cli);
     preferCli(cli, null);
     const rest = findCliCandidates(cli).filter((file) => file !== cli && launch(file) !== failed);
+    let slow = timedOut(err);
     const next = (i: number): void => {
-      if (i === rest.length) return cb(null);
-      execCli(rest[i], ["--version"], opts, (err, stdout) => {
-        if (err) return next(i + 1);
-        preferCli(cli, rest[i]);
-        cb(stdout.trim());
+      if (i === rest.length) return cb(null, slow);
+      execCli(rest[i], ["--version"], execOpts, (err, stdout) => {
+        if (!err) {
+          preferCli(cli, rest[i]);
+          return cb(stdout.trim(), false);
+        }
+        if (timedOut(err)) slow = true;
+        next(i + 1);
       });
     };
     next(0);

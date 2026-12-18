@@ -16,6 +16,7 @@ describe("wink guide", () => {
 
   it("keeps engine picks in the guide", () => {
     const guide = readFileSync(PACKAGED_FILES.winkGuide, "utf8");
+    expect(guide).toContain("- Gemini Helium");
     expect(guide).toContain("- Gemini 4 Hydrogen is the fast Gemini for everyday agentic work, like quick multi-step tasks.");
     expect(guide).not.toContain("Argon");
     expect(guide).toContain("- Coding fallback as engines run low:");

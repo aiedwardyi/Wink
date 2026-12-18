@@ -12,6 +12,7 @@
 /* an inherited cursor change on the canvas would restyle every pick mid-drag */
 .timeline-canvas[data-grabbing]::after { content: ""; position: absolute; inset: 0; z-index: 4; cursor: grabbing; }
 .timeline-sheet { position: absolute; top: 0; left: 0; width: max-content; padding: 20px 24px 40px; transform-origin: 0 0; }
+.timeline-spacer { flex-shrink: 0; pointer-events: none; }
 .timeline-ink { position: absolute; top: 0; left: 0; z-index: 2; overflow: visible; pointer-events: none; }
 .timeline-ink path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .timeline-day { margin: 6px 0 16px; color: var(--color-ink-secondary); font-size: 13px; font-weight: 600; }

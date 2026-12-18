@@ -8,6 +8,7 @@ import { ProviderUpdateAction } from "./ProviderUpdateAction";
 import { groupAccounts } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { revealOnOpen } from "@/lib/reveal-on-open";
+import { serverWords } from "@/lib/server-error-text";
 import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
@@ -18,6 +19,7 @@ import { useEngineInstall } from "@/lib/use-engine-install";
 import { shownLogin } from "../../shared/usage-identity";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { Fold } from "./Fold";
+import { ErrorDetails } from "./ErrorDetails";
 import { GeminiKeyEntry } from "./GeminiKey";
 import { ACCOUNT_ROW, AccountGroup } from "./UsageDesk";
 
@@ -36,6 +38,7 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<boolean | string>(false);
   const [lastInstall, setInstallStatus] = useState<"running" | "opened" | "copied" | "failed" | null>(null);
+  const [installError, setInstallError] = useState<string | null>(null);
   const [addingKey, setAddingKey] = useState(false);
   const gemini = current.driverKind === "antigravityAgent";
   useEffect(() => { setCurrent(instance); }, [instance]);
@@ -87,11 +90,15 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
     onInstallAttempt?.();
     setBusy(true);
     setInstallStatus(null);
+    setInstallError(null);
     try {
       const status = await openEngineInstallOrCopy(current.instanceId, installCommand, false, pasteId);
       setInstallStatus(status);
       if (macInstall || status !== "copied") onInstalling?.();
-    } catch { setInstallStatus("failed"); }
+    } catch (cause) {
+      setInstallError(serverWords(cause));
+      setInstallStatus("failed");
+    }
     finally { setBusy(false); }
   };
   if (macInstall && installCommand && !engineChecking(current) && (showInstallGuide || busy || installStatus)) {
@@ -118,22 +125,27 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
     <div data-engine-row={current.instanceId} className="min-w-0">
       {engineChecking(current) ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.checking")}</span>} />
       : current.snapshot.state !== "available" ? (
-        <ConnectionRow mark={mark} label={name} actions={
-          <div className="flex flex-wrap items-center justify-end gap-x-3">
-            <span aria-live="polite">{installStatus === "opened" || installStatus === "running" ? t("engine.terminalOpened")
-              : installStatus === "copied" ? t("engine.commandCopied")
-                : installStatus === "failed" && !current.install?.docsUrl ? t("engines.installFailed") : t("engines.notInstalled")}</span>
-            {installCommand && !(installStatus === "failed" && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy}
-              className={cn(ROW_BUTTON, "text-ink")}>{!window.ogb && current.installHost ? t("engines.copyInstall", { os: HOST_OS_NAME[current.installHost] }) : t("engines.install")}</button>
-              : current.install?.docsUrl && <a href={current.install.docsUrl} target="_blank" rel="noreferrer"
-              className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</a>}
-            {(installStatus === "opened" || installStatus === "running") && (
-              <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t(installStatus !== "running" ? "engine.pasteAndEnter" : installSignsIn(current.install) ? "engine.followSignIn" : "engine.installRunning")}</p>
-            )}
-            {current.install?.needsNode && installCommand?.includes("npm") && !(window.ogb?.openEngineInstall && window.ogb.platform === "win32") && (
-              <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t("engine.needsNode")}</p>
-            )}
-          </div>} />
+        <>
+          <ConnectionRow mark={mark} label={name} actions={
+            <div className="flex flex-wrap items-center justify-end gap-x-3">
+              <span aria-live="polite">{installStatus === "opened" || installStatus === "running" ? t("engine.terminalOpened")
+                : installStatus === "copied" ? t("engine.commandCopied")
+                  : installStatus === "failed" && !current.install?.docsUrl ? t("engines.installFailed") : t("engines.notInstalled")}</span>
+              {installCommand && !(installStatus === "failed" && current.install?.docsUrl) ? <button type="button" onClick={() => void install()} disabled={busy}
+                className={cn(ROW_BUTTON, "text-ink")}>{!window.ogb && current.installHost ? t("engines.copyInstall", { os: HOST_OS_NAME[current.installHost] }) : t("engines.install")}</button>
+                : current.install?.docsUrl && <a href={current.install.docsUrl} target="_blank" rel="noreferrer"
+                className={cn(ROW_BUTTON, "text-ink")}>{t("engines.install")}</a>}
+              {(installStatus === "opened" || installStatus === "running") && (
+                <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t(installStatus !== "running" ? "engine.pasteAndEnter" : installSignsIn(current.install) ? "engine.followSignIn" : "engine.installRunning")}</p>
+              )}
+              {current.install?.needsNode && installCommand?.includes("npm") && !(window.ogb?.openEngineInstall && window.ogb.platform === "win32") && (
+                <p className="w-full text-right text-[11px] leading-[14px] text-ink-secondary/70">{t("engine.needsNode")}</p>
+              )}
+            </div>} />
+          {installStatus === "failed" && !current.install?.docsUrl && (
+            <ErrorDetails raw={[installCommand, installError].filter(Boolean).join("\n") || undefined} />
+          )}
+        </>
       ) : isEngineConnected(current) ? <>
         <ConnectionRow mark={mark} label={name} />
         <AccountGroup label={current.displayName} terminal={terminal}>

@@ -1,4 +1,5 @@
 const clamp = (value, min, max) => Math.min(Math.max(value, min), max);
+const capOf = height => Math.floor(height * 0.6);
 
 export function cardBounds({ spot, rect, area, scale, marked }, dip) {
   // The monitor origin need not share the scale of the clicked pixel.
@@ -9,7 +10,7 @@ export function cardBounds({ spot, rect, area, scale, marked }, dip) {
   const right = left + Math.floor(area.width / scale);
   const bottom = top + Math.floor(area.height / scale);
   const width = Math.min(512, right - left);
-  const cap = Math.floor((bottom - top) * 0.6);
+  const cap = capOf(bottom - top);
   if (!marked) {
     const alignRight = right - dip.x < 320 && dip.x - left > right - dip.x;
     const above = bottom - dip.y < 240 && dip.y - top > bottom - dip.y;
@@ -45,4 +46,13 @@ export function cardBounds({ spot, rect, area, scale, marked }, dip) {
     const anchor = outside ? (up ? end : start) : dip.y;
     return { above: !up, right: alignRight, bounds: { x, y: clamp(up ? anchor : anchor - height, top, bottom - height), width, height } };
   }
+}
+
+// The window takes the whole cap while it is still hidden, so a growing answer never resizes it on screen.
+export function cardRoom({ x, y, width, height }, above, area) {
+  const tall = Math.max(height, capOf(area.height));
+  const low = Math.min(y, area.y);
+  const high = Math.max(y + height, area.y + area.height);
+  const top = clamp(above ? y + height - tall : y, low, high - tall);
+  return { bounds: { x, y: top, width, height: tall }, shift: above ? top + tall - y - height : y - top };
 }

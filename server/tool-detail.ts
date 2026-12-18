@@ -40,7 +40,8 @@ function sensitivePath(path: string): boolean {
   return /\.(?:pem|key|p12|pfx|jks|keystore|ppk|kdbx)$|^id_(?:rsa|dsa|ecdsa|ed25519)|^\.env(?:\.|$)|^\.(?:netrc|pgpass|npmrc|pypirc)$|^credentials|secret/i.test(name);
 }
 
-function redactPreview(text: string): string {
+/** The line scrub tool detail stores with: secret shapes, credential headers, URL sign-ins and name=value secrets, each masked. */
+export function redactPreview(text: string): string {
   const safe = normalize(text).split("\n").map((line) => {
     if (/^[+-]?[A-Za-z0-9+/=]{40,}$/.test(line) && /[A-Z]/.test(line) && /[a-z]/.test(line) && /\d/.test(line) && !/^[+-]?[a-f0-9]+$/i.test(line)) {
       return /^[+-]/.test(line) ? line[0] + mask(line.slice(1)) : mask(line);

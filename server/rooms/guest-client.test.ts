@@ -15,6 +15,9 @@ import { GuestClient, movedHosts, roomCodeHost, uploadDeadline, type GuestClient
 import * as joinedFiles from "./joined-files.ts";
 import { addJoinedEntries, closeJoinedDb, endJoined, joinedEntries, joinedKey, joinedRoom, removeJoined, saveJoined, saveMyRoomBot, seatTaken, setJoinedSentName, setJoinedState, type JoinedEntry } from "./joined.ts";
 import { joinedRoute } from "./joined-routes.ts";
+import { closeRoomsDb } from "./db.ts";
+import { roomPhotoRoute } from "./photos.ts";
+import { portraitVersion } from "./portrait.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const BASE = "wink.test";
@@ -1301,4 +1304,164 @@ it("clears a finished bot when the host applied working but its response was los
   c.botsWorking("r1");
   await drain();
   expect({ received, hostWorking }).toEqual({ received: [["tb-a"], []], hostWorking: [] });
+});
+
+describe("people's Settings photos on a joined PC", () => {
+  const PORTRAIT = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
+  const V = portraitVersion(PORTRAIT);
+  const PHOTOS = { ...STATE, version: 2, hostPhoto: V, people: [{ id: "p1", name: "Mina" }, { id: "p2", name: "Peter", photo: V }] };
+  const photoRoute = (c: GuestClient, personId: string, v = V) =>
+    roomPhotoRoute("GET", `/api/room-photos/r1/${personId}`, new URLSearchParams({ v }), async () => ({}), { joined: c, avatar: () => undefined, hostChanged: () => {} });
+  // the photo route looks in rooms.db first for a room this PC hosts
+  afterEach(() => closeRoomsDb());
+
+  it("receives each person's photo version in the group state and loads each picture from the host once", async () => {
+    route = (req, res) => {
+      if (req.url === "/room/v1/join") return reply(res, 200, { roomId: "r1", person: { id: "p1", name: "Mina" }, key: KEY });
+      if (req.url?.includes("/snapshot")) return reply(res, 200, { head: 0, entries: [], state: PHOTOS });
+      if (req.url?.includes("/stream")) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        return void res.write(`data: ${JSON.stringify({ kind: "state", state: PHOTOS })}\n\n`);
+      }
+      if (req.url === "/room/v1/rooms/r1/photos/p2" || req.url === "/room/v1/rooms/r1/photos/host") return reply(res, 200, { portrait: PORTRAIT });
+      reply(res, 404, { error: "not found" });
+    };
+    const c = guest();
+    expect((await c.join(CODE)).ok).toBe(true);
+    await until(() => joinedRoom("r1")?.state?.people[1]?.photo === V);
+    expect(joinedRoom("r1")?.state?.hostPhoto).toBe(V);
+    expect(c.room("r1")?.state?.people[1]).toEqual({ id: "p2", name: "Peter", photo: V });
+    const image = Buffer.from(PORTRAIT.split(",")[1]!, "base64");
+    expect(await photoRoute(c, "p2")).toEqual({ status: 200, image });
+    expect(await photoRoute(c, "p2")).toEqual({ status: 200, image });
+    expect(await photoRoute(c, "host")).toEqual({ status: 200, image });
+    expect(seen.filter((call) => call.url.includes("/photos/")).map((call) => call.url)).toEqual(["/room/v1/rooms/r1/photos/p2", "/room/v1/rooms/r1/photos/host"]);
+    // a version the host did not name is never asked for
+    expect(await photoRoute(c, "p2", "x".repeat(16))).toMatchObject({ status: 404 });
+    expect(await photoRoute(c, "p1")).toMatchObject({ status: 404 });
+    expect(seen.filter((call) => call.url.includes("/photos/"))).toHaveLength(2);
+  });
+
+  it("asks again for a changed photo and drops a cleared one", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", PHOTOS);
+    let portrait = PORTRAIT;
+    route = (_req, res) => reply(res, 200, { portrait });
+    const c = guest();
+    expect(await c.photo("r1", "p2", V)).toEqual(Buffer.from(PORTRAIT.split(",")[1]!, "base64"));
+    const bytes = Buffer.from(PORTRAIT.split(",")[1]!, "base64");
+    bytes[60] = bytes[60]! ^ 0x5a;
+    portrait = `data:image/webp;base64,${bytes.toString("base64")}`;
+    const changed = portraitVersion(portrait);
+    setJoinedState("r1", { ...PHOTOS, version: 3, people: [STATE.people[0]!, { id: "p2", name: "Peter", photo: changed }] });
+    expect(await c.photo("r1", "p2", changed)).toEqual(bytes);
+    setJoinedState("r1", { ...PHOTOS, version: 4, people: [STATE.people[0]!, { id: "p2", name: "Peter" }] });
+    expect(await c.photo("r1", "p2", changed)).toBeNull();
+    expect(seen).toHaveLength(2);
+  });
+
+  it("shows initials for an older host and never asks it again in a loop", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", PHOTOS);
+    route = (_req, res) => reply(res, 404, { error: "not found" });
+    const c = guest();
+    for (let n = 0; n < 3; n++) expect(await c.photo("r1", "p2", V)).toBeNull();
+    expect(seen).toHaveLength(1);
+    // sending this PC's own photo to an older host: a plain 404 the window keeps and does not retry
+    const sent = await joinedRoute("POST", "/api/joined/rooms/r1/photo", c, async () => ({ portrait: PORTRAIT }));
+    expect(sent).toEqual({ status: 404, body: { error: "not found" } });
+    expect(seen.at(-1)).toMatchObject({ method: "POST", url: "/room/v1/rooms/r1/photo", body: JSON.stringify({ portrait: PORTRAIT }) });
+  });
+
+  it("asks again after the host was only busy", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    setJoinedState("r1", PHOTOS);
+    let busy = true;
+    route = (_req, res) => (busy ? reply(res, 503, { error: "unavailable" }) : reply(res, 200, { portrait: PORTRAIT }));
+    const c = guest();
+    expect(await c.photo("r1", "p2", V)).toBeNull();
+    busy = false;
+    expect(await c.photo("r1", "p2", V)).not.toBeNull();
+    expect(seen).toHaveLength(2);
+  });
+
+  it("an older joined PC's state reader keeps working with the new fields", () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    expect(setJoinedState("r1", PHOTOS)).toBe(true);
+    expect(guest().room("r1")?.state?.people.map((person) => person.name)).toEqual(["Mina", "Peter"]);
+  });
+});
+
+describe("each bot's model on a joined PC", () => {
+  const OPUS = { kind: "claudeAgent", label: "Claude Opus 5.5" };
+  const SOL = { kind: "codex", label: "GPT-6.2 Sol" };
+  const MODELS = {
+    ...STATE, version: 2,
+    bots: [{ id: "h-wink", name: "Wink", color: "purple", model: { ...OPUS, account: "edward@example.com" } }],
+    teamBots: [
+      { id: "tb-pete", name: "Pete", color: "teal", owner: "p1", model: SOL },
+      { id: "tb-ivy", name: "Ivy", color: "pink", owner: "p2", model: { kind: "claudeAgent", label: "x".repeat(41) } },
+      { id: "tb-old", name: "Old", color: "blue", owner: "p2" },
+    ],
+  };
+
+  it("reads every bot's engine and model name, dropping extra fields and bad labels but keeping the bot", async () => {
+    route = (req, res) => {
+      if (req.url === "/room/v1/join") return reply(res, 200, { roomId: "r1", person: { id: "p1", name: "Mina" }, key: KEY });
+      if (req.url?.includes("/snapshot")) return reply(res, 200, { head: 0, entries: [], state: MODELS });
+      if (req.url?.includes("/stream")) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        return void res.write(`data: ${JSON.stringify({ kind: "state", state: MODELS })}\n\n`);
+      }
+      reply(res, 404, { error: "not found" });
+    };
+    const c = guest();
+    expect((await c.join(CODE)).ok).toBe(true);
+    await until(() => joinedRoom("r1")?.state?.teamBots?.length === 3);
+    const state = c.room("r1")?.state;
+    expect(state?.bots).toEqual([{ id: "h-wink", name: "Wink", color: "purple", model: OPUS }]);
+    expect(state?.teamBots?.map((bot) => [bot.name, bot.model])).toEqual([["Pete", SOL], ["Ivy", undefined], ["Old", undefined]]);
+    expect(JSON.stringify(state)).not.toContain("example.com");
+    // an older host sends no model: every bot simply has none
+    expect(setJoinedState("r1", { ...STATE, version: 3, teamBots: [{ id: "tb-old", name: "Old", color: "blue", owner: "p2" }] })).toBe(true);
+    expect(guest().room("r1")?.state?.teamBots).toEqual([{ id: "tb-old", name: "Old", color: "blue", owner: "p2" }]);
+  });
+
+  it("sends only this PC's own bot's engine and model name to the host", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    saveMyRoomBot("r1", "tb-pete", "local");
+    route = (_req, res) => reply(res, 200, { ok: true });
+    const c = guest();
+    expect(await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-pete/model", c, async () => ({ model: { ...SOL, account: "mina@example.com", effort: "high" } }))).toEqual({ status: 200, body: { updated: true } });
+    expect(seen.at(-1)).toMatchObject({ method: "POST", url: "/room/v1/rooms/r1/bot-model", body: JSON.stringify({ id: "tb-pete", model: SOL }) });
+    // a bad label never leaves, and nobody else's bot is sent
+    expect(await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-pete/model", c, async () => ({ model: { kind: "codex", label: "mina@example.com" } }))).toMatchObject({ status: 400 });
+    expect(await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-ivy/model", c, async () => ({ model: SOL }))).toMatchObject({ status: 404 });
+    expect(seen.filter((call) => call.url.endsWith("/bot-model"))).toHaveLength(1);
+    // no model clears it
+    await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-pete/model", c, async () => ({}));
+    expect(seen.at(-1)?.body).toBe(JSON.stringify({ id: "tb-pete" }));
+  });
+
+  it("an older host answers 404 once, and the window keeps it without asking again", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    saveMyRoomBot("r1", "tb-pete", "local");
+    route = (_req, res) => reply(res, 404, { error: "not found" });
+    const sent = await joinedRoute("POST", "/api/joined/rooms/r1/bots/tb-pete/model", guest(), async () => ({ model: SOL }));
+    expect(sent).toEqual({ status: 404, body: { error: "not found" } });
+    expect(seen.filter((call) => call.url.endsWith("/bot-model"))).toHaveLength(1);
+  });
+});
+
+it("returns 401 from botSend instead of queued when the host revokes access", async () => {
+  route = (req, res) => {
+    if (req.url?.endsWith("/bot-send")) return reply(res, 401, { error: "unauthorized" });
+    quietDoor(req, res);
+  };
+  const c = guest();
+  expect((await c.join(CODE)).ok).toBe(true);
+  await until(() => c.room("r1")?.link === "live");
+  saveMyRoomBot("r1", "tb-pete", "local");
+  expect(await c.botSend("r1", "tb-pete", "hello")).toEqual({ ok: false, status: 401, error: "unauthorized" });
+  expect(joinedRoom("r1")?.status).toBe("removed");
 });

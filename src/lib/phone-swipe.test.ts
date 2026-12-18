@@ -415,6 +415,16 @@ describe("usePhoneSwipe", () => {
     expect((document.querySelector("#stage") as HTMLElement).style.transform).toBe("");
   });
 
+  it("snaps back from a flick the finger held still before lifting", () => {
+    render("a");
+    [[300, 200], [280, 200], [260, 200], [240, 200]].forEach(([x, y], index) => touch(index ? "touchmove" : "touchstart", x!, y!, index * 16));
+    touch("touchend", 0, 0, 548);
+    expect(select).not.toHaveBeenCalled();
+    [[300, 200], [280, 200], [260, 200], [240, 200]].forEach(([x, y], index) => touch(index ? "touchmove" : "touchstart", x!, y!, 1000 + index * 16));
+    touch("touchend", 0, 0, 1064);
+    expect(select).toHaveBeenCalledWith("b");
+  });
+
   it("moves the menu button with the chat through a drag and its snap back", async () => {
     const menu = document.createElement("button");
     document.body.append(menu);
@@ -566,6 +576,17 @@ describe("useDrawerSwipe", () => {
     touch("#row", "touchend", 0, 0, 300);
     expect(close).not.toHaveBeenCalled();
     expect(drawer().style.translate).toBe("0px");
+  });
+
+  it("springs back from a flick the finger held still before lifting, and closes on a quick flick", () => {
+    render(true);
+    [[300, 200], [280, 200], [260, 200], [240, 200]].forEach(([x, y], index) => touch("#row", index ? "touchmove" : "touchstart", x!, y!, index * 16));
+    touch("#row", "touchend", 0, 0, 548);
+    expect(close).not.toHaveBeenCalled();
+    expect(drawer().style.translate).toBe("0px");
+    [[300, 200], [280, 200], [260, 200], [240, 200]].forEach(([x, y], index) => touch("#row", index ? "touchmove" : "touchstart", x!, y!, 1000 + index * 16));
+    touch("#row", "touchend", 0, 0, 1064);
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it("ignores a drag toward the open side and a vertical scroll", () => {

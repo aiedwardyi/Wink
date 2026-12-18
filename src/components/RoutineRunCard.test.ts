@@ -1,11 +1,14 @@
-import { createElement } from "react";
+import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { applyLocale } from "@/lib/i18n";
+import { applyLocale, translate } from "@/lib/i18n";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { Message } from "@/state/store";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
+
+const escaped = (text: string) => renderToStaticMarkup(createElement(Fragment, null, text));
+const failedLine = escaped(translate("en", "routine.card.failed", { reason: translate("en", "errors.unfinished", { bot: translate("en", "errors.bot") }) }));
 
 function message(
   status: RoutineRunCardData["status"],
@@ -91,7 +94,7 @@ describe("RoutineRunCard", () => {
     expect(completed).toContain("border-hairline/30 opacity-70");
     expect(completed).not.toContain("border-accent/40");
     const failed = renderToStaticMarkup(createElement(RoutineRunCard, { message: message("failed", { error: "No engine" }) }));
-    expect(failed.replace(/aria-label="[^"]*"/g, "")).toContain("Failed: The bot couldn&#x27;t finish that.");
+    expect(failed.replace(/aria-label="[^"]*"/g, "")).toContain(failedLine);
   });
 
   it("makes a waiting question or approval an explicit Review action", () => {
@@ -112,7 +115,7 @@ describe("RoutineRunCard", () => {
       onOpen: vi.fn(),
     }));
 
-    expect(markup).toContain("Failed: The bot couldn&#x27;t finish that.");
+    expect(markup).toContain(failedLine);
     expect(markup).toContain("<details");
     expect(markup).not.toContain("<details open");
     expect(markup).toContain(verbose);

@@ -116,7 +116,7 @@ it.each(["en", "ko"] as const)("marks a promo account in Connections: %s", async
   accounts = codex.accounts.map((account) => ({ ...accounts[0]!, instanceId: account.id, accountOf: "codex", driverKind: "codex", displayName: "Codex" }));
   await mount({ locale });
   const row = host.querySelector('[data-connection-account="codex"]');
-  expect(row?.textContent).toContain(locale === "en" ? "Unavailable for Codex: API credit promo" : "Codex 사용 불가: API 크레딧 프로모션");
+  expect(row?.textContent).toContain(locale === "en" ? "Codex can't use this key's free credit" : "Codex는 이 키의 무료 크레딧을 쓸 수 없어요");
 });
 
 it("keeps account identities inside Connections account rows", async () => {

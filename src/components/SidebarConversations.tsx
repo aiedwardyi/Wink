@@ -6,6 +6,7 @@ import { api, terminalAttentionForBot, useStore, useStoreDispatch, formatTime, p
 import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomPicture } from "./RoomPicture";
+import { serverWords } from "@/lib/server-error-text";
 import { hostRoomBase, isTeamRoom, roomPictureUrl } from "@/lib/team-rooms";
 import { stateForBot } from "@/lib/mascot";
 import { cn } from "@/lib/cn";
@@ -795,7 +796,7 @@ function RecentlyDeletedPanel({
       if (bots.length === 1) onClose();
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      setError(message.includes("open in another app") ? t("chrome.restoreFolderBusy", { name: bot.name }) : message);
+      setError(serverWords(cause).includes("open in another app") ? t("chrome.restoreFolderBusy", { name: bot.name }) : message);
     } finally {
       setBusyId(null);
     }

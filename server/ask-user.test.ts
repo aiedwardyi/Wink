@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ASK_USER_QUESTION_MAX, askTurnTexts, askUserCardPatchSchema, askUserChoices, askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, skippedQuestion, watchSkippedQuestions, type AskUserDeps, type AskUserRequest } from "./ask-user.ts";
 import type { MausColor, Message, StoreChange } from "./store.ts";
 import type { TaskAsk } from "./task-asks.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 
 type Bot = { id: string; name: string; color: MausColor };
 
@@ -195,14 +196,13 @@ const CLOSED = '[Your question card ("Ship it?") closed unanswered when they typ
 describe("closed ask_user card note", () => {
   // startTurn's notes block, run on its own with the real helper.
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-  const from = index.indexOf("  const recallNotes = turnStartedByUser(opts)");
-  const notes = index.slice(from, index.indexOf("\n  let turnTranscript", from));
-  const run = new Function(`${ts.transpileModule(`function run(scope) { with (scope) { ${notes}\n return turnPrompt; } }`, {
+  const notes = sliceBetween(index, "  const closedAsk = closedAskNotes(", "\n  let turnTranscript", "server/ask-user.test.ts");
+  const run = evalSlice<any>({}, `${ts.transpileModule(`function run(scope) { with (scope) { ${notes}\n return turnPrompt; } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
-  }).outputText}\nreturn run;`)() as (scope: object) => string;
+  }).outputText}\nreturn run;`, "turnPrompt scope in server/ask-user.test.ts");
   const turnPrompt = (activeMessages: Message[], userMessage: Message) => run({
     activeMessages, userMessage, text: userMessage.text, closedAskNotes, currentPrompt: userMessage.text,
-    turnStartedByUser: () => true, opts: undefined, supportsWorkspaceFiles: () => false, instance: {}, threadSyncV2: null,
+    recallNotes: [], threadSyncV2: null,
     mailForTurn: () => [], store: {}, threadId: "t1", paneNoteIds: [], modelContextWindow: 200_000, paneTokens: 0,
     accountNotices: { forTurn: () => ({ text: "" }) }, paneNotes: [], routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], bot: { id: "bot-a" }, askNotes: [] });
 

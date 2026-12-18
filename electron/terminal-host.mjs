@@ -2321,6 +2321,7 @@ export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = (
           if (launch?.kind === "unrouted" && (launch.executable || (platform === "win32" && launch.session))) worker = launch;
         }
         else worker = (workerAccountsEnabled || recovery) && workerLaunch ? await workerLaunch(launchInput) : null;
+        if (worker?.kind === "updating") worker = await workerLaunch({ ...launchInput, wait: true });
         if (worker?.kind === "hold") return { hold: worker.hold };
         if (recovery && worker?.kind !== "managed" && worker?.kind !== "unrouted") throw new Error("Worker resume service is unavailable");
         if (recovery && worker.session) worker.session.recoveredFrom = recovery.id;

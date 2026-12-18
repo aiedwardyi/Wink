@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 
 import { parse } from "smol-toml";
 import { currentModelEffort } from "../shared/model-effort.ts";
@@ -15,6 +15,7 @@ import type { InstanceConfigMap, ModelCatalog } from "./contracts.ts";
 import type { createSpawnUsage } from "./spawn-usage.ts";
 import type { WorkerTurn, WorkerTurnResolver } from "./worker-turn.ts";
 import { applyCredentialAllowlist } from "./config.ts";
+import { augmentedPath, cliLauncher } from "./env-path.ts";
 import { CODEX_EFFORT_CONFIG, workerSession } from "./worker-session.ts";
 import { baseAccount, resumeArgs, VALUES, type WorkerResume } from "./worker-resume.ts";
 import { requireCodexPromoAccount } from "../electron/codex-promo.mjs";
@@ -351,7 +352,7 @@ export function createWorkerLaunch(options: {
     if (named) throw new Error("OpenAI credit needs a saved OpenAI key. (OpenAI 크레딧을 쓰려면 저장된 OpenAI 키가 필요합니다.)");
     return false;
   };
-  return async (input: { botId: string; threadId?: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true }) => {
+  return async (input: { botId: string; threadId?: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true; wait?: true }) => {
     const enabled = deps.enabled();
     // Restored and newly opened panes can have no live turn. Use the saved bot
     // setting, keeping the account and any read-only restriction of a live turn.
@@ -372,11 +373,12 @@ export function createWorkerLaunch(options: {
       if (!input.resume && /\bcodex\b/i.test(input.command)) throw error;
     }
     const driver = input.resume ? ENGINES.get(input.resume.engine)?.driver : requested?.kind === "managed" && requested.driver;
-    // An update outlasts the desktop's launch request, so ask for the spawn again instead of waiting.
-    if (driver && deps.pendingUpdate?.(driver)) {
-      if (input.resume || input.mode === "send") throw new Error(ENGINE_UPDATING);
-      return { kind: "hold" as const, hold: ENGINE_UPDATING };
-    }
+    // An update outlasts the desktop's launch request: a spawn is asked for again, a resume asks again with wait.
+    const update = driver ? deps.pendingUpdate?.(driver) : undefined;
+    if (update && input.mode === "send") throw new Error(ENGINE_UPDATING);
+    if (update && !input.resume) return { kind: "hold" as const, hold: ENGINE_UPDATING };
+    if (update && !input.wait) return { kind: "updating" as const };
+    await update;
     if (!input.resume && requested?.kind === "managed" && requested.driver === "codex") {
       if (input.mode === "send") throw new Error("Managed worker launches require a new terminal_spawn pane");
       if (input.unrouted && enabled) throw new Error("Worker account changed before launch");
@@ -472,6 +474,10 @@ export function createWorkerLaunch(options: {
       policy.env.USERPROFILE = base.environment?.USERPROFILE ?? homedir();
       for (const name of ["MUSE_AUTH_PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) if (base.environment?.[name]) policy.env[name] = base.environment[name];
     }
+    // A pane's shell does not search the server's PATH: the launcher the server verified comes first.
+    const launcher = cliLauncher(command.executable);
+    const pathKey = Object.keys(policy.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+    policy.env[pathKey] = [...new Set([launcher ? dirname(launcher) : "", ...(policy.env[pathKey] ?? "").split(delimiter), ...augmentedPath().split(delimiter)].filter(Boolean))].join(delimiter);
     const captured = Object.freeze({ id: account.id, generation: account.generation, name: selected ? deps.nameOf?.(account.id, command.name) ?? command.name : command.name });
     const usage = await deps.usage(input.command, captured);
     const current = resume ? await deps.resumeAccount?.(resume.accountId, resume.accountGeneration) : undefined;

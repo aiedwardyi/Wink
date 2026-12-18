@@ -1,17 +1,46 @@
-// The quota subview of a chat error row: today's wait states and the engine's own words, cleaned, then a link to Usage.
+// The quota subview of a chat error row: wait state, limit reason and a link to Usage.
 import { Fragment } from "react";
 import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { api, useOptionalStoreDispatch } from "@/state/store";
-import { useI18n } from "@/lib/i18n";
+import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
 import { safeProviderText } from "@/lib/safe-provider-text";
-import { usageLimitReset } from "@/lib/usage";
+import { providerReset, usageLimitReset } from "@/lib/usage";
+import { ErrorDetails } from "./ErrorDetails";
 import { useNow } from "./PlanUsageBar";
 import { ProviderBrandMark } from "./ProviderIcons";
 import "./ModelDividers.css";
 
-export function UsageWaitCard({ message, botId, usageLimit, usageWait, driverKind, onRetry, retryDisabled, identities = [] }: {
+const ENGINE = new Map([["claudeAgent", "Claude"], ["codex", "Codex"], ["antigravityAgent", "Gemini"], ["geminiAgent", "Gemini"], ["grokAgent", "Grok"], ["museAgent", "Muse"]]);
+
+const clockFormat = (locale: LocaleId) => new Intl.DateTimeFormat(locale, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
+/** The plan limit in one calm line: which AI, and when it's back if Wink knows. */
+export function planLine(t: Translate, locale: LocaleId, driverKind: string | undefined, resetsAt: number | null | undefined, now: number, weekly = false) {
+  const engine = (driverKind && ENGINE.get(driverKind)) || t("limitNotice.thisAi");
+  if (resetsAt == null || resetsAt <= now) return { text: t("chat.usageLimitBody", { engine }), back: false };
+  return { text: t(weekly ? "limitNotice.weeklyBack" : "limitNotice.planBack", { engine, time: clockFormat(locale).format(resetsAt) }), back: true };
+}
+
+function limitReason(details: string, reported: ReturnType<typeof providerReset>, wait: UsageWaitView | undefined, locale: LocaleId, t: Translate, resetsAt: number | null) {
+  if (!details) return "";
+  const clock = clockFormat(locale);
+  const at = reported ? reported.at : resetsAt;
+  const time = at == null ? "" : clock.format(at);
+  if (locale === "en") {
+    return time && reported && reported.timeZone !== clock.resolvedOptions().timeZone ? details.replace(reported.text, time) : details;
+  }
+  const window = /\bsession limit\b/i.test(details) ? t("usage.limits.session")
+    : /\bweekly limit\b/i.test(details) ? t("usage.limits.weekly") : null;
+  const reset = time && t("usage.desk.resetsAt", { time });
+  if (!window && (!wait || wait.state === "manual")) return reset || t("usage.limits.resetUnknown");
+  const reason = window ? t("chat.usageWindowLimit", { window }) : t("chat.usageLimit");
+  return reset ? `${reason} · ${reset}` : reason;
+}
+
+export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWait, driverKind, onRetry, retryDisabled, identities = [] }: {
   message: string;
+  receivedAt?: number;
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
   identities?: readonly (string | undefined)[];
   botId: string;
@@ -24,7 +53,9 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, driverKin
   const { t, locale } = useI18n();
   const dispatch = useOptionalStoreDispatch();
   const now = useNow();
-  const reset = !usageWait ? usageLimitReset(usageLimit.resetsAt, now) : null;
+  const safe = safeProviderText(message, identities);
+  const reported = providerReset(safe, receivedAt ?? now);
+  const reset = !usageWait ? usageLimitReset(reported ? reported.at : usageLimit.resetsAt, now) : null;
   const waiting = usageWait?.state === "waiting" || usageWait?.scanning === true;
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
   if (usageWait?.account) {
@@ -51,18 +82,19 @@ export function UsageWaitCard({ message, botId, usageLimit, usageWait, driverKin
       </div>
     );
   }
-  const details = safeProviderText(message, identities);
+  const details = limitReason(safe, reported, usageWait, locale, t, usageLimit.resetsAt);
+  const plan = planLine(t, locale, driverKind, reported ? reported.at : usageLimit.resetsAt, now, /\bweekly limit\b/i.test(safe));
   return (
     <div className="animate-fade-in flex justify-start">
       <div data-usage-wait="" className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink">
         <div className="flex items-start gap-2">
           <Gauge size={15} className="mt-0.5 shrink-0 text-warning" />
           <span className="min-w-0 break-words">
-            {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{t(usageLimit.model ? "chat.usageLimitModelBody" : "chat.usageLimitBody")}{reset && <> {t(reset.key, reset.vars)}</>}</>
+            {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{usageLimit.model ? <>{t("chat.usageLimitModelBody")}{reset && <> {t(reset.key, reset.vars)}</>}</> : <>{plan.text}{plan.back && <> {t("limitNotice.switchUntil")}</>}</>}</>
               : waiting ? <span>{t(!time ? "chat.usageWaitUnknown" : usageWait.weekly ? "chat.usageWaitWeekly" : "chat.usageWaitAt", { time })}</span>
                 : usageWait.state === "manual" ? <span>{t("chat.usageWaitManual")}</span> : null}
             {waiting && usageWait.cancelable && <> · <button className="underline" onClick={() => void api(`/api/bots/${botId}/usage-wait/${usageWait.id}/cancel`, { method: "POST" }).catch(() => {})}>{t("chat.cancelQueuedAction")}</button></>}
-            {details && <span data-engine-details-body="" className="mt-1 block break-words text-[12px] text-ink-secondary">{details}</span>}
+            <ErrorDetails raw={details} data-engine-details-body="" />
           </span>
         </div>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-[23px] text-[12.5px] text-ink-secondary">

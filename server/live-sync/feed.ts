@@ -15,6 +15,7 @@ import {
   LIVE_SYNC_CHALLENGE_PATH,
   LIVE_SYNC_FEED_PATH,
   LIVE_SYNC_OWNER_PROOF_HEADER,
+  refuseLiveSync,
   type LiveSyncAuth,
   type LiveSyncChallengeResponse,
   type VerifiedPeerSession,
@@ -93,6 +94,10 @@ export interface LiveSyncFeedOptions {
 
 export interface LiveSyncFeed {
   handle(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
+  /** Whether another PC has ever connected; until one does, live sync does no work per event. */
+  heard(): boolean;
+  /** Whether a delta for this chat reaches a peer now, or keeps current a preview a peer is missing part of. */
+  hears(threadId: string): boolean;
   publishDelta(input: LiveSyncDeltaInput): boolean;
   publishCommit(commit: LocalCommitNotice): void;
   clearPreview(input: { threadId: string; turnId?: string; itemId?: string; reason: LiveSyncPreviewClearReason }): void;
@@ -127,6 +132,10 @@ interface FeedClient {
   cancelHeartbeat: Cancel | null;
   /** Previews this peer has every update of; any other preview gets a full-text refresh first. */
   previews: Set<string>;
+  /** Progress chunks still to send, written only as the socket drains and kept out of the pending-bytes cap. */
+  progress: LiveThreadProgress[][];
+  /** Missed frames a resume still has to send, paced the same way. */
+  replay: QueuedFrame[];
 }
 
 interface MaskerEntry {
@@ -154,7 +163,12 @@ function encodeSse(frame: LiveSyncFrame, cursor?: string) {
   return { sse, bytes: Buffer.byteLength(sse, "utf8") };
 }
 
-function sendJson(res: ServerResponse, status: number, body: { error: string } | LiveSyncChallengeResponse): void {
+function refused(res: ServerResponse): true {
+  refuseLiveSync(res);
+  return true;
+}
+
+function sendJson(res: ServerResponse, status: number, body: LiveSyncChallengeResponse): void {
   res.writeHead(status, {
     "content-type": "application/json",
     "cache-control": "no-store",
@@ -243,6 +257,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
   const replayBuffer: ReplaySlot[] = [];
   const publishedSeq = new Map<string, number>();
   const dirtyThreads = new Set<string>();
+  const deletedThreads = new Set<string>();
   let flushHandle: ReturnType<typeof setImmediate> | null = null;
   let replayBytes = 0;
   let replayFloor = 0;
@@ -260,6 +275,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     client.cancelHeartbeat = null;
     client.queue.length = 0;
     client.queuedBytes = 0;
+    client.replay.length = 0;
     clients.delete(client);
     try {
       client.res.destroy();
@@ -314,7 +330,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       closeClient(client);
       return false;
     }
-    if (!client.draining && client.queue.length === 0) {
+    if (!client.draining && client.queue.length === 0 && client.progress.length === 0 && client.replay.length === 0) {
       return writeNow(client, frame);
     }
     if (frame.kind === "heartbeat") return false;
@@ -377,6 +393,26 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
   function flushClient(client: FeedClient): void {
     if (client.closed) return;
     client.draining = false;
+    pump(client);
+  }
+
+  // Progress goes first, one chunk per drain, so a big account never piles megabytes into the queue.
+  function pump(client: FeedClient): void {
+    while (client.progress.length > 0 && !client.closed && !client.draining) {
+      if (!auth.isSessionEligible(client.session)) {
+        closeClient(client);
+        return;
+      }
+      if (!writeNow(client, progressFrame(client.progress.shift()!))) return;
+    }
+    while (client.replay.length > 0 && !client.closed && !client.draining) {
+      if (!auth.isSessionEligible(client.session)) {
+        closeClient(client);
+        return;
+      }
+      if (!writeNow(client, client.replay.shift()!)) return;
+    }
+    if (client.draining) return;
     while (client.queue.length > 0 && !client.closed) {
       if (!auth.isSessionEligible(client.session)) {
         closeClient(client);
@@ -458,8 +494,15 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     return true;
   }
 
+  function hears(threadId: string): boolean {
+    if (closed || !everConnected) return false;
+    if (clients.size > 0) return true;
+    for (const entry of maskers.values()) if (entry.threadId === threadId) return true;
+    return false;
+  }
+
   function publishDelta(input: LiveSyncDeltaInput): boolean {
-    if (closed || !everConnected || clients.size === 0) return false;
+    if (closed || !everConnected) return false;
     if (input.streamKind !== undefined && input.streamKind !== "assistant_text") return false;
     if (!input.text) return false;
     if (options.isThreadEligible && !options.isThreadEligible(input.threadId)) return false;
@@ -467,6 +510,8 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     const key = previewKeyFor(input.threadId, input.turnId, input.itemId);
     let entry = maskers.get(key);
     if (!entry) {
+      // With no peer, only a preview one already has part of is kept current, so its refresh says what the answer says.
+      if (clients.size === 0) return false;
       entry = {
         masker: new StreamSecretMasker(),
         offset: 0,
@@ -493,6 +538,11 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
         emitMaskedText(entry, tail);
       }
       for (const client of clients) client.previews.delete(key);
+    }
+    // The reply's saved rows go out before the clear, so a peer never shows a gap between preview and row.
+    if (flushHandle) {
+      clearImmediate(flushHandle);
+      flushDirtyThreads();
     }
     if (clients.size === 0 && replayLimit <= 0) return;
     const seq = ++lastSeq;
@@ -521,7 +571,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     const threads = [...dirtyThreads];
     dirtyThreads.clear();
     for (const threadId of threads) {
-      if (options.isThreadEligible && !options.isThreadEligible(threadId)) continue;
+      if (!deletedThreads.delete(threadId) && options.isThreadEligible && !options.isThreadEligible(threadId)) continue;
       let cursorSeq = publishedSeq.get(threadId) ?? 0;
       for (;;) {
         const range = source.localPackets(threadId, cursorSeq, LIVE_SYNC_MAX_PACKETS_PER_FRAME);
@@ -556,7 +606,9 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
   function publishCommit(commit: LocalCommitNotice): void {
     if (closed || !everConnected) return;
     if (commit.writerId !== source.writerId) return;
-    if (options.isThreadEligible && !options.isThreadEligible(commit.threadId)) return;
+    // A deleted chat has no task left to check; the chat sync store committed it on the mapping it had.
+    if (commit.deleted) deletedThreads.add(commit.threadId);
+    else if (options.isThreadEligible && !options.isThreadEligible(commit.threadId)) return;
     const prior = publishedSeq.get(commit.threadId);
     if (prior === undefined) publishedSeq.set(commit.threadId, Math.max(0, commit.firstSeq - 1));
     dirtyThreads.add(commit.threadId);
@@ -581,7 +633,11 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
   function publishProgress(): void {
     if (closed || clients.size === 0) return;
     const chunks = splitProgress(source.progress());
-    for (const threads of chunks.length > 0 ? chunks : [[]]) broadcast(progressFrame(threads));
+    for (const client of clients) {
+      // Newer progress replaces any not yet sent; it covers every chat again.
+      client.progress = chunks.length > 0 ? [...chunks] : [[]];
+      if (!client.draining && client.queue.length === 0) pump(client);
+    }
   }
 
   function recheckEligibility(): number {
@@ -598,59 +654,28 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const url = new URL(req.url ?? "/", "https://live-sync.invalid");
     const method = req.method ?? "GET";
+    if (url.pathname !== LIVE_SYNC_CHALLENGE_PATH && url.pathname !== LIVE_SYNC_FEED_PATH) return false;
+    // Every refusal is the same plain 403, so a caller learns nothing about which check stopped it.
+    if (closed) return refused(res);
 
     if (url.pathname === LIVE_SYNC_CHALLENGE_PATH) {
-      if (method !== "POST") {
-        sendJson(res, 405, { error: "method-not-allowed" });
-        return true;
-      }
-      if (closed) {
-        sendJson(res, 503, { error: "unavailable" });
-        return true;
-      }
+      if (method !== "POST") return refused(res);
       const body = await readTextBody(req, challengeMaxBytes);
       const parsedRequest = body === null ? null : auth.parseChallengeRequest(body);
-      if (!parsedRequest) {
-        sendJson(res, 400, { error: "bad-request" });
-        return true;
-      }
-      const issued = auth.issueChallenge(parsedRequest);
-      if (!issued.ok) {
-        sendJson(res, issued.status, { error: issued.error });
-        return true;
-      }
+      const issued = parsedRequest && auth.issueChallenge(parsedRequest);
+      if (!issued?.ok) return refused(res);
       sendJson(res, 200, issued.response);
       return true;
     }
 
-    if (url.pathname !== LIVE_SYNC_FEED_PATH) return false;
-    if (method !== "GET") {
-      sendJson(res, 405, { error: "method-not-allowed" });
-      return true;
-    }
-    if (closed) {
-      sendJson(res, 503, { error: "unavailable" });
-      return true;
-    }
-
+    if (method !== "GET") return refused(res);
     const authHeader = firstHeader(req.headers[LIVE_SYNC_AUTH_HEADER]);
     const ownerProof = firstHeader(req.headers[LIVE_SYNC_OWNER_PROOF_HEADER]);
     const verified = await auth.verifyHandshake(authHeader, ownerProof);
-    if (!verified.ok) {
-      sendJson(res, verified.status, { error: verified.error });
-      return true;
-    }
+    if (!verified.ok) return refused(res);
     recheckEligibility();
-    if (clients.size >= maxClients) {
-      sendJson(res, 503, { error: "too-many-peers" });
-      return true;
-    }
-
     const session = verified.session;
-    if (!auth.isSessionEligible(session)) {
-      sendJson(res, 403, { error: "revoked" });
-      return true;
-    }
+    if (clients.size >= maxClients || !auth.isSessionEligible(session)) return refused(res);
 
     everConnected = true;
     const rawHeaderCursor = firstHeader(req.headers["last-event-id"]);
@@ -691,6 +716,8 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       closed: false,
       cancelHeartbeat: null,
       previews: new Set(),
+      progress: [],
+      replay: [],
     };
     res.on("drain", () => flushClient(client));
     res.on("close", () => closeClient(client));
@@ -699,14 +726,9 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
 
     const encodedHello = encodeSse(hello);
     enqueue(client, { kind: "hello", sse: encodedHello.sse, bytes: encodedHello.bytes });
-    for (const threads of moreProgress) enqueue(client, progressFrame(threads));
-
-    if (resumed && offered) {
-      for (const slot of replayBuffer) {
-        if (client.closed) break;
-        if (slot.seq > offered.seq) enqueue(client, { ...slot.frame });
-      }
-    }
+    client.progress = moreProgress;
+    if (resumed && offered) client.replay = replayBuffer.filter((slot) => slot.seq > offered.seq).map((slot) => slot.frame);
+    if (!client.draining && client.queue.length === 0) pump(client);
     scheduleHeartbeat(client);
     return true;
   }
@@ -719,6 +741,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
       flushHandle = null;
     }
     dirtyThreads.clear();
+    deletedThreads.clear();
     for (const client of clients) closeClient(client);
     maskers.clear();
     replayBuffer.length = 0;
@@ -728,6 +751,8 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
 
   return {
     handle,
+    heard: () => !closed && everConnected,
+    hears,
     publishDelta,
     publishCommit,
     clearPreview,

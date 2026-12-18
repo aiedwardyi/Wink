@@ -19,6 +19,98 @@ export const isHostedThread = (store: Pick<Store, "groupByThread">, threadId: st
 export const sharedTurn = (store: Pick<Store, "groupByThread">, joined: ReadonlySet<string>) => (threadId: string) =>
   Boolean(store.groupByThread(threadId)) || joined.has(threadId);
 
+/** Origin scope carried across peer-bot hops so room/guest restrictions follow the work. */
+export type ForumPeerScope = "private" | "room" | "guest" | "closed";
+
+export interface PeerForumContext {
+  scope?: ForumPeerScope;
+  sourceThreadId?: string;
+  readOnly?: boolean;
+}
+
+export interface PeerTurnSnapshot {
+  owner: "user" | "peer" | "room";
+  depth: number;
+  peerForum?: PeerForumContext;
+}
+
+/** Resolves whether a thread is currently running a peer turn, letting a replacement turn end an interrupted peer scope. */
+export function activePeerTurn(input: {
+  live?: PeerTurnSnapshot;
+  pending?: PeerTurnSnapshot;
+  liveInterrupted?: boolean;
+  replaced?: boolean;
+}): { peerTurn: boolean; peer?: PeerForumContext } {
+  if (input.pending) {
+    const peerTurn = input.pending.depth > 0 || input.pending.owner === "peer";
+    return peerTurn ? { peerTurn: true, peer: input.pending.peerForum } : { peerTurn: false };
+  }
+  if (input.live && !(input.liveInterrupted && input.replaced)) {
+    const peerTurn = input.live.depth > 0 || input.live.owner === "peer";
+    return peerTurn ? { peerTurn: true, peer: input.live.peerForum } : { peerTurn: false };
+  }
+  return { peerTurn: false };
+}
+
+export type ForumToolTurn =
+  | "read-only"
+  | "room"
+  | "skip"
+  | { kind: "room"; roomThread: string; readOnly?: boolean }
+  | null;
+
+/** Unified Forum boundary check for both automatic use (hints, auto-posts, scoring) and board tools. */
+export function resolveForumTurnAccess(input: {
+  threadId: string;
+  shared: boolean;
+  guest: boolean;
+  readOnly: boolean;
+  peerTurn: boolean;
+  peer?: PeerForumContext;
+}): { blocked: boolean; toolTurn: ForumToolTurn } {
+  if (input.readOnly || input.peer?.readOnly) {
+    if (input.peerTurn && input.peer?.sourceThreadId && !input.shared && !input.guest) {
+      return { blocked: true, toolTurn: { kind: "room", roomThread: input.peer.sourceThreadId, readOnly: true } };
+    }
+    return { blocked: true, toolTurn: "read-only" };
+  }
+  if (input.shared || input.guest) {
+    return { blocked: true, toolTurn: "room" };
+  }
+  if (input.peerTurn || input.peer) {
+    if (input.peer?.scope === "private") {
+      return { blocked: false, toolTurn: null };
+    }
+    if (input.peer?.scope === "room" || input.peer?.scope === "guest") {
+      return {
+        blocked: true,
+        toolTurn: input.peer.sourceThreadId ? { kind: "room", roomThread: input.peer.sourceThreadId } : "skip",
+      };
+    }
+    // Unknown or closed peer source: fail closed and skip Forum use.
+    return { blocked: true, toolTurn: "skip" };
+  }
+  return { blocked: false, toolTurn: null };
+}
+
+/** Scope a caller passes on through ask_bot and delegate_bot; unknown peer turns fail closed like resolveForumTurnAccess. */
+export function resolveCallerForumScope(input: {
+  shared: boolean;
+  guest: boolean;
+  peerTurn: boolean;
+  peer?: PeerForumContext;
+}): ForumPeerScope {
+  if (input.guest) return "guest";
+  if (input.shared) return "room";
+  if (input.peerTurn || input.peer) {
+    if (input.peer?.scope === "private" || input.peer?.scope === "room" || input.peer?.scope === "guest") {
+      return input.peer.scope;
+    }
+    return "closed";
+  }
+  return "private";
+}
+
 /** The owner's linked files stay open on a shared group's older tasks; only the shared thread is closed. */
 export const linkedFilesClosed = (group: GroupRecord | undefined, threadId: string) => Boolean(group?.hosted) && group!.threadId === threadId;
 

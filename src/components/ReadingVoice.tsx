@@ -1,15 +1,15 @@
 import { useRef } from "react";
 import { useI18n } from "@/lib/i18n";
 import license from "../../third_party/reading/Supertonic-3-LICENSE.txt?raw";
-import { Card, ROW_BUTTON } from "./SettingsPrimitives";
+import { ROW_BUTTON } from "./SettingsPrimitives";
 
 export function ReadingVoice() {
   const { t } = useI18n();
   const dialog = useRef<HTMLDialogElement>(null);
   return (
-    <Card>
+    <div className="py-4 first:pt-0 last:pb-0">
       <div className="flex items-center justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <div className="text-[14px] font-medium text-ink">{t("reading.title")}</div>
           <div className="mt-0.5 text-[12px] leading-relaxed text-ink-secondary">{t("reading.help")}</div>
         </div>
@@ -23,6 +23,6 @@ export function ReadingVoice() {
         </div>
         <div lang="en" tabIndex={0} className="max-h-[60dvh] overflow-auto whitespace-pre-wrap text-[13px] leading-relaxed">{license}</div>
       </dialog>
-    </Card>
+    </div>
   );
 }

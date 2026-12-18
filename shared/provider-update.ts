@@ -5,7 +5,7 @@ export function providerVersion(text?: string | null) {
 }
 
 export interface ProviderUpdate {
-  status: "available" | "current" | "busy" | "updated" | "failed";
+  status: "available" | "current" | "updated" | "failed";
   installed: string | null;
   latest: string;
 }

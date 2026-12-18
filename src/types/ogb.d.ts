@@ -112,6 +112,7 @@ declare global {
       open: () => void;
       close: () => void;
       size: (box: { width: number; height: number }) => void;
+      grow: (height: number) => Promise<number>;
     };
     ogb?: {
       platform: NodeJS.Platform;
@@ -321,6 +322,8 @@ export interface UpdaterState {
   message?: string;
   /** A check finished with nothing to install. */
   checked?: boolean;
+  /** Wink found and downloads this release by itself; only the ready release is shown. */
+  background?: boolean;
   /** Running app version; only the remote proxy sends it. */
   appVersion?: string;
 }

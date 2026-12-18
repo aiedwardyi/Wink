@@ -6,9 +6,10 @@ import { DATA_DIR } from "../config.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueRoomParticipation } from "../steer-queue.ts";
 import { Store } from "../store.ts";
 import {
-  admitAsk, askAllowsRequest, askById, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, hostedTurnRefused,
+  admitAsk, askAllowsRequest, askById, askRiders, closeAsksDb, configureRoomAsks, createAsk, endAsk, failInterruptedAsks, hostedTurnRefused,
   finishEnd, revalidatePersonAsks, roomAsks, settleAsk, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk, type RoomAskDeps,
 } from "./asks.ts";
+import { askLimitLine, askLimitWhy } from "../../shared/ask-end.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, type RoomPerson } from "./db.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
@@ -225,5 +226,21 @@ describe("why an ask ended", () => {
     expect(startAsk(running.id)).toBe(true);
     settleAsk(running.id, false);
     expect(whys()).toEqual([["Wink couldn't finish this.", "failed", undefined]]);
+  });
+
+  it("writes the used-up reason and plain line on a failed ask and its running riders", () => {
+    const resetAt = new Date(2026, 11, 21, 3, 0, 0, 0).getTime();
+    const lead = ask(mina);
+    const rider = ask(jun);
+    const riders = askRiders(lead.id);
+    expect(riders.map((row) => row.id)).toEqual([rider.id]);
+    expect(startAsk(lead.id, riders)).toBe(true);
+    expect(askRiders(lead.id).map((row) => row.id)).toEqual([rider.id]);
+    const line = askLimitLine("Wink", resetAt);
+    settleAsk(lead.id, false, askLimitWhy(resetAt), line);
+    expect(whys()).toEqual([
+      [line, "failed", `limit:${resetAt}`],
+      [line, "failed", `limit:${resetAt}`],
+    ]);
   });
 });

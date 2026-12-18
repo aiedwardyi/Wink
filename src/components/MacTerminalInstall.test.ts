@@ -443,7 +443,7 @@ describe("Mac first launch", () => {
     b.copy.mockImplementation(() => { throw new Error("Clipboard unavailable"); });
     await onboard(b);
     await press();
-    expect(row().textContent).toContain("Install failed.");
+    expect(row().textContent).toContain("Installing didn't finish.");
     expect(row().textContent).not.toContain("Command copied");
     expect(row().querySelector("code")).toBeNull();
     expect(b.calls).toEqual(["dispatch"]);

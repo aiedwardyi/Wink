@@ -834,6 +834,8 @@ describe("GroupWizard members", () => {
         [
           { id: "gemini-4-carbon-low", label: "Gemini 4 Carbon Low" },
           { id: "gemini-4-neon-xhigh", label: "Gemini 4 Neon XHigh" },
+          { id: "gemini-helium-high", label: "Gemini Helium High" },
+          { id: "gemini-helium-xhigh", label: "Gemini Helium XHigh" },
           { id: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen High" },
           { id: "gemini-4-hydrogen-medium", label: "Gemini 4 Hydrogen Medium" },
           { id: "gemini-4-hydrogen-xhigh", label: "Gemini 4 Hydrogen XHigh" },
@@ -857,6 +859,8 @@ describe("GroupWizard members", () => {
       expect((await menuOptions(modelTrigger)).map((option) => option.textContent)).toEqual([
         "Gemini 4 Carbon Low",
         "Gemini 4 Neon XHigh",
+        "Gemini Helium High",
+        "Gemini Helium XHigh",
         "Gemini 4 Hydrogen High",
         "Gemini 4 Hydrogen Medium",
         "Gemini 4 Hydrogen XHigh",

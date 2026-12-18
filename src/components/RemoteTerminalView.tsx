@@ -5,6 +5,7 @@ import { api, visibleMessages } from "@/state/store";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { noteTerminalFetching, noteTerminalShown } from "@/lib/cold-open-timing";
 import { paintRun, runPaint, type RunPaint } from "@/lib/ansi-palette";
+import { serverWords } from "@/lib/server-error-text";
 import { isLightBackground } from "@/lib/terminal-appearance";
 import { composerEnterIntent } from "@/lib/composer-enter";
 import { restoreComposerDraft, storedDraft, useDraft } from "@/lib/drafts";
@@ -17,6 +18,7 @@ import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { trackScreen } from "@/lib/usage-stats";
+import { ErrorDetails } from "./ErrorDetails";
 import { WorkerChip, WorkerMark } from "./WorkerRows";
 
 type RemoteTerminalPane = {
@@ -72,7 +74,7 @@ function focusInput(input: HTMLTextAreaElement | null) {
 function sendMayHaveRun(cause: unknown): boolean {
   if (cause instanceof TypeError) return true;
   if (!(cause instanceof Error) || cause.name !== "Error") return true;
-  return /unreachable|terminal bridge: HTTP|^50[24] /i.test(cause.message);
+  return /unreachable|terminal bridge: HTTP|^50[24] /i.test(serverWords(cause));
 }
 
 // TUIs submit on a bare newline, so a multi-line draft goes in as one bracketed paste the server frames.
@@ -190,7 +192,7 @@ export function RemoteTerminalView({
       if (signal?.aborted || request < appliedRequestRef.current) return;
       appliedRequestRef.current = request;
       const message = cause instanceof Error ? cause.message : String(cause);
-      if (targetPane && /unknown terminal/i.test(message)) {
+      if (targetPane && /unknown terminal/i.test(serverWords(cause))) {
         setSelectedPane(null);
         if (targetPane === restoringRef.current) {
           restoringRef.current = null;
@@ -387,7 +389,7 @@ export function RemoteTerminalView({
       const message = cause instanceof Error ? cause.message : String(cause);
       const mayHaveRun = sendMayHaveRun(cause);
       setSendError(mayHaveRun ? SEND_MAY_HAVE_RUN : message);
-      if (mayHaveRun || /stale/i.test(message)) void refresh();
+      if (mayHaveRun || /stale/i.test(serverWords(cause))) void refresh();
     } finally {
       setSending(false);
     }
@@ -425,7 +427,8 @@ export function RemoteTerminalView({
   const buttonClass =
     "flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-md px-3 text-[13px] max-md:min-h-10 max-md:min-w-10 max-md:px-2 text-ink-secondary hover:bg-raised hover:text-ink disabled:opacity-50";
   const phone = useIsPhone();
-  const status = noTerminal ? t("terminal.noSession") : shown?.exited ? t("terminal.exited", { code: shown.exitCode ?? "?" }) : "";
+  const status = noTerminal ? t("terminal.noSession") : shown?.exited ? t("terminal.exited") : "";
+  const exitDetail = !noTerminal && shown?.exited ? `Exit code ${shown.exitCode ?? "?"}` : undefined;
   // A phone keeps the title on one line with room for the name; only the folder drops, never the exit/no-session status.
   const detail = [phone ? "" : shown?.cwd, status].filter(Boolean).join(" · ");
   const chip = rosterChip(workers, panes.filter((pane) => !pane.main));
@@ -450,6 +453,7 @@ export function RemoteTerminalView({
         <div className="min-w-0 flex-1 max-md:px-1">
           <h1 className="truncate text-[13px] font-medium"><span className="max-md:hidden">{t("terminal.title")} </span><span className="text-ink-secondary max-md:text-ink"><span className="max-md:hidden">/ </span>{watched && <WorkerMark compact provider={paneProvider(workers, watched.sessionId, watched.label)} />}{watchedName}</span></h1>
           {(!phone || detail) && <p className="truncate font-mono text-[11px] text-ink-secondary">{detail}</p>}
+          <ErrorDetails raw={exitDetail} />
         </div>
         {/* A docked terminal hides without the close broadcast, which would also shut the Workers pane taking its spot. */}
         <WorkerChip

@@ -107,7 +107,7 @@ async function fixture(selection: ModelSelection) {
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
     botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
-    limitWaits: { cancel: noop, continuation: () => undefined }, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), clearUnattended: noop, resumePaneWakes: noop,
+    limitWaits: { cancel: noop, continuation: () => undefined }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), clearUnattended: noop, resumePaneWakes: noop,
     crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
     keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop,
     decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, startedTurn, rootForStart: noop, peerReplyComm: new Map(),

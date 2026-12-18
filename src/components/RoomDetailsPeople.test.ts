@@ -3,23 +3,31 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, translate } from "@/lib/i18n";
 import type { Group } from "@/state/store";
 
+const group: Group = { id: "g1", threadId: "gt1", name: "Studio", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages: [] };
 const mock = vi.hoisted(() => ({ profile: undefined as { name?: string } | undefined }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
-  useStore: () => ({ state: { config: { profile: mock.profile } }, dispatch: vi.fn() }),
+  useStore: () => ({ state: { config: { profile: mock.profile }, groups: [group], bots: [], instances: [] }, dispatch: vi.fn(), refreshInstances: () => Promise.resolve() }),
+  useStoreDispatch: () => vi.fn(),
 }));
 
-import { HostPeople } from "./RoomDetailsPeople";
+import { buildPeopleRoster, PeoplePage } from "./WorkerRows";
 
-const group: Group = { id: "g1", threadId: "gt1", name: "Studio", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, createdAt: 0, messages: [] };
 let root: Root;
 let host: HTMLDivElement;
 const ownRow = async (profile?: { name?: string }) => {
   mock.profile = profile;
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(HostPeople, { group }))));
+  const roster = buildPeopleRoster({
+    name: group.name,
+    directory: [],
+    instances: [],
+    t: (key, vars) => translate("en", key, vars),
+    room: { bots: [], people: [], host: profile?.name ?? "", me: { id: "host", host: true }, working: [] },
+  });
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(PeoplePage, { roster, target: { kind: "host", groupId: group.id }, maximized: false }))));
   return host.querySelector("li")!;
 };
 

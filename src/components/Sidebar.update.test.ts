@@ -36,9 +36,11 @@ it("shows background update states and routes sidebar actions when the desktop u
       const button = host.querySelector("button");
       expect(button, status).not.toBeNull();
       expect(button!.disabled).toBe(["downloading", "installing"].includes(status));
-      if (["available", "downloaded", "error"].includes(status)) {
+      // Ready to restart is the labeled Update button, which brings the update card back.
+      if (status === "downloaded") expect(button!.textContent).toBe("Update");
+      if (["available", "error"].includes(status)) {
         await act(async () => button!.click());
-        const action = status === "available" ? "download" : status === "downloaded" ? "install" : "check";
+        const action = status === "available" ? "download" : "check";
         expect(fetch).toHaveBeenCalledWith(`/api/update/${action}`, expect.objectContaining({ method: "POST" }));
       }
     }

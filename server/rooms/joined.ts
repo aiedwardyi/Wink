@@ -7,6 +7,7 @@ import { chmodSync, closeSync, existsSync, openSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import type { RoomModel } from "../../shared/room-model.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
 
@@ -56,11 +57,14 @@ export interface JoinedState {
   host: string;
   me: { id: string; name: string; host?: true; pinned?: boolean };
   hostSeats?: string[];
+  /** Settings photo versions; absent from an older host. */
+  hostPhoto?: string;
   /** `works` is the host's "Can make bots work" switch; absent from an older host. */
-  people: Array<{ id: string; name: string; works?: boolean }>;
-  bots: Array<{ id: string; name: string; color: string; mascotStyle?: string }>;
+  people: Array<{ id: string; name: string; works?: boolean; photo?: string }>;
+  /** `model`: each bot's engine and model name; absent from an older host or PC. */
+  bots: Array<{ id: string; name: string; color: string; mascotStyle?: string; model?: RoomModel }>;
   /** Only from a host that takes teammates' bots. */
-  teamBots?: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string }>;
+  teamBots?: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string; model?: RoomModel }>;
 }
 
 /** One of this PC's bots in a joined room: the host's id for it, and its hidden room task. */
@@ -603,6 +607,27 @@ export function setJoinedWorks(roomId: string, personId: string, on: boolean): b
   return true;
 }
 
+export interface JoinedBotGroup {
+  roomId: string;
+  name: string;
+  roomBotId: string;
+  status: JoinedStatus;
+}
+
+/** Joined rooms this PC's `botId` belongs to, active and read-only, by the host's room name and bot id. */
+export function joinedBotGroups(botId: string): JoinedBotGroup[] {
+  if (!existsSync(DB_FILE())) return [];
+  const out: JoinedBotGroup[] = [];
+  for (const room of joinedRooms()) {
+    const name = room.state?.roomName?.trim();
+    if (!name) continue;
+    const listed = new Set(room.state?.teamBots?.filter((bot) => bot.owner === room.me.id).map((bot) => bot.id));
+    const own = myRoomBots(room.roomId).find((bot) => bot.botId === botId && listed.has(bot.id));
+    if (own) out.push({ roomId: room.roomId, name, roomBotId: own.id, status: room.status });
+  }
+  return out;
+}
+
 export function myRoomBots(roomId: string): MyRoomBot[] {
   const rows = db().prepare("SELECT id, bot_id, thread_id, seen_seq FROM my_room_bots WHERE room_id = ? ORDER BY rowid").all(roomId) as
     Array<{ id: string; bot_id: string; thread_id: string | null; seen_seq: number }>;
@@ -636,8 +661,9 @@ export function nextBotAnswer(roomId: string) {
 
 export function finishBotAnswer(sendId: string, seq?: number): void {
   transaction((database) => {
+    // Only room-ask replies advance seen_seq; a post_to_group line never read the room up to seq.
     if (seq) database.prepare(`UPDATE my_room_bots SET seen_seq = MAX(seen_seq, ?)
-      WHERE (room_id, id) IN (SELECT room_id, id FROM bot_answers WHERE send_id = ?)`).run(seq, sendId);
+      WHERE (room_id, id) IN (SELECT room_id, id FROM bot_answers WHERE send_id = ? AND json_extract(body, '$.replyToId') IS NOT NULL)`).run(seq, sendId);
     database.prepare("DELETE FROM bot_answers WHERE send_id = ?").run(sendId);
   });
 }

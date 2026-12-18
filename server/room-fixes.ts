@@ -5,7 +5,9 @@ import { z } from "zod";
 
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { writeFileAtomic } from "./atomic.ts";
-import { committedRoomText, ROOM_TEXT_MAX } from "./rooms/db.ts";
+import { committedRoomText, ROOM_TEXT_MAX, roomPeople } from "./rooms/db.ts";
+import type { GuestResult } from "./rooms/guest-client.ts";
+import { joinedBotGroups, joinedRoom, type JoinedBotGroup, type JoinedEntry } from "./rooms/joined.ts";
 import { linkRoomEntry } from "./rooms/mirror.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
 import { APP_REPO } from "./unlanded.ts";
@@ -33,6 +35,7 @@ const fixSchema = z.object({
 type RoomFix = z.infer<typeof fixSchema>;
 
 export const groupPostSchema = z.object({ group: z.string().trim().min(1), text: z.string().trim().min(1).max(ROOM_TEXT_MAX) }).strict();
+const WEBHOOK_GROUP_POST_DENY_NOTE = "Wink: this run was started from outside Wink, so posting to groups with other people is off.";
 type GroupPost = z.infer<typeof groupPostSchema>;
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 
@@ -45,6 +48,8 @@ export type RoomFixDeps = {
   pane: (botId: string, sessionId: string) => Promise<{ sessionId: string; cwd: string } | null>;
   git: (cwd: string, args: string[]) => Promise<string>;
   gh: (cwd: string, args: string[]) => Promise<string>;
+  /** Posts as this PC's bot into a joined room through the guest client; omitted in hosted-only tests. */
+  botSend?: (roomId: string, id: string, text: string) => Promise<GuestResult<JoinedEntry | null>>;
   now?: () => number;
 };
 
@@ -75,6 +80,44 @@ function roomFor(store: RoomFixStore, bot: BotRecord, name: string | undefined, 
   }
   const here = threadId ? store.groupByThread(threadId) : undefined;
   return here && !here.dm && here.memberIds.includes(bot.id) ? { group: here } : { error: "This turn is not in a room. Pass room: the name of the room the report came from." };
+}
+
+type PostTarget =
+  | { kind: "hosted"; group: GroupRecord }
+  | { kind: "joined"; room: JoinedBotGroup };
+
+function hasOtherPeople(target: PostTarget): boolean {
+  if (target.kind === "hosted") return Boolean(target.group.hosted && roomPeople(target.group.hosted.roomId).length > 0);
+  const room = joinedRoom(target.room.roomId);
+  return !room?.me.host || (room.state?.people.length ?? 0) > 0;
+}
+
+function groupForPost(store: RoomFixStore, bot: BotRecord, name: string, canSendJoined: boolean): PostTarget | { error: string } {
+  const wanted = name.trim().toLowerCase();
+  const hosted = store.groups.filter((group) => !group.dm && group.memberIds.includes(bot.id));
+  const remote = canSendJoined ? joinedBotGroups(bot.id) : [];
+  const active: PostTarget[] = [
+    ...hosted.map((group): PostTarget => ({ kind: "hosted", group })),
+    ...remote.filter((room) => room.status === "joined").map((room): PostTarget => ({ kind: "joined", room })),
+  ];
+  const label = (target: PostTarget) => (target.kind === "hosted" ? target.group.name : target.room.name);
+  const named = active.filter((target) => label(target).trim().toLowerCase() === wanted);
+  if (named.length === 1) return named[0]!;
+  if (named.length > 1) return { error: `Several of your groups are named "${name}".` };
+  const ended = remote.filter((room) => room.status !== "joined" && room.name.trim().toLowerCase() === wanted);
+  if (ended.length) {
+    const why = ended.every((room) => room.status === "removed") ? "this PC was removed from the group" : "this PC left the group";
+    return { error: `Can't post in "${ended[0]!.name}": ${why}, so it is read-only.` };
+  }
+  return { error: `You have no group named "${name}". Your groups: ${active.map(label).join(", ") || "none"}.` };
+}
+
+function joinedPostError(name: string, result: Extract<GuestResult<unknown>, { ok: false }>): string {
+  if (result.status === 401) return `Can't post in "${name}": this PC was removed from the group, so it is read-only.`;
+  if (result.status === 403) return `Can't post in "${name}": the host refused this bot as a member.`;
+  if (result.status === 404) return `Can't post in "${name}": the group was removed on its host PC.`;
+  if (result.status === 409 && result.error === "this room is read-only") return `Can't post in "${name}": this group is read-only.`;
+  return `Couldn't post in "${name}": ${result.error}.`;
 }
 
 function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string): void {
@@ -146,15 +189,33 @@ export function createRoomFixes(deps: RoomFixDeps) {
     }
   };
   return {
-    postToGroup(botId: string, input: GroupPost): { text: string } | { error: string } {
+    async postToGroup(botId: string, input: GroupPost, context?: { threadId?: string; webhook?: boolean }): Promise<{ text: string } | { error: string; skipped?: true }> {
       const bot = deps.store.bot(botId);
       if (!bot) return { error: "unknown sender" };
       const text = committedRoomText("bot", input.text);
       if (!text) return { error: "post_to_group needs nonblank text." };
-      const found = roomFor(deps.store, bot, input.group);
-      if ("error" in found) return found;
-      postRoomText(deps.store, found.group, bot, text);
-      return { text: `Posted in "${found.group.name}".` };
+      const target = groupForPost(deps.store, bot, input.group, Boolean(deps.botSend));
+      if ("error" in target) return target;
+      if (context?.webhook && hasOtherPeople(target)) {
+        const name = target.kind === "hosted" ? target.group.name : target.room.name;
+        const threadId = context.threadId ?? bot.threadId;
+        const activity: Omit<Message, "id" | "at"> = {
+          role: "bot",
+          kind: "activity",
+          tool: { name: `Skipped while you were away: post_to_group ${name.slice(0, 100)}`, ok: false },
+        };
+        if (deps.store.groupByThread(threadId)) activity.from = { botId: bot.id, name: bot.name, color: bot.color };
+        deps.store.appendMessage(threadId, activity);
+        return { error: WEBHOOK_GROUP_POST_DENY_NOTE, skipped: true };
+      }
+      if (target.kind === "hosted") {
+        postRoomText(deps.store, target.group, bot, text);
+        return { text: `Posted in "${target.group.name}".` };
+      }
+      const sent = await deps.botSend!(target.room.roomId, target.room.roomBotId, text);
+      if (!sent.ok) return { error: joinedPostError(target.room.name, sent) };
+      if (!sent.value) return { text: `Queued for "${target.room.name}": the host is offline right now, so your post waits and goes out automatically when it is back.` };
+      return { text: `Posted in "${target.room.name}".` };
     },
     async link(input: RoomFixLink): Promise<{ text: string } | { error: string }> {
       const bot = deps.store.bot(input.botId);

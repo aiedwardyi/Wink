@@ -381,6 +381,14 @@ it("waits out a failed Claude read for five minutes while a Refresh tap still re
   expect(h.dispatch).not.toHaveBeenCalled();
 });
 
+it("keeps a webhook run's mark on the wait it left, through a restart", () => {
+  const h = harness();
+  h.waits.track("bot", "chat", h.selection, undefined, { unattended: true, webhook: true }); h.waits.bind("chat", "turn");
+  h.waits.failed("chat", "turn", { resetsAt: h.state.now + 60 * MINUTE }, "message", ["five_hour", "seven_day"]);
+  h.waits.settled("chat", "turn", false);
+  expect(new LimitWaitStore(join(h.dir, "limit-waits.json")).all().map((row) => row.origin)).toEqual([{ unattended: true, webhook: true }]);
+});
+
 it.each(['{"v":2,"rows":[]}', '{broken', '{"v":1,"rows":[{}]}'])("L9: starts empty with an unreadable wait file: %s", (content) => {
   const h = harness(); const file = join(h.dir, "corrupt.json"); writeFileSync(file, content);
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -392,7 +400,7 @@ it.each(["cancel", "reconcile"])("L10: a failed %s in the store listener still r
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   // Importing index.ts boots the server; execute only the listener's prelude.
   const prelude = source.split("store.onChange((change) => {")[1]!.split("  switch (change.type) {")[0]!;
-  const run = new Function("change", "store", "limitWaits", "console", "isVoiceLine", "onRoomLane", `${prelude}\nreturn 'broadcast';`);
+  const run = new Function("change", "store", "limitWaits", "console", "isVoiceLine", "onRoomLane", "isPrivateWait", `${prelude}\nreturn 'broadcast';`);
   const h = harness(); const file = join(h.dir, "limit-waits.json");
   let fail = false;
   const store = new LimitWaitStore(file, (...args) => { if (fail) throw new Error("disk full"); writeFileAtomic(...args); });
@@ -402,6 +410,6 @@ it.each(["cancel", "reconcile"])("L10: a failed %s in the store listener still r
   if (operation === "reconcile") valid = false;
   vi.spyOn(console, "error").mockImplementation(() => {});
   const change = operation === "cancel" ? { type: "message", threadId: "chat", message: { role: "user" } } : { type: "bot" };
-  expect(run(change, { botByThread: () => ({ id: "bot" }) }, tracked.waits, console, isVoiceLine, () => false)).toBe("broadcast");
+  expect(run(change, { botByThread: () => ({ id: "bot" }) }, tracked.waits, console, isVoiceLine, () => false, (row: { origin: { roomLimitId?: string } }) => !row.origin.roomLimitId)).toBe("broadcast");
   expect(tracked.waits.held("bot")).toBe(false);
 });

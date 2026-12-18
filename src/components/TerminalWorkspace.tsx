@@ -18,6 +18,7 @@ import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { ErrorDetails } from "./ErrorDetails";
 import { WorkerChip, WorkerMark } from "./WorkerRows";
 import "@xterm/xterm/css/xterm.css";
 import { trackFeatureOnce } from "@/lib/usage-stats";
@@ -948,11 +949,16 @@ export function TerminalWorkspace({
         <div ref={hostRef} className="h-full w-full" />
       </div>
       <footer className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 border-t border-hairline bg-panel px-5 py-2 text-[11px] text-ink-secondary">
-        <span>
-          {exitCode === null
-            ? session?.shell.split(/[\\/]/).at(-1) ?? (needsFolder ? t("terminal.chooseFolder") : error ? t("terminal.unavailable") : t("terminal.connecting"))
-            : t("terminal.exited", { code: exitCode })}
-        </span>
+        {exitCode === null ? (
+          <span>
+            {session?.shell.split(/[\\/]/).at(-1) ?? (needsFolder ? t("terminal.chooseFolder") : error ? t("terminal.unavailable") : t("terminal.connecting"))}
+          </span>
+        ) : (
+          <div>
+            <span>{t("terminal.exited")}</span>
+            <ErrorDetails raw={`Exit code ${exitCode}`} />
+          </div>
+        )}
         {exitCode !== null ? (
           !webBridge && <button type="button" onClick={requestRestartHere} disabled={replacing || pane !== null} className="text-accent-text underline disabled:opacity-60">{t("terminal.restart")}</button>
         ) : (

@@ -562,6 +562,9 @@ export function createGoogleSync(options: Options) {
     },
     /** False while this PC's copy of that PC's presence record may be stale. */
     deviceKnown: (deviceId: string) => !catchUp() || (behind !== null && !behind.has(`devices/${deviceId}.json`)),
+    /** The account the Google mirror at folder belongs to; undefined for a folder Drive sync does not keep. */
+    mirrorOwner: (folder: string | null) =>
+      binding.kind === "ok" && folder !== null && samePath(folder, binding.binding.mirrorPath) ? binding.binding.owner.sub : undefined,
     /** The mirror a join is filling, before the engines point at it. */
     joinMirror: () => runnable()?.phase === "joining" ? mirrorPath() : null,
     held: (botId: string) => binding.kind === "ok" && binding.binding.heldBots.includes(botId),

@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
+import { EngineGuide } from "./EngineGuide";
 import {
   api,
   useStore,
@@ -44,6 +45,7 @@ import { DockCard } from "./DockCard";
 import { BotAvatar } from "./Avatar";
 import { TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
+import { serverWords } from "@/lib/server-error-text";
 import { isArcadeSkin, isTerminalSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { logLine } from "@/lib/terminal-skin";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
@@ -217,6 +219,7 @@ function TaskTimeline({ messages, busy }: { messages: Message[]; busy: boolean }
 export function ErrorRow({
   botName,
   message,
+  receivedAt,
   onRetry,
   retryDisabled,
   setupInstance,
@@ -231,11 +234,12 @@ export function ErrorRow({
   identities,
 }: {
   message: string;
+  receivedAt?: number;
   botName?: string;
   onRetry?: () => void;
   retryDisabled?: boolean;
   setupInstance?: InstanceInfo;
-  usageLimit?: { resetsAt: number | null; model?: boolean };
+  usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
   driverKind?: string;
   signIn?: boolean;
@@ -260,17 +264,32 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit || usageWait?.account) return <UsageWaitCard message={message} botId={botId} usageLimit={usageLimit ?? { resetsAt: null }} usageWait={usageWait} driverKind={driverKind ?? setupInstance?.driverKind} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
+  if (usageLimit || usageWait?.account) return <UsageWaitCard message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit ?? { resetsAt: null }} usageWait={usageWait} driverKind={driverKind ?? setupInstance?.driverKind} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
-  const retryButton = onRetry && (
+  if (!setupInstance && shown?.card === "line") return (
+    <div className="flex justify-start">
+      <span className="min-w-0 max-w-[480px] break-words px-3 py-1.5 text-[13px] text-ink-secondary">{shown.text}</span>
+    </div>
+  );
+  if (!setupInstance && shown?.card === "engine") return (
+    <div className="flex max-w-[min(42rem,100%)] justify-start">
+      <EngineGuide driverKind={shown.driverKind ?? driverKind ?? ""} title={shown.text} />
+    </div>
+  );
+  const retryButton = onRetry && (!shown?.card || shown.card === "setup") && (
     <button onClick={onRetry} disabled={retryDisabled} className={cn("mt-1.5", GUIDE_BUTTON)}>
       <RefreshCw size={12} /> {t("composer.retry")}
     </button>
   );
   return (
-    <ChatGuide text={setupInstance ? localizeServerLine(message, t) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}>
+    <ChatGuide notice={!setupInstance && shown?.card === "notice"} text={setupInstance ? (shown?.card === "setup" || shown?.card === "engine" ? shown.text : localizeServerLine(message, t)) : accountRefused ? <LinkedText text={message} /> : shown?.text ?? message}>
       {!setupInstance && <ErrorDetails raw={shown?.raw} />}
+      {!setupInstance && shown?.link && (
+        <a href={shown.link} target="_blank" rel="noreferrer" className="mt-1.5 flex w-fit items-center gap-1.5 rounded-full border border-warning/30 px-2.5 py-1 text-[12.5px] text-ink hover:bg-warning/15">
+          {t("chatNotice.billingOpen")}
+        </a>
+      )}
       {action === "cli" && setupInstance ? (
         <>
           <EngineSetup instance={setupInstance} signIn={signIn} className="mt-2 text-ink-secondary" />
@@ -525,7 +544,7 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
           },
           (cause) => {
             if (!alive || call !== latest) return;
-            if (/unknown terminal/i.test(cause instanceof Error ? cause.message : "")) { wrote.current = paneLabelsKey([]); dispatch?.({ type: "setBotTerminalPanes", botId, labels: [] }); save(new Set()); delay = 1000; }
+            if (/unknown terminal/i.test(serverWords(cause))) { wrote.current = paneLabelsKey([]); dispatch?.({ type: "setBotTerminalPanes", botId, labels: [] }); save(new Set()); delay = 1000; }
             else retry();
           },
         ).finally(() => {
@@ -867,6 +886,7 @@ const MessagesList = memo(function MessagesList({
                     botName={bot.name}
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
+                    receivedAt={m.at}
                     onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined}
                     setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
                     bound={Boolean(accountId)}

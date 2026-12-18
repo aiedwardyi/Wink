@@ -25,6 +25,7 @@ import { shareUserSetup } from "../../account-shared-setup.ts";
 import { baseAccount } from "../../worker-resume.ts";
 import { describeSpawnFailure, execCli, killCliTree, setCliPriority, spawnCli } from "../../procs.ts";
 import { captureToolDetail } from "../../tool-detail.ts";
+import { safeToolErrorCode } from "../../forum-use.ts";
 import { decodeInjectId, LOCAL_HOSTS } from "../local-inject.ts";
 import { experimentalAgents } from "../tool-catalog.ts";
 import type { CliText, CliTextContext } from "../cli-text.ts";
@@ -1240,6 +1241,18 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             ok,
           };
           if (detail) event.detail = detail;
+          if (!ok) {
+            const contentText = (call?.content ?? [])
+              .flatMap((block) => block.type === "content" && block.content.type === "text" ? [block.content.text ?? ""] : [])
+              .join("\n");
+            const rawOut = typeof call?.rawOutput === "string" ? call.rawOutput : "";
+            const errorCode = safeToolErrorCode({
+              toolName: call?.kind ?? call?.title,
+              status: call?.status,
+              text: contentText || rawOut,
+            });
+            if (errorCode) event.errorCode = errorCode;
+          }
           if (ok && call?.kind === "edit") {
             const args = toolInputSchema.safeParse(call.rawInput);
             event.writes = [...new Set([...(call.locations ?? []).map(location => location.path), ...(call.content ?? []).flatMap(block => block.type === "diff" ? [block.path] : []), ...(args.success ? Object.values(args.data).filter((path): path is string => path !== undefined) : typeof call.rawInput === "string" ? [call.rawInput] : [])])].slice(0, 32);

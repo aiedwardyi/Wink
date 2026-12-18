@@ -84,7 +84,7 @@ const featureConfigSchema = z.object({
   memoryNotes: z.boolean().optional(),
   /** Experimental dial view of the model picker. Off unless explicitly enabled. */
   modelDial: z.boolean().optional(),
-  /** One solved Forum fix before a typed turn. Off unless explicitly enabled. */
+  /** Solved Forum fixes recalled quietly into bot context. On unless switched off. */
   forumRecall: z.boolean().optional(),
 });
 const instanceConfigSchema = z.object({
@@ -196,7 +196,7 @@ export interface AppConfig {
   /** Shared preserves the historical singleton. Per-bot gives every bot a
    * separate container, durable workspace, viewer and lease. */
   localVm?: { mode?: "shared" | "per-bot"; maxInstances?: number };
-  /** Product switches. Every flag defaults to off except memoryNotes and liveVerifyAuto. */
+  /** Product switches. Every flag defaults to off except memoryNotes, liveVerifyAuto and forumRecall. */
   features?: { showToolCalls?: boolean; toolDetailCapture?: boolean; liveVerifyAuto?: boolean; detailedReplies?: boolean; memoryNotes?: boolean; modelDial?: boolean; forumRecall?: boolean };
   instances?: InstanceConfigMap;
   phoneRelay?: PhoneRelayConfig;
@@ -310,7 +310,7 @@ export function showToolCallsEnabled(cfg: AppConfig): boolean {
 }
 
 export function forumRecallEnabled(cfg: AppConfig): boolean {
-  return cfg.features?.forumRecall === true;
+  return cfg.features?.forumRecall !== false;
 }
 
 // OMB_DATA_DIR isolates test/soak rigs from the user's real fleet.

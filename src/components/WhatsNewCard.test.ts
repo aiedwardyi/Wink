@@ -217,6 +217,7 @@ describe("whats new card", () => {
     ["1.0.263", "Gemini 4 Carbon + Hydrogen are here"],
     ["1.0.331", "GPT-6.3 Astra"],
     ["1.0.332", "Model picker"],
+    ["1.0.347", "Gemini Helium is here"],
   ])("opens the model picker from Show me in %s", (release, title) => {
     const opened = vi.fn();
     window.addEventListener("orbit:open-model-picker", opened);

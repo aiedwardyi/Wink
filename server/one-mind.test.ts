@@ -395,6 +395,15 @@ describe("room echo", () => {
     expect(writeRoomEcho(w.store, w.rando, room, room.threadId, since, "Edward", ask.id)!.text).toContain("Mina said: \"@Rando what's the starzum plan?\"");
   });
 
+  it("skips ask-end failure lines so a failed turn never leaves a phantom echo", () => {
+    const w = world();
+    const room = w.store.createGroup("New group", [w.rando.id]);
+    const ask = w.say(room.threadId, "user", "@Rando check deploys", { author: { kind: "person", id: "p1", name: "Mina" } });
+    const since = w.store.messagesFor(room.threadId).length;
+    w.say(room.threadId, "bot", "Rando can't reply right now: its AI plan is used up. Try again later.", { askEnd: "failed" });
+    expect(writeRoomEcho(w.store, w.rando, room, room.threadId, since, "Edward", ask.id)).toBeNull();
+  });
+
   it("is nothing with no room activity", () => {
     const { store, rando } = starzum();
     expect(roomEchoesSinceLastUserTurn(store.activePath(rando.threadId), new Set(), "Edward")).toEqual([]);

@@ -782,7 +782,7 @@ describe("stop", () => {
   it("shows the error and the running turn when Stop fails", async () => {
     await mountStop(async () => Response.json({ error: "stop failed" }, { status: 500 }));
     await act(async () => store.dispatch({ type: "interrupt", botId: bot.id }));
-    await vi.waitFor(() => expect(store.state.error).toBe("stop failed"));
+    await vi.waitFor(() => expect(store.state.error).toBe("Wink couldn't finish that. Try again."));
     expect(busyNow()).toBe(true);
   });
 });

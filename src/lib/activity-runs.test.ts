@@ -471,51 +471,51 @@ describe("describeSearch", () => {
 describe("localizeServerLine", () => {
   const en: Translate = (key, vars) => translate("en", key, vars);
   const ko: Translate = (key, vars) => translate("ko", key, vars);
-  const samples: [string, string][] = [
+  const samples: [string, string, string?][] = [
     ["Message to @Atlas", "@Atlas에게 보낸 메시지"],
     ["Message from @Atlas", "@Atlas에게서 온 메시지"],
     ["Reply from @Atlas", "@Atlas의 답장"],
     ["Queued for @Atlas, sends when this reply ends", "@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요"],
     ["Queued for @Atlas, sends when this reply ends: check the build", "@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요: check the build"],
-    ["error: delegation failed \u2014 Atlas is offline", "봇의 작업이 끝나지 못했어요."],
-    ["error: delegation to @Atlas could not start \u2014 spawn failed", "봇의 작업이 끝나지 못했어요."],
-    ["Delegation to @Atlas dropped - the turn did not finish", "@Atlas에게 한 위임 취소됨 - 턴이 끝나지 않았습니다"],
+    ["error: delegation failed \u2014 Atlas is offline", "봇의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요."],
+    ["error: delegation to @Atlas could not start \u2014 spawn failed", "봇의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요."],
+    ["Delegation to @Atlas dropped - the turn did not finish", "@Atlas 봇이 끝내지 못해서 이 일은 넘어가지 않았어요.", "@Atlas didn't finish, so this handoff was dropped."],
     ["1 queued delegation dropped \u2014 the turn did not finish", "대기 중이던 위임 1건 취소됨 - 턴이 끝나지 않았습니다"],
     ["3 queued delegations dropped \u2014 the turn did not finish", "대기 중이던 위임 3건 취소됨 - 턴이 끝나지 않았습니다"],
-    ["Delegation to @Atlas waiting \u2014 they're busy (retry 2/5 when they finish)", "@Atlas에게 한 위임 대기 중 - 상대가 작업 중입니다 (끝나면 2/5번째 재시도)"],
+    ["Delegation to @Atlas waiting \u2014 they're busy (retry 2/5 when they finish)", "@Atlas 봇이 바빠서 기다리는 중이에요. 일이 끝나면 다시 시도해요 (2/5).", "@Atlas is busy, so this is waiting. Wink tries again when it's free (2 of 5)."],
     ["Delegation to @Atlas waiting - they're busy", "@Atlas에게 한 위임 대기 중 - 상대가 작업 중입니다"],
-    ["Delegation to @Atlas canceled \u2014 still busy after 5 retries", "@Atlas에게 한 위임 취소됨 - 5회 재시도 후에도 계속 작업 중"],
-    ["Delegation to @Atlas denied by user", "@Atlas에게 한 위임을 사용자가 거부했습니다"],
-    ["the user denied this handoff", "사용자가 이 위임을 거부했습니다"],
+    ["Delegation to @Atlas canceled \u2014 still busy after 5 retries", "@Atlas 봇이 계속 바빠서 넘기지 못했어요 (5번 시도). 나중에 다시 부탁해 보세요.", "@Atlas stayed busy, so this wasn't passed on (tried 5 times). You can ask again later."],
+    ["Delegation to @Atlas denied by user", "@Atlas 봇에게 넘기는 것을 거절했어요.", "You turned down passing this to @Atlas."],
+    ["the user denied this handoff", "이 일을 넘기는 것을 거절했어요.", "You turned down this handoff."],
     ["interrupted by a restart", "재시작으로 중단되었습니다"],
     ["@Atlas finished a task in Release", "@Atlas - Release에서 작업 완료"],
     ["Delivered to @Atlas", "@Atlas에게 전달됨"],
     ["@Atlas replied", "@Atlas 답장 도착"],
     ["Atlas answered Edward in its own chat instead", "Atlas - 대신 자기 채팅에서 Edward에게 답변함"],
-    ["Delegated turn did not finish", "위임한 턴이 끝나지 않았습니다"],
-    ["No reply from @Atlas", "@Atlas 답장 없음"],
+    ["Delegated turn did not finish", "넘겨받은 봇이 끝내지 못했어요.", "The bot it was passed to didn't finish."],
+    ["No reply from @Atlas", "@Atlas 봇이 답장 없이 일을 마쳤어요. 다시 물어볼 수 있어요.", "@Atlas finished without writing back. You can ask again."],
     ["Delegated turn completed", "위임한 턴이 완료되었습니다"],
-    ["Delegated turn stalled and was stopped", "위임한 턴이 멈춰서 중단되었습니다"],
-    ["Delegated turn could not start \u2014 spawn failed", "위임한 턴을 시작하지 못했습니다 - spawn failed"],
+    ["Delegated turn stalled and was stopped", "넘겨받은 봇이 멈춰서 Wink가 끝냈어요.", "The bot it was passed to stopped moving, so Wink ended it."],
+    ["Delegated turn could not start \u2014 spawn failed", "넘겨받은 봇이 시작하지 못했어요. spawn failed", "The bot it was passed to couldn't start. spawn failed"],
     ["Gemini is busy. Retrying in 30 sec.", "Gemini가 혼잡해요. 30초 후 다시 시도해요."],
     ["Gemini is busy. Retrying in 2 min.", "Gemini가 혼잡해요. 2분 후 다시 시도해요."],
     ["error: Gemini is still busy after 3 tries. Try another model.", "3번 시도했지만 Gemini가 계속 혼잡해요. 다른 모델을 써 보세요."],
-    ["Bot messaging limit reached. Send a message to reset it.", "봇 메시지 한도에 도달했어요. 메시지를 보내면 한도가 초기화돼요."],
-    ["Bot messaging paused. Send a message to reset it.", "봇 메시지가 일시 중지됐어요. 메시지를 보내면 한도가 초기화돼요."],
+    ["Bot messaging limit reached. Send a message to reset it.", "봇끼리 메시지를 많이 주고받아서 잠시 쉬고 있어요. 아무 메시지나 보내면 다시 이어 가요.", "Your bots have messaged each other a lot, so they're taking a break. Send any message to let them carry on."],
+    ["Bot messaging paused. Send a message to reset it.", "봇끼리 주고받는 메시지를 잠시 멈췄어요. 아무 메시지나 보내면 다시 이어 가요.", "Bots stopped messaging each other for now. Send any message to let them carry on."],
   ];
 
   it.each(samples)("maps %s into Korean", (line, korean) => {
     expect(localizeServerLine(line, ko)).toBe(korean);
   });
 
-  it.each(samples.filter(([line]) => !line.startsWith("error:")))("leaves %s as written in English", (line) => {
-    expect(localizeServerLine(line, en)).toBe(line);
+  it.each(samples.filter(([line]) => !line.startsWith("error:")))("maps %s into English", (line, _korean, english) => {
+    expect(localizeServerLine(line, en)).toBe(english ?? line);
   });
 
   it("names both Grok models in the swap line in English and Korean", () => {
     const line = replacedModelLine("grokAgent", "grok-4.6") ?? "";
-    expect(localizeServerLine(line, en)).toBe("Grok 4.6 was replaced by Grok 4.7");
-    expect(localizeServerLine(line, ko)).toBe("Grok 4.6 모델이 Grok 4.7 모델로 교체됐어요");
+    expect(localizeServerLine(line, en)).toBe("Grok 4.6 was retired, so this bot now uses Grok 4.7.");
+    expect(localizeServerLine(line, ko)).toBe("Grok 4.6 모델을 더 이상 쓸 수 없어서 이 봇은 이제 Grok 4.7 모델을 써요.");
   });
 
   it("never shows the task id in the finished-in-room chip, new row or stored one", () => {
@@ -531,16 +531,16 @@ describe("localizeServerLine", () => {
 
   it("maps a line without its error prefix, as the error row shows it", () => {
     for (const line of ["Agentic Mode paused: two tries made no progress", "Keep going paused: two tries in a row made no progress on the approved steps"]) {
-      expect(localizeServerLine(line, en)).toBe("Agentic Mode paused: two tries made no progress");
-      expect(localizeServerLine(line, ko)).toBe("에이전트 모드 일시 중지됨: 두 번 시도에 진전 없음");
+      expect(localizeServerLine(line, en)).toBe("Agentic Mode is paused because the last two tries didn't get anywhere. You can give the bot a nudge, or turn Agentic Mode back on.");
+      expect(localizeServerLine(line, ko)).toBe("최근 두 번 시도해도 나아지지 않아서 에이전트 모드를 잠시 멈췄어요. 봇에게 방향을 알려 주거나 에이전트 모드를 다시 켤 수 있어요.");
     }
-    expect(localizeServerLine("delegation failed \u2014 Atlas is offline", ko)).toBe("위임 실패 - Atlas is offline");
+    expect(localizeServerLine("delegation failed \u2014 Atlas is offline", ko)).toBe("다른 봇에게 넘기지 못했어요. Atlas is offline");
   });
 
   it("passes free text through untouched, even when it looks like a placeholder or a replacement pattern", () => {
     const why = "bad $& $$ {name} {why} \u2014 “quoted”\n2nd line";
-    expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, en)).toBe("The bot couldn't finish that.");
-    expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, ko)).toBe("봇의 작업이 끝나지 못했어요.");
+    expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, en)).toBe("The bot stopped before finishing. You can send it again.");
+    expect(localizeServerLine(`error: delegation failed \u2014 ${why}`, ko)).toBe("봇의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요.");
     expect(localizeServerLine(`Queued for @Atlas, sends when this reply ends: ${why}`, ko)).toBe(`@Atlas에게 보낼 위임이 대기 중이에요. 이 응답이 끝나면 보내요: ${why}`);
   });
 
@@ -548,16 +548,16 @@ describe("localizeServerLine", () => {
     const line = "error: delegation failed \u2014 Atlas is offline";
     expect(localizeServerLine(line, en).startsWith("error: ")).toBe(false);
     expect(localizeServerLine(line, ko).startsWith("오류: ")).toBe(false);
-    expect(localizeServerLine("error: the CLI exited", ko)).toBe("봇의 작업이 끝나지 못했어요.");
-    expect(localizeServerLine("error: the CLI exited", en)).toBe("The bot couldn't finish that.");
+    expect(localizeServerLine("error: the CLI exited", ko)).toBe("봇의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요.");
+    expect(localizeServerLine("error: the CLI exited", en)).toBe("The bot stopped before finishing. You can send it again.");
   });
 
   it("never shows the id of a deleted bot", () => {
     const stored = "error: delegation to b7 failed \u2014 no such bot";
-    expect(localizeServerLine(stored, en)).toBe("The bot couldn't finish that.");
-    expect(localizeServerLine(stored, ko)).toBe("봇의 작업이 끝나지 못했어요.");
-    expect(localizeServerLine(stored.slice(7), en)).toBe("delegation failed - that bot was deleted");
-    expect(localizeServerLine(stored.slice(7), ko)).toBe("위임 실패 - 삭제된 봇입니다");
+    expect(localizeServerLine(stored, en)).toBe("The bot stopped before finishing. You can send it again.");
+    expect(localizeServerLine(stored, ko)).toBe("봇의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요.");
+    expect(localizeServerLine(stored.slice(7), en)).toBe("That bot was deleted, so this couldn't be passed on.");
+    expect(localizeServerLine(stored.slice(7), ko)).toBe("삭제된 봇이라서 넘기지 못했어요.");
   });
 
   it("keeps the bot name whole when it holds punctuation", () => {

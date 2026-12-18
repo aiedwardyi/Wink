@@ -2,6 +2,7 @@ import type { CloudBackend, EffortLevel, ModelCatalog, RateLimitWindow } from ".
 import type { MausColor, MausMotion } from "@/lib/mascot";
 import type { BotAvatarChoice, BotAvatarCrop } from "../../shared/bot-avatar";
 import type { ProviderKind } from "../../shared/local-models";
+import type { RoomModel } from "../../shared/room-model";
 import type { RoutineRequestCardData } from "../../shared/routine-request";
 import type { RoutineRunCardData } from "../../shared/routine-run";
 import type { ToolDetail } from "../../shared/tool-detail";
@@ -252,12 +253,14 @@ export interface Group {
   pageHead?: string;
   /** A team room this PC hosts; `room` is its live roster. */
   hosted?: { roomId: string };
-  room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number }>; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
+  room?: { name: string; host?: string; people: Array<{ id: string; name: string; works?: boolean; photo?: string }>; joins: RoomJoin[]; teamBots?: TeamBot[]; online?: string[]; working?: Array<{ id: string; since: number }>; hostSeats?: string[]; removed?: Array<{ id: string; name: string }>; noticeText?: string } | { missing: true };
 }
 
 /** A teammate's own bot in a team room; it runs on its owner's PC. */
 export interface TeamBot {
   portrait?: string;
+  /** Its engine and model name, as its owner's PC sent them; absent from an older PC. */
+  model?: RoomModel;
   id: string;
   name: string;
   color: string;
@@ -604,6 +607,8 @@ export interface AppState {
   appSettingsSkins: SkinId[] | null;
   /** Shortcuts scrolls to this row, then forgets it on the next move in Settings. */
   appSettingsShortcut: MessageKey | null;
+  /** General scrolls to Storage, then forgets it on the next move in Settings. */
+  appSettingsStorage: boolean;
   /** bots whose cloud computer is being provisioned */
   provisioning: Record<string, boolean>;
   /** a search hit to scroll to once its thread is on screen; nonce lets the
@@ -617,6 +622,8 @@ export interface AppState {
   botsUnreadable: boolean;
   createdSections: string[];
   error: string | null;
+  /** The service's own words behind `error`, folded under it. */
+  errorRaw?: string;
   /** A passing "it worked" line; never shown over an error, and never clears one. */
   notice?: { text: string } | null;
   mascotMotion: {
@@ -729,6 +736,7 @@ export type Action =
       groupId: string;
       patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section" | "pinned">>;
     }
+  | { type: "removeGroupBot"; groupId: string; botId: string }
   | { type: "deleteGroup"; groupId: string }
   | { type: "switchGroupTask"; groupId: string; threadId: string }
   | { type: "toggleReaction"; threadId: string; messageId: string; emoji: string; message?: Message }
@@ -823,7 +831,8 @@ export type Action =
   | { type: "interrupt"; botId: string; until?: number; onSettled?: () => void; switchThreadId?: string; onStopped?: (result: { stopped: boolean; returned: unknown[] }) => void; onFailure?: () => void }
   | { type: "stopReleased"; botId: string; until: number }
   | { type: "connected"; value: boolean }
-  | { type: "error"; message: string | null }
+  | { type: "error"; message: string | null; raw?: string }
+  | { type: "holdError"; held: boolean }
   | { type: "notice"; notice: { text: string }; clear?: boolean }
   | { type: "toggleSettings"; open?: boolean; avatar?: boolean; keepGoing?: boolean; memory?: MemoryTarget }
   | { type: "togglePlugins"; open?: boolean }
@@ -833,7 +842,7 @@ export type Action =
   | { type: "focusMessage"; threadId: string; messageId: string; query?: string }
   | { type: "focusMessageConsumed"; nonce: number }
   | { type: "mascotMotionDone"; nonce: number }
-  | { type: "toggleAppSettings"; open?: boolean; section?: AppSettingsSection; skins?: SkinId[]; shortcut?: MessageKey }
+  | { type: "toggleAppSettings"; open?: boolean; section?: AppSettingsSection; skins?: SkinId[]; shortcut?: MessageKey; storage?: boolean }
   | {
       type: "updateBot";
       botId: string;

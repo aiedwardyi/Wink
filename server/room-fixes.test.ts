@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { createRoomFixes, type RoomFixDeps } from "./room-fixes.ts";
-import { closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
+import { addPerson, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
+import type { GuestResult } from "./rooms/guest-client.ts";
+import { closeJoinedDb, endJoined, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./rooms/joined.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
@@ -12,20 +14,42 @@ const SESSION = "abcdef12-3456-7890-abcd-ef1234567890";
 const MERGE = "a".repeat(40);
 const WINK_REMOTES = "origin\thttps://github.com/aiedwardyi/Wink.git (fetch)\norigin\thttps://github.com/aiedwardyi/Wink.git (push)\n";
 
+const KEY = `wkg_${"k".repeat(43)}`;
+const RELAY = "abcdefghijklmnop.wink.test";
+
 let store: Store;
 let bot: BotRecord;
 let room: GroupRecord & { hosted: { roomId: string } };
 let gh: ReturnType<typeof vi.fn<RoomFixDeps["gh"]>>;
+let botSend: ReturnType<typeof vi.fn<(roomId: string, id: string, text: string) => Promise<GuestResult<JoinedEntry | null>>>>;
 let linkedAt: number;
 
-const fixes = (git: RoomFixDeps["git"] = async () => WINK_REMOTES) => createRoomFixes({
+const fixes = (git: RoomFixDeps["git"] = async () => WINK_REMOTES, send = botSend) => createRoomFixes({
   dataDir: DATA_DIR,
   store,
   pane: async (_botId, sessionId) => (SESSION.startsWith(sessionId) ? { sessionId: SESSION, cwd: "D:/repo/wt/fix-export" } : null),
   git,
   gh,
+  botSend: send,
   now: () => linkedAt,
 });
+
+function seedJoined(roomId: string, roomName: string, localBotId: string, roomBotId = "tb-rag", ownerSeat = false) {
+  const me = ownerSeat ? { id: "seat-5090", name: "Edward", host: true as const } : { id: "p-mina", name: "Mina" };
+  saveJoined(roomId, RELAY, me, KEY);
+  setJoinedState(roomId, {
+    version: 1,
+    roomName,
+    instructions: "",
+    host: "Edward",
+    me,
+    people: ownerSeat ? [] : [me],
+    bots: [],
+    teamBots: [{ id: roomBotId, name: "RAG", color: "teal", owner: me.id }],
+  });
+  saveMyRoomBot(roomId, roomBotId, localBotId);
+  return { me, roomBotId };
+}
 
 const roomLines = () => store.messagesFor(room.threadId).filter((message) => message.from?.botId === bot.id).map((message) => message.text);
 const committed = () => recentRoomEntries(room.hosted.roomId, 20).map((entry) => entry.text);
@@ -37,6 +61,7 @@ const reportDone = () => store.appendMessage(bot.threadId, {
 
 beforeEach(() => {
   closeRoomsDb();
+  closeJoinedDb();
   removeTestData(DATA_DIR);
   store = new Store(() => ({ instanceId: "fake", model: "m" }));
   bot = store.patchBot(store.createBot().id, { name: "Wink" })!;
@@ -49,19 +74,149 @@ beforeEach(() => {
     if (args[1] === `repos/aiedwardyi/wink/compare/${MERGE}...v1.0.272`) return "diverged\n";
     throw new Error("HTTP 404: Not Found");
   });
+  botSend = vi.fn(async (_roomId, id, text) => ({
+    ok: true as const,
+    value: { seq: 1, id: "e1", at: 1, author: { kind: "bot" as const, id, name: bot.name, owner: "p-mina" }, text },
+  }));
 });
-afterEach(closeRoomsDb);
+afterEach(() => {
+  closeJoinedDb();
+  closeRoomsDb();
+});
 
 describe("post_to_group", () => {
-  it("links exactly one hosted room entry to the bot's message", () => {
+  it("links exactly one hosted room entry to the bot's message", async () => {
     const text = "Research links\n- One\n- Two";
-    expect(fixes().postToGroup(bot.id, { group: "team", text })).toEqual({ text: 'Posted in "Team".' });
+    expect(await fixes().postToGroup(bot.id, { group: "team", text })).toEqual({ text: 'Posted in "Team".' });
     const entries = recentRoomEntries(room.hosted.roomId, 20);
     expect(entries).toEqual([expect.objectContaining({ text, author: { kind: "bot", id: bot.id, name: bot.name } })]);
     expect(store.messagesFor(room.threadId)).toEqual([expect.objectContaining({
       text, role: "bot", kind: "text", from: { botId: bot.id, name: bot.name, color: bot.color }, roomEntryId: entries[0]!.id,
     })]);
     expect(store.group(room.id)?.unread).toBe(true);
+    expect(botSend).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("posts into a joined group by name through the guest bot path (ownerSeat=%s)", async (ownerSeat) => {
+    seedJoined("r-tk", "TK", bot.id, "tb-rag", ownerSeat);
+    const result = await fixes().postToGroup(bot.id, { group: " tk ", text: "Answer for TK" });
+    expect(result).toEqual({ text: 'Posted in "TK".' });
+    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-rag", "Answer for TK");
+  });
+
+  it("tells the bot in plain words when a joined group's host is offline and the post waits", async () => {
+    seedJoined("r-tk", "TK", bot.id, "tb-rag", true);
+    botSend.mockResolvedValueOnce({ ok: true, value: null });
+    const result = await fixes().postToGroup(bot.id, { group: "TK", text: "Queued answer" });
+    expect(result).toEqual({ text: expect.stringMatching(/offline/i) });
+    expect("text" in result && result.text.toLowerCase()).toMatch(/wait|queue|back/);
+    expect("text" in result && result.text.toLowerCase()).not.toContain("own room");
+  });
+
+  it("lists both hosted and joined groups when no group matches, excluding read-only and non-member rooms", async () => {
+    const other = store.patchBot(store.createBot().id, { name: "Other" })!;
+    seedJoined("r-tk", "TK", bot.id, "tb-rag", true);
+    seedJoined("r-other", "Secret", other.id, "tb-other", false);
+    seedJoined("r-left", "Old Room", bot.id, "tb-old", false);
+    endJoined("r-left", "left");
+    const result = await fixes().postToGroup(bot.id, { group: "Missing", text: "Hi" });
+    expect(result).toEqual({ error: expect.stringContaining("Team, TK") });
+    expect("error" in result && result.error).not.toContain("Secret");
+    expect("error" in result && result.error).not.toContain("Old Room");
+    expect("error" in result && result.error.toLowerCase()).not.toContain("own room");
+  });
+
+  it.each(["left", "removed"] as const)("refuses a %s joined group with a plain read-only error", async (status) => {
+    seedJoined("r-tk", "TK", bot.id, "tb-rag", true);
+    endJoined("r-tk", status);
+    const result = await fixes().postToGroup(bot.id, { group: "TK", text: "Hi" });
+    expect(result).toEqual({ error: expect.stringMatching(/read-only/i) });
+    expect("error" in result && result.error.toLowerCase()).not.toContain("own room");
+    expect(botSend).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [401, "unauthorized", /removed|read-only/i],
+    [403, "forbidden", /refused|member/i],
+    [404, "not found", /removed|host/i],
+    [409, "this room is read-only", /read-only/i],
+  ] as const)("turns a host %s refusal into a plain error", async (status, error, match) => {
+    seedJoined("r-tk", "TK", bot.id, "tb-rag", false);
+    botSend.mockResolvedValueOnce({ ok: false, status, error });
+    const result = await fixes().postToGroup(bot.id, { group: "TK", text: "Hi" });
+    expect(result).toEqual({ error: expect.stringMatching(match) });
+    expect("error" in result && result.error.toLowerCase()).not.toContain("own room");
+  });
+
+  it("refuses ambiguous group names across hosted and joined groups", async () => {
+    seedJoined("r-dup", "Team", bot.id, "tb-rag", false);
+    const result = await fixes().postToGroup(bot.id, { group: "team", text: "Hi" });
+    expect(result).toEqual({ error: expect.stringMatching(/several/i) });
+    expect(botSend).not.toHaveBeenCalled();
+  });
+
+  it("uses the currently listed room bot id when my_room_bots has a stale entry and refuses removed bots", async () => {
+    const me = { id: "p-mina", name: "Mina" };
+    saveJoined("r-tk", RELAY, me, KEY);
+    saveMyRoomBot("r-tk", "tb-old", bot.id);
+    saveMyRoomBot("r-tk", "tb-new", bot.id);
+    setJoinedState("r-tk", {
+      version: 1, roomName: "TK", instructions: "", host: "Edward", me, people: [me], bots: [],
+      teamBots: [{ id: "tb-new", name: "RAG", color: "teal", owner: me.id }],
+    });
+    expect(await fixes().postToGroup(bot.id, { group: "TK", text: "Hello" })).toEqual({ text: 'Posted in "TK".' });
+    expect(botSend).toHaveBeenCalledWith("r-tk", "tb-new", "Hello");
+
+    setJoinedState("r-tk", {
+      version: 2, roomName: "TK", instructions: "", host: "Edward", me, people: [me], bots: [], teamBots: [],
+    });
+    const removed = await fixes().postToGroup(bot.id, { group: "TK", text: "Hello again" });
+    expect(removed).toEqual({ error: expect.stringContaining("Team") });
+    expect("error" in removed && removed.error).not.toContain("TK.");
+    expect(botSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps link_room_fix scoped to groups hosted on this PC", async () => {
+    seedJoined("r-tk", "TK", bot.id, "tb-rag", true);
+    const linked = await fixes().link({ botId: bot.id, threadId: bot.threadId, sessionId: SESSION, title: "Fix it", room: "TK" });
+    expect(linked).toEqual({ error: expect.stringContaining('You have no room named "TK"') });
+    expect(botSend).not.toHaveBeenCalled();
+  });
+
+  it("refuses webhook posts into groups with other people or hosted by someone else, and logs an away row", async () => {
+    addPerson(room.hosted.roomId, "Carol", []);
+    seedJoined("r-carol", "Design", bot.id, "tb-rag", false);
+    seedJoined("r-seat-shared", "Shared Seat", bot.id, "tb-rag2", true);
+    setJoinedState("r-seat-shared", {
+      version: 2, roomName: "Shared Seat", instructions: "", host: "Edward",
+      me: { id: "seat-5090", name: "Edward", host: true },
+      people: [{ id: "p-mina", name: "Mina" }], bots: [],
+      teamBots: [{ id: "tb-rag2", name: "RAG", color: "teal", owner: "seat-5090" }],
+    });
+
+    for (const group of ["Team", "Design", "Shared Seat"]) {
+      const denied = await fixes().postToGroup(bot.id, { group, text: "Private note" }, { threadId: bot.threadId, webhook: true });
+      expect(denied).toEqual({ error: expect.stringMatching(/outside Wink|webhook/i), skipped: true });
+    }
+    expect(roomLines()).toEqual([]);
+    expect(committed()).toEqual([]);
+    expect(botSend).not.toHaveBeenCalled();
+    const skipped = store.messagesFor(bot.threadId).filter((row) => row.tool?.name?.startsWith("Skipped while you were away: "));
+    expect(skipped).toHaveLength(3);
+    expect(skipped.every((row) => row.tool?.ok === false)).toBe(true);
+
+    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Owner note" })).toEqual({ text: 'Posted in "Team".' });
+    expect(await fixes().postToGroup(bot.id, { group: "Design", text: "Owner note" }, { threadId: bot.threadId, webhook: false })).toEqual({ text: 'Posted in "Design".' });
+  });
+
+  it("still allows webhook posts into groups whose only person is the owner", async () => {
+    const local = store.createGroup("Solo", [bot.id], false);
+    seedJoined("r-seat-solo", "My Other PC", bot.id, "tb-rag", true);
+
+    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Hosted solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "Team".' });
+    expect(await fixes().postToGroup(bot.id, { group: local.name, text: "Local solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "Solo".' });
+    expect(await fixes().postToGroup(bot.id, { group: "My Other PC", text: "Owner seat solo" }, { threadId: bot.threadId, webhook: true })).toEqual({ text: 'Posted in "My Other PC".' });
+    expect(botSend).toHaveBeenCalledWith("r-seat-solo", "tb-rag", "Owner seat solo");
   });
 });
 

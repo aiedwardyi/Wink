@@ -48,6 +48,8 @@ import {
 import { InitialsAvatar, profileInitials } from "./Avatar";
 import { CallWidgetSlot } from "./CallSlots";
 import { updaterActions, useUpdaterState } from "@/lib/updater";
+import { aiUpdateKey, showUpdates, useAiUpdates, winkUpdateKey } from "@/lib/ai-updates";
+import { ProviderBrandMark } from "./ProviderIcons";
 import { useSidebarViewportWidth } from "@/lib/sidebar-viewport";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
@@ -152,18 +154,42 @@ function slideBeside(aside: HTMLElement, shift: number): Animation[] {
 
 export { compactSidebarModelLabel } from "./SidebarConversations";
 
-export function UpdateButton() {
+export function UpdateButton({ iconOnly = false }: { iconOnly?: boolean }) {
   if (!window.ogb) return null;
-  return <DesktopUpdateButton />;
+  return <DesktopUpdateButton iconOnly={iconOnly} />;
 }
 
-function DesktopUpdateButton() {
+function DesktopUpdateButton({ iconOnly }: { iconOnly: boolean }) {
   const { t } = useI18n();
   const s = useUpdaterState(true);
+  const { updates } = useAiUpdates();
   const status = s?.status ?? "idle";
   // Main reports download and install status asynchronously.
   const [pending, setPending] = useState(false);
   useEffect(() => setPending(false), [status]);
+  const ai = updates.filter((each) => each.phase === "available" || each.phase === "failed");
+  const ready = s?.status === "downloaded" ? s : null;
+  if (ready || ai.length) {
+    const only = !ready && ai.length === 1 ? ai[0] : null;
+    const title = only ? t("engines.updateVersion", { name: only.name, version: only.to })
+      : ready && !ai.length ? t("update.restartTitle", { version: ready.version ?? "" })
+        : t("update.many", { count: ai.length + (ready ? 1 : 0) });
+    return (
+      <button
+        type="button"
+        data-update-pill={only?.kind ?? "wink"}
+        onClick={() => showUpdates([...(ready ? [winkUpdateKey(ready)] : []), ...ai.map(aiUpdateKey)])}
+        title={title}
+        aria-label={title}
+        className={cn("inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-accent/15 text-[12px] font-medium text-accent hover:bg-accent/25", iconOnly ? "px-2" : "mr-1 px-2.5")}
+      >
+        {only ? <ProviderBrandMark driverKind={only.kind} size={13} /> : <RefreshCw size={13} aria-hidden="true" />}
+        {!iconOnly && t("engines.update")}
+      </button>
+    );
+  }
+  // Wink finding and downloading a release by itself stays quiet until it is ready.
+  if (s?.background && (status === "available" || status === "downloading")) return null;
   if (!s || !["available", "downloading", "downloaded", "installing", "error"].includes(status)) return null;
   const updater = updaterActions();
 
@@ -2041,7 +2067,7 @@ export function Sidebar({
       <div className={cn("min-w-0 overflow-x-hidden pb-3 pt-2", density === "icons" ? "px-2" : "px-3")} data-sidebar-footer>
         {density === "icons" && (
           <div className="flex min-h-10 items-center justify-center" data-sidebar-update>
-            <UpdateButton />
+            <UpdateButton iconOnly />
           </div>
         )}
 

@@ -17,7 +17,6 @@ vi.mock("@/state/store", async (original) => ({
 
 describe("chat errors", () => {
   it.each([
-    "failed to write Antigravity prompt to stdin: write EOF",
     "failed to write Claude prompt to stdin: write EPIPE",
     "claude session stdin is not writable",
     "write EPIPE",
@@ -31,15 +30,22 @@ describe("chat errors", () => {
     "muse exited before the turn completed",
   ])("explains an engine failure without technical details: %s", async (line) => {
     const { chatErrorText } = await import("./error-text");
-    expect(chatErrorText(`error: ${line}`, "Wink", en)).toEqual({ text: "The reply stopped before it finished. Try again.", raw: undefined });
-    expect(chatErrorText(`error: ${line}`, "Wink", ko)).toEqual({ text: "답변을 마치기 전에 멈췄어요. 다시 시도해 주세요.", raw: undefined });
+    expect(chatErrorText(`error: ${line}`, "Wink", en)).toEqual({ text: "The reply stopped partway. You can try again.", raw: undefined });
+    expect(chatErrorText(`error: ${line}`, "Wink", ko)).toEqual({ text: "답장이 중간에 멈췄어요. 다시 해 볼 수 있어요.", raw: undefined });
+  });
+
+  it("says Gemini closed before it got the message, with the pipe error under Details", async () => {
+    const { chatErrorText } = await import("./error-text");
+    const line = "failed to write Antigravity prompt to stdin: write EOF";
+    expect(chatErrorText(`error: ${line}`, "Wink", en)).toEqual({ text: "Gemini closed before it got your message. You can send it again.", raw: line });
+    expect(chatErrorText(`error: ${line}`, "Wink", ko)).toEqual({ text: "메시지를 받기 전에 Gemini가 닫혔어요. 다시 보내 볼 수 있어요.", raw: line });
   });
 
   it("localizes API credit promo failures without raw details", async () => {
     const { chatErrorText } = await import("./error-text");
     for (const line of ["codex_byok_restricted_by_api_credit_promo", "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account."]) {
-      expect(chatErrorText(`error: ${line}`, "Wink", en)).toEqual({ text: "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account.", raw: undefined });
-      expect(chatErrorText(`error: ${line}`, "Wink", ko)).toEqual({ text: "이 OpenAI 키의 조직은 API 크레딧을 쓰고 있는데, Codex는 이 크레딧을 쓸 수 없어요. 다른 Codex 계정을 선택하세요.", raw: undefined });
+      expect(chatErrorText(`error: ${line}`, "Wink", en)).toEqual({ text: "Codex can't use this OpenAI key's free credit. You can pick another Codex account.", raw: undefined });
+      expect(chatErrorText(`error: ${line}`, "Wink", ko)).toEqual({ text: "Codex는 이 OpenAI 키의 무료 크레딧을 쓸 수 없어요. 다른 Codex 계정을 골라 보세요.", raw: undefined });
     }
   });
 
@@ -68,9 +74,9 @@ describe("chat errors", () => {
     const { chatBannerError } = await import("./error-text");
     try {
       applyLocale("ko");
-      expect(chatBannerError(new Error("Claude isn't installed or isn't answering on this PC."))).toBe("이 PC에 Claude 설치가 없거나 응답이 없어요.");
-      expect(chatBannerError(new Error("Grok isn't installed or isn't answering on this PC."))).toBe("이 PC에 Grok 설치가 없거나 응답이 없어요.");
-      expect(chatBannerError(new Error("This account's sign-in isn't confirmed yet."))).toBe("이 계정의 로그인이 아직 확인되지 않았어요.");
+      expect(chatBannerError(new Error("Claude isn't installed or isn't answering on this PC."))).toBe("이 PC에 Claude 앱이 아직 없거나 응답하지 않아요. 설정 > AI 앱에서 설치할 수 있어요.");
+      expect(chatBannerError(new Error("Grok isn't installed or isn't answering on this PC."))).toBe("이 PC에 Grok 앱이 아직 없거나 응답하지 않아요. 설정 > AI 앱에서 설치할 수 있어요.");
+      expect(chatBannerError(new Error("This account's sign-in isn't confirmed yet."))).toBe("이 계정의 로그인이 아직 확인되지 않았어요. 설정 > AI 앱에서 로그인을 마칠 수 있어요.");
     } finally {
       applyLocale("en");
     }
@@ -79,10 +85,10 @@ describe("chat errors", () => {
   it("says in both languages when the engine or the sign-in ended a reply nobody stopped", async () => {
     const { chatBannerError } = await import("./error-text");
     try {
-      expect(chatBannerError(new Error("Grok stopped this reply on its own"))).toBe("Grok stopped this reply on its own. Send your message again.");
+      expect(chatBannerError(new Error("Grok stopped this reply on its own"))).toBe("Grok ended this reply early. You can send your message again.");
       expect(chatBannerError(new Error("the sign-in changed while the reply was starting"))).toBe("The sign-in changed while the reply was starting. Send your message again.");
       applyLocale("ko");
-      expect(chatBannerError(new Error("Grok stopped this reply on its own"))).toBe("Grok에서 답변을 스스로 멈췄어요. 메시지를 다시 보내 주세요.");
+      expect(chatBannerError(new Error("Grok stopped this reply on its own"))).toBe("Grok 쪽에서 답장을 일찍 끝냈어요. 메시지를 다시 보내 볼 수 있어요.");
       expect(chatBannerError(new Error("the sign-in changed while the reply was starting"))).toBe("답변을 시작하는 동안 로그인이 바뀌었어요. 메시지를 다시 보내 주세요.");
     } finally {
       applyLocale("en");
@@ -92,14 +98,14 @@ describe("chat errors", () => {
   it("names a failed Grok hook in both languages with its reason under Details", () => {
     const line = "Grok hook failed (재판기록_대화기록): ~/scoop/python.exe: can't open file 'G:/대화기록_게이트.py'";
     for (const [locale, expected] of [
-      ["en", "Grok blocked this message: a hook on this PC failed (재판기록_대화기록). Fix or remove the hook, then resend."],
-      ["ko", "Grok에서 이 메시지를 막았어요. 이 PC의 훅이 실패했어요 (재판기록_대화기록). 훅을 고치거나 제거한 뒤 다시 보내세요."],
+      ["en", "A custom setting on this PC stopped Grok from replying. You can turn that setting off, then send again."],
+      ["ko", "이 PC의 사용자 설정 하나가 Grok의 답장을 막았어요. 그 설정을 끈 뒤 다시 보내 보세요."],
     ] as const) {
       applyLocale(locale);
       try {
         const html = renderToStaticMarkup(createElement(ErrorRow, { message: line, botId: "atlas", botName: "Atlas", onRetry: () => {} }));
         expect(html).toContain(expected);
-        expect(html).toMatch(/<details[^>]*><summary[^>]*>[^<]+<\/summary><div[^>]*>~\/scoop\/python\.exe: can&#x27;t open file &#x27;G:\/대화기록_게이트\.py&#x27;<\/div><\/details>/);
+        expect(html).toMatch(/<details[^>]*><summary[^>]*>[^<]+<\/summary><div[^>]*>재판기록_대화기록: ~\/scoop\/python\.exe: can&#x27;t open file &#x27;G:\/대화기록_게이트\.py&#x27;<\/div><\/details>/);
       } finally {
         applyLocale("en");
       }
@@ -108,7 +114,7 @@ describe("chat errors", () => {
 
   it("keeps an unknown engine cancel category under Details", () => {
     const html = renderToStaticMarkup(createElement(ErrorRow, { message: "Grok stopped this reply on its own (QuotaGuard)", botId: "atlas", botName: "Atlas" }));
-    expect(html).toContain("Grok stopped this reply on its own. Send your message again.");
+    expect(html).toContain("Grok ended this reply early. You can send your message again.");
     expect(html).toMatch(/<details[^>]*>.*QuotaGuard.*<\/details>/);
   });
 
@@ -162,9 +168,9 @@ describe("chat errors", () => {
   it("translates known failures in both languages", async () => {
     const { chatErrorText } = await import("./error-text");
     expect(chatErrorText("no activity for 20 minutes - the turn was stopped", "Atlas", en))
-      .toEqual({ text: "No reply for 20 minutes. The turn was stopped." });
+      .toEqual({ text: "No reply for 20 minutes, so Wink stopped waiting. You can send it again." });
     expect(chatErrorText("no activity for 20 minutes - the turn was stopped", "Atlas", ko))
-      .toEqual({ text: "20분 동안 응답이 없어 턴을 멈췄어요." });
+      .toEqual({ text: "20분 동안 답이 없어서 기다리기를 멈췄어요. 다시 보내 볼 수 있어요." });
     expect(localizeServerLine("error: no working engine supports this bot's current tools", ko)).toContain("설정");
   });
 
@@ -173,7 +179,7 @@ describe("chat errors", () => {
       message: "unrecognised driver failure: private stack fragment",
       botId: "atlas", botName: "Atlas", onRetry: () => {},
     }));
-    expect(html).toContain("Atlas couldn&#x27;t finish that.");
+    expect(html).toContain("Atlas stopped before finishing. You can send it again.");
     expect(html).toContain("Retry");
     expect(html).toMatch(/<details[^>]*><summary[^>]*>Details<\/summary><div[^>]*>unrecognised driver failure: private stack fragment<\/div><\/details>/);
     expect(html).not.toContain("<details open");
@@ -205,7 +211,7 @@ describe("chat errors", () => {
 
   it("keeps existing setup instructions when the engine card is unavailable", () => {
     const html = renderToStaticMarkup(createElement(ErrorRow, { message: "Claude is not signed in.", botId: "atlas" }));
-    expect(html).toContain("Claude is not signed in.");
+    expect(html).toContain("Claude is signed out on this PC. Sign in to keep going.");
     expect(html).not.toContain("<details");
   });
 });

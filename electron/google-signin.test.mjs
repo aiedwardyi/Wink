@@ -332,7 +332,7 @@ describe("google sign-in", () => {
     const exchangeFails = browser();
     await expect(runGoogleSignIn({ client: CLIENT, openExternal: exchangeFails.openExternal, fetch: tokenEndpoint({ error: "invalid_grant" }).fetch, hold: true })).rejects.toMatchObject({ code: "exchange-failed" });
     await exchangeFails.openExternal.mock.results[0].value;
-    expect(exchangeFails.seen.pages[1].text).toContain("Sign-in failed");
+    expect(exchangeFails.seen.pages[1].text).toContain("Sign-in didn&#39;t finish");
     expect(exchangeFails.seen.pages[1].text).not.toMatch(/signed in|refresh|app\.getwink\.dev/);
 
     const saveFails = browser();
@@ -345,7 +345,7 @@ describe("google sign-in", () => {
     });
     expect(await google.signIn({ hold: true })).toEqual({ ok: false, error: "store-failed" });
     await saveFails.openExternal.mock.results[0].value;
-    expect(saveFails.seen.pages[1].text).toContain("Sign-in failed");
+    expect(saveFails.seen.pages[1].text).toContain("Sign-in didn&#39;t finish");
     expect(saveFails.seen.pages[1].text).not.toMatch(/signed in|refresh|app\.getwink\.dev/);
   });
 

@@ -16,6 +16,8 @@ export interface RoutineRunCardData {
   executionThreadId?: string;
   summary?: string;
   error?: string;
+  /** The plan limit a failed run hit: when it comes back and which AI. */
+  usageLimit?: { resetsAt: number | null; driverKind: string };
   /** A bot's own wake_me or ask-due reminder: the bot hears it, the chat does not show it. */
   wake?: true;
 }

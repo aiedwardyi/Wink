@@ -37,6 +37,7 @@ export function PointCard({ target }: { target: PointTarget }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const asking = useRef(false);
   const composing = useRef(false);
   const outgoing = useRef("");
   const before = useRef<Keyframe | null>(null);
@@ -57,15 +58,11 @@ export function PointCard({ target }: { target: PointTarget }) {
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") window.point.close();
     };
-    const away = () => {
-      if (!input.current!.value.trim() && !panel.current!.hasAttribute("data-expanded")) window.point.close();
-    };
     // The see-through edge around the box belongs to its window, so a click there never blurs it.
     const beside = (event: PointerEvent) => {
-      if (!event.composedPath().includes(panel.current!)) away();
+      if (!event.composedPath().includes(panel.current!)) window.point.close();
     };
     window.addEventListener("keydown", escape);
-    window.addEventListener("blur", away);
     window.addEventListener("pointerdown", beside);
     const stop = window.point.watch(update => {
       if (update.type === "icon") {
@@ -92,7 +89,6 @@ export function PointCard({ target }: { target: PointTarget }) {
       stop();
       observer.disconnect();
       window.removeEventListener("keydown", escape);
-      window.removeEventListener("blur", away);
       window.removeEventListener("pointerdown", beside);
     };
   }, []);
@@ -122,9 +118,23 @@ export function PointCard({ target }: { target: PointTarget }) {
   useLayoutEffect(() => {
     const list = log.current;
     if (!list) return;
+    const box = panel.current!;
     const follow = () => { if (pinned.current) list.scrollTop = list.scrollHeight; };
-    follow();
-    const observer = new ResizeObserver(follow);
+    // The window is cut to the taller box before the box grows, or its new edge would be drawn outside the cut.
+    const fit = () => {
+      if (asking.current) return;
+      const height = box.offsetHeight - list.clientHeight + list.scrollHeight;
+      if (height <= box.offsetHeight) return follow();
+      asking.current = true;
+      void window.point.grow(height).then(granted => {
+        asking.current = false;
+        box.style.setProperty("--point-height", granted + "px");
+        box.toggleAttribute("data-full", granted < height);
+        follow();
+      });
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
     observer.observe(list);
     observer.observe(list.firstElementChild!);
     return () => observer.disconnect();

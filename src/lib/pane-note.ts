@@ -17,9 +17,11 @@ export function noteTitle(note: PaneNote, t: Translate, type?: "team-report"): s
   return note.label ? t("chat.noteFrom", { label: note.label }) : t(note.pane8 ? "chat.noteFromWorker" : "chat.note");
 }
 
+const LEGACY_CODEX_PROMO = "This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account.";
+
 /** The worker's words, or a plain sentence for Wink's own watcher notes. `settled`: the pane has since reported or closed. */
 export function noteText(note: PaneNote, t: Translate, settled = false): string {
-  if (note.body === en["errors.codexPromo"]) return t("errors.codexPromo");
+  if (note.body === en["errors.codexPromo"] || note.body === LEGACY_CODEX_PROMO) return t("errors.codexPromo");
   if (note.snag) return `${noteTitle(note, t)}\n\n${note.body}`;
   if (note.alert?.kind === "stalled") {
     const one = note.alert.minutes === 1;

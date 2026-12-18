@@ -13,7 +13,8 @@ const MINUTE = 60_000;
 const PROBES = [5, 15, 30, 60, 120, 240];
 const MARGIN = 30_000;
 export type WaitScope = { threadId?: string; origin?: LimitWait["origin"] };
-const immediate = (row: Pick<LimitWait, "origin">) => Boolean(row.origin.routineRunId);
+export type ReleaseDetail = { exhausted?: boolean; resetsAt?: number | null };
+const immediate = (row: Pick<LimitWait, "origin">) => Boolean(row.origin.routineRunId || row.origin.roomLimitId);
 type Current = { threadId: string; controlKey: string; requestKey?: string; busy: boolean };
 type Tracked = { botId: string; threadId: string; selection: ModelSelection; controlKey: string; requestKey?: string; ownerDeviceId: string; origin: LimitWait["origin"]; waitId?: string; loginKey?: string; generation?: number; effectiveModel?: string; modelCap?: boolean; turnId?: string; failure?: Pick<LimitWait, "refusedAt" | "resetsAt" | "messageId" | "requiredWindows" | "loginKey" | "refused"> };
 type Handoff = { selection: ModelSelection; loginKey: string; controlKey: string; activate(): void };
@@ -29,7 +30,7 @@ type Deps = {
   usage(row: LimitWait, binding?: { identity: string; valid(): boolean }): Promise<{ report?: RateLimitsReport; error?: string; retryAt: number; stored?: RateLimitsReport }>;
   dispatch(row: LimitWait, prompt: string): Promise<void>;
   changed?(row: LimitWait, view?: UsageWaitView): void;
-  released?(row: LimitWait): void;
+  released?(row: LimitWait, detail?: ReleaseDetail): void;
 };
 
 export class LimitWaits {
@@ -62,6 +63,16 @@ export class LimitWaits {
   bind(threadId: string, turnId?: string): void {
     const turn = this.turns.get(threadId);
     if (turn) turn.turnId = turnId;
+  }
+
+  untrack(threadId: string): void {
+    const turn = this.turns.get(threadId);
+    if (turn && !turn.turnId) this.turns.delete(threadId);
+  }
+
+  pendingFailure(threadId: string, turnId: string | undefined): boolean {
+    const turn = this.turns.get(threadId);
+    return Boolean(turn && turn.turnId === turnId && (turn.failure || (turn.waitId && this.chains.get(turn.waitId)?.rejected)));
   }
 
   continuation(id?: string) {
@@ -145,7 +156,8 @@ export class LimitWaits {
     if (this.deps.rotation && (!previous || chain || row.refused)) {
       if (!this.sameLogin(row) || (previous && previous.loginKey !== row.loginKey)) {
         if (immediate(row)) this.chains.delete(row.id);
-        this.save({ ...row, state: "manual" }, immediate(row));
+        const resetsAt = futureReset(row.resetsAt, now) ?? resetFromWindows(this.deps.rotation.stored?.(row.selection.instanceId)?.windows, row.selection.model, now);
+        this.save({ ...row, state: "manual" }, immediate(row), immediate(row) ? { exhausted: true, resetsAt } : undefined);
         return;
       }
       this.scan(row, { modelCap: turn.modelCap, first: !previous }, chain);
@@ -154,7 +166,8 @@ export class LimitWaits {
     const target = !previous && turn.selection.mode === "automatic" && this.deps.handoff?.(row, []);
     if (!target) {
       if (immediate(row)) {
-        this.save({ ...row, state: "manual" }, true);
+        const resetsAt = futureReset(row.resetsAt, now) ?? resetFromWindows(this.deps.rotation?.stored?.(row.selection.instanceId)?.windows, row.selection.model, now);
+        this.save({ ...row, state: "manual" }, true, { exhausted: true, resetsAt });
         return;
       }
       // Another cap cannot silently drop a previously observed window or
@@ -192,7 +205,11 @@ export class LimitWaits {
 
   private enqueue(row: LimitWait, chain: Chain, options: Scan) {
     const base = chain.slots.find(slot => slot.id === row.selection.instanceId)?.base;
-    if (!base) return this.dispatchFailed(row.id);
+    if (!base) {
+      const now = this.now();
+      const resetsAt = foldReset(chain.earliestReset, futureReset(row.resetsAt, now) ?? resetFromWindows(this.deps.rotation?.stored?.(row.selection.instanceId)?.windows, row.selection.model, now), now);
+      return this.dispatchFailed(row.id, undefined, immediate(row) ? { exhausted: true, resetsAt } : undefined);
+    }
     // Serialize only the scan and Main change. A continued turn can run for hours.
     const work = (this.scans.get(base) ?? Promise.resolve())
       .then(() => this.advance(row, chain, options))
@@ -205,10 +222,16 @@ export class LimitWaits {
     const rotation = this.deps.rotation!;
     const id = row.id;
     const source = chain.slots.find(slot => slot.id === row.selection.instanceId);
-    if (!source) return this.dispatchFailed(id);
+    if (!source) {
+      const now = this.now();
+      const resetsAt = foldReset(chain.earliestReset, futureReset(row.resetsAt, now) ?? resetFromWindows(rotation.stored?.(row.selection.instanceId)?.windows, row.selection.model, now), now);
+      return this.dispatchFailed(id, undefined, immediate(row) ? { exhausted: true, resetsAt } : undefined);
+    }
     const rejected = chain.rejected?.slot === source;
     const wait = () => {
-      if (rejected || row.refused || immediate(row)) return this.dispatchFailed(id);
+      if (rejected || row.refused || immediate(row)) {
+        return this.dispatchFailed(id, undefined, immediate(row) ? { exhausted: true, resetsAt: futureReset(chain.earliestReset, this.now()) } : undefined);
+      }
       const current = this.currentFor(row.botId, source.id, row);
       if (current) this.save({ ...row, state: "waiting", controlKey: current.controlKey });
       else this.dispatchFailed(id);
@@ -227,13 +250,22 @@ export class LimitWaits {
     if (!active() || (!rejected && !this.sameLogin(row))) return stop();
     chain.visited.add(source.base);
     chain.attempted.add(alias(source));
-    const deadline = this.now() + 30_000;
+    const sourceNow = this.now();
+    const sourceReset = futureReset(row.resetsAt, sourceNow) ?? resetFromWindows(rotation.stored?.(source.id)?.windows, row.selection.model, sourceNow);
+    chain.earliestReset = foldReset(chain.earliestReset, sourceReset, sourceNow);
+    const deadline = sourceNow + 30_000;
     const ready = (slot: Login) => unchanged(slot) && rotation.eligible(slot, row);
     const guard = (slot: Login) => active() && ready(slot) && this.now() < deadline;
     const checkCapacity = async (candidate: Login, selection: ModelSelection) => {
       const result = await this.deps.usage({ ...row, selection, loginKey: candidate.loginKey, generation: candidate.generation },
         { identity: candidate.identity, valid: () => guard(candidate) });
-      if (!hasCapacity(result, selection.model, this.now())) return;
+      const now = this.now();
+      if (!hasCapacity(result, selection.model, now)) {
+        const candidateReset = resetFromWindows(result.report?.windows, selection.model, now)
+          ?? resetFromWindows(result.stored?.windows, selection.model, now);
+        chain.earliestReset = foldReset(chain.earliestReset, candidateReset, now);
+        return;
+      }
       return () => hasCapacity({ ...result, stored: rotation.stored?.(candidate.id) ?? result.stored },
         selection.model, this.now());
     };
@@ -259,14 +291,24 @@ export class LimitWaits {
       if (!candidate && !follow && (!modelCap || (first && row.selection.mode === "automatic"))) {
         for (const login of chain.slots) login.mainId = rotation.main(login.base);
         const others = nextEngines(chain, source);
-        handoff = this.deps.handoff?.(row, others.filter(ready));
+        const readyOthers = others.filter(ready);
+        handoff = this.deps.handoff?.(row, readyOthers);
         if (handoff) {
           const { instanceId } = handoff.selection;
           candidate = others.find(slot => slot.id === instanceId);
           if (!candidate || candidate.loginKey !== handoff.loginKey || !guard(candidate)) return stop();
+          const now = this.now();
           for (const passed of others.slice(0, others.indexOf(candidate))) {
             if (passed.base !== candidate.base) chain.visited.add(passed.base);
             chain.attempted.add(alias(passed));
+            if (ready(passed)) {
+              chain.earliestReset = foldReset(chain.earliestReset, resetFromWindows(rotation.stored?.(passed.id)?.windows, undefined, now), now);
+            }
+          }
+        } else {
+          const now = this.now();
+          for (const slot of readyOthers) {
+            chain.earliestReset = foldReset(chain.earliestReset, resetFromWindows(rotation.stored?.(slot.id)?.windows, undefined, now), now);
           }
         }
       }
@@ -280,7 +322,12 @@ export class LimitWaits {
       const available = target.engine === "claude" || target.engine === "codex"
         ? await checkCapacity(target, selection) : unspent() && unspent;
       if (!guard(target)) return stop();
-      if (!available) continue;
+      if (!available) {
+        if (target.engine !== "claude" && target.engine !== "codex") {
+          chain.earliestReset = foldReset(chain.earliestReset, resetFromWindows(rotation.stored?.(target.id)?.windows, undefined, this.now()), this.now());
+        }
+        continue;
+      }
       // CLI credentials can change without a settings mutation during the read.
       if ((!rejected && !await rotation.verify(source)) || !guard(target) || !await rotation.verify(target) || !guard(target)) return stop();
       const moved = () => rotation.main(target.base) !== before || rotation.main(source.base) !== mainId;
@@ -331,6 +378,8 @@ export class LimitWaits {
 
   holdingRun(runId: string): boolean { return this.store.all().some((row) => row.origin.routineRunId === runId && !this.faulted.has(row.id) && row.state === "dispatching"); }
 
+  holdingRoom(roomLimitId: string): boolean { return this.store.all().some((row) => row.origin.roomLimitId === roomLimitId && !this.faulted.has(row.id) && row.state === "dispatching"); }
+
   view(row: LimitWait): UsageWaitView {
     const account = this.continuation(row.id)?.started;
     return { id: row.id, ownerDeviceId: row.ownerDeviceId, state: this.faulted.has(row.id) ? "manual" : row.state,
@@ -344,16 +393,23 @@ export class LimitWaits {
     this.deps.changed?.(row, (row.refused || immediate(row)) && !view.account ? undefined : view);
   }
 
-  cancel(botId: string, waitId?: string, preserveTurn = false): void {
+  cancel(botId: string, waitId?: string, preserveTurn = false, match?: (row: Pick<LimitWait, "origin">) => boolean): void {
     const target = waitId ? this.store.all().find((row) => row.id === waitId && row.botId === botId && row.ownerDeviceId === this.deps.deviceId()) : undefined;
     if (waitId && !target) return;
-    for (const [id, bot] of this.faulted) if (bot === botId && (!waitId || id === waitId)) this.faulted.delete(id);
-    for (const [thread, turn] of this.turns) if (turn.botId === botId && (!waitId || turn.waitId === waitId || (target && thread === target.threadId && turn.origin.routineRunId === target.origin.routineRunId))) {
+    for (const [id, bot] of this.faulted) {
+      const row = this.store.get(id);
+      if (bot === botId && (!waitId || id === waitId) && (!match || !row || match(row))) this.faulted.delete(id);
+    }
+    for (const [thread, turn] of this.turns) if (turn.botId === botId && (
+      waitId
+        ? (turn.waitId === waitId || (target && thread === target.threadId && turn.origin.routineRunId === target.origin.routineRunId && turn.origin.roomLimitId === target.origin.roomLimitId))
+        : (!match || match(turn))
+    )) {
       const current = preserveTurn ? this.currentFor(botId, turn.selection.instanceId, turn) : null;
       if (current?.threadId === thread) { turn.controlKey = current.controlKey; turn.requestKey = current.requestKey; turn.waitId = undefined; }
       else this.turns.delete(thread);
     }
-    for (const row of this.store.all()) if (row.botId === botId && (!waitId || row.id === waitId) && row.ownerDeviceId === this.deps.deviceId()) {
+    for (const row of this.store.all()) if (row.botId === botId && (!waitId || row.id === waitId) && (!match || match(row)) && row.ownerDeviceId === this.deps.deviceId()) {
       if (!this.save({ ...row, state: "manual" }, true)) throw new Error("Usage wait cancellation could not be saved");
     }
   }
@@ -472,12 +528,12 @@ export class LimitWaits {
     return false;
   }
 
-  dispatchFailed(id: string, expected?: LimitWait): void {
+  dispatchFailed(id: string, expected?: LimitWait, detail?: ReleaseDetail): void {
     const row = this.store.get(id);
     if ((!expected || row === expected) && row?.state === "dispatching") {
       this.turns.delete(row.threadId);
       if (immediate(row)) this.chains.delete(row.id);
-      this.save({ ...row, state: "manual" }, immediate(row));
+      this.save({ ...row, state: "manual" }, immediate(row), detail);
     }
   }
 
@@ -496,7 +552,7 @@ export class LimitWaits {
       (requestKey ? current.requestKey === requestKey : current.controlKey === row.controlKey) && this.now() < row.expiresAt;
   }
 
-  private save(row: LimitWait, remove = false): boolean {
+  private save(row: LimitWait, remove = false, detail?: ReleaseDetail): boolean {
     const held = this.held(row.botId);
     const previous = immediate(row) ? this.store.get(row.id) : undefined;
     const rowHeld = Boolean(previous && !this.faulted.has(row.id) && (previous.state === "waiting" || previous.state === "dispatching"));
@@ -516,7 +572,7 @@ export class LimitWaits {
     }
     this.show(row, view);
     const rowStillHeld = Boolean(immediate(row) && !remove && !this.faulted.has(row.id) && (row.state === "waiting" || row.state === "dispatching"));
-    if ((held && !this.held(row.botId)) || (rowHeld && !rowStillHeld)) this.deps.released?.(row);
+    if ((held && !this.held(row.botId)) || (rowHeld && !rowStillHeld) || (immediate(row) && detail?.exhausted)) this.deps.released?.(row, detail);
     return !this.faulted.has(row.id);
   }
 
@@ -611,4 +667,23 @@ export function hasCapacity(result: Awaited<ReturnType<Deps["usage"]>>, model: s
   return complete(report)
     && windows.every(w => Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent < 100)
     && !(stored && Date.parse(stored.observedAt) >= observed && stored.windows.some(w => applicable(w.id, model) && w.usedPercent >= 100));
+}
+
+function futureReset(resetsAt: number | null | undefined, now: number): number | null {
+  return resetsAt != null && Number.isFinite(resetsAt) && resetsAt > now ? resetsAt : null;
+}
+
+function foldReset(current: number | null | undefined, candidate: number | null, now: number): number | null {
+  const next = futureReset(candidate, now);
+  if (next === null) return futureReset(current, now);
+  const existing = futureReset(current, now);
+  return existing === null ? next : Math.min(existing, next);
+}
+
+function resetFromWindows(windows: RateLimitsReport["windows"] | undefined, model: string | undefined, now: number): number | null {
+  if (!windows?.length) return null;
+  const filtered = model ? windows.filter((window) => applicable(window.id, model)) : windows;
+  const spent = filtered.filter((window) => window.usedPercent >= 100 && (window.resetsAt === null || window.resetsAt > now));
+  if (!spent.length || !spent.every((window) => futureReset(window.resetsAt, now) !== null)) return null;
+  return Math.max(...spent.map((window) => window.resetsAt!));
 }

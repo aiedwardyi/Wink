@@ -5,6 +5,11 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 
+import { createAskPrs, withClosed } from "./ask-prs.ts";
+import type { Message } from "./store.ts";
+import { fileLeftovers, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
+import { turnLeftovers } from "./turn-leftovers.ts";
+
 const index = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8");
 
 describe("pane-note quiet finish", () => {
@@ -44,5 +49,31 @@ describe("pane-note quiet finish", () => {
     expect(at).toBeGreaterThan(0);
     expect(index.slice(at, at + 800)).toContain("paneNoteTurnThreads.delete(threadId)");
     expect(index).toContain("paneNoteTurn: paneNoteTurnThreads.has(event.threadId)");
+  });
+});
+
+describe("a pane-note report that ships part of an ask", () => {
+  const CLOSED = 1796112108854;
+  const BACK = new Date(2026, 11, 9).getTime();
+  const bundled: TaskAsk = { id: "A1965", ask: "Card swipe: 3rd tall state + smooth half-drag release", status: "building", ref: "PR #2394", at: 1796101308960, changedAt: 1796101308960 };
+  const note = (id: string, text: string): Message => ({ id, role: "bot", kind: "text", text, at: CLOSED - 3_000_000 });
+
+  it("keeps the redesign parked when the bot settles the parts before the PR merge is seen, and a retry changes nothing", async () => {
+    const quiet = [note("s2", "S2 delivered 1 of 3 behaviors: the smooth half-drag release. The tall state and its direct swipe-down collapse were deferred together."), note("votes", "The taller card comes back later as its own redesign.")];
+    const book = fileLeftovers({ asks: [bundled], lastAskId: 1965 }, turnLeftovers(quiet), CLOSED) ?? { asks: [bundled], lastAskId: 1965 };
+    const update = [{ id: "A1965", status: "done" as const, ref: "PR #2394" }, { id: "A1965.2", status: "done" as const, ref: "PR #2394" }, { id: "A1965.1", status: "parked" as const, until: "2026-12-09" }];
+    const result = mergeTaskAsks(book, update, CLOSED);
+    if ("error" in result) throw new Error(result.error);
+    const prs = createAskPrs({ repoDir: () => "C:/repo", now: () => CLOSED, gh: async () => JSON.stringify({ state: "MERGED" }) });
+    prs.take("bot", "thread", result.asks);
+    await prs.settled();
+    const ids = prs.take("bot", "thread", result.asks);
+    const after = withClosed(result.asks, ids, CLOSED);
+    expect(ids).toEqual([]);
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({ id: "A1965", status: "open", until: BACK });
+    expect(after[0]!.parts?.map((part) => [part.status, part.ref ?? part.until])).toEqual([["open", BACK], ["done", "PR #2394"]]);
+    const retried = mergeTaskAsks({ asks: after, lastAskId: 1965 }, update, CLOSED);
+    expect("error" in retried ? retried.error : retried.asks).toEqual(after);
   });
 });

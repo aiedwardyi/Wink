@@ -455,7 +455,7 @@ describe("picker catalogs", () => {
     });
   });
 
-  it("shows Gemini 4 Carbon, Neon and Hydrogen cells (with Hydrogen XHigh), never Argon or 3.8 Flash", () => {
+  it("shows Gemini 4 Carbon, Neon, Helium and Hydrogen cells (with XHigh), never Argon or 3.8 Flash", () => {
     const instance: InstanceInfo = {
       instanceId: "antigravity", driverKind: "antigravityAgent", displayName: "Gemini (Antigravity)", snapshot: { state: "available" },
       models: {
@@ -463,6 +463,7 @@ describe("picker catalogs", () => {
         options: [
           "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low",
           "gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-4-neon-xhigh",
+          "gemini-helium-high", "gemini-helium-medium", "gemini-helium-low", "gemini-helium-xhigh",
           "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-xhigh",
           "gemini-4-argon-high", "gemini-4-argon-medium", "gemini-4-argon-low",
           "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low",
@@ -472,15 +473,18 @@ describe("picker catalogs", () => {
     };
     const row = pickerRows([instance], { instanceId: "antigravity", model: "gemini-4-carbon-low" })[0]!;
     expect(row.cells.filter((cell) => !cell.offList).map((cell) => cell.label)).toEqual([
-      "Gemini 4 Carbon", "Gemini 4 Neon", "Gemini 4 Hydrogen",
+      "Gemini 4 Carbon", "Gemini 4 Neon", "Gemini Helium", "Gemini 4 Hydrogen",
     ]);
     expect(row.cells[0]!.options.map((option) => option.id)).toEqual(["gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low"]);
     expect(row.cells[1]!.options.map((option) => option.id)).toEqual(["gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-neon-low", "gemini-4-neon-xhigh"]);
     expect(pickerEfforts(row, row.cells[1]!).map((effort) => effort.model)).toEqual(["gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"]);
-    expect(row.cells[2]!.options.map((option) => option.id)).toEqual(["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-xhigh"]);
-    expect(pickerEfforts(row, row.cells[2]!).map((effort) => effort.model)).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"]);
+    expect(row.cells[2]!.options.map((option) => option.id)).toEqual(["gemini-helium-high", "gemini-helium-medium", "gemini-helium-low", "gemini-helium-xhigh"]);
+    expect(pickerEfforts(row, row.cells[2]!).map((effort) => effort.model)).toEqual(["gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"]);
+    expect(row.cells[3]!.options.map((option) => option.id)).toEqual(["gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-xhigh"]);
+    expect(pickerEfforts(row, row.cells[3]!).map((effort) => effort.model)).toEqual(["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"]);
     expect(row.cells.some((cell) => cell.offList)).toBe(false);
     expect(PICKER_MODEL_IDS).toContain("gemini-4-hydrogen");
+    expect(PICKER_MODEL_IDS).toContain("gemini-helium");
     expect(PICKER_MODEL_IDS).toContain("gemini-4-carbon");
     expect(PICKER_MODEL_IDS).toContain("gemini-4-neon");
     expect(PICKER_MODEL_IDS).not.toContain("gemini-3.8-flash");

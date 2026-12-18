@@ -50,8 +50,8 @@ const EFFORT_SUFFIX = new RegExp(`-(${EFFORTS.join("|")})$`);
 const KINDS = ["modelGone", "modelNew", "effortGone", "effortNew"];
 // Muse lists Spark once; Wink's "-contributor" id is the same model run in contributor mode.
 const LISTED_AS = { muse: (id) => id.replace(/-contributor$/, "") };
-// Wink offers Claude through its own Claude engine, not through agy.
-const SKIPPED = { antigravity: (id) => id.startsWith("claude-") };
+// Wink offers Claude through its own Claude engine, not through agy, and drops internal orchestrator aliases.
+const SKIPPED = { antigravity: (id) => id.startsWith("claude-") || /^gemini-pro-orchestrator\b/.test(id) };
 
 class Skip extends Error {}
 

@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { Info } from "lucide-react";
+import { HardDrive, Info } from "lucide-react";
 
 import { formatSize } from "@/lib/composer-attachments";
 import { useI18n, type MessageKey } from "@/lib/i18n";
+import { reducedMotion } from "@/lib/phone-swipe";
+import { formatCardSize, publishStorageReport, storageWarning } from "@/lib/storage-headsup";
 import { storageReportSchema, type StorageReport } from "@/lib/storage-report";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { api, useStore } from "@/state/store";
@@ -21,7 +23,7 @@ const REASON = {
 } satisfies Record<Reason, MessageKey>;
 
 /** Leftover bot folders on this PC and one Clean up that runs the auto-clean's own checks. */
-export function StorageRow() {
+export function StorageRow({ reveal = false }: { reveal?: boolean }) {
   const { t } = useI18n();
   const { state } = useStore();
   const phone = useIsPhone();
@@ -31,11 +33,20 @@ export function StorageRow() {
   const [rules, setRules] = useState(false);
   const [asked, setAsked] = useState(0);
   const last = useRef<StorageReport | null>(null);
-  const show = (next: StorageReport) => { last.current = next; setReport(next); };
+  const rowRef = useRef<HTMLDivElement>(null);
+  const revealed = useRef(false);
+  const show = (next: StorageReport) => { last.current = next; setReport(next); publishStorageReport(next); };
   const cleaning = report?.cleaning ?? false;
-  const busy = cleaning || (!failed && (!report || report.measuring));
+  const busy = cleaning || !report;
+  const waiting = !report || (report.measuring && (report.at === null || report.failed));
   // A read that failed, or a measure the desktop could not finish, shows as an error rather than "Measuring…".
   const broken = failed || (!!report?.failed && !report.measuring);
+  useEffect(() => {
+    if (!reveal) { revealed.current = false; return; }
+    if (missing || !report || revealed.current) return;
+    revealed.current = true;
+    rowRef.current?.parentElement?.scrollIntoView({ block: "center", behavior: reducedMotion() ? "instant" : "smooth" });
+  }, [reveal, missing, report]);
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -67,9 +78,10 @@ export function StorageRow() {
   if (missing) return null;
   const botName = (botId: string | null) => state.bots.find((bot) => bot.id === botId)?.name ?? t("settings.storage.otherBot");
   const kept = report?.cleaned?.kept ?? [];
+  const warning = !broken && !waiting && !cleaning ? storageWarning(report) : null;
   return (
     <Card>
-      <div data-storage-row className="flex min-w-0 items-center justify-between gap-3">
+      <div ref={rowRef} data-storage-row className="flex min-w-0 items-center justify-between gap-3 max-md:flex-wrap">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[14px] font-medium text-ink">
             {t("settings.storage.title")}
@@ -85,14 +97,20 @@ export function StorageRow() {
             </button>
           </div>
           <div className="mt-1 text-[12px] text-ink-secondary">
-            {broken ? t("settings.storage.failed") : !report || report.measuring ? t("settings.storage.measuring") : t("settings.storage.total", { size: formatSize(report.total) })}
+            {broken ? t("settings.storage.failed") : waiting ? t("settings.storage.measuring") : t("settings.storage.total", { size: formatSize(report.total) })}
           </div>
-          {report && !broken && !report.measuring && report.bots.length > 0 && (
+          {report && !broken && !waiting && report.bots.length > 0 && (
             <div data-storage-bots className="mt-0.5 break-words text-[12px] text-ink-secondary">
               {report.bots.map((bot) => `${botName(bot.botId)} ${formatSize(bot.bytes)}`).join(" · ")}
             </div>
           )}
         </div>
+        {warning && (
+          <span data-storage-warning={warning.kind} className="storage-glow ml-auto flex h-6 shrink-0 items-center gap-1.5 rounded-full bg-warning/12 pl-2 pr-2.5 text-[12px] font-medium text-warning">
+            <HardDrive size={12} aria-hidden="true" />
+            {warning.kind === "big" ? t("settings.storage.gettingBig") : t("storageCard.full", { size: formatCardSize(warning.free) })}
+          </span>
+        )}
         <button type="button" disabled={busy} onClick={() => void clean()} className={ROW_BUTTON}>
           {t(cleaning ? "settings.storage.cleaning" : "settings.storage.clean")}
         </button>

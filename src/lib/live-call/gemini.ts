@@ -19,7 +19,7 @@ type ServerMessage = {
   setupComplete?: object;
   serverContent?: {
     modelTurn?: { parts?: Array<{ inlineData?: { data?: string } }> };
-    inputTranscription?: { text?: string };
+    inputTranscription?: { text?: string; finished?: boolean };
     outputTranscription?: { text?: string };
     generationComplete?: boolean;
     turnComplete?: boolean;
@@ -33,14 +33,17 @@ type ServerMessage = {
 };
 
 /** Routes one server frame to the call; exported for tests. */
-export function route(msg: ServerMessage, events: LiveEvents, turn: { answering: boolean }) {
+export function route(msg: ServerMessage, events: LiveEvents, turn: { answering: boolean; generated?: boolean }) {
   if (msg.setupComplete) events.ready();
   const content = msg.serverContent;
   if (content) {
-    if (content.inputTranscription?.text) events.heard(content.inputTranscription.text);
+    const input = content.inputTranscription;
+    if (input?.text) events.heard(input.text);
+    if (input?.finished !== undefined) events.transcription?.(input.finished);
     const parts = content.modelTurn?.parts ?? [];
     if (!turn.answering && (parts.length || content.outputTranscription?.text || content.generationComplete)) {
       turn.answering = true;
+      turn.generated = false;
       events.answering();
     }
     // Words checked before the audio they came with, so a wrong-language turn never starts playing.
@@ -48,11 +51,17 @@ export function route(msg: ServerMessage, events: LiveEvents, turn: { answering:
     for (const part of parts) if (part.inlineData?.data) events.audio(fromBase64(part.inlineData.data));
     if (content.interrupted) {
       turn.answering = false;
+      turn.generated = false;
       events.interrupted();
+    }
+    if (content.generationComplete && events.generationDone) {
+      turn.answering = false;
+      turn.generated = events.generationDone();
     }
     if (content.turnComplete) {
       turn.answering = false;
-      events.turnDone();
+      if (!turn.generated) events.turnDone();
+      turn.generated = false;
     }
   }
   const calls = msg.toolCall?.functionCalls;

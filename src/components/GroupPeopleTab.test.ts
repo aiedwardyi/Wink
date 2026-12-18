@@ -1,0 +1,926 @@
+// @vitest-environment happy-dom
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { retryPortrait } from "@/lib/room-portraits";
+import { closeShow } from "@/lib/show-pane";
+import { PHONE_QUERY } from "@/lib/phone-swipe";
+import type { useStore } from "@/state/store";
+import type { Bot, Group } from "@/state/store-types";
+
+const store = vi.hoisted(() => ({
+  dispatch: null as ReturnType<typeof useStore>["dispatch"] | null,
+  groups: [] as Group[],
+}));
+
+vi.mock("@/state/store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/state/store")>();
+  return {
+    ...actual,
+    useStore: () => {
+      const value = actual.useStore();
+      store.dispatch = value.dispatch;
+      store.groups = value.state.groups;
+      return value;
+    },
+  };
+});
+
+import App from "../App";
+import { HOLD_MS } from "./MessageMenu";
+import { buildPeopleRoster } from "./WorkerRows";
+
+const CODE = `wkr1:host.example.test:inv_group.wki_${"A".repeat(43)}`;
+
+class FakeEventSource {
+  static all: FakeEventSource[] = [];
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((event: { data: string; lastEventId: string }) => void) | null = null;
+  close = vi.fn();
+  constructor(readonly url: string) {
+    FakeEventSource.all.push(this);
+  }
+}
+
+type Call = { path: string; method: string; body: unknown };
+type Answer = Response | Promise<Response> | undefined;
+
+const reply = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const makeBot = (id: string, name: string, extra: Partial<Bot> = {}): Bot => ({
+  id,
+  threadId: `${id}-thread`,
+  name,
+  title: `${name} private instruction line`,
+  description: `${name} private secret note`,
+  notifications: true,
+  color: "blue",
+  unread: false,
+  modelSelection: { instanceId: "claude", model: "opus" },
+  messages: [],
+  ...extra,
+});
+
+const scout = makeBot("scout", "Scout", { color: "blue" });
+const juno = makeBot("juno", "Juno", { color: "purple" });
+const comet = makeBot("comet", "Comet", { color: "green" });
+
+const sharedGroup = (overrides: Partial<Group> = {}): Group => ({
+  id: "g-shared",
+  threadId: "g-shared-thread",
+  name: "Launch Crew",
+  memberIds: ["scout", "juno"],
+  defaultResponder: { kind: "member", botId: "scout" },
+  bulletin: "Ship clean code.",
+  unread: false,
+  createdAt: 1,
+  messages: [],
+  hosted: { roomId: "r-shared" },
+  room: {
+    name: "Launch Crew",
+    people: [{ id: "p-mina", name: "Mina", works: true }],
+    joins: [],
+    online: ["p-mina"],
+    teamBots: [{ id: "tb-atlas", name: "Atlas", color: "teal", owner: "p-mina" }],
+  },
+  ...overrides,
+});
+
+const hostedTeamRoom = (overrides: Partial<Group> = {}): Group => ({
+  id: "g-team",
+  threadId: "g-team-thread",
+  name: "Design Room",
+  memberIds: [],
+  defaultResponder: { kind: "everyone" },
+  bulletin: "",
+  unread: false,
+  createdAt: 1,
+  messages: [],
+  hosted: { roomId: "r-team" },
+  room: {
+    name: "Design Room",
+    people: [{ id: "p-mina", name: "Mina" }],
+    joins: [],
+    online: ["p-mina"],
+    teamBots: [{ id: "tb-mochi", name: "Mochi", color: "pink", owner: "p-mina" }],
+  },
+  ...overrides,
+});
+
+const joinedRoomView = (olderHost = false) => ({
+  roomId: "r-joined",
+  status: "joined" as const,
+  link: "live" as const,
+  me: { id: "p-ben", name: "Ben" },
+  state: {
+    roomName: "Studio",
+    host: "Edward",
+    people: [
+      { id: "p-ben", name: "Ben" },
+      { id: "p-mina", name: "Mina" },
+    ],
+    bots: [{ id: "h-pixel", name: "Pixel", color: "blue" }],
+    ...(olderHost ? {} : {
+      answers: { kind: "member" as const, botId: "h-pixel" },
+      teamBots: [{ id: "tb-mochi", name: "Mochi", color: "pink", owner: "p-mina" }],
+    }),
+  },
+  ...(olderHost ? {} : { online: ["p-ben", "p-mina"], myBots: [] as Array<{ id: string; botId: string }>, works: [] as string[] }),
+});
+
+let root: Root | null = null;
+let hostEl: HTMLDivElement | null = null;
+let calls: Call[] = [];
+
+const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector);
+const found = <T,>(get: () => T | null | undefined) => vi.waitFor(() => {
+  const value = get();
+  if (!value) throw new Error("not on screen yet");
+  return value;
+});
+const click = async (target: Element | null | undefined) => {
+  expect(target, "control on screen").toBeTruthy();
+  await act(async () => { (target as HTMLElement).click(); });
+};
+const typeText = async (box: HTMLTextAreaElement, value: string, caret = value.length) => {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, value);
+    box.setSelectionRange(caret, caret);
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+};
+const pressEnter = async (box: HTMLTextAreaElement) => {
+  await act(async () => {
+    box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+  });
+};
+const rightClick = async (target: Element) => {
+  await act(async () => {
+    target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 180, clientY: 160 }));
+  });
+};
+
+async function boot({
+  bots = [scout, juno, comet],
+  groups = [],
+  joinedRooms = [],
+  route = () => undefined,
+  locale = "en",
+  phone = false,
+  reducedMotion = false,
+  touch = phone,
+}: {
+  bots?: Bot[];
+  groups?: Group[];
+  joinedRooms?: ReturnType<typeof joinedRoomView>[];
+  route?: (call: Call, init?: RequestInit) => Answer;
+  locale?: "en" | "ko";
+  phone?: boolean;
+  reducedMotion?: boolean;
+  touch?: boolean;
+}) {
+  localStorage.setItem("omb-onboarding-done", "true");
+  localStorage.setItem("omb-locale", locale);
+  calls = [];
+  FakeEventSource.all = [];
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches:
+      (phone && query === PHONE_QUERY) ||
+      (reducedMotion && query === "(prefers-reduced-motion: reduce)") ||
+      (touch && query === "(pointer: coarse)"),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  }));
+  vi.stubGlobal("fetch", vi.fn((path: string, init?: RequestInit) => {
+    const rawBody = init?.body;
+    const body = typeof rawBody === "string"
+      ? (() => { try { return JSON.parse(rawBody); } catch { return rawBody; } })()
+      : rawBody instanceof FormData
+        ? Object.fromEntries(rawBody.entries())
+        : rawBody;
+    const call = { path, method: init?.method ?? "GET", body };
+    calls.push(call);
+    const answered = route(call, init);
+    if (answered) return answered;
+    if (path === "/api/joined/rooms") return Promise.resolve(reply({ rooms: joinedRooms }));
+    const match = /^\/api\/joined\/rooms\/([^/]+)(?:\?.*)?$/.exec(path);
+    if (match && (!init?.method || init.method === "GET")) {
+      const foundRoom = joinedRooms.find((room) => room.roomId === match[1]);
+      if (foundRoom) return Promise.resolve(reply({ room: { ...foundRoom, entries: [] } }));
+    }
+    if (path.endsWith("/invites") || path.endsWith("/share")) {
+      const target = groups.find((group) => path.includes(group.id)) ?? sharedGroup();
+      return Promise.resolve(reply({ code: CODE, short: "ABCD1234", group: target }));
+    }
+    if ((path.endsWith("/messages") || path.endsWith("/send")) && init?.method === "POST") {
+      const text = typeof body === "object" && body && "text" in body ? String((body as { text?: unknown }).text ?? "") : "";
+      return Promise.resolve(reply({ ok: true, entry: { id: "e-new", seq: 1, at: Date.now(), author: { kind: "host", id: "host", name: "Edward" }, text } }, path.endsWith("/send") ? 200 : 202));
+    }
+    if (path.endsWith("/bots") && init?.method === "POST") {
+      return Promise.resolve(reply({ bot: { id: "tb-added" } }));
+    }
+    if (path.endsWith("/works") && init?.method === "POST") {
+      return Promise.resolve(reply({ ok: true }));
+    }
+    return new Promise<Response>(() => {});
+  }));
+  hostEl = document.body.appendChild(document.createElement("div"));
+  root = createRoot(hostEl);
+  await act(async () => root!.render(createElement(App)));
+  await act(async () => {
+    store.dispatch!({
+      type: "instances",
+      instances: [{
+        instanceId: "claude",
+        driverKind: "claudeAgent",
+        displayName: "Claude",
+        snapshot: { state: "available", authenticated: true },
+        models: { default: "opus", options: [{ id: "opus", label: "Claude Opus" }] },
+      }],
+    } as never);
+    store.dispatch!({ type: "connected", value: true });
+    store.dispatch!({ type: "configStatus", config: { features: {}, profile: { name: "Edward" } } as never });
+    store.dispatch!({
+      type: "hydrate",
+      bots,
+      groups,
+      botsUnreadable: false,
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    } as never);
+  });
+}
+
+async function openPeopleTab() {
+  await click(await found(() => $("main [data-show-pane-button]")));
+  await found(() => $("[data-side-panel]"));
+  await click(await found(() => $("[data-pane-people] > [role=tab]")));
+  return found(() => $("[data-people-list]"));
+}
+
+async function openGroupDetails() {
+  await click(await found(() => $("main [data-room-title]")));
+  return found(() => $("aside[data-room-details]"));
+}
+
+afterEach(async () => {
+  vi.useRealTimers();
+  await act(async () => { closeShow(); });
+  await act(async () => { root?.unmount(); });
+  root = null;
+  hostEl?.remove();
+  hostEl = null;
+  localStorage.clear();
+  document.body.innerHTML = "";
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("Acceptance 1 + compact layout: People tab in all three group kinds and phone", () => {
+  it("lists each person with their bots indented directly under them, no dark bots box or Bots(n) header, hover-only Remove, + Add bot, and Invite in GroupView", async () => {
+    await boot({ groups: [sharedGroup()] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    const members = [...list.querySelectorAll<HTMLElement>("[data-member]")];
+    expect(members.map((row) => row.dataset.member)).toEqual(["person", "bot", "bot", "person", "bot"]);
+    expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Edward", "Scout", "Juno", "Mina", "Atlas"]);
+    expect(list.querySelector("[data-roster-tray], [data-roster-fold]")).toBeNull();
+    expect(list.textContent).not.toMatch(/Bots \(\d+\)/);
+    expect(list.textContent).not.toContain("private instruction");
+    expect(list.textContent).not.toContain("private secret");
+    for (const row of members) {
+      expect(row.querySelector("img, svg, [aria-hidden]")).not.toBeNull();
+      expect(row.firstElementChild?.className).toContain("min-h-[36px]");
+    }
+    for (const botRow of list.querySelectorAll<HTMLElement>('[data-member="bot"]')) {
+      expect(botRow.firstElementChild?.className).toMatch(/\bpl-(?:8|9|10)\b/);
+    }
+    const desktopRemoves = [...list.querySelectorAll<HTMLButtonElement>('[data-member] button')].filter((b) => b.textContent?.trim() === "Remove");
+    expect(desktopRemoves).toHaveLength(0);
+    const botMores = [...list.querySelectorAll<HTMLButtonElement>('[data-member="bot"] [data-member-more]')];
+    expect(botMores.length).toBeGreaterThan(0);
+    for (const btn of botMores) {
+      expect(btn.className).toContain("opacity-0");
+      expect(btn.className).toContain("group-hover/row:opacity-100");
+      expect(btn.className).toContain("group-focus-within/row:opacity-100");
+    }
+    expect(list.querySelector("[data-group-invite]")).not.toBeNull();
+    const addBtn = list.querySelector<HTMLButtonElement>("[data-room-add-bot]");
+    expect(addBtn).not.toBeNull();
+    await click(addBtn);
+    const cometPick = [...list.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((b) => b.textContent?.includes("Comet"));
+    await click(cometPick);
+    await click(list.querySelector<HTMLButtonElement>("[data-confirm-add-bots]"));
+    expect(calls.some((c) => c.method === "PATCH" && c.path === "/api/groups/g-shared")).toBe(true);
+  });
+
+  it("shows compact People tab with people, indented teammate bots, Add bot and Invite in TeamRoomView", async () => {
+    await boot({ groups: [hostedTeamRoom()] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-team" }));
+    await found(() => $('[data-team-room="host"]'));
+    const list = await openPeopleTab();
+    const members = [...list.querySelectorAll<HTMLElement>("[data-member]")];
+    expect(members.map((row) => row.dataset.member)).toEqual(["person", "person", "bot"]);
+    expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Edward", "Mina", "Mochi"]);
+    expect(list.querySelector("[data-room-add-bot]")).not.toBeNull();
+    expect(list.querySelector("[data-group-invite]")).not.toBeNull();
+  });
+
+  it("shows compact People tab with Host label, indented bots, and Add bot in JoinedRoomView, and also works with an older host", async () => {
+    await boot({ joinedRooms: [joinedRoomView(false)] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const list = await openPeopleTab();
+    const members = [...list.querySelectorAll<HTMLElement>("[data-member]")];
+    expect(members.map((row) => row.dataset.member)).toEqual(["person", "person", "bot", "person", "bot"]);
+    expect(members.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Ben", "Edward", "Pixel", "Mina", "Mochi"]);
+    expect(members[1]!.textContent).toContain("Host");
+    const addBtn = list.querySelector<HTMLButtonElement>("[data-add-my-bot]");
+    expect(addBtn).not.toBeNull();
+    await click(addBtn);
+    const scoutPick = [...list.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')].find((b) => b.textContent?.includes("Scout"));
+    await click(scoutPick);
+    await click(list.querySelector<HTMLButtonElement>("[data-confirm-add-bots]"));
+    await vi.waitFor(() => expect(calls.some((c) => c.method === "POST" && c.path === "/api/joined/rooms/r-joined/bots")).toBe(true));
+
+    await act(async () => { closeShow(); root?.unmount(); });
+    root = null;
+    hostEl?.remove();
+    hostEl = null;
+
+    await boot({ joinedRooms: [joinedRoomView(true)] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const oldList = await openPeopleTab();
+    const oldMembers = [...oldList.querySelectorAll<HTMLElement>("[data-member]")];
+    expect(oldMembers.map((row) => row.dataset.member)).toEqual(["person", "person", "bot", "person"]);
+    expect(oldMembers.map((row) => row.querySelector(".truncate.font-medium")?.textContent)).toEqual(["Ben", "Edward", "Pixel", "Mina"]);
+    expect(oldList.querySelector("[data-add-my-bot]")).toBeNull();
+  });
+
+  it("shows People tab on phone (390 px) with a small ... menu for Remove instead of inline Remove buttons", async () => {
+    await boot({ groups: [sharedGroup()], phone: true });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    expect($("[data-pane-people]")?.closest(".show-pane-tabs")).not.toBeNull();
+    expect(list.querySelectorAll("[data-member]")).toHaveLength(5);
+    expect(list.querySelector("[data-room-add-bot]")).not.toBeNull();
+    const moreButtons = [...list.querySelectorAll<HTMLButtonElement>("[data-member-more]")];
+    expect(moreButtons.length).toBeGreaterThan(0);
+    await click(moreButtons[0]);
+    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    expect(menu.textContent).toContain("Remove");
+    await click(menu.querySelector('[data-menu-action="remove"]'));
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Remove");
+  });
+});
+
+describe("Acceptance 2: Group details keeps only group info and drops people/bots lists", () => {
+  it("keeps name, picture and join code in GroupView details without people or bots lists", async () => {
+    await boot({ groups: [sharedGroup()] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const details = await openGroupDetails();
+    await found(() => details.querySelector("[data-team-room-code]"));
+    expect(details.textContent).toContain("Launch Crew");
+    expect(details.querySelector("[data-room-picture-button]")).not.toBeNull();
+    expect(details.querySelector("[data-team-room-code]")!.textContent).toContain("ABCD1234");
+    expect(details.querySelector('[data-room-details-section="people"]')).toBeNull();
+    expect(details.querySelector('[data-room-details-section="bots"]')).toBeNull();
+    expect(details.querySelector("[data-room-bot], [data-room-add-bot]")).toBeNull();
+    expect(details.textContent).not.toContain("Mina");
+    expect(details.textContent).not.toContain("Atlas");
+  });
+
+  it("keeps name, picture and join code in TeamRoomView details without people or bots lists", async () => {
+    await boot({ groups: [hostedTeamRoom()] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-team" }));
+    const details = await openGroupDetails();
+    await found(() => details.querySelector("[data-team-room-code]"));
+    expect(details.textContent).toContain("Design Room");
+    expect(details.querySelector("[data-team-room-code]")!.textContent).toContain("ABCD1234");
+    expect(details.querySelector('[data-room-details-section="people"], [data-room-details-section="bots"]')).toBeNull();
+    expect(details.textContent).not.toContain("Mina");
+    expect(details.textContent).not.toContain("Mochi");
+  });
+
+  it("keeps name, picture and Leave in JoinedRoomView details without people or bots lists", async () => {
+    await boot({ joinedRooms: [joinedRoomView(false)] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const details = await openGroupDetails();
+    expect(details.textContent).toContain("Studio");
+    expect(details.querySelector("[data-room-picture]")).not.toBeNull();
+    expect(details.querySelector('[data-room-details-section="people"], [data-room-details-section="bots"]')).toBeNull();
+    expect(details.querySelector("[data-add-my-bot]")).toBeNull();
+    expect(details.textContent).not.toContain("Pixel");
+    expect(details.textContent).not.toContain("Mochi");
+  });
+});
+
+describe("Acceptance 3 & 5: Right-click and phone long-press Message menu, insert at caret, focus and glow", () => {
+  it.each([
+    ["en", "Message"],
+    ["ko", "메시지 보내기"],
+  ] as const)("right-clicking a bot or person opens a one-item menu in %s and inserts @Name at caret with focus and glow", async (locale, label) => {
+    await boot({ groups: [sharedGroup()], locale });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    const box = $("textarea[data-orbit-composer]") as HTMLTextAreaElement;
+
+    await typeText(box, "check this", 5);
+    const scoutRow = [...list.querySelectorAll<HTMLElement>('[data-member="bot"]')].find((r) => r.textContent?.includes("Scout"))!;
+    await rightClick(scoutRow);
+
+    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    const msgItem = menu.querySelector<HTMLButtonElement>('[data-menu-action="message"]');
+    expect(msgItem?.textContent?.trim()).toBe(label);
+
+    await click(msgItem);
+    expect(box.value).toBe("check @Scout this");
+    expect(box.selectionStart).toBe(13);
+    expect(document.activeElement).toBe(box);
+
+    const glow = $("[data-orbit-composer-frame] [data-composer-glow].arrival-glow");
+    expect(glow).not.toBeNull();
+    await act(async () => {
+      const end = new Event("animationend", { bubbles: true });
+      Object.defineProperty(end, "animationName", { value: "arrival-glow-once" });
+      glow!.dispatchEvent(end);
+    });
+    expect($("[data-orbit-composer-frame] [data-composer-glow]")).toBeNull();
+
+    const minaRow = [...list.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes("Mina"))!;
+    await rightClick(minaRow);
+    const personMenu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    expect(personMenu.querySelector('[data-menu-action="message"]')?.textContent?.trim()).toBe(label);
+    await click(personMenu.querySelector('[data-menu-action="message"]'));
+    expect(box.value).toBe("check @Scout @Mina this");
+  });
+
+  it("supports phone long-press to open the Message menu and closes the phone sheet to focus the glowing composer", async () => {
+    await boot({ groups: [sharedGroup()], phone: true, touch: true });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    const scoutRow = [...list.querySelectorAll<HTMLElement>('[data-member="bot"]')].find((r) => r.textContent?.includes("Scout"))!;
+
+    vi.useFakeTimers();
+    await act(async () => {
+      const start = new Event("touchstart", { bubbles: true, cancelable: true });
+      Object.defineProperty(start, "touches", { value: [{ clientX: 120, clientY: 220 }] });
+      scoutRow.dispatchEvent(start);
+    });
+    await act(async () => { vi.advanceTimersByTime(HOLD_MS + 10); });
+    vi.useRealTimers();
+
+    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    expect(menu.querySelector('[data-menu-action="message"]')?.textContent?.trim()).toBe("Message");
+    await click(menu.querySelector('[data-menu-action="message"]'));
+
+    const box = $("textarea[data-orbit-composer]") as HTMLTextAreaElement;
+    expect(box.value).toBe("@Scout ");
+    expect(document.activeElement).toBe(box);
+    expect($("[data-orbit-composer-frame] [data-composer-glow].arrival-glow")).not.toBeNull();
+  });
+
+  it("respects reduced-motion: focuses composer with @Name and plays no glow", async () => {
+    await boot({ groups: [sharedGroup()], reducedMotion: true });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    const scoutRow = [...list.querySelectorAll<HTMLElement>('[data-member="bot"]')].find((r) => r.textContent?.includes("Scout"))!;
+    await rightClick(scoutRow);
+    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    await click(menu.querySelector('[role="menuitem"]'));
+
+    const box = $("textarea[data-orbit-composer]") as HTMLTextAreaElement;
+    expect(box.value).toBe("@Scout ");
+    expect(document.activeElement).toBe(box);
+    expect($("[data-orbit-composer-frame] [data-composer-glow]")).toBeNull();
+  });
+});
+
+describe("Acceptance 4: Message mention routes to that bot in all three group kinds", () => {
+  it("routes a right-clicked bot mention with its exact bot id in GroupView", async () => {
+    const scoutTwo = makeBot("scout-2", "Scout", { color: "green" });
+    await boot({
+      bots: [scout, scoutTwo],
+      groups: [sharedGroup({ memberIds: ["scout", "scout-2"], defaultResponder: { kind: "mentions" }, room: { name: "Launch Crew", people: [{ id: "p-mina", name: "Mina", works: true }], joins: [], online: ["p-mina"], teamBots: [] } })],
+    });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    const botRows = [...list.querySelectorAll<HTMLElement>('[data-member="bot"]')];
+    expect(botRows).toHaveLength(2);
+    await rightClick(botRows[1]!);
+    await click((await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing]) [role="menuitem"]'))));
+
+    const box = $("textarea[data-orbit-composer]") as HTMLTextAreaElement;
+    expect(box.value).toBe("@Scout ");
+    await typeText(box, `${box.value}check tests`);
+    await pressEnter(box);
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual(expect.objectContaining({
+        method: "POST",
+        path: "/api/groups/g-shared/messages",
+        body: expect.objectContaining({ text: "@Scout check tests", mentionIds: ["scout-2"] }),
+      }));
+    });
+  });
+
+  it("routes a right-clicked bot mention with its id in TeamRoomView", async () => {
+    await boot({ groups: [hostedTeamRoom()] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-team" }));
+    await found(() => $('[data-team-room="host"]'));
+    const list = await openPeopleTab();
+    const botRow = list.querySelector<HTMLElement>('[data-member="bot"]')!;
+    await rightClick(botRow);
+    await click((await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing]) [role="menuitem"]'))));
+
+    const box = $("textarea[data-orbit-composer]") as HTMLTextAreaElement;
+    expect(box.value).toBe("@Mochi ");
+    await typeText(box, `${box.value}status?`);
+    await pressEnter(box);
+    await vi.waitFor(() => {
+      const sent = calls.find((c) => c.method === "POST" && c.path === "/api/rooms/r-team/send");
+      expect(sent).toBeTruthy();
+      expect(sent!.body).toMatchObject({ text: "@Mochi status?", mentionIds: ["tb-mochi"] });
+    });
+  });
+
+  it("routes a right-clicked bot mention with its id in JoinedRoomView", async () => {
+    await boot({ joinedRooms: [joinedRoomView(false)] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const list = await openPeopleTab();
+    const pixelRow = [...list.querySelectorAll<HTMLElement>('[data-member="bot"]')].find((r) => r.textContent?.includes("Pixel"))!;
+    await rightClick(pixelRow);
+    await click((await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing]) [role="menuitem"]'))));
+
+    const box = $("textarea[data-orbit-composer]") as HTMLTextAreaElement;
+    expect(box.value).toBe("@Pixel ");
+    await typeText(box, `${box.value}hello`);
+    await pressEnter(box);
+    await vi.waitFor(() => {
+      const sent = calls.find((c) => c.method === "POST" && c.path === "/api/joined/rooms/r-joined/send");
+      expect(sent).toBeTruthy();
+      expect(sent!.body).toMatchObject({ text: "@Pixel hello", mentionIds: ["h-pixel"] });
+    });
+  });
+});
+
+describe("People tab person ⋯ menu: Can make bots work and actions", () => {
+  const menuEntries = (menu: HTMLElement) =>
+    [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemcheckbox"]')];
+
+  it("hides the Can make bots work switch row and moves Message, Can make bots work (checked), and Remove into the person hover/focus ⋯ menu and right-click menu on desktop", async () => {
+    await boot({ groups: [sharedGroup()] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+
+    expect(list.querySelector("[data-can-work-row]")).toBeNull();
+    expect(list.querySelector('[role="switch"]')).toBeNull();
+
+    const peopleRows = [...list.querySelectorAll<HTMLElement>('[data-member="person"]')];
+    const selfRow = peopleRows.find((r) => r.textContent?.includes("Edward"))!;
+    const minaRow = peopleRows.find((r) => r.textContent?.includes("Mina"))!;
+
+    expect(selfRow.querySelector("[data-member-more]")).toBeNull();
+    await rightClick(selfRow);
+    expect(document.querySelector('[role="menu"]:not([data-closing])')).toBeNull();
+
+    expect([...minaRow.querySelectorAll("button")].filter((b) => b.textContent?.trim() === "Remove")).toHaveLength(0);
+    const more = minaRow.querySelector<HTMLButtonElement>("[data-member-more]")!;
+    expect(more).not.toBeNull();
+    expect(more.className).toContain("opacity-0");
+    expect(more.className).toContain("group-hover/row:opacity-100");
+    expect(more.className).toContain("group-focus-within/row:opacity-100");
+    expect(more.className).toContain("focus-visible:opacity-100");
+
+    // ⋯ click opens Message, Can make bots work (checked), Remove
+    await click(more);
+    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    const items = menuEntries(menu);
+    expect(items.map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Remove"]);
+    expect(items[1]!.getAttribute("role")).toBe("menuitemcheckbox");
+    expect(items[1]!.getAttribute("aria-checked")).toBe("true");
+    expect(items[1]!.querySelector('[data-menu-check] svg')).not.toBeNull();
+
+    // Toggling off uses setCanWork and unchecks the item
+    await click(items[1]);
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual(expect.objectContaining({
+        method: "POST",
+        path: "/api/rooms/r-shared/people/p-mina/works",
+        body: { on: false },
+      }));
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+    // Right-click opens the same menu, now unchecked; toggling on opens SwitchToAutoConfirm
+    await rightClick(minaRow);
+    const menuAfterOff = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    const offItems = menuEntries(menuAfterOff);
+    expect(offItems.map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Remove"]);
+    expect(offItems[1]!.getAttribute("aria-checked")).toBe("false");
+    expect(offItems[1]!.querySelector('[data-menu-check] svg')).toBeNull();
+
+    await click(offItems[1]);
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual(expect.objectContaining({
+        method: "POST",
+        path: "/api/rooms/r-shared/people/p-mina/works",
+        body: { on: true },
+      }));
+    });
+    const confirm = await found(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(confirm.textContent).toContain("Let your bots work while you're away?");
+  });
+
+  it("shows the person ⋯ button always on phone and opens the same full menu on tap and long-press", async () => {
+    await boot({ groups: [sharedGroup()], phone: true, touch: true });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+
+    expect(list.querySelector("[data-can-work-row], [role=\"switch\"]")).toBeNull();
+    const peopleRows = [...list.querySelectorAll<HTMLElement>('[data-member="person"]')];
+    const selfRow = peopleRows.find((r) => r.textContent?.includes("Edward"))!;
+    const minaRow = peopleRows.find((r) => r.textContent?.includes("Mina"))!;
+    expect(selfRow.querySelector("[data-member-more]")).toBeNull();
+
+    const more = minaRow.querySelector<HTMLButtonElement>("[data-member-more]")!;
+    expect(more).not.toBeNull();
+    expect(more.className).not.toContain("opacity-0");
+
+    await click(more);
+    const tapMenu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    expect(menuEntries(tapMenu).map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Remove"]);
+    await click(menuEntries(tapMenu)[2]);
+    const removeDialog = await found(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(removeDialog.textContent).toContain("Remove Mina?");
+    await click([...removeDialog.querySelectorAll("button")].find((b) => b.textContent === "Cancel"));
+
+    vi.useFakeTimers();
+    await act(async () => {
+      const start = new Event("touchstart", { bubbles: true, cancelable: true });
+      Object.defineProperty(start, "touches", { value: [{ clientX: 120, clientY: 220 }] });
+      minaRow.dispatchEvent(start);
+    });
+    await act(async () => { vi.advanceTimersByTime(HOLD_MS + 10); });
+    vi.useRealTimers();
+
+    const holdMenu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    expect(menuEntries(holdMenu).map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work", "Remove"]);
+    await click(menuEntries(holdMenu)[0]);
+    const box = $("textarea[data-orbit-composer]") as HTMLTextAreaElement;
+    expect(box.value).toBe("@Mina ");
+  });
+
+  it("uses setJoinedCanWork and opens SwitchToAutoConfirm from the ⋯ menu in JoinedRoomView, and omits Can make bots work when the user has no bots in the room", async () => {
+    const withMyBot = {
+      ...joinedRoomView(false),
+      myBots: [{ id: "tb-own", botId: "scout" }],
+      works: [] as string[],
+    };
+    await boot({ joinedRooms: [withMyBot] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const list = await openPeopleTab();
+    expect(list.querySelector("[data-can-work-row], [role=\"switch\"]")).toBeNull();
+
+    const minaRow = [...list.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes("Mina"))!;
+    await click(minaRow.querySelector<HTMLButtonElement>("[data-member-more]")!);
+    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    const items = menuEntries(menu);
+    expect(items.map((el) => el.textContent?.trim())).toEqual(["Message", "Can make bots work"]);
+    expect(items[1]!.getAttribute("aria-checked")).toBe("false");
+
+    await click(items[1]);
+    await vi.waitFor(() => {
+      expect(calls).toContainEqual(expect.objectContaining({
+        method: "POST",
+        path: "/api/joined/rooms/r-joined/people/p-mina/works",
+        body: { on: true },
+      }));
+    });
+    const confirm = await found(() => document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(confirm.textContent).toContain("Let your bots work while you're away?");
+
+    await act(async () => { closeShow(); root?.unmount(); });
+    root = null;
+    hostEl?.remove();
+    hostEl = null;
+
+    await boot({ joinedRooms: [joinedRoomView(false)] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const noBotList = await openPeopleTab();
+    const benRow = [...noBotList.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes("Ben"))!;
+    expect(benRow.querySelector("[data-member-more]")).toBeNull();
+    const minaRowNoBot = [...noBotList.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes("Mina"))!;
+    await click(minaRowNoBot.querySelector<HTMLButtonElement>("[data-member-more]")!);
+    const limitedMenu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    expect(menuEntries(limitedMenu).map((el) => el.textContent?.trim())).toEqual(["Message"]);
+  });
+
+  it("localizes the person ⋯ menu in Korean", async () => {
+    await boot({ groups: [sharedGroup()], locale: "ko" });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    const minaRow = [...list.querySelectorAll<HTMLElement>('[data-member="person"]')].find((r) => r.textContent?.includes("Mina"))!;
+    await click(minaRow.querySelector<HTMLButtonElement>("[data-member-more]")!);
+    const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+    const items = menuEntries(menu);
+    expect(items.map((el) => el.textContent?.trim())).toEqual(["메시지 보내기", "봇에게 일 시키기", "내보내기"]);
+    expect(items[1]!.getAttribute("aria-checked")).toBe("true");
+  });
+});
+
+describe("People tab: each person's Settings photo", () => {
+  const V = "AbCdEfGhIjKlMnOp";
+  const W = "QrStUvWxYz012345";
+  const photoOf = (list: Element, name: string) =>
+    [...list.querySelectorAll<HTMLElement>("li")].find((row) => row.querySelector(".truncate.font-medium, .truncate")?.textContent === name)?.querySelector("img")?.getAttribute("src") ?? null;
+  const setAvatar = (avatarUrl?: string) => act(async () => {
+    store.dispatch!({ type: "configStatus", config: { features: {}, profile: { name: "Edward", ...(avatarUrl ? { avatarUrl } : {}) } } as never });
+  });
+
+  it("shows the host's and each person's photo in a joined group, your own from Settings, and initials for anyone without one", async () => {
+    const view = joinedRoomView(false);
+    const withPhotos = { ...view, state: { ...view.state, hostPhoto: V, people: [{ id: "p-ben", name: "Ben", photo: W }, { id: "p-mina", name: "Mina", photo: V }, { id: "p-ivy", name: "Ivy" }] } };
+    await boot({ joinedRooms: [withPhotos] });
+    await setAvatar("/api/attachments/ben.png");
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const list = await openPeopleTab();
+    // your own row shows this PC's Settings photo right away, not the copy the host keeps
+    expect(photoOf(list, "Ben")).toBe("/api/attachments/ben.png");
+    expect(photoOf(list, "Edward")).toBe(`/api/room-photos/r-joined/host?v=${V}`);
+    expect(photoOf(list, "Mina")).toBe(`/api/room-photos/r-joined/p-mina?v=${V}`);
+    expect(photoOf(list, "Ivy")).toBeNull();
+    const mina = list.querySelector<HTMLImageElement>(`img[src="/api/room-photos/r-joined/p-mina?v=${V}"]`)!;
+    expect([mina.width, mina.height, mina.className.includes("rounded-full")]).toEqual([24, 24, true]);
+    // a picture that cannot load (an older host) falls back to initials
+    await act(async () => { mina.dispatchEvent(new Event("error")); });
+    expect(photoOf(list, "Mina")).toBeNull();
+    expect([...list.querySelectorAll("li")].find((row) => row.textContent?.includes("Mina"))?.textContent).toContain("M");
+  });
+
+  it("shows teammates' photos and the host's own Settings photo in a hosted group, and follows a change", async () => {
+    await boot({ groups: [sharedGroup({ room: { ...(sharedGroup().room as object), people: [{ id: "p-mina", name: "Mina", works: true, photo: V }] } as Group["room"] })] });
+    await setAvatar("/api/attachments/edward.png");
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    expect(photoOf(list, "Edward")).toBe("/api/attachments/edward.png");
+    expect(photoOf(list, "Mina")).toBe(`/api/room-photos/r-shared/p-mina?v=${V}`);
+    // Mina changes her photo, then clears it; the host clears theirs
+    await act(async () => store.dispatch!({ type: "groupPatched", group: { ...store.groups.find((g) => g.id === "g-shared")!, room: { ...(sharedGroup().room as object), people: [{ id: "p-mina", name: "Mina", works: true, photo: W }] } } } as never));
+    await vi.waitFor(() => expect(photoOf(list, "Mina")).toBe(`/api/room-photos/r-shared/p-mina?v=${W}`));
+    await act(async () => store.dispatch!({ type: "groupPatched", group: { ...store.groups.find((g) => g.id === "g-shared")!, room: sharedGroup().room } } as never));
+    await vi.waitFor(() => expect(photoOf(list, "Mina")).toBeNull());
+    await setAvatar(undefined);
+    await vi.waitFor(() => expect(photoOf(list, "Edward")).toBeNull());
+  });
+
+  it("sends a small copy of your Settings photo to joined and hosted groups, and a clear when it is removed", async () => {
+    const PORTRAIT = "data:image/webp;base64,UklGRk4AAABXRUJQVlA4IEIAAADQAwCdASpAAEAAPm02mEkkIyKhIggAgA2JaQB2AAAgbqagCvELcgAA/vkd2//+QH/+QH/+QH/8gP/+IXeyAwAAAAA=";
+    vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {} } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue(PORTRAIT);
+    const view = joinedRoomView(false);
+    await boot({ joinedRooms: [view], groups: [sharedGroup()], route: (call) => (call.method === "POST" && /photo$|\/host$/.test(call.path) ? Promise.resolve(reply({ ok: true })) : undefined) });
+    await setAvatar("/api/attachments/ben.png");
+    await vi.waitFor(() => {
+      expect(calls.filter((c) => c.method === "POST" && c.path === "/api/joined/rooms/r-joined/photo").map((c) => c.body)).toEqual([{ portrait: PORTRAIT }]);
+      expect(calls.filter((c) => c.method === "POST" && c.path === "/api/room-photos/host").map((c) => c.body)).toEqual([{ source: "/api/attachments/ben.png", portrait: PORTRAIT }]);
+    });
+    // never the original file or its path to the group
+    expect(JSON.stringify(calls.filter((c) => c.path.endsWith("/photo")))).not.toContain("ben.png");
+  });
+
+  it("clears your photo from a group once it is removed in Settings", async () => {
+    const view = joinedRoomView(false);
+    const listed = { ...view, state: { ...view.state, people: [{ id: "p-ben", name: "Ben", photo: W }, { id: "p-mina", name: "Mina" }] } };
+    await boot({ joinedRooms: [listed], route: (call) => (call.method === "POST" && call.path.endsWith("/photo") ? Promise.resolve(reply({ ok: true })) : undefined) });
+    await vi.waitFor(() => expect(calls.filter((c) => c.method === "POST" && c.path === "/api/joined/rooms/r-joined/photo").map((c) => c.body)).toEqual([{}]));
+    expect(calls.some((c) => c.path === "/api/room-photos/host")).toBe(false);
+  });
+
+  it("retries sending a photo only when the host was busy or unreachable, never for an older host's 404", () => {
+    expect(retryPortrait({ status: 404 })).toBe(false);
+    expect(retryPortrait({ status: 400 })).toBe(false);
+    expect(retryPortrait({ status: 503 })).toBe(true);
+    expect(retryPortrait({ status: 429 })).toBe(true);
+  });
+});
+
+describe("People tab: each bot's model", () => {
+  const OPUS = { kind: "claudeAgent", label: "Claude Opus 5.5" };
+  const SOL = { kind: "codex", label: "GPT-6.2 Sol" };
+  const modelOf = (list: Element, id: string) => list.querySelector(`[data-room-bot="${id}"] [data-bot-model-line]`)?.textContent ?? null;
+  const modelPosts = () => calls.filter((c) => c.method === "POST" && (/\/bots\/[^/]+\/model$/.test(c.path) || c.path === "/api/room-models/host"));
+  const ACCOUNT = "edward.private@example.com";
+  const engines = (label = "Claude Opus") => act(async () => {
+    store.dispatch!({
+      type: "instances",
+      instances: [{
+        instanceId: "claude",
+        driverKind: "claudeAgent",
+        displayName: ACCOUNT,
+        snapshot: { state: "available", authenticated: true },
+        models: { default: "opus", options: [{ id: "opus", label }, { id: "sonnet", label: "Claude Sonnet" }] },
+      }],
+    } as never);
+  });
+
+  it("shows another person's bot's model and the host's bots' model in a joined group", async () => {
+    const view = joinedRoomView(false);
+    const withModels = { ...view, state: { ...view.state, bots: [{ ...view.state.bots[0]!, model: OPUS }], teamBots: [{ id: "tb-mochi", name: "Mochi", color: "pink", owner: "p-mina", model: SOL }] } };
+    await boot({ joinedRooms: [withModels] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const list = await openPeopleTab();
+    await vi.waitFor(() => expect(modelOf(list, "tb-mochi")).toBe("GPT-6.2 Sol"));
+    expect(modelOf(list, "h-pixel")).toBe("Claude Opus 5.5");
+  });
+
+  it("an older host's bots show no model, with no error", async () => {
+    await boot({ joinedRooms: [joinedRoomView(true)] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"]'));
+    const list = await openPeopleTab();
+    await found(() => list.querySelector('[data-room-bot="h-pixel"]'));
+    expect(modelOf(list, "h-pixel")).toBeNull();
+  });
+
+  it("shows a teammate's bot's model in a hosted group next to the host's own bots", async () => {
+    const hosted = sharedGroup({ room: { ...(sharedGroup().room as object), teamBots: [{ id: "tb-atlas", name: "Atlas", color: "teal", owner: "p-mina", model: SOL }] } as Group["room"] });
+    await boot({ groups: [hosted] });
+    await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
+    const list = await openPeopleTab();
+    await vi.waitFor(() => expect(modelOf(list, "tb-atlas")).toBe("GPT-6.2 Sol"));
+    expect(modelOf(list, "scout")).toBe("Claude Opus");
+  });
+
+  it("fills each bot's engine kind and model name in the People list for every PC", () => {
+    const t = ((key: string) => key) as never;
+    const roster = buildPeopleRoster({
+      name: "Studio", directory: [], instances: [], t,
+      room: {
+        bots: [{ id: "h-pixel", name: "Pixel", color: "blue", model: OPUS }, { id: "tb-mochi", name: "Mochi", color: "pink", owner: "p-mina", model: SOL }, { id: "tb-old", name: "Old", color: "blue", owner: "p-mina" }],
+        people: [{ id: "p-ben", name: "Ben" }, { id: "p-mina", name: "Mina" }], host: "Edward", me: { id: "p-ben", name: "Ben" },
+        working: [], online: ["p-mina"], live: true,
+      } as never,
+    });
+    const bots = Object.fromEntries(roster.bots.map((bot) => [bot.id, [bot.modelDriverKind, bot.modelText]]));
+    expect(bots).toEqual({ "h-pixel": ["claudeAgent", "Claude Opus 5.5"], "tb-mochi": ["codex", "GPT-6.2 Sol"], "tb-old": [undefined, null] });
+  });
+
+  it("sends each of your bots' engine and model name to the groups it is in, again when it changes, and never the account, effort or instructions", async () => {
+    const view = joinedRoomView(false);
+    const mine = { ...view, myBots: [{ id: "tb-mine", botId: "scout" }], state: { ...view.state, teamBots: [...view.state.teamBots!, { id: "tb-mine", name: "Scout", color: "blue", owner: "p-ben" }] } };
+    const effortful = makeBot("scout", "Scout", { modelSelection: { instanceId: "claude", model: "opus", effort: "high" } });
+    await boot({ bots: [effortful, juno, comet], joinedRooms: [mine], groups: [sharedGroup()], route: (call) => (call.method === "POST" && /\/model$|room-models/.test(call.path) ? Promise.resolve(reply({ ok: true })) : undefined) });
+    await engines();
+    await vi.waitFor(() => {
+      expect(modelPosts().filter((c) => c.path === "/api/joined/rooms/r-joined/bots/tb-mine/model").map((c) => c.body)).toEqual([{ model: { kind: "claudeAgent", label: "Claude Opus" } }]);
+      expect(modelPosts().filter((c) => c.path === "/api/room-models/host").at(-1)?.body).toEqual({ models: { scout: { kind: "claudeAgent", label: "Claude Opus" }, juno: { kind: "claudeAgent", label: "Claude Opus" } } });
+    });
+    // Wink moves the bot to another model
+    await act(async () => store.dispatch!({ type: "botPatched", bot: { ...effortful, modelSelection: { instanceId: "claude", model: "sonnet" } } } as never));
+    await vi.waitFor(() => {
+      expect(modelPosts().filter((c) => c.path.endsWith("/tb-mine/model")).at(-1)?.body).toEqual({ model: { kind: "claudeAgent", label: "Claude Sonnet" } });
+      expect(modelPosts().filter((c) => c.path === "/api/room-models/host").at(-1)?.body).toEqual({ models: { scout: { kind: "claudeAgent", label: "Claude Sonnet" }, juno: { kind: "claudeAgent", label: "Claude Opus" } } });
+    });
+    const sent = JSON.stringify(modelPosts());
+    for (const secret of [ACCOUNT, "example.com", "high", "private", "effort"]) expect(sent).not.toContain(secret);
+  });
+
+  it("drops a model name that is not short plain words before it leaves the PC", async () => {
+    const view = joinedRoomView(false);
+    const mine = { ...view, myBots: [{ id: "tb-mine", botId: "scout" }], state: { ...view.state, teamBots: [{ id: "tb-mine", name: "Scout", color: "blue", owner: "p-ben", model: SOL }] } };
+    await boot({ joinedRooms: [mine], route: (call) => (call.method === "POST" && /\/model$|room-models/.test(call.path) ? Promise.resolve(reply({ ok: true })) : undefined) });
+    await engines("Opus for edward@example.com");
+    // the bad name is not sent; the bot's old model is cleared instead
+    await vi.waitFor(() => expect(modelPosts().filter((c) => c.path.endsWith("/tb-mine/model")).at(-1)?.body).toEqual({}));
+    expect(JSON.stringify(modelPosts())).not.toContain("example.com");
+  });
+
+  it("asks an older host once and never again in a loop", async () => {
+    const view = joinedRoomView(false);
+    const mine = { ...view, myBots: [{ id: "tb-mine", botId: "scout" }], state: { ...view.state, teamBots: [{ id: "tb-mine", name: "Scout", color: "blue", owner: "p-ben" }] } };
+    await boot({ joinedRooms: [mine], route: (call) => (call.method === "POST" && call.path.endsWith("/model") ? Promise.resolve(reply({ error: "not found" }, 404)) : undefined) });
+    await engines();
+    await vi.waitFor(() => expect(modelPosts()).toHaveLength(1));
+    for (const name of ["Juno 2", "Juno 3"]) await act(async () => store.dispatch!({ type: "botPatched", bot: { ...juno, name } } as never));
+    await engines();
+    await act(async () => {});
+    expect(modelPosts()).toHaveLength(1);
+  });
+});

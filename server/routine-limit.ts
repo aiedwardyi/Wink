@@ -7,6 +7,7 @@ import type { BotRecord } from "./store.ts";
 interface RoutineLimitStartOptions {
   userMessageId?: string;
   unattended?: boolean;
+  webhook?: boolean;
   keepGoingWake?: boolean;
   paneNoteWake?: boolean;
   automationSource?: RoutineRunTrigger;
@@ -107,6 +108,7 @@ export function createRoutineLimits(deps: RoutineLimitDeps) {
         const started = await deps.startTurn(row.botId, text, {
           ...origin,
           automationSource,
+          webhook: run.webhook || origin.webhook || automationSource === "webhook" || undefined,
           threadId: row.threadId,
           cardContinuation: true,
           limitWaitId: row.id,

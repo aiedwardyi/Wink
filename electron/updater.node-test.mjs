@@ -202,7 +202,7 @@ const STARTUP = [
   "on update-downloaded",
 ];
 
-test("a Windows PC that never chose a channel starts and checks exactly as before", async (t) => {
+test("a Windows PC that never chose a channel starts, checks and downloads the release in the background", async (t) => {
   const h = launch(t, { versions: { "orbit-releases": "1.0.193" } });
   assert.deepEqual(h.log, STARTUP);
   assert.deepEqual(h.timerList(), ["timeout 15000", "interval 600000"]);
@@ -213,9 +213,12 @@ test("a Windows PC that never chose a channel starts and checks exactly as befor
   await flush();
   h.timers[1].callback();
   await flush();
-  assert.deepEqual(h.log.slice(STARTUP.length), ["checkForUpdates", "checkForUpdates"]);
+  // The second check finds nothing newer than the release already downloaded.
+  assert.deepEqual(h.log.slice(STARTUP.length), ["checkForUpdates", "checkForUpdates", "downloadUpdate", "checkForUpdates"]);
   assert.deepEqual(h.probes, []);
-  assert.equal(h.status(), "available");
+  assert.deepEqual(h.updater.downloads, ["1.0.193"]);
+  assert.equal(h.status(), "downloaded");
+  assert.equal(h.api.updaterBridge.state().background, true);
 });
 
 test("updater failures report fixed code and site without the error", async (t) => {
@@ -233,28 +236,31 @@ test("a Mac ignores a channel file and never touches the jump list", async (t) =
   await h.api.switchUpdateChannel("stable");
   h.timers[0].callback();
   await flush();
-  assert.deepEqual(h.log, [...STARTUP, "checkForUpdates"]);
+  assert.deepEqual(h.log, [...STARTUP, "checkForUpdates", "checkForUpdates", "downloadUpdate"]);
   assert.deepEqual(h.tasks, []);
   assert.deepEqual(h.dialogs, []);
   assert.equal(updateChannel.readUpdateChannel(h.userData), "dev");
 });
 
-test("joining dev adds the jump list task, checks every 10 minutes and offers the newest dev build", async (t) => {
+test("joining dev adds the jump list task, checks every 10 minutes and downloads the newest dev build", async (t) => {
   const h = launch(t, { versions: { "orbit-releases": "1.0.192", Wink: "1.0.193-dev.46" } });
   await h.api.switchUpdateChannel("dev");
   assert.equal(updateChannel.readUpdateChannel(h.userData), "dev");
   assert.deepEqual(h.tasks, [[TASK]]);
   assert.equal(h.timerList().at(-1), "interval 600000");
-  assert.deepEqual(h.probes, ["orbit-releases", "Wink"]);
-  assert.equal(h.status(), "available");
+  // The background download re-checks both feeds once more.
+  await flush();
+  assert.deepEqual(h.probes, ["orbit-releases", "Wink", "orbit-releases", "Wink"]);
+  assert.equal(h.status(), "downloaded");
   assert.equal(h.api.updaterBridge.state().version, "1.0.193-dev.46");
-  assert.deepEqual(h.updater.downloads, []);
+  assert.deepEqual(h.updater.downloads, ["1.0.193-dev.46"]);
 });
 
 test("a dev build on the dev channel is offered a stable release newer than every dev build", async (t) => {
   const h = launch(t, { running: "1.0.193-dev.45", channelFile: "dev", versions: { "orbit-releases": "1.0.193", Wink: "1.0.193-dev.46" } });
   await h.api.updaterBridge.check();
-  assert.equal(h.status(), "available");
+  await flush();
+  assert.equal(h.status(), "downloaded");
   assert.equal(h.api.updaterBridge.state().version, "1.0.193");
 });
 
@@ -275,7 +281,7 @@ test("back to stable from a dev build stages the latest stable, asks, and instal
 });
 
 test("the keep-running line never says panes or workers close", () => {
-  for (const [locale, text, closes] of [["en", "Workers keep running.", /pane|clos|stop/i], ["ko", "작업자는 계속 실행됩니다.", /창|닫|중지/]]) {
+  for (const [locale, text, closes] of [["en", "Workers keep running.", /pane|clos|stop/i], ["ko", "작업자는 계속 실행돼요.", /창|닫|중지/]]) {
     assert.equal(translate(locale, "update.workersKeep"), text);
     assert.doesNotMatch(text, closes);
   }
@@ -292,11 +298,13 @@ test("back to stable while the stable feed is unreachable never offers the dev b
   const versions = { "orbit-releases": "1.0.192", Wink: "1.0.193-dev.47" };
   const h = launch(t, { running: "1.0.193-dev.45", channelFile: "dev", versions, responses: [0] });
   await h.api.updaterBridge.check();
-  assert.equal(h.status(), "available");
+  await flush();
+  assert.equal(h.status(), "downloaded");
 
   versions["orbit-releases"] = new Error("offline");
   await h.api.switchUpdateChannel("stable");
-  assert.deepEqual(h.updater.downloads, []);
+  assert.deepEqual(h.updater.downloads, ["1.0.193-dev.47"]);
+  assert.notEqual(h.status(), "downloaded");
   assert.deepEqual(h.dialogs, []);
   assert.deepEqual(h.quits, []);
 });
@@ -353,7 +361,8 @@ test("joining dev during a stable check checks the dev feed once that check sett
   h.updater.checkHold = null;
   stableCheck.resolve();
   await join;
-  assert.deepEqual(h.probes, ["orbit-releases", "Wink"]);
-  assert.equal(h.status(), "available");
+  await flush();
+  assert.deepEqual(h.probes, ["orbit-releases", "Wink", "orbit-releases", "Wink"]);
+  assert.equal(h.status(), "downloaded");
   assert.equal(h.api.updaterBridge.state().version, "1.0.193-dev.46");
 });

@@ -104,12 +104,24 @@ await build({
   plugins: [{
     name: "reading-libraries",
     setup(builder) {
-      builder.onResolve({ filter: /^(@breezystack\/lamejs|onnxruntime-web)$/ }, ({ path }) => ({
-        path: path === "onnxruntime-web" ? "./ort.node.min.mjs" : "./lamejs.mjs",
+      builder.onResolve({ filter: /^(@breezystack\/lamejs|onnxruntime-web|onnxruntime-node)$/ }, ({ path }) => ({
+        path: path === "onnxruntime-web" ? "./ort.node.min.mjs"
+          : path === "onnxruntime-node" ? "./ort-native/dist/index.cjs"
+          : "./lamejs.mjs",
         external: true,
       }));
     },
   }],
+});
+await build({
+  bundle: true,
+  platform: "node",
+  target: "node20",
+  format: "cjs",
+  entryPoints: [join(root, "node_modules/onnxruntime-node/dist/index.js")],
+  outfile: join(reading, "ort-native/dist/index.cjs"),
+  allowOverwrite: true,
+  external: ["../bin/*"],
 });
 const runtime = join(root, "node_modules/onnxruntime-web/dist");
 await build({

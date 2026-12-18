@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { dialRunCost, dialWheel } from "./model-dial";
 
 describe("dialRunCost", () => {
-  it.each([["low", 0.98], ["medium", 2.45], ["high", 3.46], ["xhigh", 6.05]])("reads the Intelligence Index run cost at %s", (effort, cost) => {
+  it.each([["low", 1.16], ["medium", 2.91], ["high", 4.17], ["xhigh", 7.40]])("reads the Intelligence Index run cost at %s", (effort, cost) => {
     expect(dialRunCost("claude-opus-5-5", effort)).toBeCloseTo(cost, 2);
   });
 
@@ -17,8 +17,8 @@ describe("dialRunCost", () => {
   });
 
   it("takes a Gemini tier from the model id, not the effort", () => {
-    expect(dialRunCost("gemini-3.8-flash-high", "low")).toBeCloseTo(3.02, 2);
-    expect(dialRunCost("gemini-3.8-flash-medium", undefined)).toBeCloseTo(2.61, 2);
+    expect(dialRunCost("gemini-helium-high", "low")).toBeCloseTo(2.28, 2);
+    expect(dialRunCost("gemini-helium-medium", undefined)).toBeCloseTo(0.91, 2);
   });
 });
 

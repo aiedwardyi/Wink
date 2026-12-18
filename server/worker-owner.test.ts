@@ -81,7 +81,7 @@ function fixture(routed = false) {
     overhead: 0, system: "", systemUpdate: "", providerTranscript: [], replaysNatively: false, integrations: {},
     approval: "auto", readOnly: false,
     opts: { cardContinuation: true, paneNoteWake: true }, folded: Array<string>(), late: Array<string>(),
-    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, isUnattended: () => false, isSendCancelled, notOwnerChats: () => new Set<string>(),
+    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, isUnattended: () => false, webhookTurn: () => false, isSendCancelled, notOwnerChats: () => new Set<string>(),
     pauseTarget: null, turnMessageOrder: undefined, deliveredPauseSeq: 0,
     crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
     runningTurnIdByThread: new Map<string, string>(), interruptedTurnIds: new Set(), disownedTurnIds: new Set(),

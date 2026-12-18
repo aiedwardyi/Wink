@@ -16,7 +16,7 @@ export type PaneRequest = z.infer<typeof paneSchema>;
 const inputSchema = z.object({
   threadId: z.string().optional(),
   botId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/), label: z.string().max(40).optional(),
-  command: z.string().max(64 * 1024), environment: z.record(z.string(), z.string()), mode: z.literal("send").optional(), unrouted: z.literal(true).optional(),
+  command: z.string().max(64 * 1024), environment: z.record(z.string(), z.string()), mode: z.literal("send").optional(), unrouted: z.literal(true).optional(), wait: z.literal(true).optional(),
   resume: z.object({ ...savedWorker, nativeId: z.string().uuid(), movable: z.literal(true).optional(),
     unrouted: z.literal(true).optional(), blocked: z.string().max(2000).optional() }).optional(),
   move: z.object({ ...savedWorker, nativeId: z.string().uuid().nullable(), auto: z.boolean().optional(), model: z.string().nullable(),
@@ -51,21 +51,6 @@ export async function liveWorkerRuns(access: TerminalBridgeAccess | null, filter
     if (signal.aborted) return { known: false, reason: "timeout" };
   }
   return { known: false, reason: "error" };
-}
-
-/** Only a known idle engine is safe to update. Without a bridge there are no worker panes. */
-export async function workerEngineInUse(access: TerminalBridgeAccess | null, cli: string, fetchImpl: typeof fetch = fetch) {
-  if (!access) return false;
-  try {
-    const response = await fetchImpl(`${access.url}/v1/terminal/active-engines`, {
-      headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` }, redirect: "error", signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) return true;
-    const { engines } = z.object({ engines: z.array(z.string()) }).parse(await response.json());
-    return engines.includes(cli);
-  } catch {
-    return true;
-  }
 }
 
 export async function workerLaunchResponse<T>(access: TerminalBridgeAccess | null, token: unknown, input: unknown, prepare: (input: z.infer<typeof inputSchema>) => Promise<T>, claim?: (request: PaneRequest) => string | undefined) {

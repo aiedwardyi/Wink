@@ -9,6 +9,7 @@ import { setAsideFile, writeFileAtomic } from "./atomic.ts";
 import { DATA_DIR, EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { RoutineManager } from "./routines.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
+import { removeTries } from "./tries.ts";
 import { normalizeGroupDefaultResponder, sectionKey, type BotRecord, type GroupDefaultResponder, type Store } from "./store.ts";
 import { removeWorkspaceDir, workspaceDir } from "./workspace.ts";
 
@@ -311,6 +312,7 @@ export class BotTrash {
       for (const dir of [EVENTS_DIR, NATIVE_DIR]) removeRotatingLog(join(dir, `${threadId}.ndjson`));
     }
     try {
+      removeTries(record.id);
       removeWorkspaceDir(trashedWorkspaceDir(record.id));
       removeWorkspaceDir(workspaceDir(record.id));
     } catch (error) {

@@ -31,6 +31,8 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const SPAWN_TIMEOUT_MS = 30_000;
 // Over the harness's 3 s cap on a usage refresh.
 const USAGE_TIMEOUT_MS = 5_000;
+// An AI update ends within its installer's deadline (5 min, then 10 s to stop it).
+const ENGINE_UPDATE_WAIT_MS = 330_000;
 const READ_WAIT_DEFAULT_MS = 15_000;
 const READ_WAIT_MAX_MS = 60_000;
 const READ_WAIT_HTTP_MARGIN_MS = 5_000;
@@ -82,20 +84,21 @@ const REPORT_TEXT = workerReportText(process.platform);
 export const WORKER_GEMINI_FAMILIES = [
   { name: "Gemini 4 Carbon", id: "gemini-4-carbon" },
   { name: "Gemini 4 Neon", id: "gemini-4-neon" },
+  { name: "Gemini Helium", id: "gemini-helium" },
   { name: "Gemini 4 Hydrogen", id: "gemini-4-hydrogen" },
 ];
 export const WORKER_GEMINI_EFFORTS = ["high", "medium", "low"];
 // Picker rows only; "Claude " and "Meta " prefixes are dropped to keep the list short.
 export function workerModelsText(): string {
-  const line = (engine: string, catalog: ModelCatalog, effort = "") =>
-    `${engine}: ${catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id)).map((option) => `${option.label.replace(/^(Claude|Meta) /, "")} = ${option.id}`).join(", ")}${effort}.`;
+  const line = (engine: string, catalog: ModelCatalog, effort = "", keep: (id: string) => boolean = () => true) =>
+    `${engine}: ${catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id) && keep(option.id)).map((option) => `${option.label.replace(/^(Claude|Meta) /, "")} = ${option.id}`).join(", ")}${effort}.`;
   return [
     "Worker models to launch in panes (not bots):",
     line("Claude", STATIC_CLAUDE_MODELS),
     line("Codex", STATIC_CODEX_MODELS),
-    line("Muse", MSP_MUSE_MODELS, ` (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")})`),
+    line("Muse", MSP_MUSE_MODELS, ` (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")})`, (id) => id.startsWith("muse-ember-")),
     line("Grok", STATIC_GROK_MODELS, ` (effort ${grokSupport.effortLevels?.join("/")})`),
-    `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon and Hydrogen also have xhigh).`,
+    `Gemini: ${WORKER_GEMINI_FAMILIES.map((family) => `${family.name} = ${family.id}-<effort>`).join(", ")} (effort ${WORKER_GEMINI_EFFORTS.join("/")}, part of the id; Neon, Helium and Hydrogen also have xhigh).`,
   ].join(" ");
 }
 
@@ -207,7 +210,7 @@ export const TOOLS = [
   },
 ] as const;
 
-type TerminalConfig = { host?: string; token?: string; botId?: string; harness?: string; commsToken?: string; nameOf?: (id: string) => string | undefined; sharedRoom?: boolean; platform?: NodeJS.Platform; requestId?: string | number };
+type TerminalConfig = { host?: string; token?: string; botId?: string; harness?: string; commsToken?: string; nameOf?: (id: string) => string | undefined; sharedRoom?: boolean; platform?: NodeJS.Platform; requestId?: string | number; signal?: AbortSignal };
 
 function roundId(config: TerminalConfig) {
   // RPC ids belong to one client connection. A fresh client can start again at 1.
@@ -455,28 +458,28 @@ async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, s
 
 // Best effort too: no answer means no usage line and no hold.
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
-async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>): Promise<{ hold?: string; line?: string }> {
+async function spawnUsage(fetchImpl: typeof fetch, config: TerminalConfig, args: Record<string, unknown>, wait = false): Promise<{ hold?: string; line?: string; updating?: boolean }> {
   const { label, command, cwd } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
   if (typeof label !== "string" || !label.trim() || typeof command !== "string") return {};
-  return launchCheck(fetchImpl, config, { label, command, cwd });
+  return launchCheck(fetchImpl, config, { label, command, cwd }, wait);
 }
 
-async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }): Promise<{ hold?: string; line?: string }> {
+async function launchCheck(fetchImpl: typeof fetch, config: TerminalConfig, launch: { label?: string; command: string; cwd?: unknown }, wait = false): Promise<{ hold?: string; line?: string; updating?: boolean }> {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) return {};
   const response = await fetchImpl(`${harness}/api/internal/spawn-usage`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ fromBotId: config.botId ?? BOT_ID, ...launch }),
-    signal: AbortSignal.timeout(USAGE_TIMEOUT_MS),
+    body: JSON.stringify({ fromBotId: config.botId ?? BOT_ID, ...launch, ...(wait && { wait }) }),
+    signal: wait ? AbortSignal.any([AbortSignal.timeout(ENGINE_UPDATE_WAIT_MS), ...(config.signal ? [config.signal] : [])]) : AbortSignal.timeout(USAGE_TIMEOUT_MS),
   }).catch(() => undefined);
   const payload: unknown = response?.ok ? await response.json().catch(() => undefined) : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- JSON response is narrowed to the documented hold/line envelope before reading it.
-  const body = payload && typeof payload === "object" ? payload as { hold?: unknown; line?: unknown } : undefined;
+  const body = payload && typeof payload === "object" ? payload as { hold?: unknown; line?: unknown; updating?: unknown } : undefined;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Each field is checked as a string before the model sees it.
-  return { hold: typeof body?.hold === "string" ? body.hold : undefined, line: typeof body?.line === "string" ? body.line : undefined };
+  return { hold: typeof body?.hold === "string" ? body.hold : undefined, line: typeof body?.line === "string" ? body.line : undefined, updating: body?.updating === true };
 }
 
 async function workerPlaybook(fetchImpl: typeof fetch, config: TerminalConfig): Promise<string> {
@@ -532,7 +535,10 @@ export async function callTool(
       return { content: [{ type: "text", text: status.text ?? "Unknown" }] };
     }
     if (name === "terminal_spawn") {
-      const usage = await spawnUsage(fetchImpl, config, args);
+      let usage = await spawnUsage(fetchImpl, config, args);
+      // The pane launch has only seconds, so a spawn waits out an update of its AI here.
+      if (usage.updating) usage = await spawnUsage(fetchImpl, config, args, true);
+      config.signal?.throwIfAborted();
       if (usage.hold) return { content: [{ type: "text", text: usage.hold }] };
       const spawn = spawnInput(args);
       const automatic = (config.sharedRoom ?? (process.env.OMB_SHARED_ROOM === "1")) && (config.platform ?? process.platform) === "win32"
@@ -607,6 +613,8 @@ const ok = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result }
 // oxlint-disable-next-line anti-slop/no-unknown-parameters -- JSON-RPC ids are opaque protocol values.
 const rpcError = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
+const calls = new Map<unknown, AbortController>();
+
 async function handle(message: Json) {
   const id = message.id;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON-RPC method is parsed as a string at dispatch.
@@ -616,8 +624,10 @@ async function handle(message: Json) {
   if (method === "initialize") {
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- JSON-RPC protocolVersion is optional string metadata.
     ok(id, { protocolVersion: typeof params.protocolVersion === "string" ? params.protocolVersion : "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "orbit-terminal", version: "1" } });
-  } else if (method === "notifications/initialized" || method === "notifications/cancelled") {
+  } else if (method === "notifications/initialized") {
     return;
+  } else if (method === "notifications/cancelled") {
+    calls.get(params.requestId)?.abort();
   } else if (method === "ping") {
     ok(id, {});
   } else if (method === "tools/list") {
@@ -628,7 +638,13 @@ async function handle(message: Json) {
     // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- Tool arguments are narrowed to a record before validation.
     const args = params.arguments && typeof params.arguments === "object" ? params.arguments as Json : {};
     const requestId = typeof id === "string" || typeof id === "number" ? id : undefined;
-    ok(id, await callTool(params.name, fetch, { requestId, nameOf: (account) => Object.hasOwn(ACCOUNT_NAMES, account) ? ACCOUNT_NAMES[account] : undefined }, args));
+    const controller = new AbortController();
+    calls.set(id, controller);
+    try {
+      ok(id, await callTool(params.name, fetch, { requestId, signal: controller.signal, nameOf: (account) => Object.hasOwn(ACCOUNT_NAMES, account) ? ACCOUNT_NAMES[account] : undefined }, args));
+    } finally {
+      calls.delete(id);
+    }
   } else if (id !== undefined) {
     rpcError(id, -32601, `Method not found: ${method}`);
   }

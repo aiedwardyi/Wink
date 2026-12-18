@@ -34,15 +34,6 @@ it("counts local openings and active panes without blocking on remote engines", 
   expect(engines([{ engine: "muse" }], [local, remote], active)).toEqual(["muse", "grok"]);
 });
 
-it("checks workers across engines and skips updates if the desktop cannot confirm", async () => {
-  const workers = async () => Response.json({ engines: ["muse", "agy", "grok"] });
-  expect(await panes.workerEngineInUse(ACCESS, "muse", workers)).toBe(true);
-  expect(await panes.workerEngineInUse(ACCESS, "codex", workers)).toBe(false);
-  expect(await panes.workerEngineInUse(ACCESS, "codex", async () => Response.json({}))).toBe(true);
-  expect(await panes.workerEngineInUse(ACCESS, "codex", async () => { throw Error(); })).toBe(true);
-  expect(await panes.workerEngineInUse(null, "muse", workers)).toBe(false);
-});
-
 describe("live worker runs", () => {
   it("reports an old host as unknown, not empty", async () => {
     expect(panes).toHaveProperty("liveWorkerRuns");

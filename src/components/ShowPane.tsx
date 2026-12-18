@@ -8,7 +8,7 @@ import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, watchFolder, watchText, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFolder, watchText, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
@@ -22,6 +22,7 @@ import { MediaFiles, ShowMedia } from "./ShowMedia";
 import { TimelinePane } from "./TimelinePane";
 import { VerifyDocWatchFrame } from "./VerifyDocWatch";
 import { VerifyWatchFrame } from "./VerifyWatch";
+import { activeMemberWorkers } from "./MemberWorkers";
 import { ShowPaneButton } from "./ShowPaneButton";
 import { listedFor, PeoplePage, useSharedWorkers, WorkerPage } from "./WorkerRows";
 import "./VerifyWatch.css";
@@ -82,11 +83,11 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   const activeEntry: PaneEntry | null = tab === "show" ? item! : tab === "tools" ? null : tab;
   const active = activeEntry && tabKey(activeEntry);
   const rail = !phone && Boolean(threadId);
-  const people = rail && Boolean(crew?.readRoster);
+  const people = Boolean(threadId && crew?.readRoster);
   const groupTab = useGroupTab(threadId);
-  const onPeople = people && groupTab === "people";
   const onActivity = groupTab === "activity" && (!crew || Boolean(crew.jobs));
-  const covered = onPeople || onActivity;
+  const onMembers = people && (groupTab === "people" || (tab === "workers" && !onActivity));
+  const covered = onMembers || onActivity;
   const activityTab = threadId && crew?.jobs && (
     <div data-pane-activity className={rail ? "pane-rail-item" : "show-pane-tab"} data-selected={onActivity || undefined}>
       <button type="button" role="tab" aria-selected={onActivity} title={t("show.activity")} onClick={() => showGroupTab(threadId, "activity")}>
@@ -94,10 +95,17 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       </button>
     </div>
   );
-  // Today's rules for when a tool is there: Workers with helpers, Check with a check, Map and Timeline in a bot chat.
-  const there = (entry: PaneEntry) => joined ? entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" || entry === "folders" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
+  const peopleTab = people && threadId && (
+    <div data-pane-people className={rail ? "pane-rail-item" : "show-pane-tab"} data-selected={onMembers || undefined}>
+      <button type="button" role="tab" aria-selected={onMembers} title={t("show.members")} onClick={() => showGroupTab(threadId, "people")}>
+        <Users size={rail ? 17 : 13} aria-hidden /><span className={rail ? "sr-only" : undefined}>{t("show.members")}</span>
+      </button>
+    </div>
+  );
+  // Today's rules for when a tool is there: Workers with helpers (1:1/DM only; groups use Members), Check with a check, Map and Timeline in a bot chat.
+  const there = (entry: PaneEntry) => entry === "workers" && people ? false : joined ? entry === "workers" : entry === "workers" ? Boolean(source && (hasWorkers || tab === "workers")) : entry === "media" ? Boolean(source) : entry === "check" ? checkable : entry === "map" || entry === "timeline" || entry === "folders" ? Boolean(source && botId) : entry === "terminal" ? Boolean(source && botId && !phone) : true;
   const shown = opened.filter(there);
-  if (activeEntry && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
+  if (activeEntry && !(people && activeEntry === "workers") && !shown.some((entry) => tabKey(entry) === active)) shown.push(activeEntry);
   const parts = (entry: ShowItem) => entry.path.replace(/[\\/]+$/, "").split(/[\\/]/);
   const files = shown.flatMap((entry) => typeof entry === "string" ? [] : [parts(entry)]);
   // Two files with one name get the fewest parent folders that tell them apart.
@@ -114,7 +122,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     : { key: tabKey(entry), entry, name: fileLabel(entry), icon: FILE_ICON[entry.kind] });
   // A tool this chat kind never has is left out; one it can have but has nothing for yet is dim, so the list keeps one shape.
   const rows: ToolRow[] = PANE_TOOLS.flatMap((tool): ToolRow[] =>
-    tool === "workers" ? (source && (!source.roomId || crew?.jobs) ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
+    tool === "workers" ? (!people && source && (!source.roomId || crew?.jobs) ? [{ tool, off: hasWorkers ? undefined : t("show.toolOff.workers") }] : [])
     : joined ? []
     : tool === "check" ? [{ tool, off: checkable ? undefined : t("show.toolOff.check") }]
     : tool === "media" ? (source ? [{ tool }] : [])
@@ -170,7 +178,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   }, []);
   useLayoutEffect(() => {
     if (phone) placePhoneTab();
-  }, [phone, active, onActivity, order, placePhoneTab]);
+  }, [phone, active, onActivity, onMembers, order, placePhoneTab]);
   useLayoutEffect(() => {
     const row = strip.current;
     if (!phone || !row) return;
@@ -180,7 +188,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     observer?.observe(row);
     for (const button of row.querySelectorAll("button")) observer?.observe(button);
     return () => { observer?.disconnect(); row.removeEventListener("scrollend", settle); };
-  }, [phone, order, placePhoneTab]);
+  }, [phone, order, Boolean(activityTab), Boolean(peopleTab), placePhoneTab]);
 
   // A crowded rail scrolls, so the open tab (or People) stays in view like on the phone strip.
   const placeRailTab = useCallback(() => {
@@ -235,25 +243,32 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   }, [closing, expanded]);
 
   const menuRows = rows.map((row) => views.some((view) => view.key === row.tool) ? { ...row, open: true } : row);
-  const title = onActivity ? { name: t("show.activity"), icon: Activity } : onPeople ? { name: t("teamRoom.people"), icon: Users } : views.find((view) => view.key === active);
+  const title = onActivity ? { name: t("show.activity"), icon: Activity } : onMembers ? { name: t("show.members"), icon: Users } : views.find((view) => view.key === active);
   const roster = useMemo(
-    () => onPeople ? crew?.readRoster?.() : undefined,
+    () => onMembers ? crew?.readRoster?.() : undefined,
     // Worker updates can replace the source without changing the roster.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [onPeople, threadId, crew?.rosterVersion],
+    [onMembers, threadId, crew?.rosterVersion],
   );
+  const memberWorkers = useMemo(
+    () => onMembers ? activeMemberWorkers(crew) : undefined,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onMembers, crew?.runs, crew?.livePanes, crew?.paneLabels, crew?.waitForLive, crew?.helpers, crew?.onOpenTerminalPane],
+  );
+  const workerFocus = useWorkerFocus(threadId);
   const pane = (
-    <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={onActivity ? "activity" : tab} data-rail={rail || undefined} data-people={onPeople || undefined} data-own-drop={(onFolders && !phone) || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
+    <aside ref={ref} style={{ "--pane-width": paneWidth ? `${paneWidth}px` : undefined, "--dock": dock.current ? `${dock.current}px` : undefined } as CSSProperties} className={cn("verify-watch show-pane max-md:animate-panel-in md:animate-panel-slide md:*:animate-fade-in", pulses !== pulsed && "arrival-glow")} onAnimationEnd={(event) => { if (event.animationName === "arrival-glow-once") setPulsed(pulses); }} data-verify-watch data-side-panel="" data-tab={onActivity ? "activity" : onMembers ? "people" : tab} data-rail={rail || undefined} data-people={onMembers || undefined} data-own-drop={(onFolders && !phone) || undefined} data-wide="" data-closing={closing || undefined} inert={closing || undefined}>
       {!phone && !expanded && !closing && <PaneEdge pane={ref} width={paneWidth} onWidth={setPaneWidth} />}
       <div className="show-pane-head">
         {rail && title && <span className="pane-rail-title"><title.icon size={16} aria-hidden /><span className="truncate">{title.name}</span></span>}
-        {!rail && threadId && (views.length > 0 || activityTab) && <div className="show-pane-row" onWheel={wheel}>
+        {!rail && threadId && (views.length > 0 || activityTab || peopleTab) && <div className="show-pane-row" onWheel={wheel}>
           <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onKeyDown={(event) => railKeyDown(event, true)}>
             <PaneTabs row={strip} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onSay={setSaid} />
             {activityTab}
+            {peopleTab}
           </div>
         </div>}
-        {!rail && threadId && <PaneToolMenu rows={menuRows} onPick={open} />}
+        {!rail && threadId && menuRows.length > 0 && <PaneToolMenu rows={menuRows} onPick={open} />}
         <span className="sr-only" aria-live="polite">{said}</span>
         <span className="verify-watch-grow" />
         <span className="show-pane-holder">
@@ -270,24 +285,20 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
         : <VerifyWatchFrame key={`${watch.card.runId}:${watch.live}`} {...watch} hidden={hidden || Boolean(hides("check"))} closing={closing} hosted={{ maximized: expanded }} kept={hides("check")} onClose={closeVerifyWatch} />)}
       {tab === "tools" && !covered && <PaneToolList rows={rows} onPick={open} />}
       {keep.includes("media") && source && <ShowMedia key={`${source.threadId}:${source.roomId}`} source={source} maximized={expanded} kept={hides("media")} />}
-      {keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
+      {!people && keep.includes("workers") && <WorkerPage source={crew} maximized={expanded} kept={hides("workers")} onClose={phone ? closePane : stay} />}
       {keep.includes("map") && botId && <Suspense fallback={null}><CodePane key={botId} botId={botId} threadId={threadId} maximized={expanded} active={tab === "map" && !covered && !hidden && !closing} kept={hides("map")} /></Suspense>}
       {keep.includes("folders") && botId && <FoldersSlot key={`folders:${botId}`} botId={botId} botName={botName ?? ""} maximized={expanded} active={onFolders && !hidden && !closing} kept={hides("folders")} binSlot={onFolders ? binSlot : null} />}
       {(hasTimeline || preloadTimeline) && botId && source && <TimelinePane key={botId} botId={botId} threadId={source.threadId} maximized={expanded} closing={closing} profileName={profileName} kept={hides("timeline")} preloading={!hasTimeline} />}
       {keep.includes("terminal") && shell && !phone && <TerminalSlot shell={shell} maximized={expanded} kept={hides("terminal")} />}
       {onActivity && crew?.jobs && !hidden && !closing && <GroupActivity key={threadId} source={crew.jobs} maximized={expanded} onClose={phone ? closePane : stay} />}
-      {onPeople && roster && <PeoplePage roster={roster} maximized={expanded} />}
+      {onMembers && roster && <PeoplePage roster={roster} workers={memberWorkers} focusWorker={memberWorkers ? workerFocus : undefined} target={crew?.peopleTarget} onMention={crew?.onMention} onClose={phone ? closePane : stay} maximized={expanded} />}
       {rail && threadId && (
         <div ref={column} role="tablist" aria-orientation="vertical" className="pane-rail" onKeyDown={railKeyDown}>
           <PaneTabs rail row={column} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onSay={setSaid} />
-          <span className="pane-rail-add"><PaneToolMenu rows={menuRows} onPick={open} /></span>
-          {(people || activityTab) && <i aria-hidden className="pane-rail-rule" />}
+          {menuRows.length > 0 && <span className="pane-rail-add"><PaneToolMenu rows={menuRows} onPick={open} /></span>}
+          {(peopleTab || activityTab) && (views.length > 0 || menuRows.length > 0) && <i aria-hidden className="pane-rail-rule" />}
           {activityTab}
-          {people && (
-            <div data-pane-people className="pane-rail-item" data-selected={onPeople || undefined}>
-              <button type="button" role="tab" aria-selected={onPeople} title={t("teamRoom.people")} onClick={() => showGroupTab(threadId, "people")}><Users size={17} aria-hidden /><span className="sr-only">{t("teamRoom.people")}</span></button>
-            </div>
-          )}
+          {peopleTab}
         </div>
       )}
     </aside>

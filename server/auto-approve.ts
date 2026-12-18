@@ -1,9 +1,11 @@
 // Auto mode: when a bot may answer its own permission requests.
 //
 // Auto mode answers every permission request, destructive-looking ones
-// included, in a turn a person started. When nobody started the turn it
-// still answers ordinary work, but skips destructive commands, deletes
-// outside the turn's folder, and local-computer requests.
+// included, whether or not a person started the turn. Local-computer
+// requests keep the guard below even with auto mode on, and are skipped
+// when nobody started the turn. A run a webhook started carries outside
+// text, so it also skips deletes outside its folder and input it can't
+// read whole.
 //
 // The guard is deliberately tiny and literal. It is NOT a security
 // boundary (an agent set on damage has a thousand spellings for `rm`);
@@ -14,7 +16,6 @@
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { redactSecretsInText } from "./redact.ts";
 
 const DESTRUCTIVE = [
   /\brm\s+(-[a-z]*\s+)*-[a-z]*[rf]/i, // rm -rf, rm -fr, rm -r -f
@@ -237,10 +238,89 @@ function cleanable(path: string, workspace: string): boolean {
 }
 
 type BlockedDelete = { target: string; outside: boolean };
+const DYNAMIC_PATH = /[$%`(]|^~(?![\\/]|$)/;
+const XARGS_ARG_SWITCH = /^(?:-[IJLnPsEda]|--replace|--max-lines|--max-args|--max-procs|--max-chars|--eof|--delimiter|--arg-file)$/;
+const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+
+function findDeletePaths(
+  tail: string[],
+  place: (path: string, dir: string | null) => string | null,
+  dir: string | null,
+): { word: string; at: string | null }[] {
+  let deletes = false;
+  const extra: string[] = [];
+  for (let j = 0; j < tail.length; j++) {
+    const word = tail[j];
+    if (word === "-delete") {
+      deletes = true;
+    } else if (FIND_EXEC.has(word)) {
+      let k = j + 1;
+      while (k < tail.length && (RUNNERS.has(programName(tail[k])) || ELEVATORS.has(programName(tail[k])))) k += 1;
+      const execProgram = programName(tail[k] ?? "");
+      if (DELETE_PROGRAMS.has(execProgram) || LAUNCHERS.has(execProgram)) {
+        deletes = true;
+        if (DELETE_PROGRAMS.has(execProgram)) {
+          for (let m = k + 1; m < tail.length && tail[m] !== ";" && tail[m] !== "+"; m++) {
+            const arg = tail[m];
+            if (!arg.startsWith("-") && !CMD_SWITCH.test(arg) && !arg.includes("{}")) extra.push(arg);
+          }
+        }
+      }
+    }
+  }
+  if (!deletes) return [];
+  let start = 0;
+  while (start < tail.length && /^-(?:[HLP]|O\S*|D)$/.test(tail[start])) start += tail[start] === "-D" ? 2 : 1;
+  const roots: string[] = [];
+  for (let j = start; j < tail.length && !/^[-!(,)]/.test(tail[j]); j++) roots.push(tail[j]);
+  const targets = roots.length ? roots : ["."];
+  return [...targets, ...extra].map((word) => ({ word, at: DYNAMIC_PATH.test(word) ? null : place(word, dir) }));
+}
+
+function gitCleanPaths(
+  tail: string[],
+  place: (path: string, dir: string | null) => string | null,
+  dir: string | null,
+): { word: string; at: string | null }[] {
+  let cwd = dir;
+  let workTree: string | null | undefined;
+  let j = 0;
+  while (j < tail.length && tail[j].startsWith("-")) {
+    const opt = tail[j];
+    if (opt === "-C" || (opt.startsWith("-C") && opt.length > 2)) {
+      const value = opt === "-C" ? tail[++j] : opt.slice(2);
+      cwd = !value || DYNAMIC_PATH.test(value) ? null : place(value, cwd);
+    } else if (opt === "--work-tree" || opt.startsWith("--work-tree=")) {
+      const value = opt === "--work-tree" ? tail[++j] : opt.slice("--work-tree=".length);
+      workTree = !value || DYNAMIC_PATH.test(value) ? null : place(value, cwd);
+    } else if (/^(?:-c|--git-dir|--namespace|--super-prefix|--config-env|--list-cmds)$/.test(opt)) {
+      j += 1;
+    }
+    j += 1;
+  }
+  if (tail[j]?.toLowerCase() !== "clean") return [];
+  const target = workTree !== undefined ? workTree : cwd;
+  const out: { word: string; at: string | null }[] = [{ word: target ?? "git clean", at: target }];
+  let afterDoubleDash = false;
+  for (let m = j + 1; m < tail.length; m++) {
+    const arg = tail[m];
+    if (!afterDoubleDash && arg === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && (arg === "-e" || arg === "--exclude")) {
+      m += 1;
+      continue;
+    }
+    if (!afterDoubleDash && arg.startsWith("-")) continue;
+    out.push({ word: arg, at: DYNAMIC_PATH.test(arg) ? null : place(arg, target) });
+  }
+  return out;
+}
 
 /** Follows cd across a request and strips deletes that only clear worktrees before the destructive check. */
-function checkDeletes(tool: string, summary: string, workspace: string): { blocked: BlockedDelete | null; rest: string } {
-  const root = resolve(workspace);
+function checkDeletes(tool: string, summary: string, workspace?: string) {
+  const root = workspace ? resolve(workspace) : null;
   const real = (path: string | null) => {
     try {
       return path === null ? null : realpathSync.native(path);
@@ -248,14 +328,18 @@ function checkDeletes(tool: string, summary: string, workspace: string): { block
       return null;
     }
   };
-  const live = real(root);
+  const resolved = real(root);
+  const home = real(homedir());
+  // a missing folder, the home folder, or a drive root is not a project boundary
+  const live = resolved !== null && dirname(resolved) !== resolved && (home === null || relative(home, resolved) !== "") ? resolved : null;
   // a relative path under a folder we lost track of could be anywhere
-  const place = (path: string, dir: string | null) => (dir === null && !isRooted(path) ? null : resolve(dir ?? root, expandHome(path)));
+  const place = (path: string, dir: string | null) => (dir === null && !isRooted(path) ? null : resolve(dir ?? "", expandHome(path)));
   const bare = tool.replace(/^mcp__[^_]+__/, "").toLowerCase();
   const segments: { text: string; paths: { word: string; at: string | null }[] }[] = [];
   if (DELETE_TOOLS.has(bare)) {
     // an ACP title, not a command line; only a word that is plainly a path counts
-    segments.push({ text: summary, paths: argWords(summary).filter(looksLikePath).map((word) => ({ word, at: place(word, root) })) });
+    const found = argWords(summary).filter(looksLikePath).map((word) => ({ word, at: DYNAMIC_PATH.test(word) ? null : place(word, root) }));
+    segments.push({ text: summary, paths: found.length ? found : live === null ? [{ word: bare, at: null }] : [] });
   } else if (COMMAND_TOOLS.has(bare)) {
     let dir: string | null = root;
     const stack: (string | null)[] = [];
@@ -275,15 +359,17 @@ function checkDeletes(tool: string, summary: string, workspace: string): { block
       let i = 0;
       let branch = false;
       let away = false;
+      let piped = (parts[k - 1] ?? "") === "|";
       for (;;) {
         const name = programName((words[i] ?? "").replace(/^@/, ""));
         if (BRANCHES.has(name)) branch = true;
         else if (!RUNNERS.has(name) && !ELEVATORS.has(name) && !/^[A-Z_][A-Z0-9_]*=/.test(words[i] ?? "")) break;
+        if (name === "xargs") piped = true;
         i += 1;
-        // a runner's own switches and numbers: timeout 5, nice -n 10, env -C dir
+        // a runner's own switches and numbers: timeout 5, nice -n 10, env -C dir, xargs -I {}
         while (RUNNERS.has(name) && /^-|^\d+(?:\.\d+)?[smhd]?$/i.test(words[i] ?? "")) {
           if (/^(?:-C|--chdir)/.test(words[i])) away = true;
-          i += /^(?:-C|--chdir)$/.test(words[i]) ? 2 : 1;
+          i += /^(?:-C|--chdir)$/.test(words[i]) || (name === "xargs" && XARGS_ARG_SWITCH.test(words[i])) ? 2 : 1;
         }
       }
       const program = programName((words[i] ?? "").replace(/^@/, ""));
@@ -311,7 +397,17 @@ function checkDeletes(tool: string, summary: string, workspace: string): { block
         stack.length = 0;
       }
       if (dir === null) lose();
-      segments.push({ text, paths: DELETE_PROGRAMS.has(program) ? args.map((word) => ({ word, at: place(word, away ? null : dir) })) : [] });
+      const targetDir = away ? null : dir;
+      const paths = DELETE_PROGRAMS.has(program)
+        ? (piped || args.length === 0
+            ? [{ word: args[0] ?? program, at: null }]
+            : args.map((word) => ({ word, at: DYNAMIC_PATH.test(word) ? null : place(word, targetDir) })))
+        : program === "find"
+          ? findDeletePaths(tail, place, targetDir)
+          : program === "git"
+            ? gitCleanPaths(tail, place, targetDir)
+            : [];
+      segments.push({ text, paths });
       // past the end of an && chain the shell is wherever a skipped or failed move left it
       const after = parts[k + 1] ?? "\n";
       if (after !== "&&") {
@@ -398,9 +494,9 @@ export const UNCHECKED_DESKTOP_DENY_NOTE = {
 export const AWAY_DESKTOP_DENY_NOTE =
   "Wink: desktop control needs the user present. Skip this step and continue with the rest.";
 
-/** The deny for an Auto bot's destructive step or out-of-folder delete in a turn nobody started. */
-export const UNATTENDED_DENY_NOTE =
-  "Wink: nobody started this turn, so destructive commands and deletes outside the project folder are off. Skip this step and say so in your report. If the step only writes a file, write it with the file tool instead.";
+/** The deny for an Auto bot's out-of-folder delete or unreadable step in a run a webhook started. */
+export const WEBHOOK_DENY_NOTE =
+  "Wink: this run was started from outside Wink, so deletes outside the project folder, and steps Wink can't read in full, are off.";
 
 /** The deny for a helper's ask that only a person could approve, once its turn has ended. */
 export const BACKGROUND_DENY_NOTE =
@@ -436,7 +532,6 @@ export interface AutoVerdict {
    * the granted key (always-allow, and unattended-block over one). Auto
    * mode has no narrower identity than the mode itself, so it carries none. */
   rule?: string;
-  note?: string;
 }
 
 /** The verdict AND its provenance. The decision itself is unchanged from
@@ -450,9 +545,11 @@ export function autoVerdict(
   context?: {
     /** the turn was started by an outside event, with nobody at the keyboard */
     unattended?: boolean;
+    /** the unattended turn carries a webhook's outside text */
+    webhook?: boolean;
     /** the request controls the user's active desktop */
     scope?: "local-computer";
-    /** the folder the turn runs in; unattended deletes stay inside it */
+    /** the folder the turn runs in; webhook deletes stay inside it */
     workspace?: string;
     /** why a tool call reached the guard without its whole input */
     refused?: "too-large" | "unreadable";
@@ -477,20 +574,10 @@ export function autoVerdict(
     // nobody can answer a desktop card, so skip the step instead of stalling the turn
     return { approve: null, source: "away-desktop-deny" };
   }
-  if (context?.unattended && bot.autoApprove) {
+  if (context?.unattended && context.webhook && bot.autoApprove) {
     if (context.refused) return { approve: null, source: "unattended-deny", rule: context.refused };
-    // a file tool's summary carries the file's text, which runs nothing
-    const runs = !FILE_TOOLS.has(tool.replace(/^mcp__[^_]+__/, "").toLowerCase());
-    // no folder (an API engine, a cloud run): only the destructive rule applies
-    const { blocked, rest } = context.workspace ? checkDeletes(tool, summary, context.workspace) : { blocked: null, rest: summary };
-    const rule = (runs ? (rest === summary ? destructive : (matchDestructive(rest) ?? matchDestructive(tool))) : null) ?? blocked?.target;
-    if (rule) {
-      if (!blocked?.target) return { approve: null, source: "unattended-deny", rule };
-      const target = redactSecretsInText(blocked.target).slice(0, 240);
-      const reason = blocked.outside ? "outside the project folder" : "because Wink couldn't resolve this path against the project folder";
-      const note = `Wink: skipped the delete of "${target}" ${reason}. Run the remaining safe steps without it and leave that delete for a turn the user starts.`;
-      return { approve: null, source: "unattended-deny", rule, note };
-    }
+    const { blocked } = checkDeletes(tool, summary, context.workspace);
+    if (blocked) return { approve: null, source: "unattended-deny", rule: blocked.target };
   }
   if (context?.unattended && !bot.autoApprove) {
     // Auto mode covers a turn nobody started, but an Ask bot's grants wait
@@ -518,8 +605,8 @@ export function autoVerdict(
     if (sensitive) return { approve: null, source: "sensitive-guard", rule: sensitive };
     return { approve: `auto-approved ${tool}`, source: "auto-mode" };
   }
-  // In a turn a person started, Auto mode answers even a destructive-looking
-  // request instead of carding it. Ask mode keeps the guard.
+  // Auto mode answers every non-desktop permission request, destructive-looking
+  // ones included. Ask mode keeps the guard.
   if (bot.autoApprove) return { approve: `auto-approved ${tool}`, source: "auto-mode" };
   if (destructive) return { approve: null, source: "destructive-guard", rule: destructive };
   if (sensitive) return { approve: null, source: "sensitive-guard", rule: sensitive };
@@ -537,7 +624,6 @@ export function autoDecision(
     unattended?: boolean;
     /** the request controls the user's active desktop */
     scope?: "local-computer";
-    workspace?: string;
   },
 ): string | null {
   return autoVerdict(bot, tool, summary, context).approve;

@@ -797,3 +797,111 @@ test("a transient failure persisting 24 hours surfaces", async () => {
   await coordinator.check();
   assert.equal(getState().status, "error");
 });
+
+function backgroundFeed(h, version) {
+  h.updater.checkForUpdates = () => {
+    h.updater.emit("checking-for-update");
+    h.updater.emit("update-available", { version });
+    return Promise.resolve({ isUpdateAvailable: true, updateInfo: { version } });
+  };
+  h.updater.downloadUpdate = () => {
+    h.updater.emit("download-progress", { percent: 50 });
+    h.updater.emit("update-downloaded", { version });
+    return Promise.resolve(["update.exe"]);
+  };
+}
+
+test("background: a found release downloads quietly and surfaces only once ready", async () => {
+  const h = harness({ background: true });
+  backgroundFeed(h, "2.0.0");
+
+  await h.coordinator.check();
+  await h.coordinator.download(true);
+
+  const loud = h.states.filter((s) => (s.status === "available" || s.status === "downloading") && !s.background);
+  assert.deepEqual(loud, []);
+  assert.deepEqual(h.getState(), { status: "downloaded", version: "2.0.0", background: true, message: undefined, percent: 50 });
+});
+
+test("background: a newer release replaces the ready one without hiding it", async () => {
+  const h = harness({ background: true });
+  backgroundFeed(h, "2.0.0");
+  await h.coordinator.check();
+  await h.coordinator.download(true);
+  const before = h.states.length;
+
+  backgroundFeed(h, "2.0.1");
+  await h.coordinator.check();
+  await h.coordinator.download(true);
+
+  const after = h.states.slice(before).filter((s) => s.status !== "checking");
+  assert.ok(after.every((s) => s.status === "downloaded"), JSON.stringify(after));
+  assert.equal(h.getState().version, "2.0.1");
+  assert.equal(h.getState().background, true);
+});
+
+test("background: Restart after a background download still quits to install", async () => {
+  const quits = [];
+  const h = harness({ background: true, quitForInstall: () => quits.push("quit") });
+  backgroundFeed(h, "2.0.0");
+  await h.coordinator.check();
+  await h.coordinator.download(true);
+
+  await h.coordinator.install();
+
+  assert.deepEqual(quits, ["quit"]);
+  assert.equal(h.getState().status, "installing");
+});
+
+test("background: a click joins a background download and shows its progress", async () => {
+  const h = harness({ background: true });
+  backgroundFeed(h, "2.0.0");
+  const transfer = deferred();
+  h.updater.downloadUpdate = () => transfer.promise.then(() => {
+    h.updater.emit("download-progress", { percent: 80 });
+    h.updater.emit("update-downloaded", { version: "2.0.0" });
+    return ["update.exe"];
+  });
+  await h.coordinator.check();
+  await flush();
+  assert.equal(h.getState().status, "downloading");
+  assert.equal(h.getState().background, true);
+
+  const click = h.coordinator.download();
+  assert.equal(h.getState().background, false);
+  transfer.resolve();
+  await click;
+
+  assert.equal(h.getState().status, "downloaded");
+  assert.equal(h.getState().background, false);
+});
+
+test("background: a failed background download falls back to Download, never an error", async () => {
+  const failures = [];
+  const h = harness({ background: true, onFailure: () => failures.push("failed") });
+  backgroundFeed(h, "2.0.0");
+  h.updater.downloadUpdate = () => Promise.reject(new Error("sha512 checksum mismatch"));
+
+  await h.coordinator.check();
+  await h.coordinator.download(true);
+
+  assert.deepEqual(errorStates(h.states), []);
+  assert.deepEqual(failures, []);
+  assert.equal(h.getState().status, "available");
+  assert.equal(h.getState().version, "2.0.0");
+  assert.equal(h.getState().background, false);
+});
+
+test("background: an offline background download stays quiet and retries", async () => {
+  const retries = [];
+  const h = harness({ background: true, schedule: (_run, ms) => retries.push(ms) });
+  backgroundFeed(h, "2.0.0");
+  h.updater.downloadUpdate = () => Promise.reject(new Error("net::ERR_INTERNET_DISCONNECTED"));
+
+  await h.coordinator.check();
+  await h.coordinator.download(true);
+
+  assert.deepEqual(errorStates(h.states), []);
+  assert.equal(h.getState().status, "idle");
+  assert.deepEqual(retries, [60_000]);
+});

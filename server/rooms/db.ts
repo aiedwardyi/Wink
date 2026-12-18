@@ -35,6 +35,8 @@ export interface RoomPerson {
   /** The host's "Can make bots work" switch: off, their requests run read-only. */
   works: boolean;
   host?: true;
+  /** The version of their Settings photo, when they sent one. */
+  photo?: string;
 }
 
 /** A picture or file on a room entry; the bytes live in room-files. */
@@ -161,10 +163,13 @@ function open(): DatabaseSync {
   if (!columns.includes("ask_end")) db.exec("ALTER TABLE log ADD COLUMN ask_end TEXT");
   if (!columns.includes("ask_why")) db.exec("ALTER TABLE log ADD COLUMN ask_why TEXT");
   if (!columns.includes("request_ids")) db.exec("ALTER TABLE log ADD COLUMN request_ids TEXT");
+  const peopleColumns = db.prepare("PRAGMA table_info(people)").all().map((column) => String(column.name));
   // DEFAULT 1 keeps everyone already in a room at full power; every join inserts 0.
-  if (!(db.prepare("PRAGMA table_info(people)").all() as Array<{ name: string }>).some((column) => column.name === "works")) {
-    db.exec("ALTER TABLE people ADD COLUMN works INTEGER NOT NULL DEFAULT 1");
-  }
+  if (!peopleColumns.includes("works")) db.exec("ALTER TABLE people ADD COLUMN works INTEGER NOT NULL DEFAULT 1");
+  if (!peopleColumns.includes("portrait")) db.exec("ALTER TABLE people ADD COLUMN portrait TEXT");
+  if (!peopleColumns.includes("portrait_v")) db.exec("ALTER TABLE people ADD COLUMN portrait_v TEXT");
+  // The host's own Settings photo, for the rooms this PC hosts; `source` is the Settings path it was made from.
+  db.exec("CREATE TABLE IF NOT EXISTS host_portrait (id INTEGER PRIMARY KEY CHECK (id = 1), source TEXT NOT NULL, portrait TEXT NOT NULL, v TEXT NOT NULL)");
   return db;
 }
 
@@ -208,11 +213,37 @@ export function roomHostSeats(roomId: string): string[] {
 
 export function roomPeople(roomId: string, includeHostSeats = false): RoomPerson[] {
   const rows = db().prepare(`
-    SELECT p.id, p.name, p.joined_at, p.works, h.person_id AS host FROM people p
+    SELECT p.id, p.name, p.joined_at, p.works, p.portrait_v, h.person_id AS host FROM people p
     LEFT JOIN room_host_seats h ON h.room_id = p.room_id AND h.person_id = p.id
     WHERE p.room_id = ? AND (? OR h.person_id IS NULL) ORDER BY p.joined_at, p.rowid
-  `).all(roomId, Number(includeHostSeats)) as Array<{ id: string; name: string; joined_at: number; works: number; host: string | null }>;
-  return rows.map((row) => ({ id: row.id, name: row.name, joinedAt: row.joined_at, works: row.works === 1, ...(row.host ? { host: true as const } : {}) }));
+  `).all(roomId, Number(includeHostSeats)) as Array<{ id: string; name: string; joined_at: number; works: number; portrait_v: string | null; host: string | null }>;
+  return rows.map((row) => ({ id: row.id, name: row.name, joinedAt: row.joined_at, works: row.works === 1, ...(row.host ? { host: true as const } : {}), ...(row.portrait_v ? { photo: row.portrait_v } : {}) }));
+}
+
+/** A person's own Settings photo, already checked; null clears it. False when nothing changed. */
+export function setPersonPortrait(roomId: string, personId: string, portrait: string | null, version: string | null): boolean {
+  return db().prepare("UPDATE people SET portrait = ?, portrait_v = ? WHERE room_id = ? AND id = ? AND portrait_v IS NOT ?")
+    .run(portrait, version, roomId, personId, version).changes > 0;
+}
+
+export function personPortrait(roomId: string, personId: string): string | null {
+  const row = db().prepare("SELECT portrait FROM people WHERE room_id = ? AND id = ?").get(roomId, personId) as { portrait: string | null } | undefined;
+  return row?.portrait ?? null;
+}
+
+/** The host's photo, only while Settings still shows the picture it was made from. */
+export function hostPortrait(source: string | undefined): { portrait: string; v: string } | null {
+  if (!source) return null;
+  const row = db().prepare("SELECT source, portrait, v FROM host_portrait WHERE id = 1").get() as { source: string; portrait: string; v: string } | undefined;
+  return row && row.source === source ? { portrait: row.portrait, v: row.v } : null;
+}
+
+/** False when nothing changed. */
+export function setHostPortrait(source: string, portrait: string, version: string): boolean {
+  const row = db().prepare("SELECT source, v FROM host_portrait WHERE id = 1").get() as { source: string; v: string } | undefined;
+  if (row?.source === source && row.v === version) return false;
+  db().prepare("INSERT INTO host_portrait (id, source, portrait, v) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET source = excluded.source, portrait = excluded.portrait, v = excluded.v").run(source, portrait, version);
+  return true;
 }
 
 /** Host only: whether this person's requests may make the room's bots work. */

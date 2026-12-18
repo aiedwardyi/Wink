@@ -397,7 +397,7 @@ describe("Quick picker style", () => {
     await act(async () => triggerBtn().click());
     const head = quickCard()!.querySelector<HTMLElement>("[data-quick-score-head]")!;
     expect(head.textContent).toBe("Intelligence");
-    expect(head.title).toBe("Artificial Analysis Intelligence Index v5.0.2");
+    expect(head.title).toBe("Artificial Analysis Intelligence Index v5.1");
     expect(head.matches("button, [tabindex]")).toBe(true);
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -405,7 +405,7 @@ describe("Quick picker style", () => {
     await act(async () => { vi.advanceTimersByTime(300); });
     expect(quickCard()!.querySelector("[data-quick-score-tip]")).toBeNull();
     await act(async () => { vi.advanceTimersByTime(150); });
-    expect(quickCard()!.querySelector("[data-quick-score-tip]")?.textContent).toBe("Artificial Analysis Intelligence Index v5.0.2");
+    expect(quickCard()!.querySelector("[data-quick-score-tip]")?.textContent).toBe("Artificial Analysis Intelligence Index v5.1");
     await act(async () => { vi.advanceTimersByTime(2400); });
     expect(quickCard()!.querySelector("[data-quick-score-tip]")).toBeNull();
     vi.useRealTimers();

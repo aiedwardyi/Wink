@@ -1,9 +1,9 @@
 import "./ProfileFields.test-dom.ts";
-import { createElement } from "react";
+import { createElement, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { applyLocale } from "@/lib/i18n";
+import { applyLocale, translate } from "@/lib/i18n";
 import type { Message } from "@/state/store";
 
 import type { LinkedApproval } from "@/lib/activity-runs";
@@ -16,6 +16,8 @@ function step(name: string, summary: string | undefined, ok: boolean, durationMs
   if (verb) tool.verb = verb;
   return { id: `s-${name}`, role: "bot", kind: "activity", at: 1, tool };
 }
+
+const escaped = (text: string) => renderToStaticMarkup(createElement(Fragment, null, text));
 
 function render(skin: string, element: ReturnType<typeof createElement>) {
   applyLocale("en");
@@ -45,7 +47,7 @@ describe("ActivityStep in the Terminal skin", () => {
   it("falls back to the bare name and Failed", () => {
     const html = render("terminal", createElement(ActivityStep, { message: step("browser_click", undefined, false, 400) }));
     expect(html).toContain(">browser_click</span></summary>");
-    expect(html).toContain("Failed");
+    expect(html).toContain(escaped(translate("en", "term.step.failed")));
   });
 
   it("speaks the result line in Korean", () => {
@@ -219,9 +221,19 @@ describe("ActivityStep in the Terminal skin", () => {
     expect(html).not.toContain("font-semibold");
   });
 
+  it.each([
+    ["Skipped while you were away: git clean -fd", "skipped one step while you were away", "git clean -fd"],
+    ["Same call repeated 5× \u2014 Bash: npm test \u2014 it may be stuck", "keeps repeating the same step", "Bash: npm test"],
+    ["retrying \u2014 attempt 2/5 in 3s \u2014 rate_limited", "Trying again in 3 sec", "rate_limited"],
+  ])("keeps the calm line and the original detail for %s", (name, calm, detail) => {
+    const html = render("terminal", createElement(ActivityStep, { message: step(name, undefined, false, 0) }));
+    expect(html).toContain(calm);
+    expect(html).toContain(detail);
+  });
+
   it("renders a retry and a failed stuck notice as dim lines", () => {
     const retry = render("terminal", createElement(ActivityStep, { message: step("retrying \u2014 attempt 2/5 in 3s \u2014 reset", undefined, true, 0) }));
-    expect(retry).toContain("retrying \u2014 attempt 2/5 in 3s \u2014 reset");
+    expect(retry).toContain("This AI is busy. Trying again in 3 sec (2 of 5).");
     expect(retry).toContain('data-term-notice="ok"');
     expect(retry).not.toContain("term-step");
     const stuck = step("Same call repeated 5× \u2014 Bash: npm test \u2014 it may be stuck", undefined, false, 0);
@@ -267,7 +279,7 @@ describe("ActivityRun in the Terminal skin", () => {
     const host = document.createElement("div");
     host.innerHTML = render("terminal", createElement(ActivityRun, { messages: [message], children: null }));
     const button = host.querySelector("button")!;
-    const state = ok === false ? "Failed" : "Running";
+    const state = ok === false ? translate("en", "term.step.failed") : "Running";
     expect(button.getAttribute("aria-expanded")).toBe("false");
     expect(button.textContent).toContain(state);
     expect(button.querySelector('[aria-hidden="true"]')?.textContent).not.toBe(state);
@@ -279,7 +291,7 @@ describe("ActivityRun in the Terminal skin", () => {
     const html = render("terminal", createElement(ActivityRun, {
       messages: [step("Read", "a.ts", false, 300), pending], children: null,
     }));
-    expect(html).toContain("Failed");
+    expect(html).toContain(escaped(translate("en", "term.step.failed")));
     expect(html).toContain("Running");
   });
 

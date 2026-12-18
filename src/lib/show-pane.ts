@@ -72,6 +72,8 @@ let folders: string | null = null;
 // Activity is a session pick only. Older builds discard all saved tabs on an unknown name.
 const activityPicks = new Set<string>();
 let groupTab: { threadId: string; tab: "people" | "activity" } | null = null;
+let workerFocus: { threadId: string; workerId?: string; seq: number } | null = null;
+let workerFocusSeq = 0;
 const last = new Map<string, ShowItem>();
 const listeners = new Set<() => void>();
 const emit = () => { for (const listener of listeners) listener(); };
@@ -207,14 +209,34 @@ export function showGroupTab(threadId: string, tab: "people" | "activity") {
   if (groupTab?.threadId === threadId && groupTab.tab === tab) return;
   if (tab === "activity") activityPicks.add(threadId);
   else activityPicks.delete(threadId);
+  workerFocus = null;
   groupTab = { threadId, tab };
   emit();
 }
 
+/** Opens this group's side pane straight on the Members tab. */
+export function openGroupPeople(threadId: string) {
+  if (!paneOpen(threadId)) openWorkers(threadId);
+  showGroupTab(threadId, "people");
+}
+
 export const groupTabThread = () => groupTab?.threadId;
+export const groupTabKind = (threadId: string) => (groupTab?.threadId === threadId ? groupTab.tab : undefined);
 
 export function useGroupTab(threadId?: string) {
-  return useSyncExternalStore(subscribe, () => threadId && activityPicks.has(threadId) ? "activity" : groupTab?.threadId === threadId ? groupTab?.tab : undefined, () => undefined);
+  return useSyncExternalStore(
+    subscribe,
+    () => !threadId ? undefined
+      : activityPicks.has(threadId) ? "activity"
+      : groupTab?.threadId === threadId ? groupTab.tab
+      : working === threadId ? "people"
+      : undefined,
+    () => undefined,
+  );
+}
+
+export function useWorkerFocus(threadId?: string) {
+  return useSyncExternalStore(subscribe, () => (threadId && workerFocus?.threadId === threadId ? workerFocus : undefined), () => undefined);
 }
 
 /** False when this exact file was already on the Show tab, so nothing changed. */
@@ -307,12 +329,12 @@ export function showCheck(threadId: string) {
 
 export const checkThread = () => checking;
 
-type PaneAt = { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null; folders: string | null };
+type PaneAt = { showing: ShowItem | null; media: string | null; checking: string | null; mapping: string | null; working: string | null; timeline: string | null; tools: string | null; terminal: string | null; folders: string | null; groupTab: { threadId: string; tab: "people" | "activity" } | null };
 let parked: PaneAt | null = null;
 
 /** Shuts the pane but keeps the tab it was on, for unparkShow. */
 export function parkShow() {
-  const was = { showing, media, checking, mapping, working, timeline, tools, terminal, folders };
+  const was = { showing, media, checking, mapping, working, timeline, tools, terminal, folders, groupTab };
   closeShow();
   parked = was;
 }
@@ -322,7 +344,7 @@ export function unparkShow(threadId?: string): boolean {
   const was = parked;
   parked = null;
   if (!was || !threadId || ![was.showing?.threadId, was.media, was.checking, was.mapping, was.working, was.timeline, was.tools, was.terminal, was.folders].includes(threadId)) return false;
-  ({ showing, media, checking, mapping, working, timeline, tools, terminal, folders } = was);
+  ({ showing, media, checking, mapping, working, timeline, tools, terminal, folders, groupTab } = was);
   emit();
   return true;
 }
@@ -332,7 +354,7 @@ export type PaneHop = { threadId: string; at: PaneAt; terminalTab: boolean };
 /** Where this chat's pane stood before the terminal took it, for endPaneHop; null while it was shut. */
 export function paneHop(threadId: string): PaneHop | null {
   if (!paneOpen(threadId) && checking !== threadId) return null;
-  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal, folders }, terminalTab: paneTabs(threadId).includes("terminal") };
+  return { threadId, at: { showing, media, checking, mapping, working, timeline, tools, terminal, folders, groupTab }, terminalTab: paneTabs(threadId).includes("terminal") };
 }
 
 /** Puts the pane back where paneHop found it, without the Terminal tab the hop added; a tab closed meanwhile falls to another tab, else the tool list. */
@@ -362,6 +384,7 @@ export function closeShow() {
   terminal = null;
   folders = null;
   groupTab = null;
+  workerFocus = null;
   emit();
 }
 
@@ -488,11 +511,12 @@ export function useMapThread(): string | null {
   return useSyncExternalStore(subscribe, () => mapping, () => null);
 }
 
-function openWorkers(threadId: string, activity = false) {
+function openWorkers(threadId: string, activity = false, workerId?: string) {
   addTab(threadId, "workers");
   const lifted = !activity && clearGroupTab(threadId);
   if (activity) groupTab = { threadId, tab: "activity" };
-  if (working === threadId) { if (lifted) emit(); return; }
+  else workerFocus = { threadId, workerId, seq: ++workerFocusSeq };
+  if (working === threadId) { if (lifted || !activity) emit(); return; }
   working = threadId;
   leaveFile(threadId);
   checking = null;
@@ -505,9 +529,9 @@ function openWorkers(threadId: string, activity = false) {
   emit();
 }
 
-export function showWorkers(threadId: string) {
+export function showWorkers(threadId: string, workerId?: string) {
   pick(threadId, "workers");
-  openWorkers(threadId);
+  openWorkers(threadId, false, workerId);
 }
 
 /** The thread whose pane is on the Workers tab. */

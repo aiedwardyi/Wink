@@ -1,11 +1,12 @@
 import { classifyChatError } from "../../shared/chat-error";
 import { t, type Translate } from "./i18n";
+import { serverWords } from "./server-error-text";
 
 export function chatErrorText(line: string, bot: string, translate: Translate) {
   const error = classifyChatError(line);
   if (error.kind === "quiet") return null;
   if (error.kind === "keep") return { text: error.raw };
-  if (error.kind === "known") return { text: translate(error.key, error.vars), raw: error.raw };
+  if (error.kind === "known") return { text: translate(error.key, { engine: bot, ...error.vars }), raw: error.raw, card: error.card, driverKind: error.driverKind, link: error.link };
   return { text: translate("errors.unfinished", { bot }), raw: error.raw };
 }
 
@@ -21,7 +22,7 @@ export function fallbackError(cause: unknown, fallback: string): string {
 
 export function chatBannerError(cause: unknown): string | null {
   const line = cause instanceof Error ? cause.message : String(cause);
-  const error = classifyChatError(line);
+  const error = classifyChatError(serverWords(cause));
   if (error.kind === "quiet") return null;
   return error.kind === "known" ? t(error.key, error.vars) : line;
 }

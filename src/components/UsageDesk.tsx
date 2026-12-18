@@ -24,6 +24,7 @@ import { useStore } from "@/state/store";
 import { setUsageMode, useUsageMode } from "@/lib/usage-preferences";
 import { ordered, reorderable, useUsageDrag } from "@/lib/use-usage-drag";
 import { useUsageSwitch } from "@/lib/use-usage-switch";
+import { UsageUpdateAction } from "./AiUpdates";
 import { EngineSignIn } from "./EngineSetup";
 import { Fold } from "./Fold";
 import { ProviderBrandMark } from "./ProviderIcons";
@@ -432,6 +433,7 @@ function EngineSection({ engine, board, state, stacked, terminal, clock, label, 
         <span data-engine-name="" className="min-w-0 truncate">{label}</span>
         <ChevronDown size={14} strokeWidth={2} aria-hidden="true" className={cn("-ml-0.5 shrink-0 text-ink-secondary transition-transform group-hover:text-ink motion-reduce:transition-none", folded && "-rotate-90")} />
       </button>
+      <UsageUpdateAction kind={ENGINE_DRIVER[engine.engine] ?? engine.engine} />
       {folded ? main && <FoldSummary engine={engine} account={main} clock={clock} /> : arrows && <span className="ml-auto flex shrink-0">{arrows}</span>}
     </div>
   );

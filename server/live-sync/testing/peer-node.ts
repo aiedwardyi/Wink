@@ -17,6 +17,8 @@ import { createLiveSyncAuth, createLiveSyncPeerClient } from "../auth.ts";
 import { createLiveSyncFeed } from "../feed.ts";
 import type { LiveSyncDeltaFrame, LiveSyncHelloFrame, LiveSyncPreviewClearFrame } from "../protocol.ts";
 import { createLiveSyncReceiver, type LiveSyncReceiver } from "../receiver.ts";
+import { listDevices, writeDeviceRecord } from "../../device-sync.ts";
+import { createLiveSyncWire, isLiveSyncPath, type LiveSyncRuntimeEvent, type LiveSyncWire, type PeerPreviewBroadcast } from "../wire.ts";
 
 export interface PeerNodeInit {
   dataDir: string;
@@ -27,11 +29,14 @@ export interface PeerNodeInit {
   driveBaseUrl: string;
   writerId?: string;
   autoBroadcastCommits?: boolean;
+  /** Runs through the app's live sync wire instead of a bare feed and receiver. */
+  wired?: { deviceFolder: string };
 }
 
 export interface PeerNodeCallArgs {
   threadId?: string;
   peerDeviceId?: string;
+  peerWriterId?: string;
   peerPublicKey?: string;
   peerUrl?: string;
   text?: string;
@@ -54,6 +59,14 @@ export interface PeerNodeCallArgs {
   initialCursor?: string | null;
   retryMinMs?: number;
   autoBroadcastCommits?: boolean;
+  port?: number;
+  events?: LiveSyncRuntimeEvent[];
+  publishWriter?: boolean;
+}
+
+export interface RecordedPreview {
+  frame: PeerPreviewBroadcast;
+  receivedNs: string;
 }
 
 export interface RecordedDelta {
@@ -92,6 +105,8 @@ export interface PeerSnapshot {
   commitEvents: RecordedCommitEvent[];
   receiverState: string;
   receiverCursor: string | null;
+  previews: RecordedPreview[];
+  wirePeers: Array<{ deviceId: string; state: string }>;
 }
 
 const initSchema = z.object({
@@ -103,6 +118,7 @@ const initSchema = z.object({
   driveBaseUrl: z.string(),
   writerId: z.string().optional(),
   autoBroadcastCommits: z.boolean().optional(),
+  wired: z.object({ deviceFolder: z.string() }).optional(),
 });
 
 const init = initSchema.parse(workerData);
@@ -132,6 +148,9 @@ const clears: LiveSyncPreviewClearFrame[] = [];
 const hellos: LiveSyncHelloFrame[] = [];
 const rejections: Array<{ reason: string; status: number }> = [];
 const commitEvents: RecordedCommitEvent[] = [];
+const previews: RecordedPreview[] = [];
+const peerPorts = new Map<string, number>();
+let wire: LiveSyncWire | null = null;
 
 const sync = createThreadSyncV2Store({
   store,
@@ -147,7 +166,8 @@ const sync = createThreadSyncV2Store({
   maintenance: () => {},
   bootReads: testBootReads(init.dataDir),
   onLocalCommit: (commit) => {
-    if (autoBroadcastCommits) feed.publishCommit(commit);
+    if (wire) wire.localCommit(commit);
+    else if (autoBroadcastCommits) feed.publishCommit(commit);
   },
 })!;
 
@@ -205,7 +225,33 @@ const mirror = createDriveMirror({
   client: driveClient,
 });
 
+if (init.wired) {
+  const deviceFolder = init.wired.deviceFolder;
+  wire = createLiveSyncWire({
+    dataDir: init.dataDir,
+    deviceId: () => init.deviceId,
+    ownerSub: () => ownerSub,
+    workspaceId: () => workspaceId,
+    devices: () => listDevices(deviceFolder, init.deviceId, Date.now()),
+    sync: () => sync,
+    isThreadEligible: (threadId) => Boolean(store.taskByThread(bot.id, threadId)),
+    preview: (frame) => previews.push({ frame, receivedNs: process.hrtime.bigint().toString() }),
+    pull: (threadId) => void sync.pull(threadId),
+    peerUrls: (device) => (peerPorts.has(device.deviceId) ? [`http://127.0.0.1:${peerPorts.get(device.deviceId)}`] : []),
+    receiverOptions: { allowInsecureHttp: true, retryMinMs: 50, retryMaxMs: 200, staleMs: 0 },
+    feedOptions: { heartbeatMs: 0 },
+  });
+}
+
 const server: Server = createServer((req, res) => {
+  if (wire) {
+    if (isLiveSyncPath(req.url)) void wire.handle(req, res);
+    else {
+      res.writeHead(404);
+      res.end();
+    }
+    return;
+  }
   void feed.handle(req, res).then((handled) => {
     if (!handled && !res.headersSent) {
       res.writeHead(404);
@@ -266,6 +312,8 @@ function snapshot(threadId: string): PeerSnapshot {
     commitEvents: [...commitEvents],
     receiverState: receiver?.state() ?? "none",
     receiverCursor: receiver?.cursor() ?? null,
+    previews: [...previews],
+    wirePeers: wire?.peers() ?? [],
   };
 }
 
@@ -285,6 +333,38 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "allowPeer":
         allowedPeers.set(args.peerDeviceId!, args.peerPublicKey!);
         break;
+      case "publishRecord": {
+        const older = args.publishWriter === false;
+        writeDeviceRecord(init.wired!.deviceFolder, {
+          deviceId: init.deviceId,
+          name: init.deviceId,
+          host: `${init.deviceId}.test-net.ts.net`,
+          chatSync: 2,
+          syncWriter: older ? undefined : sync.writerId,
+          syncKey: older ? undefined : publicKey,
+        }, Date.now());
+        break;
+      }
+      case "setPeerPort":
+        peerPorts.set(args.peerDeviceId!, args.port!);
+        break;
+      case "recheck":
+        wire!.recheck();
+        break;
+      case "runtime": {
+        // As the app's runtime handler does: events go to live sync, and a finished answer is saved right after its event.
+        const sentNs: string[] = [];
+        for (const event of args.events ?? []) {
+          sentNs.push(process.hrtime.bigint().toString());
+          wire!.runtime(event);
+          if (event.type === "item.completed" && args.text !== undefined) {
+            store.appendMessage(threadId, { role: "bot", kind: "text", text: args.text, at: args.at ?? Date.now() });
+          }
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+        value = { sentNs };
+        break;
+      }
       case "revokePeer":
         allowedPeers.delete(args.peerDeviceId!);
         value = feed.recheckEligibility();
@@ -307,6 +387,7 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
           url: args.peerUrl!,
           allowInsecureHttp: true,
           peerClient,
+          hostWriterId: () => args.peerWriterId ?? null,
           sink: sync,
           initialCursor: args.initialCursor ?? null,
           staleMs: 0,
@@ -338,6 +419,11 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         value = { message, sentNs };
         break;
       }
+      case "deleteTask":
+        // A bot keeps one task, so the shared chat goes only once another is there.
+        store.createTask(bot.id, "Other", false);
+        value = { deleted: store.deleteTask(bot.id, threadId) !== null };
+        break;
       case "patch": {
         const sentNs = process.hrtime.bigint().toString();
         const patch: Partial<Message> = {};
@@ -410,8 +496,10 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
         hellos.length = 0;
         rejections.length = 0;
         commitEvents.length = 0;
+        previews.length = 0;
         break;
       case "close":
+        await wire?.close();
         await receiver?.stop();
         feed.close();
         await new Promise<void>((resolve) => server.close(() => resolve()));

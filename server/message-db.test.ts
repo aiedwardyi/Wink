@@ -2,7 +2,7 @@
 // import, deletion, and the LIKE search used by /api/search.
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SQLOutputValue, StatementSync } from "node:sqlite";
+import { DatabaseSync, type SQLOutputValue, type StatementSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
@@ -555,5 +555,76 @@ describe("message-db", () => {
     expect(path.at(-1)?.text).toBe("edited");
     // both branches survive in the tree
     expect(reloaded.messagesFor(bot.threadId).filter((m) => m.parentId === first.parentId)).toHaveLength(2);
+  });
+
+  it("opens a chat database without the five read-speedup indexes when the file cannot grow, then builds them once space returns", () => {
+    const optionalIndexes = [
+      "messages_note",
+      "messages_note_at",
+      "messages_quick_ask",
+      "messages_quick_answer",
+      "messages_wake_reply",
+    ];
+    insertMessage("t-full", msg("m1", "saved before upgrade"));
+    insertMessage("t-full", msg("m2", "a saved note", { role: "bot", kind: "note" }));
+    setActiveLeaf("t-full", "m2");
+    closeMessageDb();
+
+    // Drop the five indexes and VACUUM so zero free pages remain for index creation to reuse.
+    const raw = new DatabaseSync(join(DATA_DIR, "messages.db"));
+    let pages: number;
+    try {
+      for (const name of optionalIndexes) raw.exec(`DROP INDEX IF EXISTS ${name}`);
+      raw.exec("VACUUM");
+      pages = Number(raw.prepare("PRAGMA page_count").get()?.page_count);
+    } finally {
+      raw.close();
+    }
+
+    const indexNames = (db: DatabaseSync) =>
+      db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index'").all().map((row) => String(row.name));
+
+    const capped = new WeakSet<DatabaseSync>();
+    const openedHandles: DatabaseSync[] = [];
+    const origExec = DatabaseSync.prototype.exec;
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(DatabaseSync.prototype, "exec").mockImplementation(function (this: DatabaseSync, sql: string) {
+      if (!capped.has(this)) {
+        capped.add(this);
+        openedHandles.push(this);
+        origExec.call(this, `PRAGMA max_page_count = ${pages}`);
+      }
+      return origExec.call(this, sql);
+    });
+
+    try {
+      const thread = readThread("t-full", legacy("t-full"));
+      expect(thread.messages.map((m) => m.text)).toEqual(["saved before upgrade", "a saved note"]);
+      expect(thread.activeLeafId).toBe("m2");
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0]?.map(String).join(" ")).toContain("database or disk is full");
+      const present = indexNames(messageDatabase());
+      for (const name of optionalIndexes) expect(present).not.toContain(name);
+      expect(warn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+      closeMessageDb();
+      for (const db of openedHandles) {
+        try {
+          db.close();
+        } catch {}
+      }
+    }
+
+    const warnAfter = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const reread = readThread("t-full", legacy("t-full"));
+      expect(reread.messages.map((m) => m.text)).toEqual(["saved before upgrade", "a saved note"]);
+      const rebuilt = indexNames(messageDatabase());
+      for (const name of optionalIndexes) expect(rebuilt).toContain(name);
+      expect(warnAfter).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

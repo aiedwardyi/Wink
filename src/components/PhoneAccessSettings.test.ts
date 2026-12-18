@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
+import { ServerError } from "@/lib/server-error-text";
 import type { api } from "@/state/store";
 import { PhoneAccessSettings, resetRelay, warmRelay, type RelayStatus } from "./PhoneAccessSettings";
 
@@ -186,7 +187,7 @@ describe("PhoneAccessSettings", () => {
     ["en", "relay-full", "The fast phone link is full this week. Use Tailscale for now."],
     ["en", "relay-unavailable", "Not available on this PC yet. Use Tailscale below."],
     ["en", "enroll-failed", "Not available on this PC yet. Use Tailscale below."],
-    ["ko", "relay-full", "빠른 휴대폰 연결이 이번 주에는 꽉 찼습니다. 지금은 Tailscale을 사용하세요."],
+    ["ko", "relay-full", "빠른 휴대폰 연결이 이번 주에는 꽉 찼어요. 지금은 Tailscale을 사용하세요."],
   ])("a join refused in %s with %s goes to the other ways with one line", async (locale, refusal, line) => {
     localStorage.setItem("omb-locale", locale);
     const onNoRelay = vi.fn();
@@ -194,7 +195,7 @@ describe("PhoneAccessSettings", () => {
       "GET /api/phone-relay/status": joinable,
       "GET /api/google-account": () => ({ state: "signed-in", email: "fixture@example.invalid" }),
       "POST /api/phone-relay/google-enroll": () => {
-        throw new Error(refusal);
+        throw new ServerError(refusal);
       },
     });
     const { host, root } = await renderView({ onNoRelay });
@@ -252,7 +253,7 @@ describe("PhoneAccessSettings", () => {
       "GET /api/phone-relay/status": () => status({ available: true, base: "wink.test", state: "off", host: null, lastError: "relay client failed" }),
       "GET /api/phone/devices": () => ({ phones: [] }),
       "POST /api/phone-relay/setup": () => {
-        throw new Error(answer);
+        throw new ServerError(answer);
       },
     });
     const { host, root } = await renderView();
@@ -269,6 +270,24 @@ describe("PhoneAccessSettings", () => {
     await act(async () => root.unmount());
   });
 
+  it("keeps the service's own words under Details when a setup code is refused for another reason", async () => {
+    serve({
+      "GET /api/phone-relay/status": () => status({ available: true, base: "wink.test", state: "off", host: null, lastError: "relay client failed" }),
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "POST /api/phone-relay/setup": () => {
+        throw new ServerError("the setup code names an invalid relay address");
+      },
+    });
+    const { host, root } = await renderView();
+    await act(async () => type(host.querySelector<HTMLInputElement>('input[aria-label="Setup Code"]')!, "wks1:wink.test:wki1.invite.sig"));
+    await act(async () => click(button(host, "Set Up")));
+    const alert = host.querySelector('[role="alert"]')!;
+    expect(alert.querySelector("p")?.textContent).toBe("Phone access didn't finish setting up. Try again, or get a new setup code.");
+    expect(alert.querySelector("details > div")?.textContent).toBe("the setup code names an invalid relay address");
+    expect(alert.textContent).not.toContain("Wink couldn't finish that.");
+    await act(async () => root.unmount());
+  });
+
   it("clears a refusal as soon as the code is edited, in either setup box", async () => {
     for (const [relay, route] of [
       [status({ available: true, state: "off", host: null, lastError: "relay client failed" }), "POST /api/phone-relay/setup"],
@@ -278,7 +297,7 @@ describe("PhoneAccessSettings", () => {
         "GET /api/phone-relay/status": () => relay,
         "GET /api/phone/devices": () => ({ phones: [] }),
         [route]: () => {
-          throw new Error("the setup code names an invalid relay address");
+          throw new ServerError("the setup code names an invalid relay address");
         },
       });
       const { root } = await renderView();
@@ -310,7 +329,7 @@ describe("PhoneAccessSettings", () => {
 
   it("asks for a setup code again after a refused one, by the same name", async () => {
     const enroll = vi.fn(() => {
-      throw new Error("invite-used");
+      throw new ServerError("invite-used");
     });
     serve({
       "GET /api/phone-relay/status": () => status({ state: "enrolling", host: null }),
@@ -366,8 +385,11 @@ describe("PhoneAccessSettings", () => {
     });
     const { host, root } = await renderView();
     expect(host.querySelector("[data-phone-access-state]")).toBeNull();
-    expect(host.querySelector("[data-phone-access-error]")?.textContent).toBe(
-      "Certificate renewal failed, will retry: certificate request failed: CA did not answer in time",
+    expect(host.querySelector("[data-phone-access-error] > p")?.textContent).toBe(
+      "Phone access security renewal didn't go through. Wink will try again on its own.",
+    );
+    expect(host.querySelector("[data-phone-access-error] details")?.textContent).toContain(
+      "certificate request failed: CA did not answer in time",
     );
     await act(async () => root.unmount());
   });
@@ -389,7 +411,7 @@ describe("PhoneAccessSettings", () => {
       "GET /api/phone/devices": () => ({ phones: [] }),
     });
     const warned = await renderView();
-    expect(warned.host.querySelector('[role="alert"]')?.textContent).toMatch(/^Certificate warning: /);
+    expect(warned.host.querySelector('[role="alert"]')?.textContent).toMatch(/^Security check: /);
     await act(async () => warned.root.unmount());
   });
 
@@ -842,7 +864,7 @@ describe("This PC", () => {
         "GET /api/phone-relay/status": joinable,
         "GET /api/google-account": () => (signed ? { state: "signed-in", email: EMAIL } : { state: "signed-out" }),
         "POST /api/phone-relay/google-enroll": () => {
-          throw new Error("relay-full");
+          throw new ServerError("relay-full");
         },
       });
       const { host, root } = await renderView({ onNoRelay });
@@ -1071,7 +1093,7 @@ describe("This PC", () => {
 
   it.each([
     ["certifying", "Getting a security certificate..."],
-    ["cert-error", "Certificate problem. Wink keeps retrying."],
+    ["cert-error", "Phone access hit a security hiccup. Wink keeps trying, so there's nothing to do yet."],
   ] as const)("hides the QR and link while %s", async (state, line) => {
     serve({ "GET /api/phone-relay/status": () => status({ state }), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [] }) });
     const { host, root } = await renderView();

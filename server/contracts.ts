@@ -132,7 +132,11 @@ export type RuntimeEvent = RuntimeEventBase &
         writes?: string[];
       }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
-    | { type: "item.completed"; itemType: "tool"; ok: boolean; summary?: string; durationMs?: number; detail?: ToolDetail; writes?: string[] }
+    | {
+        type: "item.completed"; itemType: "tool"; ok: boolean; summary?: string; durationMs?: number; detail?: ToolDetail; writes?: string[]; errorCode?: string;
+        /** a test, build, lint or typecheck run and its exit code, from engines that report one (drivers/shell-exit.ts): its short scrubbed name, a key for the whole command */
+        shell?: { command: string; key: string; exitCode: number };
+      }
     | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer" }
     | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string }
     | {
@@ -152,6 +156,8 @@ export type RuntimeEvent = RuntimeEventBase &
         background?: boolean;
         /** asked by an Auto turn nobody started, or by work such a turn left running */
         unattended?: boolean;
+        /** asked by a webhook run or by background work it left running */
+        webhook?: boolean;
       }
     | {
         type: "request.resolved";
@@ -178,7 +184,8 @@ export type RuntimeEvent = RuntimeEventBase &
     // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude and Codex only).
     // `planSpent` marks a plan the provider itself reports as used up (Grok, Gemini and Muse only).
     // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; planSpent?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
+    // `keyModelUnavailable` marks a model Google answered free-tier limit: 0 for on a Gemini API key.
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; planSpent?: boolean; keyModelUnavailable?: string; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
   );
 
 /** One subscription usage window (a 5-hour session, a week) as the provider
@@ -243,6 +250,8 @@ export interface SendTurnInput {
   /** A person is present for this turn. Only then does background work it
    * starts keep Auto approvals for desktop control after it settles. */
   attended?: boolean;
+  /** The turn carries a webhook's outside text, so background work it starts does too. */
+  webhook?: boolean;
   /** Per-bot integrations the driver may hand to the agent as tools. */
   integrations?: {
     /** A local stdio bridge owns the remote Composio transport. Keeping the
@@ -414,6 +423,8 @@ export interface ProviderAdapter {
   /** True while the thread's live session still runs background work (a
    * backgrounded subagent or command) that would die with it. Absent = false. */
   hasBackgroundWork?(threadId: ThreadId): boolean;
+  /** True while a background task started by a webhook turn is still live on this thread. */
+  hasWebhookBackgroundWork?(threadId: ThreadId): boolean;
   /** Ends the thread's native session and resolves once it has exited. Only team room asks call it. */
   endSession?(threadId: ThreadId): Promise<void>;
   stopAll(): Promise<void>;
@@ -485,6 +496,7 @@ export interface ModelCatalog extends ModelDestinations {
 export interface DriverCreateInput<Config> {
   account?: import("./account-policy.ts").AccountContext;
   deferAccountAuth?: boolean;
+  deferCatalog?: Promise<void>;
   instanceId: InstanceId;
   /** registry.incarnation(instanceId) for this instance; Captured.incarnation must equal it. Absent outside the registry (tests): the driver mints its own. */
   incarnation?: string;

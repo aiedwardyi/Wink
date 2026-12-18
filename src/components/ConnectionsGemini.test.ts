@@ -65,7 +65,7 @@ it("the four login modes still read differently from one another", async () => {
   expect(rows.size).toBeGreaterThan(1);
 });
 
-it("keeps the busy result when a check started before the update finishes late", async () => {
+it("keeps the failed result when a check started before the update finishes late", async () => {
   vi.stubGlobal("ogb", { platform: "win32" });
   const offer = { installed: "1.5.1", latest: "1.5.10", status: "available" };
   request.mockResolvedValueOnce({ update: offer });
@@ -73,11 +73,11 @@ it("keeps the busy result when a check started before the update finishes late",
   let finish!: () => void;
   request.mockReturnValueOnce(new Promise(resolve => { finish = () => resolve({ update: offer }); }));
   await connections({ ...MODES.plan, version: "1.5.2" }, undefined);
-  request.mockResolvedValueOnce({ update: { ...offer, status: "busy" } });
+  request.mockResolvedValueOnce({ update: { ...offer, status: "failed" } });
   await act(async () => host.querySelector<HTMLButtonElement>("[data-engine-head] button[aria-label^='Update ']")!.click());
-  expect(host.textContent).toContain("In use");
+  expect(host.textContent).toContain("The update didn't finish.");
   await act(async () => finish());
-  expect(host.textContent).toContain("In use");
+  expect(host.textContent).toContain("The update didn't finish.");
 });
 
 it("keeps a verified label only for an exact version match", async () => {
@@ -104,10 +104,11 @@ it("offers a desktop update only for a newer CLI and replaces it with the verifi
   await connections({ ...MODES.plan, version: "1.5.1" }, undefined);
   expect(button()?.closest("[data-engine-head]")).toBeTruthy();
   refreshInstances.mockClear();
-  request.mockResolvedValueOnce({ update: { ...offer, status: "busy" } });
+  request.mockResolvedValueOnce({ update: { ...offer, status: "failed" } });
   await act(async () => button()!.click());
-  expect(host.textContent).toContain("In use");
-  expect(refreshInstances).not.toHaveBeenCalled();
+  expect(host.textContent).toContain("The update didn't finish.");
+  expect(host.textContent).not.toContain("In use");
+  refreshInstances.mockClear();
   request.mockResolvedValueOnce({ update: { ...offer, status: "updated", installed: offer.latest } });
   await act(async () => button()!.click());
   expect(request).toHaveBeenLastCalledWith(path, { method: "POST" });

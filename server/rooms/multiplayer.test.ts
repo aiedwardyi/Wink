@@ -27,6 +27,8 @@ import { peopleOnlyRoom } from "./people-only.ts";
 import { captureHostBotPicture, hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { evalSlice } from "../testing/source-slice.ts";
+import { activePeerTurn, resolveForumTurnAccess, sharedTurn } from "./guards.ts";
 import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
 import type { RuntimeEvent } from "../contracts.ts";
 import { createWebReader, webReadRoute } from "../web-read.ts";
@@ -395,6 +397,7 @@ describe("a teammate's line in a shared bot group", () => {
     const run = load("runGroupMemberTurn", {
       store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, moveAsk, botHasActiveTurn: (id: string) => id === busy,
       threadHasLiveTurn: () => false, laneKey: (id: string) => id, roomLanes: { claim: (id: string) => id !== busy, releaser: () => vi.fn() }, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
+      newId: () => "rl-1", roomLimits: { holdingId: () => false, finish: vi.fn() },
       runClaimedGroupMemberTurn: claimed, drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), paneWake: { settled() {} }, summaryBuild: { onSettled() {} }, continueQueuedDrainIfIdle: () => {}, drainQueuedSends: vi.fn(),
       queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: vi.fn(), publicGroupState: (value: HostedGroup) => value }),
     });
@@ -482,6 +485,7 @@ describe("a teammate's line in a shared bot group", () => {
     const run = load("runGroupMemberTurn", {
       store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, moveAsk, botHasActiveTurn,
       threadHasLiveTurn: () => false, laneKey: (id: string) => id, roomLanes: { claim: (id: string) => id !== busy, releaser: () => vi.fn() }, takeStartingHold: () => () => {}, turnStartClaims: new Map(),
+      newId: () => "rl-1", roomLimits: { holdingId: () => false, finish: vi.fn() },
       runClaimedGroupMemberTurn: claimed, drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(), commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(), continueQueuedDrainIfIdle, drainQueuedSends: () => drain(), paneWake: { settled() {} }, summaryBuild: { onSettled() {} },
       queueBusyRoomMember: load("queueBusyRoomMember", { queueRoomParticipation, store, broadcast: vi.fn(), publicGroupState: (value: HostedGroup) => value }),
     });
@@ -511,6 +515,7 @@ describe("a teammate's line in a shared bot group", () => {
       peerTurnSource: new Map(), settlePeerUserReplies: noop, settledGroupSpeakers: new Map(), settleMail: () => false, turnRegistry: { settle: noop },
       importGate: { settled: noop }, usageBoard: { turnSettled: noop }, commsBus: {}, approvalBus: {}, drainDelegations: noop, runDelegatedTurn: noop,
       drainWaitingOn: noop, providerReload: { settled: noop }, workerTurns: { settled: noop }, paneOwners: { settled: noop }, heldSpawns: { settled: noop }, paneWake: { settled: noop }, routines: null,
+      roomLimits: { holdingSlot: () => false },
       followPendingSyncImports: noop, syncMemory: noop, publishSettledTurn: noop,
     };
     for (const statement of index.statements) {
@@ -760,7 +765,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
     store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "@Wink finish", from: { botId: relay.id, name: "Relay", color: "teal" } });
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
     const args = runner.getText(index).split("publishTurnAnswer(store, group as HostedGroup, threadId, bot, messagesAtStart, authority, turnRootId, ")[1]!.split(");")[0]!;
-    const publish = new Function("chainAsk", "chainAnswer", "askAnswer", "works", "guestReadOnly", "turnRootId", `return [${args}];`);
+    const publish = new Function("chainAsk", "chainAnswer", "askAnswer", "works", "guestReadOnly", "turnRootId", "fail", `return [${args}];`);
     const [follows, limited] = publish(lead.id, previous, askAnswer, true, true, lead.entryId);
     publishTurnAnswer(store, group, group.threadId, relay, since, undefined, lead.entryId, follows, limited);
     const middle = botEntries().at(-1)!;
@@ -807,7 +812,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const runner = index.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "runClaimedGroupMemberTurn")!;
     const dispatch = runner.getText(index).split("dispatchAdapterTurn(threadId, () => {")[1]!;
     const guard = dispatch.slice(0, dispatch.indexOf("const live ="));
-    const deps = { requestId: lead.id, chainAnswer: undefined, works, askById, askAnswer, hopWorks, authority: undefined, member: undefined, currentTurnEpoch: () => 0, turnKey: "", epoch: 0, operationCancelled: undefined, armRoomTurn: () => {} };
+    const deps = { requestId: lead.id, chainAnswer: undefined, works, askById, askAnswer, hopWorks, authority: undefined, member: undefined, roomLimit: undefined, currentTurnEpoch: () => 0, turnKey: "", epoch: 0, operationCancelled: undefined, armRoomTurn: () => {} };
     const allowed = new Function(...Object.keys(deps), js(`const isCancelled = ${runnerConst("isCancelled")};\n` + guard.replace(/return Promise.reject.*;/, "return false;") + "return true;"));
     expect(allowed(...Object.values(deps))).toBe(true);
     setPersonWorks(group.hosted.roomId, sora.id, false);
@@ -825,6 +830,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const run = load("runGroupMemberTurn", {
       store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, botHasActiveTurn: () => false,
       threadHasLiveTurn: () => false, roomLanes: { claim: () => true, releaser: () => () => {} }, laneKey: (id: string) => id,
+      newId: () => "rl-1", roomLimits: { holdingId: () => false, finish: vi.fn() },
       runClaimedGroupMemberTurn: claimed, takeStartingHold: () => () => {},
       summaryBuild: { onSettled: vi.fn() }, drainQueuedSends: vi.fn(), paneWake: { settled: vi.fn() },
       drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(),
@@ -989,18 +995,37 @@ describe("a teammate's request under the host's setting for the bot", () => {
   it("marks Board posts from a joined room's task as room posts, and clears no read-only mark it never set", () => {
     let roomTurn = "";
     let readOnlyRoomTurn = "";
+    let forumTurnAccess = "";
     let wiring = "";
     const walk = (node: ts.Node) => {
       if (ts.isPropertyAssignment(node) && node.name.getText(index) === "roomTurn") roomTurn = node.initializer.getText(index);
       if (ts.isFunctionDeclaration(node) && node.name?.text === "readOnlyRoomTurn") readOnlyRoomTurn = node.getText(index);
+      if (ts.isVariableDeclaration(node) && node.name.getText(index) === "forumTurnAccess") forumTurnAccess = `const forumTurnAccess = ${node.initializer!.getText(index)};`;
       if (ts.isPropertyAssignment(node) && node.name.getText(index) === "startTurn" && node.initializer.getText(index).includes("transcriptText: typed")) wiring = node.initializer.getText(index);
       ts.forEachChild(node, walk);
     };
     walk(index);
     expect(wiring).toContain("joinedRoomThreads.add(threadId)");
     const joinedRoomThreads = new Set(["joined-task"]);
-    const turn = new Function("store", "readOnlyTurnThreads", "readOnlyAskTurn", "joinedRoomThreads", `${js(readOnlyRoomTurn)}; return ${js(roomTurn)};`)(
-      { groupByThread: () => undefined }, new Set(["read-only-task"]), () => false, joinedRoomThreads,
+    const turn = evalSlice<(input: { botId: string; threadId: string }) => string | null>(
+      {
+        store: { groupByThread: () => undefined, botByThread: () => undefined },
+        readOnlyTurnThreads: new Set(["read-only-task"]),
+        readOnlyAskTurn: () => false,
+        teammateAskTurn: () => false,
+        guestRoomTurn: () => false,
+        joinedRoomThreads,
+        turnRegistry: { current: () => undefined, pending: () => undefined },
+        interruptedTurnIds: new Set(),
+        turnDispatchedAt: new Map(),
+        turnInterruptedAt: new Map(),
+        turnStartClaims: new Map(),
+        activePeerTurn,
+        resolveForumTurnAccess,
+        sharedTurn,
+      },
+      `${js(readOnlyRoomTurn)}; ${js(forumTurnAccess)}; return ${js(roomTurn)};`,
+      "board roomTurn deps in server/rooms/multiplayer.test.ts",
     );
     expect(turn({ botId: "b", threadId: "joined-task" })).toBe("room");
     expect(turn({ botId: "b", threadId: "read-only-task" })).toBe("read-only");
@@ -1186,7 +1211,7 @@ describe("the answer", () => {
       ts.forEachChild(node, visit);
     };
     visit(run);
-    expect(publish!.arguments.slice(7).map((arg) => arg.getText(index))).toEqual(['chainAnswer ?? (typeof chainAsk === "string" ? askAnswer(chainAsk) : turnRootId)', "!works"]);
+    expect(publish!.arguments.slice(7).map((arg) => arg.getText(index))).toEqual(['chainAnswer ?? (typeof chainAsk === "string" ? askAnswer(chainAsk) : turnRootId)', "!works", "fail"]);
   });
 
   it("keeps an ask's own end line out of the answer that follows it", async () => {

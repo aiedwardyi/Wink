@@ -456,6 +456,48 @@ test("a recovered BLOCKED worker launches with its question", async (t) => {
   assert.equal(JSON.parse(fs.readFileSync(f.file, "utf8")).find((run) => run.id === pane.sessionId).blocked, "FIX-B which key?");
 });
 
+for (const cancel of [false, true]) {
+  test(`a recovery asked for while its AI updates waits for the update, then resumes (cancelled: ${cancel})`, async (t) => {
+    const row = record("codex");
+    const f = fixture(t, [row]);
+    const owner = { id: 1, isDestroyed: () => false, send() {} };
+    const children = [];
+    const inputs = [];
+    let finish;
+    const update = new Promise((resolve) => { finish = resolve; });
+    const host = createTerminalHost({ authorize() {}, owner: () => owner, resolveCwd: async () => ROOT,
+      paneRuns: f.runs, platform: "linux", env: { SHELL: "/bin/sh" }, freeMemory: () => 8 * 1024 ** 3, setPriority() {},
+      mailbox: async () => ({ url: "http://127.0.0.1:9", token: "fresh" }),
+      workerLaunch: filed(async (input) => {
+        inputs.push(input);
+        if (!input.wait) return { kind: "updating" };
+        await update;
+        return { kind: "managed", executable: "codex", args: ["resume", row.session.nativeId, NUDGE], environment: {}, account: { id: "codex", generation: 0 },
+          session: { engine: "codex", nativeId: row.session.nativeId, launchGeneration: randomUUID(), template: row.session.template } };
+      }),
+      loadPty: () => ({ spawn() {
+        const child = { onData() {}, onExit() {}, write() {}, resize() {}, kill() {} };
+        children.push(child);
+        return child;
+      } }),
+    });
+    t.after(() => host.dispose());
+    const opening = host.openForBot(row.botId, { label: row.label, cwd: ROOT, command: "codex" }, row);
+    while (inputs.length < 2) await Promise.race([opening, new Promise((resolve) => setImmediate(resolve))]);
+    assert.deepEqual(inputs.map((input) => [input.resume.nativeId, input.wait]), [[row.session.nativeId, undefined], [row.session.nativeId, true]]);
+    if (cancel) host.dispose();
+    finish();
+    if (cancel) {
+      await assert.rejects(opening, /shutting down/);
+      assert.equal(children.length, 0);
+      assert.equal(f.runs.claim(row.id), true);
+    } else {
+      assert.ok((await opening).sessionId);
+      assert.equal(children.length, 1);
+    }
+  });
+}
+
 function gatedRecovery(t, count, freeMemory) {
   const rows = Array.from({ length: count }, (_, index) => record("claude", { label: `W${index + 1}` }));
   const f = fixture(t, rows);

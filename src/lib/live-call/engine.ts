@@ -10,9 +10,12 @@ export type LiveEvents = {
   /** 24 kHz PCM16 mono. */
   audio(pcm: Int16Array): void;
   heard(text: string): void;
+  transcription?(finished: boolean): void;
   said(text: string): void;
   /** The user's line ended: the model started its answer. */
   answering(): void;
+  /** True if generation completion also closes the turn for this caller. */
+  generationDone?(): boolean;
   turnDone(): void;
   interrupted(): void;
   toolCall(calls: LiveToolCall[]): void;

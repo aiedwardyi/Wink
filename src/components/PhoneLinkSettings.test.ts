@@ -464,7 +464,7 @@ describe("Phone setup steps", () => {
     store.api.mockRejectedValue(new Error("fixture"));
     await act(async () => window.dispatchEvent(new Event("focus")));
     expect(host.querySelector("[data-phone-link-qr]")).toBeNull();
-    expect(host.textContent).toContain("Wink will retry.");
+    expect(host.textContent).toContain("Wink keeps trying.");
   });
 
   it("pauses requests in a background window and rechecks when visible", async () => {

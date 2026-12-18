@@ -90,18 +90,18 @@ describe("ModelChart", () => {
     expect([...document.querySelectorAll("[data-chart-lab]")].map((lab) => lab.getAttribute("data-chart-lab"))).toEqual(["claude", "codex", "grok"]);
     expect(model()).toBe("claude-opus-5-5");
     expect(effort()).toBe("high");
-    expect(stat("intelligence")).toBe("51.8");
+    expect(stat("intelligence")).toBe("47.6");
     expect(stat("coding")).toBe("35.9");
-    expect(stat("cost")).toBe("$3.46");
+    expect(stat("cost")).toBe("$4.17");
     expect(document.querySelector("[data-chart-now]")?.textContent).toBe("Nowclaude-opus-5-5 · high");
   });
 
   it("shows the Intelligence score, FrontierCode score and Intelligence cost at each Astra stop", async () => {
     await mount();
-    expect(document.querySelector(".chart-plot .cap")?.textContent).toContain("Intelligence v5.0.2");
+    expect(document.querySelector(".chart-plot .cap")?.textContent).toContain("Intelligence v5.1");
     for (const [level, intelligence, coding, cost] of [
-      ["low", "43.2", "23.3", "$0.39"], ["medium", "57.2", "44.8", "$1.01"], ["high", "61.1", "45.0", "$1.95"],
-      ["xhigh", "62.2", "44.6", "$2.74"], ["max", "64.0", "48.4", "$6.13"],
+      ["low", "38.6", "23.3", "$0.41"], ["medium", "53.7", "44.8", "$1.20"], ["high", "57.6", "45.0", "$2.39"],
+      ["xhigh", "58.9", "44.6", "$3.37"], ["max", "61.5", "48.4", "$8.06"],
     ]) {
       await click(`[data-stop="gpt-6.3-astra:${level}"]`);
       expect([model(), effort(), stat("intelligence"), stat("coding"), stat("cost")]).toEqual(["gpt-6.3-astra", level, intelligence, coding, cost]);
@@ -163,7 +163,7 @@ describe("ModelChart", () => {
     expect(document.querySelector('[data-picker-effort="medium"] span')?.textContent).toBe("-");
     await key("ArrowRight");
     expect(effort()).toBe("high");
-    expect(stat("intelligence")).toBe("35.2");
+    expect(stat("intelligence")).toBe("33.3");
     expect(document.querySelector("[data-chart-reticle]")?.hasAttribute("data-ghost")).toBe(false);
   });
 

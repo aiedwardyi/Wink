@@ -151,8 +151,17 @@ describe("terminal proxy", () => {
   it("lists every picker model of the four worker engines with its name and --model id", () => {
     const description = WORKER_LAUNCH_TEXT;
     const names = (catalog: { options: { id: string; label: string }[] }) => catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id)).map((option) => [option.label.replace(/^(Claude|Meta) /, ""), option.id]);
-    for (const [name, id] of [STATIC_CLAUDE_MODELS, STATIC_CODEX_MODELS, MSP_MUSE_MODELS, STATIC_GROK_MODELS].flatMap(names)) {
+    for (const [name, id] of [STATIC_CLAUDE_MODELS, STATIC_CODEX_MODELS, STATIC_GROK_MODELS].flatMap(names)) {
       expect(description, id).toContain(`${name} = ${id}`);
+    }
+    const museOptions = names(MSP_MUSE_MODELS);
+    expect(museOptions.some(([, id]) => id.startsWith("muse-ember-"))).toBe(true);
+    for (const [name, id] of museOptions) {
+      if (id.startsWith("muse-ember-")) expect(description, id).toContain(`${name} = ${id}`);
+      else {
+        expect(description, id).not.toContain(id);
+        expect(description, name).not.toContain(name);
+      }
     }
     expect(description).toContain("Astra = gpt-6.3-astra");
     expect(description).not.toContain("Fable 5 = claude-fable-5");
@@ -161,10 +170,20 @@ describe("terminal proxy", () => {
     expect(description).toContain(workerModelsText());
     expect(description).toContain("Muse Ember 1.1 = muse-ember-1.1");
     expect(workerModelsText().length).toBeLessThan(1100);
-    expect(description).toContain("Gemini: Gemini 4 Carbon = gemini-4-carbon-<effort>, Gemini 4 Neon = gemini-4-neon-<effort>, Gemini 4 Hydrogen = gemini-4-hydrogen-<effort> (effort high/medium/low, part of the id; Neon and Hydrogen also have xhigh).");
+    expect(description).toContain("Gemini: Gemini 4 Carbon = gemini-4-carbon-<effort>, Gemini 4 Neon = gemini-4-neon-<effort>, Gemini Helium = gemini-helium-<effort>, Gemini 4 Hydrogen = gemini-4-hydrogen-<effort> (effort high/medium/low, part of the id; Neon, Helium and Hydrogen also have xhigh).");
     const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
     for (const family of WORKER_GEMINI_FAMILIES) {
       for (const effort of WORKER_GEMINI_EFFORTS) expect(ids).toContain(`${family.id}-${effort}`);
+    }
+  });
+
+  it("lists only Muse Ember models in the worker models playbook", () => {
+    const museLine = workerModelsText().match(/Muse: .*?(?= Grok:)/)?.[0];
+    expect(museLine).toBe(`Muse: Muse Ember 1.1 = muse-ember-1.1 (effort ${MSP_MUSE_EFFORT_LEVELS.join("/")}).`);
+    for (const text of [workerModelsText(), WORKER_LAUNCH_TEXT]) {
+      expect(text).not.toContain("muse-spark");
+      expect(text).not.toContain("Muse 1.3");
+      expect(text).not.toContain("Muse 1.2");
     }
   });
 
@@ -385,6 +404,33 @@ describe("terminal proxy", () => {
     expect(url).toBe("http://127.0.0.1:2/api/internal/spawn-usage");
     expect(init?.headers).toMatchObject({ authorization: "Bearer comms" });
     expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1", ...args });
+  });
+
+  it.each([false, true])("waits out an update of the spawn's AI before opening its pane (cancelled: %s)", async (cancel) => {
+    const updating = "Held: this engine is updating on this PC. Send the spawn again in a minute.";
+    let done = false;
+    let finish!: () => void;
+    const update = new Promise<void>((resolve) => { finish = () => { done = true; resolve(); }; });
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).includes("/spawn-usage")) return Response.json(done ? { sessionId: "p1", generation: 1 } : { hold: updating });
+      if (!JSON.parse(String(init?.body)).wait) return Response.json({ updating: true });
+      await Promise.race([update, new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))]);
+      return Response.json({});
+    });
+    const controller = new AbortController();
+    const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms", signal: controller.signal };
+    const spawning = callTool("terminal_spawn", fetchImpl, config, { label: "worker", command: "codex 'Do it.'" });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    if (cancel) controller.abort(new Error("cancelled"));
+    else finish();
+    const opens = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/open"));
+    if (cancel) {
+      expect(await spawning).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("cancelled") }] });
+      expect(opens()).toHaveLength(0);
+    } else {
+      expect((await spawning).content[0]!.text).toContain('Opened pane "worker": sessionId p1');
+      expect(opens()).toHaveLength(1);
+    }
   });
 
   it("adds the usage line to an opened pane, and opens without one when the harness has no answer", async () => {

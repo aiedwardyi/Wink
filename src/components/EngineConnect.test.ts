@@ -406,7 +406,7 @@ describe("first engine connection", () => {
       expect(windows).toHaveLength(2);
       const retry = run(1);
       expect(retry.stdout).toContain("retry-stub-ran");
-      expect(retry.stdout).toContain("The install didn't finish.");
+      expect(retry.stdout).toContain("Installing didn't finish.");
       await advance(5000);
       expect(run(0).status).toBe(0);
       await advance(5000);

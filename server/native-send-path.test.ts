@@ -331,10 +331,11 @@ describe("native send path", () => {
     await h.build.idle();
     expect(h.generateText).toHaveBeenCalledTimes(building ? 1 : 0);
     expect(prepared.status).toBe("ready");
-    expect(compaction.isFallbackSummary(prepared.compaction.summary)).toBe(true);
-    expect(prepared.compaction.summary).toContain("The harbor plan is approved.");
-    expect(h.appended.map(row => row.compaction)).toEqual([prepared.compaction]);
-    expect(compaction.repairTarget(h.rows)?.good?.messageId).toBe("saved");
+    // A good summary is preserved instead of overwritten by a stand-in.
+    expect(prepared.compaction).toBeUndefined();
+    expect(prepared.compactionId).toBe("saved");
+    expect(prepared.transcript[0].text).toContain("The harbor plan is approved.");
+    expect(h.appended).toEqual([]);
   });
 
   it("holds replay checks without retaining the covered text or previous summary", async () => {
@@ -740,7 +741,7 @@ describe("native send path", () => {
     if (change === "unchanged") expect(signals).toHaveLength(6);
   });
 
-  it.each(["pin", "effort", "task"])("preserves the valid prefix after late invalidation by %s", async change => {
+  it.each(["pin", "effort", "task"])("preserves the valid prefix and finishes inline after late invalidation by %s", async change => {
     const { h, bot } = await automaticReplay();
     const { calls, signals, finish } = holdReplayCalls(h);
     h.build.onSettled(bot.id, THREAD);
@@ -757,18 +758,20 @@ describe("native send path", () => {
     if (change === "pin") bot.modelSelection = { ...bot.modelSelection, mode: "pinned" };
     if (change === "effort") bot.modelSelection = { ...bot.modelSelection, effort: "high" };
     await finish(1);
-    expect(calls).toHaveLength(0);
+    // Late invalidation discards stale replay batches, lands the valid prefix, and runs a fresh inline summary.
+    expect(calls.length).toBeGreaterThan(0);
+    while (calls.length) await finish(1);
     const result = await sending;
     expect(signals[3]!.aborted).toBe(true);
-    expect(h.generateText).toHaveBeenCalledTimes(4);
-    expect(h.appended).toHaveLength(1);
     expect(h.appended[0]!.compaction).toMatchObject({ previousCompactionId: "saved", summary: "the harbor decisions" });
-    expect(result.dispatchFailed).toBe(true);
-    expect(result.error).toContain("retry this turn");
-    expect(h.store.settleTaskPacket).toHaveBeenCalledOnce();
+    expect(h.appended).toHaveLength(2);
+    expect(h.appended[1]!.compaction.previousCompactionId).toBe(h.appended[0]!.id);
+    expect(compaction.isFallbackSummary(h.appended[1]!.compaction.summary)).toBe(false);
+    expect(result.dispatchFailed).toBeUndefined();
+    expect(result.prepared.status).toBe("ready");
   });
 
-  it("preserves the prefix if the fresh call fails after late invalidation at the inline floor", async () => {
+  it("preserves the prefix and runs on it if the fresh call fails after late invalidation", async () => {
     const { h, bot } = await automaticReplay();
     const { finish } = holdReplayCalls(h);
     h.build.onSettled(bot.id, THREAD);
@@ -782,11 +785,14 @@ describe("native send path", () => {
     await finish(30_000);
     const result = await sending;
     expect(h.generateText).toHaveBeenCalledTimes(2);
-    expect(h.generateText).toHaveBeenLastCalledWith(expect.stringContaining(h.record.text), { timeoutMs: 60_000 });
+    expect(h.generateText).toHaveBeenLastCalledWith(expect.stringContaining(h.record.text));
     expect(h.appended).toHaveLength(1);
     expect(h.appended[0]!.compaction).toMatchObject({ previousCompactionId: "saved", summary: "the harbor decisions" });
-    expect(result.dispatchFailed).toBe(true);
-    expect(result.error).toContain("retry this turn");
+    expect(result.dispatchFailed).toBeUndefined();
+    expect(result.prepared.status).toBe("ready");
+    expect(result.prepared.compaction).toBeUndefined();
+    expect(result.prepared.compactionId).toBe(h.appended[0]!.id);
+    expect(result.prepared.transcript[0].text).toContain("the harbor decisions");
   });
 
   it.each(["reference", "provider", "generation", "message", "task", "reserve"])("stops joined replay on a changed %s", async change => {
@@ -1280,7 +1286,8 @@ describe("native send path", () => {
     const compacted = await sending;
     if (finished) expect(compacted.compaction).toBeUndefined();
     else {
-      expect(compaction.isFallbackSummary(compacted.compaction.summary)).toBe(true);
+      expect(compacted.compaction).toBeUndefined();
+      expect(compacted.compactionId).toBe("saved");
       finish("SUMMARY\nlate decisions");
       await h.build.idle();
       expect(h.appended).toHaveLength(0);

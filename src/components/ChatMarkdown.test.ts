@@ -788,12 +788,12 @@ describe("relative file links", () => {
 
     it("shows a rejected folder link in Korean", async () => {
       const shown = await clickLink("ko", rejecting("That folder could not be opened"), "[shots](C:/Users/me/shots)");
-      expect(shown).toBe("폴더를 열 수 없습니다");
+      expect(shown).toBe("폴더를 열 수 없어요");
     });
 
     it("shows a rejected file link in Korean", async () => {
       const shown = await clickLink("ko", rejecting("That file no longer exists"), "[notes.md](C:/My%20Drive/notes.md)");
-      expect(shown).toBe("파일이 더 이상 없습니다");
+      expect(shown).toBe("파일이 더 이상 없어요");
     });
 
     it("tells a Korean phone that files open in the desktop app", async () => {
@@ -1789,9 +1789,9 @@ describe("relative file links", () => {
 
     it("keeps a path invalid when no other PC wrote it or no PC may open it", async () => {
       const openPeerFile = vi.fn();
-      expect(await click({ openFile: invalid(), openPeerFile }, { writer: false })).toBe("That file path is invalid");
+      expect(await click({ openFile: invalid(), openPeerFile }, { writer: false })).toBe("That link doesn't point to a file.");
       for (const link of ["C:/Users/a/notes.txt:secret", "//nas/share/notes.txt", "/C:/Users/a/notes.txt:secret"]) {
-        expect(await click({ openFile: invalid(), openPeerFile }, { link }), link).toBe("That file path is invalid");
+        expect(await click({ openFile: invalid(), openPeerFile }, { link }), link).toBe("That link doesn't point to a file.");
       }
       expect(openPeerFile).not.toHaveBeenCalled();
     });

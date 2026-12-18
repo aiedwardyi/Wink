@@ -332,7 +332,7 @@ describe("joinRunningTurn", () => {
       prepareInput: (): { input: typeof turn; leaf: string } => ({ input: scope.input, leaf: "current" }),
       store: { bot: () => scope.bot, activeLeaf: () => "current", markPaneNotesDelivered: vi.fn() },
       runningTurnIdByThread: new Map([[threadId, turnId]]), disownedTurnIds: new Set([turnId]), interruptedTurnIds: new Set<string>(),
-      turnRegistry: { started: vi.fn() }, limitWaits: { bind: vi.fn() },
+      turnRegistry: { started: vi.fn() }, limitWaits: { bind: vi.fn() }, keyModelMoves: new Map<string, { turnId?: string }>(),
     };
     const launch = createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
       bases: () => ({}), available: () => true, usage: vi.fn() });
@@ -410,6 +410,16 @@ describe("joinRunningTurn", () => {
     expect(scope.workerTurns.resolveWorkerTurn("bot", "private")?.instanceId).toBe("private");
     expect(scope.workerTurns.resolveWorkerTurn("bot", turn.threadId)?.instanceId).toBe("held");
     expect(scope.workerTurns.activeThread("bot")).toBeUndefined();
+  });
+
+  it("hands a pending free-key model move the turn it joined", async () => {
+    const { scope } = joining({ instanceId: "held", driverKind: "claudeAgent", adapter: engine(true).adapter }, "held");
+    const move: { turnId?: string } = {};
+    scope.keyModelMoves.set(turn.threadId, move);
+    scope.keyModelMoves.set("other-thread", {});
+    await expect(runJoin(scope)).resolves.toEqual({ turnId: "held" });
+    expect(move.turnId).toBe("held");
+    expect(scope.keyModelMoves.get("other-thread")?.turnId).toBeUndefined();
   });
 
   it.each(["ask", "unattended", "peer", "read-only"])("applies the bot setting for %s on a joined dispatch", async mode => {

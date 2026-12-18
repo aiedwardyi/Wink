@@ -1917,7 +1917,7 @@ it.each<[string, boolean, boolean, WorkerSource]>([
   ["a group's chat", true, false, crew({ readRoster: readCrew })],
   ["a bot-to-bot channel", false, false, crew({ jobs: undefined })],
   ["a 1:1 chat", false, false, { name: "Atlas", runs: [] }],
-  ["a group's chat on a phone", false, true, crew({ readRoster: readCrew })],
+  ["a group's chat on a phone", true, true, crew({ readRoster: readCrew })],
 ])("%s gets People: %s", async (_, shown, phone, team) => {
   vi.stubGlobal("matchMedia", () => ({ matches: phone, addEventListener() {}, removeEventListener() {} }));
   await openTabs();
@@ -1927,11 +1927,14 @@ it.each<[string, boolean, boolean, WorkerSource]>([
   const activity = document.querySelector<HTMLButtonElement>("[data-pane-activity] > [role=tab]");
   expect(Boolean(activity)).toBe(Boolean(team.jobs));
   if (people) {
-    expect([people.title, people.getAttribute("aria-selected")]).toEqual(["People", "false"]);
+    expect([people.title, people.getAttribute("aria-selected")]).toEqual(["Members", "false"]);
     expect(people.parentElement!.previousElementSibling).toBe(activity?.parentElement);
-    expect(activity?.parentElement?.previousElementSibling?.className).toBe("pane-rail-rule");
+    if (!phone) expect(activity?.parentElement?.previousElementSibling?.className).toBe("pane-rail-rule");
   }
-  if (phone) expect(activity?.closest(".show-pane-tabs")).toBeTruthy();
+  if (phone) {
+    expect(activity?.closest(".show-pane-tabs")).toBeTruthy();
+    if (people) expect(people.closest(".show-pane-tabs")).toBeTruthy();
+  }
 });
 
 // Tray colors as the browser resolves them: light-dark() by the skin's scheme, color-mix() in oklab, a gradient by its first stop.
@@ -2089,32 +2092,34 @@ it("opens the add menu above its button when below space runs out", async () => 
 
 const showWithCrew = (team: WorkerSource, props: Parameters<typeof ShowPane>[0]) => act(async () => root.render(createElement(Fragment, null, createElement(Crew, { team }), createElement(ShowPane, props))));
 
-it("opens Workers from People with Alt+W instead of shutting the pane", async () => {
+it("opens Members from Activity with Alt+W, and shuts the pane from Members with Alt+W", async () => {
   seenRosters.length = 0;
   await openTabs();
   await showWithCrew(crew({ readRoster: readCrew }), { workers: true, source, hidden: false });
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
-  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-activity] > [role=tab]")!.click());
+  expect(host.querySelector("[data-people-list]")).toBeNull();
   await act(async () => togglePaneTool("workers", "t1", undefined));
   expect(onTab("t1")).toBe("workers");
   expect(host.querySelector("[data-side-panel]")).not.toBeNull();
-  expect(host.querySelector("[data-people-list]")).toBeNull();
+  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  await act(async () => togglePaneTool("workers", "t1", undefined));
+  expect(onTab("t1")).toBeNull();
 });
 
-it("does not bring People back after Alt+P then Alt+W", async () => {
+it("switches between Media and Members with Alt+P and Alt+W in a group", async () => {
   seenRosters.length = 0;
   await openTabs();
   const team = crew({ readRoster: readCrew });
   await showWithCrew(team, { workers: true, source, hidden: false });
-  await act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
   await act(async () => togglePaneTool("media", "t1", undefined));
-  await showWithCrew(team, { media: true, source, botId: "b1", hidden: false });
+  await showWithCrew(team, { media: true, source, hidden: false });
   expect(host.querySelector("[data-people-list]")).toBeNull();
   await act(async () => togglePaneTool("workers", "t1", undefined));
-  await showWithCrew(team, { workers: true, source, botId: "b1", hidden: false });
+  await showWithCrew(team, { workers: true, source, hidden: false });
   expect(onTab("t1")).toBe("workers");
-  expect(host.querySelector("[data-people-list]")).toBeNull();
+  expect(host.querySelector("[data-people-list]")).not.toBeNull();
+  expect(host.querySelector("[data-worker-list]")).toBeNull();
 });
 
 it("lists archived members in People exactly like Group Details", async () => {
@@ -2169,18 +2174,18 @@ it("reads People only on open and refreshes its roster on reopen", async () => {
   const readFirst = vi.fn(readCrew);
   const readLatest = vi.fn(() => buildPeopleRoster({ name: "Crew", room: { ...rosterRoom, bots: [{ id: "b1", name: "Juno" }] }, directory: [], instances: [], t: fakeT }));
   const openPeople = () => act(async () => host.querySelector<HTMLButtonElement>("[data-pane-people] > [role=tab]")!.click());
-  await showWithCrew(crew({ readRoster: readFirst }), { workers: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readFirst }), { media: true, source, hidden: false });
   expect(readFirst).not.toHaveBeenCalled();
   await openPeople();
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
   expect(readFirst).toHaveBeenCalledTimes(1);
-  await showWithCrew(crew({ readRoster: readLatest }), { workers: true, source, hidden: false });
-  await showWithCrew(crew({ readRoster: readLatest }), { workers: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readLatest }), { media: true, source, hidden: false });
+  await showWithCrew(crew({ readRoster: readLatest }), { media: true, source, hidden: false });
   expect(host.querySelector("[data-people-list]")).not.toBeNull();
   expect(readLatest).not.toHaveBeenCalled();
   expect(seenRosters.length).toBeGreaterThan(1);
   expect(new Set(seenRosters).size).toBe(1);
-  await act(async () => togglePaneTool("workers", "t1", undefined));
+  await act(async () => togglePaneTool("media", "t1", undefined));
   await openPeople();
   expect(readLatest).toHaveBeenCalledTimes(1);
   expect(host.querySelector('[data-member="bot"]')?.textContent).toContain("Juno");

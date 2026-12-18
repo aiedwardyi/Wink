@@ -123,7 +123,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
       pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(),
-      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
+      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(),
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);
     expect(capture).toHaveBeenCalledTimes(1);

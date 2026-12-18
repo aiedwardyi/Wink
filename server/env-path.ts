@@ -66,7 +66,41 @@ const preferred = new Map<string, string>();
 
 export function preferCli(name: string, file: string | null): void {
   if (file) preferred.set(name, file);
-  else preferred.delete(name);
+  else {
+    preferred.delete(name);
+    if (updatedCli(name)) useUpdatedCli(name, null);
+  }
+}
+
+// The copy an AI update installed and verified while an older one stays first on PATH. Kept across rescans and restarts.
+const updated = new Map<string, string>();
+let updatedLoaded = false;
+const updatedFile = () => join(resolveDataDir("server/env-path.ts"), "updated-clis.json");
+
+function updatedCli(name: string): string | undefined {
+  if (!updatedLoaded) {
+    updatedLoaded = true;
+    try {
+      for (const [cli, file] of Object.entries(JSON.parse(readFileSync(updatedFile(), "utf8")))) if (typeof file === "string") updated.set(cli, file);
+    } catch {}
+  }
+  const file = updated.get(name);
+  return file && existsSync(file) ? file : undefined;
+}
+
+export function useUpdatedCli(name: string, file: string | null): void {
+  updatedCli(name);
+  if (file) updated.set(name, file);
+  else updated.delete(name);
+  try {
+    mkdirSync(dirname(updatedFile()), { recursive: true });
+    writeFileAtomic(updatedFile(), JSON.stringify(Object.fromEntries(updated)), { mode: 0o600 });
+  } catch {}
+}
+
+/** The executable a spawn of `name` by name runs, for a shell that does not search the server's PATH. */
+export function cliLauncher(name: string): string | null {
+  return preferred.get(name) ?? updatedCli(name) ?? findCliCandidates(name)[0] ?? null;
 }
 
 function pathCacheFile(): string {
@@ -231,6 +265,8 @@ export function resetPathCacheForTests(): void {
   cliGenerations.clear();
   cached = null;
   preferred.clear();
+  updated.clear();
+  updatedLoaded = true;
   probed = false;
   loginShellPath = null;
   diskLoaded = false;
@@ -308,6 +344,8 @@ export function splitCliString(cli: string): string[] {
 function whichWin(cli: string): string | null {
   const path = augmentedPath();
   if (preferred.has(cli)) return preferred.get(cli)!;
+  const chosen = updatedCli(cli);
+  if (chosen) return chosen;
   if (windowsFiles.has(cli)) return windowsFiles.get(cli)!;
   return windowsFile(cli, path, process.env.PATHEXT);
 }
@@ -348,7 +386,7 @@ function parseNodeShebang(file: string): ResolvedSpawn | null {
  */
 /** Resolve a single command word (no tokenizer) — the platform spawn rules. */
 function resolveWord(cli: string, args: string[]): ResolvedSpawn {
-  if (process.platform !== "win32") return { command: preferred.get(cli) ?? cli, args };
+  if (process.platform !== "win32") return { command: preferred.get(cli) ?? updatedCli(cli) ?? cli, args };
   const file = whichWin(cli);
   // not found: hand back the name so spawn reports its own ENOENT
   if (!file) return { command: cli, args };

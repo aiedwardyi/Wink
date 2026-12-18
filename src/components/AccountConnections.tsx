@@ -8,6 +8,7 @@ import { engineSignInFlow } from "@/lib/devices-setup";
 import { afterFold } from "@/lib/fold-press";
 import { useI18n } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
+import { serverWords } from "@/lib/server-error-text";
 import { usePresence } from "@/lib/use-presence";
 import { safeProviderText } from "@/lib/safe-provider-text";
 import { signOutRefusal } from "@/lib/sign-out-reason";
@@ -276,9 +277,9 @@ export function AccountConnections({ accounts, reload, update }: { accounts: Usa
       // The destination lookup uses this path too. Only the sign-out request itself gets the sign-out sentences.
       const signingOut = !sourceId && path.includes("/sign-out");
       const refused = signingOut ? signOutRefusal((error as { code?: string }).code, accounts[0]!.displayName, t) : undefined;
-      setError({ message: message === "No ready account can take over this profile"
+      setError({ message: serverWords(error) === "No ready account can take over this profile"
         ? t("accounts.noDestination") : refused ?? (safeProviderText(message, accounts.map((account) => account.snapshot.account)) || (signingOut ? t("engines.signOutFailed") : t("engines.didntFinish"))),
-        signInIds: ["Sign-in is already in progress", "Another sign-in for this engine is still running"].includes(message) ? signInIds : [] });
+        signInIds: ["Sign-in is already in progress", "Another sign-in for this engine is still running"].includes(serverWords(error)) ? signInIds : [] });
     }
     finally { setBusy(false); }
   };

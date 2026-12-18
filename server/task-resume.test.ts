@@ -23,6 +23,7 @@ import {
 } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { traceClaimedTurn } from "./turn-timing.ts";
+import { evalSlice } from "./testing/source-slice.ts";
 
 // Windows CI checks out CRLF; the slice markers below are written with \n.
 const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "index.ts"), "utf8").replace(/\r\n/g, "\n");
@@ -34,7 +35,7 @@ function load(name: string, deps: Record<string, unknown>, file = parsed) {
     || (ts.isVariableStatement(statement) && statement.declarationList.declarations.some((item) => item.name.getText(file) === name)));
   if (!node) return undefined;
   const javascript = ts.transpileModule(node.getText(file), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(deps), `${javascript}\nreturn ${name};`)(...Object.values(deps));
+  return evalSlice<any>(deps, `${javascript}\nreturn ${name};`, `load("${name}") deps in server/task-resume.test.ts`);
 }
 
 function route(pattern: string, deps: Record<string, unknown>, binding = "m", end = "\n    m = path.match(") {
@@ -44,7 +45,7 @@ function route(pattern: string, deps: Record<string, unknown>, binding = "m", en
   const javascript = ts.transpileModule(`async function invoke(path) { const req = {}; const res = {}; const method = "POST"; let m; ${body} }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext },
   }).outputText;
-  return new Function(...Object.keys(deps), `${javascript}\nreturn invoke;`)(...Object.values(deps));
+  return evalSlice<any>(deps, `${javascript}\nreturn invoke;`, `route(${pattern}) deps in server/task-resume.test.ts`);
 }
 
 const groupSource = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "group-routes.ts"), "utf8");
@@ -63,7 +64,7 @@ function groupRoute(name: string, deps: Record<string, unknown>) {
     compilerOptions: { target: ts.ScriptTarget.ESNext },
   }).outputText;
   const scope = { ...deps, deps };
-  return new Function(...Object.keys(scope), `${javascript}\nreturn ${name};`)(...Object.values(scope));
+  return evalSlice<any>(scope, `${javascript}\nreturn ${name};`, `groupRoute("${name}") deps in server/task-resume.test.ts`);
 }
 
 const botChatSource = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "bot-chat-routes.ts"), "utf8");
@@ -82,14 +83,14 @@ function botChatRoute(name: string, deps: Record<string, unknown>) {
     compilerOptions: { target: ts.ScriptTarget.ESNext },
   }).outputText;
   const scope = { ...deps, deps, instanceForBot: (bot: BotRecord) => (deps.registry as { get(id: string): unknown }).get(bot.modelSelection.instanceId) };
-  return new Function(...Object.keys(scope), `${javascript}\nreturn ${name};`)(...Object.values(scope));
+  return evalSlice<any>(scope, `${javascript}\nreturn ${name};`, `botChatRoute("${name}") deps in server/task-resume.test.ts`);
 }
 
 function interruptRig() {
   const interruptedTurnIds = new Set<string>();
   const liveTurnIdByThread = new Map<string, string>();
   const pendingInterruptThreads = load("pendingInterruptThreads", { PendingTurnInterrupts: recovery.PendingTurnInterrupts, interruptedTurnIds });
-  const deps = { roomReplies: new Map(), interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} } };
+  const deps = { roomReplies: new Map(), roomLimits: { cancelSlot() {} }, interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} }, forumTurnWatcher: { turnStopped() {} } };
   return {
     interruptedTurnIds,
     liveTurnIdByThread,
@@ -270,20 +271,20 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
   }).outputText;
   let settle!: (event: { type: string; threadId: string }) => void;
   const deps = {
-    roomReplies: new Map(),
+    roomReplies: new Map(), roomLimits: { holdingSlot: () => false },
     bus: { subscribe: (fn: typeof settle) => { settle = fn; } }, providerReload: { settled: noop }, replacedCompletions: new WeakSet(),
     paneOwners: { settled: noop }, workerTurns: { capture() {}, settled() {} }, heldSpawns: { settled: noop }, drainQueuedSends, paneWake, routines: { tick: noop },
     followPendingSyncImports: noop, store, syncMemory: noop, publishSettledTurn: noop,
   };
-  new Function(...Object.keys(deps), fold)(...Object.values(deps));
+  evalSlice(deps, fold, "rig fold deps in server/task-resume.test.ts");
   const deleteDeps = {
     roomReplies: { active: () => [] },
     bus: { divertedThreads: () => [] },
     botAccounts: { instance: () => undefined },
-    registry: { get: () => undefined }, store: { ...store, deleteBot: noop },
+    registry: { get: () => undefined }, store: { ...store, deleteBot: noop }, removeTries: noop,
     stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop }, webhooks: { disableForBot: noop },
     lastReply: new Map(), cancelPeerApprovalsFor: noop, discardDelegations: noop, commsBus: {}, discardDelegationsFrom: noop,
-    computerControl: { forget: noop }, paneWake: { forgetBot: noop }, heldSpawns: { forget: noop }, taskResumes, accountNotices: { forget: noop }, limitWaits: { cancel: noop },
+    computerControl: { forget: noop }, paneWake: { forgetBot: noop }, heldSpawns: { forget: noop }, taskResumes, accountNotices: { forget: noop }, limitWaits: { cancel: noop }, keyModelMoves: new Map(),
     perBotLocalVmTarget: () => ({ key: "vm" }), localVmIdles: new Map(), warmPool: { retire: noop },
     EVENTS_DIR: "events", NATIVE_DIR: "native", join: (...parts: string[]) => parts.join("/"), removeRotatingLog: noop,
   };
@@ -579,7 +580,7 @@ function routineOption(name: string, deps: Record<string, unknown>) {
   const javascript = ts.transpileModule(`const option = ${found!.initializer.getText(parsed)};`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext },
   }).outputText;
-  return new Function(...Object.keys(deps), `${javascript}\nreturn option;`)(...Object.values(deps));
+  return evalSlice<any>(deps, `${javascript}\nreturn option;`, `routineOption("${name}") deps in server/task-resume.test.ts`);
 }
 
 describe("routine cancel", () => {

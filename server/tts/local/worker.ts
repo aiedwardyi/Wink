@@ -1,10 +1,8 @@
-import { constants, setPriority } from "node:os";
 import { loadVoice } from "./engine.ts";
 import { byteLength, readingEncoder } from "./mp3.ts";
 import { pace, prepareAudio, startupBuffer } from "./audio.ts";
 import type { Phrase } from "./text.ts";
 
-setPriority(0, constants.priority.PRIORITY_BELOW_NORMAL);
 process.on("disconnect", () => process.exit());
 const voice = loadVoice(process.argv[2], Number(process.argv[3]));
 const measure = pace();
@@ -17,8 +15,10 @@ async function* read(parts: Phrase[]) {
   for (const part of parts) plan.push(await model.plan(part.text, part.lang));
   const lengths = plan.map(p=>p.samples);
   if (byteLength(lengths) > 8_000_000) throw Error("length");
+  stage = "loading";
+  await model.prepare();
   const encode = readingEncoder(lengths);
-  let samples = 0;
+  let samples = 0, speech = 0;
   for (const [i,item] of plan.entries()) {
     stage = "synthesis";
     const start = performance.now();
@@ -26,9 +26,10 @@ async function* read(parts: Phrase[]) {
     stage = "encoding";
     const {total, bytes, available, done} = encode(pcm);
     samples += item.samples;
+    speech += pcm.length;
     const predict = measure(item.samples/44.1, performance.now()-start);
     const bufferMs = startupBuffer(lengths.slice(i+1).map(n=>n/44.1),available,predict,
-      (samples/44.1-available)/(i+1));
+      (samples-speech)/44.1/(i+1));
     yield { total, bytes, bufferMs, done, duration: done ? available/1000 : undefined };
   }
 }

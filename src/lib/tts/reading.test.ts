@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { closeReading, currentReading, pauseReading, playReading, readingFor, replay, resumeReading } from "./reading";
+import { closeReading, currentReading, pauseReading, playReading, readingFor, replay, resumeReading, seekReading } from "./reading";
 
 const row = {id:"m",role:"bot",kind:"text",text:"Hello!",at:1} as const;
 const line = {thread:"t",message:"m",name:"Wink",text:"Hello!"};
@@ -106,5 +106,36 @@ it("uses the final frame duration when a browser guesses from file size",async()
     Object.defineProperty(players[0],"duration",{value:9.0});
     players[0].dispatchEvent(new Event("durationchange"));
     expect(currentReading()?.duration).toBe(7.48);
+  } finally {vi.useRealTimers();}
+});
+it("keeps a seek into unrendered audio across a reconnect and leaves media-key back 10 s intact",async()=>{
+  vi.useFakeTimers();
+  try {
+    const players=setup();
+    const actions=new Map<string,()=>void>();
+    vi.stubGlobal("navigator",{mediaSession:{setActionHandler:(name:string,fn:()=>void)=>actions.set(name,fn)}});
+    vi.stubGlobal("MediaMetadata",class { constructor(data:MediaMetadataInit){Object.assign(this,data);} });
+    vi.stubGlobal("fetch",vi.fn(async()=>Response.json({total:320000,length:40000})));
+    playReading(line);
+    await vi.advanceTimersByTimeAsync(500);
+    const player=players[0];
+    Object.defineProperty(player,"duration",{value:40,configurable:true});
+    player.dispatchEvent(new Event("durationchange"));
+    seekReading(32);
+    expect(player.currentTime).toBe(32);
+    expect(currentReading()?.position).toBe(32);
+    // Simulate browser dropping connection while waiting on unrendered bytes (currentTime resets to 0).
+    player.dispatchEvent(new Event("seeking"));
+    player.currentTime=0;
+    player.dispatchEvent(new Event("error"));
+    await vi.advanceTimersByTimeAsync(2000);
+    player.dispatchEvent(new Event("loadedmetadata"));
+    expect(player.currentTime).toBe(32);
+    expect(currentReading()?.position).toBe(32);
+    player.dispatchEvent(new Event("seeked"));
+    // Media-key seekbackward still jumps back 10 s.
+    actions.get("seekbackward")!();
+    expect(player.currentTime).toBe(22);
+    expect(currentReading()?.position).toBe(22);
   } finally {vi.useRealTimers();}
 });

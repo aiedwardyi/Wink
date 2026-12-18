@@ -3,6 +3,7 @@
 // owner account hash, workspace ID, both device IDs, a one-time challenge, and
 // the read-only `live-sync` scope. Never reuses browser cookies or load proofs.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { ServerResponse } from "node:http";
 import { z } from "zod";
 
 import { googleSubHash } from "../../shared/google-id-token.ts";
@@ -17,6 +18,16 @@ export const LIVE_SYNC_FEED_PATH = "/api/live-sync/feed";
 export const LIVE_SYNC_AUTH_HEADER = "x-wink-live-sync";
 export const LIVE_SYNC_OWNER_PROOF_HEADER = "x-wink-live-sync-owner";
 export const LIVE_SYNC_CHALLENGE_TTL_MS = 30_000;
+
+/** The one answer for every live sync request that does not start a stream: a plain 403 that tells nothing. */
+export function refuseLiveSync(res: ServerResponse): void {
+  if (res.headersSent) {
+    res.destroy();
+    return;
+  }
+  res.writeHead(403, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+  res.end('{"error":"forbidden"}');
+}
 
 const HKDF_CONTEXT = "wink live sync v1";
 const CLIENT_DOMAIN = "wink-live-sync/client/1";

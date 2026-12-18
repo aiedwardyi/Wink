@@ -1,7 +1,7 @@
 {
   "name": "orbit-desktop",
   "private": true,
-  "version": "1.0.346",
+  "version": "1.0.347",
   "description": "A local-first desktop workspace for AI teammates.",
   "homepage": "https://github.com/aiedwardyi/Wink",
   "repository": {
@@ -94,6 +94,7 @@
     "micromark-extension-gfm": "3.0.0",
     "micromark-util-sanitize-uri": "2.0.1",
     "node-pty": "^1.1.0",
+    "onnxruntime-node": "1.23.2",
     "onnxruntime-web": "1.31.1",
     "pdfjs-dist": "4.10.38",
     "qrcode.react": "^4.2.0",

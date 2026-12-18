@@ -39,6 +39,8 @@ export interface LocalCommitNotice {
   writerId: string;
   firstSeq: number;
   lastSeq: number;
+  /** The chat was deleted here: its task is gone, so only this commit says it was shared. */
+  deleted?: true;
 }
 
 export interface LiveThreadProgress {
@@ -481,9 +483,10 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
         }
       });
       const afterSeq = engine.seen(threadId)[writer] ?? 0;
-      const commit = task.eligible && outgoing.length > 0 && afterSeq > beforeSeq
+      const commit: LocalCommitNotice | null = task.eligible && outgoing.length > 0 && afterSeq > beforeSeq
         ? { botSyncId: task.botSyncId, threadId, writerId: writer, firstSeq: beforeSeq + 1, lastSeq: afterSeq }
         : null;
+      if (commit && outgoing.some((mutation) => mutation.kind === "delete")) commit.deleted = true;
       return { changed: outgoing.length > 0, commit };
     });
     if (mutations.some((mutation) => mutation.kind === "delete"

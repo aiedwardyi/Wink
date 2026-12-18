@@ -99,7 +99,7 @@ describe("WorkerRow", () => {
   it.each([
     ["working", "Working", "text-accent"],
     ["waiting", "Waiting", "text-warning"],
-    ["failed", "Failed", "text-danger"],
+    ["failed", "Didn't finish", "text-danger"],
     ["done", "Done", "text-success"],
     ["ended", "Ended", "text-ink-secondary"],
   ] as const)("shows %s as a drawn mark and a word in its theme color", (state: WorkerShownState, word, tone) => {
@@ -244,7 +244,7 @@ describe("WorkerRow notes", () => {
   });
 
   it("stops calling a stall stuck once the pane reports or closes", () => {
-    expect(opened([launch, stall], "waiting").textContent).toContain("No screen change for 4 minutes. It may be stuck.");
+    expect(opened([launch, stall], "waiting").textContent).toContain("No change on screen for 4 minutes. It might be stuck, so you can take a look.");
     for (const [messages, state] of [[[launch, stall, note("n2", 3, "DONE GATE branch=x sha=y dirty=no\nshipped")], "done"], [[launch, stall], "ended"]] as const) {
       const text = opened([...messages], state).textContent!;
       expect(text).toContain("No screen change for 4 minutes.");
@@ -695,7 +695,7 @@ describe("WorkerChip", () => {
       expect(list.getAttribute("aria-labelledby")).toBe(list.querySelector("h2")?.id);
       expect(list.querySelector("h2")?.textContent).toBe("Ada's workers");
       expect([...list.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
-        "WAITOpus 5.5 · HighWaiting", "SHIPOpus 5.5 · HighFailed", "COPYOpus 5.5 · HighDone",
+        "WAITOpus 5.5 · HighWaiting", "SHIPOpus 5.5 · HighDidn't finish", "COPYOpus 5.5 · HighDone",
       ]);
       const entry = [...list.querySelectorAll("button")].find((button) => button.textContent?.includes("COPY"))!;
       await act(async () => entry.click());
@@ -911,13 +911,13 @@ describe("WorkerChip", () => {
     const onOpen = vi.fn();
     const { host, root, chip, unmount } = await mount(runs, { livePanes: new Set(["aaaaaaaa-1"]), onOpenTerminalPane: onOpen });
     try {
-      expect(chip()!.getAttribute("aria-label")).toBe("1 Blocked. Show workers");
+      expect(chip()!.getAttribute("aria-label")).toBe("1 Needs help. Show workers");
       expect(host.querySelector("[data-worker-chip-desktop]")!.textContent).toBe("1 worker");
       expect(host.querySelector("[data-worker-chip-phone]")!.textContent).toBe("");
       await act(async () => chip()!.click());
       const list = document.body.querySelector("[data-worker-list]")!;
       expect(list.querySelectorAll("li")).toHaveLength(1);
-      expect(list.querySelector("li")!.textContent).toBe("CHAIN-GP2Opus 5.5 · HighBlocked");
+      expect(list.querySelector("li")!.textContent).toBe("CHAIN-GP2Opus 5.5 · HighNeeds help");
       await act(async () => list.querySelector<HTMLButtonElement>("li > button")!.click());
       expect(onOpen).toHaveBeenCalledExactlyOnceWith("aaaaaaaa-1");
       await act(async () => root.render(createElement(WorkerChip, { name: "Ada", runs, livePanes: null })));

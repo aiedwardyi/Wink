@@ -286,9 +286,11 @@ If Wink is useful to you, a star helps others find it.
 
 Wink is designed, built and maintained by [Edward Yi](https://github.com/aiedwardyi).
 
-Its first codebase came from [OpenMausBot](https://github.com/milind-soni/OpenMausBot) by Milind Soni (Apache-2.0), used as a starting template. Since then, more than 1,100 commits have turned it into Wink. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+Its first codebase came from [OpenMausBot](https://github.com/milind-soni/OpenMausBot) by Milind Soni (Apache-2.0), used as a starting template. Since then, more than 3,200 commits have turned it into Wink. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 The cross-model picker uses [Ghostex](https://github.com/maddada/Ghostex) by Mohamad Yahia (MIT) as its design source.
+
+Parts of the engine drivers and the chat are adapted from [T3 Code](https://github.com/pingdotgg/t3code) (MIT).
 
 ## License
 

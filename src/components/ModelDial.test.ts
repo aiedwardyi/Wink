@@ -408,7 +408,7 @@ describe("ModelDial", () => {
   });
 
   it.each([
-    ["claude-opus-5-5", ["51.8", "35.9", "3.46"]],
+    ["claude-opus-5-5", ["47.6", "35.9", "4.17"]],
     ["unlisted-model", ["Unavailable", "Unavailable", "Unavailable"]],
   ])("exposes formatted stats without rolling digits for %s", async (model, values) => {
     media();
@@ -425,15 +425,15 @@ describe("ModelDial", () => {
     await mount();
     const cost = () => document.querySelector(".dial-cost");
     const shown = () => [spoken(cost()!.querySelector(".dial-odo")!), cost()!.querySelector(".unit")!.textContent];
-    expect(shown()).toEqual(["3.46", unit]);
+    expect(shown()).toEqual(["4.17", unit]);
     expect(cost()!.parentElement!.querySelector(".dial-src")!.textContent).toContain("$");
     await key("ArrowLeft");
-    expect(shown()).toEqual(["2.45", unit]);
+    expect(shown()).toEqual(["2.91", unit]);
     await key("ArrowLeft");
     await key("ArrowLeft");
-    expect(shown()).toEqual(["0.98", unit]);
+    expect(shown()).toEqual(["1.16", unit]);
     for (let i = 0; i < 4; i++) await key("ArrowRight");
-    expect(shown()).toEqual(["10.04", unit]);
+    expect(shown()).toEqual(["12.22", unit]);
   });
 
   it("keeps the price per 1M where an effort has no run cost", async () => {
@@ -1289,7 +1289,7 @@ describe("ModelDial ring", () => {
     await mount();
     await wait(50);
     expect(reads).toBe(0);
-    expect(turns(cap()).at(-1)?.at(-1)).toBe(51.7854907722244 * 3.6);
+    expect(turns(cap()).at(-1)?.at(-1)).toBe(47.6419973115874 * 3.6);
   });
 
   it("jumps the ring under reduced motion without reading the spring curve", async () => {
@@ -1308,7 +1308,7 @@ describe("ModelDial ring", () => {
     media();
     await mount();
     await wait(50);
-    const from = 51.7854907722244 * 3.6;
+    const from = 47.6419973115874 * 3.6;
     await key("ArrowDown");
     expect(reads).toBe(1);
     const first = turns(cap()).at(-1)!;

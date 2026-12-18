@@ -89,4 +89,5 @@ export type Chain = {
   rejected?: { slot: Login; requestKey: string };
   afterRelease?: () => void;
   destination?: { slot: Login; selection: ModelSelection; sameEngine: boolean; started?: string };
+  earliestReset?: number | null;
 };

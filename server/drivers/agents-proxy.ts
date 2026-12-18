@@ -341,12 +341,12 @@ const TOOLS = [
         },
         asks: {
           type: "array",
-          description: "Add new asks without an id that turn. Matching open asks merge. Update by id and status. Close with done or declined. Park with until. Omitted asks stay.",
+          description: "Add new asks without an id that turn. Matching open asks merge. Update by id and status. Close with done or declined. Park with until. Join parts that ship apart with +. Omitted asks stay.",
           items: {
             type: "object",
             additionalProperties: false,
             properties: {
-              id: { type: "string", minLength: 1, maxLength: 12, pattern: "\\S", description: "Wink's id for the ask, like A3. Omit to add a new one." },
+              id: { type: "string", minLength: 1, maxLength: 12, pattern: "\\S", description: "Wink's id for the ask, like A3, or A3.1 for a part. Omit to add a new one." },
               ask: { type: "string", minLength: 1, maxLength: 80, pattern: "\\S", description: "The ask in a few words, at most 80 characters. Needed to add one." },
               status: { type: "string", enum: ["open", "building", "waiting-for-user", "parked", "done", "declined"] },
               ref: { type: "string", maxLength: 80, pattern: "^$|\\S", description: "The PR, card or pane it points to, at most 80 characters. Empty string clears it." },
@@ -713,7 +713,7 @@ const TOOLS = [
   },
   {
     name: "post_to_group",
-    description: "Post one text message as yourself in an existing group room you belong to. Call only when the owner directly asks you to post there.",
+    description: "Post one text message as yourself in any group you are a member of, hosted here or on another PC. Call only when the owner directly asks you to post there.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

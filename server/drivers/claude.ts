@@ -32,8 +32,10 @@ import { inputDigest } from "../repeat-detector.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
 import { startTurnTimer, startTurnTrace, traceHelperCall, traceRuntimeEvent, type TurnTrace, type UsageObserver } from "../turn-timing.ts";
 import { experimentalAgents, originalCatalogCall } from "./tool-catalog.ts";
+import { claudeShell } from "./shell-exit.ts";
 import { askPreallowedOps, BUILTIN_SERVERS, claudeAskRules, type BuiltinServer } from "./builtin-ops.ts";
 import { captureToolDetail } from "../tool-detail.ts";
+import { safeToolErrorCode } from "../forum-use.ts";
 
 import type {
   DriverCreateInput,
@@ -1002,9 +1004,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       /** the last turn sendTurn started was in Auto, and attended */
       auto: boolean;
       autoAttended: boolean;
+      webhook: boolean;
       /** backgrounded task_id -> start time, and whether the turn that
        * started it was Auto and attended; such tasks die with this process */
-      background: Map<string, { at: number; auto: boolean; autoAttended: boolean }>;
+      background: Map<string, { at: number; auto: boolean; autoAttended: boolean; webhook: boolean }>;
       closing: boolean;
       /** a task_notification landed between turns; the CLI's wake is due by then */
       wakeDeadline: number | null;
@@ -1020,6 +1023,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       restartTurn?: () => void;
       /** started by prepare and no turn has taken it yet */
       prepared?: Lease;
+      /** The pool's executable revision at spawn; after an update an idle process is resumed on the new one. */
+      revision: number;
       /** started without its system text, the turn that takes it sends it in `initialize`; a resumed one never takes a new session's turn */
       systemDeferred?: "new" | "resumed";
     }
@@ -1062,6 +1067,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const live = liveBackground(s);
       return live.length > 0 && live.every((task) => task.auto);
     };
+    const backgroundWebhook = (s: Session) => liveBackground(s).some((task) => task.webhook);
 
     const ackSteers = (s: Session, taken: boolean) => {
       for (const pending of s.steerAcks.splice(0)) {
@@ -1252,6 +1258,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       const asks = (turn.approval === "ask" && config.permissionMode !== "bypassPermissions") || turn.readOnly === true;
       const auto = turn.approval === "auto" && !turn.readOnly;
       const autoAttended = auto && turn.attended === true;
+      const webhook = turn.webhook === true;
       const turnEnvironment: NodeJS.ProcessEnv = { ...process.env, ...input.environment };
       turnEnvironment.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT ??= "300000";
       // Wink's acceptEdits default yields to a defaultMode the user set in their own settings;
@@ -1426,7 +1433,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // threads) or --resumes after a contract change.
       const live = sessions.get(threadId);
       const idle = !prepare && live && !live.turn && !live.closing && live.child.exitCode === null &&
-        (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId);
+        (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId) &&
+        (live.revision === warmPool.revision(DRIVER_KIND) || hasLiveBackgroundWork(live));
       let switched = false;
       if (idle && live.argsKey !== argsKey && !injected.injected) {
         let stopped = false;
@@ -1485,6 +1493,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         live.turn = { turnId, settled: false, sawStreamDelta: false, timer: turnTimer, trace, launch: { request: turn, retry, abort: retryAbort } };
         live.auto = auto;
         live.autoAttended = autoAttended;
+        live.webhook = webhook;
         active.set(threadId, {
           stop: () => {
             retry.cancelled = true;
@@ -1554,8 +1563,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             const eventTurnId = s?.turn?.turnId ?? turnId;
             // a helper keeps the origin of the turn that started it
             const unattended = s ? (ask.background ? !backgroundAutoAttended(s) : s.auto && !s.autoAttended) : true;
+            const fromWebhook = Boolean(s && (ask.background ? backgroundWebhook(s) : s.webhook));
             askTools.set(ask.id, typeof ask.tool === "string" ? ask.tool : undefined);
             const approvalScope = askScope(ask.tool);
+            const origin: Pick<Extract<RuntimeEvent, { type: "request.opened" }>, "background" | "unattended" | "webhook"> = {};
+            if (ask.background) {
+              origin.background = true;
+              origin.unattended = unattended;
+              if (fromWebhook) origin.webhook = true;
+            } else if (unattended) {
+              origin.unattended = true;
+              if (fromWebhook) origin.webhook = true;
+            }
             emit({
               ...base(threadId, eventTurnId),
               type: "request.opened",
@@ -1567,7 +1586,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
               approvalScope,
               ...guardInput(ask.input),
               choices: Array.isArray(ask.input?.choices) ? (ask.input.choices as string[]).slice(0, 5) : undefined,
-              ...(ask.background ? { background: true, unattended } : unattended ? { unattended: true } : {}),
+              ...origin,
             });
           },
           onResolve: (resolved) => {
@@ -1595,6 +1614,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
 
       let child: ReturnType<typeof spawnCli>;
       let mcpConfigPath: string | null = null;
+      const revision = warmPool.revision(DRIVER_KIND);
       try {
         if (mcpConfigArg !== null || turn.system) {
           mcpConfigPath = join(mkdtempSync(join(tmpdir(), "omb-mcp-")), "mcp.json");
@@ -1638,6 +1658,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         argsKey,
         sessionId: sessionId ?? newSessionId,
         prepared: lease,
+        revision,
         systemDeferred: !prepare || turn.system ? undefined : sessionId === null ? "new" : "resumed",
         turn: prepare ? null : {
           ...restart?.turn,
@@ -1655,6 +1676,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         idleTimer: null,
         auto,
         autoAttended,
+        webhook,
         background: new Map(),
         closing: false,
         wakeDeadline: null,
@@ -1949,6 +1971,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 at: Date.now(),
                 auto: session.turn ? session.auto : backgroundAuto(session),
                 autoAttended: session.turn ? session.autoAttended : backgroundAutoAttended(session),
+                webhook: session.turn ? session.webhook : backgroundWebhook(session),
               });
             } else if (o.subtype === "task_notification" && typeof o.task_id === "string") {
               const tracked = session.background.delete(o.task_id);
@@ -2109,10 +2132,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 session.turn?.trace?.delivered("tool-result", () => ({ tool_output: firstText(b.content) }));
                 const call = toolCalls.get(b.tool_use_id);
                 toolCalls.delete(b.tool_use_id);
-                const summary = call?.name === "Bash" ? claudeToolSummary(call.name, call.input, cwd, firstText(b.content).slice(0, 40)) : undefined;
+                const outputText = firstText(b.content);
+                const summary = call?.name === "Bash" ? claudeToolSummary(call.name, call.input, cwd, outputText.slice(0, 40)) : undefined;
                 const detail = call
-                  ? claudeToolDetail(call.name, call.input, firstText(b.content), Boolean(b.is_error))
+                  ? claudeToolDetail(call.name, call.input, outputText, Boolean(b.is_error))
                   : undefined;
+                const errorCode = b.is_error ? safeToolErrorCode({ toolName: call?.name, text: outputText }) : undefined;
                 const input = call?.input && typeof call.input === "object" ? call.input as Record<string, unknown> : {};
                 const path = input.file_path ?? input.notebook_path;
                 emit({
@@ -2124,7 +2149,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                   ...(!b.is_error && call && ["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(call.name) && typeof path === "string" ? { writes: [path] } : {}),
                   ...(summary && summary !== call?.summary ? { summary } : {}),
                   ...(call ? { durationMs: Date.now() - call.at } : {}),
+                  ...(call ? claudeShell(call.name, call.input, Boolean(b.is_error), firstText(b.content)) : {}),
                   ...(detail ? { detail } : {}),
+                  ...(errorCode ? { errorCode } : {}),
                 });
               }
             }
@@ -2655,6 +2682,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         hasBackgroundWork: (threadId) => {
           const s = sessions.get(threadId);
           return Boolean(s && (hasLiveBackgroundWork(s) || wakeDue(s)));
+        },
+        hasWebhookBackgroundWork: (threadId) => {
+          const s = sessions.get(threadId);
+          return Boolean(s && backgroundWebhook(s));
         },
         stopAll: async () => {
           for (const { stop } of active.values()) stop();

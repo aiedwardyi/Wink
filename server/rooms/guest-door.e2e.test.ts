@@ -14,6 +14,7 @@ import { groupPlans, saveGroupPlan } from "../group-steps.ts";
 import { myRoomBots, setMyRoomBotTurn } from "./joined.ts";
 import { readBody } from "../http-helpers.ts";
 import { createInternalRoutes } from "../internal-routes.ts";
+import { createRoomFixes } from "../room-fixes.ts";
 import { PhoneAccess } from "../phone-access.ts";
 import { loopbackLookup } from "../phone-relay/testing/fake-relay.ts";
 import { listenLocal } from "../phone-relay/testing/net.ts";
@@ -22,7 +23,7 @@ import { isRelayRequest, markRelaySocket } from "../phone-relay/via.ts";
 import { Store, type BotRecord, type Message } from "../store.ts";
 import { asksWork, closeAsksDb, configureRoomAsks, readOnlyAskTurn, roomAskHooks, roomAsks, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomEntry, roomPeople, ROOM_TEXT_MAX, setPersonWorks } from "./db.ts";
-import { configureRoomDoor, handleRoomDoor, hostNameChanged, removeRoomPerson } from "./door.ts";
+import { configureRoomDoor, handleRoomDoor, hostNameChanged, removeRoomPerson, removeRoomTeamBot } from "./door.ts";
 import { ENDED_FLUSH_MS } from "./door-streams.ts";
 import { hostedRoomView } from "./guards.ts";
 import { listRoomFiles } from "./files.ts";
@@ -31,12 +32,12 @@ import { GuestClient } from "./guest-client.ts";
 import * as invites from "./invites.ts";
 import { barRoomPerson, closeInvitesDb, createInvite, revokeGuestKeys, roomCode } from "./invites.ts";
 import { joinedRoute } from "./joined-routes.ts";
-import { addJoinedEntries, closeJoinedDb, joinedCode, joinedCursor, joinedEntries, joinedKey, joinedRoom, resetJoined, saveJoined } from "./joined.ts";
+import { addJoinedEntries, closeJoinedDb, joinedCode, joinedCursor, joinedEntries, joinedKey, joinedRoom, nextBotAnswer, resetJoined, saveJoined, saveMyRoomBot } from "./joined.ts";
 import { publishTurnAnswer } from "./multiplayer.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { MyRoomBotTurns } from "./my-room-bots.ts";
 import { hostedSend, stopBotChain } from "./send.ts";
-import { addTeamBot, teamBots } from "./team-bots.ts";
+import { addTeamBot, removeTeamBot, teamBots } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const BASE = "wink.test";
@@ -1609,5 +1610,133 @@ describe("a host whose relay name moved", () => {
     const { id, secret } = roomCode(roomId);
     expect(await after.rejoin(roomId, `wkr1:${MOVED}:${id}.${secret}`)).toMatchObject({ ok: true, value: { status: "joined", me: { id: before.person } } });
     await live(after, roomId);
+  });
+});
+
+describe("post_to_group into a joined room", () => {
+  function guestSetup(c: GuestClient) {
+    const guestStore = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const rag = guestStore.patchBot(guestStore.createBot().id, { name: "RAG", color: "teal" })!;
+    const bystander = guestStore.patchBot(guestStore.createBot().id, { name: "Other" })!;
+    const fixes = createRoomFixes({
+      dataDir: DATA_DIR,
+      store: guestStore,
+      pane: async () => null,
+      git: async () => "",
+      gh: async () => "",
+      botSend: (roomId, id, text) => c.botSend(roomId, id, text),
+    });
+    return { guestStore, rag, bystander, fixes };
+  }
+
+  async function joinTK(mode: "teammate" | "owner's other PC") {
+    const roomId = createRoom("TK").id;
+    const group: HostedGroup = { ...store.createGroup("TK", [], false, undefined, undefined, { roomId }), hosted: { roomId } };
+    const c = teammate();
+    c.start();
+    if (mode === "owner's other PC") {
+      ownName = "Edward";
+      const { id, secret } = invites.ownerRoomCode(roomId, device);
+      expect((await c.seat(`wkr1:${HOST}:${id}.${secret}`, roomId)).ok).toBe(true);
+    } else {
+      expect((await c.join(codeFor(group, "Mina"))).ok).toBe(true);
+    }
+    await live(c, roomId);
+    const { guestStore, rag, bystander, fixes } = guestSetup(c);
+    const added = await c.addBot(roomId, rag.id, "RAG", "teal");
+    if (!added.ok) throw new Error(added.error);
+    await until(() => Boolean(joinedRoom(roomId)?.state?.teamBots?.some((bot) => bot.id === added.value.id)));
+    return { group, roomId, c, guestStore, rag, bystander, fixes, roomBotId: added.value.id };
+  }
+
+  it.each(["teammate", "owner's other PC"] as const)("posts into TK hosted on another PC for a %s, reaching host and viewers without advancing seen_seq", async (mode) => {
+    const { group, roomId, rag, fixes, roomBotId } = await joinTK(mode);
+    const text = "RAG answer for TK";
+    expect(await fixes.postToGroup(rag.id, { group: "TK", text })).toEqual({ text: 'Posted in "TK".' });
+    const hostEntries = recentRoomEntries(roomId, 10);
+    expect(hostEntries).toEqual([expect.objectContaining({
+      text,
+      author: { kind: "bot", id: roomBotId, name: "RAG", owner: joinedRoom(roomId)!.me.id },
+    })]);
+    expect(store.messagesFor(group.threadId)).toEqual([expect.objectContaining({
+      role: "bot", kind: "text", text, from: { botId: roomBotId, name: "RAG", color: "teal" }, roomEntryId: hostEntries[0]!.id,
+    })]);
+    expect(store.group(group.id)?.unread).toBe(true);
+    await until(() => texts(roomId).includes(text));
+    expect(myRoomBots(roomId)[0]?.seenSeq).toBe(0);
+  });
+
+  it("queues the post while the host is offline and delivers it once the host is back", async () => {
+    const { roomId, c, rag, fixes } = await joinTK("owner's other PC");
+    hop.up = false;
+    hop.drop();
+    await until(() => c.room(roomId)?.link === "offline");
+    const queued = await fixes.postToGroup(rag.id, { group: "TK", text: "Waiting on Home PC" });
+    expect(queued).toEqual({ text: expect.stringMatching(/offline/i) });
+    expect(recentRoomEntries(roomId, 10)).toEqual([]);
+    hop.up = true;
+    await live(c, roomId);
+    await until(() => recentRoomEntries(roomId, 10).some((entry) => entry.text === "Waiting on Home PC") && !nextBotAnswer(roomId));
+    expect(recentRoomEntries(roomId, 10).map((entry) => [entry.author.name, entry.text])).toEqual([["RAG", "Waiting on Home PC"]]);
+  });
+
+  it("keeps host checks unchanged: refuses non-members, another person's bot, removed bots, and removed or revoked access", async () => {
+    const { group, roomId, c, rag, bystander, fixes, roomBotId } = await joinTK("teammate");
+    // A bot that is not a member of TK is refused before posting.
+    const notMember = await fixes.postToGroup(bystander.id, { group: "TK", text: "Not a member" });
+    expect(notMember).toEqual({ error: expect.stringContaining('You have no group named "TK"') });
+
+    // Another person's bot on the same host is refused by the host door with 403, even if botSend is called directly.
+    const peer = invites.joinRoom(roomCode(roomId).id, roomCode(roomId).secret, ["Edward", "Mina"], { name: "Jun", device: "pc-jun-0123456789abcdef" });
+    if (!peer.ok) throw new Error(peer.error);
+    const otherBot = addTeamBot(roomId, peer.person.id, "Scout", "blue", ["Edward", "Mina", "RAG"]);
+    saveMyRoomBot(roomId, otherBot.id, bystander.id);
+    expect(await c.botSend(roomId, otherBot.id, "forged as another's bot")).toMatchObject({ ok: false, status: 403, error: "forbidden" });
+    // Even if another person's bot is in my_room_bots, post_to_group checks owner === me.id and refuses locally too.
+    expect(await fixes.postToGroup(bystander.id, { group: "TK", text: "forged via tool" })).toEqual({ error: expect.stringContaining('You have no group named "TK"') });
+
+    // If the host removed the bot before state synced to this PC, the host refuses with 403 and post_to_group returns a plain error.
+    expect(removeTeamBot(roomId, roomBotId)).toBe(true);
+    const staleBot = await fixes.postToGroup(rag.id, { group: "TK", text: "Stale member" });
+    expect(staleBot).toEqual({ error: expect.stringMatching(/refused|member/i) });
+    expect("error" in staleBot && staleBot.error.toLowerCase()).not.toContain("own room");
+
+    // Re-add RAG, then remove cleanly on host (state pushes -> no longer listed locally).
+    const readded = await c.addBot(roomId, rag.id, "RAG", "teal");
+    if (!readded.ok) throw new Error(readded.error);
+    await until(() => Boolean(joinedRoom(roomId)?.state?.teamBots?.some((bot) => bot.id === readded.value.id)));
+    expect(removeRoomTeamBot(roomId, readded.value.id)).toBe(true);
+    await until(() => !joinedRoom(roomId)?.state?.teamBots?.some((bot) => bot.id === readded.value.id));
+    expect(await fixes.postToGroup(rag.id, { group: "TK", text: "Removed bot" })).toEqual({ error: expect.stringContaining('You have no group named "TK"') });
+
+    // Re-add RAG again, then revoke the guest key on host -> live 401 surfaces as a plain error (never queued).
+    const third = await c.addBot(roomId, rag.id, "RAG", "teal");
+    if (!third.ok) throw new Error(third.error);
+    await until(() => Boolean(joinedRoom(roomId)?.state?.teamBots?.some((bot) => bot.id === third.value.id)));
+    revokeGuestKeys(roomId, joinedRoom(roomId)!.me.id);
+    const revoked = await fixes.postToGroup(rag.id, { group: "TK", text: "After revoke" });
+    expect(revoked).toEqual({ error: expect.stringMatching(/removed|read-only/i) });
+    expect("error" in revoked && revoked.error.toLowerCase()).not.toContain("own room");
+    expect(joinedRoom(roomId)?.status).toBe("removed");
+    expect(await fixes.postToGroup(rag.id, { group: "TK", text: "Still removed" })).toEqual({ error: expect.stringMatching(/read-only/i) });
+    expect(recentRoomEntries(roomId, 10)).toEqual([]);
+    expect(store.messagesFor(group.threadId)).toEqual([]);
+  });
+
+  it("refuses a left room and a removed or deleted host room with plain errors", async () => {
+    const first = await joinTK("teammate");
+    expect((await first.c.leave(first.roomId)).ok).toBe(true);
+    const left = await first.fixes.postToGroup(first.rag.id, { group: "TK", text: "After leave" });
+    expect(left).toEqual({ error: expect.stringMatching(/read-only/i) });
+    expect("error" in left && left.error.toLowerCase()).not.toContain("own room");
+    expect(recentRoomEntries(first.roomId, 10)).toEqual([]);
+
+    const second = await joinTK("owner's other PC");
+    store.deleteGroup(second.group.id);
+    await until(() => joinedRoom(second.roomId)?.status === "removed");
+    const gone = await second.fixes.postToGroup(second.rag.id, { group: "TK", text: "After delete" });
+    expect(gone).toEqual({ error: expect.stringMatching(/read-only/i) });
+    expect("error" in gone && gone.error.toLowerCase()).not.toContain("own room");
+    second.c.stop();
   });
 });

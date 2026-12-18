@@ -231,6 +231,14 @@ function backUnfreezeLine(taps: Touched[], hits: (Element | null)[], at: number,
   };
 }
 
+/** Why a chat page under the finger could take no hits: its box, hit-test styles and transform. Only tags, ids and data names. */
+function describeBox(node: Element): string {
+  const style = getComputedStyle(node);
+  const box = node.getBoundingClientRect();
+  const transform = node instanceof HTMLElement ? node.style.transform || "none" : "none";
+  return `${describeNode(node)} ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}x${Math.round(box.height)} pe:${style.pointerEvents} vis:${style.visibility} display:${style.display} op:${style.opacity} cv:${style.getPropertyValue("content-visibility") || "-"} tf:${transform}${node.closest("[inert]") ? " inert" : ""}`.slice(0, 200);
+}
+
 function describeMotion(node: Element | null | undefined): string {
   if (!(node instanceof HTMLElement)) return "";
   const animations = node.getAnimations?.() ?? [];
@@ -239,6 +247,7 @@ function describeMotion(node: Element | null | undefined): string {
 
 function deadTapLine(tap: Tap, taps: number, root: Element | null) {
   const hit = document.elementFromPoint(tap.x, tap.y);
+  const pages = [...root?.querySelectorAll("[data-phone-chat-page]") ?? []].slice(0, 4);
   const viewport = window.visualViewport;
   return {
     kind: "dead-taps",
@@ -250,7 +259,10 @@ function deadTapLine(tap: Tap, taps: number, root: Element | null) {
     onTarget: Boolean(hit && tap.target instanceof Node && (hit === tap.target || hit.contains(tap.target) || tap.target.contains(hit))),
     prevented: tap.events.filter((event) => event.defaultPrevented).map((event) => event.type),
     active: describeNode(document.activeElement),
-    stage: describeMotion(root?.querySelector("[data-phone-chat-page]")?.parentElement),
+    stage: describeMotion(pages[0]?.parentElement),
+    stageBox: pages[0]?.parentElement ? describeBox(pages[0].parentElement) : "",
+    pages: pages.map(describeBox),
+    stack: (document.elementsFromPoint?.(tap.x, tap.y) ?? []).slice(0, 6).map(describeNode),
     rider: describeMotion(document.querySelector("[data-phone-menu]")),
     idle: document.documentElement.getAttribute("data-orbit-idle") ?? "",
     held: [...document.querySelectorAll("[data-closing], [data-sheet-moving], [inert]")].slice(0, 10).map(describeNode),

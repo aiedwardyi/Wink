@@ -4,7 +4,8 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveFrame } from "@/lib/live-events";
-import { StoreProvider, useStreaming, type Bot, type Group, type Message } from "@/state/store";
+import type { PeerPreviewFrame } from "@/state/peer-preview";
+import { StoreProvider, useStore, useStreaming, type Bot, type Group, type Message } from "@/state/store";
 
 import { ChatView } from "./ChatView";
 import { GroupView } from "./GroupView";
@@ -138,5 +139,44 @@ describe("open chat while replies stream", () => {
     const counts = await streamInto("thread-g");
     expect(host.querySelector('[data-mid="stream:thread-g:u-g"]')?.textContent).toContain("word word");
     expect(counts.composer).toBeLessThanOrEqual(4);
+  });
+});
+
+describe("another PC's answer in an open chat", () => {
+  // Frames as the server writes them; LiveFrame keeps only the transport fields.
+  const frame = (fields: PeerPreviewFrame | { kind: "message"; threadId: string; message: Message }): LiveFrame => fields;
+  const peerDelta = (offset: number, text: string) => frame({
+    kind: "peer.preview",
+    threadId: "thread-a",
+    delta: { source: "pc-a", threadId: "thread-a", turnId: "turn-1", itemId: "text", offset, text },
+  });
+
+  it("types in the live row this PC's own answers use, then becomes the saved answer with one copy", async () => {
+    const a = bot("a", false);
+    // The chat as the app shows it: the store's bot, so saved rows draw too.
+    function OpenChat() {
+      const shown = useStore().state.bots.find((candidate) => candidate.id === "a");
+      return shown ? createElement(ChatView, { bot: shown }) : null;
+    }
+    const host = await mount([a], [], createElement(OpenChat));
+    const rowsBefore = host.querySelectorAll("[data-mid]").length;
+    let offset = 0;
+    for (const word of ["Hello ", "there ", "my ", "friend"]) {
+      await emit(peerDelta(offset, word));
+      offset += word.length;
+      await act(async () => { await vi.advanceTimersByTimeAsync(16); });
+    }
+    const live = host.querySelector('[data-mid="stream:thread-a:u-a"]');
+    expect(live?.textContent).toContain("Hello there my friend");
+    expect(host.querySelectorAll("[data-mid]").length).toBe(rowsBefore + 1);
+
+    await emit(frame({ kind: "message", threadId: "thread-a", message: { id: "a1", parentId: "u-a", at: 2, role: "bot", kind: "text", text: "Hello there my friend, done." } }));
+    expect(host.querySelector('[data-mid^="stream:"]')).toBeNull();
+    expect(host.querySelectorAll('[data-mid="a1"]')).toHaveLength(1);
+    expect(host.textContent?.split("Hello there my friend")).toHaveLength(2);
+    // A clear from the other PC after the saved answer changes nothing.
+    await emit(frame({ kind: "peer.preview", threadId: "thread-a", clear: { source: "pc-a", threadId: "thread-a", turnId: "turn-1", reason: "completed" } }));
+    expect(host.querySelectorAll('[data-mid="a1"]')).toHaveLength(1);
+    expect(host.querySelector('[data-mid^="stream:"]')).toBeNull();
   });
 });

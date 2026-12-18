@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { VERIFY_ROUTES, verifyCardStale, type VerifyCardData, type VerifyCounts, type VerifyIssue, type VerifyTile } from "../../shared/live-verify";
 import { request } from "@/lib/api-request";
-import { checkThread, closeShow, followPane, onTab, parkShow, groupTabThread, showCheck, showFolders, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
+import { checkThread, closeShow, followPane, groupTabKind, onTab, parkShow, groupTabThread, showCheck, showFolders, showMap, showMedia, showTerminal, showTimeline, showWorkers, unparkShow, type PaneTool } from "@/lib/show-pane";
 import type { Message } from "@/state/store";
 import { trackFeature, trackScreen } from "./usage-stats";
 
@@ -81,8 +81,14 @@ export function openPaneTool(tool: PaneTool, threadId: string, card: VerifyCardD
 
 /** Every tab's Alt key: shuts the pane from that tab, else opens or fronts it. */
 export function togglePaneTool(tool: PaneTool, threadId: string, card: VerifyCardData | undefined) {
-  // A group tab covers the tool, so the first shortcut brings it forward.
-  if (groupTabThread() === threadId) return openPaneTool(tool, threadId, card);
+  // A group tab covers the tool, so the first shortcut brings it forward; Alt+W on Members shuts the pane.
+  if (groupTabThread() === threadId) {
+    if (tool === "workers" && groupTabKind(threadId) === "people") {
+      window.dispatchEvent(new Event("orbit:pane-key-close"));
+      return closePane();
+    }
+    return openPaneTool(tool, threadId, card);
+  }
   // A checker that shut itself leaves its tab picked with no pane on screen.
   if (onTab(threadId) !== tool || tool === "check" && open?.threadId !== threadId) return openPaneTool(tool, threadId, card);
   window.dispatchEvent(new Event("orbit:pane-key-close"));

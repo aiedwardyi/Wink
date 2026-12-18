@@ -633,6 +633,26 @@ describe("Grok warm leases (recorded transport)", () => {
     ]);
   });
 
+  it("an AI update under a starting turn lets it finish on the old process without a sign-in change", async () => {
+    held.add("0:initialize");
+    held.add("1:initialize");
+    await start();
+    const preparing = instance.prepare!(shape());
+    await drain();
+    const sending = instance.adapter.sendTurn({ ...shape(), text: "OK" });
+    await drain();
+    const release = pool.update("grokAgent", "CLI update");
+    peers[1].pending.get("initialize")!();
+    await drain();
+    await Promise.all([preparing, sending]);
+    release();
+    expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+    expect(recorder.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
+    expect(prompts()).toHaveLength(1);
+    expect(pool.stats().idle).toBe(0);
+    expect(peers.every((peer) => peer.child.killed)).toBe(true);
+  });
+
   it.each([
     { change: "a token refresh", user: "one", moved: false },
     { change: "another account", user: "two", moved: true },

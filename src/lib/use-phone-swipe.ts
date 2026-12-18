@@ -214,7 +214,7 @@ export function usePhoneSwipe(
       cancelAnimationFrame(frame);
       paint();
     };
-    const finish = (commit: boolean) => {
+    const finish = (commit: boolean, at = 0) => {
       if (!drag) return;
       if (drag.axis !== "x") {
         drag = null;
@@ -224,7 +224,8 @@ export function usePhoneSwipe(
       }
       const { botId: current = "", select: go } = latest.current;
       const dx = drag.lastX - drag.x;
-      const step = commit ? swipeStep(dx, drag.velocity, width) : 0;
+      const velocity = at - drag.lastT > FLICK_STILL_MS ? 0 : drag.velocity;
+      const step = commit ? swipeStep(dx, velocity, width) : 0;
       const target = neighborId(drag.ids, current, step);
       const canMove = neighborId(drag.ids, current, dx < 0 ? 1 : -1) !== null;
       const from = dragOffset(dx, canMove);
@@ -254,7 +255,7 @@ export function usePhoneSwipe(
       move("");
       go(target);
     };
-    const onEnd = () => finish(true);
+    const onEnd = (e: TouchEvent) => finish(true, e.timeStamp);
     const onCancel = () => finish(false);
     el.addEventListener("touchstart", onStart, { passive: true });
     el.addEventListener("touchmove", onMove, { passive: false });
@@ -360,7 +361,9 @@ export function useDrawerSwipe(open: boolean, side: SidebarSide, close: () => vo
       if (e.cancelable) e.preventDefault();
       const { side: edge, close: shut } = latest.current;
       const width = drawer.offsetWidth || window.innerWidth;
-      const closes = commit && drawerSwipeCloses(drag.lastX - drag.x, drag.velocity, width, edge);
+      // a finger that stopped before lifting is no flick
+      const velocity = e.timeStamp - drag.lastT > FLICK_STILL_MS ? 0 : drag.velocity;
+      const closes = commit && drawerSwipeCloses(drag.lastX - drag.x, velocity, width, edge);
       drag = null;
       if (reducedMotion()) {
         clearDrawerStyle(drawer, scrim);

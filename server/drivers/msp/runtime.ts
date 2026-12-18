@@ -25,6 +25,7 @@ import type {
   SendTurnInput,
 } from "../../contracts.ts";
 import { cliNotFound, newEventId, newId } from "../../contracts.ts";
+import { safeToolErrorCode } from "../../forum-use.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { guardInput } from "../../auto-approve.ts";
@@ -826,7 +827,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         };
         const tokenReports = new Set<string>();
         const kinds: ItemKinds = new Map();
-        const openTools = new Set<string>();
+        const openTools = new Map<string, string>();
         const buffers = new Map<string, string>();
         let latestUsageObservedAt: string | null = null;
         let completionPending = false;
@@ -856,9 +857,12 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           pendingText = "";
           emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text });
         }
-        const completeTool = (itemId: string, ok: boolean) => {
-          if (!openTools.delete(itemId)) return;
-          emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok });
+        const completeTool = (itemId: string, ok: boolean, status?: string, text?: string) => {
+          const toolName = openTools.get(itemId);
+          if (toolName === undefined) return;
+          openTools.delete(itemId);
+          const errorCode = !ok ? safeToolErrorCode({ toolName, status, text }) : undefined;
+          emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok, ...(errorCode ? { errorCode } : {}) });
         };
         const settle = (ok: boolean, stopReason: string | null) => {
           if (state.settled) return;
@@ -874,7 +878,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           active.delete(threadId);
           const kept = ok && stopReason === null && retain();
           flushText();
-          for (const itemId of openTools) completeTool(itemId, false);
+          for (const itemId of [...openTools.keys()]) completeTool(itemId, false, "interrupted");
           turnTimer.mark("turnDone");
     turnTimer.finish();
     emit({ ...base(threadId, turnId), type: "turn.completed", ok, stopReason, ...(state.usage ? { usage: state.usage } : {}) });
@@ -1285,13 +1289,14 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               kinds.set(itemId, item.kind);
               if (item.kind === "toolCall" && !seen) {
                 flushText();
-                openTools.add(itemId);
+                const toolTitle = typeof item.tool === "string" ? item.tool.slice(0, 80) : "tool";
+                openTools.set(itemId, toolTitle);
                 emit({
                   ...base(threadId, turnId),
                   type: "item.started",
                   itemType: "tool",
                   itemId,
-                  title: typeof item.tool === "string" ? item.tool.slice(0, 80) : "tool",
+                  title: toolTitle,
                 });
               }
               break;
@@ -1309,7 +1314,14 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             case "item/completed": {
               const itemId = p.item?.itemId ?? p.item?.id;
               if (p.item?.kind === "toolCall" && typeof itemId === "string") {
-                completeTool(itemId, p.item.status === "completed");
+                const errText = typeof p.item.error === "string"
+                  ? p.item.error
+                  : typeof p.item.error?.message === "string"
+                    ? p.item.error.message
+                    : typeof p.item.output === "string"
+                      ? p.item.output
+                      : undefined;
+                completeTool(itemId, p.item.status === "completed", typeof p.item.status === "string" ? p.item.status : undefined, errText);
               }
               const item = p.item as { id?: string; kind?: string; text?: unknown } | undefined;
               if (item?.kind === "agentMessage") {

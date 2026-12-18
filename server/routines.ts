@@ -57,6 +57,8 @@ export interface Routine {
   sourceThreadId?: string;
   /** A bot's one-off wake_me: set without a card, gone once it fires. */
   wake?: true;
+  /** Set during a webhook run, so its turn keeps the webhook guard. */
+  webhook?: true;
   nextRunAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -82,6 +84,8 @@ export interface RoutineRun {
    * webhook runs execute on the separate `threadId`. */
   sourceThreadId?: string;
   wake?: true;
+  /** Set by a webhook run's wake, so its turn keeps the webhook guard. */
+  webhook?: true;
   /** A wake that rang after Wink was off at its time. */
   late?: true;
   /** A self-wake accepted for a turn in an owner chat. */
@@ -95,6 +99,8 @@ export interface RoutineRun {
   /** Human-readable reason the detached execution is waiting. */
   attention?: string;
   error?: string;
+  /** The plan limit this run's turn hit, for its card. */
+  usageLimit?: { resetsAt: number | null; driverKind: string };
   cost?: number | null;
   denials?: string[];
   createdAt: number;
@@ -284,6 +290,13 @@ function expired(run: RoutineRun, now: number): boolean {
     now >= run.startedAt + run.durationMinutes * 60_000;
 }
 
+const WAKE_RETRY_MINUTES = [1, 2, 5, 10, 30] as const;
+const PERMANENT_WAKE_ERRORS = new Set([
+  "cancelled",
+  "The routine's chat no longer exists",
+  "The routine's room is no longer available",
+]);
+
 function isBusyRejection(error: Error): boolean {
   return "code" in error && error.code === "BOT_BUSY";
 }
@@ -320,6 +333,7 @@ export function routineRunCard(run: RoutineRun): RoutineRunCardData {
   if (run.wake) card.wake = true;
   if (summary) card.summary = summary;
   if (error) card.error = error;
+  if (run.status === "failed" && run.usageLimit) card.usageLimit = run.usageLimit;
   return card;
 }
 
@@ -331,6 +345,7 @@ export class RoutineManager {
   private runs: RoutineRun[] = [];
   // Provider identities are local to this process. A later wake can reuse the same chat.
   private readonly turnIds = new WeakMap<RoutineRun, string>();
+  private readonly wakeRetries = new Map<string, { failures: number; nextAt: number }>();
   private readonly removedRoutineIds = new Set<string>();
   private routineRequestReceipts: RoutineRequestReceipt[] = [];
   private wakeCardsFlagged = false;
@@ -544,7 +559,7 @@ export class RoutineManager {
     );
   }
 
-  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> & { requestedBy?: string[] }, wake?: { threadId: string }): Routine {
+  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> & { requestedBy?: string[] }, wake?: { threadId: string; webhook?: boolean }): Routine {
     if (request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt) {
@@ -563,11 +578,14 @@ export class RoutineManager {
       // API cannot choose an arbitrary transcript as a reporting target.
       sourceThreadId: request?.threadId ?? wake?.threadId,
       ...(request?.requestedBy && { requestedBy: request.requestedBy }),
-      ...(wake ? { wake: true as const } : {}),
       nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, at) : null,
       createdAt: at,
       updatedAt: at,
     };
+    if (wake) {
+      routine.wake = true;
+      if (wake.webhook) routine.webhook = true;
+    }
     this.commitMutation(() => {
       this.routines.unshift(routine);
       if (request) this.rememberRoutineRequest(request, routine.id, at);
@@ -656,6 +674,7 @@ export class RoutineManager {
     const interruptedTurns = interruptedRuns.map((run) => ({ run, turnId: this.turnIds.get(run) }));
     for (const run of cancelledRuns) {
       this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
       this.options.onRunCancelled?.({ ...run });
       this.emitRun(run);
     }
@@ -683,6 +702,7 @@ export class RoutineManager {
       const threadId = run.status === "queued" ? run.threadId : runThread(run);
       const turnId = this.turnIds.get(run);
       this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
       run.status = "cancelled";
       run.attention = undefined;
       run.finishedAt = this.now();
@@ -733,6 +753,7 @@ export class RoutineManager {
     const threadId = run.status === "queued" ? undefined : runThread(run);
     const turnId = this.turnIds.get(run);
     this.turnIds.delete(run);
+    this.wakeRetries.delete(run.id);
     run.status = "cancelled";
     run.attention = undefined;
     run.finishedAt = this.now();
@@ -831,7 +852,9 @@ export class RoutineManager {
       for (const run of caughtUp) this.emitRun(run);
       for (const missed of missedRuns) this.options.onRunFailed?.(missed);
 
-      const queued = this.runs.filter((run) => run.status === "queued").sort((a, b) => a.scheduledFor - b.scheduledFor);
+      const queued = this.runs
+        .filter((run) => run.status === "queued" && (this.wakeRetries.get(run.id)?.nextAt ?? 0) <= now)
+        .sort((a, b) => a.scheduledFor - b.scheduledFor);
       for (const run of queued) {
         if (run.status !== "queued") continue;
         const state = this.options.botState(run.botId, firesInChat(run) ? run.sourceThreadId : undefined);
@@ -899,6 +922,10 @@ export class RoutineManager {
     const triggerSource = run.triggerSource ?? (run.manual ? "manual" : "schedule");
     const fail = (message: string) => {
       if (!["running", "waiting"].includes(run.status)) return;
+      if (run.wake && !PERMANENT_WAKE_ERRORS.has(message)) {
+        this.requeueWake(run);
+        return;
+      }
       // it never reached the bot, so its card is no delivery boundary
       run.startedAt = undefined;
       this.failRun(run, message);
@@ -911,6 +938,14 @@ export class RoutineManager {
       if (error instanceof Error && isBusyRejection(error)) this.requeue(run);
       else fail(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /** Transient start failures put a wake back on a backoff instead of dropping it. */
+  private requeueWake(run: RoutineRun) {
+    const failures = (this.wakeRetries.get(run.id)?.failures ?? 0) + 1;
+    const delay = WAKE_RETRY_MINUTES[Math.min(failures - 1, WAKE_RETRY_MINUTES.length - 1)]! * 60_000;
+    this.wakeRetries.set(run.id, { failures, nextAt: this.now() + delay });
+    this.requeue(run);
   }
 
   /** Lost a start race: the run waits for the next settle instead of failing. */
@@ -948,7 +983,11 @@ export class RoutineManager {
   handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined, replyMessageId?: string, hold?: (runId: string) => boolean): RoutineRun | null {
     const run = this.liveRunFor(event, ownerBotId);
     if (!run) return null;
-    if (event.type === "turn.started" && event.turnId) this.turnIds.set(run, event.turnId);
+    if (event.type === "turn.started") {
+      run.usageLimit = undefined;
+      this.wakeRetries.delete(run.id);
+      if (event.turnId) this.turnIds.set(run, event.turnId);
+    }
     if ((event.type === "turn.started" || event.type === "turn.retrying" || event.type === "request.resolved") && expired(run, this.now())) {
       void this.cancelRun(run.id);
       return null;
@@ -960,6 +999,7 @@ export class RoutineManager {
       run.output = redactSecretsInText(event.text).trim().slice(0, 2_000);
     } else if (event.type === "runtime.error") {
       run.error = redactSecretsInText(event.message).slice(0, 500);
+      if (event.usageLimit && !event.usageLimit.model) run.usageLimit = { resetsAt: event.usageLimit.resetsAt, driverKind: event.provider };
     } else if (event.type === "turn.retrying") {
       // the driver will relaunch this same run; a transient blip is not a
       // receipt-worthy failure, so keep the run running and stay quiet
@@ -977,6 +1017,7 @@ export class RoutineManager {
         return null;
       }
       this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
       run.cost = event.cost;
       run.denials = event.denials;
       if (!event.ok) {
@@ -989,6 +1030,7 @@ export class RoutineManager {
       run.attention = undefined;
       run.finishedAt = this.now();
       run.error = undefined;
+      run.usageLimit = undefined;
     } else {
       return null;
     }
@@ -1007,6 +1049,7 @@ export class RoutineManager {
   }
 
   private failRun(run: RoutineRun, message: string) {
+    this.wakeRetries.delete(run.id);
     run.status = "failed";
     run.attention = undefined;
     run.error = redactSecretsInText(message).slice(0, 500);
@@ -1041,9 +1084,10 @@ export class RoutineManager {
       manual,
       triggerSource: manual ? "manual" : "schedule",
       sourceThreadId: routine.sourceThreadId,
-      ...(routine.wake ? { wake: true as const } : {}),
       createdAt: this.now(),
     };
+    if (routine.wake) run.wake = true;
+    if (!manual && routine.webhook) run.webhook = true;
     this.runs.push(run);
     if (this.runs.length > MAX_RUNS) this.runs.splice(0, this.runs.length - MAX_RUNS);
     return run;

@@ -134,10 +134,15 @@ export interface SummaryCallRecord {
   result: SummaryCallResult;
 }
 
+interface PartialSummary {
+  summary: string;
+  coveredIndex: number;
+}
+
 type SegmentResult =
   | { status: "ok"; summary: string }
   | { status: "too-large"; batches: number }
-  | { status: "error"; error: unknown; result: SummaryCallResult; summary: string };
+  | { status: "error"; error: unknown; result: SummaryCallResult; summary: string; partial?: PartialSummary };
 
 export interface RepairTarget {
   /** the latest applicable row, the one a repair replaces */
@@ -1120,21 +1125,21 @@ async function summarizeSegment(input: {
   maxBatches?: number;
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;
+  onPartial?: (partial: PartialSummary) => void;
 }): Promise<SegmentResult> {
   const { contextWindow, summaryBudget } = input;
   let summary = input.previousSummary;
   const resummarize = Boolean(summary) && messageTokens(summaryMessage(summary, 0)) > summaryBudget;
-  const batches = [
-    ...(resummarize
-      ? summaryBatches([{
-        id: input.previous!.value.coveredThroughId,
-        pathIndex: input.previous!.coveredIndex,
-        role: "assistant",
-        text: summary,
-      }], contextWindow)
-      : []),
-    ...summaryBatches(input.history, contextWindow),
-  ];
+  const resummarizeBatches = resummarize
+    ? summaryBatches([{
+      id: input.previous!.value.coveredThroughId,
+      pathIndex: input.previous!.coveredIndex,
+      role: "assistant",
+      text: summary,
+    }], contextWindow)
+    : [];
+  const historyBatches = summaryBatches(input.history, contextWindow);
+  const batches = [...resummarizeBatches, ...historyBatches];
   if (input.maxBatches !== undefined && batches.length > input.maxBatches) {
     return { status: "too-large", batches: batches.length };
   }
@@ -1145,6 +1150,7 @@ async function summarizeSegment(input: {
       ? Math.floor(textTokens(current) * SUMMARY_FLOOR_SHARE)
       : 0;
   let lastResult: SummaryCallResult = "error";
+  let partial: PartialSummary | undefined;
   const summarizeValid = async (prompt: string, minTokens: number, batch: number): Promise<string> => {
     for (const attempt of [1, 2] as const) {
       const started = Date.now();
@@ -1186,11 +1192,38 @@ async function summarizeSegment(input: {
         coveredAt: input.messages[batch.at(-1)!.pathIndex]?.at ?? Number.NaN,
       }), floorFor(summary), index + 1);
       summary = generated;
+      const historyIndex = index - resummarizeBatches.length;
+      if (historyIndex >= 0 && historyIndex < historyBatches.length - 1) {
+        const coveredIndex = batch.at(-1)!.pathIndex;
+        // Skip a checkpoint inside a split message so no row is half-covered.
+        if (coveredIndex < historyBatches[historyIndex + 1]![0]!.pathIndex && coveredIndex > (input.previous?.coveredIndex ?? -1)) {
+          partial = { summary, coveredIndex };
+          input.onPartial?.(partial);
+        }
+      }
     }
   } catch (error) {
-    return { status: "error", error, result: lastResult, summary };
+    const failed: Extract<SegmentResult, { status: "error" }> = { status: "error", error, result: lastResult, summary };
+    if (partial) failed.partial = partial;
+    return failed;
   }
   return { status: "ok", summary };
+}
+
+function planDeferredMail(
+  messages: Message[],
+  coveredThroughIndex: number,
+  previous: ApplicableCompaction | null,
+  covered: ReplayUnit[],
+): NonNullable<ContextCompactionV1["deferredMail"]> {
+  // A covered reply may be delivered after this summary is written.
+  return messages.slice(0, coveredThroughIndex + 1).flatMap((message, index) => {
+    if (!message.comm?.mailKey || message.comm.peer !== "reply" || !message.text) return [];
+    const prior = previous?.value.deferredMail?.find((row) => row.id === message.id);
+    if (previous && index <= previous.coveredIndex && !prior) return [];
+    const upto = covered.find((unit) => unit.id === message.id)?.mailUpto ?? prior?.upto ?? 0;
+    return upto < message.text.length ? [{ id: message.id, upto }] : [];
+  });
 }
 
 function failedContext(error: string, previous: ApplicableCompaction | null = null): PreparedModelContextFailure {
@@ -1327,14 +1360,7 @@ export function planCompaction(input: {
   if (coveredThroughIndex < 0) {
     return { needed: false, status: "failed", error: "Context summarization found no durable message boundary." };
   }
-  // A covered reply may be delivered after this summary is written.
-  const deferredMail = input.messages.slice(0, coveredThroughIndex + 1).flatMap((message, index) => {
-    if (!message.comm?.mailKey || message.comm.peer !== "reply" || !message.text) return [];
-    const prior = previous?.value.deferredMail?.find((row) => row.id === message.id);
-    if (previous && index <= previous.coveredIndex && !prior) return [];
-    const upto = old.find((unit) => unit.id === message.id)?.mailUpto ?? prior?.upto ?? 0;
-    return upto < message.text.length ? [{ id: message.id, upto }] : [];
-  });
+  const deferredMail = planDeferredMail(input.messages, coveredThroughIndex, previous, old);
   return {
     needed: true,
     previous,
@@ -1498,6 +1524,42 @@ function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget:
   return `${head}\n\n${block}`;
 }
 
+function summaryHoldsCoveredValues(previous: ApplicableCompaction, lines: readonly TypedLine[]): boolean {
+  const stored = redactSecretsInText(previous.value.summary);
+  const text = withoutTypedValues(stored);
+  const room = Math.min(VALUES_CAP_TOKENS * 3, SUMMARY_MAX_CHARS - text.length - 2);
+  const covered = typedValuesBlock(lines.filter(({ index }) => index <= previous.coveredIndex), VALUES_CAP_TOKENS * 3);
+  return !covered || Buffer.byteLength(covered, "utf8") <= room;
+}
+
+function partialCompactionRecord(
+  plan: CompactionNeeded,
+  messages: Message[],
+  partial: PartialSummary,
+  goals?: () => readonly PinnedGoal[],
+  previousId = plan.previous?.messageId ?? null,
+): ContextCompactionV1 | undefined {
+  const coveredThrough = messages[partial.coveredIndex];
+  if (!coveredThrough) return undefined;
+  const covered = plan.old.filter((unit) => unit.pathIndex <= partial.coveredIndex);
+  const remaining = plan.old.filter((unit) => unit.pathIndex > partial.coveredIndex);
+  const deferredMail = planDeferredMail(messages, partial.coveredIndex, plan.previous, covered);
+  const typedLines = plan.typedLines.filter((line) => line.index <= partial.coveredIndex);
+  const compaction: ContextCompactionV1 = {
+    v: CONTEXT_COMPACTION_VERSION,
+    summary: withTypedValues(withGoals(partial.summary, goals?.() ?? [], plan.summaryBudget), typedLines, plan.summaryBudget + plan.valuesRoom, plan.wordsRoom),
+    coveredThroughId: coveredThrough.id,
+    firstKeptId: [...remaining, ...plan.tail].find((unit) => !deferredMail.some((row) => row.id === unit.id))?.id ?? null,
+    contextWindow: plan.contextWindow,
+    estimatedTokensBefore: plan.estimatedTokensBefore,
+    sourceMessageCount: (plan.previous?.value.sourceMessageCount ?? 0) + covered.length,
+  };
+  if (previousId !== null) compaction.previousCompactionId = previousId;
+  if (deferredMail.length) compaction.deferredMail = deferredMail;
+  const validated = readContextCompaction({ value: compaction });
+  return validated.status === "valid" ? validated.value : undefined;
+}
+
 /** `goals` is read once the summary is back, so a goal finished during the build is not written as open. */
 function compactionRecord(plan: CompactionNeeded, summary: string, goals?: () => readonly PinnedGoal[], previousId = plan.previous?.messageId ?? null): ContextCompactionV1 {
   const compaction: ContextCompactionV1 = {
@@ -1563,10 +1625,31 @@ export async function prepareModelContext(input: {
     };
   }
   const { previous, previousSummary, old, tail, coveredThrough, budgetTokens, summaryBudget, contextWindow, typedLines, valuesRoom } = plan;
-  const preserve = input.preserveSummary && previous && !isFallbackSummary(previous.value.summary);
-  if (preserve && !input.summarize) {
-    return failedContext("There was too little time to refresh the conversation summary.", previous);
-  }
+  const preserve = Boolean(
+    input.preserveSummary && previous && !isFallbackSummary(previous.value.summary) && summaryHoldsCoveredValues(previous, typedLines),
+  );
+  const keepPrevious = (partial?: { record: ContextCompactionV1; coveredIndex: number }): PreparedModelContext => {
+    const raw = partial
+      ? [
+          summaryMessage(partial.record.summary, input.messages[partial.coveredIndex]!.at, input.includeSpeakers),
+          ...withDays(old.filter((unit) => unit.pathIndex > partial.coveredIndex), input.includeSpeakers ? input.messages : undefined).map(replayMessage),
+          ...tail.map(replayMessage),
+        ]
+      : plan.transcript;
+    const head = raw[0] && messageTokens(raw[0]) > budgetTokens
+      ? [{ ...raw[0], text: clipTextHead(raw[0].text, Math.max(1, budgetTokens - 6)) }, ...raw.slice(1)]
+      : raw;
+    const transcript = newestWithin(head, budgetTokens, true);
+    return {
+      status: "ready",
+      transcript,
+      budgetTokens,
+      estimatedTokens: estimateContextTokens(transcript),
+      compacted: true,
+      ...(partial ? { compaction: partial.record } : { compactionId: previous!.messageId }),
+    };
+  };
+  if (preserve && !input.summarize) return keepPrevious();
   let summary = previousSummary;
   try {
     await input.beforeSummarize?.();
@@ -1619,7 +1702,10 @@ export async function prepareModelContext(input: {
     });
     if (segment.status === "ok") summary = segment.summary;
     else if (segment.status === "error") {
-      if (preserve) return failedContext("The conversation summary could not be refreshed.", previous);
+      const partialRecord = segment.partial ? partialCompactionRecord(plan, input.messages, segment.partial, input.goals) : undefined;
+      if (preserve || (input.preserveSummary && !previous && partialRecord)) {
+        return keepPrevious(partialRecord && segment.partial ? { record: partialRecord, coveredIndex: segment.partial.coveredIndex } : undefined);
+      }
       console.warn(
         `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); using deterministic fallback`,
       );
@@ -1669,6 +1755,7 @@ export async function buildCompaction(input: {
   goals?: () => readonly PinnedGoal[];
   signal?: AbortSignal;
   onSummaryCall?: (record: SummaryCallRecord) => void;
+  onBatch?: (compaction: ContextCompactionV1, coveredIndex: number) => void;
 }): Promise<BuiltModelContext> {
   const { plan } = input;
   const segment = await summarizeSegment({
@@ -1682,6 +1769,12 @@ export async function buildCompaction(input: {
     summarize: input.summarize,
     signal: input.signal,
     onSummaryCall: input.onSummaryCall,
+    onPartial: input.onBatch
+      ? (partial) => {
+          const record = partialCompactionRecord(plan, input.messages, partial, input.goals, input.previousCompactionId);
+          if (record) input.onBatch!(record, partial.coveredIndex);
+        }
+      : undefined,
   });
   if (segment.status === "too-large") return { status: "failed", result: "error" };
   if (segment.status === "error") return { status: "failed", result: segment.result };

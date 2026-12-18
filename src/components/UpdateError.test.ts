@@ -63,13 +63,17 @@ describe("update failures read plain", () => {
 
   it("Settings keeps the unavailable line for a missing update config", async () => {
     const text = await render(UpdatesRow, { status: "error", message: "ENOENT app-update.yml" });
-    expect(text).toContain("Updates aren't available in this build");
+    expect(text).toContain("Updates aren't available in this copy of Wink.");
   });
 
   it("the toast subtitle is the same plain line, not a bare code", async () => {
-    const text = await render(UpdateBanner, { status: "error", message: RAW_504 });
-    expect(text).toContain("Couldn't reach the update server. Try again in a few minutes.");
-    expect(text).not.toMatch(/504|http|Headers/);
+    await render(UpdateBanner, { status: "error", message: RAW_504 });
+    const details = host.querySelector("details");
+    const visible = (host.textContent ?? "").replace(details?.textContent ?? "", "");
+    expect(visible).toContain("Couldn't reach the update server. Try again in a few minutes.");
+    expect(visible).not.toMatch(/504|http|Headers/);
+    expect(details?.open).toBe(false);
+    expect(details?.textContent).toContain("504");
   });
 
   it("Korean has the transient and generic lines", async () => {
