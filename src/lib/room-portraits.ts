@@ -25,6 +25,44 @@ async function roomPortrait(url: string): Promise<string> {
   throw new Error("Cannot encode avatar");
 }
 
+// Retry transport and temporary host failures on the next update. Keep rejected images and older hosts (404) cached.
+export const retryPortrait = (error: { status?: number }) =>
+  error instanceof ConnectionError || error.status === 408 || error.status === 429 || (error.status ?? 0) >= 500;
+
+/**
+ * This PC's Settings photo, as a small copy, for the rooms it joined and the ones it hosts.
+ * A joined room keeps it per person; the host keeps one for all its rooms and drops it once Settings changes.
+ */
+export function useProfilePhotos(rooms: JoinedView[], avatarUrl: string | undefined, hosting: boolean) {
+  const jobs = useRef(new Map<string, { source: string }>());
+  useEffect(() => {
+    const url = avatarUrl || "";
+    const active = new Set<string>();
+    const post = (key: string, source: string, body: (portrait?: string) => object, skip?: (portrait?: string) => boolean) => {
+      active.add(key);
+      if (jobs.current.get(key)?.source === source) return;
+      const job = { source };
+      jobs.current.set(key, job);
+      void (async () => {
+        const portrait = url ? await roomPortrait(url) : undefined;
+        if (jobs.current.get(key) !== job || skip?.(portrait)) return;
+        await request(key, { method: "POST", body: JSON.stringify(body(portrait)) });
+      })().catch((error: { status?: number }) => {
+        if (retryPortrait(error) && jobs.current.get(key) === job) jobs.current.delete(key);
+      });
+    };
+    if (hosting && url) post("/api/room-photos/host", url, (portrait) => ({ source: url, portrait }), (portrait) => !portrait);
+    for (const room of rooms) {
+      // the host's own other PCs show the host's photo
+      if (room.status !== "joined" || room.link !== "live" || room.me.host || !room.state) continue;
+      const listed = room.state.people.find((person) => person.id === room.me.id)?.photo;
+      if (!url && !listed) continue;
+      post(joinedRoomBase(room.roomId) + "/photo", JSON.stringify([url, Boolean(listed)]), (portrait) => ({ portrait }));
+    }
+    for (const key of jobs.current.keys()) if (!active.has(key)) jobs.current.delete(key);
+  }, [rooms, avatarUrl, hosting]);
+}
+
 // Only explicit local membership links can publish a face. Names are not identities.
 export function useRoomPortraits(rooms: JoinedView[], bots: readonly Bot[]) {
   const jobs = useRef(new Map<string, { source: string }>());
@@ -50,9 +88,7 @@ export function useRoomPortraits(rooms: JoinedView[], bots: readonly Bot[]) {
           if (portrait === listed.portrait && (bot.mascotStyle ?? undefined) === listed.mascotStyle) return;
           await request(key, { method: "POST", body: JSON.stringify({ portrait }) });
         })().catch((error: { status?: number }) => {
-          // Retry transport and temporary host failures on the next update. Keep rejected images cached.
-          const retry = error instanceof ConnectionError || error.status === 408 || error.status === 429 || (error.status ?? 0) >= 500;
-          if (retry && jobs.current.get(key) === job) jobs.current.delete(key);
+          if (retryPortrait(error) && jobs.current.get(key) === job) jobs.current.delete(key);
         });
       }
     }

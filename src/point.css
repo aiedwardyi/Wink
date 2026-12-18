@@ -6,17 +6,28 @@ html[data-point] #root {
 
 [data-point] #root {
   display: flex;
+  flex-direction: column;
   padding: 12px 20px 24px;
   align-items: start;
   justify-content: start;
 }
 
+/* The window has room for the answer to grow, this keeps the box where it was placed until it needs that room. */
+[data-point] #root::before {
+  content: "";
+  flex: 0 1 var(--point-shift, 0px);
+}
+
 [data-point][data-above] #root {
-  align-items: end;
+  justify-content: end;
+}
+
+[data-point][data-above] #root::before {
+  order: 1;
 }
 
 [data-point][data-right] #root {
-  justify-content: end;
+  align-items: end;
 }
 
 [data-point] main {
@@ -24,6 +35,7 @@ html[data-point] #root {
   transform-origin: var(--point-x) 0;
   animation: point-in var(--motion-moderate) var(--ease-standard);
   display: flex;
+  flex: none;
   flex-direction: column;
   width: min(320px, 100%);
   max-height: 100%;
@@ -61,7 +73,7 @@ html[data-point] #root {
 
 [data-point] main[data-expanded] {
   width: 100%;
-  height: min(384px, 100%);
+  height: var(--point-height, min(384px, calc(var(--point-window, 100vh) - 36px)));
   /* While it grows, the message box keeps the pill's place. */
   justify-content: flex-end;
   padding: 10px;
@@ -135,6 +147,11 @@ html[data-point] #root {
   scrollbar-width: thin;
   scrollbar-color: var(--color-scrollbar) transparent;
   overflow-anchor: none;
+}
+
+/* A scrollbar for the frame before the box grows would rewrap the answer and make it jump. */
+[data-point] main:not([data-full]) .point-history {
+  overflow-y: hidden;
 }
 
 .point-history [data-orbit-message-body] {

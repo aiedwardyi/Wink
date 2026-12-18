@@ -81,7 +81,7 @@ describe("summary grace dispatch", () => {
     const turnStarted = vi.fn();
     new Function("scope", `with (scope) { ${claim} }`)({
       store: { messagesFor: () => [], setActivity: () => {} },
-      bot: { id: "bot" }, threadId: "room", slot: "room", member: undefined, dispatchedThreads: new Map(), releaseTurnStart: undefined,
+      bot: { id: "bot" }, threadId: "room", slot: "room", member: undefined, continuation: undefined, limitClaim: undefined, dispatchedThreads: new Map(), releaseTurnStart: undefined,
       keepGoing: { turnStarted }, hop, cardContinuation, parallel: false, turnKey: "bot",
       takeStartingHold: () => () => {},
     });
@@ -235,7 +235,7 @@ describe("summary grace dispatch", () => {
         onSummaryWait, logSummaryWait, latencySendId: "send", isSendCancelled: () => false,
         systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
         pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
-        leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
+        leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
       };
       const dispatched = runDispatch(scope);
       await vi.advanceTimersByTimeAsync(0);
@@ -404,7 +404,7 @@ describe("summary grace dispatch", () => {
       onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: (id: string) => id === "send" && cancelled,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
       pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
-      leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false,
+      leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
     };
     return { scope, messages, store, live, sendTurn, payload, summaryBuild, prepareContext, summarize, seed, cancel: () => { cancelled = true; } };
   }

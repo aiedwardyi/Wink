@@ -9,10 +9,14 @@ import { closePane, togglePaneTool, useVerifyWatch } from "@/lib/verify-watch";
 import { openWorkerCount } from "@/lib/worker-status";
 import { COUNT_BADGE } from "./SidebarConversations";
 import { activeWorker } from "@/lib/worker-state";
+import { activeMemberWorkers, hasActiveGroupWorkers } from "./MemberWorkers";
 import { listedFor, useShareWorkers, WORKER_STATUS, workerStripLabel, type WorkerSource } from "./WorkerRows";
 
-export const paneWorkers = (workers?: WorkerSource) => workers && (listedFor(workers).length > 0 || (workers.helpers?.length ?? 0) > 0)
-  ? "listed" : workers?.jobs ? "activity" : workers?.onOpenTerminal ? "tab" : undefined;
+export const paneWorkers = (workers?: WorkerSource) =>
+  workers?.readRoster
+    ? hasActiveGroupWorkers(workers) ? "listed" : workers.jobs ? "activity" : undefined
+    : workers && (listedFor(workers).length > 0 || (workers.helpers?.length ?? 0) > 0)
+      ? "listed" : workers?.jobs ? "activity" : workers?.onOpenTerminal ? "tab" : undefined;
 
 export function ShowPaneButton({ threadId, map, workers, className, inPane = false }: { threadId: string; map?: "idle" | "live"; workers?: WorkerSource; className?: string; inPane?: boolean }) {
   const { t } = useI18n();
@@ -21,7 +25,7 @@ export function ShowPaneButton({ threadId, map, workers, className, inPane = fal
   const ref = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
   useShareWorkers(threadId, inPane ? undefined : workers);
-  const listed = workers ? listedFor(workers) : [];
+  const listed = workers ? (workers.readRoster ? activeMemberWorkers(workers)?.runs ?? [] : listedFor(workers)) : [];
   const hasWorkers = listed.length > 0;
   const workerTab = hasWorkers || Boolean(workers?.onOpenTerminal || workers?.jobs);
   const total = openWorkerCount(listed, workers?.livePanes);

@@ -37,8 +37,8 @@ function harness(key: "production" | "selection-only") {
     usage: vi.fn(), dispatch: vi.fn(async () => {}),
   });
   const prelude = readFileSync(new URL("./index.ts", import.meta.url), "utf8").split("store.onChange((change) => {")[1]!.split("  switch (change.type) {")[0]!;
-  const onChange = new Function("change", "store", "limitWaits", "console", "adoptHumanRoot", "isVoiceLine", "onRoomLane", prelude);
-  store.onChange((change) => onChange(change, store, waits, console, adoptHumanRoot, isVoiceLine, () => false));
+  const onChange = new Function("change", "store", "limitWaits", "console", "adoptHumanRoot", "isVoiceLine", "onRoomLane", "isPrivateWait", prelude);
+  store.onChange((change) => onChange(change, store, waits, console, adoptHumanRoot, isVoiceLine, () => false, (row: { origin: { roomLimitId?: string } }) => !row.origin.roomLimitId));
   const steer = vi.fn(async () => true);
   const interruptTurn = vi.fn(async () => {});
   const noop = () => {};

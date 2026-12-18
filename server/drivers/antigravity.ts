@@ -50,6 +50,7 @@ import type {
 } from "../contracts.ts";
 type ModelOption = ModelCatalog["options"][number];
 import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { safeToolErrorCode } from "../forum-use.ts";
 import { currentModel } from "../../shared/replaced-models.ts";
 import { appendNative, finishNative } from "./native.ts";
 import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, textUsageError } from "./rate-limits.ts";
@@ -61,11 +62,12 @@ import { AGY_INLINE_BYTES, makePromptDir, writePromptOverflow } from "./antigrav
 import { removeWorkspaceDir } from "../workspace.ts";
 import { QUIET_TOOL } from "../quiet-turn.ts";
 import { unrestated } from "../turn-reply.ts";
-import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiKeyRuns, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
+import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiFreeTierQuota, geminiKeyRuns, geminiModelsMatch, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
 
 const DRIVER_KIND = "antigravityAgent";
+const AGY_SUMMARY_TIMEOUT_MS = 120_000;
 const AGY_STOPPED_NOTE = "The bot stopped before finishing.";
 const AGY_BUSY_RESUME_PROMPT = "continue";
 const AGY_STILL_BUSY = "Gemini is still busy after 3 tries. Try another model.";
@@ -1516,7 +1518,16 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
                 emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: true });
               } else if (payload.state === "ERROR") {
                 activeQuietTools.delete(itemId);
-                emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: false });
+                const toolText = typeof payload.tool_info === "string"
+                  ? payload.tool_info
+                  : typeof payload.tool_info?.output === "string"
+                    ? payload.tool_info.output
+                    : undefined;
+                const errorCode = safeToolErrorCode({
+                  toolName: typeof payload.tool_name === "string" ? payload.tool_name : undefined,
+                  text: toolText,
+                });
+                emit({ ...base(threadId, turnId), type: "item.completed", itemType: "tool", itemId, ok: false, ...(errorCode ? { errorCode } : {}) });
               }
             } else if (payload.step_type === "agent_response") {
               if (typeof payload.text_delta === "string") {
@@ -1556,10 +1567,21 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             const parsedError = z.string().safeParse(payload.error);
             const agyError = parsedError.success ? parsedError.data : "";
             const agyResultError = payload.status === "ERROR" && agyError.length > 0;
+            const freeQuota = keyMode && agyResultError && !cancelledTool && !interrupted
+              ? geminiFreeTierQuota(agyError)
+              : null;
             const busyReason =
               agyResultError && !cancelledTool && !interrupted && !isAgyAccountError(agyError)
-                ? busyResumeReason(agyError)
+                ? freeQuota
+                  ? (freeQuota.kind === "minute" ? "rate_limited" : null)
+                  : busyResumeReason(agyError)
                 : null;
+            const keyModelUnavailable = freeQuota?.kind === "model_unavailable" && turn.model &&
+              currentModel(DRIVER_KIND, turn.model) !== GEMINI_KEY_MODEL &&
+              (!freeQuota.model || geminiModelsMatch(turn.model, freeQuota.model))
+              ? (freeQuota.model || turn.model)
+              : undefined;
+            if (keyModelUnavailable && !realResponse) promptAccepted = false;
             if (
               agyResultError && !realResponse && !toolRan && !interrupted &&
               resumeCursor && turn.resumeFallback && AGY_SIGNATURES_REFUSED.test(agyError)
@@ -1592,6 +1614,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, signIn: true });
               } else if (trouble === "refused") {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError.trim(), accountRefused: true });
+              } else if (keyModelUnavailable) {
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, keyModelUnavailable, usageLimit: { resetsAt: freeQuota!.resetsAt } });
+              } else if (freeQuota?.kind === "daily" || freeQuota?.kind === "model_unavailable") {
+                emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, planSpent: true, usageLimit: { resetsAt: freeQuota.resetsAt } });
               } else {
                 emit({ ...base(threadId, turnId), type: "runtime.error", message: agyError, planSpent: (!keyMode && AGY_PLAN_SPENT.test(agyError)) || undefined });
               }
@@ -1782,6 +1808,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       get textModel() {
         return textModelDenied.size && textModelDenied.has(readAntigravityAccount(env()) ?? "") ? undefined : selectAntigravityTextModel(models.options);
       },
+      textTimeoutMs: AGY_SUMMARY_TIMEOUT_MS,
       refreshModels,
       snapshot,
       loginConfig: () => ({
@@ -1914,7 +1941,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             };
             const abort = () => stop(new Error("agy summary aborted"));
             stopped.addEventListener("abort", abort, { once: true });
-            const timer = setTimeout(() => stop(new Error("agy summary timed out")), opts?.timeoutMs ?? 120_000);
+            const timer = setTimeout(() => stop(new Error("agy summary timed out")), opts?.timeoutMs ?? AGY_SUMMARY_TIMEOUT_MS);
             timer.unref?.();
             let buf = "";
             child.stdout.setEncoding("utf8");

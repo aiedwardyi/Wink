@@ -69,6 +69,11 @@ function open(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS messages_bot_engine ON messages(thread_id, json_extract(json, '$.from.botId'), json_extract(json, '$.engine')) WHERE role = 'bot' AND kind = 'text';
     CREATE INDEX IF NOT EXISTS messages_routine_run ON messages(thread_id, json_extract(json, '$.routineRun.runId')) WHERE kind = 'routine.run';
     CREATE INDEX IF NOT EXISTS messages_wait ON messages(thread_id) WHERE kind = 'note' AND json_extract(json, '$.workerPermission') = 'open';
+    CREATE INDEX IF NOT EXISTS messages_note ON messages(thread_id) WHERE kind = 'note';
+    CREATE INDEX IF NOT EXISTS messages_note_at ON messages(at) WHERE kind = 'note' AND json_type(json, '$.mailbox.key') = 'text';
+    CREATE INDEX IF NOT EXISTS messages_quick_ask ON messages(thread_id) WHERE role = 'user' AND kind = 'text' AND json_extract(json, '$.quick.state') = 'asked';
+    CREATE INDEX IF NOT EXISTS messages_quick_answer ON messages(thread_id, json_extract(json, '$.quick.askId')) WHERE role = 'bot' AND kind = 'text' AND json_extract(json, '$.quick.askId') IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS messages_wake_reply ON messages(thread_id) WHERE kind = 'activity' AND text IS NOT NULL AND json_extract(json, '$.comm.peer') = 'reply' AND json_extract(json, '$.comm.wake') = 1;
     CREATE TABLE IF NOT EXISTS worker_steps AS
       SELECT m.thread_id, m.rowid AS position FROM messages AS m INDEXED BY messages_thread
       WHERE m.thread_id IN (SELECT thread_id FROM messages INDEXED BY messages_wait
@@ -212,7 +217,7 @@ export function headForAppend(threadId: string, legacyFile: string, kept?: strin
   return messages.length ? storedHead(threadId, kept) ?? null : null;
 }
 
-function storedHeadOn(handle: DatabaseSync, threadId: string, kept?: string | null): string | null | undefined {
+export function storedHeadOn(handle: DatabaseSync, threadId: string, kept?: string | null): string | null | undefined {
   // SAFETY: Each subquery selects one TEXT column, or NULL when it finds no row.
   const row = handle.prepare(
     "SELECT (SELECT active_leaf_id FROM thread_state WHERE thread_id = ?1) AS leaf, " +
@@ -501,8 +506,7 @@ export function activePathBack(threadId: string, kept?: string | null): Iterable
   return activePathBackOn(db(), threadId, kept);
 }
 
-/** activePathBack on another handle: boot-reads.ts walks chat tails on its worker's own connection. */
-export function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null): Iterable<Message> | null {
+function activePathBackOn(database: DatabaseSync, threadId: string, kept?: string | null): Iterable<Message> | null {
   const leaf = storedHeadOn(database, threadId, kept);
   if (!leaf) return null;
   const row = database.prepare("SELECT rowid AS position, json FROM messages WHERE thread_id = ? AND id = ?");
@@ -546,6 +550,11 @@ function storedPathBack(threadId: string, head: string): ReadonlySet<string> {
 /** The stored rows from `head` up as their parentId alone names them: a flat legacy row ends the path, and a parent not stored yet is its last id. Workers run it on their own handle. */
 export function storedPathOn(handle: DatabaseSync, threadId: string, head: string | null): ReadonlySet<string> {
   return indexedPath(handle, threadId, head, false);
+}
+
+/** The active path's ids newest first from the parent and id indexes alone, chaining flat legacy rows like activePathBack. */
+export function activePathIdsOn(handle: DatabaseSync, threadId: string, head: string | null): ReadonlySet<string> {
+  return indexedPath(handle, threadId, head, true);
 }
 
 function indexedPath(database: DatabaseSync, threadId: string, head: string | null, chainFlat: boolean): Set<string> {
@@ -700,13 +709,12 @@ export function quickAsksOn(handle: DatabaseSync, threadId: string): Array<{ id:
     AND id NOT IN (SELECT json_extract(json, '$.quick.askId') FROM messages WHERE thread_id = ? AND role = 'bot' AND kind = 'text'
       AND json_extract(json, '$.quick.askId') IS NOT NULL)`).all(threadId, threadId) as Array<{ id: string; at: number }>;
   // without a saved leaf main reads the path whole (Store.activePath), so every ask stays
-  if (!found.length || !handle.prepare("SELECT 1 FROM thread_state WHERE thread_id = ? AND active_leaf_id IS NOT NULL").get(threadId)) return found;
+  if (!found.length) return found;
+  // SAFETY: active_leaf_id is TEXT or NULL.
+  const leaf = (handle.prepare("SELECT active_leaf_id AS leaf FROM thread_state WHERE thread_id = ?").get(threadId) as { leaf: string | null } | undefined)?.leaf;
+  if (!leaf) return found;
   // only asks on the active path: main walks back until it sees each one, so an ask on a dropped branch would walk it to the root
-  // SAFETY: The query selects the message table's typed id.
-  const onPath = new Set((handle.prepare(`WITH RECURSIVE path(id) AS (
-      SELECT active_leaf_id FROM thread_state WHERE thread_id = ?
-      UNION SELECT json_extract(m.json, '$.parentId') FROM messages m JOIN path ON m.id = path.id WHERE m.thread_id = ?
-    ) SELECT id FROM path WHERE id IN (SELECT value FROM json_each(?))`).all(threadId, threadId, JSON.stringify(found.map((row) => row.id))) as Array<{ id: string }>).map((row) => row.id));
+  const onPath = storedPathOn(handle, threadId, leaf);
   return found.filter((row) => onPath.has(row.id));
 }
 

@@ -230,7 +230,8 @@ describe("RemoteTerminalView", () => {
       store.api.mockResolvedValue({ screenText: "$", cwd: "D:\\wink\\scratch", exited: true, exitCode: 2, panes: [{ sessionId: "main", main: true }] });
       const { host, root } = await renderView();
       try {
-        expect(host.querySelector("header p")?.textContent).toBe("Shell exited (2)");
+        expect(host.querySelector("header p")?.textContent).toBe("The terminal closed.");
+        expect(host.querySelector("header details")?.textContent).toContain("Exit code 2");
       } finally {
         await act(async () => root.unmount());
       }
@@ -1494,7 +1495,7 @@ describe("RemoteTerminalView", () => {
       expect(store.api.mock.calls.filter(([path]) => String(path).endsWith("/send"))).toHaveLength(1);
       expect(store.api).toHaveBeenLastCalledWith("/api/bots/bot-1/terminal", ...READ);
       expect(host.querySelector("pre")?.textContent).toBe("$ make deploy");
-      expect(host.querySelector('[role="status"]')?.textContent).toBe("Send may have run. Check the screen before resending.");
+      expect(host.querySelector('[role="status"]')?.textContent).toBe("This may already have run. Check the screen before sending it again.");
       expect(composer(host)!.value).toBe("make deploy");
     } finally {
       await act(async () => root.unmount());

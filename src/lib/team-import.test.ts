@@ -112,10 +112,10 @@ Create the team.`);
       "This is not a Wink playbook or a team file.",
     );
     expect(() => teamImportPreview("plain text")).toThrow(
-      "This Markdown is missing its playbook frontmatter.",
+      "This file doesn't start with a team playbook part, so it can't be imported.",
     );
     expect(() => teamImportPreview("---\n[]\n---\n")).toThrow(
-      "This Markdown is missing its playbook blueprint.",
+      "This file is missing the team's plan, so it can't be imported.",
     );
     expect(() => teamImportPreview("---\nbotmrr: 9\nname: x\n---\n")).toThrow(
       "This playbook Markdown version is not supported.",

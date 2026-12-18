@@ -1,4 +1,5 @@
 import { pauseReading } from "@/lib/tts/reading";
+import { serverWords } from "@/lib/server-error-text";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type SetStateAction } from "react";
 import { createPortal, flushSync } from "react-dom";
 import { ArrowUp, Mic, Paperclip, Phone, Square, TerminalSquare, User, Users, X } from "lucide-react";
@@ -102,6 +103,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { warmCallAudio } from "@/lib/live-call/warm-audio";
 import { useRainbowBox } from "@/lib/rainbow-box";
 import { RainbowRing } from "./RainbowRing";
+import { ARRIVAL_GLOW_ANIMATION, prefersReducedMotion } from "@/lib/arrival-glow";
 import { useI18n } from "@/lib/i18n";
 import { useChatPreview } from "@/lib/chat-preview";
 import { chatMovedOn, openQuestions, pinnedQuestion, questionJumpId } from "@/lib/open-question";
@@ -237,6 +239,7 @@ export function Composer({
   onConsumeReply,
   onRestoreReply,
   composerRef,
+  mentionRef,
   locked = false,
   focusBlocked = false,
   call,
@@ -257,6 +260,7 @@ export function Composer({
   onConsumeReply?: () => void;
   onRestoreReply?: (message: Message, threadId: string) => void;
   composerRef?: { current: HTMLTextAreaElement | null };
+  mentionRef?: { current: ((peer: { id: string; name: string }) => void) | null };
   /** New rooms keep the composer inert until their setup is saved or skipped. */
   locked?: boolean;
   focusBlocked?: boolean;
@@ -544,6 +548,8 @@ export function Composer({
   const [caret, setCaret] = useState(0);
   const [highlight, setHighlight] = useState(0);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null); // Esc'd or pressed away from this @ until the next edit
+  const [glowKey, setGlowKey] = useState(0);
+  const pendingCaret = useRef<number | null>(null);
   const [stoppingBotId, setStoppingBotId] = useState<string | null>(null);
   const stopping = !group && Boolean(bot) && stoppingBotId === bot?.id;
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -562,6 +568,15 @@ export function Composer({
     if (!input || document.activeElement === input) return;
     input.setSelectionRange(input.value.length, input.value.length);
     setCaret(input.value.length);
+  }, [draftId]);
+  useLayoutEffect(() => {
+    const at = pendingCaret.current;
+    if (at === null) return;
+    pendingCaret.current = null;
+    inputRef.current?.setSelectionRange(at, at);
+  }, [text]);
+  useEffect(() => {
+    setGlowKey(0);
   }, [draftId]);
   // IME composition: native isComposing can stay true after Hangul
   // commits, which used to make Enter insert a newline instead of send.
@@ -727,20 +742,50 @@ export function Composer({
     else fitComposerHeight(el, parseFloat(getComputedStyle(el).lineHeight) || 24);
   }, [text, nativeSizing]);
 
+  const applyMention = useCallback(
+    (peer: { id: string; name: string }, replaceFrom: number, replaceTo: number, highlight = false) => {
+      const current = composerSendSourceText(inputRef.current?.value, textRef.current);
+      const before = current.slice(0, replaceFrom);
+      const after = current.slice(replaceTo);
+      const prefix = before && !/\s$/.test(before) ? " " : "";
+      const suffix = after.startsWith(" ") ? "" : " ";
+      const at = replaceFrom + prefix.length;
+      const next = `${before}${prefix}@${peer.name}${suffix}${after}`;
+      editText(next, group || room ? { id: peer.id, at } : undefined);
+      const newCaret = at + peer.name.length + 2;
+      pendingCaret.current = newCaret;
+      setCaret(newCaret);
+      // picking completes this tag — close the popup so the next Enter sends
+      setDismissedAt(at);
+      inputRef.current?.focus();
+      if (highlight && !prefersReducedMotion()) setGlowKey((n) => n + 1);
+      requestAnimationFrame(() => {
+        inputRef.current?.focus();
+        inputRef.current?.setSelectionRange(newCaret, newCaret);
+      });
+    },
+    [editText, group, room],
+  );
+
   const pickMention = (peer: MentionChoice) => {
     if (!mention) return;
-    const after = text.slice(caret);
-    const next = `${text.slice(0, mention.start)}@${peer.name} ${after}`;
-    editText(next, group || room ? { id: peer.id, at: mention.start } : undefined);
-    const newCaret = mention.start + peer.name.length + 2;
-    setCaret(newCaret);
-    // picking completes this tag — close the popup so the next Enter sends
-    setDismissedAt(mention.start);
-    requestAnimationFrame(() => {
-      inputRef.current?.focus();
-      inputRef.current?.setSelectionRange(newCaret, newCaret);
-    });
+    applyMention(peer, mention.start, caret);
   };
+
+  useLayoutEffect(() => {
+    if (!mentionRef) return;
+    mentionRef.current = (peer) => {
+      if (locked) return;
+      const input = inputRef.current;
+      const current = composerSendSourceText(input?.value, textRef.current);
+      const start = input ? Math.min(input.selectionStart ?? current.length, current.length) : current.length;
+      const end = input ? Math.min(input.selectionEnd ?? start, current.length) : start;
+      applyMention(peer, start, end, true);
+    };
+    return () => {
+      mentionRef.current = null;
+    };
+  }, [mentionRef, locked, applyMention]);
 
   // Rooms hold client-side lines while a member speaks and flush them FIFO
   // once the room settles. 1:1 mid-turn sends still POST (the harness
@@ -1056,7 +1101,7 @@ export function Composer({
       setTerminalSendPreview(null);
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      if (/stale|changed|generation/i.test(message)) {
+      if (/stale|changed|generation/i.test(serverWords(cause))) {
         setTerminalSendError(t("terminal.staleTerminal"));
         setTerminalSendPreview(null);
       } else {
@@ -1451,6 +1496,17 @@ export function Composer({
           }}
         >
           {rainbow !== "off" && <RainbowRing theme={rainbow === "theme"} />}
+          {glowKey > 0 && (
+            <span
+              key={glowKey}
+              aria-hidden
+              data-composer-glow=""
+              className="arrival-glow pointer-events-none absolute inset-0 rounded-[inherit]"
+              onAnimationEnd={(event) => {
+                if (event.animationName === ARRIVAL_GLOW_ANIMATION) setGlowKey(0);
+              }}
+            />
+          )}
           {question && <HiddenQuestionDot id={question.id} count={questions.length} />}
           <input
             ref={fileInput}

@@ -1,24 +1,19 @@
-// Room details' Bots: the bots in the room, and Add bot for the rest, added together.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+// Shared host Add bot picker + New bot creation and Who answers, reused by the People tab and Group details.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Plus } from "lucide-react";
 
+import { cn } from "@/lib/cn";
 import { newBotPayload, resolveWizardModel, type EnginePick } from "@/lib/group-wizard";
 import { useI18n } from "@/lib/i18n";
 import { revealOnOpen } from "@/lib/reveal-on-open";
-import { roomPeople, roomTeamBots } from "@/lib/team-rooms";
 import { api, useStore, type Bot, type Group } from "@/state/store";
-import type { TeamBot } from "@/state/store-types";
 
-import { BotAvatar } from "./Avatar";
-import { BotModelLine, useBotModel } from "./BotModelLine";
-import { DETAILS_BOX, DETAILS_ROW } from "./BotDetailsRows";
+import { DETAILS_BOX } from "./BotDetailsRows";
 import { AddBotPicker } from "./BotPickerList";
 import { NewBotRow, type NameFocus, type NewRow } from "./GroupWizard";
-import { RemoveBotButton, useRemoveBotConfirm, type AskedRemove } from "./RemoveBotConfirm";
 import { WhoAnswersRow } from "./RoomDetailsRows";
-import { OwnBots, SUB_ROW } from "./RoomRoster";
-import { TeammateBotRows } from "./RoomTeamBots";
 
-/** Add bot's open picker, its ticked bots, typed new bots and the name box's focus, held by the panel: the first teammate's join moves the list into People. */
+/** Add bot's open picker, its ticked bots, typed new bots and the name box's focus. */
 export function useBotsDraft() {
   const [rows, setRows] = useState<NewRow[]>([]);
   const [addedNew, setAddedNew] = useState(0);
@@ -34,13 +29,13 @@ export function useBotsDraft() {
 }
 export type BotsDraft = ReturnType<typeof useBotsDraft>;
 
-/** `nested`: the rows under your name in the one roster, with your synced PCs' bots; they fold into the box `id` under `toggle`. */
-export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft: BotsDraft; nested?: { bots: readonly TeamBot[]; id: string; open: boolean; toggle?: ReactNode } }) {
+/** Host "+ Add bot" action and inline picker (with "+ New bot"), used in the side pane People tab. */
+export function HostAddBot({ group, draft, className }: { group: Group; draft?: BotsDraft; className?: string }) {
   const { t } = useI18n();
   const { state, dispatch, refreshInstances } = useStore();
-  const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus } = draft;
-  const [problem, setProblem] = useState(false);
-  const { ask, dialog } = useRemoveBotConfirm();
+  const ownDraft = useBotsDraft();
+  const activeDraft = draft ?? ownDraft;
+  const { rows, setRows, addedNew, setAddedNew, adding, setAdding, nextRowKey, nameFocus } = activeDraft;
   const memberIds = useRef(group.memberIds);
   memberIds.current = group.memberIds;
 
@@ -58,14 +53,13 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [adding]);
+  }, [adding, setAdding]);
 
-  // Archived bots stay listed while they are still members, so they can be taken out.
+  // Archived bots stay listed while they are still members, so they remain ticked in the picker.
   const bots = useMemo(
     () => state.bots.filter((b) => !b.hidden || group.memberIds.includes(b.id)),
     [state.bots, group.memberIds],
   );
-  const inRoom = bots.filter((b) => group.memberIds.includes(b.id));
 
   const setMember = (id: string, on: boolean) => {
     const current = memberIds.current;
@@ -97,48 +91,28 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
     }
   };
 
-  const listed = (
-    <>
-      {inRoom.map((b) => (
-        <li key={b.id} data-room-bot={b.id} className={nested ? SUB_ROW : `${DETAILS_ROW} flex items-center gap-3 py-2.5`}>
-          <BotAvatar bot={b} state="happy" size={nested ? 24 : 28} />
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[14px] text-ink">{b.name}</span>
-            <BotModelLine bot={b} />
-          </span>
-          <OwnBotRemove bot={b} sameName={inRoom.filter((other) => other.name === b.name).length > 1} remove={ask(b.name, () => setMember(b.id, false))} />
-        </li>
-      ))}
-      {group.hosted && <TeammateBotRows roomId={group.hosted.roomId} bots={nested?.bots ?? roomTeamBots(group)} people={roomPeople(group)} sub={Boolean(nested)} onProblem={() => setProblem(true)} />}
-    </>
-  );
-  const add = (
-    <button type="button" data-room-add-bot aria-expanded={adding} onClick={() => {
-      const last = rows.at(-1);
-      if (!adding && last) nameFocus.current = { key: last.key, start: last.name.length, end: last.name.length };
-      setAdding(!adding);
-    }} className="w-full text-left text-[14px] font-medium text-accent-text hover:brightness-110">
-      + {t("groupWizard.addBot")}
-    </button>
-  );
   return (
-    <>
-      {nested ? (
-        <OwnBots id={nested.id} open={nested.open} toggle={nested.toggle} add={add}>{listed}</OwnBots>
-      ) : (
-        <ul className={DETAILS_BOX} aria-label={t("chrome.bots")}>
-          {listed}
-          <li className={DETAILS_ROW}>{add}</li>
-        </ul>
-      )}
-      {dialog}
-      {problem && <p role="alert" className="mt-1 px-1 text-[12.5px] text-danger">{t("errors.request")}</p>}
+    <div className={className}>
+      <button
+        type="button"
+        data-room-add-bot
+        aria-expanded={adding}
+        onClick={() => {
+          const last = rows.at(-1);
+          if (!adding && last) nameFocus.current = { key: last.key, start: last.name.length, end: last.name.length };
+          setAdding(!adding);
+        }}
+        className="flex min-h-[36px] w-full items-center gap-2 px-3 py-1 text-left text-[13.5px] font-medium text-accent-text hover:bg-raised/50"
+      >
+        <Plus size={15} aria-hidden className="shrink-0" />
+        <span>{t("groupWizard.addBot")}</span>
+      </button>
       {adding && (
-        <div ref={revealOnOpen} className={`${DETAILS_BOX} mt-2 p-2`}>
+        <div ref={revealOnOpen} className={cn(DETAILS_BOX, "mx-3 my-2 p-2")}>
           <AddBotPicker
             bots={bots}
             members={group.memberIds}
-            draft={draft}
+            draft={activeDraft}
             emptyHint={t("chrome.createBotFirst")}
             save={(ids) => {
               const next = [...new Set([...memberIds.current, ...ids])];
@@ -174,19 +148,12 @@ export function RoomDetailsBots({ group, draft, nested }: { group: Group; draft:
           </AddBotPicker>
         </div>
       )}
-      {!nested && <RoomWhoAnswers group={group} />}
-    </>
+    </div>
   );
 }
 
 export function RoomWhoAnswers({ group }: { group: Group }) {
   const { state } = useStore();
   if (!group.memberIds.length) return null;
-  return <div className={`${DETAILS_BOX} mt-2`}><WhoAnswersRow group={group} bots={state.bots.filter((b) => group.memberIds.includes(b.id))} /></div>;
-}
-
-function OwnBotRemove({ bot, sameName, remove }: { bot: Bot; sameName: boolean; remove: AskedRemove }) {
-  const { t } = useI18n();
-  const model = useBotModel(bot)?.label;
-  return <RemoveBotButton label={sameName && model ? t("room.removeBotModel", { name: bot.name, model }) : t("room.removeBot", { name: bot.name })} remove={remove} />;
+  return <WhoAnswersRow group={group} bots={state.bots.filter((b) => group.memberIds.includes(b.id))} />;
 }

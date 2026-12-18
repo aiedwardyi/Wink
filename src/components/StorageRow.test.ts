@@ -21,10 +21,10 @@ const cleaned = { ...idle, total: GB, bots: [{ botId: "bot-1", bytes: GB, folder
 beforeEach(() => { request.mockReset().mockResolvedValue(idle); phone.on = false; });
 afterEach(() => { localStorage.setItem("omb-locale", "en"); vi.useRealTimers(); });
 
-async function mount() {
+async function mount(props?: { reveal?: boolean }) {
   const host = document.createElement("div");
   const root = createRoot(host);
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(StorageRow))));
+  await act(async () => root.render(createElement(I18nProvider, null, createElement(StorageRow, props))));
   return { host, unmount: () => act(async () => root.unmount()) };
 }
 
@@ -45,9 +45,33 @@ it("stays quiet while measuring and asks again until the size is ready", async (
   const { host, unmount } = await mount();
   try {
     expect(host.textContent).toContain("Measuring…");
-    expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(true);
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+  } finally { await unmount(); }
+});
+
+it("Clean up stays pressable while the first measure runs", async () => {
+  request.mockResolvedValueOnce({ ...idle, measuring: true, at: null, total: 0, bots: [] }).mockResolvedValueOnce({ ...idle, cleaning: true });
+  const { host, unmount } = await mount();
+  try {
+    const button = host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!;
+    expect([button.textContent, button.disabled]).toEqual(["Clean up", false]);
+    await act(async () => button.click());
+    expect(request).toHaveBeenCalledWith("/api/storage/clean", { method: "POST" });
+  } finally { await unmount(); }
+});
+
+it("a later measure keeps showing the last total and Clean up", async () => {
+  vi.useFakeTimers();
+  request.mockResolvedValueOnce({ ...idle, measuring: true }).mockResolvedValueOnce({ ...idle, total: 4 * GB });
+  const { host, unmount } = await mount();
+  try {
+    expect(host.textContent).not.toContain("Measuring…");
+    expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
+    expect(host.querySelector("[data-storage-bots]")?.textContent).toBe("Wink 2.0 GB · Other 1.0 GB");
+    expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(false);
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(host.textContent).toContain("Leftover bot folders: 4.0 GB");
   } finally { await unmount(); }
 });
 
@@ -142,4 +166,58 @@ it("renders nothing where the desktop cannot measure", async () => {
   request.mockRejectedValue(new Error("storage unavailable"));
   const { host, unmount } = await mount();
   try { expect(host.innerHTML).toBe(""); } finally { await unmount(); }
+});
+
+it("shows the gold Getting big line beside Clean up when leftover work passes 20 GB", async () => {
+  request.mockResolvedValue({ ...idle, total: 42 * GB, drive: { free: 200 * GB, total: 500 * GB } });
+  const { host, unmount } = await mount();
+  try {
+    const note = host.querySelector("[data-storage-warning]");
+    expect(note?.getAttribute("data-storage-warning")).toBe("big");
+    expect(note?.textContent).toBe("Getting big");
+    expect(host.querySelector("[data-storage-row] > button")?.textContent).toBe("Clean up");
+  } finally { await unmount(); }
+
+  persistPreference("ko");
+  const ko = await mount();
+  try {
+    expect(ko.host.querySelector("[data-storage-warning]")?.textContent).toBe("커지고 있어요");
+  } finally { await ko.unmount(); }
+});
+
+it("shows the gold almost-full line beside Clean up when the drive drops under 10% free", async () => {
+  request.mockResolvedValue({ ...idle, total: 42 * GB, drive: { free: 18 * GB, total: 500 * GB } });
+  const { host, unmount } = await mount();
+  try {
+    const note = host.querySelector("[data-storage-warning]");
+    expect(note?.getAttribute("data-storage-warning")).toBe("full");
+    expect(note?.textContent).toBe("Only 18 GB left on this PC");
+    expect(host.querySelector("[data-storage-row] > button")?.textContent).toBe("Clean up");
+  } finally { await unmount(); }
+});
+
+it("hides the gold line below the thresholds and while cleaning", async () => {
+  request.mockResolvedValue({ ...idle, total: 20 * GB, drive: { free: 50 * GB, total: 500 * GB } });
+  const normal = await mount();
+  try {
+    expect(normal.host.querySelector("[data-storage-warning]")).toBeNull();
+  } finally { await normal.unmount(); }
+
+  request.mockResolvedValue({ ...idle, total: 42 * GB, cleaning: true, drive: { free: 18 * GB, total: 500 * GB } });
+  const busy = await mount();
+  try {
+    expect(busy.host.querySelector("[data-storage-warning]")).toBeNull();
+  } finally { await busy.unmount(); }
+});
+
+it("scrolls the Storage row into view when opened with reveal", async () => {
+  const scrolled: Element[] = [];
+  const spy = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) { scrolled.push(this); });
+  const { unmount } = await mount({ reveal: true });
+  try {
+    expect(scrolled.some((el) => el.querySelector("[data-storage-row]") !== null)).toBe(true);
+  } finally {
+    spy.mockRestore();
+    await unmount();
+  }
 });

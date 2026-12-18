@@ -1,3 +1,5 @@
+import type { PeerForumContext } from "./rooms/guards.ts";
+
 export interface LiveTurn {
   botId: string;
   threadId: string;
@@ -13,6 +15,8 @@ export interface LiveTurn {
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
   turnLineId?: string;
+  /** Forum privacy scope carried onto this peer turn; ends with the turn. */
+  peerForum?: PeerForumContext;
 }
 
 type TurnStart = Omit<LiveTurn, "nowWatch" | "rootId"> & { rootId?: string | null };
@@ -50,6 +54,11 @@ export class TurnRegistry {
 
   get(turnId: string): LiveTurn | undefined {
     return this.turns.get(turnId);
+  }
+
+  pending(threadId: string, botId?: string): Omit<LiveTurn, "nowWatch"> | undefined {
+    const turn = this.starting.get(threadId);
+    if (turn && (!botId || turn.botId === botId)) return turn;
   }
 
   current(threadId: string, botId?: string): { turnId: string } & LiveTurn | undefined {

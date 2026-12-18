@@ -449,6 +449,82 @@ describe("task resume packets", () => {
     expect(readFileSync(marks, "utf8")).not.toContain(edited.matchKey);
   });
 
+  it("keeps an ask's parts beside the record, so an older build still reads it, and drops them with the ask", () => {
+    const bundled: TaskAsk = { id: "A4", ask: "Card swipe: tall state + smooth release", status: "open", until: 1_800_000_000_000, at: 130, changedAt: 140, parts: [
+      { ask: "Card swipe: tall state", status: "open", until: 1_800_000_000_000, changedAt: 140 },
+      { ask: "smooth release", status: "done", ref: "PR #2394", changedAt: 140 },
+    ] };
+    expect(writeTaskResumePacket(packet({ asks: [...asks, bundled] }), { dir }).asks).toEqual([...asks, bundled]);
+    const raw = JSON.parse(readFileSync(join(dir, "thread-1.json"), "utf8"));
+    // dbaa3b1c0's reader: strict asks with no parts
+    expect(() => z.array(taskAskSchema.omit({ parts: true }).strict()).parse(raw.asks)).not.toThrow();
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([...asks, bundled]);
+    stageTaskResumePacket(packet({ asks: [...asks, bundled], nextAction: "Staged" }), { dir });
+    expect(settleTaskResumePacket("thread-1", { dir })?.asks?.at(-1)).toEqual(bundled);
+    writeFileSync(join(dir, "thread-1.json"), JSON.stringify({ ...raw, nextAction: "Saved by an older build" }));
+    expect(readTaskResumePacket("thread-1", { dir })?.asks?.at(-1)).toEqual(bundled);
+    writeTaskResumePacket(packet({ asks: [{ ...bundled, id: "A5", at: 150 }] }), { dir });
+    expect(JSON.parse(readFileSync(join(dir, "thread-1.parts.json"), "utf8"))).toEqual({ A5: { at: 150, parts: bundled.parts } });
+    expect(deleteTaskResumePacket("thread-1", { dir })).toBe(true);
+    expect(existsSync(join(dir, "thread-1.parts.json"))).toBe(false);
+  });
+
+  it("keeps every ask's parts that parse when one entry does not, and keeps a damaged parts file aside before a save replaces it", () => {
+    const owed = (id: string, at: number, parts: TaskAsk["parts"]): TaskAsk => ({ id, ask: "Tall card + smooth release", status: "building", at, changedAt: at, parts });
+    const first = owed("A1", 130, [{ ask: "Tall card", status: "done", ref: "PR #2", changedAt: 140 }, { ask: "smooth release", status: "building", changedAt: 140 }]);
+    const second = owed("A2", 150, [{ ask: "Tall card", status: "building", changedAt: 160 }, { ask: "smooth release", status: "declined", changedAt: 160 }]);
+    const aside = (name: string) => readdirSync(dir).filter((item) => item.startsWith(`${name}.unreadable-`)).map((item) => readFileSync(join(dir, item), "utf8"));
+    writeTaskResumePacket(packet({ asks: [first, second] }), { dir });
+    const file = join(dir, "thread-1.parts.json");
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    // a later build's field on a part keeps the entry, its status and its ref
+    writeFileSync(file, JSON.stringify({ ...stored, A2: { ...stored.A2, parts: [{ ...stored.A2.parts[0], by: "later" }, stored.A2.parts[1]] } }));
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([first, second]);
+    expect(errors).not.toHaveBeenCalled();
+    const bad = JSON.stringify({ ...stored, A2: { ...stored.A2, parts: [{ ...stored.A2.parts[0], status: "shipped" }, stored.A2.parts[1]] } });
+    writeFileSync(file, bad);
+    const read = readTaskResumePacket("thread-1", { dir })!;
+    expect(read.asks?.[0]).toEqual(first);
+    expect(read.asks?.[1]).not.toHaveProperty("parts");
+    expect(errors).toHaveBeenCalledTimes(1);
+    writeTaskResumePacket({ ...read, nextAction: "Saved after the damage" }, { dir });
+    expect(aside("thread-1.parts.json")).toEqual([bad]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ A1: stored.A1 });
+
+    writeTaskResumePacket(packet({ threadId: "thread-2", asks: [first, second] }), { dir });
+    const cutFile = join(dir, "thread-2.parts.json");
+    const cut = readFileSync(cutFile, "utf8").slice(0, -5);
+    writeFileSync(cutFile, cut);
+    errors.mockClear();
+    expect(readTaskResumePacket("thread-2", { dir })?.asks?.map((item) => item.parts)).toEqual([undefined, undefined]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    writeTaskResumePacket(packet({ threadId: "thread-2", asks: [first, second] }), { dir });
+    expect(aside("thread-2.parts.json")).toEqual([cut]);
+    expect(readTaskResumePacket("thread-2", { dir })?.asks).toEqual([first, second]);
+  });
+
+  it("keeps every promise and key mark that parses when one does not, and keeps a damaged marks file aside before a save replaces it", () => {
+    const promise: TaskAsk = { id: "A5", ask: "I'll update the file src/Header.ts.", status: "open", kind: "promise", key: "b".repeat(64), at: 130, changedAt: 130 };
+    const keyed: TaskAsk = { id: "A6", ask: "Can you ship it?", status: "open", key: "c".repeat(64), at: 140, changedAt: 140 };
+    writeTaskResumePacket(packet({ asks: [promise, keyed] }), { dir });
+    const file = join(dir, "thread-1.promises.json");
+    const stored = JSON.parse(readFileSync(file, "utf8"));
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    writeFileSync(file, JSON.stringify({ ...stored, A6: { ...stored.A6, by: "later" } }));
+    expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual([promise, keyed]);
+    expect(errors).not.toHaveBeenCalled();
+    const bad = JSON.stringify({ ...stored, A6: { ...stored.A6, key: "not a key" } });
+    writeFileSync(file, bad);
+    const read = readTaskResumePacket("thread-1", { dir })!;
+    const { key: _lost, ...plain } = keyed;
+    expect(read.asks).toEqual([promise, plain]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    writeTaskResumePacket({ ...read, nextAction: "Saved after the damage" }, { dir });
+    expect(readdirSync(dir).filter((item) => item.startsWith("thread-1.promises.json.unreadable-")).map((item) => readFileSync(join(dir, item), "utf8"))).toEqual([bad]);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ A5: stored.A5 });
+  });
+
   it("keeps the saved record's promise and key marks until the record replacing it is on disk", () => {
     const filed: TaskAsk = { id: "A5", ask: "I'll update the file src/Header.ts.", status: "open", kind: "promise", key: "b".repeat(64), at: 130, changedAt: 130 };
     writeTaskResumePacket(packet({ asks: [...asks, filed] }), { dir });

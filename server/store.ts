@@ -2031,10 +2031,16 @@ export class Store {
     if (!bot) return;
     // the cursor belongs to the task that produced it, not to the bot
     const task = threadId ? this.taskByThread(botId, threadId) : this.activeTask(botId);
-    if (task) task.resumeCursors[instanceId] = cursor;
+    if (task) {
+      if (cursor === undefined) delete task.resumeCursors[instanceId];
+      else task.resumeCursors[instanceId] = cursor;
+    }
     // The legacy mirror follows the task visible in chat, never a detached
     // routine task working in the background.
-    if (!threadId || bot.threadId === threadId) bot.resumeCursors[instanceId] = cursor;
+    if (!threadId || bot.threadId === threadId) {
+      if (cursor === undefined) delete bot.resumeCursors[instanceId];
+      else bot.resumeCursors[instanceId] = cursor;
+    }
     this.saveBotsSoon();
     this.emit({ type: "bot", botId });
   }

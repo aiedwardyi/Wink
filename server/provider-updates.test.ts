@@ -1,12 +1,14 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { findCliCandidates, refreshPathCache, resetCliPath, resetPathCacheForTests } from "./env-path.ts";
+import { cliLauncher, findCliCandidates, refreshPathCache, resetCliPath, resetPathCacheForTests } from "./env-path.ts";
+import * as procs from "./procs.ts";
 import { cliVersion, resolveCli } from "./procs.ts";
 import { providerVersion } from "../shared/provider-update.ts";
 import { ProviderUpdates, latestRelease, probeProvider, waitForInstaller } from "./provider-updates.ts";
+import { keepLauncher } from "./engine-restore.ts";
 import { testHome } from "./testing/test-home.ts";
 
 const row = {
@@ -20,8 +22,8 @@ function fixture() {
   const release = vi.fn();
   const deps = {
     nativeMuse: vi.fn(() => true),
-    release, hold: vi.fn(() => release), busy: vi.fn(async () => false),
-    latest: vi.fn(async () => "0.10.0"), probe: vi.fn(async () => version),
+    release, hold: vi.fn(() => release),
+    latest: vi.fn(async () => "0.10.0"), probe: vi.fn(async (_cli: string): Promise<string | null> => version),
     install: vi.fn(async () => { version = "codex-cli 0.10.0"; }),
   };
   return { ...deps, service: new ProviderUpdates(deps) };
@@ -43,6 +45,24 @@ it.each([
 ])("reads the %s release feed without executing its contents", async (kind, body, expected) => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(body)));
   expect(await latestRelease(kind)).toBe(expected);
+});
+
+it.each([
+  ["no saved channel", "", undefined, "stable"],
+  ["an enterprise install", '[cli]\ninstaller = "internal"\nchannel = "enterprise"\n', undefined, "enterprise"],
+  ["a channel key outside [cli]", '[model.local]\nchannel = "alpha"\n[cli]\ninstaller = "internal"\n', undefined, "stable"],
+  ["GROK_CHANNEL", '[cli]\nchannel = "enterprise"\n', "alpha", "alpha"],
+])("checks Grok's own release channel for %s", async (_name, config, env, channel) => {
+  const home = join(testHome(), `grok-channel-${channel}-${Date.now()}`);
+  mkdirSync(join(home, ".grok"), { recursive: true });
+  if (config) writeFileSync(join(home, ".grok", "config.toml"), config);
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  vi.stubEnv("GROK_CHANNEL", env);
+  const feed = vi.fn(async (_url: string) => new Response("1.0.112"));
+  vi.stubGlobal("fetch", feed);
+  expect(await latestRelease("grokAgent")).toBe("1.0.112");
+  expect(feed.mock.calls[0]![0]).toBe(`https://x.ai/cli/${channel}`);
 });
 
 it("compares numeric revisions including Muse builds and ignores unknown versions", async () => {
@@ -85,6 +105,26 @@ it("gates background notes by engine through verification, including helpers sel
   expect(await pending).toBe("notes");
   expect(write).toHaveBeenCalledOnce();
   expect(write).toHaveBeenCalledWith("record", { signal: controller.signal });
+});
+
+it("reviews a running reply's permission during an update and stops a waiting helper when cancelled", async () => {
+  const f = fixture();
+  const review = vi.fn(async (_prompt: string, _signal?: AbortSignal) => "allow");
+  const write = vi.fn(async (_prompt: string, _opts?: { signal?: AbortSignal }) => "notes");
+  const engine = { driverKind: "codex", reviewPermission: review, generateText: write };
+  f.service.guardHelpers(engine);
+  let verify!: (value: string) => void;
+  f.probe.mockResolvedValueOnce("0.9.0").mockImplementationOnce(() => new Promise(resolve => { verify = resolve; }));
+  const update = f.service.check(row, true);
+  await vi.waitFor(() => expect(f.probe).toHaveBeenCalledTimes(2));
+  const controller = new AbortController();
+  expect(await engine.reviewPermission("run tests?", controller.signal)).toBe("allow");
+  const notes = engine.generateText("record", { signal: controller.signal });
+  controller.abort(new Error("reply ended"));
+  await expect(notes).rejects.toThrow("reply ended");
+  expect(write).not.toHaveBeenCalled();
+  verify("0.10.0");
+  expect(await update).toMatchObject({ status: "updated" });
 });
 
 it("defers model refresh and health probes for the updating engine through verification", async () => {
@@ -163,20 +203,16 @@ it("refuses missing, custom, child account and unsupported installations even on
   expect(f.latest).not.toHaveBeenCalled();
 });
 
-it("skips an engine with work in flight and permits a later retry", async () => {
+it("updates an AI that bots, accounts or worker panes are using, without waiting for them", async () => {
   const f = fixture();
-  f.busy.mockResolvedValueOnce(true);
-  expect(await f.service.check(row, true)).toMatchObject({ status: "busy" });
-  expect(f.hold).not.toHaveBeenCalled();
-  expect(f.install).not.toHaveBeenCalled();
-  expect(await f.service.check(row, true)).toMatchObject({ status: "updated" });
-});
-
-it("also skips work that started while probing the CLI", async () => {
-  const f = fixture();
-  f.busy.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-  expect(await f.service.check(row, true)).toMatchObject({ status: "busy" });
-  expect(f.install).not.toHaveBeenCalled();
+  // Every reply, account and worker pane on this AI stays busy through the update.
+  const busy = vi.fn(async () => true);
+  const deps = { ...f, busy };
+  const service = new ProviderUpdates(deps);
+  expect(await service.check(row, true)).toMatchObject({ status: "updated", installed: "0.10.0" });
+  expect(f.hold).toHaveBeenCalledOnce();
+  expect(f.install).toHaveBeenCalledOnce();
+  expect(f.release).toHaveBeenCalledOnce();
 });
 
 it("shares the update across simultaneous clicks, runs only the installer, and verifies the new version", async () => {
@@ -209,7 +245,7 @@ it.each([true, false])("keeps the old CLI working after a failed or ineffective 
   expect(await f.service.check(row, true)).toMatchObject({ status: "failed", installed: "0.9.0" });
   expect(f.release).toHaveBeenCalledOnce();
   expect(f.probe).toHaveBeenCalledTimes(2);
-  expect(await f.probe()).toBe(row.snapshot.version);
+  expect(await f.probe("codex")).toBe(row.snapshot.version);
   expect(await f.service.check(row, true)).toMatchObject({ status: "updated" });
 });
 
@@ -248,6 +284,75 @@ it("stops a stalled installer that ignores the first timeout and releases the en
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }
+});
+
+it("fails a Windows update whose installer cannot be stopped and releases the engine", async () => {
+  const child = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, signalCode: null, kill: vi.fn() });
+  const stop = vi.spyOn(procs, "killCliTree").mockImplementation(() => {});
+  vi.useFakeTimers();
+  vi.stubGlobal("process", Object.create(process, { platform: { value: "win32" } }));
+  try {
+    const f = fixture();
+    f.install.mockImplementation(() => waitForInstaller(child as unknown as ChildProcess));
+    const result = f.service.check(row, true);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(stop).toHaveBeenCalledWith(child);
+    expect(f.service.pending(row.driverKind)).toBeDefined();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(child.kill).toHaveBeenCalled();
+    expect(await result).toMatchObject({ status: "failed", installed: "0.9.0" });
+    expect(f.release).toHaveBeenCalledOnce();
+    expect(f.service.pending(row.driverKind)).toBeUndefined();
+  } finally {
+    stop.mockRestore();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it("runs the copy an update installed when an older one stays first on PATH, and keeps the older one", async () => {
+  const exe = process.platform === "win32" ? "codex.cmd" : "codex";
+  const [npm, standalone] = ["npm", "standalone"].map((name) => join(testHome(), `codex-${name}-${Date.now()}`, exe));
+  for (const file of [npm!, standalone!]) {
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, "", { mode: 0o755 });
+  }
+  vi.stubEnv("PATH", [join(npm!, ".."), join(standalone!, "..")].join(delimiter));
+  resetPathCacheForTests();
+  try {
+    const f = fixture();
+    let installed = false;
+    f.install.mockImplementation(async () => { installed = true; });
+    // Windows lists a launcher with the PATHEXT case.
+    const same = (a: string | null | undefined, b: string) => a?.toLowerCase() === b.toLowerCase();
+    f.probe.mockImplementation(async (cli: string) => (installed && same(cli, standalone!) ? "codex-cli 0.10.0" : "codex-cli 0.9.0"));
+    expect(await f.service.check(row, true)).toMatchObject({ status: "updated", installed: "0.10.0" });
+    expect(same(cliLauncher("codex"), standalone!)).toBe(true);
+    expect(findCliCandidates("codex").map((file) => file.toLowerCase())).toEqual([npm!.toLowerCase(), standalone!.toLowerCase()]);
+  } finally {
+    resetPathCacheForTests();
+  }
+});
+
+it("puts back the launcher an interrupted install left under its aside name, so a later Update can retry", async () => {
+  const dir = join(testHome(), `launcher-restore-${Date.now()}`);
+  mkdirSync(dir, { recursive: true });
+  const launcher = join(dir, "grok.exe");
+  writeFileSync(launcher, "0.9.0");
+  const f = fixture();
+  const service = new ProviderUpdates({ ...f, keep: () => keepLauncher(launcher) });
+  f.probe.mockImplementation(async () => readFileSync(launcher, "utf8") || null);
+  // Renamed aside, then stopped before the new copy was whole.
+  f.install.mockImplementation(async () => {
+    renameSync(launcher, launcher + ".old");
+    writeFileSync(launcher, "");
+    throw new Error("Provider installation timed out");
+  });
+  expect(await service.check(row, true)).toMatchObject({ status: "failed", installed: "0.9.0" });
+  expect(readFileSync(launcher, "utf8")).toBe("0.9.0");
+  expect(existsSync(launcher + ".old")).toBe(true);
+  expect(await service.check(row, true)).toMatchObject({ status: "failed", installed: "0.9.0" });
+  expect(f.install).toHaveBeenCalledTimes(2);
 });
 
 it("keeps another engine on the later PATH hit that answered while probing the updated one", async () => {

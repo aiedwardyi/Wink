@@ -4,16 +4,21 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ConnectionError } from "@/lib/error-text";
-import { I18nProvider } from "@/lib/i18n";
+import { I18nProvider, translate } from "@/lib/i18n";
 import { setCanWork, setJoinedCanWork, type JoinedView } from "@/lib/team-rooms";
 import { createBotPatchQueue } from "@/state/bot-patch-queue";
 import type { Bot, BotAnnouncement, Group } from "@/state/store";
 
-const mock = vi.hoisted(() => ({ bots: [] as unknown[], dispatch: vi.fn(), phone: false }));
+const mock = vi.hoisted(() => ({ bots: [] as unknown[], groups: [] as Group[], joined: undefined as JoinedView | undefined, dispatch: vi.fn(), phone: false }));
 vi.mock("@/lib/use-phone-swipe", async (original) => ({ ...await original<typeof import("@/lib/use-phone-swipe")>(), useIsPhone: () => mock.phone }));
 vi.mock("@/state/store", async (original) => ({
   ...await original<typeof import("@/state/store")>(),
-  useStore: () => ({ state: { config: { profile: { name: "Me" } }, bots: mock.bots }, dispatch: mock.dispatch }),
+  useStore: () => ({ state: { config: { profile: { name: "Me" } }, bots: mock.bots, groups: mock.groups, instances: [] }, dispatch: mock.dispatch, refreshInstances: () => Promise.resolve() }),
+  useStoreDispatch: () => mock.dispatch,
+}));
+vi.mock("@/lib/joined-rooms", async (original) => ({
+  ...await original<typeof import("@/lib/joined-rooms")>(),
+  useActiveJoinedRoom: () => mock.joined,
 }));
 vi.mock("@/lib/team-rooms", async (original) => ({
   ...await original<typeof import("@/lib/team-rooms")>(),
@@ -23,7 +28,7 @@ vi.mock("@/lib/team-rooms", async (original) => ({
   inviteToRoom: vi.fn(() => new Promise(() => {})),
 }));
 
-import { HostPeople, JoinedPeople } from "./RoomDetailsPeople";
+import { buildPeopleRoster, PeoplePage } from "./WorkerRows";
 
 const bot = (id: string, extra: Partial<Bot>) => ({ id, name: id, ...extra }) as Bot;
 const ask = bot("ask", { autoApprove: false, computer: "cloud" });
@@ -47,8 +52,20 @@ let host: HTMLDivElement;
 const render = async (element: ReturnType<typeof createElement>) => {
   await act(async () => root.render(createElement(I18nProvider, null, element)));
 };
+const openMinaMenu = async () => {
+  const more = host.querySelector<HTMLButtonElement>('button[aria-label="More actions for Mina"]')!;
+  await act(async () => more.click());
+  return document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])')!;
+};
+const minaCanWork = async () => {
+  const menu = await openMinaMenu();
+  const checked = menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][data-menu-action="can-work"]')!.getAttribute("aria-checked");
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="More actions for Mina"]')!.click());
+  return checked;
+};
 const flipMina = async () => {
-  const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Mina can make bots work"]')!;
+  const menu = await openMinaMenu();
+  const toggle = menu.querySelector<HTMLButtonElement>('[role="menuitemcheckbox"][data-menu-action="can-work"]')!;
   await act(async () => toggle.click());
   return toggle;
 };
@@ -74,8 +91,31 @@ afterEach(async () => {
 });
 
 const panels = {
-  hosted: (ids: string[], on = false) => createElement(HostPeople, { group: hosted(ids, on) }),
-  joined: (ids: string[], on = false) => createElement(JoinedPeople, { room: joined(ids, on ? ["p2"] : []) }),
+  hosted: (ids: string[], on = false) => {
+    const group = hosted(ids, on);
+    mock.groups = [group];
+    const room = group.room && "people" in group.room ? group.room : undefined;
+    const roster = buildPeopleRoster({
+      name: group.name,
+      directory: mock.bots as Bot[],
+      instances: [],
+      t: (key, vars) => translate("en", key, vars),
+      room: { bots: room?.teamBots ?? [], people: room?.people ?? [], host: "Me", me: { id: "host", host: true }, working: [] },
+    });
+    return createElement(PeoplePage, { roster, target: { kind: "host", groupId: group.id }, maximized: false });
+  },
+  joined: (ids: string[], on = false) => {
+    const room = joined(ids, on ? ["p2"] : []);
+    mock.joined = room;
+    const roster = buildPeopleRoster({
+      name: room.state?.roomName ?? "",
+      directory: mock.bots as Bot[],
+      instances: [],
+      t: (key, vars) => translate("en", key, vars),
+      room: { bots: room.state?.teamBots ?? [], people: room.state?.people ?? [], host: room.state?.host ?? "", me: room.me, working: [], live: true },
+    });
+    return createElement(PeoplePage, { roster, target: { kind: "joined", roomId: room.roomId }, maximized: false });
+  },
 };
 
 for (const [where, panel] of Object.entries(panels)) {
@@ -136,9 +176,9 @@ it("joined: no popup when the switch goes back off before On is saved", async ()
 
 it("joined: Not now leaves the switch on", async () => {
   await render(panels.joined(["ask"]));
-  const toggle = await flipMina();
+  await flipMina();
   await tap("Not now");
-  expect(toggle.getAttribute("aria-checked")).toBe("true");
+  expect(await minaCanWork()).toBe("true");
 });
 
 it("phone: the info icon toggles one short line; desktop shows it as the hover tip", async () => {
@@ -218,10 +258,10 @@ it("joined: a stale On response never opens the popup once the switch is back of
   await flipMina();
   await flipMina();
   vi.mocked(setJoinedCanWork).mockRejectedValueOnce(new Error("save failed"));
-  const toggle = await flipMina();
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  await flipMina();
+  expect(await minaCanWork()).toBe("false");
   await act(async () => saved());
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(await minaCanWork()).toBe("false");
   expect(dialog()).toBeNull();
 });
 

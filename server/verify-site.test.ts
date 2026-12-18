@@ -16,7 +16,7 @@ import { paneNotesForTurn, prepareModelContext } from "./context-compaction.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { hasLocalUndeliveredPaneNote, isWakeNote } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
-import { triesPath } from "./tries.ts";
+import { setTryContext, triesPath } from "./tries.ts";
 import { turnRegistry } from "./turn-registry.ts";
 import { createVerifySite, type VerifyBridge } from "./verify-site.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -882,6 +882,17 @@ describe("verify_site tries", () => {
     await tool({ entry: "site" });
     const saved = await until(() => rows().length === 3 && rows());
     expect(saved.map(row => [row.status, row.got, row.fixed])).toEqual([["blocked", null, false], ["cancelled", null, false], ["timeout", null, false]]);
+  });
+
+  it("names a Live Verify try by its rule alone, never by page text", async () => {
+    setTryContext(() => ({ project: "", model: "m" }));
+    try {
+      bridge!.states = finalStates(result([{ ...dead, measured: '"jordan.lee@gmail.com sk-live-4f9a8b7c6d5e4f3a2b1c" has no target' }]));
+      await tool({ entry: "site" });
+      const [row] = await until(() => rows().length === 1 && rows());
+      expect(row).toMatchObject({ kind: "live-verify", check: "missing target", result: "MISS" });
+      expect(readFileSync(triesPath(botId), "utf8")).not.toMatch(/jordan|sk-live/);
+    } finally { setTryContext(undefined); }
   });
 
   it("keeps the check and its card when a try cannot be saved", async () => {

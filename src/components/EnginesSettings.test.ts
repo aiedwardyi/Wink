@@ -279,8 +279,8 @@ it.each(["en", "ko"] as const)("says a settings install failed when no docs link
     const install = () => [...host.querySelectorAll("button")].find((button) => button.textContent === (locale === "en" ? "Install" : "설치"));
     await act(async () => install()!.click());
     expect(host.querySelector("[aria-live]")?.textContent).toBe(locale === "en"
-      ? "Install failed. Try again, or install it from a terminal."
-      : "설치하지 못했어요. 다시 시도하거나 터미널에서 설치하세요.");
+      ? "Installing didn't finish. You can try again."
+      : "설치가 끝나지 않았어요. 다시 해 볼 수 있어요.");
     expect(install()).toBeTruthy();
   } finally {
     await act(async () => root.unmount());

@@ -1174,6 +1174,15 @@ function uiLocale() {
 function nativeText(key, vars) {
   return translateNative(uiLocale(), key, vars);
 }
+function showSaveCopyError(parent, error) {
+  const options = {
+    type: "warning",
+    title: nativeText("native.saveCopyFailed"),
+    message: nativeText("native.saveCopyFailedBody"),
+    detail: error?.message ?? String(error),
+  };
+  void (parent ? dialog.showMessageBox(parent, options) : dialog.showMessageBox(options));
+}
 
 function buildErrorPage({ allPortsOccupied, keptStopping }) {
   const serverLogPath = path.join(LOG_DIR, "server.log");
@@ -1192,7 +1201,7 @@ function buildErrorPage({ allPortsOccupied, keptStopping }) {
     "data:text/html;charset=utf-8," +
     encodeURIComponent(
       markFailedBootPage(
-        `<html lang="${uiLocale()}">${look.style}<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${look.color};color:${look.symbolColor};font-size:15px;${inset}">${drag}<div style="text-align:center;max-width:360px"><svg width="48" height="48" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg><h2 style="margin:12px 0 6px">${escapeHtml(nativeText("packaged.bootTitle"))}</h2><p style="color:${look.symbolColor}b3;line-height:1.5">${escapeHtml(reason)} ${escapeHtml(nativeText("packaged.bootCheckLog"))} <code style="color:${look.symbolColor}">${escapeHtml(serverLogPath)}</code>.</p></div></body>`,
+        `<html lang="${uiLocale()}">${look.style}<body style="margin:0;display:flex;align-items:center;justify-content:center;height:100vh;background:${look.color};color:${look.symbolColor};font-size:15px;${inset}">${drag}<div style="text-align:center;max-width:360px"><svg width="48" height="48" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg><h2 style="margin:12px 0 6px">${escapeHtml(nativeText("packaged.bootTitle"))}</h2><p style="color:${look.symbolColor}b3;line-height:1.5">${escapeHtml(reason)} ${escapeHtml(nativeText("packaged.bootCheckLog"))}</p><details style="margin-top:8px;font-size:12px;color:${look.symbolColor}b3"><summary style="cursor:pointer;width:fit-content;margin:0 auto">${escapeHtml(nativeText("packaged.bootDetails"))}</summary><code style="display:block;margin-top:6px;word-break:break-all;color:${look.symbolColor}">${escapeHtml(serverLogPath)}</code></details></div></body>`,
       ),
     )
   );
@@ -1473,7 +1482,12 @@ async function openDeviceWindow(rawHost, rawName, relayHost, pickerOrigin) {
           window: win,
           // The remote PC's login cookie belongs to this session, not node fetch.
           fetchImpl: (href) => devices.fetch(href),
-        }).catch((error) => dialog.showErrorBox(nativeText("native.saveCopyFailed"), error?.message ?? String(error))),
+        }).catch((error) => void dialog.showMessageBox(win, {
+          type: "warning",
+          title: nativeText("native.saveCopyFailed"),
+          message: nativeText("native.saveCopyFailedBody"),
+          detail: error?.message ?? String(error),
+        })),
       });
       Menu.buildFromTemplate(menuItems).popup({ window: win, frame: params.frame });
     });
@@ -1717,7 +1731,7 @@ function createWindow() {
         downloads: app.getPath("downloads"),
         window: win,
         fetchImpl: imageFetchFor(params.srcURL, { origin: `http://127.0.0.1:${SERVER_PORT}`, token: serverToken }),
-      }).catch((error) => dialog.showErrorBox(nativeText("native.saveCopyFailed"), error?.message ?? String(error))),
+      }).catch((error) => showSaveCopyError(win, error)),
     });
     if (!menuItems) return;
     Menu.buildFromTemplate(menuItems).popup({ window: win, frame: params.frame });
@@ -2011,7 +2025,7 @@ ipcMain.handle("desktop:file-menu", async (event, rawPath, rawBase) => {
     dialog,
     downloads: app.getPath("downloads"),
     window,
-    onSaveError: (error) => dialog.showErrorBox(nativeText("native.saveCopyFailed"), error?.message ?? String(error)),
+    onSaveError: (error) => showSaveCopyError(window, error),
   });
   Menu.buildFromTemplate(template).popup({ window });
 });
@@ -2039,7 +2053,7 @@ registerMediaImageIpc(ipcMain, {
 ipcMain.handle("desktop:save-file", async (event, rawPath, copy) => {
   const window = BrowserWindow.fromWebContents(event.sender) ?? undefined;
   await saveLocalFile(rawPath, { dialog, downloads: app.getPath("downloads"), window, copy })
-    .catch((error) => dialog.showErrorBox(nativeText("native.saveCopyFailed"), error?.message ?? String(error)));
+    .catch((error) => showSaveCopyError(window, error));
 });
 
 // A screenshot paste can reach the page as 0 bytes; the composer reads it again here.

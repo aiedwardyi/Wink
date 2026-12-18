@@ -13,6 +13,7 @@ import { antigravitySubscription } from "./drivers/antigravity-auth.ts";
 import { codexIdentity, codexLoginKey, codexTurnAuth } from "./drivers/codex-account.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { exhaustedWindow } from "./drivers/rate-limits.ts";
+import { GEMINI_KEY_ENV, runsOnGeminiKey } from "./gemini-key-mode.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { Login } from "./limit-rotation.ts";
 import type { LimitWait } from "./limit-wait-store.ts";
@@ -29,7 +30,7 @@ export function subscriptionLabel(slot: Login, number = 1) {
 }
 
 export function subscriptionLogin(id: string, config: InstanceConfigMap[string], registry: ProviderRegistry, accounts: AccountService,
-  blocked: (id: string, generation: number) => boolean): Login | undefined {
+  blocked: (id: string, generation: number) => boolean, refused = false): Login | undefined {
   const instance = registry.get(id);
   const snapshot = registry.accountSnapshot(id);
   if (!config || !instance?.enabled || snapshot?.state !== "available" || snapshot.authenticated !== true ||
@@ -45,6 +46,11 @@ export function subscriptionLogin(id: string, config: InstanceConfigMap[string],
   }
   if (instance.driverKind !== "codex") {
     const engine = terminalEngines.get(instance.driverKind);
+    // A spent Gemini API key may hand off to the next sign-in, never receive one from another engine.
+    if (refused && engine === "gemini" && keyConfig.safeParse(config.config).success && runsOnGeminiKey(config.environment)) {
+      const identity = accountKey(config.environment![GEMINI_KEY_ENV]!);
+      return { id, base, engine, generation, identity, loginKey: identity };
+    }
     const env = instance.loginConfig?.().env;
     if (!engine || !env || !snapshot.account || !/^[^@\s:]+@[^@\s:]+$/.test(snapshot.account)) return;
     const label = engine === "gemini" ? antigravitySubscription(env) : engine === "muse" ? museSubscription(env) : grokSubscription(env);

@@ -23,6 +23,7 @@ type Problem = "download" | "memory" | "length" | "busy" | "failed";
 interface Playback extends Reading {
   paused: boolean;
   ready: boolean;
+  waiting?: boolean;
   position: number;
   duration: number;
   progress?: number;
@@ -33,6 +34,7 @@ let state: Playback | null = null;
 let audio: HTMLAudioElement | undefined;
 let timer: number | undefined;
 let request: string | undefined;
+let seekTo: ((seconds: number) => void) | undefined;
 let channel: BroadcastChannel | undefined;
 const watchers = new Set<() => void>();
 export function subscribeReading(fn: () => void) {
@@ -60,7 +62,13 @@ export function resumeReading() {
   void player.play().catch(() => { if (player === audio) pauseReading(); });
 }
 export function replay() {
-  if (audio) audio.currentTime = Math.max(0, audio.currentTime - 10);
+  if (!audio) return;
+  const next = Math.max(0, audio.currentTime - 10);
+  audio.currentTime = next;
+  if (state) update({ position: next });
+}
+export function seekReading(seconds: number) {
+  seekTo?.(seconds);
 }
 
 function otherSound(event: Event) {
@@ -86,6 +94,7 @@ export function closeReading() {
   const player = audio;
   if (player) {
     audio = undefined;
+    seekTo = undefined;
     clearTimeout(timer);
     document.removeEventListener("play", otherSound, true);
     window.removeEventListener("pagehide", closeReading);
@@ -124,13 +133,26 @@ export function playReading(item: Reading) {
     closeReading();
     show({ ...failed, error: problem(reason), paused: true });
   }
-  let position = 0, reconnecting = false;
+  let position = 0, reconnecting = false, seeking = false;
   let duration: number | undefined;
+  seekTo = (seconds: number) => {
+    if (audio !== player || !state?.ready) return;
+    const limit = duration ?? (Number.isFinite(player.duration) ? player.duration : state.duration);
+    if (!(limit > 0)) return;
+    const target = Math.max(0, Math.min(limit, seconds));
+    position = target;
+    seeking = true;
+    update({ position: target });
+    if (player.getAttribute("src")) {
+      const mediaLimit = Number.isFinite(player.duration) && player.duration > 0 ? player.duration : limit;
+      player.currentTime = Math.min(target, mediaLimit);
+    }
+  };
   function reconnect() {
     if (audio !== player || reconnecting) return;
     if (player.error && player.error.code === MediaError.MEDIA_ERR_DECODE) return fail("failed");
     reconnecting = true;
-    position = player.currentTime || state?.position || position;
+    if (!seeking) position = player.currentTime || state?.position || position;
     clearTimeout(timer);
     timer = window.setTimeout(poll, 1000);
   }
@@ -161,12 +183,27 @@ export function playReading(item: Reading) {
     } catch { /* Retry on the same reading after a connection change. */ }
     if (audio === player) timer = window.setTimeout(poll, 350);
   }
+  player.onseeking = () => {
+    if (audio !== player || !state?.ready) return;
+    seeking = true;
+    update({ waiting: true });
+  };
+  player.onwaiting = () => {
+    if (audio === player && state?.ready && !state.paused) update({ waiting: true });
+  };
+  player.onseeked = () => {
+    if (audio !== player) return;
+    seeking = false;
+    position = player.currentTime;
+    update({ position: player.currentTime, waiting: false });
+  };
   player.onplaying = () => {
     if (audio !== player) return;
     clearTimeout(timer);
-    update({ ready: true, progress: undefined, paused: false });
+    seeking = false;
+    update({ ready: true, progress: undefined, paused: false, waiting: false });
   };
-  player.onpause = () => { if (audio === player && !player.error && !reconnecting) update({ paused: true }); };
+  player.onpause = () => { if (audio === player && !player.error && !reconnecting) update({ paused: true, waiting: false }); };
   // A browser may estimate a variable bitrate stream from its first few frames.
   player.onprogress = () => {
     if (duration || player !== audio || reconnecting || !state?.ready) return;
@@ -182,7 +219,8 @@ export function playReading(item: Reading) {
     }, 500);
   };
   player.ontimeupdate = player.ondurationchange = () => {
-    if (audio === player) update({ position: player.currentTime, duration: duration ?? (Number.isFinite(player.duration) ? player.duration : 0) });
+    if (audio !== player) return;
+    update({ position: seeking ? position : player.currentTime, duration: duration ?? (Number.isFinite(player.duration) ? player.duration : 0) });
   };
   player.onended = () => { if (audio === player) closeReading(); };
   player.onerror = reconnect;

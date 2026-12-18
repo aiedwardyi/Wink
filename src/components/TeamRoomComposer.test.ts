@@ -588,7 +588,7 @@ describe("room focus", () => {
     joined.view!.status = "left";
     (joined.view as JoinedView).gone = true;
     await render("joined");
-    expect(host.textContent).toContain(locale === "en" ? "This group is gone." : "없어진 그룹이에요.");
+    expect(host.textContent).toContain(locale === "en" ? "This group was closed." : "이 그룹은 닫혔어요.");
   });
 
   it("leaves the phone keyboard closed and handles a left room", async () => {

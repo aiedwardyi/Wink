@@ -442,7 +442,7 @@ it.each(["en", "ko"] as const)("refreshes the open quick view's accounts on Alt+
   expect(button.hasAttribute("disabled")).toBe(true);
   expect(await altR(), "ignored while pending").toBe(false);
   await act(async () => fails.forEach((fail) => fail(new Error("offline"))));
-  expect(document.querySelector("[data-usage-quick] [role=alert]")?.textContent).toBe(locale === "en" ? "Could not refresh usage. Try again." : "사용량을 새로 고치지 못했습니다. 다시 시도하세요.");
+  expect(document.querySelector("[data-usage-quick] [role=alert]")?.textContent).toBe(locale === "en" ? "Could not refresh usage. Try again." : "사용량을 새로 고치지 못했어요. 다시 시도하세요.");
   await click("[data-usage-meter]");
   expect(await altR(), "closing").toBe(false);
   await act(async () => vi.advanceTimersByTime(PRESENCE_EXIT_MS));

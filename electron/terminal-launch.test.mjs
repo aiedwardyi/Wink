@@ -54,9 +54,9 @@ describe("install Git step", () => {
   it("says plainly that Git was skipped and asks again on G in the same window", () => {
     const lines = buildInstallScript({ ...claude, needsGit: true }, "win32").split("\n");
     const winget = lines.findIndex((line) => line.includes("Git.Git"));
-    expect(lines[winget + 1]).toBe(`if (-not $git) { Write-Host "Git was skipped. Chat works without it; Git is only needed for code projects. Press G to ask for Git again, or any other key to go on." }`);
+    expect(lines[winget + 1]).toBe(`if (-not $git) { Write-Host "Git wasn't installed. Chat works fine without it; it's only needed for coding projects. Press G to try again." }`);
     expect(lines[winget + 2]).toBe("} while (-not $git -and $(try { [Console]::ReadKey($true).Key -eq 'G' } catch { $false }))");
-    expect(buildInstallScript({ ...claude, needsGit: true, locale: "ko" }, "win32")).toContain("Git 설치를 건너뛰었어요. 채팅은 Git 없이도 돼요.");
+    expect(buildInstallScript({ ...claude, needsGit: true, locale: "ko" }, "win32")).toContain("Git은 설치하지 않았어요. 채팅은 Git 없이도 잘 돼요.");
   });
 });
 
@@ -69,9 +69,9 @@ describe("install window language", () => {
     expect(await openInstallTerminal({ ...claude, command: "npm install -g official", needsNode: true, locale: "ko" }, "win32", fake.run, { pathEnv: "", tempDir })).toBe(true);
     expect(said(written(fake.calls[0]))).toEqual([
       "Claude Code 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요...",
-      "Git 설치를 건너뛰었어요. 채팅은 Git 없이도 돼요. Git은 코드 작업에만 필요해요. Git을 다시 요청하려면 G, 계속하려면 다른 키를 누르세요.",
-      "Node.js가 설치되지 않았어요. https://nodejs.org 에서 Node.js LTS를 설치한 뒤 Wink에서 다시 설치해 주세요.",
-      "설치가 끝나지 않았어요. 위의 오류를 확인한 뒤 Wink에서 다시 설치해 주세요.",
+      "Git은 설치하지 않았어요. 채팅은 Git 없이도 잘 돼요. 코딩 프로젝트에만 필요해요. 다시 하려면 G를 누르세요.",
+      "Wink에 필요한 도우미(Node.js)가 설치되지 않았어요. nodejs.org에서 받은 뒤 Wink에서 다시 해 보세요.",
+      "설치가 끝나지 않았어요. Wink에서 다시 해 볼 수 있어요. 무슨 일이 있었는지는 위 내용에 있어요.",
       "완료: Wink가 $winkDir 폴더를 PATH에 추가했어요.",
     ]);
   });

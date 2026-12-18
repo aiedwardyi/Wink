@@ -14,6 +14,7 @@ import { PHONE_RELAY_OFF, ROOM_CODE_RE, SETUP_PREFIX, labelFromHost, parseSetupC
 import { writeFileAtomic } from "./atomic.ts";
 import type { HarnessHandler } from "./early-listen.ts";
 import { linkedFileGrant } from "./linked-files.ts";
+import { refuseLiveSync } from "./live-sync/auth.ts";
 import {
   PHONE_CLEAR_COOKIE,
   RateLimiter,
@@ -112,6 +113,8 @@ export interface PhoneAccessOptions {
   google?: PhoneGoogleAccount;
   /** The team room door. Without it, every /room path is 404. */
   room?(req: IncomingMessage, res: ServerResponse, relay: { host: string; peer: string | null }): Promise<void>;
+  /** Live chat sync from another PC of the owner; it answers every request itself. */
+  liveSync?(req: IncomingMessage, res: ServerResponse): Promise<void>;
   /** Another PC of this Google account uploaded a change. */
   onPoked?(): void;
 }
@@ -471,6 +474,10 @@ export class PhoneAccess {
       case "room":
         if (this.options.room) await this.options.room(req, res, { host, peer: this.client?.peer(req) ?? null });
         else send(res, 404, { error: "not found" });
+        return HANDLED;
+      case "live-sync":
+        if (this.options.liveSync) await this.options.liveSync(req, res);
+        else refuseLiveSync(res);
         return HANDLED;
       case "owner": {
         const phone = this.session(req, res);

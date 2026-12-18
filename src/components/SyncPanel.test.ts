@@ -135,12 +135,12 @@ describe("SyncPanel Google states", () => {
     ["up-to-date", google("up-to-date", { boundEmail: "edward@example.com" }), "Up to date", [], ["Sign Out"]],
     ["different sync email", google("up-to-date", { boundEmail: "work@example.com" }), "Up to date · work@example.com", [], ["Sign Out"]],
     ["offline", google("offline"), "Offline. Changes sync when you're back online.", [], ["Sign Out"]],
-    ["drive-full", google("drive-full"), "Google Drive is full.", [], ["Sign Out"]],
-    ["drive-full during a Move", google("drive-full", { move: true }), "Google Drive is full.", [], ["Sign Out"]],
+    ["drive-full", google("drive-full"), "Your Google Drive is full, so syncing is paused. Free up some space in Drive, then sync again.", [], ["Sign Out"]],
+    ["drive-full during a Move", google("drive-full", { move: true }), "Your Google Drive is full, so syncing is paused. Free up some space in Drive, then sync again.", [], ["Sign Out"]],
     ["needs-sign-in", google("needs-sign-in"), "Sign in again to keep syncing.", [], ["Google Sign-in", "Sign Out"]],
-    ["blocked", google("blocked"), "Your organization's Google admin blocked Wink.", ["Drive Folder"], []],
+    ["blocked", google("blocked"), "Your work Google account doesn't allow Wink. You can ask your admin, or use a personal Google account.", ["Drive Folder"], []],
     ["other-account", google("other-account", { boundEmail: "work@example.com" }), "This PC syncs with work@example.com.", [], ["Sign Out"]],
-    ["error", google("error"), "Sync stopped. It will try again.", [], ["Sign Out"]],
+    ["error", google("error"), "Sync paused for a moment. Wink will try again on its own.", [], ["Sign Out"]],
   ];
 
   it.each(rows)("%s", async (_name, body, expectedLine, expectedButtons, accountButtons) => {
@@ -188,7 +188,7 @@ describe("SyncPanel Google states", () => {
     ogbStub();
     routes.set(GOOGLE, () => google("drive-full"));
     const host = await mount();
-    expect(line(host)).toBe("Google Drive가 가득 찼어요.");
+    expect(line(host)).toBe("Google Drive가 꽉 차서 동기화를 잠시 멈췄어요. Drive 공간을 조금 비운 뒤 다시 동기화해 주세요.");
   });
 
   it("polls every 5 seconds while open and stops on unmount", async () => {
@@ -297,7 +297,7 @@ describe("SyncPanel actions", () => {
     });
     const host = await mount();
     await click(button(host, "Start"));
-    expect(line(host)).toBe("Sync is not ready to start.");
+    expect(line(host)).toBe("Wink couldn't finish that. Try again.");
   });
 });
 
@@ -361,7 +361,7 @@ describe("SyncPanel folder view", () => {
     });
     const host = await mount();
     await click(button(host, "Change Folder"));
-    expect(line(host)).toBe("Folder is not inside Google Drive.");
+    expect(line(host)).toBe("Wink couldn't finish that. Try again.");
     expect(calls.filter((call) => call.startsWith("PUT /api/profile-sync/chats"))).toEqual([]);
     ogb.pickFolder.mockResolvedValue(null);
     await click(button(host, "Change Folder"));
@@ -567,7 +567,7 @@ describe("SyncPanel on a phone", () => {
   it.each<[GoogleSyncStatus["state"], string]>([
     ["up-to-date", "Up to date · edward@example.com"],
     ["syncing", "Syncing…"],
-    ["drive-full", "Google Drive is full."],
+    ["drive-full", "Your Google Drive is full, so syncing is paused. Free up some space in Drive, then sync again."],
     ["offline", "Offline. Changes sync when you're back online."],
     ["folder", "Up to date · Wink Sync"],
   ])("shows %s through the authenticated relay route", async (state, expected) => {
@@ -606,7 +606,7 @@ describe("SyncPanel on a phone", () => {
   it("says Google Drive is full, with no buttons", async () => {
     routes.set(GOOGLE, () => google("drive-full"));
     const host = await mount();
-    expect(line(host)).toBe("Google Drive is full.");
+    expect(line(host)).toBe("Your Google Drive is full, so syncing is paused. Free up some space in Drive, then sync again.");
     expect(buttons(host)).toEqual([]);
   });
 

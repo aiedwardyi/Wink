@@ -1,5 +1,6 @@
 // /api/joined/: this PC's side of rooms it joined elsewhere. Local only (phone-auth
 // LOCAL_ONLY_PREFIXES), so no relay caller reaches them; no reply carries the guest key.
+import { roomModel } from "../../shared/room-model.ts";
 import type { GuestClient, GuestResult } from "./guest-client.ts";
 
 const ROOM = /^\/api\/joined\/rooms\/([\w-]{1,64})(?:\/(send|leave|rejoin|read|notice|older|stop))?$/;
@@ -8,6 +9,8 @@ const BOTS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots(?:\/([\w-]{1,64}))?$/;
 const WORKS = /^\/api\/joined\/rooms\/([\w-]{1,64})\/people\/([\w-]{1,64})\/works$/;
 const PERSON = /^\/api\/joined\/rooms\/([\w-]{1,64})\/people\/([\w-]{1,64})$/;
 const LOOK = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/look$/;
+const PHOTO = /^\/api\/joined\/rooms\/([\w-]{1,64})\/photo$/;
+const MODEL = /^\/api\/joined\/rooms\/([\w-]{1,64})\/bots\/([\w-]{1,64})\/model$/;
 const INVITES = /^\/api\/joined\/rooms\/([\w-]{1,64})\/invites$/;
 
 type Reply = { status: number; body: unknown };
@@ -23,7 +26,7 @@ const field = (body: unknown, name: string): unknown =>
   body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>)[name] : undefined;
 
 export async function joinedRoute(
-  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "setWorks" | "invite" | "removePerson" | "updateLook">, body: () => Promise<unknown>,
+  method: string, path: string, client: Pick<GuestClient, "start" | "rooms" | "room" | "join" | "send" | "leave" | "rejoin" | "remove" | "read" | "react" | "notice" | "older" | "addBot" | "removeBot" | "setWorks" | "invite" | "removePerson" | "updateLook" | "updatePhoto" | "updateModel">, body: () => Promise<unknown>,
   query = new URLSearchParams(),
   localBot: (botId: string) => { id: string; name: string; color: string; mascotStyle?: string | null } | null = () => null,
   stopMine: (roomId: string) => Promise<void> = async () => {},
@@ -54,6 +57,22 @@ export async function joinedRoute(
     const portrait = field(await body(), "portrait");
     if (!bot || (portrait !== undefined && typeof portrait !== "string")) return notFound;
     return reply(await client.updateLook(look[1]!, look[2]!, { mascotStyle: bot.mascotStyle ?? undefined, portrait }), "updated");
+  }
+  const model = MODEL.exec(path);
+  if (model) {
+    if (method !== "POST") return notFound;
+    // only the engine and the model name leave this PC; anything else in the body stays here
+    const sent = field(await body(), "model");
+    const checked = sent === undefined || sent === null ? undefined : roomModel(sent);
+    if (sent !== undefined && sent !== null && !checked) return { status: 400, body: { error: "bad model" } };
+    return reply(await client.updateModel(model[1]!, model[2]!, checked), "updated");
+  }
+  const photo = PHOTO.exec(path);
+  if (photo) {
+    if (method !== "POST") return notFound;
+    const portrait = field(await body(), "portrait");
+    if (portrait !== undefined && typeof portrait !== "string") return { status: 400, body: { error: "bad portrait" } };
+    return reply(await client.updatePhoto(photo[1]!, portrait), "updated");
   }
   const invite = INVITES.exec(path);
   if (invite) {

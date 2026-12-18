@@ -7,6 +7,7 @@ import type { GroupPlan } from "../../shared/group-steps.ts";
 import type { AskEnd, AskWhy } from "../../shared/ask-end.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import type { ToolStep } from "../../shared/tool-step.ts";
+import type { RoomModel } from "../../shared/room-model.ts";
 import type { RoomNotice } from "../store.ts";
 import type { RoomAuthor, RoomEntry, RoomFile } from "./db.ts";
 
@@ -43,10 +44,13 @@ export interface DoorState {
   host: string;
   me: { id: string; name: string; host?: true; pinned?: boolean };
   hostSeats?: string[];
-  people: Array<{ id: string; name: string; works: boolean }>;
-  bots: Array<{ id: string; name: string; color: string; mascotStyle?: string }>;
+  /** Versions of Settings photos; each PC fetches a picture once per version. */
+  hostPhoto?: string;
+  people: Array<{ id: string; name: string; works: boolean; photo?: string }>;
+  /** `model` is each bot's engine and model name, as the PC that runs it sent them. */
+  bots: Array<{ id: string; name: string; color: string; mascotStyle?: string; model?: RoomModel }>;
   /** Teammates' own bots; only a host that takes them sends this. */
-  teamBots: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string }>;
+  teamBots: Array<{ id: string; name: string; color: string; owner: string; portrait?: string; mascotStyle?: string; model?: RoomModel }>;
   myAsks: never[];
 }
 

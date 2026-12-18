@@ -5,6 +5,7 @@ import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { removeTestData, testHome } from "./testing/test-home.ts";
+import { evalSlice } from "./testing/source-slice.ts";
 import { removeRotatingLog } from "./rotating-log.ts";
 import { createWarmPool } from "./drivers/warm-pool.ts";
 
@@ -90,13 +91,13 @@ describe("deleteBotFully", () => {
       registry: { get: () => undefined }, store: { groups: [], deleteBot: noop },
       stopScreenPoller: noop, activeVpsThreads: new Map(), routines: { disableForBot: noop }, webhooks: { disableForBot: noop },
       lastReply: new Map(), cancelPeerApprovalsFor: noop, discardDelegations: noop, commsBus: {}, discardDelegationsFrom: noop,
-      computerControl: { forget: noop }, paneWake: { forgetBot: noop }, heldSpawns: { forget: noop }, taskResumes: { forgetBot: noop }, accountNotices: { forget: noop }, limitWaits: { cancel: noop },
-      perBotLocalVmTarget: () => ({ key: "vm" }), localVmIdles: new Map(), warmPool: { retire: noop },
+      computerControl: { forget: noop }, paneWake: { forgetBot: noop }, heldSpawns: { forget: noop }, taskResumes: { forgetBot: noop }, accountNotices: { forget: noop }, limitWaits: { cancel: noop }, keyModelMoves: new Map(),
+      perBotLocalVmTarget: () => ({ key: "vm" }), localVmIdles: new Map(), warmPool: { retire: noop }, removeTries: noop,
       EVENTS_DIR: "", NATIVE_DIR: "", join, removeRotatingLog: noop,
       ...overrides,
     };
     const javascript = ts.transpileModule(`${fn("stopBotWork")}\n}\n${fn("deleteBotFully")}\n}`, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-    return new Function(...Object.keys(deps), `${javascript}\nreturn deleteBotFully;`)(...Object.values(deps));
+    return evalSlice<any>(deps, `${javascript}\nreturn deleteBotFully;`, "deleteWith deps in server/delete-bot-rooms.test.ts");
   };
 
   it("is the path a delete synced from another PC takes", async () => {

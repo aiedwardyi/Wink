@@ -32,8 +32,10 @@ import { inputDigest } from "../repeat-detector.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
 import { startTurnTimer, startTurnTrace, traceHelperCall, traceRuntimeEvent, type TurnTrace, type UsageObserver } from "../turn-timing.ts";
 import { experimentalAgents, originalCatalogCall } from "./tool-catalog.ts";
+import { claudeShell } from "./shell-exit.ts";
 import { askPreallowedOps, BUILTIN_SERVERS, claudeAskRules, type BuiltinServer } from "./builtin-ops.ts";
 import { captureToolDetail } from "../tool-detail.ts";
+import { safeToolErrorCode } from "../forum-use.ts";
 
 import type {
   DriverCreateInput,
@@ -1020,6 +1022,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       restartTurn?: () => void;
       /** started by prepare and no turn has taken it yet */
       prepared?: Lease;
+      /** The pool's executable revision at spawn; after an update an idle process is resumed on the new one. */
+      revision: number;
       /** started without its system text, the turn that takes it sends it in `initialize`; a resumed one never takes a new session's turn */
       systemDeferred?: "new" | "resumed";
     }
@@ -1426,7 +1430,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       // threads) or --resumes after a contract change.
       const live = sessions.get(threadId);
       const idle = !prepare && live && !live.turn && !live.closing && live.child.exitCode === null &&
-        (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId);
+        (sessionId === null ? live.systemDeferred === "new" : sessionId === live.sessionId) &&
+        (live.revision === warmPool.revision(DRIVER_KIND) || hasLiveBackgroundWork(live));
       let switched = false;
       if (idle && live.argsKey !== argsKey && !injected.injected) {
         let stopped = false;
@@ -1595,6 +1600,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
 
       let child: ReturnType<typeof spawnCli>;
       let mcpConfigPath: string | null = null;
+      const revision = warmPool.revision(DRIVER_KIND);
       try {
         if (mcpConfigArg !== null || turn.system) {
           mcpConfigPath = join(mkdtempSync(join(tmpdir(), "omb-mcp-")), "mcp.json");
@@ -1638,6 +1644,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         argsKey,
         sessionId: sessionId ?? newSessionId,
         prepared: lease,
+        revision,
         systemDeferred: !prepare || turn.system ? undefined : sessionId === null ? "new" : "resumed",
         turn: prepare ? null : {
           ...restart?.turn,
@@ -2109,10 +2116,12 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                 session.turn?.trace?.delivered("tool-result", () => ({ tool_output: firstText(b.content) }));
                 const call = toolCalls.get(b.tool_use_id);
                 toolCalls.delete(b.tool_use_id);
-                const summary = call?.name === "Bash" ? claudeToolSummary(call.name, call.input, cwd, firstText(b.content).slice(0, 40)) : undefined;
+                const outputText = firstText(b.content);
+                const summary = call?.name === "Bash" ? claudeToolSummary(call.name, call.input, cwd, outputText.slice(0, 40)) : undefined;
                 const detail = call
-                  ? claudeToolDetail(call.name, call.input, firstText(b.content), Boolean(b.is_error))
+                  ? claudeToolDetail(call.name, call.input, outputText, Boolean(b.is_error))
                   : undefined;
+                const errorCode = b.is_error ? safeToolErrorCode({ toolName: call?.name, text: outputText }) : undefined;
                 const input = call?.input && typeof call.input === "object" ? call.input as Record<string, unknown> : {};
                 const path = input.file_path ?? input.notebook_path;
                 emit({
@@ -2124,7 +2133,9 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
                   ...(!b.is_error && call && ["Write", "Edit", "MultiEdit", "NotebookEdit"].includes(call.name) && typeof path === "string" ? { writes: [path] } : {}),
                   ...(summary && summary !== call?.summary ? { summary } : {}),
                   ...(call ? { durationMs: Date.now() - call.at } : {}),
+                  ...(call ? claudeShell(call.name, call.input, Boolean(b.is_error), firstText(b.content)) : {}),
                   ...(detail ? { detail } : {}),
+                  ...(errorCode ? { errorCode } : {}),
                 });
               }
             }

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import afterPack, { validateMacLocales } from "./after-pack.mjs";
+import afterPack, { validateMacLocales, validateOrtNative } from "./after-pack.mjs";
 import { LICENSE_FILES } from "./cua-linux-release.mjs";
 
 const temporaryDirectories = [];
@@ -125,5 +125,45 @@ describe("macOS permission prompt text", () => {
     fs.writeFileSync(path.join(helper, "InfoPlist.strings"), "fixture");
     await validateMacLocales(resources, "darwin", true);
     await validateMacLocales(path.join(resources, "missing"), "win32", true);
+  });
+});
+
+describe("native voice runtime resources", () => {
+  it("requires unpacked onnxruntime-node binaries on Windows x64 and both Mac arches", async () => {
+    for (const [platform, arch, lib] of [
+      ["win32", 1, "onnxruntime.dll"],
+      ["darwin", 3, "libonnxruntime.1.23.2.dylib"],
+      ["darwin", 1, "libonnxruntime.1.23.2.dylib"],
+    ]) {
+      const { resources } = fixture();
+      const archName = arch === 3 ? "arm64" : "x64";
+      const root = path.join(resources, "server", "tts", "local", "ort-native");
+      const dist = path.join(root, "dist");
+      const bin = path.join(root, "bin", "napi-v6", platform, archName);
+      await expect(validateOrtNative(resources, platform, arch, true)).rejects.toThrow();
+      fs.mkdirSync(dist, { recursive: true });
+      fs.mkdirSync(bin, { recursive: true });
+      fs.writeFileSync(path.join(dist, "index.cjs"), "fixture");
+      fs.writeFileSync(path.join(bin, "onnxruntime_binding.node"), "fixture");
+      await expect(validateOrtNative(resources, platform, arch, true)).rejects.toThrow(lib);
+      fs.writeFileSync(path.join(bin, lib), "fixture");
+      if (platform === "win32") for (const runtime of ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"]) fs.writeFileSync(path.join(bin, runtime), "fixture");
+      await validateOrtNative(resources, platform, arch, true);
+    }
+  });
+
+  it("requires the Visual C++ runtime next to the Windows binding", async () => {
+    const { resources } = fixture();
+    const root = path.join(resources, "server", "tts", "local", "ort-native");
+    const bin = path.join(root, "bin", "napi-v6", "win32", "x64");
+    fs.mkdirSync(path.join(root, "dist"), { recursive: true });
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(path.join(root, "dist", "index.cjs"), "fixture");
+    for (const name of ["onnxruntime_binding.node", "onnxruntime.dll"]) fs.writeFileSync(path.join(bin, name), "fixture");
+    for (const runtime of ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"]) {
+      await expect(validateOrtNative(resources, "win32", 1, true)).rejects.toThrow(runtime);
+      fs.writeFileSync(path.join(bin, runtime), "fixture");
+    }
+    await validateOrtNative(resources, "win32", 1, true);
   });
 });

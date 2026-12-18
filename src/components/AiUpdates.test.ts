@@ -1,0 +1,363 @@
+// @vitest-environment happy-dom
+import { act, createElement, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { checkAiUpdate, resetAiUpdates, useAiUpdateChecks } from "@/lib/ai-updates";
+import { applyLocale, I18nProvider } from "@/lib/i18n";
+import type { UpdaterState } from "@/lib/updater";
+import type { InstanceInfo } from "@/state/store";
+
+import { UsageUpdateAction } from "./AiUpdates";
+import { UpdateButton } from "./Sidebar";
+import { UpdateBanner } from "./UpdateBanner";
+
+function instance(driverKind: string, displayName: string, version: string, extra: Partial<InstanceInfo> = {}): InstanceInfo {
+  const base: Pick<InstanceInfo, "instanceId" | "driverKind" | "displayName" | "snapshot"> = {
+    instanceId: `${driverKind}-main`, driverKind, displayName, snapshot: { state: "available", version },
+  };
+  // SAFETY: the update card, check and Usage button read only these fields.
+  return { ...base, ...extra } as InstanceInfo;
+}
+
+const claude = instance("claudeAgent", "Claude", "2.1.200");
+const codex = instance("codex", "Codex", "0.147.0");
+type Update = { status: "available" | "current" | "updated" | "failed"; installed: string | null; latest: string };
+type Offers = { claudeAgent: string | null; codex: string | null };
+// What GET /api/instances/:id/update offers, and what a POST answers, per AI.
+let offers: Offers = { claudeAgent: null, codex: null };
+let posts: Partial<Record<keyof Offers, () => Promise<Update | null>>> = {};
+// The version Claude answers with when the AIs are probed again; null: it no longer reads as installed.
+let probed: string | null = null;
+const updated = (version: string): Update => ({ status: "updated", installed: version, latest: version });
+const reply = (update: Update | null) => new Response(JSON.stringify({ update }));
+
+const fetch = vi.fn(async (path: string, init?: RequestInit) => {
+  if (path === "/api/instances") {
+    const snapshot = probed ? { state: "available", version: probed } : { state: "unavailable" };
+    return new Response(JSON.stringify({ instances: [{ ...claude, snapshot }] }));
+  }
+  const kind: keyof Offers = path.includes("codex") ? "codex" : "claudeAgent";
+  const latest = offers[kind];
+  if (init?.method === "POST") return reply(await (posts[kind]?.() ?? Promise.resolve(updated(latest ?? ""))));
+  const installed = kind === "codex" ? codex.snapshot.version ?? null : claude.snapshot.version ?? null;
+  return reply(latest ? { status: "available", installed, latest } : null);
+});
+const posted = () => fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([path]) => path);
+const refresh = vi.fn(async () => {});
+
+let winkState: UpdaterState = { status: "idle" };
+let push: (state: UpdaterState) => void = () => {};
+function desktop() {
+  const updater = {
+    check: vi.fn(async () => {}), download: vi.fn(async () => {}), install: vi.fn(async () => {}),
+    onState: (callback: (state: UpdaterState) => void) => { push = callback; callback(winkState); return () => {}; },
+  };
+  // The update card and sidebar button read only the platform and the updater bridge.
+  Object.defineProperty(window, "ogb", { value: { platform: "win32", updater }, configurable: true, writable: true });
+  return updater;
+}
+
+let root: Root | null = null;
+const host = document.createElement("div");
+async function show(...children: ReactNode[]) {
+  root = createRoot(host);
+  await act(async () => root!.render(createElement(I18nProvider, null, ...children)));
+}
+const card = () => host.querySelector<HTMLElement>("[data-ai-update]");
+const text = () => card()?.textContent ?? "";
+const button = (label: string) => [...host.querySelectorAll("button")].find((each) => each.textContent?.trim() === label);
+async function click(target: Element | null | undefined) {
+  if (!(target instanceof HTMLElement)) throw new Error("nothing to click");
+  await act(async () => target.click());
+}
+const settle = () => act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
+
+beforeEach(() => {
+  applyLocale("en");
+  offers = { claudeAgent: "2.1.204", codex: null };
+  posts = {};
+  probed = claude.snapshot.version ?? null;
+  winkState = { status: "idle" };
+  fetch.mockClear();
+  vi.stubGlobal("fetch", fetch);
+});
+
+afterEach(async () => {
+  await act(async () => root?.unmount());
+  root = null;
+  resetAiUpdates();
+  delete window.ogb;
+  vi.unstubAllGlobals();
+});
+
+it("one AI: its icon, name and new version, Update and Later, in Wink's popup spot", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  expect(card()!.dataset.aiUpdate).toBe("available");
+  expect(card()!.className).toContain("fixed bottom-4 left-4");
+  expect(card()!.className).toContain("w-[300px]");
+  expect(card()!.querySelector("[data-update-logo] svg")).not.toBeNull();
+  expect(text()).toContain("Claude 2.1.204 is available");
+  expect(text()).toContain("Bots keep working while it updates.");
+  expect(button("Update")).toBeDefined();
+  expect(button("Later")).toBeDefined();
+  expect(host.querySelector('button[title="Dismiss update notice"]')).not.toBeNull();
+});
+
+it("one AI in Korean", async () => {
+  localStorage.setItem("omb-locale", "ko");
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  expect(text()).toContain("Claude 2.1.204 사용 가능");
+  expect(text()).toContain("업데이트 중에도 봇은 계속 일해요.");
+  expect(button("업데이트")).toBeDefined();
+  expect(button("나중에")).toBeDefined();
+  localStorage.removeItem("omb-locale");
+});
+
+it("several AIs: one card with a row each and Update all", async () => {
+  desktop();
+  offers.codex = "0.148.0";
+  await checkAiUpdate(claude);
+  await checkAiUpdate(codex);
+  await show(createElement(UpdateBanner));
+  expect(card()!.dataset.aiUpdate).toBe("list");
+  expect(text()).toContain("2 updates available");
+  expect(text()).toContain("Bots keep working while they update.");
+  const rows = [...host.querySelectorAll<HTMLElement>("[data-update-row]")].map((row) => row.textContent);
+  expect(rows).toEqual(["Claude2.1.204", "Codex0.148.0"]);
+
+  await click(button("Update all"));
+  await settle();
+  expect(posted()).toEqual(["/api/instances/claudeAgent-main/update", "/api/instances/codex-main/update"]);
+});
+
+it("Wink and an AI: one list; Update all shows the AI updating, and Wink's restart step only once it has ended", async () => {
+  const updater = desktop();
+  winkState = { status: "downloaded", version: "1.0.347", background: true };
+  await checkAiUpdate(claude);
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await show(createElement(UpdateBanner));
+  const rows = [...host.querySelectorAll<HTMLElement>("[data-update-row]")].map((row) => row.dataset.updateRow);
+  expect(rows).toEqual(["wink", "claudeAgent"]);
+
+  await click(button("Update all"));
+  expect(card()!.dataset.aiUpdate).toBe("updating");
+  expect(text()).toContain("Updating Claude to 2.1.204…");
+  expect(host.textContent).not.toContain("is ready");
+  expect(button("Restart to update")).toBeUndefined();
+
+  await act(async () => finish(updated("2.1.204")));
+  await settle();
+  expect(card()).toBeNull();
+  expect(host.textContent).toContain("Wink 1.0.347 is ready");
+  expect(host.textContent).toContain("Downloaded in the background.");
+  expect(updater.install).not.toHaveBeenCalled();
+  await click(button("Restart to update"));
+  expect(updater.install).toHaveBeenCalledTimes(1);
+});
+
+it("Wink and an AI: an AI that didn't update shows before Wink's restart step", async () => {
+  desktop();
+  winkState = { status: "downloaded", version: "1.0.347", background: true };
+  await checkAiUpdate(claude);
+  posts.claudeAgent = () => Promise.resolve({ status: "failed", installed: "2.1.200", latest: "2.1.204" });
+  await show(createElement(UpdateBanner));
+  await click(button("Update all"));
+  await settle();
+  expect(card()!.dataset.aiUpdate).toBe("failed");
+  expect(button("Try again")).toBeDefined();
+  expect(button("Restart to update")).toBeUndefined();
+
+  await click(button("Later"));
+  expect(host.textContent).toContain("Wink 1.0.347 is ready");
+  expect(button("Restart to update")).toBeDefined();
+});
+
+it("Wink's quiet download finishing during an AI update waits until that update has ended", async () => {
+  desktop();
+  winkState = { status: "downloading", version: "1.0.347", background: true };
+  await checkAiUpdate(claude);
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  await act(async () => push({ status: "downloaded", version: "1.0.347", background: true }));
+  expect(card()!.dataset.aiUpdate).toBe("updating");
+  expect(button("Restart to update")).toBeUndefined();
+
+  await act(async () => finish(updated("2.1.204")));
+  await settle();
+  expect(host.textContent).toContain("Wink 1.0.347 is ready");
+  expect(button("Restart to update")).toBeDefined();
+});
+
+it("Wink downloading by itself stays hidden; the ready card is one tap", async () => {
+  desktop();
+  winkState = { status: "downloading", version: "1.0.347", background: true };
+  await show(createElement(UpdateBanner));
+  expect(host.innerHTML).toBe("");
+  await act(async () => push({ status: "downloaded", version: "1.0.347", background: true }));
+  expect(host.textContent).toContain("Wink 1.0.347 is ready");
+  expect(button("Restart to update")).toBeDefined();
+  expect(button("Later")).toBeDefined();
+});
+
+it("Later hides that version until Wink restarts; a newer version shows again", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  await click(button("Later"));
+  expect(card()).toBeNull();
+  await act(async () => checkAiUpdate(claude));
+  expect(card()).toBeNull();
+  offers.claudeAgent = "2.1.205";
+  await act(async () => checkAiUpdate(claude));
+  expect(text()).toContain("Claude 2.1.205 is available");
+});
+
+it("Update shows updating, then done; X closes it", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  expect(card()!.dataset.aiUpdate).toBe("updating");
+  expect(text()).toContain("Updating Claude to 2.1.204…");
+  expect(text()).toContain("Bots already working keep going.");
+  expect(card()!.querySelector("button")).toBeNull();
+
+  await act(async () => finish(updated("2.1.204")));
+  await settle();
+  expect(card()!.dataset.aiUpdate).toBe("done");
+  expect(text()).toContain("Claude is up to date");
+  expect(text()).toContain("New chats use 2.1.204.");
+  expect(button("Update")).toBeUndefined();
+  await click(host.querySelector('button[title="Dismiss update notice"]')!);
+  expect(card()).toBeNull();
+});
+
+it("a failed update offers Try again, which updates again", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  posts.claudeAgent = () => Promise.resolve({ status: "failed", installed: "2.1.200", latest: "2.1.204" });
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  await settle();
+  expect(card()!.dataset.aiUpdate).toBe("failed");
+  expect(text()).toContain("Claude didn't update");
+  expect(text()).toContain("Claude 2.1.200 still works.");
+  expect(button("Later")).toBeDefined();
+
+  posts.claudeAgent = () => Promise.resolve(updated("2.1.204"));
+  await click(button("Try again"));
+  await settle();
+  expect(card()!.dataset.aiUpdate).toBe("done");
+  expect(posted()).toHaveLength(2);
+});
+
+it("an empty answer is done only when Claude, probed again, answers with the new version", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  posts.claudeAgent = () => Promise.resolve(null);
+  probed = null;
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  await settle();
+  expect(card()!.dataset.aiUpdate).toBe("failed");
+  expect(text()).toContain("Claude didn't update");
+
+  probed = "2.1.200";
+  await click(button("Try again"));
+  await settle();
+  expect(card()!.dataset.aiUpdate).toBe("failed");
+
+  probed = "2.1.204";
+  await click(button("Try again"));
+  await settle();
+  expect(card()!.dataset.aiUpdate).toBe("done");
+  expect(text()).toContain("Claude is up to date");
+});
+
+it("the Connections button reads an empty answer the same way", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  posts.claudeAgent = () => Promise.resolve(null);
+  await show(createElement(UsageUpdateAction, { kind: "claudeAgent" }));
+  await settle();
+  await click(button("Update"));
+  await settle();
+  expect(host.textContent).toContain("The update didn't finish. You can try again.");
+
+  probed = "2.1.204";
+  await click(button("Update"));
+  await settle();
+  expect(host.textContent).toContain("v2.1.204");
+});
+
+it("the sidebar button: labeled Update with the AI's icon, and it brings the card back", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner), createElement(UpdateButton));
+  await click(button("Later"));
+  expect(card()).toBeNull();
+  const pill = host.querySelector<HTMLButtonElement>("[data-update-pill]")!;
+  expect(pill.textContent).toBe("Update");
+  expect(pill.dataset.updatePill).toBe("claudeAgent");
+  expect(pill.title).toBe("Update Claude to 2.1.204");
+  expect(pill.querySelector("svg")).not.toBeNull();
+  await click(pill);
+  expect(text()).toContain("Claude 2.1.204 is available");
+});
+
+it("the sidebar button for Wink's ready update reopens the restart card", async () => {
+  desktop();
+  winkState = { status: "downloaded", version: "1.0.347", background: true };
+  await show(createElement(UpdateBanner), createElement(UpdateButton));
+  await click(button("Later"));
+  expect(host.textContent).not.toContain("is ready");
+  const pill = host.querySelector<HTMLButtonElement>("[data-update-pill]")!;
+  expect(pill.dataset.updatePill).toBe("wink");
+  expect(pill.title).toBe("Restart to update Wink to 1.0.347");
+  expect(pill.querySelector(".lucide-refresh-cw")).not.toBeNull();
+  await click(pill);
+  expect(host.textContent).toContain("Wink 1.0.347 is ready");
+});
+
+it("Usage shows the Connections Update button only while that AI has an update", async () => {
+  desktop();
+  await show(createElement(UsageUpdateAction, { kind: "claudeAgent" }), createElement(UsageUpdateAction, { kind: "codex" }));
+  expect(host.querySelector("[data-usage-update]")).toBeNull();
+  await act(async () => checkAiUpdate(claude));
+  await settle();
+  const slots = host.querySelectorAll("[data-usage-update]");
+  expect(slots).toHaveLength(1);
+  expect(slots[0].querySelector("button")?.title).toBe("Update Claude to 2.1.204");
+});
+
+function Checks({ instances }: { instances: InstanceInfo[] }) {
+  useAiUpdateChecks(instances, refresh);
+  return null;
+}
+
+it("checks installed AIs once each, never extra accounts, when Wink opens", async () => {
+  desktop();
+  const main = { ...claude, accountOf: "claudeAgent-main" };
+  const account = instance("claudeAgent", "Claude 2", "2.1.200", { instanceId: "claudeAgent-2", accountOf: "claudeAgent-main" });
+  const missing = instance("grokAgent", "Grok", "1.0.0", { snapshot: { state: "unavailable" } });
+  await show(createElement(Checks, { instances: [main, account, codex, missing] }));
+  await settle();
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/instances/claudeAgent-main/update", "/api/instances/codex-main/update"]);
+});
+
+it("phones stay quiet: no checks, no card, no sidebar button, no Usage button", async () => {
+  await show(createElement(Checks, { instances: [claude, codex] }), createElement(UpdateBanner), createElement(UpdateButton), createElement(UsageUpdateAction, { kind: "claudeAgent" }));
+  await settle();
+  expect(fetch).not.toHaveBeenCalled();
+  expect(host.innerHTML).toBe("");
+});

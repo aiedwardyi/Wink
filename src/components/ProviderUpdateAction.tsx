@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { providerVersion, type ProviderUpdate } from "../../shared/provider-update";
 import { api, type InstanceInfo } from "@/state/store";
+import { updateOutcome } from "@/lib/ai-updates";
 import { useI18n } from "@/lib/i18n";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 
@@ -34,8 +35,7 @@ export function ProviderUpdateAction({ instance, reload }: { instance: InstanceI
     setPending(true);
     try {
       const { update } = await api(path, { method: "POST" });
-      setOffer(update);
-      if (update?.status !== "busy") await reload().catch(() => {});
+      setOffer(await updateOutcome(instanceId, update, offer.latest, reload));
     } catch {
       setOffer({ ...offer, status: "failed" });
     } finally {
@@ -43,8 +43,7 @@ export function ProviderUpdateAction({ instance, reload }: { instance: InstanceI
       setPending(false);
     }
   };
-  const message = pending ? null : offer.status === "busy" ? t("engines.updateBusy")
-    : offer.status === "failed" ? t("engines.updateError") : null;
+  const message = !pending && offer.status === "failed" ? t("engines.updateError") : null;
   const title = t("engines.updateVersion", { name: instance.displayName, version: offer.latest });
   return <span className="flex min-w-0 flex-wrap items-center gap-x-2">
     <button type="button" className={ROW_BUTTON} onClick={() => void apply()} disabled={pending} title={title} aria-label={title}>

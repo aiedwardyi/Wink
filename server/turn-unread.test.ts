@@ -6,6 +6,7 @@ import { runtimeErrorTool } from "./chat-error.ts";
 import { turnEndStamp } from "./stopped-reply.ts";
 import type { Message } from "./store.ts";
 import * as turnReply from "./turn-reply.ts";
+import { evalSlice } from "./testing/source-slice.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
 const parsed = ts.createSourceFile("index.ts", source, ts.ScriptTarget.Latest, true);
@@ -17,7 +18,7 @@ function find(node: ts.Node, predicate: (node: ts.Node) => boolean): ts.Node | u
 
 function compile(body: string, deps: Record<string, unknown>) {
   const javascript = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(deps), `{${javascript}}`)(...Object.values(deps));
+  return evalSlice<any>(deps, `{${javascript}}`, "rig deps in server/turn-unread.test.ts");
 }
 
 function rig(target: "bot" | "group") {
@@ -70,14 +71,16 @@ function rig(target: "bot" | "group") {
     reportServerFailure: () => {}, terminalBridgeAccess: null, INCOMPLETE_LOG_MESSAGE: "internal log failure",
     ...turnReply, store, bot: { id: "bot-1" }, group: { id: "group-1" },
     askTexts: { started() {}, text() {} },
-    routineReportGroup: undefined, turnSummary: turnReply.turnSummaries(), limitWaits: { bind: () => {} },
+    routineReportGroup: undefined, turnSummary: turnReply.turnSummaries(), limitWaits: { bind: () => {} }, keyModelMoves: new Map(),
     capturePictures: () => undefined,
     turnRegistry: { started() {} }, bindPeerTurn: () => {}, paneNoteTurnThreads: new Set<string>(), turnOwnerId: "bot-1",
     speaker: undefined, paneWake: { errorRow: (_owner: unknown, _thread: string, write: () => unknown) => write() },
     memoryPass, memorySleep: { onTurn() {} }, summaryBuild: { onSettled() {} }, ownNoteEngine: () => true,
-    roomThreadId: "thread-1", member: undefined,
+    roomThreadId: "thread-1", member: undefined, continuation: undefined,
     threadId: "thread-1", stopScreenPoller: () => {}, activeVpsThreads: new Map(), groupSpeakers: new Map(),
     onRoomLane: () => false, lane: false, roomTurnLines: new Map(), turnEndStamp,
+    staleForumEvent: () => false, forumSessionOf: () => undefined,
+    forumTurnWatcher: { turnStarted() {}, turnStopped() {}, retrySeen: async () => {} },
     pushMessage: (message: Omit<Message, "id" | "at">) => messages.push({ id: `message-${messages.length}`, at: 1, ...message }),
   };
   if (tracker) deps.unreadTurns = compile(`${tracker.getText(parsed)}\nreturn unreadTurns;`, deps);

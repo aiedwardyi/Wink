@@ -97,6 +97,7 @@ export class WarmPool {
   private entries = new Set<Entry>();
   private byKey = new Map<string, Entry>();
   private generations = new Map<string, number>();
+  private revisions = new Map<string, number>();
   private holds = new Set<WarmMatch>();
   private owners = new Map<string, (key: WarmKey) => boolean>();
   private opened = new Map<string, { key: WarmKey; seq: number }>();
@@ -206,6 +207,27 @@ export class WarmPool {
     entry.holders = 1;
     entry.cursor = undefined;
     return true;
+  }
+
+  /** Changes when an engine's executable is replaced; a driver compares it with the one it spawned under before keeping a child. */
+  revision(engine: string): number { return this.revisions.get(engine) ?? 0; }
+
+  /** Holds new warms while an engine's executable is replaced. A claimed child finishes its turn on the old version and is not kept;
+   * unlike a barrier the account generation stays, so a starting turn is not taken for a sign-in change. */
+  update(engine: string, reason: string): () => void {
+    const replaced = () => this.revisions.set(engine, this.revision(engine) + 1);
+    replaced();
+    const hold = { engine };
+    this.holds.add(hold);
+    for (const entry of [...this.entries]) {
+      if (entry.state === "closing" || entry.lease.key.engine !== engine) continue;
+      if (entry.state === "taken") entry.stale = true;
+      else this.drop(entry, reason);
+    }
+    return () => {
+      replaced();
+      this.holds.delete(hold);
+    };
   }
 
   barrier(match: { engine?: string; instanceId?: string }, reason: string): () => void {

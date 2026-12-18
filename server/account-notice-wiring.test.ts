@@ -6,19 +6,15 @@ import { createAccountNotices } from "./account-notice.ts";
 import { rootForStart } from "./comms-root.ts";
 import { guestTurnInput } from "./drivers/turn-access.ts";
 import { GROUP_REPLY_LINE } from "./rooms/multiplayer.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-function section(from: string, to: string): string {
-  const start = source.indexOf(from);
-  const end = source.indexOf(to, start);
-  if (start < 0 || end < start) throw new Error(`Missing section: ${from}`);
-  return source.slice(start, end);
-}
-function compile(body: string) {
+const section = (from: string, to: string) => sliceBetween(source, from, to, "server/account-notice-wiring.test.ts");
+function compile(body: string, listName: string) {
   const javascript = ts.transpileModule(`async function run(scope) { with (scope) { ${body} } }`, {
     compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None },
   }).outputText;
-  return new Function(`${javascript}\nreturn run;`)() as (scope: object) => Promise<any>;
+  return evalSlice<any>({}, `${javascript}\nreturn run;`, listName);
 }
 
 // The 1:1 and peer turn: notes, the summary rebuild, the dispatch and its accepted-start marks, without booting the server.
@@ -31,9 +27,9 @@ const runTurn = compile(`
   if (summaryRebuild) { ${rebuild} }
   const started = await dispatch(turnPrompt);
   ${delivery}
-  return { first, rebuilt: turnPrompt };`);
+  return { first, rebuilt: turnPrompt };`, "turnScope in server/account-notice-wiring.test.ts");
 const room = section(`    turnRegistry.prepare({ botId: bot.id, threadId: roomThreadId, owner: "room", depth: hop`, "\n      .catch((err) => {");
-const runRoom = compile(`${room}.catch(() => {});`);
+const runRoom = compile(`${room}.catch(() => {});`, "room scope in server/account-notice-wiring.test.ts");
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -57,6 +53,7 @@ function turnScope(accountNotices: ReturnType<typeof createAccountNotices>, disp
     mailForTurn: () => [], routineCards: [], recallNotes: [], currentPrompt: "hello", messages: [], skipTranscript: new Set(), task: {},
     routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, recycleDeferred: false, seed: {}, systemSeed: null,
     markMailRead: vi.fn(), markPaneMailRead: vi.fn(), askNotes: [], closes: { notes: () => [] },
+    memoryNotes: [], forumNotes: [], memoryLookup: { accepted: vi.fn() }, boardRecall: { accepted: vi.fn() },
   };
 }
 
@@ -92,7 +89,7 @@ it("delivers a pending note on a room-member turn", async () => {
     armRoomTurn: vi.fn(),
     isUnattended: () => false, turnCwdByThread: new Map(), memberTurnSelection: () => ({}), bindInterruptedTurn: vi.fn(), markMailRead: vi.fn(),
     store: {}, liveTurnIdByThread: new Map(), reply: { claim: () => false }, wordlessReply: { dispatched() {} }, typed: true, finish: vi.fn(), usageStats: { capturing: () => false },
-    askPrs: { closing: vi.fn() }, closes: { ids: [] }, guestTurnInput, stampShownAsks: vi.fn(), roomContext: "", GROUP_REPLY_LINE, cfg: {}, detailedRepliesEnabled: () => false,
+    askPrs: { closing: vi.fn() }, closes: { ids: [] }, guestTurnInput, stampShownAsks: vi.fn(), roomContext: "", GROUP_REPLY_LINE, cfg: {}, detailedRepliesEnabled: () => false, roomLimit: undefined,
   };
   await runRoom(scope);
   await settle();

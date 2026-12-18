@@ -132,7 +132,11 @@ export type RuntimeEvent = RuntimeEventBase &
         writes?: string[];
       }
     | { type: "item.updated"; itemType: "tool" | "reasoning"; tokens?: number | null }
-    | { type: "item.completed"; itemType: "tool"; ok: boolean; summary?: string; durationMs?: number; detail?: ToolDetail; writes?: string[] }
+    | {
+        type: "item.completed"; itemType: "tool"; ok: boolean; summary?: string; durationMs?: number; detail?: ToolDetail; writes?: string[]; errorCode?: string;
+        /** a test, build, lint or typecheck run and its exit code, from engines that report one (drivers/shell-exit.ts): its short scrubbed name, a key for the whole command */
+        shell?: { command: string; key: string; exitCode: number };
+      }
     | { type: "item.completed"; itemType: "assistant_text"; text: string; summarized?: boolean; phase?: "commentary" | "partial_answer" | "final_answer" }
     | { type: "content.delta"; streamKind: "assistant_text" | "reasoning_text"; delta: string }
     | {
@@ -178,7 +182,8 @@ export type RuntimeEvent = RuntimeEventBase &
     // `paymentDue` marks a subscription the CLI refuses until it is paid (Claude and Codex only).
     // `planSpent` marks a plan the provider itself reports as used up (Grok, Gemini and Muse only).
     // `accountRefused` marks a signed-in account its provider refuses; `message` is the provider's own line, shown as written (Gemini only).
-    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; planSpent?: boolean; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
+    // `keyModelUnavailable` marks a model Google answered free-tier limit: 0 for on a Gemini API key.
+    | { type: "runtime.error"; message: string; setup?: boolean; signIn?: boolean; signedOut?: boolean; accountRefused?: boolean; paymentDue?: boolean; planSpent?: boolean; keyModelUnavailable?: string; folder?: string; usageLimit?: { resetsAt: number | null; model?: boolean }; loginKey?: string; effectiveModel?: string }
   );
 
 /** One subscription usage window (a 5-hour session, a week) as the provider

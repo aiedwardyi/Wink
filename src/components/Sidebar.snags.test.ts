@@ -6,6 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CHAT_SWITCH_PATH } from "@/lib/chat-switch-diag";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { noteJoinedRoom } from "@/lib/joined-rooms";
+import { closeShow, groupTabKind, groupTabThread } from "@/lib/show-pane";
 import { SIDEBAR_ORDER_KEY } from "@/lib/sidebar-preferences";
 import { LONG_PRESS_MS } from "@/lib/use-touch-drag";
 import { StoreProvider, useStore } from "@/state/store";
@@ -112,9 +113,9 @@ it.each(["host", "joined:r9"])("drags %s between bot rows and keeps the order af
 });
 
 it.each([
-  ["en", "host", ["Pin", "Rename Design team", "Move to section", "People", "Copy", "Delete group"]],
+  ["en", "host", ["Pin", "Rename Design team", "Move to section", "Members", "Copy", "Delete group"]],
   ["en", "joined:r9", ["Pin", "Move to section", "Leave"]],
-  ["ko", "host", ["고정", "Design team 이름 바꾸기", "분류로 이동", "참여자", "복사", "그룹 삭제"]],
+  ["ko", "host", ["고정", "Design team 이름 바꾸기", "분류로 이동", "멤버", "복사", "그룹 삭제"]],
 ] as const)("opens the %s menu for %s", async (locale, id, expected) => {
   persistPreference(locale);
   await mount();
@@ -163,15 +164,18 @@ it("keeps joined pin and section local through remount, then unpins in its saved
   expect(calls.filter((call) => call.path.includes("joined:r9"))).toEqual([]);
 });
 
-it("copies the hosted invite and opens Room details from People", async () => {
+it("copies the hosted invite and opens the Members tab from Members", async () => {
   const writeText = vi.fn(async () => {});
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   await mount();
   await choose(await context("host"), "Copy");
   expect(writeText).toHaveBeenCalledWith("fixture-code");
-  await choose(await context("host"), "People");
-  expect(document.querySelector('[role="dialog"][aria-label="People"]')).toBeNull();
-  expect(seen).toEqual({ selectedId: "host", settingsOpen: true });
+  await choose(await context("host"), "Members");
+  expect(document.querySelector('[role="dialog"][aria-label="Members"]')).toBeNull();
+  expect(seen).toEqual({ selectedId: "host", settingsOpen: false });
+  expect(groupTabThread()).toBe("host-thread");
+  expect(groupTabKind("host-thread")).toBe("people");
+  closeShow();
 });
 
 it("asks before deleting a hosted room", async () => {

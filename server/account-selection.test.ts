@@ -10,7 +10,7 @@ import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
-import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns } from "./gemini-key-mode.ts";
+import { GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyRuns, recordGeminiKeyModelUnavailable } from "./gemini-key-mode.ts";
 import type { ModelSelection, ProviderInstance } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { BotRecord, Store } from "./store.ts";
@@ -49,7 +49,8 @@ function fixture(useDefault = true) {
     logins: { state: () => undefined },
   } as unknown as ProviderRegistry;
   const botAccounts = new BotAccounts(accounts, registry, {} as Store, { captured: () => null });
-  const cfg: { gemini?: { chatAuth?: "login" | "key" } } = {};
+  interface FixtureCfg { gemini?: { apiKey?: string; chatAuth?: "login" | "key" } }
+  const cfg: FixtureCfg = {};
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
     automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
@@ -241,6 +242,28 @@ describe("server account selection paths", () => {
     f.bot.modelSelection = { instanceId: "antigravity", model: "claude-opus-5-5-high", mode: "pinned" };
     expect((await f.resolvedBotSelection(f.bot)).model).toBe("claude-opus-5-5-high");
     expect(f.patch).not.toHaveBeenCalled();
+  });
+
+  it("moves a Gemini key bot off a model Google answered limit: 0 for on that key, without affecting another key", async () => {
+    const freeKey = "account-selection-free-key";
+    const paidKey = "account-selection-paid-key";
+    recordGeminiKeyModelUnavailable(freeKey, "gemini-4-neon");
+
+    const fFree = fixture(false);
+    fFree.cfg.gemini = { apiKey: freeKey, chatAuth: "key" };
+    fFree.availability.set("antigravity", true);
+    fFree.bot.modelSelection = { instanceId: "antigravity", model: "gemini-4-neon-high", mode: "pinned" };
+    expect((await fFree.resolvedBotSelection(fFree.bot)).model).toBe(GEMINI_KEY_MODEL);
+    expect(fFree.append).toHaveBeenCalledTimes(1);
+    expect(fFree.append.mock.calls[0]![1]).toMatchObject({ role: "bot", kind: "activity", tool: { name: GEMINI_KEY_MODEL_MOVED } });
+
+    const fPaid = fixture(false);
+    fPaid.cfg.gemini = { apiKey: paidKey, chatAuth: "key" };
+    fPaid.availability.set("antigravity", true);
+    fPaid.bot.modelSelection = { instanceId: "antigravity", model: "gemini-4-neon-high", mode: "pinned" };
+    expect((await fPaid.resolvedBotSelection(fPaid.bot)).model).toBe("gemini-4-neon-high");
+    expect(fPaid.patch).not.toHaveBeenCalled();
+    expect(fPaid.append).not.toHaveBeenCalled();
   });
 
   it.each([

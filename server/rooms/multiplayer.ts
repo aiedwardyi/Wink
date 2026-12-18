@@ -1,5 +1,6 @@
 // A shared bot group's runtime: what the answering bot is told about who
 // asked, and the one room entry each finished turn leaves for every viewer.
+import type { AskWhy } from "../../shared/ask-end.ts";
 import { lineWords } from "../replies.ts";
 import type { Message, Store } from "../store.ts";
 import { askById, askRequests, settleAsk, type HostedGroup, type RoomAsk } from "./asks.ts";
@@ -71,7 +72,7 @@ export function askAnswer(askId: string): string | undefined {
 }
 
 /** A settled turn's shown words as one bot entry. Its thread row is linked by `roomEntryId`, never copied. A chained hop without `follows` names no request. */
-export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string, follows?: string, readOnly = false): boolean {
+export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessage">, group: HostedGroup, threadId: string, bot: { id: string; name: string }, since: number, askId?: string, turnRootId?: string, follows?: string, readOnly = false, fail?: { why: AskWhy; line?: string }): boolean {
   if (threadId !== group.threadId) return false;
   const turn = store.messagesFor(threadId).slice(since);
   const rows = turn.filter((message) => shown(message, bot.id));
@@ -80,7 +81,7 @@ export function publishTurnAnswer(store: Pick<Store, "messagesFor" | "patchMessa
   const ask = askId ? askById(askId) : null;
   if (askId && ask?.state !== "running") return false;
   if (!text) {
-    if (ask) settleAsk(ask.id, pictured);
+    if (ask) settleAsk(ask.id, pictured, fail?.why, fail?.line);
     return pictured;
   }
   const end = rows.at(-1)!.askEnd;

@@ -116,6 +116,28 @@ describe("dead tap catcher", () => {
     stop();
   });
 
+  it.each([
+    ["pointerEvents", "none", "pe:none"],
+    ["visibility", "hidden", "vis:hidden"],
+  ] as const)("names a chat page with %s %s that takes none of the dead taps", (key, value, shown) => {
+    const { zone, stage, page, send, stop } = chat();
+    page.style[key] = value;
+    page.style.transform = "translateX(-390px)";
+    page.getBoundingClientRect = () => new DOMRect(-390.4, 56, 390, 600.6);
+    stage.getBoundingClientRect = () => new DOMRect(0, 56, 390, 600);
+    // happy-dom has no elementsFromPoint; a browser lists the box over the page
+    Object.defineProperty(document, "elementsFromPoint", { configurable: true, value: () => [zone, document.body, document.documentElement] });
+    for (let i = 0; i < 3; i++) tap(zone, false);
+    Reflect.deleteProperty(document, "elementsFromPoint");
+    expect(send).toHaveBeenCalledTimes(1);
+    const line = send.mock.calls[0]![0];
+    expect(line.stageBox).toMatch(/^div 0,56 390x600 pe:/);
+    expect(line.pages).toHaveLength(1);
+    expect(line.pages[0]).toMatch(new RegExp(`^div\\[phoneChatPage\\] -390,56 390x601 .*${shown}.* tf:translateX\\(-390px\\)$`));
+    expect(line.stack).toEqual(["div", "body", "html"]);
+    stop();
+  });
+
   it("logs nothing for taps that click", () => {
     const { row, send, stop } = chat();
     for (let i = 0; i < 6; i++) tap(row, true);

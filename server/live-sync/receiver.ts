@@ -81,10 +81,18 @@ export type LiveSyncReceiverState = "idle" | "connecting" | "connected" | "recon
 
 export interface LiveSyncReceiverOptions {
   url: string;
+  /** Where else the same PC answers, such as its relay; the next one is tried after a try that never reached the PC. */
+  fallbackUrls?: string[];
   /** Allows plaintext HTTP only for loopback hosts during local tests. */
   allowInsecureHttp?: boolean;
   peerClient: LiveSyncPeerClient;
   sink: LiveSyncPacketSink;
+  /**
+   * The chat sync writer id the host publishes in its own device record. A hello naming any
+   * other writer, or a host with no published writer (an older PC), gets no live packets;
+   * Drive sync carries its changes as before.
+   */
+  hostWriterId(): string | null;
   onDelta?(frame: LiveSyncDeltaFrame): void;
   onPreviewClear?(frame: LiveSyncPreviewClearFrame): void;
   onHello?(frame: LiveSyncHelloFrame): void;
@@ -178,7 +186,8 @@ function clearReasonForPackets(packets: readonly LiveSyncPacket[]): LiveSyncPrev
 
 export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSyncReceiver {
   const allowInsecureHttp = options.allowInsecureHttp === true;
-  const baseUrl = validateBaseUrl(options.url, allowInsecureHttp);
+  const baseUrls = [options.url, ...(options.fallbackUrls ?? [])].map((url) => validateBaseUrl(url, allowInsecureHttp));
+  let urlIndex = 0;
   const { peerClient, sink } = options;
   const clock = options.clock ?? realClock;
   const staleMs = options.staleMs ?? DEFAULT_STALE_MS;
@@ -200,6 +209,8 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
   let activeBinding: SessionBinding | null = null;
   let applyQueue: Promise<void> = Promise.resolve();
   const activePreviewThreads = new Set<string>();
+  // Chats whose last saved rows from the host wait in this PC's store, so a finished answer there can't show yet.
+  const heldThreads = new Set<string>();
 
   function setState(next: LiveSyncReceiverState): void {
     if (currentState === next) return;
@@ -247,7 +258,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
   }
 
   function openHttp(method: "GET" | "POST", path: string, headers: OutgoingHttpHeaders, onResponse: (res: IncomingMessage) => void): ClientRequest {
-    const target = new URL(path, baseUrl);
+    const target = new URL(path, baseUrls[urlIndex]);
     if (target.protocol === "https:") {
       return httpsRequest(
         {
@@ -321,14 +332,21 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       activeRequest = req;
       cancelTimeout = clock.schedule(handshakeTimeoutMs, () => {
         req.destroy();
+        unreachable();
         finish(null);
       });
       req.on("error", (error) => {
         if (runGen === generation) options.onError?.(error);
+        unreachable();
         finish(null);
       });
       req.end(body);
     });
+  }
+
+  // The PC never answered at this address, so the next try goes to the next one; the handshake is the same on each.
+  function unreachable(): void {
+    urlIndex = (urlIndex + 1) % baseUrls.length;
   }
 
   function scheduleReconnect(runGen: number): void {
@@ -365,6 +383,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
   function locallyEligible(): boolean {
     if (options.isEligible && !options.isEligible()) return false;
     if (activeBinding && !peerClient.isHostStillEligible(activeBinding)) return false;
+    if (activeWriterId !== null && options.hostWriterId() !== activeWriterId) return false;
     return true;
   }
 
@@ -412,6 +431,10 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
           rejectPermanently("bad-proof", 401);
           return;
         }
+        if (frame.writerId !== options.hostWriterId()) {
+          holdOff("writer-mismatch", 403);
+          return;
+        }
         activeWriterId = frame.writerId;
         retryAttempt = 0;
         setState("connected");
@@ -446,9 +469,11 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       }
       case "preview.clear": {
         if (frame.source !== peerClient.hostDeviceId) return;
+        if (eventId && parseLiveSyncCursor(eventId)) currentCursor = eventId;
+        // The typing stays until the saved answer shows, its own row clears it, or the feed drops.
+        if (frame.reason === "completed" && heldThreads.has(frame.threadId)) return;
         if (frame.turnId === undefined && frame.itemId === undefined) activePreviewThreads.delete(frame.threadId);
         options.onPreviewClear?.(frame);
-        if (eventId && parseLiveSyncCursor(eventId)) currentCursor = eventId;
         return;
       }
       case "packets": {
@@ -465,7 +490,10 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
           holdOff("ineligible", 403);
           return;
         }
-        if (result.applied > 0 && !result.deferred && result.rejected === 0 && activePreviewThreads.has(frame.threadId)) {
+        const shows = result.applied > 0 && !result.deferred && result.rejected === 0;
+        if (shows) heldThreads.delete(frame.threadId);
+        else if (result.deferred || result.staged > 0) heldThreads.add(frame.threadId);
+        if (shows && activePreviewThreads.has(frame.threadId)) {
           const reason = clearReasonForPackets(frame.packets);
           if (reason) emitPreviewClear(frame.threadId, reason);
         }
@@ -482,6 +510,10 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     if (runGen !== generation) return;
     if (options.isEligible && !options.isEligible()) {
       holdOff("ineligible", 403);
+      return;
+    }
+    if (options.hostWriterId() === null) {
+      holdOff("unknown-writer", 403);
       return;
     }
     setState(retryAttempt === 0 ? "connecting" : "reconnecting");
@@ -551,6 +583,8 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
         res.destroy();
         return;
       }
+      cancelStale?.();
+      cancelStale = null;
       activeResponse = res;
       const status = res.statusCode ?? 0;
       const contentType = String(res.headers["content-type"] ?? "").toLowerCase();
@@ -688,9 +722,18 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
 
     activeRequest = req;
     req.setNoDelay(true);
+    // The handshake deadline lasts until the feed answers; the stale check takes over from there.
+    cancelStale = clock.schedule(handshakeTimeoutMs, () => {
+      cancelStale = null;
+      if (runGen !== generation || activeResponse !== null) return;
+      unreachable();
+      closeTransport();
+      scheduleReconnect(runGen);
+    });
     req.on("error", (error) => {
       if (runGen !== generation) return;
       options.onError?.(error);
+      if (activeResponse === null) unreachable();
       closeTransport();
       clearAllPreviews("disconnected");
       scheduleReconnect(runGen);

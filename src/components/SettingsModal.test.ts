@@ -462,7 +462,7 @@ describe("updater missing app-update.yml fallback", () => {
       message: "Error: ENOENT: no such file or directory, open 'C:\\resources\\app-update.yml'",
     };
     const html = markup("general");
-    expect(html.replace(/&#x27;/g, "'")).toContain("Updates aren't available in this build");
+    expect(html.replace(/&#x27;/g, "'")).toContain("Updates aren't available in this copy of Wink.");
     expect(html).not.toContain("ENOENT");
     expect(html).not.toContain("app-update.yml");
   });

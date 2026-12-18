@@ -441,7 +441,7 @@ describe("pinned ask_user question", () => {
   it("plays the arrival glow once at about 1.2s, never looping", async () => {
     const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../styles.css"), "utf8");
     expect(css).toMatch(/\.arrival-glow::before \{[^}]*animation: arrival-glow-once 2s ease-in-out 1;/);
-    expect(css).toMatch(/\[data-pending-question\]\.arrival-glow::before \{ animation-duration: 1\.2s; \}/);
+    expect(css).toMatch(/(?::is\([^)]*\[data-pending-question\][^)]*\)|\[data-pending-question\])\.arrival-glow::before \{ animation-duration: 1\.2s; \}/);
   });
 
   it("opens to the full card on a tap and folds back to the row", async () => {

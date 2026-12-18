@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
@@ -80,7 +81,7 @@ const scope = () => {
     if (!names.has(key)) names.set(key, normalizeAsync(key, parents));
     return names.get(key);
   };
-  const context = { norm, cache: new Map(), resolved: new Map(), pins: null, stats: { calls: 0, dirs: 0, links: 0, builds: 0, ms: 0 }, built: { dirs: 0, ms: 0 }, index: null, close: () => {
+  const context = { norm, cache: new Map(), resolved: new Map(), pins: null, removed: 0, stats: { calls: 0, dirs: 0, links: 0, builds: 0, ms: 0 }, built: { dirs: 0, ms: 0 }, index: null, close: () => {
     if (context.index) shut(context.index);
     context.index = null;
   } };
@@ -198,7 +199,7 @@ async function walk(root, visit, depth = Infinity, normalized = null) {
   await new Promise((resolve) => setImmediate(resolve));
 }
 
-async function unlinkLinks(root, tracked = new Set(), current = () => true, unlinkedParents = null) {
+async function unlinkLinks(root, tracked = new Set(), current = () => true, unlinkedParents = null, unlinked = null) {
   let checkedAt = -Infinity;
   let active = true;
   const check = async (fresh) => {
@@ -212,7 +213,17 @@ async function unlinkLinks(root, tracked = new Set(), current = () => true, unli
   await walk(root, async (file, stat, _depth, normalized) => {
     const link = owned(normalized, stat);
     if (await check(link) && link) {
+      let saved = null;
+      if (unlinked) {
+        const dest = await fsp.readlink(file);
+        let dir = path.isAbsolute(dest);
+        if (process.platform === "win32") {
+          try { dir = (await fsp.stat(file)).isDirectory(); } catch {}
+        }
+        saved = { file, relative: path.relative(root, file), dest, dir };
+      }
       await fsp.unlink(file);
+      if (saved) unlinked.push(saved);
       if (unlinkedParents) {
         const parent = path.dirname(file);
         unlinkedParents.set(parent, (await fsp.lstat(parent)).mtimeMs);
@@ -226,26 +237,75 @@ async function unlinkLinks(root, tracked = new Set(), current = () => true, unli
   return active;
 }
 
+async function restoreLinks(target, unlinked, expectedId = null) {
+  if (!unlinked.length) return;
+  const real = await directory(target);
+  if (!real) return;
+  if (expectedId !== null && await identity(target) !== expectedId) return;
+  for (const { file, relative, dest, dir } of unlinked) {
+    if (!await absent(file)) continue;
+    const parent = path.dirname(file);
+    const relParent = path.dirname(relative);
+    await fsp.mkdir(parent, { recursive: true });
+    const expectedParent = relParent === "." ? real : canonical(path.join(real, relParent));
+    const made = await fsp.lstat(parent);
+    if (!made.isDirectory() || made.isSymbolicLink() || canonical(await fsp.realpath(parent)) !== expectedParent) continue;
+    const type = process.platform === "win32" ? (dir ? (path.isAbsolute(dest) ? "junction" : "dir") : "file") : undefined;
+    try { await fsp.symlink(dest, file, type); } catch (error) { if (error.code !== "EEXIST") throw error; }
+  }
+}
+
+// Windows refuses a folder rename while any process has a working folder or open file inside.
+async function probeMovable(target) {
+  const probe = path.join(path.dirname(target), `.pane-cleanup-probe-${crypto.randomBytes(6).toString("hex")}`);
+  try {
+    await fsp.rename(target, probe);
+  } catch (error) {
+    if (["EBUSY", "EPERM", "EACCES"].includes(error.code)) return false;
+    throw error;
+  }
+  await fsp.rename(probe, target);
+  return true;
+}
+
+// Every stat of the tree at once, settled so none rejects unheard; one at a time, hundreds of kept folders took minutes.
+async function statTree(dir) {
+  const names = await fsp.readdir(dir, { withFileTypes: true });
+  return Promise.allSettled(names.map(async ({ name }) => {
+    const file = path.join(dir, name);
+    const entry = await statEntry(file);
+    if (!entry) return null;
+    if (entry.isDirectory() && !entry.isSymbolicLink()) return { children: await statTree(file) };
+    if (!entry.isFile()) return null;
+    if (entry.nlink <= 1) return { size: entry.size };
+    // Windows inode numbers pass 2^53, so only bigint ones tell two files apart.
+    const { dev, ino } = await fsp.lstat(file, { bigint: true });
+    return { size: entry.size, nlink: entry.nlink, key: `${dev}:${ino}` };
+  }));
+}
+
 // Bytes a delete frees: a file another hard link outside the folder still holds stays on disk. Null when the folder is gone.
 async function freeable(root) {
   let bytes = 0;
   const seen = new Map();
+  // Added in walk order, so a walk an error cuts short counts what it reached before the error.
+  const add = (items) => {
+    for (const item of items) {
+      if (item.status === "rejected") throw item.reason;
+      const { children, size, nlink, key } = item.value ?? {};
+      if (children) add(children);
+      else if (!key) bytes += size ?? 0;
+      else {
+        const count = (seen.get(key) ?? 0) + 1;
+        seen.set(key, count);
+        if (count === nlink) bytes += size;
+      }
+    }
+  };
   try {
     const stat = await fsp.lstat(root);
     if (!stat.isDirectory()) return null;
-    await walk(root, async (file, entry) => {
-      if (!entry.isFile()) return;
-      if (entry.nlink <= 1) {
-        bytes += entry.size;
-        return;
-      }
-      // Windows inode numbers pass 2^53, so only bigint ones tell two files apart.
-      const { dev, ino } = await fsp.lstat(file, { bigint: true });
-      const key = `${dev}:${ino}`;
-      const count = (seen.get(key) ?? 0) + 1;
-      seen.set(key, count);
-      if (count === entry.nlink) bytes += entry.size;
-    });
+    add(await statTree(root));
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     if (!bytes) return null;
@@ -279,23 +339,63 @@ async function linkTree(root, copy, skip = () => false) {
   });
 }
 
-async function removeWithBackup(target, gitdir, skip, remove, warn) {
+async function removeWithBackup(target, gitdir, skip, remove, warn, unlinked = []) {
   const backup = await fsp.mkdtemp(path.join(path.dirname(target), ".pane-cleanup-"));
   const tree = path.join(backup, "tree");
   const metadata = path.join(backup, "git");
+  const skipped = [];
+  const moved = [];
   let retain = false;
+  const moveSkipped = async () => {
+    for (const relative of skipped) {
+      const from = path.join(target, relative);
+      const to = path.join(tree, relative);
+      let stat;
+      try { stat = await fsp.lstat(from); } catch (error) {
+        if (error.code === "ENOENT") continue;
+        throw error;
+      }
+      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("unsupported cleanup backup entry");
+      await fsp.mkdir(path.dirname(to), { recursive: true });
+      await fsp.rename(from, to);
+      moved.push({ relative, from, to });
+    }
+  };
+  const restoreMoved = async () => {
+    const real = await directory(target);
+    if (!real) throw new Error("linked cleanup backup destination");
+    while (moved.length) {
+      const { relative, from, to } = moved.pop();
+      const parent = path.dirname(from);
+      const relParent = path.dirname(relative);
+      await fsp.mkdir(parent, { recursive: true });
+      const expectedParent = relParent === "." ? real : canonical(path.join(real, relParent));
+      const made = await fsp.lstat(parent);
+      if (!made.isDirectory() || made.isSymbolicLink() || canonical(await fsp.realpath(parent)) !== expectedParent) throw new Error("linked cleanup backup destination");
+      await fsp.rename(to, from);
+    }
+  };
   try {
     // Git also deletes registration metadata after a partial filesystem failure.
-    await linkTree(target, tree, skip);
+    await linkTree(target, tree, (relative) => {
+      if (!skip(relative)) return false;
+      skipped.push(relative);
+      return true;
+    });
     await fsp.cp(gitdir, metadata, { recursive: true });
     retain = true;
     let result;
-    try { result = await remove(); } catch (error) {
+    try { result = await remove(moveSkipped, restoreMoved); } catch (error) {
       await fsp.cp(metadata, gitdir, { recursive: true, force: false });
-      await linkTree(tree, target);
+      const movedSet = new Set(moved.map((item) => item.relative));
+      await linkTree(tree, target, (relative) => movedSet.has(relative));
+      if (moved.length) await restoreMoved();
+      await restoreLinks(target, unlinked);
+      unlinked.length = 0;
       retain = false;
       throw error;
     }
+    if ((result === false || !await absent(target)) && moved.length) await restoreMoved();
     retain = false;
     return result;
   } finally {
@@ -394,7 +494,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
   let failed = null;
   const why = new Map();
   let sizes = new Map();
-  let report = { at: null, total: 0, bots: [], cleaned: null, failed: false };
+  let report = { at: null, total: 0, bots: [], drive: null, cleaned: null, failed: false };
   let measuring = null;
   let cleaning = null;
   // A walk that ended in doubt is not repeated in its pass, nor in a later one while its folder still can't be watched.
@@ -522,6 +622,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (!await current()) return;
       await fsp.rm(target, { recursive: true });
       await finishScratch(target, entry, context.norm);
+      context.removed++;
       await record("scratch", target);
     } catch (error) {
       if (error.code === "ENOENT") return;
@@ -842,7 +943,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }));
     return unreadable;
   };
-  const linkedInto = async (target, context, final = false, worktree = false) => {
+  const linkedInto = async (target, context, final = false) => {
     const started = performance.now();
     try {
       const normalized = await normalizeAsync(target);
@@ -883,7 +984,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         context.index.skip = { file: target, name: normalized, seen: true };
       }
       for (const [name, link] of context.index.links) {
-        if (into(normalized, name, link) && (!worktree || !await dependencyJunction(normalized, name, link, context, final))) return { reason: "linked", link: link.file };
+        if (into(normalized, name, link)) return { reason: "linked", link: link.file };
       }
       return blocked;
     } catch (error) {
@@ -903,12 +1004,22 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       return context.resolved.get(file);
     };
     const matches = async (file, fresh, covers) => covers(await norm(file)) || covers(await resolved(file, fresh));
+    // A pin above the folder keeps it only from inside the folder's cleanup root, never from a home folder or drive root holding it.
+    const cleanupRoot = async () => {
+      let root = null;
+      for (const folder of [...worktreeRoots, tempRoot]) {
+        const name = await norm(folder);
+        if (contains(name, base) && (!root || name.length > root.length)) root = name;
+      }
+      return root;
+    };
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Accept fixed pins or a loader that refreshes them.
     const loadPins = async () => typeof pinned === "function" ? await pinned() : pinned;
     return {
       async isPinned(fresh = true) {
         const pins = fresh ? await loadPins() : await (context.pins ??= loadPins());
-        for (const pin of pins) if (await matches(pin, fresh, (file) => contains(base, file) || contains(file, base))) return true;
+        const root = await cleanupRoot();
+        for (const pin of pins) if (await matches(pin, fresh, (file) => contains(base, file) || (!!root && file !== root && contains(root, file) && contains(file, base)))) return true;
         return false;
       },
       async recent(fresh = true) {
@@ -923,21 +1034,6 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
         return false;
       },
     };
-  };
-  const dependencyJunction = async (target, name, link, context, fresh) => {
-    if (path.basename(name) !== MODULES) return false;
-    const modules = path.join(target, MODULES);
-    if ([link.destination, link.real].some((file) => file && contains(target, file) && file !== modules)) return false;
-    const source = path.dirname(link.file);
-    const base = path.dirname(name);
-    if (!await rootFor(base, context.norm) || !await directory(source)) return false;
-    try {
-      if (!(await fsp.lstat(path.join(source, ".git"))).isFile()) return false;
-      await git(source, ["check-ignore", "-q", "--", MODULES]);
-      if (await git(source, ["ls-files", "-z", "--", MODULES])) return false;
-    } catch { return false; }
-    const { isPinned, recent, busy } = protections(base, context);
-    return !await isPinned(fresh) && !await recent(fresh) && !await busy(fresh);
   };
   const resume = async (entry) => {
     const { target, id } = entry.deleting;
@@ -1082,58 +1178,85 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     if (stray) return keep("ignored", { file: stray });
     if (await busy(false)) return hold("busy");
     if (await isPinned(false)) return keep("pinned");
-    const linked = await linkedInto(target, context, false, true);
+    const linked = await linkedInto(target, context);
     if (linked) return keep(linked.reason, linked);
+    if (process.platform === "win32" && !await probeMovable(target)) return hold("busy");
     const tracked = new Set(listed.map((file) => canonical(path.join(base, file))));
-    await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned());
-    if (await busy() || !await directory(target) || await isPinned() || await git(target, ["status", "--porcelain"])) return;
-    // Git can traverse tracked Windows junctions while removing the worktree.
-    for (const file of tracked) if ((await fsp.lstat(file)).isSymbolicLink()) return keep("tracked link");
-    const owned = [];
-    for (const other of entries) if (!other.worktreeDone && contains(base, await norm(other.cwd))) owned.push(other);
-    const deleting = { target, id: await identity(target) };
-    const release = () => { for (const other of owned) delete other.deleting; };
-    for (const other of owned) other.deleting = deleting;
-    if (!save()) { release(); return; }
-    let held = null;
-    const final = async () => {
-      const late = await linkedInto(target, context, true, true);
-      if (late) return late;
-      if (!await directory(target) || !await directory(root.folder)) return "";
-      if (await dirty()) return { reason: "dirty" };
-      const leftover = await ignored();
-      if (leftover) return { reason: "ignored", file: leftover };
-      if (await unpushed()) return { reason: "unpushed" };
-      if (await isPinned()) return { reason: "pinned" };
-      return await busy() || await recent() ? "" : null;
+    const targetId = await identity(target);
+    const unlinked = [];
+    const restoreUnlinked = async () => {
+      if (!unlinked.length) return;
+      await restoreLinks(target, unlinked, targetId);
+      unlinked.length = 0;
     };
+    let completed = false;
     try {
-      const skipModules = (file) => canonical(path.basename(file)) === MODULES && !sources.has(canonical(file.split(path.sep).join("/"))) && !tracked.has(canonical(path.join(base, file)));
-      const removed = await removeWithBackup(target, gitdir, skipModules, async () => {
-        held = await final();
-        if (held !== null) return false;
-        if (!await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned()) || !await directory(target)) return false;
-        if (await headBranch() === null && await detachedUnpushed("HEAD")) {
-          held = { reason: "unpushed" };
-          return false;
+      await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned(), null, unlinked);
+      if (await busy() || !await directory(target) || await isPinned() || await git(target, ["status", "--porcelain"])) return;
+      // Git can traverse tracked Windows junctions while removing the worktree.
+      for (const file of tracked) if ((await fsp.lstat(file)).isSymbolicLink()) return keep("tracked link");
+      const owned = [];
+      for (const other of entries) if (!other.worktreeDone && contains(base, await norm(other.cwd))) owned.push(other);
+      const deleting = { target, id: targetId };
+      const release = () => { for (const other of owned) delete other.deleting; };
+      for (const other of owned) other.deleting = deleting;
+      if (!save()) { release(); return; }
+      let held = null;
+      const final = async () => {
+        const late = await linkedInto(target, context, true);
+        if (late) return late;
+        if (!await directory(target) || !await directory(root.folder)) return "";
+        if (await dirty()) return { reason: "dirty" };
+        const leftover = await ignored();
+        if (leftover) return { reason: "ignored", file: leftover };
+        if (await unpushed()) return { reason: "unpushed" };
+        if (await isPinned()) return { reason: "pinned" };
+        return await busy() || await recent() ? "" : null;
+      };
+      try {
+        const skipModules = (file) => canonical(path.basename(file)) === MODULES && !sources.has(canonical(file.split(path.sep).join("/"))) && !tracked.has(canonical(path.join(base, file)));
+        const removed = await removeWithBackup(target, gitdir, skipModules, async (moveSkipped, restoreMoved) => {
+          held = await final();
+          if (held !== null) return false;
+          if (!await unlinkLinks(target, tracked, async () => !await busy() && !await isPinned(), null, unlinked) || !await directory(target)) return false;
+          if (await headBranch() === null && await detachedUnpushed("HEAD")) {
+            held = { reason: "unpushed" };
+            return false;
+          }
+          if (process.platform === "win32" && !await probeMovable(target)) {
+            held = { reason: "busy", hold: true };
+            return false;
+          }
+          try { await moveSkipped(); } catch (error) {
+            if (process.platform === "win32" && ["EBUSY", "EPERM", "EACCES"].includes(error.code)) {
+              await restoreMoved();
+              held = { reason: "busy", hold: true };
+              return false;
+            }
+            throw error;
+          }
+          return git(common, ["worktree", "remove", target]);
+        }, warn, unlinked);
+        if (removed === false || !await absent(target)) {
+          release();
+          save();
+          if (held) await (held.hold ? hold(held.reason) : keep(held.reason, held));
+          return;
         }
-        return git(common, ["worktree", "remove", target]);
-      }, warn);
-      if (removed === false || !await absent(target)) {
+      } catch (error) {
         release();
-        save();
-        if (held) await keep(held.reason, held);
-        return;
+        retained.set(base, "remove error");
+        throw error;
       }
-    } catch (error) {
+      completed = true;
+      for (const other of owned) other.worktreeDone = true;
       release();
-      retained.set(base, "remove error");
-      throw error;
+      save();
+      context.removed++;
+      await record("worktree", target);
+    } finally {
+      if (!completed) await restoreUnlinked().catch(warn);
     }
-    for (const other of owned) other.worktreeDone = true;
-    release();
-    save();
-    await record("worktree", target);
   };
   const looseReason = async (target) => {
     const backup = BACKUP_NAME_RE.exec(path.basename(target));
@@ -1339,6 +1462,21 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     }
     return found;
   };
+  const measureDrive = async () => {
+    let dir = worktreeRoots[0];
+    for (;;) {
+      try {
+        const stat = await fsp.statfs(dir);
+        const total = stat.bsize * stat.blocks;
+        const free = stat.bsize * stat.bavail;
+        return Number.isFinite(total) && total > 0 && Number.isFinite(free) && free >= 0 ? { free, total } : null;
+      } catch {
+        const parent = path.dirname(dir);
+        if (parent === dir) return null;
+        dir = parent;
+      }
+    }
+  };
   const snapshot = () => ({ ...report, measuring: !!measuring, cleaning: !!cleaning });
   const measure = () => measuring ??= (async () => {
     try {
@@ -1364,7 +1502,8 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       }
       sizes = next;
       const list = [...bots.values()].sort((a, b) => b.bytes - a.bytes);
-      report = { ...report, at: now(), total: list.reduce((sum, bot) => sum + bot.bytes, 0), bots: list, failed: false };
+      const drive = await measureDrive();
+      report = { ...report, at: now(), total: list.reduce((sum, bot) => sum + bot.bytes, 0), bots: list, drive, failed: false };
     } catch (error) {
       warn(error);
       // A measure that throws is reported, not started again on every ask, so Settings shows the failure instead of measuring forever.
@@ -1384,30 +1523,41 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       if (item.reason) stayed.set(key, item);
       else { removed++; freed += item.bytes; }
     }
-    for (const entry of entries.slice()) {
-      const before = [];
-      for (const { file, worktree } of await leftovers(entry, norm)) {
-        const key = await norm(file);
-        if (!before.some((item) => item.key === key) && !await absent(file)) before.push({ file, worktree, key, bytes: sizes.get(key) ?? await freeable(file).catch((error) => void warn(error)) ?? 0 });
-      }
-      if (!before.length) continue;
-      why.clear();
-      delete entry.checkedAt;
-      const due = await visit(entry, context, retained);
-      const said = new Map();
-      for (const [target, reason] of why) said.set(await norm(target), reason);
-      for (const { file, worktree, key, bytes } of before) {
-        if (await absent(file)) {
-          stayed.delete(key);
-          freed += bytes;
-          removed++;
-          continue;
+    let pending = entries.slice();
+    while (pending.length) {
+      const linked = [];
+      const removedBefore = removed;
+      for (const entry of pending) {
+        const before = [];
+        for (const { file, worktree } of await leftovers(entry, norm)) {
+          const key = await norm(file);
+          if (!before.some((item) => item.key === key) && !await absent(file)) before.push({ file, worktree, key, bytes: sizes.get(key) ?? await freeable(file).catch((error) => void warn(error)) ?? 0 });
         }
-        // A folder git does not know as a worktree is dropped from the ledger without a reason.
-        const reason = !due ? "inUse" : said.has(key) ? REASONS[said.get(key)] ?? "unsure" : worktree && entry.worktreeDone ? "unsure" : "inUse";
-        // A later owner of a shared folder returns before kept(), so it must not overwrite the first owner's reason.
-        if (said.has(key) || !stayed.has(key)) stayed.set(key, { name: path.basename(file), reason });
+        if (!before.length) continue;
+        why.clear();
+        delete entry.checkedAt;
+        const due = await visit(entry, context, retained);
+        const said = new Map();
+        for (const [target, reason] of why) said.set(await norm(target), reason);
+        let retryLinked = false;
+        for (const { file, worktree, key, bytes } of before) {
+          if (await absent(file)) {
+            stayed.delete(key);
+            freed += bytes;
+            removed++;
+            continue;
+          }
+          if (said.get(key) === "linked") retryLinked = true;
+          // A folder git does not know as a worktree is dropped from the ledger without a reason.
+          const reason = !due ? "inUse" : said.has(key) ? REASONS[said.get(key)] ?? "unsure" : worktree && entry.worktreeDone ? "unsure" : "inUse";
+          // A later owner of a shared folder returns before kept(), so it must not overwrite the first owner's reason.
+          if (said.has(key) || !stayed.has(key)) stayed.set(key, { name: path.basename(file), reason });
+        }
+        if (retryLinked) linked.push(entry);
       }
+      if (removed === removedBefore) break;
+      for (const [base, reason] of retained) if (reason === "linked") retained.delete(base);
+      pending = linked;
     }
     why.clear();
     entries = entries.filter((entry) => !entry.closedAt || !entry.scratchDone || !entry.worktreeDone);
@@ -1428,12 +1578,27 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const start = Math.max(0, entries.indexOf(cursor));
       let processed = 0;
       cursor = null;
-      for (const entry of entries.slice(start)) {
-        if (processed && overBudget()) {
-          cursor = entry;
-          break;
+      let pending = entries.slice(start);
+      let retryPass = false;
+      while (pending.length) {
+        const linked = [];
+        const removedBefore = context.removed;
+        for (const entry of pending) {
+          if (processed && overBudget()) {
+            if (!retryPass) cursor = entry;
+            break;
+          }
+          why.clear();
+          if (await visit(entry, context, retained)) {
+            processed++;
+            if ([...why.values()].includes("linked")) linked.push(entry);
+          }
         }
-        if (await visit(entry, context, retained)) processed++;
+        why.clear();
+        if (cursor || context.removed === removedBefore || !linked.length || overBudget()) break;
+        for (const [base, reason] of retained) if (reason === "linked") retained.delete(base);
+        pending = linked;
+        retryPass = true;
       }
     }
     if (!cursor) looseCursor = (await discover(context, false, looseCursor, overBudget).catch(warn))?.cursor ?? null;

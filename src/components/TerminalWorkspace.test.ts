@@ -695,7 +695,7 @@ it("starts a new shell from an exited session via New shell", async () => {
   expect(exitHandler).toBeTruthy();
   const disposeBefore = terminal.dispose.mock.calls.length;
   await act(async () => { exitHandler!({ id: "session-dead", exitCode: 0 }); });
-  expect(host.textContent).toMatch(/Shell exited|exited/i);
+  expect(host.textContent).toMatch(/The terminal closed\./i);
   const newShellBtn = [...host.querySelectorAll("button")].find((el) => /New shell|새 셸/i.test(el.textContent ?? ""));
   expect(newShellBtn).toBeTruthy();
   await act(async () => { newShellBtn!.click(); });
@@ -704,7 +704,7 @@ it("starts a new shell from an exited session via New shell", async () => {
   expect(open.mock.calls.some((call) => call[0]?.restart === true)).toBe(true);
   expect(terminal.dispose.mock.calls.length).toBe(disposeBefore);
   expect(terminal.write.mock.calls.map(([text]) => text)).toEqual(["BEFORE_EXIT", "AFTER_RESTART"]);
-  expect(host.textContent).not.toMatch(/Shell exited \(0\)|exited \(0\)/i);
+  expect(host.textContent).not.toMatch(/The terminal closed\..*Exit code 0/i);
 });
 
 it.each([null, 7])("retains replacement events before restart resolves with exit %s", async (exitCode) => {
@@ -750,7 +750,7 @@ it.each([null, 7])("retains replacement events before restart resolves with exit
   if (exitCode === null) expect(write).toHaveBeenCalledWith("new", "dir\r");
   else {
     expect(write).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("(7)");
+    expect(host.textContent).toContain("Exit code 7");
   }
 });
 
@@ -831,7 +831,7 @@ it("preserves an exit received during snapshot replay", async () => {
   expect(writeCallback).toBeTruthy();
   await act(async () => { exitHandler!({ id: "session-exit", exitCode: 7 }); });
   await act(async () => { writeCallback?.(); await Promise.resolve(); });
-  expect(host.textContent).toMatch(/Shell exited \(7\)|exited \(7\)/i);
+  expect(host.textContent).toMatch(/The terminal closed\..*Exit code 7/i);
   expect(terminal.options.disableStdin).toBe(true);
 });
 
@@ -925,7 +925,7 @@ it("never revives an exited session when openShell restart rejects", async () =>
     onClose: vi.fn(),
   })));
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-  expect(host.textContent).toMatch(/Shell exited \(5\)|exited \(5\)/i);
+  expect(host.textContent).toMatch(/The terminal closed\..*Exit code 5/i);
   expect(terminal.options.disableStdin).toBe(true);
   const restartBtn = [...host.querySelectorAll("button")].find((el) => /New shell|새 셸/i.test(el.textContent ?? ""));
   expect(restartBtn).toBeTruthy();
@@ -938,7 +938,7 @@ it("never revives an exited session when openShell restart rejects", async () =>
   });
   expect(host.textContent).toMatch(/Spawn failed/i);
   // Exited session must remain exited and never accept stdin.
-  expect(host.textContent).toMatch(/Shell exited \(5\)|exited \(5\)/i);
+  expect(host.textContent).toMatch(/The terminal closed\..*Exit code 5/i);
   expect(terminal.options.disableStdin).toBe(true);
   await act(async () => { terminal.__emitData("dir\r"); });
   expect(write).not.toHaveBeenCalled();
@@ -1156,7 +1156,7 @@ it("preserves exit received during a rejected restart attempt", async () => {
     await Promise.resolve();
   });
   expect(terminal.write.mock.calls.map(([text]) => text)).toEqual(["BEFORE", "FINAL_WORDS"]);
-  expect(host.textContent).toMatch(/Shell exited \(137\)|exited \(137\)/i);
+  expect(host.textContent).toMatch(/The terminal closed\..*Exit code 137/i);
   expect(terminal.options.disableStdin).toBe(true);
   await act(async () => { terminal.__emitData("dir\r"); });
   expect(write).not.toHaveBeenCalled();
@@ -2397,7 +2397,7 @@ it("runs on a web bridge prop with no preload, without new-shell controls, and h
   await act(async () => { await Promise.resolve(); await Promise.resolve(); });
   expect(write).toHaveBeenCalledWith("session-web", "\x1b[A");
   await act(async () => { exit({ id: "session-web", exitCode: 1 }); });
-  expect(host.textContent).toMatch(/exited/i);
+  expect(host.textContent).toMatch(/The terminal closed\./i);
   expect([...host.querySelectorAll("button")].some((el) => /New shell|Restart|새 셸/i.test(el.textContent ?? ""))).toBe(false);
 });
 

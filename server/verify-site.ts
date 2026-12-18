@@ -320,7 +320,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
     const reply: VerifyToolReply = { status, runId: run.runId, ...(result ? { result } : {}), ...(errorCode ? { errorCode } : {}), text: verifyReplyText(status, run.site, { result, errorCode, counts }) };
     const tryEpisode = run.tried ?? run.episode ?? (run.turnId || run.runId);
     // Past the 40-row cap only problemTotal is a reading (issueTotal counts rows verifyProblems drops); a blocked check, like a failed link HEAD, makes none.
-    void tries({ bot: run.botId, chat: run.threadId, runId: run.runId, episode: tryEpisode, status, errorCode, problems: issues && result && !result.counts.blocked ? result.problemTotal ?? (result.issueTotal > result.issues.length ? undefined : issues.length) : undefined, files: [run.card.entry ?? run.site], repo: verifyLoopbackUrl(run.root) ? undefined : run.root });
+    void tries({ bot: run.botId, chat: run.threadId, runId: run.runId, episode: tryEpisode, status, errorCode, problems: issues && result && !result.counts.blocked ? result.problemTotal ?? (result.issueTotal > result.issues.length ? undefined : issues.length) : undefined, files: [run.card.entry ?? run.site], repo: verifyLoopbackUrl(run.root) ? undefined : run.root, ...issues?.[0] ? { issue: issues[0].rule } : {} });
     if (run.held && !run.messageId && !counts?.completed && !issues?.length) {
       if (run.recording) void Promise.resolve(run.stream).finally(() => { if (runs.get(run.runId) === run) runs.delete(run.runId); });
       drop(run);

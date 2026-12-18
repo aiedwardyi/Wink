@@ -1,7 +1,8 @@
 // A group's current turns come from the status frame. Only a posted bot line can add to its history.
 import { roomResponders, type RoomRule } from "../../shared/room-routing";
-import { askWhyFits, legacyAskEnd, type AskEnd, type AskFailReason } from "../../shared/ask-end";
+import { askLimitReset, askWhyFits, isAskFailReason, legacyAskEnd, type AskEnd, type AskFailReason } from "../../shared/ask-end";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
+import type { RoomModel } from "../../shared/room-model";
 import type { ToolStep } from "../../shared/tool-step";
 import type { HelperStatus } from "../../shared/helper-job";
 import type { Message } from "@/state/store";
@@ -27,7 +28,7 @@ export interface JobLine {
   end?: AskEnd;
 }
 
-export interface JobBot { id: string; name: string; owner?: string; hidden?: boolean; color?: string; mascotStyle?: string | null; avatarUrl?: string | null; avatarCrop?: BotAvatarCrop; portrait?: string }
+export interface JobBot { id: string; name: string; owner?: string; hidden?: boolean; color?: string; mascotStyle?: string | null; avatarUrl?: string | null; avatarCrop?: BotAvatarCrop; portrait?: string; model?: RoomModel }
 
 /** A bot the frame lists as answering now; a newer host says whose ask ("host" or "person:<id>") and its step. */
 interface LiveBot { id: string; since?: number; asker?: string; askId?: string; step?: ToolStep; label?: string }
@@ -105,9 +106,13 @@ export function roomByName(by: string, view: { me?: { id: string; host?: boolean
 }
 
 /** How an ask's end reads, from the fields a newer host sends: who stopped it, or why it failed. */
-export function askEndWhy(end: AskEnd, why: string | undefined, view: Parameters<typeof roomByName>[1]): { stoppedBy?: string | null; failReason?: AskFailReason } {
+export function askEndWhy(end: AskEnd, why: string | undefined, view: Parameters<typeof roomByName>[1]): { stoppedBy?: string | null; failReason?: AskFailReason; limitReset?: number | null } {
   if (!why || !askWhyFits(end, why)) return {};
-  if (end === "failed") return { failReason: why as AskFailReason };
+  if (end === "failed") {
+    const limitReset = askLimitReset(why);
+    if (limitReset !== undefined) return { limitReset };
+    return isAskFailReason(why) ? { failReason: why } : {};
+  }
   const by = roomByName(why, view);
   return by === undefined ? {} : { stoppedBy: by };
 }

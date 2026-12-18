@@ -3,7 +3,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message } from "@/state/store-types";
 import { READY_MS, VOICE_OUT, type CallAudioPort, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents } from "./engine";
+import { route } from "./gemini";
 import { SameBotCall } from "./same-bot";
+import type { SpeechGate } from "./speech-gate";
 import { sameBotSetup } from "../../../server/same-bot-call.ts";
 
 class FakeEngine implements LiveEngine {
@@ -54,17 +56,19 @@ function setup(token: Posted = { status: 200, data: { callId: "c-0123456789ab", 
   const ids: string[] = [];
   const rejects: Array<(stopped?: boolean) => void> = [];
   const audio = fakeAudio();
+  const gate: SpeechGate = { push: vi.fn(), close: vi.fn(), onSpeech: () => {} };
   let minted = token;
   let clock = 1_000;
   const call = new SameBotCall({
     botId: "b1",
     engine: () => { const engine = new FakeEngine(); engines.push(engine); return engine; },
     audio,
+    gate,
     now: () => clock,
     post: async (path, body) => { posts.push({ path, body }); return path.endsWith("/call/token") ? minted : { status: 200, data: {} }; },
     send: (text, sendId, onError) => { sent.push(text); ids.push(sendId); rejects.push(onError); },
   });
-  return { call, audio, posts, sent, ids, rejects, engines, mint: (next: Posted) => { minted = next; }, engine: () => engines.at(-1)!, tick: (ms: number) => { clock += ms; } };
+  return { call, audio, gate, posts, sent, ids, rejects, engines, mint: (next: Posted) => { minted = next; }, engine: () => engines.at(-1)!, tick: (ms: number) => { clock += ms; } };
 }
 
 async function started() {
@@ -73,6 +77,11 @@ async function started() {
   s.engine().events.ready();
   s.call.observe({ busy: false, messages: [user("u0", "earlier"), bot("b0", "An old reply that must stay unread.")] });
   return s;
+}
+
+function provider(s: ReturnType<typeof setup>) {
+  const turn = { answering: false };
+  return (serverContent: Parameters<typeof route>[0]["serverContent"]) => route({ serverContent }, s.engine().events, turn);
 }
 
 /** He says a line; Gemini's own turn for it ends. */
@@ -107,6 +116,107 @@ describe("same-bot call", () => {
     expect(s.audio.played).toBe(0);
     expect(s.engine().texts).toEqual([]);
     expect(s.call.state().status).toBe("working");
+  });
+
+  it("keeps the next speech separate when the first turn never completes", async () => {
+    const s = await started();
+    const frame = provider(s);
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 160);
+    frame({ inputTranscription: { text: "check the build" } });
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.gate.onSpeech(false, 19_360);
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 19_520);
+    frame({ inputTranscription: { text: "check the build" }, turnComplete: true });
+    expect(s.sent).toEqual(["check the build", "check the build"]);
+    expect(new Set(s.ids).size).toBe(2);
+  });
+
+  it.each(["with text", "alone"])("waits for the finished transcript %s when the turn stays open", async finish => {
+    vi.useFakeTimers();
+    const s = await started();
+    const frame = provider(s);
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 160);
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.gate.onSpeech(false, 19_360);
+    vi.advanceTimersByTime(5_000);
+    frame({ inputTranscription: { text: "Check the build.", finished: false } });
+    vi.advanceTimersByTime(2_999);
+    expect(s.sent).toEqual([]);
+    frame({ inputTranscription: { text: " Then the logs", finished: finish === "with text" } });
+    if (finish === "alone") frame({ inputTranscription: { finished: true } });
+    expect(s.sent).toEqual(["Check the build. Then the logs"]);
+    frame({ turnComplete: true });
+    s.call.end();
+    expect(s.ids).toHaveLength(1);
+  });
+
+  it("uses the final transcript at quiet even without punctuation or turnComplete", async () => {
+    const s = await started();
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 160);
+    provider(s)({ inputTranscription: { text: "빌드 상태 확인해 줘", finished: true } });
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.gate.onSpeech(false, 19_360);
+    expect(s.sent).toEqual(["빌드 상태 확인해 줘"]);
+    s.call.end();
+    expect(s.ids).toHaveLength(1);
+  });
+
+  it("sends on each turn in the same tick even without a pause", async () => {
+    const s = await started();
+    const frame = provider(s);
+    for (const text of ["check the build", "run the tests"]) {
+      s.audio.mic!(loudFrame());
+      frame({ inputTranscription: { text }, turnComplete: true });
+      expect(s.sent.at(-1)).toBe(text);
+    }
+    expect(s.sent).toEqual(["check the build", "run the tests"]);
+    expect(new Set(s.ids).size).toBe(2);
+  });
+
+  it("ignores old quiet after speech resumes, then sends the whole caption", async () => {
+    const s = await started();
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 160);
+    s.engine().events.heard("Please check ");
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(false, 19_360);
+    expect(s.sent).toEqual([]);
+    s.engine().events.heard("the build status.");
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.gate.onSpeech(false, 38_720);
+    s.engine().events.turnDone();
+    expect(s.sent).toEqual(["Please check the build status."]);
+  });
+
+  it("sends a first caption that arrives after local quiet flushes the provider", async () => {
+    const s = await started();
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 160);
+    s.audio.mic!(new Int16Array(19_200).buffer);
+    s.gate.onSpeech(false, 19_360);
+    expect(s.engine().paused).toBe(1);
+    s.engine().events.heard("Check the build status.");
+    s.engine().events.turnDone();
+    expect(s.sent).toEqual(["Check the build status."]);
+  });
+
+  it("flushes a caption as a normal send before closing on End", async () => {
+    const s = await started();
+    const engine = s.engine();
+    engine.events.heard("Check the build status.");
+    vi.spyOn(engine, "close").mockImplementation(() => {
+      expect(s.sent).toEqual(["Check the build status."]);
+    });
+    s.call.end();
+    s.call.end();
+    engine.events.turnDone();
+    expect(s.sent).toEqual(["Check the build status."]);
+    expect(s.gate.close).toHaveBeenCalledTimes(1);
   });
 
   it("drops a mutter but sends a yes", async () => {
@@ -546,6 +656,38 @@ it("its own voice transcribed after the read ended is still its own, and what he
     expect(s.call.state().status).toBe("listening");
   });
 
+  it("forgets pending quiet when the call reconnects", async () => {
+    const s = await started();
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 160);
+    s.gate.onSpeech(false, 320);
+    s.engine().events.resumable("handle");
+    s.engine().events.goAway();
+    await vi.waitFor(() => expect(s.engines).toHaveLength(2));
+    s.engine().events.ready();
+    s.engine().events.heard("Please check ");
+    expect(s.sent).toEqual([]);
+    s.engine().events.heard("the build.");
+    s.engine().events.turnDone();
+    expect(s.sent).toEqual(["Please check the build."]);
+  });
+
+  it.each(["failure", "old quiet"])("releases queued readout after %s during speech detection", async (cause) => {
+    const s = await started();
+    say(s, "tell me");
+    s.audio.mic!(loudFrame());
+    s.gate.onSpeech(true, 320);
+    s.call.settle([user("u1", "tell me", s.ids[0]), bot("b9", "The build passed.")]);
+    expect(s.engine().texts).toEqual([]);
+    if (cause === "failure") s.gate.onFailure?.();
+    else {
+      s.audio.mic!(loudFrame());
+      s.gate.onSpeech(false, 321);
+    }
+    expect(s.engine().texts).toEqual(["[READ]\nThe build passed."]);
+    expect(s.sent).toEqual(["tell me"]);
+  });
+
   it("reads a line again on the new socket when a reconnect cuts it", async () => {
     const s = await started();
     answered(s, "Reconnect reply.");
@@ -583,6 +725,41 @@ it("its own voice transcribed after the read ended is still its own, and what he
     s.engine().events.turnDone();
     expect(s.sent).toEqual(["tell me", "and also run the tests"]);
     expect(s.engine().texts).toEqual(["[READ]\nThe reply that arrives mid-sentence."]);
+  });
+
+  it("reads a second settled reply after generation completes without turnComplete", async () => {
+    const s = await started();
+    const engine = s.engine();
+    const turn = { answering: false };
+    const frame = (serverContent: Parameters<typeof route>[0]["serverContent"]) => route({ serverContent }, engine.events, turn);
+    frame({ inputTranscription: { text: "tell me" }, turnComplete: true });
+    expect(s.sent).toEqual(["tell me"]);
+    s.call.observe({ busy: false, messages: [user("u1", "tell me", s.ids[0]), bot("b1", "First answer."), bot("b2", "Second answer.")] });
+    expect(engine.texts).toEqual(["[READ]\nFirst answer."]);
+    frame({ modelTurn: { parts: [{ inlineData: { data: "AAAAAA==" } }] }, generationComplete: true });
+    expect(engine.texts).toEqual(["[READ]\nFirst answer.", "[READ]\nSecond answer."]);
+    frame({ turnComplete: true });
+    frame({ modelTurn: { parts: [{ inlineData: { data: "AAAAAA==" } }] }, generationComplete: true });
+    expect(s.audio.played).toBe(2);
+  });
+
+  it("keeps late caller transcription between generation and turn completion", async () => {
+    const s = await started();
+    const engine = s.engine();
+    const turn = { answering: false };
+    route({ serverContent: { inputTranscription: { text: "Please check " }, generationComplete: true } }, engine.events, turn);
+    expect(s.sent).toEqual([]);
+    route({ serverContent: { inputTranscription: { text: "the build." }, turnComplete: true } }, engine.events, turn);
+    expect(s.sent).toEqual(["Please check the build."]);
+  });
+
+  it("leaves a reply that settles after End in chat", async () => {
+    const s = await started();
+    say(s, "tell me");
+    s.call.end();
+    s.call.settle([user("u1", "tell me", s.ids[0]), bot("b9", "The build passed.")]);
+    expect(s.engine().texts).toEqual([]);
+    expect(s.audio.played).toBe(0);
   });
 
   it("a keyless try's late mic does not stop the mic a retry is using", async () => {

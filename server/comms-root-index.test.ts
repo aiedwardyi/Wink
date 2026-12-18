@@ -77,6 +77,7 @@ it("lists every startTurn caller with its RootStart kind", () => {
     { call: "targetBotId, message", kind: "inherit", marker: "commsRoot: peer?.commsRoot ?? null" },
     { call: "botId, prompt", kind: "inherit-thread", marker: "...options" },
     { call: "row.botId, prompt", kind: "inherit-thread", marker: "limitWaitId: row.id" },
+    { call: "pendingMove.botId, pendingMove.text", kind: "inherit", marker: "pendingMove.opts" },
     { call: "toBotId, text", kind: "inherit", marker: "commsRoot: root ?? null" },
     { call: "botId, PANE_WAKE_PROMPT", kind: "scheduled", marker: "rootStart: paneWakeStart(store.activePath(threadId)), ...credit" },
     { call: "botId, prompt", kind: "human", marker: "userMessage: userMessage ?? undefined" },

@@ -1,6 +1,7 @@
 // People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
 import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
-import type { AskEnd } from "../../shared/ask-end";
+import { formatAskReset, type AskEnd } from "../../shared/ask-end";
+import type { RoomModel } from "../../shared/room-model";
 import type { RoomRule } from "../../shared/room-routing";
 import type { ToolStep } from "../../shared/tool-step";
 
@@ -9,8 +10,9 @@ import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 import { fetchResponse, request, responseBody } from "./api-request";
 import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
 import { askEndWhy, type roomByName } from "./group-jobs";
-import { t, type MessageKey, type Translate } from "./i18n";
+import { activeLocale, t, type LocaleId, type MessageKey, type Translate } from "./i18n";
 import { phoneAccessSignInAccount } from "./phone-access-sign-in";
+import { serverWords } from "./server-error-text";
 
 export type RoomFile = NonNullable<Message["roomFiles"]>[number];
 export type RoomAuthor = NonNullable<Message["author"]>;
@@ -42,12 +44,12 @@ export const roomHost = (group: Group) => (group.room && "people" in group.room 
 export const roomHostSeats = (group: Group) => (group.room && "people" in group.room ? group.room.hostSeats : undefined);
 
 /** The host's thread with each ask's end line in the host's words: "You stopped this." */
-export function hostAskEnds(messages: readonly Message[], group: Group, translate: Translate): readonly Message[] {
+export function hostAskEnds(messages: readonly Message[], group: Group, translate: Translate, locale: LocaleId = activeLocale()): readonly Message[] {
   if (!messages.some((message) => message.askWhy)) return messages;
   const names = { me: { id: "", host: true }, people: roomPeople(group), hostSeats: roomHostSeats(group) };
   return messages.map((message) => {
     if (!message.askWhy || message.role !== "bot" || !message.text) return message;
-    const text = askEndText(message.text, message.from?.name ?? message.author?.name ?? "", message.askEnd, message.askWhy, names, translate);
+    const text = askEndText(message.text, message.from?.name ?? message.author?.name ?? "", message.askEnd, message.askWhy, names, translate, locale);
     return text === message.text ? message : { ...message, text };
   });
 }
@@ -95,7 +97,7 @@ export interface JoinedView {
   status: "joined" | "removed" | "left";
   link: JoinedLink | null;
   me: JoinedPerson & { host?: true };
-  state: { roomName: string; host: string; me?: { id: string; host?: true; pinned?: boolean }; hostSeats?: string[]; people: Array<JoinedPerson & { works?: boolean }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
+  state: { roomName: string; host: string; me?: { id: string; host?: true; pinned?: boolean }; hostSeats?: string[]; hostPhoto?: string; people: Array<JoinedPerson & { works?: boolean; photo?: string }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
   unread?: number;
   lastEntry?: JoinedEntry;
   /** False for an older host: no emoji row and no notice pin. */
@@ -119,6 +121,8 @@ export interface JoinedView {
 
 export interface JoinedBot {
   portrait?: string;
+  /** Its engine and model name; absent from an older host. */
+  model?: RoomModel;
   id: string;
   name: string;
   color: string;
@@ -152,9 +156,14 @@ export function workingLine(name: string, asker: string | null | undefined, step
 }
 
 /** An ask's end line in this reader's words: who stopped it, or why it failed. An older host sends neither, and its line stands. */
-function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names, translate: Translate = t): string {
+function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names, translate: Translate = t, locale: LocaleId = activeLocale()): string {
   if (!end) return text;
-  const { stoppedBy, failReason } = askEndWhy(end, why, names);
+  const { stoppedBy, failReason, limitReset } = askEndWhy(end, why, names);
+  if (limitReset !== undefined) {
+    return limitReset === null
+      ? translate("askEnd.limit", { name: bot })
+      : translate("askEnd.limitUntil", { name: bot, time: formatAskReset(limitReset, locale) });
+  }
   if (failReason) return translate("askEnd.failedWhy", { name: bot, reason: translate(`askEnd.reason.${failReason}`) });
   if (stoppedBy === undefined) return text;
   return stoppedBy === null ? translate("askEnd.youStopped") : translate("askEnd.stoppedBy", { name: stoppedBy });
@@ -166,11 +175,11 @@ export const joinedPhase = (view: JoinedView): JoinedPhase =>
   view.status !== "joined" ? view.status : view.link === "live" ? "live" : view.link === "offline" ? "offline" : "connecting";
 
 /** Own marks read as "user", like the bot chat's. */
-export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly JoinedBot[] = [], meId?: string, host = false, names: Omit<Names, "me"> = {}, translate: Translate = t): RoomLine[] =>
+export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly JoinedBot[] = [], meId?: string, host = false, names: Omit<Names, "me"> = {}, translate: Translate = t, locale: LocaleId = activeLocale()): RoomLine[] =>
   entries.map((entry) => {
     const bot = entry.author.kind === "bot" ? bots.find((candidate) => candidate.id === entry.author.id) : undefined;
     const reactions = entry.reactions?.map((mark) => (mark.by === (host ? "host" : `person:${meId}`) ? { ...mark, by: "user" } : mark));
-    const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }, translate) : entry.text;
+    const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }, translate, locale) : entry.text;
     return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}), ...(bot?.portrait ? { portrait: bot.portrait } : {}) };
   });
 
@@ -221,6 +230,8 @@ export function joinErrorKey(status: number, error: string, short = false): Mess
 
 export { hostRoomBase, isRoomPicture, roomFileUrl };
 export const joinedRoomBase = (roomId: string) => `/api/joined/rooms/${roomId}`;
+/** Where this PC's windows load someone's Settings photo in a room; `photo` is its version. */
+export const roomPhotoBase = (roomId: string) => `/api/room-photos/${roomId}`;
 
 export const ROOM_IMAGE_MAX_BYTES = 100 * 1024 ** 2;
 export const ROOM_DOCUMENT_MAX_BYTES = 1024 ** 3;
@@ -360,10 +371,10 @@ function uploadProblem(status: number, name: string, error?: string): RoomProble
 
 /** A group send the room refused over its length or the host's files, in a teammate send's words; null for any other failure. */
 export function roomFileRefusal(error: unknown): string | null {
-  const { code, status, file, message } = error as { code?: string; status?: number; file?: string; message?: string };
+  const { code, status, file } = error as { code?: string; status?: number; file?: string };
   if (code === "ROOM_TEXT") return t("teamRoom.tooLong");
   if (code !== "ROOM_FILE") return null;
-  const problem = file === undefined ? { key: "teamRoom.tooMany" as const } : uploadProblem(status ?? 500, file, message);
+  const problem = file === undefined ? { key: "teamRoom.tooMany" as const } : uploadProblem(status ?? 500, file, serverWords(error));
   return t(problem.key, problem.vars);
 }
 

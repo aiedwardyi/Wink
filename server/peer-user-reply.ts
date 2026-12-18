@@ -109,6 +109,12 @@ export function peerUserRuntime(event: RuntimeEvent): RuntimeEvent | null {
   return { ...event, text, phase: undefined };
 }
 
+/** Hands what this PC shows of a runtime event to each viewer, so the owner's other PCs never see more than its windows. */
+export function showPeerUserRuntime(event: RuntimeEvent, ...viewers: Array<(visible: RuntimeEvent) => void>): void {
+  const visible = peerUserRuntime(event);
+  if (visible) for (const view of viewers) view(visible);
+}
+
 export function persistPeerUserReply(
   store: Pick<Store, "appendMessage">,
   event: RuntimeEvent,

@@ -1,5 +1,6 @@
-// In-app auto-updater (electron-updater). Downloads are user-driven; macOS
-// stages the downloaded ZIP immediately and the explicit restart applies it.
+// In-app auto-updater (electron-updater). A found release downloads in the
+// background; macOS stages the downloaded ZIP immediately and the explicit
+// restart applies it.
 // One state object is broadcast on every transition.
 //
 // Only runs in the packaged, signed+notarized app (mac auto-update requires
@@ -196,7 +197,7 @@ export function startUpdater(mainWindow, text, stoppedWorkers) {
     setState({ status: "error", message: "updater unavailable" });
     return;
   }
-  autoUpdater.autoDownload = false; // button-driven download
+  autoUpdater.autoDownload = false; // the coordinator downloads, in the background
   // Squirrel.Mac has a second, native staging pass after the ZIP download.
   // Start it immediately so "Restart to update" never has to begin that slow
   // pass and wait indefinitely. Windows keeps the explicit installer click.
@@ -212,6 +213,7 @@ export function startUpdater(mainWindow, text, stoppedWorkers) {
     probe: probeFeed,
   });
   updaterCoordinator = createUpdaterCoordinator(updater, setState, {
+    background: true,
     onFailure: () => errorReport({ process: "main", code: "UPDATE_FAILED", site: ERROR_SITES.updaterFailure }),
     quitForInstall: () => {
       pendingUpdateInstall = true;

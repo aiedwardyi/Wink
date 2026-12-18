@@ -321,7 +321,7 @@ describe("engine sign-in row", () => {
       ["login-busy", "Finish or cancel the other sign-in first.", "다른 로그인을 먼저 끝내거나 취소하세요."],
       ["account-busy", "Finish this account's work first.", "이 계정의 작업이 끝나면 로그인하세요."],
       ["helper-open", "A Gemini helper is still open. Close it in Workers first.", "Gemini 작업자가 아직 열려 있어요. 작업자에서 먼저 닫아 주세요."],
-      ["host-unknown", "Can't check workers. Try again soon.", "작업자를 확인할 수 없어요. 잠시 후 다시 시도하세요."],
+      ["host-unknown", "Wink can't reach its workers right now, so it can't sign in yet. Try again in a minute.", "지금은 작업자에 연결할 수 없어서 아직 로그인할 수 없어요. 1분 뒤에 다시 해 보세요."],
       [undefined, "Didn't finish. Try again.", "완료되지 않았어요. 다시 시도하세요."],
     ] as const;
     vi.stubGlobal("localStorage", window.localStorage);

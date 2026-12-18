@@ -35,6 +35,7 @@ import { buildNotification, type Notification } from "./notify.ts";
 import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
 import { typedByHost } from "./replies.ts";
 import type { RoomFile } from "./rooms/db.ts";
+import type { ForumPeerScope } from "./rooms/guards.ts";
 import type { RoutineRequestService } from "./routine-requests.ts";
 import type { RoutineManager, RoutineRun } from "./routines.ts";
 import { cancelWake, setWake } from "./self-wake.ts";
@@ -54,10 +55,12 @@ type InternalRouteDeps = {
   MAX_COMMS_DEPTH: number;
   MAX_WORKSPACE_BOTS: number;
   computerControl: ComputerControl;
-  askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean }) => Promise<AskReply>;
+  askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean; forumScope?: ForumPeerScope }) => Promise<AskReply>;
   runDelegatedTurn?: Parameters<typeof drainDelegations>[3];
   /** Whether the turn running there may search the owner's chats. A job it hands another bot can do the same. */
   ownerSearch?: (botId: string, threadId: string) => boolean;
+  /** Forum privacy scope of the caller's turn (carried across immediate and queued peer requests). */
+  forumScope?: (botId: string, threadId: string) => ForumPeerScope;
   resolveCommsCaller?: (header: string | string[] | undefined) => { botId: string; threadId: string } | undefined;
   checkedMemberIds: (value: unknown) => { ok: true; memberIds: string[] } | { ok: false; error: string };
   checkedGroupResponder: (value: unknown, memberIds: string[]) => GroupDefaultResponder | null;
@@ -403,8 +406,13 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       const active = snapshot && turnRegistry.get(snapshot.turnId);
       if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
-      // Capture the sender's access before a possible approval outlives this turn.
+      // Capture the sender's access and Forum privacy scope before a possible approval or queue outlives this turn.
       const ownerChats = !reader && deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined;
+      const forumScope: ForumPeerScope = deps.forumScope
+        ? deps.forumScope(from.id, fromThreadId)
+        : store.groupByThread(fromThreadId)
+          ? "room"
+          : (depth > 0 || active.owner === "peer") ? "closed" : "private";
       const instruction = active.turnLineId;
       const room = instruction && !reader ? store.groupByThread(fromThreadId) : undefined;
       let turnLineId: string | undefined;
@@ -437,7 +445,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           release(reservation);
           return json(res, 200, { busy: true });
         }
-        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined, ownerChats }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, turnLineId, id: taskId, reservation });
+        const queued = queueDelegation(commsBus, currentFrom, { toBotId, message, depth, root: snapshot.rootId ?? undefined, ownerChats, forumScope }, MAX_COMMS_DEPTH, fromThreadId, { kind: "ask", ready: true, approved, turnId: snapshot.turnId, turnLineId, id: taskId, reservation });
         if (!queued.id) return refuse(200, "no such bot");
         if (deps.runDelegatedTurn) drainWaitingOn(commsBus, approvalBus, deps.runDelegatedTurn);
         return json(res, 200, { botName: currentTarget.name, taskId: queued.id, shown: false, text: `@${currentTarget.name} is working on it. Task id: ${queued.id}. Collect the reply with wait_delegation; do not ask again.` });
@@ -489,6 +497,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         commsRoot: snapshot.rootId,
         reservation,
         ownerChats,
+        forumScope,
         ...(reader ? { reader: true } : {}),
       });
       // the peer's real reply reaches the channel and this thread when its turn ends
@@ -755,17 +764,23 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
       if (deps.readOnlyTurn(from.id, fromThreadId)) return json(res, 403, { error: readOnlyRefusal("delegate_bot") });
-      if (!snapshot || !turnRegistry.get(snapshot.turnId)) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
+      const active = snapshot && turnRegistry.get(snapshot.turnId);
+      if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
       const credit = reserve(snapshot.rootId, "delegation");
       if (!credit.ok) {
         postRefusalNotice(store, credit.reason, snapshot.rootId, newId(), fromThreadId, store.dmGroup(from.id, target.id)?.threadId);
         return json(res, 200, { error: refusalText(credit.reason) });
       }
+      const forumScope: ForumPeerScope = deps.forumScope
+        ? deps.forumScope(from.id, fromThreadId)
+        : store.groupByThread(fromThreadId)
+          ? "room"
+          : (depth > 0 || active.owner === "peer") ? "closed" : "private";
       const queued = queueDelegation(
         commsBus,
         from,
-        { toBotId, message, reason, depth, root: snapshot.rootId ?? undefined, ownerChats: deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined },
+        { toBotId, message, reason, depth, root: snapshot.rootId ?? undefined, ownerChats: deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined, forumScope },
         MAX_COMMS_DEPTH,
         fromThreadId,
         { turnId: snapshot.turnId, reservation: credit.reservation },

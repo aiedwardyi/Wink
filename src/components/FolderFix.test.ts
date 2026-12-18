@@ -142,7 +142,7 @@ describe("missing project folder", () => {
     setPicker(vi.fn(async () => replacement));
     const host = await mount();
     await click(choose(host));
-    expect(host.querySelector('[data-folder-fix="red"]')?.textContent).toContain("Folder is unavailable");
+    expect(host.querySelector('[data-folder-fix="red"]')?.textContent).toContain("Wink couldn't finish that. Try again.");
     await advance(2000);
     expect(retries()).toHaveLength(0);
     expect(choose(host).disabled).toBe(false);

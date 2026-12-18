@@ -680,7 +680,7 @@ export function SettingsModal({
                 <VibrationRow />
                 <UpdatesRow />
                 <RoomFilesFolderRow />
-                <StorageRow />
+                <StorageRow reveal={state.appSettingsStorage} />
                 <ErrorReportsRow />
                 {!window.ogb && <AnalyticsRow />}
                 <button

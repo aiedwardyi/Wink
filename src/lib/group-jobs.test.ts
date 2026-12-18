@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { RuntimeEvent } from "../../server/contracts.ts";
 import { stoppedReplies, turnEndStamp, type GroupTurn } from "../../server/stopped-reply.ts";
 import { turnUnread } from "../../server/turn-reply.ts";
+import { evalSlice } from "../../server/testing/source-slice.ts";
 import { initialState, reducer, type AppState, type Group, type Message } from "@/state/store";
 import { groupJobs, hostJobLines, joinedJobLines, workerJobs, type GroupJob, type GroupJobsInput, type JobLine } from "./group-jobs";
 import type { JoinedEntry } from "./team-rooms";
@@ -370,7 +371,7 @@ describe("group activity over the frames the server sent", () => {
     const text = (nodes: ts.Node[]) => ts.transpileModule(nodes.map((node) => node.getText(parsed)).join("\n"), { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
     const completed = find(parsed, (node) => ts.isCaseClause(node) && node.expression.getText(parsed) === '"turn.completed"' && node.getText(parsed).includes("turnEndStamp(")) as ts.CaseClause;
     const body = completed.statements.length === 1 && ts.isBlock(completed.statements[0]!) ? completed.statements[0].statements : completed.statements;
-    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const end = groupTurn|if \(end && !member\))/.test(node.getText(parsed)));
+    const stamp = body.filter((node) => /^(let turnRows|const addedMessage|const groupTurn|const end = groupTurn|if \(end && !member && !roomHeld\))/.test(node.getText(parsed)));
     const freed = find(completed, (node) => ts.isExpressionStatement(node) && node.getText(parsed).startsWith("store.patchGroup(group.id, { busyBotId: null,"))!;
     const release = parsed.statements.find((node) => ts.isFunctionDeclaration(node) && node.name?.text === "releaseInterruptedBot")!;
     const rows: Message[] = [];
@@ -391,11 +392,11 @@ describe("group activity over the frames the server sent", () => {
     };
     const deps: Record<string, unknown> = {
       store, group, verifyDisposition: { interrupted: true }, unreadTurns: turnUnread(), roomTurnLines: new Map([["t1", { from, turnLineId: "m1", ask: false }]]), turnEndStamp,
-      stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", member: undefined,
-      summaryBuild: { onSettled() {} },
+      stoppedTurnEnd: () => "cancelled", event: { threadId: "t1", turnId: "turn-1" }, roomThreadId: "t1", member: undefined, roomHeld: false,
+      summaryBuild: { onSettled() {} }, forumTurnWatcher: { turnStopped() {} },
       groupSpeakers: new Map(), activeVpsThreads: new Map(), stopScreenPoller: () => {}, onRoomLane: () => false,
     };
-    const run = (body: string) => new Function(...Object.keys(deps), `{${body}}`)(...Object.values(deps));
+    const run = (body: string) => evalSlice(deps, `{${body}}`, "serverStop deps in src/lib/group-jobs.test.ts");
     (deps.unreadTurns as ReturnType<typeof turnUnread>).start("t1", "turn-1", store.rowMark());
     rows.push(
       botSays("r1", T0 + 2000, own[0]!, "Let me look at the files first.", { turnLineId: "m1" }),

@@ -1637,6 +1637,15 @@ describe("agents-proxy catalog", () => {
     expect(unauthorized.call.result.isError).toBe(true);
     expect(unauthorized.call.result.content[0].text).toContain("unauthorized");
   });
+
+  it("describes post_to_group as posting to any group the bot belongs to, hosted here or on another PC", async () => {
+    const found = await probeWithIdentity(identity(), "find_wink_tool", { query: "post into a group hosted on another PC" });
+    const parsed: { tools: Array<{ name: string; description: string }> } = JSON.parse(found.call.result.content[0].text);
+    const tool = parsed.tools.find((row) => row.name === "post_to_group");
+    expect(tool).toBeDefined();
+    expect(tool!.description).toContain("hosted here or on another PC");
+    expect(tool!.description.length).toBeLessThanOrEqual(200);
+  });
 });
 
 describe("agents-proxy verify_site", () => {

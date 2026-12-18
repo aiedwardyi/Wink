@@ -9,6 +9,8 @@ import {
   closeJoinedDb,
   dropMyRoomBot,
   endJoined,
+  finishBotAnswer,
+  joinedBotGroups,
   keepBotAnswer,
   nextBotAnswer,
   joinedEntries,
@@ -193,6 +195,20 @@ describe("joined.db", () => {
     setMyRoomBotTurn("r2", "tb-BBBBBBBBBBBBBBBB", "room-task-1", 0);
     dropMyRoomBot("r2", "tb-BBBBBBBBBBBBBBBB");
     expect(roomTaskThreads()).toContain("room-task-1");
+  });
+
+  it("lists joined rooms for a local bot and only advances seen_seq for room-ask replies", () => {
+    saveJoined("r1", HOST, ME, KEY);
+    setJoinedState("r1", { ...state(1, "TK"), teamBots: [{ id: "tb-rag", name: "RAG", color: "teal", owner: ME.id }] });
+    saveMyRoomBot("r1", "tb-rag", "local-rag");
+    expect(joinedBotGroups("local-rag")).toEqual([{ roomId: "r1", name: "TK", roomBotId: "tb-rag", status: "joined" }]);
+    expect(joinedBotGroups("other-bot")).toEqual([]);
+    expect(keepBotAnswer("r1", "tb-rag", undefined, [{ sendId: "post-1", text: "from 1:1" }])).toBe(true);
+    finishBotAnswer("post-1", 10);
+    expect(myRoomBots("r1")[0]?.seenSeq).toBe(0);
+    expect(keepBotAnswer("r1", "tb-rag", "e1", [{ sendId: "reply-1", text: "room reply" }])).toBe(true);
+    finishBotAnswer("reply-1", 12);
+    expect(myRoomBots("r1")[0]?.seenSeq).toBe(12);
   });
 });
 

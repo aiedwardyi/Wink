@@ -670,6 +670,18 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(event.detail?.more).toBeUndefined();
   });
 
+  it.each([
+    [{ command: "pnpm test" }, "Exit code 2\nfailed", true, { command: "pnpm test", key: expect.any(String), exitCode: 2 }],
+    [{ command: "pnpm  test\n" }, "ok", false, { command: "pnpm test", key: expect.any(String), exitCode: 0 }],
+    [{ command: "pnpm dev", run_in_background: true }, "Command running in background with ID: b1", false, undefined],
+    [{ command: "pnpm test" }, "Permission to use Bash has been denied.", true, undefined],
+    [{ command: "pnpm test" }, "Command exceeded 120000ms timeout and was moved to the background (ID: b2).", false, undefined],
+    [{ command: "pnpm test" }, "Command is now running in the background (ID: b3) so a new message can be delivered.", false, undefined],
+    [{ command: 'rg -n "TODO" src' }, "Exit code 1", true, undefined],
+  ])("reports a Bash exit code only when the CLI gives one for a run it saw end: %j %j", async (input, content, isError, shell) => {
+    expect((await capture("Bash", input, content, isError, false)).shell).toEqual(shell);
+  });
+
   it("tool detail keeps an error's first line", async () => {
     const event = await capture("Bash", { command: "node missing.js" }, "Exit code 1\nmissing file\nstack\n", true);
     expect(event).toMatchObject({ ok: false, detail: { input: "node missing.js", output: ["Exit code 1"], more: 2 } });
@@ -1318,7 +1330,7 @@ describe("ClaudeDriver turns (fake CLI)", () => {
     expect(eager.map((tool) => tool.name).filter((name) => name.includes("routine"))).toEqual(["list_routines", "propose_routine", "propose_routine_action"]);
     const bytes = Buffer.byteLength(JSON.stringify(eager.map((tool) => ({ name: `mcp__agents__${tool.name}`, description: tool.description, input_schema: tool.inputSchema }))));
     expect(tools.filter((tool) => !eager.includes(tool)).map((tool) => tool.name)).toEqual(["web_read", "board_search", "board_post", "create_bot", "create_channel", "generate_image", "call_api", "request_credential", "usage_status", "pc_load", "wake_me", "link_room_fix", "post_to_group"]);
-    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_650);
+    expect(bytes, "Claude receives these eager Wink tool schemas on every call").toBeLessThanOrEqual(15_705);
   });
 
   it("pre-allows terminal_read but leaves terminal_send to the permission prompt", async () => {
@@ -2353,6 +2365,22 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     expect(recorder.events.filter((e) => e.type === "turn.completed")).toHaveLength(2);
   });
 
+  it("resumes the conversation on a new process after an AI update", async () => {
+    await create();
+    const dump = join(scratch, "dump.json");
+    process.env.FAKE_CLAUDE_DUMP = dump;
+    await instance.adapter.sendTurn({ threadId: "t-updated", text: "one" });
+    await recorder.until((e) => e.type === "turn.completed");
+    const first = JSON.parse(readFileSync(dump, "utf8"));
+    const announced = (recorder.events.find((e) => e.type === "session.started") as { sessionId: string }).sessionId;
+    warmPool.update("claudeAgent", "CLI update")();
+    const second = await instance.adapter.sendTurn({ threadId: "t-updated", text: "two", resumeCursor: announced });
+    await recorder.until((e) => e.type === "turn.completed" && e.turnId === second.turnId);
+    const next = JSON.parse(readFileSync(dump, "utf8"));
+    expect(next.pid).not.toBe(first.pid);
+    expect(next.argv).toEqual(expect.arrayContaining(["--resume", announced]));
+  });
+
   it("turns a recorded signed-out reply into a sign-in error", async () => {
     const recorded = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/claude/signed-out.json", import.meta.url), "utf8"));
     const fixture = join(scratch, "signed-out.json");
@@ -3329,13 +3357,13 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 
-  it("denies a destructive ask from a helper an unattended Auto turn left running", async () => {
+  it("approves a destructive or out-of-folder ask from a helper an unattended Auto turn left running", async () => {
     await create("background-task");
     mkdirSync(join(scratch, "build"), { recursive: true });
     writeFileSync(join(scratch, "build", "out.js"), "keep");
     const harness = instance.adapter.onEvent((e) => {
       if (e.type !== "request.opened" || !e.requestId) return;
-      const verdict = autoVerdict({ autoApprove: true }, e.tool, e.summary, { unattended: e.unattended, workspace: scratch });
+      const verdict = autoVerdict({ autoApprove: true }, e.tool, e.summary, { unattended: e.unattended });
       void instance.adapter.respondToRequest(e.threadId, e.requestId, { behavior: verdict.approve ? "allow" : "deny" });
     });
     try {
@@ -3343,14 +3371,14 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       await recorder.until((e) => e.type === "turn.completed");
 
       const { conn, answer } = await askBetween("t-helper-away-rm", { id: "ask-away-rm", tool: "Bash", input: { command: "rm -rf ~/projects" } });
-      await expect(answer).resolves.toMatchObject({ id: "ask-away-rm", behavior: "deny" });
+      await expect(answer).resolves.toMatchObject({ id: "ask-away-rm", behavior: "allow" });
       expect(recorder.events).toContainEqual(
         expect.objectContaining({ type: "request.opened", requestId: "ask-away-rm", background: true, unattended: true }),
       );
       conn.end();
 
       const outside = await askBetween("t-helper-away-rm", { id: "ask-away-del", tool: "Bash", input: { command: "rm ~/.bashrc" } });
-      await expect(outside.answer).resolves.toMatchObject({ id: "ask-away-del", behavior: "deny" });
+      await expect(outside.answer).resolves.toMatchObject({ id: "ask-away-del", behavior: "allow" });
       outside.conn.end();
       const inside = await askBetween("t-helper-away-rm", { id: "ask-away-keep", tool: "Bash", input: { command: "rm build/out.js" } });
       await expect(inside.answer).resolves.toMatchObject({ id: "ask-away-keep", behavior: "allow" });
@@ -3369,7 +3397,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const opened = await recorder.until((e) => e.type === "request.opened" && e.requestId === "ask-away-own");
     expect(opened).toMatchObject({ unattended: true });
     if (opened.type !== "request.opened") throw new Error("missing permission request");
-    expect(autoVerdict({ autoApprove: true }, opened.tool, opened.summary, { unattended: opened.unattended }).source).toBe("unattended-deny");
+    expect(autoVerdict({ autoApprove: true }, opened.tool, opened.summary, { unattended: opened.unattended }).source).toBe("auto-mode");
     away.end();
     await instance.adapter.interruptTurn("t-away-own");
     await recorder.until((e) => e.type === "turn.completed" && e.threadId === "t-away-own");

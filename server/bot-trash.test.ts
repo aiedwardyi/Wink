@@ -26,6 +26,7 @@ import { STATIC_CODEX_MODELS } from "./drivers/codex-catalog.ts";
 import { scanThreadRows } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
 import { Store, type BotRecord } from "./store.ts";
+import { triesPath } from "./tries.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { ensureWorkspace, workspaceDir } from "./workspace.ts";
 import { removeTestData } from "./testing/test-home.ts";
@@ -433,6 +434,17 @@ describe("bot trash", () => {
       closeSync(held);
     }
     expect(trash.restore(bot.id).id).toBe(bot.id);
+  });
+
+  it("removes the bot's tries when its trash is emptied", () => {
+    const { store, trash } = open();
+    const bot = stockedBot(store);
+    mkdirSync(join(DATA_DIR, "verify-tries"), { recursive: true });
+    writeFileSync(triesPath(bot.id), '{"check":"pnpm test"}\n');
+    trash.trash(bot.id, { syncId: "global-1" });
+    expect(existsSync(triesPath(bot.id))).toBe(true);
+    trash.empty([bot.id], { tellOthers: false });
+    expect(existsSync(triesPath(bot.id))).toBe(false);
   });
 
   it("empties and tells the other PCs", () => {

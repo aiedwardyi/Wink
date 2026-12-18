@@ -1,5 +1,6 @@
 import { ConnectionError } from "./error-text";
 import { t } from "./i18n";
+import { ServerError } from "./server-error-text";
 import { leaveSignedOut, SIGNED_OUT } from "./signed-out";
 
 const CLIENT_KEY = "wink.client";
@@ -46,7 +47,7 @@ export async function request(path: string, init?: RequestInit, onResponse?: () 
     if (res.status === 401 && body?.code === SIGNED_OUT) void leaveSignedOut();
     if (body?.code === "INTERNAL_ERROR") throw new Error(t("errors.request"));
     if (body?.code === "NOT_FOUND") throw new Error(t("errors.notFound"));
-    const error: Error & { code?: string; bot?: string; file?: string; status?: number; conflict?: unknown } = new Error(body?.error ?? `${res.status} ${res.statusText}`);
+    const error = new ServerError(String(body?.error ?? `${res.status} ${res.statusText}`));
     if (res.status === 409 && body?.message) error.conflict = { message: body.message, answer: body.answer };
     if (typeof body?.code === "string") error.code = body.code;
     if (typeof body?.bot === "string") error.bot = body.bot;

@@ -234,6 +234,11 @@ describe.each(engines)("$name tool detail", ({ name, driver, cli, fixtureEnv }) 
     expect(event.detail).toEqual({ input: "src/app.ts", diff: ["-old", "+new"] });
   });
 
+  it("reports a command's exit code only where the engine gives one", async () => {
+    const event = await capture({ id: "exit", command: "pnpm test", output: "1 failed", failed: true });
+    expect(event.shell).toEqual(name === "Codex" ? { command: "pnpm test", key: expect.any(String), exitCode: 1 } : undefined);
+  });
+
   it("keeps an error's first line", async () => {
     const event = await capture({ id: "error", command: "node missing.js", output: "Exit code 1\nreason\nstack\n", failed: true });
     expect(event).toMatchObject({ ok: false, detail: { input: "node missing.js", output: ["Exit code 1"], more: 2 } });

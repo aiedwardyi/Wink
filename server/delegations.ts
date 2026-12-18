@@ -27,6 +27,7 @@ import { newId } from "./contracts.ts";
 import { requestPeerApproval, type ApprovalBus } from "./peer-approval.ts";
 import { peerReplyText } from "./peer-user-reply.ts";
 import { redactSecretsInText } from "./redact.ts";
+import type { ForumPeerScope } from "./rooms/guards.ts";
 import { hasQueuedPrivateSends } from "./steer-queue.ts";
 import { agentRoster, type BotRecord, type GroupRecord, type Message } from "./store.ts";
 
@@ -39,6 +40,8 @@ export interface DelegationItem {
   root?: string;
   /** The turn that asked could search the owner's chats, so the job's turn can too. */
   ownerChats?: boolean;
+  /** Forum privacy scope captured when the caller queued this request. */
+  forumScope?: ForumPeerScope;
 }
 
 interface PendingDelegationItem extends DelegationItem {
@@ -249,6 +252,7 @@ export function _loadPending(): void {
         if (typeof item.reason === "string") loaded.reason = item.reason;
         if (typeof item.root === "string") loaded.root = item.root;
         if (item.ownerChats === true) loaded.ownerChats = true;
+        if (item.forumScope === "private" || item.forumScope === "room" || item.forumScope === "guest" || item.forumScope === "closed") loaded.forumScope = item.forumScope;
         loaded.attended = item.attended === true;
         if (typeof item.turnId === "string") loaded.turnId = item.turnId;
         if (typeof item.seq === "number" && Number.isFinite(item.seq)) loaded.seq = item.seq;
@@ -364,6 +368,7 @@ export function drainDelegations(
     reservation?: Reservation,
     ownerChats?: boolean,
     attended?: boolean,
+    forumScope?: ForumPeerScope,
   ) => void | Promise<void>,
   sourceBotId?: string,
   waitingOn?: string,
@@ -590,7 +595,21 @@ async function processOne(
     finishDelegatedTurn(bus, { taskId: item.id, toBotId: target.id, sourceThreadId, sourceBotId: sender.id, channelId: channel.id, ask: true }, true, answer.text);
     return;
   }
-  await runTarget(item.toBotId, delegatedPrompt(sender, item), item.depth + 1, sourceThreadId, channel, item.id, sender.id, `${item.message}${reasonLine(item)}`, item.root, takeReservation(item), item.ownerChats, item.attended);
+  await runTarget(
+    item.toBotId,
+    delegatedPrompt(sender, item),
+    item.depth + 1,
+    sourceThreadId,
+    channel,
+    item.id,
+    sender.id,
+    `${item.message}${reasonLine(item)}`,
+    item.root,
+    takeReservation(item),
+    item.ownerChats,
+    item.attended,
+    ...(item.forumScope ? [item.forumScope] : []),
+  );
 }
 
 const reasonLine = (item: PendingDelegationItem) => item.reason ? `\n\n[Reason: ${item.reason}]` : "";

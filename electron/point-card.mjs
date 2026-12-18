@@ -2,7 +2,7 @@ import { app, BrowserWindow, nativeImage, screen, session, shell } from "electro
 import { readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { safeExternalUrl } from "./external-open.mjs";
-import { cardBounds } from "./point-bounds.mjs";
+import { cardBounds, cardRoom } from "./point-bounds.mjs";
 
 function faceFile(face) {
   if (/^\/(avatars|notify-icons)\/[\w-]+\.png$/.test(face)) {
@@ -64,21 +64,37 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
   view.on("render-process-gone", close);
   const ipc = view.ipc;
   const listeners = new Map();
+  let ready = false;
+  let shown = false;
+  let showing = false;
+  let focused = false;
+  let placement;
+  let box;
+  let asked = false;
+  const queue = [];
+  const gained = () => {
+    if (shown) focused = true;
+  };
+  const lost = () => {
+    if (!focused) return;
+    focused = false;
+    if (!showing) close();
+  };
+  // Only close after the window owns focus so a focus handoff on open cannot dismiss it.
+  win.on("focus", gained);
+  win.on("blur", lost);
   function mute() {
+    focused = false;
+    win.off("focus", gained);
+    win.off("blur", lost);
     // The session can keep the last window's IPC emitter after its renderer exits.
     for (const [channel, handler] of listeners) ipc.off(channel, handler);
+    ipc.removeHandler("point:grow");
   }
   win.once("closed", () => {
     mute();
     close();
   });
-
-  let ready = false;
-  let shown = false;
-  let placement;
-  let box;
-  let asked = false;
-  const queue = [];
   function post(update) {
     if (ready) view.send("point:update", update);
     else queue.push(update);
@@ -112,12 +128,39 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
     const [right, bottom] = win.getContentSize();
     const width = box.width + 40;
     const height = box.height + 36;
+    const gap = Math.max(0, Math.min(placement.shift, bottom - height));
     // Keep the unused transparent part of the animation surface click-through.
     // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- Native window API.
-    win.setShape([{ x: placement.right ? right - width : 0, y: placement.above ? bottom - height : 0, width, height }]);
+    win.setShape([{ x: placement.right ? right - width : 0, y: placement.above ? bottom - height - gap : gap, width, height }]);
   }
   // The cut is kept in pixels, so a monitor with another scale needs a new one.
   win.on("move", cut);
+  function fit(bounds) {
+    const room = cardRoom(bounds, placement.above, screen.getDisplayMatching(bounds).workArea);
+    placement.shift = room.shift;
+    win.setBounds(room.bounds);
+    // setBounds pins a fixed window to its size in this scale, which would squeeze it on a monitor with another one.
+    win.setMinimumSize(0, 0);
+    win.setMaximumSize(0, 0);
+  }
+  // A dragged box keeps its place, its room is measured again on the screen it now is on.
+  win.on("moved", () => {
+    if (!box) return;
+    const { x, y, width, height } = win.getBounds();
+    const gap = Math.max(0, Math.min(placement.shift, height - box.height - 36));
+    fit({ x, width, height: box.height + 36, y: placement.above ? y + height - box.height - 36 - gap : y + gap });
+    view.send("point:shift", placement.shift);
+    cut();
+  });
+  ipc.handle("point:grow", (event, height) => {
+    if (event.senderFrame !== view.mainFrame || event.senderFrame.url !== url.href || !box || !Number.isFinite(height)) return box?.height;
+    const next = Math.max(box.height, Math.min(height, win.getContentSize()[1] - 36));
+    if (next !== box.height) {
+      box = { ...box, height: next };
+      cut();
+    }
+    return next;
+  });
   // The question box has no top bar and keeps the menu of Alt + Space.
   win.on("system-context-menu", event => {
     if (asked) event.preventDefault();
@@ -128,17 +171,28 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
     cut();
     if (!shown) {
       shown = true;
-      win.show();
-      front(win.getNativeWindowHandle());
-      win.focus();
+      showing = true;
+      try {
+        win.show();
+        front(win.getNativeWindowHandle());
+        win.focus();
+      } finally {
+        showing = false;
+      }
     }
   });
   listen("point:submit", text => {
     asked = true;
     submit(text);
   });
-  listen("point:open", open);
-  listen("point:close", close);
+  listen("point:open", () => {
+    focused = false;
+    open();
+  });
+  listen("point:close", () => {
+    focused = false;
+    close();
+  });
   void win.loadURL(url.href).catch(() => {
     if (!win.isDestroyed()) failed();
   });
@@ -153,11 +207,8 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
       const { bounds, above, right } = cardBounds(row, pointer);
       // The box keeps its place above the spot, its shadow needs this much more window below.
       if (row.marked && above) bounds.y += 12;
-      placement = { above, right, x: pointer.x - bounds.x };
-      win.setBounds(bounds);
-      // setBounds pins a fixed window to its size in this scale, which would squeeze it on a monitor with another one.
-      win.setMinimumSize(0, 0);
-      win.setMaximumSize(0, 0);
+      placement = { above, right, x: pointer.x - bounds.x, height: bounds.height };
+      fit(bounds);
       place();
     },
     destroy() {

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "@/state/store";
 import { useI18n } from "@/lib/i18n";
 import { googleSignInError } from "@/lib/google-signin-error";
+import { serverWords } from "@/lib/server-error-text";
 import { trackFeature } from "@/lib/usage-stats";
 import { AccountRow } from "./AccountRow";
 
@@ -57,7 +58,7 @@ function statusLabel(status: SyncStatus["status"], t: ReturnType<typeof useI18n>
 }
 
 // api() drops the status, so a build without the Google route shows up as the server's "no route" error
-const missingRoute = (cause: unknown) => cause instanceof Error && /^(no route|404\b)/.test(cause.message);
+const missingRoute = (cause: unknown) => cause instanceof Error && /^(no route|404\b)/.test(serverWords(cause));
 
 export function SyncPanel({ onAccountEmail, rowOnly }: { onAccountEmail?: (email: string | null) => void; rowOnly?: boolean }) {
   const { t } = useI18n();

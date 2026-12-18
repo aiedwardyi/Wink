@@ -104,8 +104,8 @@ it.each(["en", "ko"] as const)("paints an immediately blocked attempt before rev
   expect(on()).toBe("off");
   expect(roomAlertsOff()).toContain("room");
   expect(mock.dispatch).toHaveBeenCalledWith({ type: "error", message: locale === "en"
-    ? "Blocked. Allow notifications in browser settings."
-    : "차단됨. 브라우저 설정에서 알림을 허용하세요." });
+    ? "Notifications are off for Wink in this browser. You can turn them on in the browser's settings."
+    : "이 브라우저에서 Wink 알림이 꺼져 있어요. 브라우저 설정에서 켤 수 있어요." });
 });
 
 it.each(["off", "unsupported", "error"] as const)("reverts a %s result with the existing failure reason", async (result) => {
@@ -242,7 +242,7 @@ it.each([false, true])("clears its refusal on retry while preserving an unrelate
   await render();
   await tap();
   await settle();
-  expect(mock.state.error).toBe("Blocked. Allow notifications in browser settings.");
+  expect(mock.state.error).toBe("Notifications are off for Wink in this browser. You can turn them on in the browser's settings.");
   if (unrelated) mock.state.error = "Another failure";
   await tap();
   expect(on()).toBe("on");

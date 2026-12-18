@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { createAccountNames } from "./account-names.ts";
 import { AccountService } from "./accounts.ts";
 import { BotAccounts } from "./bot-accounts.ts";
 import { DATA_DIR } from "./config.ts";
+import { preferCli, resetPathCacheForTests } from "./env-path.ts";
 import { createSpawnUsage } from "./spawn-usage.ts";
 import type { InstanceConfigMap } from "./contracts.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
@@ -806,6 +807,26 @@ describe("trusted worker accounts", () => {
       accountGeneration: f.third.generation, template: { executable: "codex", args: ["task"] } } })).rejects.toThrow(/account.*unavailable/i);
   });
 
+  it("answers a resume while its AI updates with updating, and resumes on the account checked after the update when asked again with wait", async () => {
+    const f = await fixture();
+    let finish!: () => void;
+    const update = new Promise<void>((resolve) => { finish = resolve; });
+    let updating = true;
+    const resumeAccount = vi.fn(() => f.third);
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: f.available, usage: vi.fn(async () => ({})), resumeAccount, pendingUpdate: (kind) => updating && kind === "codex" ? update : undefined });
+    const input = { ...f.input, resume: { engine: "codex" as const, nativeId: "00000000-0000-4000-8000-000000000001", accountId: f.third.id,
+      accountGeneration: f.third.generation, template: { executable: "codex", args: ["task"] } } };
+    expect(await prepare(input)).toEqual({ kind: "updating" });
+    const waiting = prepare({ ...input, wait: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(resumeAccount).not.toHaveBeenCalled();
+    updating = false;
+    finish();
+    expect(await waiting).toMatchObject({ kind: "managed", account: { id: f.third.id }, session: { nativeId: input.resume.nativeId } });
+    expect(resumeAccount).toHaveBeenCalled();
+  });
+
   it("rechecks resume admission after usage refresh without falling back", async () => {
     const f = await fixture();
     const resumeAccount = vi.fn().mockResolvedValueOnce(f.third).mockResolvedValueOnce(undefined);
@@ -1587,4 +1608,27 @@ describe("worker service boundary", () => {
     request.mockResolvedValue(Response.json({ sessionId: "pane", generation: 1, line: "Captured usage left." }));
     expect((await callTool("terminal_spawn", request, config, { label: "worker", command: "codex 'task'" })).content[0].text).toContain("Captured usage left.");
   });
+});
+
+it("puts the launcher the server verified first on a managed pane's PATH", async () => {
+  const f = await fixture();
+  const exe = process.platform === "win32" ? "codex.cmd" : "codex";
+  const [broken, working] = ["broken", "working"].map((name) => join(testHome(), `pane-launcher-${name}-${serial}`));
+  for (const dir of [broken!, working!]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, exe), "", { mode: 0o755 });
+  }
+  vi.stubEnv("PATH", [broken, working].join(delimiter));
+  resetPathCacheForTests();
+  try {
+    // What the server keeps when the first launcher fails --version and a later one answers.
+    preferCli("codex", join(working!, exe));
+    const launch = await f.prepare(f.input);
+    if (launch?.kind !== "managed") throw new Error("expected managed launch");
+    const pathKey = Object.keys(launch.environment).find((key) => key.toUpperCase() === "PATH")!;
+    expect(launch.environment[pathKey]!.split(delimiter)[0]).toBe(working);
+  } finally {
+    resetPathCacheForTests();
+    vi.unstubAllEnvs();
+  }
 });

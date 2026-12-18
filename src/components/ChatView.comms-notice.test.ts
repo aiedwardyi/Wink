@@ -79,10 +79,14 @@ describe("ChatView bots-paused notices", () => {
     const view = await mount([notice("n1", name, 1)], channel);
     try {
       const sentences = [...view.host.querySelectorAll(".inline-block.whitespace-nowrap")].filter((el) => el.textContent?.endsWith("."));
-      expect(sentences.map((el) => el.textContent)).toEqual(locale === "en" ? name.split(/(?<=\.) /) : [
-        name === PAUSED ? "봇 메시지 한도에 도달했어요." : "봇 메시지가 일시 중지됐어요.",
-        "메시지를 보내면 한도가 초기화돼요.",
-      ]);
+      const shown = locale === "en"
+        ? (name === PAUSED
+          ? "Your bots have messaged each other a lot, so they're taking a break. Send any message to let them carry on."
+          : "Bots stopped messaging each other for now. Send any message to let them carry on.")
+        : (name === PAUSED
+          ? "봇끼리 메시지를 많이 주고받아서 잠시 쉬고 있어요. 아무 메시지나 보내면 다시 이어 가요."
+          : "봇끼리 주고받는 메시지를 잠시 멈췄어요. 아무 메시지나 보내면 다시 이어 가요.");
+      expect(sentences.map((el) => el.textContent)).toEqual(shown.split(/(?<=\.) /));
       expect(sentences[0]?.parentElement?.textContent).toBe(sentences.map((el) => el.textContent).join(" "));
     } finally {
       await view.unmount();
@@ -90,10 +94,10 @@ describe("ChatView bots-paused notices", () => {
   });
 
   const cases = [
-    { skin: "github-dimmed", locale: "en", text: PAUSED },
-    { skin: "github-dimmed", locale: "ko", text: "봇 메시지 한도에 도달했어요. 메시지를 보내면 한도가 초기화돼요." },
-    { skin: "terminal", locale: "en", text: PAUSED },
-    { skin: "terminal", locale: "ko", text: "봇 메시지 한도에 도달했어요. 메시지를 보내면 한도가 초기화돼요." },
+    { skin: "github-dimmed", locale: "en", text: "Your bots have messaged each other a lot, so they're taking a break. Send any message to let them carry on." },
+    { skin: "github-dimmed", locale: "ko", text: "봇끼리 메시지를 많이 주고받아서 잠시 쉬고 있어요. 아무 메시지나 보내면 다시 이어 가요." },
+    { skin: "terminal", locale: "en", text: "Your bots have messaged each other a lot, so they're taking a break. Send any message to let them carry on." },
+    { skin: "terminal", locale: "ko", text: "봇끼리 메시지를 많이 주고받아서 잠시 쉬고 있어요. 아무 메시지나 보내면 다시 이어 가요." },
   ] as const;
 
   it.each(cases)("draws the real row as a finished plain line ($skin, $locale)", async ({ skin, locale, text }) => {
@@ -119,9 +123,10 @@ describe("ChatView bots-paused notices", () => {
     document.documentElement.dataset.skin = "terminal";
     const view = await mount([...thread.slice(0, 2), notice("n2", UNAVAILABLE, 3)]);
     try {
-      const { row } = line(view.host, UNAVAILABLE);
+      const shown = "Bots stopped messaging each other for now. Send any message to let them carry on.";
+      const { row } = line(view.host, shown);
       expect(row!.getAttribute("data-term-notice")).toBe("ok");
-      expect(row!.textContent).toBe(UNAVAILABLE);
+      expect(row!.textContent).toBe(shown);
     } finally {
       await view.unmount();
     }

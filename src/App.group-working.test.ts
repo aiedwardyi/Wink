@@ -209,7 +209,7 @@ const hot = async (esc=false)=>{
 }
 const rows = ()=>[
   ...[...document.querySelectorAll<HTMLElement>('[data-activity-row]')].filter(el=>!['done','failed','cancelled'].includes(el.dataset.jobState??'')).map(el=>[el.dataset.activityRow,el.dataset.jobState,el.dataset.target??'-']),
-  ...[...document.querySelectorAll<HTMLElement>('[data-worker-list] [data-group-job]')].map(el=>[el.dataset.groupJob,el.dataset.jobState,el.dataset.jobTarget??'-']),
+  ...[...document.querySelectorAll<HTMLElement>('[data-worker-list] [data-group-job], [data-people-list] [data-group-job]')].map(el=>[el.dataset.groupJob,el.dataset.jobState,el.dataset.jobTarget??'-']),
 ]
 const activityTab = async ()=>{
   if(!$('[data-side-panel]'))await click($('main [data-show-pane-button]'))
@@ -254,7 +254,7 @@ const privateLaunchInGroup=async()=>{
  await sendFrame({kind:'hello',resumed:false,cursor:'c0'})
  await select(bot.id)
  await hot()
- const matches=()=>[...document.querySelectorAll('[data-worker-list] li')].filter(x=>x.textContent?.includes('REVIEW')).length
+ const matches=()=>[...document.querySelectorAll('[data-worker-list] li, [data-people-list] [data-member-worker]')].filter(x=>x.textContent?.includes('REVIEW')).length
  trace('session',{counts:asked('GET','/api/terminal/pane-counts').length,session:asked('GET',session).length,chat:matches(),working:!!$('[data-worker-list] [data-worker-state=working]')})
  expect(asked('GET',session).length).toBeGreaterThan(0)
  expect(matches()).toBe(1)
@@ -262,7 +262,7 @@ const privateLaunchInGroup=async()=>{
  await hot(true)
  await select('g1')
  await hot()
- expect($('[data-worker-list] h2')?.textContent).toContain(groupA.name)
+ expect($('[data-people-list]')).toBeTruthy()
  trace('privateOnly',{group:matches()})
  return matches
 }
@@ -278,8 +278,13 @@ it('controlled G3 live session and explicit receipt', async()=>{
   await delta({helpers})
   onlyOne()
   trace('host-'+tag,rows())
-  expect(matches()).toBe(1)
-  expect.soft(rows()[0][1],tag).toBe(tag==='explicit'?'working':'done')
+  if(tag==='explicit'){
+   expect(matches()).toBe(1)
+   expect.soft(rows()[0][1],tag).toBe('working')
+  }else{
+   expect(matches(),tag).toBe(0)
+   expect.soft(rows(),tag).toEqual([])
+  }
  }
 })
 it("does not reopen a helper after newer finishes push it out of recent history", async () => {
@@ -289,10 +294,9 @@ it("does not reopen a helper after newer finishes push it out of recent history"
   const done = { id: "old", botId: nova.id, pc: "Home", state: "done", at: 20 }
   await delta({ helpers: [done] })
   await delta({ helpers: Array.from({ length: 20 }, (_, i) => ({ ...done, id: "new" + i, at: 21 + i })) })
-  expect(rows()).toHaveLength(20)
-  expect(rows().some(row => row[0] === "helper:old")).toBe(false)
+  expect(rows()).toEqual([])
   await delta({ helpers: [{ ...done, state: "working", at: 10 }] })
-  expect(rows()).toEqual([["helper:old", "done", "-"]])
+  expect(rows()).toEqual([])
 })
 it('count scans by pane and after switching groups',async()=>{
  motion()
@@ -311,18 +315,14 @@ it('count scans by pane and after switching groups',async()=>{
  await read('closed',patch)
  await read('people-first',async()=>{await act(async()=>showPane(groupA.threadId));await act(async()=>{await vi.dynamicImportSettled()});await peopleTab()})
  expect(labels()).toContain('Needs someone')
- await read('workers',()=>hot())
+ await read('activity',activityTab)
  await read('cover',peopleTab)
  await read('covered-history',patch)
  await read('covered-status',()=>delta({working:true,busyBotId:nova.id}))
  await read('escape',()=>hot(true))
  await read('after-escape',patch)
  await hot()
- await click($('[data-pane-tab=workers] [data-tab-close]'))
- await read('tab-closed',patch)
- await hot(true)
- await hot()
- await peopleTab()
+ expect($('[data-people-list]')).toBeTruthy()
  await read('switch',()=>select('g2'))
  expect(rows()).toEqual([])
  await read('old-thread',patch)
@@ -397,14 +397,15 @@ it('joined reconnect plus current and stale receipts',async()=>{
  sample('active-resume')
  for(const [tag,snapshot] of [['duplicate',[done,active,done]],['stale',[active]],['recovery',[done]]] as const){
  await patch([...snapshot]);sample(tag)
- expect.soft(rows(),tag).toEqual([['helper:run','done','-']])
+ expect.soft(rows(),tag).toEqual([])
  }
 })
 it('joined phone swipe, offline navigation, no remote mutation',async()=>{
  motion(true)
  const {id,link,status,client,bot}=await joinedWorkers()
  onTestFinished(()=>client.stop())
- expect($('[data-pane-people]')).toBeNull()
+ expect($('[data-pane-people]')).toBeTruthy()
+ expect($('[data-pane-tab="workers"]')).toBeNull()
  await swipeClose()
  const history=vi.spyOn(groupJobs,'joinedJobLines')
  await link('offline')
@@ -465,7 +466,8 @@ it.each([true,false])('host phone disconnect behind closed pane local %s',async 
  expect(history).not.toHaveBeenCalled()
  await click($('main [data-show-pane-button]'))
  expect(rows()).toEqual([])
- expect($('[data-worker-list]')).toBeTruthy()
+ expect($('[data-activity-list]')).toBeTruthy()
+ expect($('[data-worker-list]')).toBeNull()
 })
 it('switch among hosts with the same peer and stale frames',async()=>{
  motion()
@@ -493,7 +495,8 @@ it('switch among hosts with the same peer and stale frames',async()=>{
  expect(rows()).toEqual([['live:peer','unreachable','-']])
  await delta({id:'g2',threadId:'new-thread',room:roomWith(false,false)})
  await act(async()=>showWorkers('new-thread'))
- expect($('[data-worker-list] h2')?.textContent).toContain('Second')
+ expect($('[data-people-list]')).toBeTruthy()
+ expect($('[data-worker-list]')).toBeNull()
  await activityTab()
  expect(rows()).toEqual([])
 })
@@ -560,11 +563,9 @@ it.each([160,5000])('Media with and without retained Workers %i',async n=>{
  await activityTab()
  expect(rows()[0]?.[1]).toBe('waiting')
  await media()
- expect($('[data-worker-list][data-kept]')).toBeTruthy()
+ expect($('[data-worker-list]')).toBeNull()
  await update('retained')
  await update('status',false)
- await click($('[data-pane-tab=workers] [data-tab-close]'))
- await update('tab-closed')
  await hot(true)
  await update('dismissed')
 })

@@ -131,7 +131,7 @@ describe("held task resume card", () => {
     expect(f.host.querySelector("button")!.disabled).toBe(false);
     post.mockImplementation(async () => Response.json({ error: "task no longer exists" }, { status: 404 }));
     await f.click();
-    expect(f.host.querySelector(".text-danger")!.textContent).toBe("task no longer exists");
+    expect(f.host.querySelector(".text-danger")!.textContent).toBe("Wink couldn't finish that. Try again.");
     expect(f.host.querySelector("button")!.disabled).toBe(false);
   });
 

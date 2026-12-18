@@ -18,7 +18,8 @@ import type { HelperStatus } from "../../shared/helper-job.ts";
 import { roomsDatabase } from "./db.ts";
 import type { Message, Store } from "../store.ts";
 import { revalidatePersonAsks, type HostedGroup } from "./asks.ts";
-import { committedAs, committedRoomText, noticeText, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, ROOM_TEXT_MAX, type RoomPerson } from "./db.ts";
+import { committedAs, committedRoomText, hostPortrait, noticeText, personPortrait, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, ROOM_TEXT_MAX, setPersonPortrait, type RoomPerson } from "./db.ts";
+import { portraitVersion, validPortrait } from "./portrait.ts";
 import {
   anyDoorStreams,
   broadcastDoorReactions,
@@ -49,7 +50,8 @@ import { barRoomPerson, guestByKey, inviteRoomId, joinRoom, removeGuest, roomCod
 import { OWNER_SEAT_PREFIX } from "./seat-key.ts";
 import { hostedSend, teamBotSend } from "./send.ts";
 import { recordRoomJoin } from "./share.ts";
-import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots, updateTeamBotLook } from "./team-bots.ts";
+import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots, updateTeamBotLook, updateTeamBotModel } from "./team-bots.ts";
+import { hostBotModel } from "./models.ts";
 
 const MINUTE = 60_000;
 /** A line at the limit in any script (JSON spends at most 6 bytes a unit) and its other fields. */
@@ -64,8 +66,8 @@ const REPLAY_ENTRIES = 1_000;
 const MAX_STREAMS = 2;
 /** Under the 256 KB frame cap guests read. */
 const REACTION_FRAME_BYTES = 192 * 1024;
-const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|carried|leave|name|react|notice|invites|bot-look|bots|bot-send|bot-picture|status|steps|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove)$/;
-const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", carried: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", "bot-look": "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", steps: "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", upload: "POST", download: "GET", preview: "GET" };
+const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|carried|leave|name|react|notice|invites|bot-look|bot-model|bots|bot-send|bot-picture|status|steps|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove|photo|photos\/([\w-]{1,64}))$/;
+const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", carried: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", "bot-look": "POST", "bot-model": "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", steps: "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", photo: "POST", "photo-get": "GET", upload: "POST", download: "GET", preview: "GET" };
 const CODE = /^wkr1:([a-z0-9.-]{1,253}):([\w-]{1,64})\.(wki_[A-Za-z0-9_-]{43})$/;
 const SHORT = /^[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?$/i;
 const JOIN_STATUS = {
@@ -82,6 +84,8 @@ const JOIN_STATUS = {
 export interface RoomDoorDeps {
   store: Pick<Store, "groups" | "messagesFor" | "onChange" | "emit" | "bot" | "toggleReaction" | "patchGroup" | "patchMessage">;
   hostName(): string;
+  /** The host's Settings photo path; their room photo shows only while it still matches. */
+  hostAvatar?(): string | undefined;
   /** The bot answering on a thread now, and the line it answers. */
   turnLine?(threadId: string): { from: { botId: string }; turnLineId?: string } | undefined;
   onPeopleChanged?(group: HostedGroup): void;
@@ -103,6 +107,7 @@ let door: {
   reacts: RateLimiter;
   notices: RateLimiter;
   looks: RateLimiter;
+  photos: RateLimiter;
   statuses: RateLimiter;
   versions: Map<string, { version: number; ownerVersion: number; shared: string; pinned: boolean }>;
   /** Group id to room id, for rooms that had a stream. */
@@ -130,6 +135,8 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     reacts: new RateLimiter(60, MINUTE, now),
     notices: new RateLimiter(10, MINUTE, now),
     looks: new RateLimiter(20, MINUTE, now),
+    // one fetch per person per new photo; a whole large group fits in one minute
+    photos: new RateLimiter(600, MINUTE, now),
     statuses: new RateLimiter(60, MINUTE, now),
     versions: new Map(),
     watched: new Map(),
@@ -269,16 +276,20 @@ const takenNames = (group: HostedGroup) => [
 ];
 
 function sharedState(group: HostedGroup) {
-  const people = roomPeople(group.hosted.roomId).map((person) => ({ id: person.id, name: person.name, works: person.works }));
+  // only a short version per photo: each PC fetches a picture once per version, so the frame never grows with photos
+  const people = roomPeople(group.hosted.roomId).map((person) => ({ id: person.id, name: person.name, works: person.works, ...(person.photo ? { photo: person.photo } : {}) }));
+  const hostPhoto = hostPortrait(door!.deps.hostAvatar?.())?.v;
   const hostSeats = roomHostSeats(group.hosted.roomId);
   const bots = group.memberIds.flatMap((id) => {
     const bot = door!.deps.store.bot(id);
-    return bot && !bot.hidden ? [{ id: bot.id, name: bot.name, color: bot.color, ...(bot.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}) }] : [];
+    const model = bot && hostBotModel(bot.id);
+    return bot && !bot.hidden ? [{ id: bot.id, name: bot.name, color: bot.color, ...(bot.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}), ...(model ? { model } : {}) }] : [];
   });
-  const teamBotList = teamBots(group.hosted.roomId).map(({ id, name, color, owner, mascotStyle, portrait }) => ({ id, name, color, owner, ...(portrait ? { portrait } : {}), ...(mascotStyle ? { mascotStyle } : {}) }));
+  const teamBotList = teamBots(group.hosted.roomId).map(({ id, name, color, owner, mascotStyle, portrait, model }) => ({ id, name, color, owner, ...(portrait ? { portrait } : {}), ...(mascotStyle ? { mascotStyle } : {}), ...(model ? { model } : {}) }));
   return {
     roomName: group.name, instructions: group.bulletin ?? "", answers: group.defaultResponder, host: door!.deps.hostName(), people, bots, teamBots: teamBotList,
     ...(hostSeats.length ? { hostSeats } : {}),
+    ...(hostPhoto ? { hostPhoto } : {}),
     ...(group.picture ? { picture: group.picture } : {}),
     ...(group.notice ? { notice: group.notice } : {}),
   };
@@ -440,6 +451,46 @@ async function botLook(req: IncomingMessage, res: ServerResponse, roomId: string
     if (!(error instanceof RoomError)) throw error;
     send(res, error.status, { error: error.message });
   }
+}
+
+/** A teammate's own bot's engine and model name, sent whenever its PC moves it to another model; none clears it. */
+async function botModel(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
+  if (!door!.looks.take(person.id)) return send(res, 429, { error: "rate-limited" });
+  const call = await guestFields(req, res, roomId, person);
+  if (!call) return;
+  if (typeof call.fields.id !== "string") return notFound(res);
+  try {
+    if (updateTeamBotModel(roomId, person.id, call.fields.id, call.fields.model)) {
+      pushRoomState(roomId);
+      tellHost(roomId);
+    }
+    send(res, 200, { ok: true });
+  } catch (error) {
+    if (!(error instanceof RoomError)) throw error;
+    send(res, error.status, { error: error.message });
+  }
+}
+
+/** A person's own Settings photo, sent whenever it changes on their PC; no portrait clears it. The host's other PCs show the host's own. */
+async function personPhoto(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
+  if (!door!.looks.take(person.id)) return send(res, 429, { error: "rate-limited" });
+  const call = await guestFields(req, res, roomId, person, LOOK_BODY_BYTES);
+  if (!call) return;
+  const portrait = call.fields.portrait ?? null;
+  if (portrait !== null && !validPortrait(portrait)) return send(res, 400, { error: "bad portrait" });
+  if (!person.host && setPersonPortrait(roomId, person.id, portrait, portrait && portraitVersion(portrait))) {
+    pushRoomState(roomId);
+    tellHost(roomId);
+  }
+  send(res, 200, { ok: true });
+}
+
+/** One person's photo, or the host's; the frame only names its version. */
+function photoOf(res: ServerResponse, roomId: string, person: RoomPerson, id: string): void {
+  if (!door!.photos.take(person.id)) return send(res, 429, { error: "rate-limited" });
+  const portrait = id === "host" ? hostPortrait(door!.deps.hostAvatar?.())?.portrait : roomPeople(roomId).some((each) => each.id === id) ? personPortrait(roomId, id) : null;
+  if (!portrait) return notFound(res);
+  send(res, 200, { portrait });
 }
 
 async function saveSteps(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson) {
@@ -864,7 +915,7 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (url.pathname === "/room/v1/join") return method === "POST" ? join(req, res, relay.host, relay.peer) : notFound(res);
   const file = url.pathname.startsWith("/room/v1/") ? FILE_PATH.exec(url.pathname.slice("/room/v1".length)) : null;
   const route = file ?? ROUTE.exec(url.pathname);
-  const action = file ? fileAction(file) : route?.[2]?.startsWith("asks/") ? "cancel" : route?.[3] ? "remove-bot" : route?.[4] ? "remove-person" : route?.[2];
+  const action = file ? fileAction(file) : route?.[2]?.startsWith("asks/") ? "cancel" : route?.[3] ? "remove-bot" : route?.[4] ? "remove-person" : route?.[5] ? "photo-get" : route?.[2];
   if (!route || !action || (method !== (METHODS[action] ?? "POST") && !(file && method === "DELETE"))) return notFound(res);
   const guest = guestFor(req, res, relay.peer);
   if (!guest) return;
@@ -886,6 +937,9 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (action === "react") return react(req, res, guest.roomId, guest.person);
   if (action === "notice") return pinNotice(req, res, guest.roomId, guest.person);
   if (action === "bot-look") return botLook(req, res, guest.roomId, guest.person);
+  if (action === "bot-model") return botModel(req, res, guest.roomId, guest.person);
+  if (action === "photo") return personPhoto(req, res, guest.roomId, guest.person);
+  if (action === "photo-get") return photoOf(res, guest.roomId, guest.person, route![5]!);
   if (action === "bots") return addBot(req, res, guest.roomId, guest.person);
   if (action === "remove-bot") return removeBot(req, res, guest.roomId, guest.person, route![3]!);
   if (action === "invites") return ownerInvite(req, res, guest.roomId, guest.person, relay.host);

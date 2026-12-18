@@ -10,6 +10,7 @@ import {
   museReading,
   percentUsed,
   planMeterWindows,
+  providerReset,
   resetCompact,
   resetCountdown,
   resetPhrase,
@@ -202,6 +203,21 @@ describe("subscription windows", () => {
     const primary = { id: "primary", usedPercent: 12, resetsAt: hours(2) };
     const secondary = { id: "secondary", usedPercent: 40, resetsAt: hours(53) };
     expect(planMeterWindows([primary, secondary], now)).toEqual([primary, secondary]);
+  });
+});
+
+describe("providerReset", () => {
+  it.each([
+    ["Jan 2, 9:20pm (America/Los_Angeles)", Date.UTC(2026, 11, 30), Date.UTC(2027, 0, 3, 5, 20)],
+    ["Dec 31, 10pm (America/Los_Angeles)", Date.UTC(2027, 0, 1, 8), Date.UTC(2027, 0, 1, 6)],
+    ["12:30am (Asia/Kathmandu)", Date.UTC(2026, 11, 31, 18), Date.UTC(2026, 11, 31, 18, 45)],
+    ["3:30am (America/Los_Angeles)", Date.UTC(2027, 2, 14, 9), Date.UTC(2027, 2, 14, 10, 30)],
+  ] as const)("resolves %s from the receipt date in the provider zone", (text, receivedAt, expected) => {
+    expect(providerReset(`resets ${text}`, receivedAt)?.at).toBe(expected);
+  });
+
+  it.each(["Feb 30, 9am (UTC)", "Mar 14, 2:30am (America/Los_Angeles)", "Jan 4, 12am (Unknown/Zone)"])("rejects %s", (text) => {
+    expect(providerReset(`resets ${text}`, Date.UTC(2027, 0, 1))?.at).toBeNull();
   });
 });
 

@@ -197,10 +197,10 @@ describe("CommandPalette offline", () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
       });
       await type("known phrase");
-      await vi.waitFor(() => expect(host.textContent).toContain("Couldn't search"));
+      await vi.waitFor(() => expect(host.textContent).toContain("Search didn't work this time."));
       expect(host.textContent).not.toContain("Nothing matches");
       await type("chat");
-      await vi.waitFor(() => expect(host.textContent).toContain("Couldn't search"));
+      await vi.waitFor(() => expect(host.textContent).toContain("Search didn't work this time."));
       expect(host.textContent).toContain("Chat bot");
     } finally {
       await act(async () => root.unmount());
@@ -261,6 +261,15 @@ describe("CommandPalette older matches", () => {
   };
   const moreButton = (host: HTMLElement) => [...host.querySelectorAll("button")].find((button) => button.textContent === "Show more messages");
 
+  it("keeps the service's own words under Details when the rest can't load", async () => {
+    await openWithMore(async (host) => {
+      await act(async () => moreButton(host)!.click());
+      await vi.waitFor(() => expect(host.textContent).toContain("Search didn't work this time."));
+      expect(host.querySelector("details > div")?.textContent).toBe("search index is rebuilding");
+      expect(host.textContent).not.toContain("Wink couldn't finish that.");
+    }, { full: async () => new Response(JSON.stringify({ error: "search index is rebuilding" }), { status: 500 }) });
+  });
+
   it("offers the rest of the matches when the first page is full", async () => {
     await openWithMore(async (host, seen) => {
       const more = moreButton(host)!;
@@ -307,13 +316,13 @@ const type = (host: HTMLElement, value: string) => act(async () => {
     let fail = true;
     await openWithMore(async (host, seen) => {
       await act(async () => moreButton(host)!.click());
-      await vi.waitFor(() => expect(host.textContent).toContain("Couldn't search"));
+      await vi.waitFor(() => expect(host.textContent).toContain("Search didn't work this time."));
       expect(host.textContent).toContain("needle 11");
       expect(moreButton(host)).toBeDefined();
       fail = false;
       await act(async () => moreButton(host)!.click());
       await vi.waitFor(() => expect(host.textContent).toContain("needle 14"));
-      expect(host.textContent).not.toContain("Couldn't search");
+      expect(host.textContent).not.toContain("Search didn't work this time.");
       expect(seen.filter((path) => path.includes("limit=100"))).toHaveLength(2);
     }, { full: async () => (fail ? Promise.reject(new TypeError("Failed to fetch")) : new Response(JSON.stringify({ hits: Array.from({ length: 15 }, (_, n) => ({
       threadId: "bot-1-thread", messageId: `m${n}`, name: "Chat bot", botId: "bot-1", role: "user", kind: "text", at: n,
@@ -331,7 +340,7 @@ const type = (host: HTMLElement, value: string) => act(async () => {
       await vi.waitFor(() => expect(moreButton(host)).toBeDefined());
       await act(async () => settle(Response.error()));
       await act(async () => { await Promise.resolve(); });
-      expect(host.textContent).not.toContain("Couldn't search");
+      expect(host.textContent).not.toContain("Search didn't work this time.");
       expect(host.textContent).not.toContain("needle 14");
     }, { full: () => late });
   });

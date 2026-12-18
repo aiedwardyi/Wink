@@ -1,14 +1,20 @@
 // Auto-update popup — a small card floating bottom-left, driven by the
 // preload's updater bridge. Renders nothing in the browser/dev (no bridge)
 // and while idle/checking; appears only when actionable: an update to
-// download, a download in progress, a restart to apply, or an error.
+// download, a download in progress, a restart to apply, or an error. AI app
+// updates (lib/ai-updates) share the spot, listed with Wink's when both wait.
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, Loader2, RefreshCw, X } from "lucide-react";
-import { useUpdaterState } from "@/lib/updater";
+import { updaterActions, useUpdaterState } from "@/lib/updater";
+import { aiUpdateKey, hideUpdates, runAiUpdates, useAiUpdates, winkUpdateKey } from "@/lib/ai-updates";
 import { cn } from "@/lib/cn";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { isTransientUpdateError } from "../../shared/update-error.mjs";
 import { trackUpdate } from "@/lib/usage-stats";
+import { AiUpdateCard, UPDATE_CARD, UpdateListCard } from "./AiUpdates";
+import { ErrorDetails } from "./ErrorDetails";
+
+export { UPDATE_CARD };
 
 // The one action button in the card. Disabled drops the accent fill for the
 // flat raised grey — the "I heard you" the click needs while the main process
@@ -26,12 +32,10 @@ function friendlyError(t: Translate, message?: string): string {
   return t("settings.updates.error");
 }
 
-export function UpdateBanner() {
+export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean }) {
   const { t } = useI18n();
   const s = useUpdaterState();
-  // dismissal is per status+version, so the popup returns for the next
-  // update (and when an available one finishes downloading)
-  const [dismissed, setDismissed] = useState<string | null>(null);
+  const { updates, hidden } = useAiUpdates();
   // A click has to go renderer → main → broadcast before the real status
   // arrives. Latch the pressed button as busy on the same frame so it greys
   // out immediately; the incoming status clears the latch.
@@ -39,10 +43,48 @@ export function UpdateBanner() {
   const status = s?.status;
   useEffect(() => setPending(null), [status]);
 
-  if (!s || s.status === "idle" || s.status === "checking") return null;
-  const key = `${s.status}:${s.version ?? ""}`;
-  if (dismissed === key) return null;
+  if (suppressed) return null;
+  // Later is per status+version, so the popup returns for the next update
+  // (and when an available one finishes downloading)
+  const quiet = s?.background && (s.status === "available" || s.status === "downloading");
+  const wink = s && s.status !== "idle" && s.status !== "checking" && !quiet && !hidden.has(winkUpdateKey(s)) ? s : null;
+  const winkRow = wink && (wink.status === "available" || wink.status === "downloaded") ? wink : null;
+  const shown = updates.filter((each) => !hidden.has(aiUpdateKey(each)));
+  const waiting = shown.filter((each) => each.phase === "available");
+  const updating = shown.filter((each) => each.phase === "updating");
+  const failed = shown.filter((each) => each.phase === "failed");
+  // With Wink's update waiting, an AI's result shows only when it failed, and only once every AI update has ended.
+  const finished = winkRow ? failed : [...failed, ...shown.filter((each) => each.phase === "done")];
+  // Wink's download or restart owns the card; otherwise AI updates come before Wink's error or lone row.
+  if (wink?.status !== "downloading" && wink?.status !== "installing") {
+    if (waiting.length + (winkRow ? 1 : 0) > 1) {
+      return (
+        <UpdateListCard
+          updates={waiting}
+          wink={winkRow?.version ?? undefined}
+          onUpdateAll={() => {
+            // AIs update in the background; Wink's download or restart step follows in this card.
+            void runAiUpdates(waiting);
+            if (winkRow?.status === "available") {
+              trackUpdate("clicked", winkRow.version);
+              void updaterActions().download();
+            }
+          }}
+          onLater={() => hideUpdates([...waiting.map(aiUpdateKey), ...(winkRow ? [winkUpdateKey(winkRow)] : [])])}
+        />
+      );
+    }
+    if (waiting.length) return <AiUpdateCard update={waiting[0]} />;
+    if (updating.length > 1) return <UpdateListCard updates={updating} busy onUpdateAll={() => {}} onLater={() => {}} />;
+    if (updating.length) return <AiUpdateCard update={updating[0]} />;
+    if (finished.length) return <AiUpdateCard update={finished[0]} />;
+  }
+  if (!wink || !s) return null;
+  const setDismissed = (key: string) => hideUpdates([key]);
+  const key = winkUpdateKey(s);
   const updater = window.ogb!.updater!;
+  // downloaded by itself: the card is only the restart step
+  const background = s.status === "downloaded" && s.background;
 
   // while busy the card owns the moment: no dismissing, no second click
   const installing = s.status === "installing";
@@ -55,7 +97,9 @@ export function UpdateBanner() {
         ? s.version
           ? t("update.downloading", { version: s.version })
           : t("update.downloadingGeneric")
-        : s.status === "downloaded"
+        : background
+          ? t("update.winkReady", { version: s.version ?? "" })
+          : s.status === "downloaded"
           ? t("update.ready", { version: s.version ?? "" })
           : installing
             ? t("update.restarting")
@@ -68,14 +112,16 @@ export function UpdateBanner() {
           s.percent == null
           ? t("update.startingDownload")
           : `${Math.round(s.percent)}%`
-        : s.status === "downloaded"
+        : background
+          ? t("update.readyNote")
+          : s.status === "downloaded"
           ? t("update.restartToFinish")
           : installing
             ? t("update.willReopen")
             : friendlyError(t, s.message);
 
   return (
-    <div className="animate-pop-in fixed bottom-4 left-4 z-50 w-[300px] rounded-xl border border-hairline/40 bg-panel p-3.5 shadow-2xl shadow-black/50">
+    <div className={UPDATE_CARD}>
       <div className="flex items-start gap-2.5">
         {/* the app's own icon, as the tab and the pairing page show it */}
         <img data-update-logo src="/app-icon.svg?v=2" alt="" width={28} height={28} draggable={false} className="mt-0.5 block size-7 shrink-0" />
@@ -84,6 +130,7 @@ export function UpdateBanner() {
           <div className="mt-0.5 text-[12.5px] text-ink-secondary">
             {subtitle}
           </div>
+          {s.status === "error" && <ErrorDetails raw={s.message} />}
         </div>
         {!busy && (
           <button
@@ -159,7 +206,7 @@ export function UpdateBanner() {
                 </>
               ) : (
                 <>
-                  <RefreshCw size={13} /> {t("settings.updates.restart")}
+                  <RefreshCw size={13} /> {t(background ? "update.restartToUpdate" : "settings.updates.restart")}
                 </>
               )}
             </button>

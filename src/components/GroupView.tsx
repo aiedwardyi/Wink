@@ -86,7 +86,7 @@ import { GroupArchiveBar } from "./GroupArchiveBar";
 import { PersonLabel, RoomJoinLine } from "./GroupPeople";
 import { useGroupArchive } from "@/lib/group-archive";
 import { placeJoins } from "@/lib/room-joins";
-import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
+import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
 import { messageVisible, roomTranscriptRows } from "@/lib/room-transcript";
 import { isShownMessage } from "@/lib/shown-message";
@@ -208,6 +208,7 @@ export function RoomToolChip({
       botId={member?.id ?? ""}
       botName={member?.name ?? message.from?.name}
       message={tool.name.slice(6).trim()}
+      receivedAt={message.at}
       onRetry={handleRetry}
       retryDisabled={retried}
       setupInstance={setupId ? state.instances.find((instance) => instance.instanceId === setupId) : undefined}
@@ -1037,7 +1038,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const heldArchive = useGroupArchive(live.id);
   const archive = preview ? null : heldArchive;
   const group = useMemo(() => (archive ? { ...live, threadId: archive.threadId, messages: archive.messages, workerPermissions: undefined, hasMore: false } : live), [archive, live]);
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { state, dispatch, turnOrigin } = useStore();
   const sidebarOnRight = useSidebarSide() === "right";
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1230,7 +1231,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     [shown, follow, jump.messages, renders, transcriptWindow, windowSize],
   );
   // SAFETY: hostAskEnds returns the rows it was given, only with an end line's text reworded.
-  const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group, t) as Message[] : windowedMessages), [hosted, windowedMessages, group, t]);
+  const windowRows = useMemo(() => (hosted ? hostAskEnds(windowedMessages, group, t, locale) as Message[] : windowedMessages), [hosted, windowedMessages, group, t, locale]);
 
   const setBottomFollow = useCallback((next: boolean) => {
     followRef.current = next;
@@ -1254,7 +1255,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockSlot = docked?.slot;
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
-  const room = group.room && "teamBots" in group.room ? group.room : undefined;
+  const room = group.room && "people" in group.room ? group.room : undefined;
   const teamWorking = (room?.working ?? []).flatMap((work, at, all) => {
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
     return bot && all.findIndex((each) => each.id === work.id) === at ? [{ ...work, bot }] : [];
@@ -1289,6 +1290,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     bots: [...members, ...(room?.teamBots ?? [])],
     people: room?.people ?? [],
     host: hostName,
+    hostSeats: room?.hostSeats,
+    removed: room?.removed,
     me: { id: "host", host: true },
     working, online, queued: queuedIds, needs: new Set(readWaitingIds()),
   }), [members, room, hostName, working, online, queuedIds, readWaitingIds]);
@@ -1299,11 +1302,16 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const jobs = useMemo(() => ({ read: readJobs, onJump: (messageId: string) => dispatch({ type: "focusMessage", threadId: group.threadId, messageId }) }), [readJobs, dispatch, group.threadId]);
   const groupName = group.name;
   const peopleLead = group.defaultResponder.kind === "member" ? group.defaultResponder.botId : undefined;
+  const photoBase = group.hosted ? roomPhotoBase(group.hosted.roomId) : undefined;
+  const myPhoto = state.config?.profile?.avatarUrl;
   const rosterIdentity = useMemo<PeopleRosterIdentity>(() => ({
-    activeIds: working.map(bot => bot.id), waitingIds, queuedIds,
-    name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, online, directory: state.bots, instances: state.instances, t,
-  }), [working, waitingIds, queuedIds, groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, online, state.bots, state.instances, t]);
+    activeIds: working.map(bot => bot.id), waitingIds, queuedIds, photos: { base: photoBase, mine: myPhoto },
+    name: groupName, face, leadId: peopleLead, members, teamBots: room?.teamBots, people: room?.people, host: hostName, hostSeats: room?.hostSeats, removed: room?.removed, online, directory: state.bots, instances: state.instances, t,
+  }), [working, waitingIds, queuedIds, photoBase, myPhoto, groupName, face, peopleLead, members, room?.teamBots, room?.people, hostName, room?.hostSeats, room?.removed, online, state.bots, state.instances, t]);
   const readRoster = useCallback(() => buildPeopleRoster({ ...rosterIdentity, room: readMembers() }), [rosterIdentity, readMembers]);
+  const mentionRef = useRef<((peer: { id: string; name: string }) => void) | null>(null);
+  const peopleTarget = useMemo(() => ({ kind: "host" as const, groupId: group.id }), [group.id]);
+  const onMention = useCallback((peer: { id: string; name: string }) => { mentionRef.current?.(peer); }, []);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
@@ -1527,7 +1535,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
           <RoomAlertsBell chat={group.id} />
-          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, livePanes, paneLabels, jobs: group.dm ? undefined : jobs, helpers: group.dm ? undefined : helperRows, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity }} />
+          <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, livePanes, paneLabels, jobs: group.dm ? undefined : jobs, helpers: group.dm ? undefined : helperRows, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity, peopleTarget: group.dm ? undefined : peopleTarget, onMention: group.dm || archive || setupPending ? undefined : onMention }} />
         </div>
       </div>
 
@@ -1768,6 +1776,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             group={group}
             members={members}
             composerRef={composerInputRef}
+            mentionRef={mentionRef}
             onSend={() => {
               jumpToLatest();
               sceneSend.current?.();

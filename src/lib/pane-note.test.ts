@@ -11,7 +11,7 @@ const stored = (text: string, label: string | null = "QCARD-FIX | Opus 5.5 | hig
 describe("parsePaneNote", () => {
   it("localizes the worker's API credit promo notice", () => {
     const note = parsePaneNote(stored("This OpenAI key's org is on API credit, which Codex can't use. Pick another Codex account."));
-    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("이 OpenAI 키의 조직은 API 크레딧을 쓰고 있는데, Codex는 이 크레딧을 쓸 수 없어요. 다른 Codex 계정을 선택하세요.");
+    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("Codex는 이 OpenAI 키의 무료 크레딧을 쓸 수 없어요. 다른 Codex 계정을 골라 보세요.");
   });
 
   it("splits a DONE report into status and the worker's words", () => {
@@ -56,44 +56,44 @@ describe("parsePaneNote", () => {
   it("turns a STALLED watcher note into an alert and drops its instructions", () => {
     const note = parsePaneNote(stored("STALLED: no screen change for 2 min and no report. It may be stuck on a usage limit, a menu or an error. terminal_read its pane, then act or tell the user. Last lines:\n> npm test\nPASS"));
     expect(note).toMatchObject({ status: null, alert: { kind: "stalled", minutes: 2 }, body: "" });
-    expect(noteText(note, t)).toBe("No screen change for 2 minutes. It may be stuck.");
-    expect(noteText({ ...note, alert: { kind: "stalled", minutes: 1 } }, t)).toBe("No screen change for 1 minute. It may be stuck.");
+    expect(noteText(note, t)).toBe("No change on screen for 2 minutes. It might be stuck, so you can take a look.");
+    expect(noteText({ ...note, alert: { kind: "stalled", minutes: 1 } }, t)).toBe("No change on screen for a minute. It might be stuck, so you can take a look.");
     expect(noteText(note, t, true)).toBe("No screen change for 2 minutes.");
     expect(noteText({ ...note, alert: { kind: "stalled", minutes: 1 } }, t, true)).toBe("No screen change for 1 minute.");
-    expect(noteText(note, (key, vars) => translate("ko", key, vars), true)).toBe("2분 동안 화면 변화가 없었습니다.");
+    expect(noteText(note, (key, vars) => translate("ko", key, vars), true)).toBe("2분 동안 화면 변화가 없었어요.");
   });
 
   it("turns a LIMIT watcher note into an alert with the reset time as shown", () => {
     const note = parsePaneNote(stored("LIMIT: Claude hit its usage limit (resets 3pm (Asia/Seoul)). Its work so far stays in C:\\Users\\me\\repo. Send \"continue\" after the reset, or move the job to another engine."));
     expect(note).toMatchObject({ status: null, alert: { kind: "limit", engine: "Claude", reset: "3pm (Asia/Seoul)" }, body: "" });
-    expect(noteText(note, t)).toBe("Claude hit its usage limit (resets 3pm (Asia/Seoul)).");
-    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("Claude 사용 한도에 도달했습니다 (초기화: 3pm (Asia/Seoul)).");
+    expect(noteText(note, t)).toBe("Claude's plan is used up. It's back at 3pm (Asia/Seoul).");
+    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("Claude 플랜을 다 썼어요. 3pm (Asia/Seoul)에 다시 쓸 수 있어요.");
   });
 
   it("turns a WAITING hook note into an alert", () => {
     const note = parsePaneNote(stored("WAITING: this worker is stuck on an on-screen prompt (permission check or question). terminal_read its pane, then answer with key presses or tell the user."));
     expect(note.alert).toEqual({ kind: "waiting" });
-    expect(noteText(note, t)).toBe("Waiting on a prompt in its terminal.");
+    expect(noteText(note, t)).toBe("Waiting for an answer in its terminal.");
   });
 
   it("turns a FINISHED watcher note into an alert", () => {
     const note = parsePaneNote(stored("FINISHED: command ended without a report. terminal_read its pane, then act or tell the user. Last lines:\nTests passed"));
     expect(note).toMatchObject({ status: null, alert: { kind: "finished" }, body: "" });
-    expect(noteText(note, t)).toBe("Command ended without a report.");
+    expect(noteText(note, t)).toBe("The command ended without a report.");
   });
 
   it("turns a RESTARTED note into an alert listing its panes", () => {
     const note = parsePaneNote(stored("RESTARTED: Wink restarted, so these panes you spawned closed mid-run:\n- PR-FIX | Opus 5.5 [pane 1a2b3c4d] in C:\\work\\a, spawned 2026-10-14T00:12:00.000Z\n- [pane 5e6f7a8b] in C:\\work\\b, spawned 2026-10-14T00:20:00.000Z\nEdits in their folders are still there. Spawn a FRESH worker to continue, or tell the user.", null));
     expect(note).toMatchObject({ status: null, alert: { kind: "restarted", panes: ["PR-FIX", "5e6f7a8b"] }, body: "" });
-    expect(noteText(note, t)).toBe("Wink restarted and closed these worker panes mid-run: PR-FIX, 5e6f7a8b");
-    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("Wink가 다시 시작되어 작업 중이던 작업자 창이 닫혔습니다: PR-FIX, 5e6f7a8b");
+    expect(noteText(note, t)).toBe("Wink restarted, which closed these workers partway: PR-FIX, 5e6f7a8b. You can start them again.");
+    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("Wink가 다시 시작되면서 작업 중이던 작업자 창이 닫혔어요: PR-FIX, 5e6f7a8b. 다시 시작할 수 있어요.");
   });
 
   it("turns a note that only lists kept panes into an alert", () => {
     const note = parsePaneNote(stored("KEPT RUNNING: PR-FIX | Opus 5.5 [pane 1a2b3c4d] (claude) still working; [pane 5e6f7a8b] (script) still running.", null));
     expect(note).toMatchObject({ status: null, alert: { kind: "kept", panes: ["PR-FIX", "5e6f7a8b"] }, body: "" });
     expect(noteText(note, t)).toBe("Wink restarted and these worker panes kept running: PR-FIX, 5e6f7a8b");
-    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("Wink가 다시 시작되었고 다음 작업자 창은 계속 실행 중입니다: PR-FIX, 5e6f7a8b");
+    expect(noteText(note, (key, vars) => translate("ko", key, vars))).toBe("Wink가 다시 시작되었고 다음 작업자 창은 계속 실행 중이에요: PR-FIX, 5e6f7a8b");
     const mixed = "KEPT RUNNING: A [pane 1a2b3c4d] (claude) still working.\nFINISHED WHILE WINK WAS DOWN: B [pane 5e6f7a8b] exit 0, no report: read it, then close it.";
     expect(parsePaneNote(stored(mixed, null))).toMatchObject({ alert: null, body: mixed });
   });
@@ -145,7 +145,7 @@ describe("team snag notes", () => {
 
   it.each([
     ["stalled", "looks stuck", "멈춘 것 같아요"],
-    ["note-lost", "wasn't delivered", "전달되지 않았어요"],
+    ["note-lost", "didn't come through", "도착하지 않았어요"],
     ["wake-failed", "couldn't start", "시작하지 못했어요"],
     ["reply-unwoken", "hasn't reached its bot", "아직 전달되지 않았어요"],
   ])("describes %s in both languages", (event, en, ko) => {

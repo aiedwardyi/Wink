@@ -22,6 +22,7 @@ import { recordEvents, type EventRecorder } from "../testing/events.ts";
 import { withSystemChanges } from "../turn-context.ts";
 import { CodexDriver } from "./codex.ts";
 import { accessRules } from "./turn-access.ts";
+import { warmPool } from "./warm-pool.ts";
 import { retireAppServer } from "./codex-catalog.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { AGENTS_IDENTITY, AGENTS_PROXY, expectAgentsBudget, listAgentsTools } from "../testing/agents-tools.ts";
@@ -1126,6 +1127,25 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.dispose();
     // no app-server outlives its instance: the stale one died at the first respawn, the idle one on dispose
     await Promise.all([warm, last].map((child) => (child.exitCode !== null || child.signalCode !== null ? undefined : once(child, "close"))));
+  });
+
+  it("starts the thread's next turn on a new app-server when an AI update installed during the first", async () => {
+    await create({ mode: "resume" });
+    const spawnCli = procs.spawnCli;
+    const spawn = vi.spyOn(procs, "spawnCli").mockImplementationOnce((...args) => {
+      const child = spawnCli(...args);
+      warmPool.update("codex", "CLI update")();
+      return child;
+    });
+    const turn = async (extra: Partial<SendTurnInput> = {}) => {
+      const { turnId } = await instance.adapter.sendTurn({ threadId: "t-update", text: "hi", model: "gpt-6.2-sol", cwd: scratch, ...extra });
+      return recorder.until((e) => e.type === "turn.completed" && e.turnId === turnId);
+    };
+    expect(await turn()).toMatchObject({ ok: true });
+    expect(await turn({ resumeCursor: "codex-thread-1" })).toMatchObject({ ok: true });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    const first = spawn.mock.results[0]!.value as ChildProcess;
+    await (first.exitCode !== null || first.signalCode !== null ? undefined : once(first, "close"));
   });
 
   it.each([-32601, -32603])("starts the turn when plugin/reconcile returns %s", async (code) => {

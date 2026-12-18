@@ -781,7 +781,7 @@ describe("chat usage meter, quick view and wait card", () => {
     await act(async () => store.dispatch({ type: "instances", instances: instances.filter((each) => each.instanceId !== CLAUDE_3) }));
     await settle();
     expect(q("[data-sign-in-card]"), "an account that is gone gets the plain error").toBeNull();
-    expect(text(q("[data-orbit-transcript]"))).toContain("Claude is not signed in.");
+    expect(text(q("[data-orbit-transcript]"))).toContain(locale === "en" ? "Claude is signed out on this PC. Sign in to keep going." : "이 PC에서 Claude 로그인이 풀렸어요. 로그인하면 이어서 할 수 있어요.");
   });
 
   it("keeps the board quiet through an equal pane poll", async () => {

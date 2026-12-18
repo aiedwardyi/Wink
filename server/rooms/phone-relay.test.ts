@@ -30,6 +30,7 @@ import { closeJoinedDb } from "./joined.ts";
 import { createPeopleOnlyRoom } from "./people-only.ts";
 import { peopleRoute } from "./people-routes.ts";
 import { removeTestData } from "../testing/test-home.ts";
+import { evalSlice } from "../testing/source-slice.ts";
 
 const COMMS = "c".repeat(48);
 const BOT = "Bearer bot-token";
@@ -63,7 +64,7 @@ function app(deps: Record<string, unknown>) {
   expect(create).toBeDefined();
   const code = `async function serve(req, res) { let m; ${[...texts.slice(start, end), ...wanted, create, ...texts.slice(messages, messages + 2)].join("\n")} res.writeHead(404).end(); }`;
   const js = ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
-  return new Function(...Object.keys(deps), `${js}\nreturn serve;`)(...Object.values(deps)) as (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  return evalSlice<(req: IncomingMessage, res: ServerResponse) => Promise<void>>(deps, `${js}\nreturn serve;`, "app deps in server/rooms/phone-relay.test.ts");
 }
 
 let r: Rig;
@@ -127,7 +128,7 @@ beforeAll(async () => {
   });
   const handler = app({
     PORT: 0, REMOTE_HOST: undefined, REMOTE_KEY: undefined, phoneAccess: access, store, guestClient: guest,
-    isRelayRequest, requestCredentials, roomDoorPath, json, readBody, apiRequestAuthorized,
+    isRelayRequest, isLiveSyncPath: () => false, requestCredentials, roomDoorPath, json, readBody, apiRequestAuthorized,
     authorizedComms: (value: string) => value === `Bearer ${COMMS}` || value === BOT,
     isLoopbackHost: () => true, hostMatchesRemote: () => false, isAllowedOrigin: () => true, originAllowedByRemote: () => false, linkedFileGrant: () => null,
     peopleRoute, hostFileRoute, joinedRoute, joinedFileRoute, commsCallers: { resolve: (value: string) => value === BOT },

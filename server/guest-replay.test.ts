@@ -37,14 +37,10 @@ import { isRecoveringPacket, lastUserInstruction, unsettledRequest } from "./tas
 import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
 import * as turns from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
-function section(from: string, to: string): string {
-  const start = source.indexOf(from);
-  const end = source.indexOf(to, start);
-  if (start < 0 || end < start) throw new Error(`Missing dispatch section: ${from}`);
-  return source.slice(start, end);
-}
+const section = (from: string, to: string) => sliceBetween(source, from, to, "server/guest-replay.test.ts");
 
 // Run the production recycle, replay and adapter dispatch without booting the server.
 const messaging = section("      const canMessage =", "\n      // @mentions");
@@ -59,7 +55,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
   const started = await (async () => { ${dispatch} })();
   return { started, recycled, resume };
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
-const runDispatch = new Function(`${javascript}\nreturn run;`)();
+const runDispatch = evalSlice<any>({}, `${javascript}\nreturn run;`, "runDispatch scope in server/guest-replay.test.ts");
 // The joined room's startTurn and the user row it appends
 const joined = section("  startTurn: (botId, threadId, prompt, typed, failed, readOnly, guest, repliedTo, workerWake) => {", "\n  readOnlyTurns:");
 const append = section("  let userMessage = opts?.userMessage;", "\n  let rootId =");
@@ -84,7 +80,11 @@ const recordJavascript = ts.transpileModule(`function rec(scope) { with (scope) 
 const taskRecordOf = new Function(`${recordJavascript}\nreturn rec;`)();
 // The engine event that stores a turn's cursor
 const sessionStarted = section('    case "session.started":', "\n      break;").replace('case "session.started":', "");
-const onSessionStarted = new Function("replyHistory", `${ts.transpileModule(`function on(scope) { with (scope) { ${sessionStarted} } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}\nreturn on;`)({ driven: () => {} });
+const onSessionStarted = evalSlice<any>(
+  { replyHistory: { driven: () => {} }, boardRecall: { settled: () => {} }, cursorKey: (c?: string) => c },
+  `${ts.transpileModule(`function on(scope) { with (scope) { ${sessionStarted} } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}\nreturn on;`,
+  "onSessionStarted scope in server/guest-replay.test.ts",
+);
 
 const fakeCli = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-acp-cli.ts");
 const model = "fake-model";
@@ -256,7 +256,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
       providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
-      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, accountKey: () => undefined, selection: {}, userMessageId: userMessage.id,
+      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, accountKey: () => undefined, runsOnGeminiKey: () => false, keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id,
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),

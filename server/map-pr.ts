@@ -44,7 +44,7 @@ export const ghRun: MapGh = (cwd, args) => new Promise((done, fail) => {
   }, (error, stdout) => error ? fail(error) : done(stdout));
 });
 
-function checkState(check: { status?: string; conclusion?: string | null; state?: string }): MapCheck["state"] {
+export function checkState(check: { status?: string; conclusion?: string | null; state?: string }): MapCheck["state"] {
   const value = check.state ?? (check.status === "COMPLETED" ? check.conclusion ?? "" : "PENDING");
   if (value === "SUCCESS" || value === "NEUTRAL") return "pass";
   if (value === "SKIPPED") return "skip";

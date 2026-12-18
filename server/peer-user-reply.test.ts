@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeEvent } from "./contracts.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
-import { _resetPeerUserReplies, beginPeerUserReply, cancelPeerUserReplies, drainPeerUserReplies, foldPeerQueuedSends, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
+import { _resetPeerUserReplies, beginPeerUserReply, cancelPeerUserReplies, drainPeerUserReplies, foldPeerQueuedSends, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies, showPeerUserRuntime } from "./peer-user-reply.ts";
 import { _resetSteerQueue, drainSteeredMessages, queueMark, queueSteeredMessage } from "./steer-queue.ts";
 import { Store, type BotRecord } from "./store.ts";
 
@@ -54,6 +54,21 @@ describe("peer user replies", () => {
       expect(peerUserRuntime(event({ type: "content.delta", streamKind: "assistant_text", delta }))).toBeNull();
     }
     expect(peerUserRuntime(text("The peer answer."))).toMatchObject({ text: "" });
+  });
+
+  it("shows the owner's other PCs only what this PC's windows show of a split turn", () => {
+    const input = user();
+    const tagged = input.mark("main 브랜치입니다.");
+    const windows: RuntimeEvent[] = [];
+    const otherPcs: RuntimeEvent[] = [];
+    const show = (runtime: RuntimeEvent) => showPeerUserRuntime(runtime, (visible) => windows.push(visible), (visible) => otherPcs.push(visible));
+    for (const delta of [tagged.slice(0, 4), tagged.slice(4), "\nThe peer answer."]) show(event({ type: "content.delta", streamKind: "assistant_text", delta }));
+    show(text(`${tagged}\nThe peer answer.`));
+    show(event({ type: "turn.completed", ok: true }));
+    expect(otherPcs).toEqual(windows);
+    expect(otherPcs.map((visible) => visible.type)).toEqual(["item.completed", "turn.completed"]);
+    expect(otherPcs[0]).toMatchObject({ text: "main 브랜치입니다." });
+    expect(JSON.stringify(otherPcs)).not.toMatch(/peer answer|<\/?user/);
   });
 
   it("starts one ordinary follow-up using the unanswered user's original row", () => {

@@ -387,6 +387,33 @@ describe("terminal proxy", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1", ...args });
   });
 
+  it.each([false, true])("waits out an update of the spawn's AI before opening its pane (cancelled: %s)", async (cancel) => {
+    const updating = "Held: this engine is updating on this PC. Send the spawn again in a minute.";
+    let done = false;
+    let finish!: () => void;
+    const update = new Promise<void>((resolve) => { finish = () => { done = true; resolve(); }; });
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).includes("/spawn-usage")) return Response.json(done ? { sessionId: "p1", generation: 1 } : { hold: updating });
+      if (!JSON.parse(String(init?.body)).wait) return Response.json({ updating: true });
+      await Promise.race([update, new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))]);
+      return Response.json({});
+    });
+    const controller = new AbortController();
+    const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms", signal: controller.signal };
+    const spawning = callTool("terminal_spawn", fetchImpl, config, { label: "worker", command: "codex 'Do it.'" });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    if (cancel) controller.abort(new Error("cancelled"));
+    else finish();
+    const opens = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/open"));
+    if (cancel) {
+      expect(await spawning).toMatchObject({ isError: true, content: [{ text: expect.stringContaining("cancelled") }] });
+      expect(opens()).toHaveLength(0);
+    } else {
+      expect((await spawning).content[0]!.text).toContain('Opened pane "worker": sessionId p1');
+      expect(opens()).toHaveLength(1);
+    }
+  });
+
   it("adds the usage line to an opened pane, and opens without one when the harness has no answer", async () => {
     const line = "Codex usage left: 5h 62% (resets 13:40), weekly 87%.";
     const opened = 'Opened pane "worker": sessionId p1 (generation 1). Use terminal_read and terminal_send with this sessionId.';

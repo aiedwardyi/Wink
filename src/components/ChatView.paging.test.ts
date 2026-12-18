@@ -485,8 +485,9 @@ describe("paged transcripts", () => {
     const history = [row(0), workerLaunch("old-launch", 1), { ...row(2), id: "old-hit" }];
     const current = [row(100), workerDone("final", 101), workerLaunch("current", 102, "CURRENT", "bbbbbbbb-1")];
     const threadId = view === "chat" ? "thread-a" : "thread-g";
+    const chat = view === "chat";
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-      if (url === "/api/bots?messages=200") return Response.json({ bots: view === "chat" ? [bot(current, true)] : [], groups: view === "room" ? [room(current, true)] : [], computerControl: {} });
+      if (url === "/api/bots?messages=200") return Response.json({ bots: [bot(chat ? current : [], chat)], groups: chat ? [] : [{ ...room(current, true), memberIds: ["a"] }], computerControl: {} });
       if (url.includes("around=old-hit")) return Response.json({ messages: history, hasMore: false });
       if (url.endsWith("/terminal?panes=1")) return Response.json({ panes: ["aaaaaaaa-1", "bbbbbbbb-1"].map((sessionId) => ({ sessionId, main: false })) });
       return new Promise<Response>(() => {});
@@ -498,16 +499,20 @@ describe("paged transcripts", () => {
     expect(host.querySelector("[data-worker-run] [data-worker-state]")?.getAttribute("data-worker-state")).toBe("done");
     const strip = host.querySelector<HTMLButtonElement>("[data-show-pane-button]")!;
     expect(strip.closest("[class*='@container/chathead']")).not.toBeNull();
-    // JOB's launch is only on the jumped page. Chat still lists it: one live pane starts with its pane id. A room has no roster.
-    const chat = view === "chat";
+    // JOB's launch is only on the jumped page. Chat still lists it: one live pane starts with its pane id. A room lists active workers under their bot in Members.
     expect(strip.getAttribute("aria-label")).toBe(chat
       ? "1 working, 0 waiting, 0 failed, 1 done. Show workers"
       : "1 working, 0 waiting, 0 failed, 0 done. Show workers");
     await act(async () => strip.click());
-    await vi.waitFor(() => expect(document.querySelector("[data-side-panel] [data-worker-list] li")).not.toBeNull());
-    expect(Array.from(document.querySelectorAll("[data-worker-list] li")).map((li) => li.textContent)).toEqual(
-      chat ? ["CURRENTscriptWorking", "JOBscriptDone"] : ["CURRENTscriptWorking"],
-    );
+    if (chat) {
+      await vi.waitFor(() => expect(document.querySelector("[data-side-panel] [data-worker-list] li")).not.toBeNull());
+      expect(Array.from(document.querySelectorAll("[data-worker-list] li")).map((li) => li.textContent)).toEqual(["CURRENTscriptWorking", "JOBscriptDone"]);
+    } else {
+      await vi.waitFor(() => expect(document.querySelector("[data-side-panel] [data-people-list] [data-member-worker]")).not.toBeNull());
+      const memberBot = document.querySelector('[data-side-panel] [data-people-list] li[data-room-bot="a"]')!;
+      expect(memberBot.nextElementSibling?.getAttribute("data-member-worker")).toBe("bbbbbbbb-1");
+      expect(Array.from(document.querySelectorAll("[data-side-panel] [data-people-list] [data-member-worker]")).map((li) => li.textContent)).toEqual(["CURRENTscriptWorking"]);
+    }
     await act(async () => host.querySelector<HTMLButtonElement>("[data-worker-run] > button")!.click());
     expect(host.textContent).toContain("UNIQUE_REPORT_final");
   });

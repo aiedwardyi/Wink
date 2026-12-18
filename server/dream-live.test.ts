@@ -14,7 +14,7 @@ import { createMemorySleep, planTidy, SLEEP_GAP_MS, SLEEP_IDLE_MS, type MemorySl
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { RateLimitsMap } from "./rate-limits-store.ts";
 import type { Store } from "./store.ts";
-import { isOpenAsk, type TaskAsk } from "./task-asks.ts";
+import { fileLeftovers, isOpenAsk, mergeTaskAsks, type TaskAsk } from "./task-asks.ts";
 import { TASK_STATE_MAX_BYTES, type TaskResumePacket } from "./task-state.ts";
 import { loadedMemory, MEMORY_MAX_LINES, memoryFileRaw, writeMemoryFile } from "./workspace.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
@@ -235,6 +235,40 @@ describe("dreaming, dry", () => {
     expect(items.map(({ op, target }) => [op, target])).toEqual([["ask", "ask:t1:A2"], ["close", "ask:t1:A1"]]);
     expect(items[1]).toMatchObject({ lands: "stays", prs: [{ number: 10, mergedAt: Date.parse("2026-11-24T10:00:00Z") }] });
     expect(JSON.stringify(packets.get("t1"))).toBe(before);
+  });
+
+  it("plans no close for a bundled ask with a part owed, and one for the ask whose parts are settled", async () => {
+    gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
+    const owed = ask(1, { ask: "Card swipe: tall state + smooth release", ref: "PR 10" });
+    const settled = ask(2, { ask: "Card swipe: tall state + smooth release", ref: "PR 10", parts: [
+      { ask: "Card swipe: tall state", status: "declined", changedAt: 0 },
+      { ask: "smooth release", status: "done", ref: "PR 10", changedAt: 0 },
+    ] });
+    packets.set("t1", packet("t1", [owed, settled]));
+    await quiet();
+    expect(plans()[0]!.asks.items.map(({ op, target }) => [op, target])).toEqual([["close", "ask:t1:A2"]]);
+  });
+
+  it("plans no close for a captured question the bot split into parts", async () => {
+    gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
+    const question = "Can you fix tall cards + smooth release?";
+    const filed = mergeTaskAsks(fileLeftovers(undefined, [{ ask: question }], NOW - 5 * DAY)!, [{ ask: question, status: "building", ref: "PR 10" }, { ask: "Ship the notes", status: "building", ref: "PR 10" }], NOW - 5 * DAY);
+    if ("error" in filed) throw new Error(filed.error);
+    packets.set("t1", packet("t1", filed.asks));
+    await quiet();
+    expect(plans()[0]!.asks.items.map(({ op, target }) => [op, target])).toEqual([["close", "ask:t1:A2"]]);
+  });
+
+  it("plans no close for a captured bundle the bot took by id nor one with a one-word part, and one for a shortcut ask", async () => {
+    gh = { "10": { state: "MERGED", mergedAt: "2026-11-24T10:00:00Z" } };
+    const question = "Can you fix tall cards + smooth release?";
+    const taken = mergeTaskAsks(fileLeftovers(undefined, [{ ask: question }], NOW - 5 * DAY)!, [
+      { id: "A1", status: "building", ref: "PR 10" }, { ask: "Ship dark mode + documentation", status: "building", ref: "PR 10" }, { ask: "Fix Ctrl + Enter shortcut", status: "building", ref: "PR 10" },
+    ], NOW - 5 * DAY);
+    if ("error" in taken) throw new Error(taken.error);
+    packets.set("t1", packet("t1", [...taken.asks, ask(4, { ask: question, ref: "PR 10", key: "a".repeat(64) })]));
+    await quiet();
+    expect(plans()[0]!.asks.items.map(({ op, target }) => [op, target])).toEqual([["close", "ask:t1:A3"]]);
   });
 
   it("reads asks the way the next write would, pending buffer included", async () => {

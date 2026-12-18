@@ -33,6 +33,10 @@ const deviceSchema = z.object({
   chatSync: z.literal(2).optional(),
   machine: z.string().regex(/^(?:[0-9a-f]{16}|[0-9a-f]{32})$/).optional().catch(undefined),
   loadKey: z.custom<string>(isSeatKey).optional().catch(undefined),
+  /** This PC's chat sync writer id, so other PCs take live chat changes only from the PC that wrote them. */
+  syncWriter: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/).optional().catch(undefined),
+  /** This PC's public device key for live chat sync; the same key as `loadKey`, published even without a tailnet. */
+  syncKey: z.custom<string>(isSeatKey).optional().catch(undefined),
   /** PCs this PC removed from the list, by id, with when; one shows again once it runs Wink after that. */
   removed: z.record(z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/), z.number().int().nonnegative())
     .refine((value) => Object.keys(value).length <= MAX_DEVICE_FILES).optional().catch(undefined),
@@ -62,7 +66,7 @@ export function namedDevicePeers<T extends { name: string; host: string }>(peers
 }
 
 export function writeDeviceRecord(folder: string, record: Omit<DeviceRecord, "lastSeen">, now: number): void {
-  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, load: record.load });
+  const parsed = deviceSchema.parse({ deviceId: record.deviceId, name: record.name, host: record.host, relayHost: record.relayHost, lastSeen: now, laptop: record.laptop, chatSync: record.chatSync, machine: record.machine, loadKey: record.loadKey, syncWriter: record.syncWriter, syncKey: record.syncKey, removed: record.removed && Object.keys(record.removed).length ? record.removed : undefined, load: record.load });
   const directory = join(folder, DEVICE_DIR);
   mkdirSync(directory, { recursive: true });
   writeFileAtomic(join(directory, `${parsed.deviceId}.json`), `${JSON.stringify(parsed, null, 2)}\n`);

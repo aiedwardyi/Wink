@@ -10,7 +10,8 @@ import type { Message } from "@/state/store";
 import { saveSidebarSide } from "@/lib/sidebar-preferences";
 import { closeShow, showItem, showMedia, showTerminal, showWorkers, useMediaThread, useShowItem, useToolsThread, useWorkersThread } from "@/lib/show-pane";
 import { closeVerifyWatch, openVerifyWatch, useVerifyWatch } from "@/lib/verify-watch";
-import { ShowPaneButton } from "./ShowPaneButton";
+import { paneWorkers, ShowPaneButton } from "./ShowPaneButton";
+import { activeMemberWorkers } from "./MemberWorkers";
 import type { WorkerSource } from "./WorkerRows";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -216,4 +217,33 @@ it("hides the Working badge and sidebar line for an open pane whose run is past 
   await render("b8");
   expect(host.querySelector("[data-worker-badge]")).toBeNull();
   expect(sidebarWorkerStatus([], ["OLD | Opus 5.5 | high"], (key, vars) => translate("en", key, vars))).toBe("");
+});
+
+it.each([
+  ["FAIL", "failed", "0 working, 0 waiting, 1 failed, 0 done. Show workers"],
+  ["BLOCKED", "blocked", "1 Blocked. Show workers"],
+  ["DONE", "done", "0 working, 0 waiting, 0 failed, 1 done. Show workers"],
+] as const)("in a group, counts an open %s terminal worker matching Members, opens Members on click, and clears once closed", async (word, state, spoken) => {
+  const launch: Message = { id: "l1", at: 1, role: "bot", kind: "launch", from: { botId: "scout", name: "Scout", color: "blue" }, text: "Launched BUILD | Opus 5.5 | high\nSession: 00000001-1" };
+  const note: Message = { id: "n1", at: 2, role: "bot", kind: "note", from: { botId: "scout", name: "Scout", color: "blue" }, text: `[pane 00000001] [BUILD | Opus 5.5 | high] from Wink (scout): ${word} BUILD branch=x sha=y dirty=no\nnote` };
+  const runs = workerRuns([launch, note]).map((run) => ({ run, state: run.state }));
+  const base: WorkerSource = {
+    name: "Launch Crew",
+    runs,
+    livePanes: new Set(["00000001-1"]),
+    readRoster: () => ({ name: "Launch Crew", people: [], bots: [] }),
+    jobs: { read: () => ({ lines: [], bots: [], people: [], host: "Edward", me: { id: "host", host: true }, working: [] }), onJump() {} },
+  };
+  workers = base;
+  await render("g-ended");
+  expect(activeMemberWorkers(workers)?.runs.map((row) => row.state)).toEqual([state]);
+  expect(paneWorkers(workers)).toBe("listed");
+  expect(host.querySelector("button")!.getAttribute("aria-label")).toBe(spoken);
+  expect(host.querySelector("[data-worker-badge]")).toBeNull();
+
+  workers = { ...base, livePanes: new Set() };
+  await render("g-ended");
+  expect(activeMemberWorkers(workers)).toBeUndefined();
+  expect(paneWorkers(workers)).toBe("activity");
+  expect(host.querySelector("button")!.getAttribute("aria-label")).toBe("Side pane");
 });

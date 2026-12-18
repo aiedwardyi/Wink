@@ -1,0 +1,117 @@
+// AI app update cards in Wink's own update popup spot (UpdateBanner), and the
+// Connections Update button for Settings > Usage.
+import type { ReactNode } from "react";
+import { ArrowDownToLine, Loader2, X } from "lucide-react";
+import { aiUpdateKey, clearAiUpdate, hideUpdates, reloadAfterUpdate, runAiUpdates, useAiUpdates, type AiUpdate } from "@/lib/ai-updates";
+import { PRIMARY_BUTTON } from "@/lib/button-style";
+import { cn } from "@/lib/cn";
+import { useI18n } from "@/lib/i18n";
+import { ProviderBrandMark } from "./ProviderIcons";
+import { ProviderUpdateAction } from "./ProviderUpdateAction";
+
+// UpdateBanner's own spot, frame, motion and buttons.
+export const UPDATE_CARD = "animate-pop-in fixed bottom-4 left-4 z-50 w-[300px] rounded-xl border border-hairline/40 bg-panel p-3.5 shadow-2xl shadow-black/50";
+const PRIMARY = cn(PRIMARY_BUTTON, "flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-[13px] font-medium disabled:cursor-default disabled:bg-control disabled:text-ink-secondary");
+const NEUTRAL = "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover";
+const LATER = "rounded-lg px-3 py-1.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink";
+const CLOSE = "shrink-0 rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink";
+
+function Head({ icon, title, subtitle, onClose }: { icon?: ReactNode; title: string; subtitle: string; onClose?: () => void }) {
+  const { t } = useI18n();
+  return (
+    <div className="flex items-start gap-2.5">
+      {icon}
+      <div className="min-w-0 flex-1">
+        <div className="text-[13.5px] font-semibold text-ink">{title}</div>
+        <div className="mt-0.5 text-[12.5px] text-ink-secondary">{subtitle}</div>
+      </div>
+      {onClose && (
+        <button type="button" onClick={onClose} className={CLOSE} title={t("update.dismiss")}>
+          <X size={14} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+/** One AI's update: available, updating, done or failed. */
+export function AiUpdateCard({ update }: { update: AiUpdate }) {
+  const { t } = useI18n();
+  const { name, from, to, phase } = update;
+  const later = () => hideUpdates([aiUpdateKey(update)]);
+  const [title, subtitle] =
+    phase === "available" ? [t("update.ai.available", { name, version: to }), t("update.ai.availableNote")]
+      : phase === "updating" ? [t("update.ai.updating", { name, version: to }), t("update.ai.updatingNote")]
+        : phase === "done" ? [t("update.ai.done", { name }), t("update.ai.doneNote", { version: to })]
+          : [t("update.ai.failed", { name }), t("update.ai.failedNote", { name, version: from })];
+  return (
+    <div data-ai-update={phase} className={UPDATE_CARD}>
+      <Head
+        icon={<span data-update-logo="" className="mt-0.5 flex size-7 shrink-0 items-center justify-center"><ProviderBrandMark driverKind={update.kind} size={24} /></span>}
+        title={title}
+        subtitle={subtitle}
+        onClose={phase === "updating" ? undefined : phase === "done" ? () => clearAiUpdate(update.kind) : later}
+      />
+      {phase === "updating" && (
+        <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-control">
+          <div className="h-full w-1/4 animate-pulse rounded-full bg-accent" />
+        </div>
+      )}
+      {(phase === "available" || phase === "failed") && (
+        <div className="mt-2.5 flex gap-2">
+          {phase === "available" ? (
+            <button type="button" onClick={() => void runAiUpdates([update])} className={PRIMARY}>
+              <ArrowDownToLine size={13} /> {t("engines.update")}
+            </button>
+          ) : (
+            <button type="button" onClick={() => void runAiUpdates([update])} className={NEUTRAL}>{t("onboarding.tryAgain")}</button>
+          )}
+          <button type="button" onClick={later} className={LATER}>{t("update.later")}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Every waiting update in one card: Wink first, then each AI; busy while several AIs update. */
+export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
+  updates: AiUpdate[]; wink?: string; busy?: boolean; onUpdateAll: () => void; onLater: () => void;
+}) {
+  const { t } = useI18n();
+  const rows = [
+    ...(wink ? [{ key: "wink", name: "Wink", to: wink, icon: <img src="/app-icon.svg?v=2" alt="" width={16} height={16} draggable={false} className="block size-4" /> }] : []),
+    ...updates.map((update) => ({ key: update.kind, name: update.name, to: update.to, icon: <ProviderBrandMark driverKind={update.kind} size={16} /> })),
+  ];
+  return (
+    <div data-ai-update="list" className={UPDATE_CARD}>
+      <Head title={t("update.many", { count: rows.length })} subtitle={t("update.manyNote")} onClose={busy ? undefined : onLater} />
+      <ul className="mt-2.5 flex flex-col gap-1">
+        {rows.map((row) => (
+          <li key={row.key} data-update-row={row.key} className="flex h-8 items-center gap-2.5 rounded-lg bg-raised/50 px-2.5 text-[13px]">
+            <span aria-hidden="true" className="flex size-4 shrink-0 items-center justify-center">{row.icon}</span>
+            <span className="min-w-0 truncate font-medium text-ink">{row.name}</span>
+            <span className="ml-auto shrink-0 tabular-nums text-ink-secondary">{row.to}</span>
+          </li>
+        ))}
+      </ul>
+      <div className="mt-2.5 flex gap-2">
+        <button type="button" onClick={onUpdateAll} disabled={busy} className={PRIMARY}>
+          {busy ? <><Loader2 size={13} className="animate-spin" /> {t("engines.updating")}</> : <><ArrowDownToLine size={13} /> {t("update.updateAll")}</>}
+        </button>
+        {!busy && <button type="button" onClick={onLater} className={LATER}>{t("update.later")}</button>}
+      </div>
+    </div>
+  );
+}
+
+/** Settings > Usage: the Connections Update button after the AI's name, only while it has an update. */
+export function UsageUpdateAction({ kind }: { kind: string }) {
+  const { updates } = useAiUpdates();
+  const update = updates.find((each) => each.kind === kind && each.phase !== "done");
+  if (!window.ogb || !update) return null;
+  return (
+    <span data-usage-update="" className="-my-1 flex shrink-0 items-center text-[12px] text-ink-secondary">
+      <ProviderUpdateAction instance={update.instance} reload={reloadAfterUpdate} />
+    </span>
+  );
+}

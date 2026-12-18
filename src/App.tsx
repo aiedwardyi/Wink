@@ -34,8 +34,10 @@ import { TeamRoomView } from "@/components/TeamRoomView";
 import { isTeamRoom, joinedRoomIdOf, joinedSelection } from "@/lib/team-rooms";
 import { isForumSelection } from "@/lib/board";
 import { useJoinedRooms } from "@/lib/joined-rooms";
-import { useRoomPortraits } from "@/lib/room-portraits";
-import { UpdateBanner } from "@/components/UpdateBanner";
+import { useProfilePhotos, useRoomPortraits } from "@/lib/room-portraits";
+import { useRoomModels } from "@/lib/room-models";
+import { StorageHeadsUp } from "@/components/StorageHeadsUp";
+import { useAiUpdateChecks } from "@/lib/ai-updates";
 import { GlobalTooltip } from "@/components/GlobalTooltip";
 import { CallHostSlot, warmCallSlots } from "@/components/CallSlots";
 import { LazyView, OverlayCover } from "@/components/LazyView";
@@ -149,8 +151,9 @@ function PhoneChatPages({ id, enabled, menuVisible, hidden, rider, order, onSele
 
 function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const { t } = useI18n();
-  const { state, dispatch } = useStore();
+  const { state, dispatch, refreshInstances } = useStore();
   useUsageOrderSync();
+  useAiUpdateChecks(state.instances, refreshInstances);
   const latestState = useRef(state);
   const handledTerminalAttention = useRef(new Set<string>());
   const pendingTerminalAcknowledgements = useRef(new Map<string, Set<string>>());
@@ -159,6 +162,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   }, [state]);
   const joinedRooms = useJoinedRooms();
   useRoomPortraits(joinedRooms, state.bots);
+  useProfilePhotos(joinedRooms, state.config?.profile?.avatarUrl, state.groups.some((group) => group.hosted));
+  useRoomModels(joinedRooms, state.bots, state.groups, state.instances);
   const latestJoined = useRef(joinedRooms);
   useLayoutEffect(() => {
     latestJoined.current = joinedRooms;
@@ -931,7 +936,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <GlobalTooltip />
       <CallHostSlot />
       {/* fixed-position popup, bottom-left — outside the layout flow */}
-      <UpdateBanner />
+      <StorageHeadsUp />
       {themeToast && (
         <div
           role="status"

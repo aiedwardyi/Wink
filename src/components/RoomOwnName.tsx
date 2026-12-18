@@ -1,6 +1,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { Pencil } from "lucide-react";
 
+import { cn } from "@/lib/cn";
 import { composerEnterIntent } from "@/lib/composer-enter";
 import { useI18n } from "@/lib/i18n";
 import { typedRoomName } from "@/lib/team-rooms";
@@ -10,7 +11,7 @@ import { InitialsAvatar, profileInitials } from "./Avatar";
 import { DETAILS_ROW } from "./BotDetailsRows";
 import { RenameActions } from "./RenameActions";
 
-export function RoomOwnName({ name, fallback = "", below }: { name: string; fallback?: string; below?: ReactNode }) {
+export function RoomOwnName({ name, fallback = "", below, compact = false, right, imageUrl }: { name: string; fallback?: string; below?: ReactNode; compact?: boolean; right?: ReactNode; imageUrl?: string }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const [editing, setEditing] = useState(false);
@@ -33,10 +34,10 @@ export function RoomOwnName({ name, fallback = "", below }: { name: string; fall
       setSaving(false);
     }
   };
-  return (
-    <li className={`${DETAILS_ROW} py-2`}>
-      <div className="flex min-w-0 items-center gap-2.5">
-        <InitialsAvatar initials={profileInitials({ name })} size={24} tone="bg-control" />
+  const body = (
+    <>
+      <div className={cn("flex min-w-0 items-center gap-2.5", compact && "min-h-[36px] px-3 py-1")}>
+        <InitialsAvatar initials={profileInitials({ name })} imageUrl={imageUrl} size={24} tone="bg-control" />
         {editing ? (
           <>
             <input
@@ -58,17 +59,45 @@ export function RoomOwnName({ name, fallback = "", below }: { name: string; fall
           </>
         ) : (
           <>
-            <span className="flex min-w-0 flex-1 items-center gap-2">
-              <span className="min-w-0 truncate text-[14px] text-ink">{name || fallback}</span>
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span className={cn("min-w-0 truncate text-ink", compact ? "text-[13.5px] font-medium" : "text-[14px]")}>{name || fallback}</span>
               <span className="shrink-0 text-[12px] text-ink-secondary">{t("chat.you")}</span>
+              {compact && (
+                <button
+                  type="button"
+                  aria-label={t("teamRoom.renameSelf")}
+                  onClick={() => { composing.current = false; setValue(state.config?.profile?.name ?? name); setEditing(true); }}
+                  className="flex size-6 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink md:opacity-0 md:group-hover/row:opacity-100 md:group-focus-within/row:opacity-100 focus-visible:opacity-100"
+                >
+                  <Pencil size={12.5} />
+                </button>
+              )}
             </span>
-            <button type="button" aria-label={t("teamRoom.renameSelf")} onClick={() => { composing.current = false; setValue(state.config?.profile?.name ?? name); setEditing(true); }} className="-mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink"><Pencil size={14} /></button>
+            {right}
+            {!compact && (
+              <button
+                type="button"
+                aria-label={t("teamRoom.renameSelf")}
+                onClick={() => { composing.current = false; setValue(state.config?.profile?.name ?? name); setEditing(true); }}
+                className="-mr-2 flex size-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-control hover:text-ink"
+              >
+                <Pencil size={13} />
+              </button>
+            )}
           </>
         )}
       </div>
-      {editing && <p className="mt-1 text-[12px] text-ink-secondary">{t("teamRoom.nameEverywhere")}</p>}
-      {error && <p role="alert" className="mt-1 text-[12px] text-danger">{t("settings.profile.saveError")}</p>}
+      {editing && <p className={cn("mt-1 text-[12px] text-ink-secondary", compact && "px-3 pb-1")}>{t("teamRoom.nameEverywhere")}</p>}
+      {error && <p role="alert" className={cn("mt-1 text-[12px] text-danger", compact && "px-3 pb-1")}>{t("settings.profile.saveError")}</p>}
       {below}
-    </li>
+    </>
   );
+  if (compact) {
+    return (
+      <li data-member="person" className="group/row">
+        {body}
+      </li>
+    );
+  }
+  return <li className={`${DETAILS_ROW} py-2`}>{body}</li>;
 }

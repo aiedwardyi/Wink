@@ -30,7 +30,7 @@ describe("SearchResults", () => {
     { canceled: true, status: 200, clears: false, error: null },
     { canceled: false, status: 200, clears: true, error: null },
     { canceled: true, status: 409, clears: false, error: null },
-    { canceled: false, status: 409, clears: false, error: "Task is busy" },
+    { canceled: false, status: 409, clears: false, error: "Wink couldn't finish that. Try again." },
   ])("handles a held landing with status $status (canceled: $canceled)", async ({ canceled, status, clears, error }) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const bot = { id: "scout", threadId: "scout-thread", name: "Scout", color: "blue", messages: [] };
@@ -248,8 +248,19 @@ describe("SearchResults in Korean", () => {
   it("prefixes a search failure in Korean", async () => {
     const { host, unmount } = await mountSearch(() => new Response(JSON.stringify({ error: "boom" }), { status: 500 }));
     try {
-      await vi.waitFor(() => expect(host.textContent).toContain("검색하지 못했어요"));
-      expect(host.textContent).not.toContain("couldn't search");
+      await vi.waitFor(() => expect(host.textContent).toContain("이번에는 검색이 되지 않았어요"));
+      expect(host.textContent).not.toContain("Search didn't work");
+    } finally {
+      await unmount();
+    }
+  });
+
+  it("keeps the service's own words under Details, not the calm line again", async () => {
+    const { host, unmount } = await mountSearch(() => new Response(JSON.stringify({ error: "search index is rebuilding" }), { status: 500 }));
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain("이번에는 검색이 되지 않았어요"));
+      expect(host.querySelector("details > div")?.textContent).toBe("search index is rebuilding");
+      expect(host.textContent).not.toContain("Wink가 작업을 마치지 못했어요");
     } finally {
       await unmount();
     }

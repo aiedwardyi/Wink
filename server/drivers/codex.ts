@@ -22,8 +22,10 @@ import { guardInput } from "../auto-approve.ts";
 import { cliRevision, describeSpawnFailure, execCli, spawnCli } from "../procs.ts";
 import { SPAWNED_PROXIES } from "../proxy-paths.ts";
 import { captureToolDetail } from "../tool-detail.ts";
+import { safeToolErrorCode } from "../forum-use.ts";
 import { startTurnTrace, traceHelperCall, traceRuntimeEvent } from "../turn-timing.ts";
 import { experimentalAgents, originalCatalogCall } from "./tool-catalog.ts";
+import { codexShell } from "./shell-exit.ts";
 import { askPreallowedOps, type BuiltinServer } from "./builtin-ops.ts";
 
 import type {
@@ -219,6 +221,8 @@ type AppServer = {
   /** The turn reading it; frames that land while idle belong to nobody. */
   turn?: { line(msg: any): void; error(e: Error): void; close(code: number | null): void };
   lease?: Lease;
+  /** The pool's executable revision when this process started; an update since then means it is not kept. */
+  revision: number;
   exited: Promise<void>;
   /** The thread total last reported: a warm turn starts its spend there, as a resume replay would. */
   total?: TurnUsage;
@@ -409,8 +413,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     let disposed = false;
 
     const spawnAppServer = (threadId: string, args: string[], cwd: string, env: Record<string, string | undefined>): AppServer => {
+      const revision = warmPool.revision(DRIVER_KIND);
       const child = spawnCli(config.cli, args, { ...turnPolicy, cwd, env, stdio: ["pipe", "pipe", "pipe"], direct: codexDirect });
-      const server: AppServer = { child, nextId: 1, stderr: "", exited: new Promise((resolve) => child.once("close", () => resolve())) };
+      const server: AppServer = { child, nextId: 1, stderr: "", revision, exited: new Promise((resolve) => child.once("close", () => resolve())) };
       let buf = "";
       // decode as UTF-8 across chunk boundaries — a raw `buf += chunk` splits
       // multibyte characters that straddle two reads and corrupts the text
@@ -447,7 +452,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const keepWarm = (server: AppServer, threadId: string, fingerprint: string, codexThreadId: string): boolean => {
       server.turn = undefined;
       const session = { kind: "loaded" as const, id: codexThreadId };
-      if (disposed || !appServerAlive(server)) return false;
+      if (disposed || !appServerAlive(server) || server.revision !== warmPool.revision(DRIVER_KIND)) return false;
       if (server.lease) return warmPool.offer(server.lease, session);
       const lease = warmPool.reserve(warmKey(threadId), fingerprint, captured(threadId), "speculative");
       if (typeof lease !== "object" || warmServers.has(lease)) return false;
@@ -536,7 +541,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           mountMcpServer(appServerArgs, env, "browser", turn.integrations.browser);
         }
         if (turn.integrations?.terminal) {
-          mountMcpServer(appServerArgs, env, "terminal", turn.integrations.terminal);
+          // terminal_spawn can wait out an AI update, which ends within its installer's 5 min deadline.
+          mountMcpServer(appServerArgs, env, "terminal", turn.integrations.terminal, 360);
         }
         if (turn.integrations?.phone) {
           mountMcpServer(appServerArgs, env, "openmausbot_phone", turn.integrations.phone);
@@ -978,9 +984,22 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 itemType: "tool",
                 itemId: item.id,
                 ok,
+                ...(parsed.success ? codexShell(parsed.data) : {}),
               };
               const detail = parsed.success ? codexToolDetail(parsed.data, !ok) : undefined;
               if (detail) event.detail = detail;
+              if (!ok) {
+                const rawText = parsed.success
+                  ? (parsed.data.error?.message ?? parsed.data.aggregatedOutput ?? parsed.data.result?.content.filter((block) => block.type === "text").map((block) => block.text ?? "").join("\n"))
+                  : undefined;
+                const errorCode = safeToolErrorCode({
+                  toolName: item.type,
+                  exitCode: parsed.success ? parsed.data.exitCode : undefined,
+                  status: typeof item.status === "string" ? item.status : undefined,
+                  text: rawText ?? undefined,
+                });
+                if (errorCode) event.errorCode = errorCode;
+              }
               if (ok && parsed.success && parsed.data.type === "fileChange") event.writes = parsed.data.changes?.filter(change => change.kind.type !== "delete").map(change => change.path).slice(0, 32);
               emit(event);
             } else if (item.type === "reasoning") {

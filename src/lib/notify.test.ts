@@ -234,7 +234,7 @@ describe("desktop notifications", () => {
 
     await vi.waitFor(() => expect(showNative.mock.calls.length).toBeGreaterThan(3));
     expect(showNative.mock.calls.map(([payload]) => [payload.threadId, payload.title, payload.openTerminal ?? false, payload.body])).toEqual([
-      ["thread-1", "Maus finished", false, "Maus couldn't finish that."],
+      ["thread-1", "Maus finished", false, "Maus stopped before finishing. You can send it again."],
       ["thread-1", "Maus finished", true, "All done"],
       ["thread-2", "Maus finished", false, "All done"],
       ["thread-1", "Maus finished", false, "All done"],

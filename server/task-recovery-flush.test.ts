@@ -466,7 +466,7 @@ describe("turn completion disposition after stop", () => {
   it("keeps a routine turn fired in a chat out of that chat's recovery and completion", () => {
     expect(indexSource).toContain("const routineTurn = Boolean(opts?.cardContinuation && opts?.automationSource);");
     expect(indexSource).toContain("const recovering = !routineTurn && isRecoveringPacket(priorTaskPacket);");
-    expect(indexSource).toMatch(/if \(routineTurn\) routineTurnThreads\.add\(threadId\);\s+else routineTurnThreads\.delete\(threadId\);/);
+    expect(indexSource).toMatch(/if \(routineTurn && !routineOwnsTask\) routineTurnThreads\.add\(threadId\);\s+else routineTurnThreads\.delete\(threadId\);/);
     const completions = [...indexSource.matchAll(/persistTaskPacket\(recordTaskCompletion\(packet/g)];
     expect(completions).toHaveLength(3);
     for (const completion of completions) {

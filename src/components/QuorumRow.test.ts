@@ -241,12 +241,12 @@ describe("quorum row", () => {
     root = createRoot(host);
     replies = [() => ({ state: "denied" })];
     await mount();
-    expect(text()).toBe("QuorumQuorum token doesn't match");
+    expect(text()).toBe("QuorumThat Quorum code doesn't match. Check it and try again.");
     await act(async () => root.unmount());
     root = createRoot(host);
     replies = [() => ({ state: "error", now: NOW })];
     await mount();
-    expect(text()).toBe("QuorumCan't reach Quorum right now");
+    expect(text()).toBe("QuorumCan't reach Quorum right now. Try again in a moment.");
   });
 
   it("renders nothing for off, for an old server's 404, and before the first reply", async () => {

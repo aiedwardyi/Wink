@@ -173,12 +173,12 @@ describe("settings section shortcuts", () => {
 
 describe("worker list shortcut", () => {
   // A tab behind the open one stays mounted with data-kept.
-  const openLists = () => [...document.body.querySelectorAll("[data-worker-list]:not([data-closing], [data-kept])")].filter((list) => !list.closest("[data-side-panel][data-closing]"));
+  const openLists = () => [...document.body.querySelectorAll("[data-worker-list]:not([data-closing], [data-kept]), [data-people-list]:not([data-closing], [data-kept])")].filter((list) => !list.closest("[data-side-panel][data-closing]"));
   const panel = () => document.body.querySelector<HTMLElement>("aside[data-verify-watch]:not([data-closing])");
   const terminalTab = () => document.body.querySelector<HTMLElement>('aside[data-tab="terminal"]:not([data-closing]) [data-pane-terminal]');
-  const paneList = () => vi.waitFor(() => {
-    const list = document.body.querySelector<HTMLElement>("[data-side-panel]:not([data-closing]) [data-worker-list]");
-    if (!list) throw new Error("no workers list in the side pane");
+  const paneList = (group = false) => vi.waitFor(() => {
+    const list = document.body.querySelector<HTMLElement>(`[data-side-panel]:not([data-closing]) ${group ? "[data-people-list]" : "[data-worker-list]"}`);
+    if (!list) throw new Error(`no ${group ? "members" : "workers"} list in the side pane`);
     return list;
   });
   const mount = async (group = false, phone = false, workers = true) => {
@@ -221,9 +221,12 @@ describe("worker list shortcut", () => {
       expect(button.getAttribute("aria-pressed")).toBe("false");
       expect((await press()).defaultPrevented).toBe(true);
       expect(button.getAttribute("aria-pressed")).toBe("true");
-      const list = await paneList();
-      expect(list.textContent).toContain(group ? "Team's workers" : "Scout's workers");
-      expect(document.body.querySelector('[data-side-panel] [role="tab"][aria-selected="true"]')?.textContent).toBe("Workers");
+      const list = await paneList(group);
+      if (group) {
+        expect(list.textContent).toContain("Team");
+        expect(list.querySelector("[data-member-worker]")?.textContent).toContain("WORK");
+      } else expect(list.textContent).toContain("Scout's workers");
+      expect(document.body.querySelector('[data-side-panel] [role="tab"][aria-selected="true"]')?.textContent).toBe(group ? "Members" : "Workers");
       await press();
       expect((openLists()[0] ?? null)).toBeNull();
     } finally {
@@ -249,7 +252,9 @@ describe("worker list shortcut", () => {
     try {
       expect(host.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("Side pane");
       expect((await press()).defaultPrevented).toBe(true);
-      expect((await paneList()).textContent).toContain("Workers show up here when Team starts one.");
+      const list = await paneList(true);
+      expect(list.textContent).toContain("Team");
+      expect(list.querySelectorAll("[data-member-worker]")).toHaveLength(0);
     } finally {
       await unmount();
     }

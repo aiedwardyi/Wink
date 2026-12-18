@@ -5,8 +5,9 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 const sources = /^(?:server|electron|shared|companion\/src)\/.*\.[cm]?[jt]sx?$/;
 const fsModule = /^(?:node:)?fs(?:\/promises)?$/;
 const linkCalls = new Set(["symlink", "symlinkSync", "link", "linkSync"]);
-// Links that never touch the Gemini home: test-profile publishes its own registration record with a hard link.
-const allowedLinks = { "companion/src/test-profile.ts": 1 };
+// Links that never touch the Gemini home: test-profile publishes its own registration record with a hard link,
+// and fake-engine-install only links throwaway Codex, Claude and Grok test binaries.
+const allowedLinks = { "companion/src/test-profile.ts": 1, "server/testing/fake-engine-install.ts": 3 };
 
 const rootName = (node) => {
   while (ts.isPropertyAccessExpression(node)) node = node.expression;

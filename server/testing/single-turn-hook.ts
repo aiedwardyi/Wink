@@ -24,7 +24,7 @@ EventBus.prototype.attach = function (instances) {
         const ask = {
           type: "request.opened", requestType: "permission", provider: driverKind, providerInstanceId: instanceId,
           threadId: input.threadId, turnId: start.turnId, requestId, eventId: requestId, createdAt: new Date().toISOString(),
-          tool: "Bash", summary: "read project", actionRefused: "unreadable",
+          tool: "mcp__computer__click", summary: "click button", approvalScope: "local-computer",
         } as const;
         this.publish(ask);
         this.publish({ ...ask, requestId: requestId + "-helper", background: true, unattended: !input.attended });

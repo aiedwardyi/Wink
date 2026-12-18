@@ -16,18 +16,19 @@ export function useTeamRoomReply(base: string, draftId: string, messages: Messag
   return { ...reply, selectReply };
 }
 
-export function TeamRoomComposer({ name, base, draftId, people, bots, replyTo, onClearReply, onConsumeReply, onRestoreReply, offline, status, onStop, chain, readOnly, onSend, call }: {
+export function TeamRoomComposer({ name, base, draftId, people, bots, replyTo, onClearReply, onConsumeReply, onRestoreReply, offline, status, onStop, chain, readOnly, onSend, call, mentionRef }: {
   name: string; base: string; draftId: string; people?: readonly RoomPerson[]; bots?: readonly RoomPerson[]; replyTo: Message | null; onClearReply: () => void; offline?: boolean; readOnly?: ComposerRoom["readOnly"];
   onConsumeReply: () => void; onRestoreReply: (message: Message, threadId: string) => void;
   status?: readonly RoomBotStatus[]; onStop?: () => void; chain?: number; onSend?: () => void;
   call?: ReturnType<typeof useCallControls>;
+  mentionRef?: { current: ((peer: { id: string; name: string }) => void) | null };
 }) {
   const preview = useChatPreview();
   return (
     <ChatPeekPart part="composer">
       {call?.bar}
       {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-      <Composer room={{ name, base, draftId, people, bots, offline, status, onStop, chain, readOnly }} focusBlocked={preview} replyTo={replyTo} onSend={onSend} onClearReply={onClearReply} onConsumeReply={onConsumeReply} onRestoreReply={onRestoreReply} {...call?.composer} />
+      <Composer room={{ name, base, draftId, people, bots, offline, status, onStop, chain, readOnly }} focusBlocked={preview} replyTo={replyTo} onSend={onSend} onClearReply={onClearReply} onConsumeReply={onConsumeReply} onRestoreReply={onRestoreReply} mentionRef={mentionRef} {...call?.composer} />
     </ChatPeekPart>
   );
 }

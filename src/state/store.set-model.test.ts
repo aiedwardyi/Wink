@@ -150,7 +150,7 @@ describe("setModel", () => {
     await act(async () => store.dispatch({ type: "editMessage", botId: "b1", messageId: "u1", text: "hello", expectedSelection: next, onSettled }));
     expect(JSON.parse(String(edit.mock.calls[0][1]?.body))).toEqual({ text: "hello", expectedSelection: next });
     expect(onSettled.mock.calls[0][0]).toBeInstanceOf(Error);
-    expect(store.state.error).toBe("changed");
+    expect(store.state.error).toBe("Wink couldn't finish that. Try again.");
   });
 
   it("shows one error row and clears the transition when the edit refuses a Switch rerun", async () => {
@@ -172,7 +172,7 @@ describe("setModel", () => {
     await act(async () => document.querySelector<HTMLButtonElement>('[data-model-cell="gpt-6.2-sol"]')!.click());
     await act(async () => document.querySelector<HTMLButtonElement>(".model-cross-footer button")!.click());
     expect(onSwitching.mock.calls.map(([stage]) => stage)).toEqual(["saving", "rerunning", null]);
-    expect(store.state.error).toBe("changed");
+    expect(store.state.error).toBe("Wink couldn't finish that. Try again.");
     await act(async () => picker.unmount());
     host.remove();
   });

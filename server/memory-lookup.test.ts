@@ -672,7 +672,7 @@ describe("send path wiring", () => {
     return source.slice(start, end);
   };
   const body = [
-    section("  const recallNotes =", "\n  const syncNotes"),
+    section("  const resumeCursor =", "\n  const syncNotes"),
     section("  const syncNotes = threadSyncV2", "\n  let turnTranscript"),
     "return turnPrompt;",
   ].join("\n");
@@ -683,7 +683,7 @@ describe("send path wiring", () => {
   const turn = (opts: object | undefined, driverKind = "claudeAgent", notOwner: string[] = [], extra: object = {}) => {
     const take = vi.fn((): string[] => ["[recall]"]);
     const scope = {
-      opts, memoryLookup: { take }, notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent",
+      opts, memoryLookup: { take }, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(notOwner), instance: { driverKind, instanceId: "i1" }, supportsWorkspaceFiles: (kind: string) => kind !== "boxAgent", supportsPrivateForumRecall: (kind: string) => kind !== "boxAgent",
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: { i1: "c1" } }, instanceId: "i1", rewound: false, fresh: false, recycled: false, text: "typed words",
       threadSyncV2: null, mailForTurn: () => [], store: {}, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
       accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [], ...extra,
@@ -733,7 +733,7 @@ describe("send path wiring", () => {
   });
 
   it("holds the first turn after a restart for the startup build", () => {
-    expect(section("const memoryLookup = withBoardRecall(createMemoryLookup(", "\nconst memoryHealthCheck")).toContain("for (const bot of store.bots) void memoryLookup.refresh(bot.id, true);");
+    expect(section("const memoryLookup = createMemoryLookup(", "\nconst memoryHealthCheck")).toContain("for (const bot of store.bots) void memoryLookup.refresh(bot.id, true);");
   });
 
   it("reads parked asks from the owner's chats only", () => {
@@ -745,7 +745,7 @@ describe("send path wiring", () => {
     expect(scope.prompt).not.toBe("hello");
     const take = vi.fn((): string[] => []);
     expect(run({
-      opts: undefined, memoryLookup: { take }, notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true,
+      opts: undefined, memoryLookup: { take }, boardRecall: { take: () => [] }, cursorKey: (c: string | undefined) => c ?? "", notOwnerChats: () => new Set(), instance: { driverKind: "codex", instanceId: "i1" }, supportsWorkspaceFiles: () => true, supportsPrivateForumRecall: () => true,
       bot: { id: "b1" }, threadId: "t1", task: { resumeCursors: {} }, instanceId: "i1", rewound: false, fresh: true, recycled: false, text: "typed words",
       threadSyncV2: null, mailForTurn: () => [], store: {}, paneNotes: [], paneNoteIds: [], paneTokens: 0, modelContextWindow: 1, routineCards: [], quickAnswers: [], roomEchoes: [], callLines: [], stoppedNotes: [], closedAskNotes: () => [], activeMessages: [], userMessage: {},
       accountNotices: { forTurn: () => ({}) }, currentPrompt: "hello", askNotes: [],
@@ -763,7 +763,7 @@ describe("send path wiring", () => {
   });
 
   it("gives rows back on every path that stops before the provider", () => {
-    const failed = section("    } catch (e) {\n      pendingInterruptThreads.bind(threadId, turnKey, epoch);", "if (currentTurnEpoch(turnKey) !== epoch) return;");
+    const failed = section("    } catch (e) {\n      keyModelMoves.delete(threadId);\n      pendingInterruptThreads.bind(threadId, turnKey, epoch);", "if (currentTurnEpoch(turnKey) !== epoch) return;");
     expect(failed).toContain("memoryLookup.release(bot.id, threadId)");
     const stopped = section("  // hang the HTTP request\n", "      // a rewound turn never resumes");
     expect(stopped.match(/if \(!ownsSend\(\)\) \{\s+memoryLookup\.release\(bot\.id, threadId\);/g)).toHaveLength(2);
@@ -774,11 +774,13 @@ describe("send path wiring", () => {
   });
 
   it("marks rows shown only after the provider took the turn", () => {
-    expect(section("      markPaneMailRead(store, threadId, paneNoteIds", "      boardTurnStarted")).toContain("if (recallNotes.length) memoryLookup.accepted(bot.id, threadId);");
+    const acceptedBlock = section("      markPaneMailRead(store, threadId, paneNoteIds", "      boardTurnStarted");
+    expect(acceptedBlock).toContain("if (memoryNotes.length) memoryLookup.accepted(bot.id, threadId);");
+    expect(acceptedBlock).toContain("if (forumNotes.length) boardRecall.accepted(bot.id, threadId);");
   });
 
   it("builds after a reply settles, never at send", () => {
-    expect(section("  const recallNotes =", "\n  const syncNotes")).not.toMatch(/await|refresh/);
+    expect(section("  const resumeCursor =", "\n  const syncNotes")).not.toMatch(/await|refresh/);
     expect(section("memoryPass.onSettled(bot.id, event.threadId, flushNotes);", "memoryHealthCheck.settled")).toContain("memoryLookup.settled(bot.id, event.threadId, cursor)");
   });
 });

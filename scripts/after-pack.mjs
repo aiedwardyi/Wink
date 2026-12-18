@@ -101,6 +101,31 @@ export async function validateMacLocales(resources, platform, required) {
   await requireRegularFile(path.join(resources, "OpenMausBot Speech.app", "Contents", "Resources", "ko.lproj", "InfoPlist.strings"));
 }
 
+const WINDOWS_VC_RUNTIME = ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"];
+
+export async function validateOrtNative(resources, platform, arch, required) {
+  const root = path.join(resources, "server", "tts", "local", "ort-native");
+  try {
+    await lstat(root);
+  } catch (error) {
+    if (error?.code === "ENOENT" && !required) return;
+    throw error;
+  }
+  const archName = arch === 3 || arch === "arm64" ? "arm64" : "x64";
+  const binDir = path.join(root, "bin", "napi-v6", platform, archName);
+  const unixMode = platform === "win32" ? undefined : 0o755;
+  for (const dir of [root, path.join(root, "dist"), path.join(root, "bin"), path.join(root, "bin", "napi-v6"), path.join(root, "bin", "napi-v6", platform), binDir]) {
+    await requireRealDirectory(dir, unixMode);
+  }
+  await requireRegularFile(path.join(root, "dist", "index.cjs"), platform === "win32" ? undefined : 0o644);
+  await requireRegularFile(path.join(binDir, "onnxruntime_binding.node"), unixMode);
+  const library = platform === "win32" ? "onnxruntime.dll"
+    : platform === "darwin" ? "libonnxruntime.1.23.2.dylib"
+    : "libonnxruntime.so.1";
+  await requireRegularFile(path.join(binDir, library), unixMode);
+  if (platform === "win32") for (const runtime of WINDOWS_VC_RUNTIME) await requireRegularFile(path.join(binDir, runtime));
+}
+
 // electron-builder normalizes copied resource directories to 0775. That is
 // unsafe for a root-owned executable path after DEB/AppImage installation, so
 // repair and revalidate the exact tree after resources are copied and before
@@ -114,6 +139,7 @@ export default async function afterPack(context) {
   await validateCloudflared(resources, context.electronPlatformName, Boolean(context.packager));
   await validateNodePtyConpty(resources, context.electronPlatformName, Boolean(context.packager));
   await validateMacLocales(resources, context.electronPlatformName, Boolean(context.packager));
+  await validateOrtNative(resources, context.electronPlatformName, context.arch, Boolean(context.packager));
   if (context.packager && context.electronPlatformName === "win32") buildPointAsk(resources);
 
   if (context.electronPlatformName !== "linux") return;

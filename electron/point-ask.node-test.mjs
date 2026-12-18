@@ -593,3 +593,30 @@ test("a device cannot arm the shortcut or take a question meant for another devi
   local.win.emit("closed");
   assert.ok(local.started.every(child => child.ended));
 });
+
+test("closing a shown device card after sending ends its stream without focusing the device window", t => {
+  const local = setup(t);
+  local.choose();
+  const pc = device(t);
+  pc.publish();
+  const child = local.click();
+  child.line(spot);
+  const card = local.cards[0];
+  card.front(Buffer.from([1, 2, 3, 4]));
+  child.line({ type: "picture", bytes: [png.length] });
+  child.stdout.emit("data", png);
+  card.submit("Explain");
+  const [ask] = pc.sent;
+  pc.reply(ask.session, { type: "accepted", sendId: ask.sendId });
+  pc.reply(ask.session, { type: "chat", rows: [{ id: "1", text: "Part", streaming: true }] });
+  card.close();
+  assert.deepEqual(child.input.at(-1), { type: "restore" });
+  assert.deepEqual(pc.sent.at(-1), { type: "close", session: ask.session });
+  assert.equal(pc.win.focused, undefined);
+  assert.equal(card.closed, undefined);
+  child.stderr.emit("data", Buffer.of(1));
+  assert.equal(card.closed, true);
+  const count = card.posts.length;
+  pc.reply(ask.session, { type: "chat", rows: [{ id: "1", text: "Done" }] });
+  assert.equal(card.posts.length, count);
+});

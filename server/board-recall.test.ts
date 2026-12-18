@@ -5,7 +5,7 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { createBoard, type NewBoardPost } from "./board.ts";
 import { createBoardCalls, type ForumHold } from "./board-calls.ts";
-import { createBoardRecall, RECALL_BYTES, withBoardRecall } from "./board-recall.ts";
+import { createBoardRecall, RECALL_BYTES, RECALL_MAX_CHARS, withBoardRecall } from "./board-recall.ts";
 import type { MemoryLookup } from "./memory-lookup.ts";
 import { createTempDirs } from "./testing/cleanup.ts";
 
@@ -20,15 +20,22 @@ const BLOCKER = { kind: "engine" as const, note: TITLE };
 const setup = (on = true) => {
   const board = createBoard({ dir: join(temps.make(join(tmpdir(), "orbit-board-recall-")), "board"), pcId: () => "home" });
   const holds: ForumHold[] = [];
+  const recallMisses: Array<{ botId: string; threadId: string; postIds: string[] }> = [];
   const project = (threadId: string) => (threadId === "other" ? "site" : "wink");
   const room = (threadId: string) => threadId === "room";
-  const calls = createBoardCalls({ board, projectOf: project, room, held: (hold) => holds.push(hold) });
+  const calls = createBoardCalls({
+    board,
+    projectOf: project,
+    room,
+    held: (hold) => holds.push(hold),
+    onRecallMissed: (miss) => recallMisses.push(miss),
+  });
   const recall = createBoardRecall({ on: () => on, board, projectOf: project, room, calls });
   const solved = (fix = FIX, extra: Partial<NewBoardPost> = {}) => {
     const stuck = board.post({ author_bot_id: "scout", kind: "stuck", title: TITLE, body: TITLE, project_id: "wink", source_ref: `call:t0:0:engine:${fix.length}`, ...extra });
     return board.solve(stuck.id, fix)!;
   };
-  return { board, calls, recall, holds, solved };
+  return { board, calls, recall, holds, recallMisses, solved };
 };
 
 describe("forum recall", () => {
@@ -67,18 +74,25 @@ describe("forum recall", () => {
     expect(line).toContain(`Fix: ${FIX}`);
   });
 
-  it("gives at most one fix when several match", () => {
+  it("gives at most three fixes when several match, within the total character cap", () => {
     const { recall, solved } = setup();
-    solved();
-    solved("Stop the watcher first, then pnpm install.");
-    expect(recall.take("ada", "t1", TYPED)).toHaveLength(1);
+    const ids = [
+      solved().id,
+      solved("Stop the watcher first, then pnpm install.").id,
+      solved("Clear the store lock before running pnpm install.").id,
+      solved("Restart the terminal holding the folder handle, then pnpm install.").id,
+    ];
+    const lines = recall.take("ada", "t1", TYPED);
+    expect(lines).toHaveLength(1);
+    expect(ids.filter((id) => lines[0]!.includes(id))).toHaveLength(3);
+    expect(lines[0]!.length).toBeLessThanOrEqual(RECALL_MAX_CHARS);
   });
 
-  it("gives a room, another project, an open post or a deleted post nothing", () => {
+  it("shares fixes across projects while giving a room, an open post or a deleted post nothing", () => {
     const { board, recall, solved } = setup();
     const post = solved();
     expect(recall.take("ada", "room", TYPED)).toEqual([]);
-    expect(recall.take("ada", "other", TYPED)).toEqual([]);
+    expect(recall.take("ada", "other", TYPED)[0]).toContain(post.id);
     board.remove(post.id);
     expect(recall.take("ada", "t1", TYPED)).toEqual([]);
     board.post({ author_bot_id: "scout", kind: "stuck", title: TITLE, body: TITLE, project_id: "wink", source_ref: "call:t0:0:engine:open" });
@@ -93,35 +107,37 @@ describe("forum recall", () => {
     expect(search).not.toHaveBeenCalled();
   });
 
-  it("logs the offer once the provider took the turn, and an ok turn end as helped with no Helped on the post", () => {
+  it("leaves recall scoring to SIM without writing recall helped/missed to the hold log or touching helped_bot_ids", () => {
     const { board, calls, recall, holds, solved } = setup();
     const post = solved();
     recall.take("ada", "t1", TYPED);
     expect(holds).toEqual([]);
     recall.accepted("ada", "t1");
     calls.turnEnded("t1", true);
-    expect(holds).toEqual([{ kind: "recall", botId: "ada", threadId: "t1", postIds: [post.id] }, { kind: "helped", botId: "ada", threadId: "t1", postIds: [post.id] }]);
+    expect(holds).toEqual([]);
     expect(board.get(post.id)!.helped_bot_ids).toEqual([]);
   });
 
-  it("logs missed when a blocker the fix matches comes back, and that blocker calls", () => {
-    const { calls, recall, holds, solved } = setup();
+  it("reports a recall miss via onRecallMissed when a matching blocker comes back, and lets that blocker call without holding twice", () => {
+    const { calls, recall, holds, recallMisses, solved } = setup();
     const post = solved();
     recall.take("ada", "t1", TYPED);
     recall.accepted("ada", "t1");
     expect(calls.hold("ada", "t1", [], [BLOCKER])).toEqual({ blockers: [BLOCKER], notice: "" });
     calls.turnEnded("t1", true);
-    expect(holds.map((hold) => [hold.kind, hold.postIds])).toEqual([["recall", [post.id]], ["missed", [post.id]]]);
+    expect(holds).toEqual([]);
+    expect(recallMisses).toEqual([{ botId: "ada", threadId: "t1", postIds: [post.id] }]);
   });
 
-  it("logs missed when a matching blocker the turn started with is written again", () => {
-    const { calls, recall, holds, solved } = setup();
+  it("reports a recall miss when a matching blocker the turn started with is written again", () => {
+    const { calls, recall, holds, recallMisses, solved } = setup();
     const post = solved();
     recall.take("ada", "t1", TYPED);
     recall.accepted("ada", "t1");
     expect(calls.hold("ada", "t1", [BLOCKER], [BLOCKER])).toEqual({ blockers: [BLOCKER], notice: "" });
     calls.turnEnded("t1", true);
-    expect(holds.map((hold) => [hold.kind, hold.postIds])).toEqual([["recall", [post.id]], ["missed", [post.id]]]);
+    expect(holds).toEqual([]);
+    expect(recallMisses).toEqual([{ botId: "ada", threadId: "t1", postIds: [post.id] }]);
   });
 
   it("shows each fix once per provider session, and keeps only the current session's marks", () => {

@@ -1,17 +1,19 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type FocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { AlertTriangle, Bot, Check, ChevronDown, ScrollText, TerminalSquare, Users, X } from "lucide-react";
+import { AlertTriangle, Bot, Check, ChevronDown, MessageSquare, MoreHorizontal, ScrollText, TerminalSquare, Trash2, Users, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
 import { useI18n, type Translate } from "@/lib/i18n";
-import { chipEffortLabel, chipEffortShortLabel, modelChipText, modelFamilyAccent } from "@/lib/model-chip";
+import { useActiveJoinedRoom } from "@/lib/joined-rooms";
+import { chipEffortLabel, chipEffortShortLabel, modelChipText } from "@/lib/model-chip";
 import { NOTE_STATUS_KEY, noteText } from "@/lib/pane-note";
 import { lateReportText } from "@/lib/late-report";
 import { isPhone, PHONE_QUERY, PHONE_SHEET_MAX } from "@/lib/phone-swipe";
+import { groupRoster, keepOrder, rowKey, type RosterHead } from "@/lib/room-roster";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useIsPhone, useSheetSwipe } from "@/lib/use-phone-swipe";
 import { usePresence } from "@/lib/use-presence";
-import { shownModelSelection, type Bot as DirectoryBot, type Message } from "@/state/store";
+import { shownModelSelection, useStore, type Bot as DirectoryBot, type Group, type Message } from "@/state/store";
 import type { PaneNote } from "../../shared/pane-note";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import { sameModelSelection } from "../../shared/model-selection";
@@ -26,7 +28,13 @@ import { ErrorDetails } from "./ErrorDetails";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { Fold } from "./Fold";
 import { RoomPicture } from "./RoomPicture";
-import { MENU_CLASS } from "./MessageMenu";
+import { groupMemberWorkers, MemberWorkerRows, type MemberWorkersData } from "./MemberWorkers";
+import { ContextActionMenu, holdToOpen, isTouchPrimary, MENU_CLASS, type ContextActionItem } from "./MessageMenu";
+import { runAskedRemove, type AskedRemove } from "./RemoveBotConfirm";
+import { HostAddBot, useBotsDraft } from "./RoomDetailsBots";
+import { HostInviteCode, JoinedInviteCode, useHostPeopleManage, useJoinedPeopleManage, type RoomProblemMessage } from "./RoomDetailsPeople";
+import { RoomOwnName } from "./RoomOwnName";
+import { JoinedAddBot } from "./RoomTeamBots";
 import { trackScreen } from "@/lib/usage-stats";
 import { shortcutLabel } from "@/lib/shortcuts";
 
@@ -80,7 +88,7 @@ function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   );
 }
 
-function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; label?: string; tag?: boolean }) {
+export function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; label?: string; tag?: boolean }) {
   const { t } = useI18n();
   const status = WORKER_STATUS[state];
   return (
@@ -331,8 +339,11 @@ function WorkerList({ title, runs, livePanes, onClose, onOpenTerminalPane, onOpe
 /** The face the chat's header shows: its bot, or the group's picture with the header's retry. */
 type WorkerFace = { bot: BotAvatarProps["bot"] } | { picture: string; retry?: unknown };
 
-/** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs. */
-export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; helpers?: readonly GroupJob[]; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined; rosterIdentity?: PeopleRosterIdentity };
+export type PeopleTarget = { kind: "host"; groupId: string } | { kind: "joined"; roomId: string };
+export type MentionPeer = { id: string; name: string };
+
+/** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs and People roster. */
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; helpers?: readonly GroupJob[]; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined; rosterIdentity?: PeopleRosterIdentity; peopleTarget?: PeopleTarget; onMention?: (peer: MentionPeer) => void };
 
 export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
 
@@ -359,7 +370,7 @@ const emitSources = () => { for (const listener of sourceListeners) listener(); 
 /** The pane renders in App, away from the chat that owns the runs and terminal callbacks, so the chat shares them by thread. */
 export function useShareWorkers(threadId: string, source: WorkerSource | undefined) {
   const on = source !== undefined;
-  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster, rosterIdentity } = source ?? {};
+  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster, rosterIdentity, peopleTarget, onMention } = source ?? {};
   const hasRoster = Boolean(readRoster);
   const latestRoster = useRef({ threadId, readRoster, rosterIdentity });
   const [rosterVersion, setRosterVersion] = useState(() => Symbol());
@@ -373,7 +384,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
     const readSharedRoster = () => {
       if (latestRoster.current.threadId === threadId) return latestRoster.current.readRoster?.();
     };
-    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster: hasRoster ? readSharedRoster : undefined, rosterVersion };
+    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster: hasRoster ? readSharedRoster : undefined, rosterVersion, peopleTarget, onMention };
     sources.set(threadId, shared);
     emitSources();
     return () => {
@@ -381,7 +392,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
       sources.delete(threadId);
       emitSources();
     };
-  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, hasRoster, rosterVersion]);
+  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, hasRoster, rosterVersion, peopleTarget, onMention]);
 }
 
 export function useSharedWorkers(threadId: string | undefined): SharedWorkerSource | undefined {
@@ -432,19 +443,29 @@ export function WorkerPage({ source, maximized, kept, onClose }: { source: Worke
 }
 
 export interface PeopleRosterAvatar { name: string; color?: string | null; mascotStyle?: string | null; avatarUrl?: string | null; avatarCrop?: BotAvatarCrop | null; portrait?: string }
-export interface PeopleRosterPerson { id: string; name: string; role?: string; here: boolean }
+/** `photo` is the picture to show for them: their Settings photo, never anyone's path. */
+export interface PeopleRosterPerson { id: string; name: string; kind: "you" | "host" | "person" | "removed"; role?: string; here: boolean; works?: boolean; photo?: string; bots: PeopleRosterBot[] }
 export interface PeopleRosterBot {
-  id: string; name: string; avatar: PeopleRosterAvatar;
-  modelText?: string | null; modelAccent?: string;
+  id: string; name: string; owner: string; avatar: PeopleRosterAvatar;
+  modelText?: string | null; modelDriverKind?: string;
   status: "working" | "waiting" | "queued" | "idle"; unreachablePc?: string; isLead: boolean;
 }
-export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleRosterPerson[]; bots: PeopleRosterBot[] }
+export interface PeopleRoster { name: string; face?: WorkerFace; people: PeopleRosterPerson[]; bots: PeopleRosterBot[]; strays?: PeopleRosterBot[]; removed?: PeopleRosterPerson[] }
 
 type RosterBot = Pick<DirectoryBot, "id" | "name" | "color" | "mascotStyle" | "avatarUrl" | "avatarCrop" | "modelSelection" | "pendingModelSelection" | "hidden">;
-type RosterRoom = Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live" | "needs" | "queued">;
+/** `photo` is the version of their Settings photo the host named. */
+type RosterPerson = { id: string; name: string; works?: boolean; photo?: string };
+/** Where the room's photos load (`base`), the host's photo version, and this PC's own Settings photo. */
+type RosterPhotos = { base?: string; host?: string; mine?: string };
+type RosterRoom = Omit<Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "working" | "online" | "live" | "needs" | "queued">, "people" | "me"> & {
+  people: readonly RosterPerson[];
+  me: { id: string; name?: string; host?: boolean };
+  hostSeats?: readonly string[];
+  removed?: ReadonlyArray<{ id: string; name: string }>;
+};
 
 type RosterInputs = {
-  name: string; face?: WorkerFace; leadId?: string;
+  name: string; face?: WorkerFace; leadId?: string; photos?: RosterPhotos;
   directory: ReadonlyArray<RosterBot>;
   instances: ReadonlyArray<{ instanceId: string; displayName: string; driverKind?: string; models: { options: ReadonlyArray<{ id: string; label: string; custom?: boolean }> } }>;
   t: Translate;
@@ -453,7 +474,8 @@ type RosterInputs = {
 export type PeopleRosterIdentity = RosterInputs & {
   activeIds?: readonly string[]; waitingIds?: readonly string[]; queuedIds?: readonly string[];
   members?: RosterRoom["bots"]; teamBots?: RosterRoom["bots"]; people?: RosterRoom["people"];
-  host?: string; meId?: string; meHost?: boolean; live?: boolean; online?: RosterRoom["online"]; localBots?: readonly { id: string }[];
+  host?: string; hostSeats?: readonly string[]; removed?: RosterRoom["removed"];
+  meId?: string; meName?: string; meHost?: boolean; live?: boolean; online?: RosterRoom["online"]; localBots?: readonly { id: string }[];
 };
 
 function sameRows<T>(a: readonly T[] | undefined, b: readonly T[] | undefined, same: (a: T, b: T) => boolean): boolean {
@@ -474,6 +496,7 @@ function sameOnline(a: RosterRoom["online"], b: RosterRoom["online"]): boolean {
   return true;
 }
 
+const sameModel = (a: JobBot, b: JobBot) => a.model?.kind === b.model?.kind && a.model?.label === b.model?.label;
 const sameMember = (a: JobBot, b: JobBot) => a === b || (a.id === b.id && a.name === b.name && a.owner === b.owner && a.color === b.color && a.mascotStyle === b.mascotStyle && a.portrait === b.portrait && Boolean(a.hidden) === Boolean(b.hidden));
 
 function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): boolean {
@@ -486,11 +509,14 @@ function sameDirectoryBot(a: RosterBot | undefined, b: RosterBot | undefined): b
 
 function sameRosterIdentity(a: PeopleRosterIdentity | undefined, b: PeopleRosterIdentity | undefined): boolean {
   if (a === b) return true;
-  if (!a || !b || a.name !== b.name || a.face !== b.face || a.leadId !== b.leadId || a.host !== b.host || a.meId !== b.meId || a.meHost !== b.meHost || a.t !== b.t) return false;
+  if (!a || !b || a.name !== b.name || a.face !== b.face || a.leadId !== b.leadId || a.host !== b.host || a.meId !== b.meId || a.meName !== b.meName || a.meHost !== b.meHost || a.t !== b.t) return false;
   if (!sameOnline(a.activeIds, b.activeIds) || !sameOnline(a.waitingIds, b.waitingIds) || !sameOnline(a.queuedIds, b.queuedIds)) return false;
-  if (a.live !== b.live || !sameOnline(a.online, b.online) || !sameRows(a.localBots, b.localBots, (left, right) => left.id === right.id)) return false;
+  if (a.live !== b.live || !sameOnline(a.online, b.online) || !sameOnline(a.hostSeats, b.hostSeats) || !sameRows(a.localBots, b.localBots, (left, right) => left.id === right.id)) return false;
   if (!sameRows(a.members, b.members, sameMember) || !sameRows(a.teamBots, b.teamBots, sameMember)) return false;
-  if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name)) return false;
+  if (!sameRows(a.members, b.members, sameModel) || !sameRows(a.teamBots, b.teamBots, sameModel)) return false;
+  if (a.photos?.base !== b.photos?.base || a.photos?.host !== b.photos?.host || a.photos?.mine !== b.photos?.mine) return false;
+  if (!sameRows(a.people, b.people, (left, right) => left.id === right.id && left.name === right.name && Boolean(left.works) === Boolean(right.works) && left.photo === right.photo)) return false;
+  if (!sameRows(a.removed, b.removed, (left, right) => left.id === right.id && left.name === right.name)) return false;
   if (a.directory === b.directory && a.instances === b.instances) return true;
   const sameBot = ({ id }: JobBot) => {
     const previous = a.directory.find(bot => bot.id === id);
@@ -506,16 +532,33 @@ function sameRosterIdentity(a: PeopleRosterIdentity | undefined, b: PeopleRoster
   return (a.members?.every(sameBot) ?? true) && (a.teamBots?.every(sameBot) ?? true);
 }
 
+const leadFirst = (a: PeopleRosterBot, b: PeopleRosterBot) => Number(b.isLead) - Number(a.isLead);
+
 export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): PeopleRoster {
   const { room, directory, instances, t } = input;
   const online = new Set(room.online ?? []);
   const working = new Set(room.working.map((bot) => bot.id));
-  const people: PeopleRosterPerson[] = [
-    { id: room.me.id, name: t("chrome.you"), role: undefined, here: true },
-    ...(room.me.host ? [] : [{ id: "host", name: room.host, role: t("teamRoom.host"), here: room.live === true }]),
-    ...room.people.filter((person) => person.id !== room.me.id).map((person) => ({ id: person.id, name: person.name, role: undefined, here: online.has(person.id) })),
-  ];
-  const bots = room.bots.map<PeopleRosterBot>((bot) => {
+  const hostSeatIds = new Set(["host", ...(room.hostSeats ?? [])]);
+  const heads: Array<RosterHead & { role?: string; here: boolean; works?: boolean; photo?: string }> = [];
+  const { base, host: hostPhoto, mine } = input.photos ?? {};
+  const photo = (id: string, version?: string) => (base && version ? `${base}/${id}?v=${version}` : undefined);
+  if (room.me.host) {
+    const seats = [room.me.id, ...(room.hostSeats ?? [])].filter((id) => id && id !== "host");
+    heads.push({ id: "host", name: room.host.trim() || t("chrome.you"), kind: "you", seats, here: true, photo: mine });
+  } else {
+    const self = room.people.find((person) => person.id === room.me.id);
+    const selfName = self?.name.trim() || room.me.name?.trim() || t("chrome.you");
+    heads.push({ id: room.me.id, name: selfName, kind: "you", here: true, photo: mine });
+    heads.push({ id: "host", name: room.host || t("teamRoom.host"), kind: "host", role: t("teamRoom.host"), seats: room.hostSeats, here: room.live === true, photo: photo("host", hostPhoto) });
+  }
+  for (const person of room.people) {
+    if (person.id === room.me.id || hostSeatIds.has(person.id)) continue;
+    heads.push({ id: person.id, name: person.name, kind: "person", here: online.has(person.id), works: person.works, photo: photo(person.id, person.photo) });
+  }
+  for (const person of room.removed ?? []) {
+    heads.push({ id: person.id, name: person.name, kind: "removed", here: false });
+  }
+  const mappedBots = room.bots.map<PeopleRosterBot>((bot) => {
     const known = directory.find((candidate) => candidate.id === bot.id);
     const face = known ?? bot;
     // Same text BotModelLine shows, resolved here: the tab must not subscribe to the store.
@@ -523,22 +566,468 @@ export function buildPeopleRoster(input: RosterInputs & { room: RosterRoom }): P
     const engine = shown ? instances.find((instance) => instance.instanceId === shown.instanceId) : undefined;
     const label = shown && engine ? modelChipText({ instance: engine, model: shown.model, effort: shown.effort }, t) : null;
     return {
-      id: bot.id, name: bot.name,
+      id: bot.id, name: bot.name, owner: bot.owner ?? "host",
       avatar: { name: face.name, color: face.color ?? null, mascotStyle: face.mascotStyle ?? null, avatarUrl: known?.avatarUrl ?? null, avatarCrop: known?.avatarCrop ?? null, ...(!known && bot.portrait ? { portrait: bot.portrait } : {}) },
-      modelText: label && compactSidebarModelLabel(label),
-      modelAccent: label && engine ? modelFamilyAccent(engine.driverKind) : undefined,
+      modelText: label ? compactSidebarModelLabel(label) : bot.model?.label ?? label,
+      // another PC's bot: the engine and name its own PC sent
+      modelDriverKind: label ? engine?.driverKind : bot.model?.kind,
       unreachablePc: roomBotReachable(bot, room) ? undefined : roomBotPc(bot, room) ?? "",
       status: room.needs?.has(bot.id) ? "waiting" : working.has(bot.id) ? "working" : room.queued?.includes(bot.id) ? "queued" : "idle",
       isLead: bot.id === input.leadId,
     };
-  }).sort((a, b) => Number(b.isLead) - Number(a.isLead));
-  return { name: input.name, face: input.face, people, bots };
+  });
+  const grouped = groupRoster(heads, mappedBots);
+  const people: PeopleRosterPerson[] = [];
+  const removed: PeopleRosterPerson[] = [];
+  for (const row of grouped.rows) {
+    row.bots.sort(leadFirst);
+    const item: PeopleRosterPerson = { id: row.id, name: row.name, kind: row.kind, role: row.role, here: row.here, works: row.works, ...(row.photo ? { photo: row.photo } : {}), bots: row.bots };
+    if (row.kind === "removed") removed.push(item);
+    else people.push(item);
+  }
+  const strays = [...grouped.strays].sort(leadFirst);
+  const bots = [...mappedBots].sort(leadFirst);
+  return { name: input.name, face: input.face, people, bots, strays, removed };
 }
 
-/** The side pane's People tab uses the roster its chat hands over. */
-export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { roster: PeopleRoster; maximized: boolean }) {
+const ROW_CONTROL = 'button, input, textarea, [role="switch"]';
+const HOVER_MORE_CLASS = "w-0 overflow-hidden opacity-0 group-hover/row:ml-1 group-hover/row:w-7 group-hover/row:opacity-100 group-focus-within/row:ml-1 group-focus-within/row:w-7 group-focus-within/row:opacity-100 focus-visible:ml-1 focus-visible:w-7 focus-visible:opacity-100";
+
+function useHeldOrder<R extends RosterHead>(rows: readonly R[]) {
+  const held = useRef<string[] | null>(null);
+  const inside = useRef({ hover: false, focus: false });
+  const latest = useRef<string[]>([]);
+  latest.current = rows.map(rowKey);
+  const [, setPin] = useState(0);
+  const freeze = (kind: "hover" | "focus") => {
+    inside.current[kind] = true;
+    held.current ??= latest.current;
+  };
+  const release = (kind: "hover" | "focus", still: boolean) => {
+    inside.current[kind] = still;
+    if (inside.current.hover || inside.current.focus || !held.current) return;
+    held.current = null;
+    setPin((n) => n + 1);
+  };
+  return {
+    rows: held.current ? keepOrder(rows, held.current) : rows,
+    hold: {
+      onPointerEnter: () => freeze("hover"),
+      onPointerLeave: () => release("hover", false),
+      onFocusCapture: () => freeze("focus"),
+      onBlurCapture: (event: FocusEvent<HTMLElement>) => release("focus", event.currentTarget.contains(event.relatedTarget as Node | null)),
+    },
+  };
+}
+
+interface PeopleActions {
+  editableSelf?: boolean;
+  selfName?: string;
+  selfFallback?: string;
+  canRemovePerson?: (person: PeopleRosterPerson) => (() => void) | undefined;
+  canRemoveBot?: (bot: PeopleRosterBot) => AskedRemove | undefined;
+  canWork?: (person: PeopleRosterPerson) => { on: boolean; onToggle: () => void } | undefined;
+  onLetBackIn?: (person: PeopleRosterPerson) => void;
+  footer?: ReactNode;
+  problem?: RoomProblemMessage | null;
+  codeChanged?: boolean;
+  dialogs?: ReactNode;
+}
+
+function PeopleListBody({ roster, workers, focusWorker, onMention, onClose, actions }: { roster: PeopleRoster; workers?: MemberWorkersData; focusWorker?: { workerId?: string; seq: number }; onMention?: (peer: MentionPeer) => void; onClose?: () => void; actions?: PeopleActions }) {
   const { t } = useI18n();
-  const entry = cn(ENTRY_CLASS, "px-3");
+  const phone = useIsPhone();
+  const [menu, setMenu] = useState<{ key: string; x: number; y: number; opener: HTMLElement; anchor: string; align?: "left" | "right"; label: string; items: readonly ContextActionItem[] } | null>(null);
+  const menuPresence = usePresence(menu);
+  const { rows: orderedPeople, hold } = useHeldOrder(roster.people);
+  const { byBot: workersByBot, strays: strayWorkers } = useMemo(() => groupMemberWorkers(roster, workers), [roster, workers]);
+  const listRef = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (!focusWorker || !listRef.current) return;
+    const rows = [...listRef.current.querySelectorAll<HTMLElement>("[data-member-worker]")];
+    const target = focusWorker.workerId ? rows.find((row) => row.dataset.memberWorker === focusWorker.workerId) : rows[0];
+    target?.scrollIntoView?.({ block: "nearest" });
+  }, [focusWorker]);
+
+  const botNameCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const bot of roster.bots) counts.set(bot.name, (counts.get(bot.name) ?? 0) + 1);
+    return counts;
+  }, [roster.bots]);
+
+  const openActionMenu = (
+    key: string,
+    label: string,
+    items: readonly ContextActionItem[],
+    x: number,
+    y: number,
+    opener: HTMLElement,
+    anchor: string,
+    align: "left" | "right" = "left",
+  ) => {
+    if (!items.length) return;
+    setMenu({ key, x, y, opener, anchor, align, label, items });
+  };
+
+  const botItems = (bot: PeopleRosterBot, removeBot?: AskedRemove): ContextActionItem[] => {
+    const items: ContextActionItem[] = [];
+    if (onMention) {
+      items.push({
+        id: "message",
+        label: t("show.message"),
+        icon: <MessageSquare size={15} className="shrink-0 text-ink-secondary" />,
+        onSelect: () => {
+          onMention({ id: bot.id, name: bot.name });
+          onClose?.();
+        },
+      });
+    }
+    if (removeBot) {
+      items.push({
+        id: "remove",
+        label: t("teamRoom.remove"),
+        icon: <Trash2 size={15} className="shrink-0" />,
+        danger: true,
+        onSelect: () => runAskedRemove(removeBot),
+      });
+    }
+    return items;
+  };
+
+  const personItems = (person: PeopleRosterPerson, workSwitch?: { on: boolean; onToggle: () => void }, removePerson?: () => void): ContextActionItem[] => {
+    if (person.kind === "you") return [];
+    const items: ContextActionItem[] = [];
+    if (onMention) {
+      items.push({
+        id: "message",
+        label: t("show.message"),
+        icon: <MessageSquare size={15} className="shrink-0 text-ink-secondary" />,
+        onSelect: () => {
+          onMention({ id: person.id, name: person.name });
+          onClose?.();
+        },
+      });
+    }
+    if (workSwitch) {
+      items.push({
+        id: "can-work",
+        label: t("teamRoom.canWork"),
+        icon: <Bot size={15} className="shrink-0 text-ink-secondary" />,
+        checked: workSwitch.on,
+        onSelect: workSwitch.onToggle,
+      });
+    }
+    if (removePerson) {
+      items.push({
+        id: "remove",
+        label: t("teamRoom.remove"),
+        icon: <Trash2 size={15} className="shrink-0" />,
+        danger: true,
+        onSelect: removePerson,
+      });
+    }
+    return items;
+  };
+
+  const memberContextProps = (openMenu: ((x: number, y: number, opener: HTMLElement) => void) | null) => {
+    if (!openMenu) return {};
+    const holdProps = holdToOpen(openMenu);
+    return {
+      ...holdProps,
+      onTouchStart: (e: React.TouchEvent<HTMLElement>) => {
+        if (e.target instanceof Element && e.target.closest(ROW_CONTROL)) return;
+        holdProps.onTouchStart?.(e);
+      },
+      onContextMenu: (e: ReactMouseEvent<HTMLElement>) => {
+        if (isTouchPrimary() || !(e.target instanceof Element) || e.target.closest(ROW_CONTROL)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openMenu(e.clientX, e.clientY, e.currentTarget);
+      },
+      onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => {
+        if (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10")) return;
+        if (e.target instanceof Element && e.target.closest(ROW_CONTROL)) return;
+        e.preventDefault();
+        const rect = e.currentTarget.getBoundingClientRect();
+        openMenu(rect.left + rect.width / 2, rect.top + rect.height / 2, e.currentTarget);
+      },
+    };
+  };
+
+  const renderBot = (bot: PeopleRosterBot) => {
+    const removeBot = actions?.canRemoveBot?.(bot);
+    const items = botItems(bot, removeBot);
+    const botKey = `bot:${bot.id}`;
+    const sameName = (botNameCounts.get(bot.name) ?? 0) > 1;
+    const menuLabel = t("show.moreActionsNamed", { name: sameName && bot.modelText ? `${bot.name} (${bot.modelText})` : bot.name });
+    const menuOpen = menu?.key === botKey;
+    return (
+      <Fragment key={botKey}>
+        <li
+          data-member="bot"
+          data-room-bot={bot.id}
+          {...memberContextProps(items.length ? (x, y, opener) => openActionMenu(botKey, menuLabel, items, x, y, opener, "[data-member]") : null)}
+        >
+          <div className={cn("group/row flex min-h-[36px] items-center gap-2 py-1 pl-9 pr-3 text-[13px] hover:bg-raised/50", menuOpen && "bg-raised/50")}>
+            <span className="pointer-events-none flex shrink-0">
+              <RoomBotAvatar bot={bot.avatar} state="happy" size={22} />
+            </span>
+            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span className="truncate font-medium text-ink">{bot.name}</span>
+              {bot.isLead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
+              {/* Only the model: a bot's own title can be a line from its private instructions. */}
+              {bot.modelText && bot.modelDriverKind && (
+                <span data-bot-model-line className="flex min-w-0 shrink items-center gap-1 text-[12px] text-ink-secondary">
+                  <ProviderBrandMark driverKind={bot.modelDriverKind} size={14} className="shrink-0" />
+                  <span className="truncate">{bot.modelText}</span>
+                </span>
+              )}
+            </span>
+            <span className="flex shrink-0 items-center">
+              {bot.unreachablePc !== undefined
+                ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
+                : bot.status === "idle" ? <WorkerStatus state="ended" label={t("show.idle")} />
+                : <WorkerStatus state={JOB_MARK[bot.status]} label={t(JOB_LABEL[bot.status])} />}
+              {items.length > 0 && (
+                <button
+                  type="button"
+                  data-member-more
+                  aria-haspopup="menu"
+                  aria-expanded={menuOpen}
+                  aria-label={menuLabel}
+                  onMouseDown={(event) => { if (menuOpen) event.stopPropagation(); }}
+                  onClick={(event) => {
+                    if (menuOpen) return setMenu(null);
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    openActionMenu(botKey, menuLabel, items, rect.right, rect.bottom + 4, event.currentTarget, "[data-member-more]", "right");
+                  }}
+                  className={cn(
+                    "flex h-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink",
+                    phone || menuOpen ? "ml-1 w-7" : HOVER_MORE_CLASS,
+                    menuOpen && "bg-raised text-ink",
+                  )}
+                >
+                  <MoreHorizontal size={15} />
+                </button>
+              )}
+            </span>
+          </div>
+        </li>
+        <MemberWorkerRows items={workersByBot.get(bot.id)} livePanes={workers?.livePanes ?? null} onOpenTerminalPane={workers?.onOpenTerminalPane} onClose={onClose} />
+      </Fragment>
+    );
+  };
+
+  return (
+    <>
+      <div className="show-people-scroll min-h-0 flex-1 overflow-y-auto">
+        <ul ref={listRef} aria-label={t("show.members")} {...hold}>
+          {orderedPeople.map((person, index) => {
+            const divider = index > 0 ? "border-t border-hairline/40" : undefined;
+            const online = person.here ? <WorkerStatus state="done" label={t("team.online")} /> : undefined;
+            const removePerson = actions?.canRemovePerson?.(person);
+            const workSwitch = person.kind !== "you" ? actions?.canWork?.(person) : undefined;
+            const items = personItems(person, workSwitch, removePerson);
+            const personKey = `person:${person.id}`;
+            const menuLabel = t("show.moreActionsNamed", { name: person.name });
+            const menuOpen = menu?.key === personKey;
+            return (
+              <Fragment key={personKey}>
+                {person.kind === "you" && actions?.editableSelf ? (
+                  <RoomOwnName compact name={actions.selfName ?? person.name} fallback={actions.selfFallback} right={online} imageUrl={person.photo} />
+                ) : (
+                  <li
+                    data-member="person"
+                    className={divider}
+                    {...memberContextProps(items.length ? (x, y, opener) => openActionMenu(personKey, menuLabel, items, x, y, opener, "[data-member]") : null)}
+                  >
+                    <div className={cn("group/row flex min-h-[36px] items-center gap-2.5 px-3 py-1 text-[13.5px] hover:bg-raised/50", menuOpen && "bg-raised/50")}>
+                      <span className="pointer-events-none flex shrink-0">
+                        <InitialsAvatar initials={profileInitials({ name: person.name })} imageUrl={person.photo} size={24} tone="bg-control" />
+                      </span>
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <span className="min-w-0 truncate font-medium text-ink">{person.name}</span>
+                        {person.role && <span className="shrink-0 text-[12px] text-ink-secondary">{person.role}</span>}
+                      </span>
+                      <span className="flex shrink-0 items-center">
+                        {online}
+                        {items.length > 0 && (
+                          <button
+                            type="button"
+                            data-member-more
+                            aria-haspopup="menu"
+                            aria-expanded={menuOpen}
+                            aria-label={menuLabel}
+                            onMouseDown={(event) => { if (menuOpen) event.stopPropagation(); }}
+                            onClick={(event) => {
+                              if (menuOpen) return setMenu(null);
+                              const rect = event.currentTarget.getBoundingClientRect();
+                              openActionMenu(personKey, menuLabel, items, rect.right, rect.bottom + 4, event.currentTarget, "[data-member-more]", "right");
+                            }}
+                            className={cn(
+                              "flex h-7 shrink-0 items-center justify-center rounded-md text-ink-secondary hover:bg-raised hover:text-ink",
+                              phone || menuOpen ? "ml-1 w-7" : HOVER_MORE_CLASS,
+                              menuOpen && "bg-raised text-ink",
+                            )}
+                          >
+                            <MoreHorizontal size={15} />
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                  </li>
+                )}
+                {person.bots.map(renderBot)}
+              </Fragment>
+            );
+          })}
+          {(roster.removed ?? []).map((person) => (
+            <li key={`removed:${person.id}`} data-room-removed className="border-t border-hairline/40">
+              <div className="flex min-h-[36px] items-center gap-2.5 px-3 py-1 text-[13.5px]">
+                <span className="pointer-events-none flex shrink-0">
+                  <InitialsAvatar initials={profileInitials({ name: person.name })} size={24} tone="bg-control" />
+                </span>
+                <span className="min-w-0 flex-1 truncate text-ink-secondary">{person.name}</span>
+                {actions?.onLetBackIn && (
+                  <button
+                    type="button"
+                    onClick={() => actions.onLetBackIn?.(person)}
+                    aria-label={t("teamRoom.letBackNamed", { name: person.name })}
+                    className="shrink-0 rounded-md px-2 py-1 text-[12px] font-medium text-accent-text hover:bg-raised"
+                  >
+                    {t("teamRoom.letBack")}
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+          {((roster.strays?.length ?? 0) > 0 || strayWorkers.length > 0) && (
+            <>
+              <li className="border-t border-hairline/40 px-3 pb-0.5 pt-2 text-[12px] text-ink-secondary">{t("teamRoom.notInGroup")}</li>
+              {(roster.strays ?? []).map(renderBot)}
+              <MemberWorkerRows items={strayWorkers} stray livePanes={workers?.livePanes ?? null} onOpenTerminalPane={workers?.onOpenTerminalPane} onClose={onClose} />
+            </>
+          )}
+        </ul>
+        {actions?.footer && <div className="border-t border-hairline/40 py-0.5">{actions.footer}</div>}
+        {actions?.codeChanged && <p role="status" className="px-3 pb-2 text-[12.5px] text-ink-secondary">{t("teamRoom.codeChanged")}</p>}
+        {actions?.problem && <p role="alert" className="px-3 pb-2 text-[12.5px] text-danger">{typeof actions.problem === "string" ? t(actions.problem) : actions.problem.said}</p>}
+      </div>
+      {actions?.dialogs}
+      {menuPresence.mounted && menuPresence.value && (
+        <ContextActionMenu
+          x={menuPresence.value.x}
+          y={menuPresence.value.y}
+          opener={menuPresence.value.opener}
+          anchor={menuPresence.value.anchor}
+          align={menuPresence.value.align}
+          label={menuPresence.value.label}
+          items={menuPresence.value.items}
+          closing={menuPresence.closing}
+          onClose={() => setMenu(null)}
+        />
+      )}
+    </>
+  );
+}
+
+function HostPeopleBody({ groupId, roster, workers, focusWorker, onMention, onClose }: { groupId: string; roster: PeopleRoster; workers?: MemberWorkersData; focusWorker?: { workerId?: string; seq: number }; onMention?: (peer: MentionPeer) => void; onClose?: () => void }) {
+  const { state } = useStore();
+  const group = state.groups.find((candidate) => candidate.id === groupId);
+  if (!group) return <PeopleListBody roster={roster} workers={workers} focusWorker={focusWorker} onMention={onMention} onClose={onClose} />;
+  return <HostPeopleManageBody group={group} selfName={state.config?.profile?.name ?? ""} roster={roster} workers={workers} focusWorker={focusWorker} onMention={onMention} onClose={onClose} />;
+}
+
+function HostPeopleManageBody({ group, selfName, roster, workers, focusWorker, onMention, onClose }: { group: Group; selfName: string; roster: PeopleRoster; workers?: MemberWorkersData; focusWorker?: { workerId?: string; seq: number }; onMention?: (peer: MentionPeer) => void; onClose?: () => void }) {
+  const { t } = useI18n();
+  const manage = useHostPeopleManage(group);
+  const draft = useBotsDraft();
+  const localIds = new Set(group.memberIds);
+
+  return (
+    <PeopleListBody
+      roster={roster}
+      workers={workers}
+      focusWorker={focusWorker}
+      onMention={onMention}
+      onClose={onClose}
+      actions={{
+        editableSelf: true,
+        selfName,
+        selfFallback: t("teamRoom.host"),
+        canRemovePerson: (person) =>
+          person.kind === "person" && group.hosted ? () => manage.askRemovePerson({ id: person.id, name: person.name }) : undefined,
+        canRemoveBot: (bot) => {
+          const isLocal = localIds.has(bot.id);
+          if (!isLocal && !group.hosted) return undefined;
+          return isLocal ? manage.removeLocalBot(bot) : manage.removeRemoteBot(bot);
+        },
+        canWork: (person) => {
+          if (!group.hosted || person.kind !== "person") return undefined;
+          const live = manage.people.find((candidate) => candidate.id === person.id);
+          const on = Boolean(live ? live.works : person.works);
+          return { on, onToggle: () => void manage.toggleWorks({ id: person.id, works: on }) };
+        },
+        onLetBackIn: group.hosted ? (person) => void manage.letBack(person.id) : undefined,
+        footer: (
+          <>
+            <HostAddBot group={group} draft={draft} />
+            <HostInviteCode group={group} autoFetch={false} compact />
+          </>
+        ),
+        problem: manage.problem,
+        codeChanged: manage.codeChanged,
+        dialogs: manage.dialogs,
+      }}
+    />
+  );
+}
+
+function JoinedPeopleBody({ roomId, roster, workers, focusWorker, onMention, onClose }: { roomId: string; roster: PeopleRoster; workers?: MemberWorkersData; focusWorker?: { workerId?: string; seq: number }; onMention?: (peer: MentionPeer) => void; onClose?: () => void }) {
+  const room = useActiveJoinedRoom(roomId);
+  if (!room) return <PeopleListBody roster={roster} workers={workers} focusWorker={focusWorker} onMention={onMention} onClose={onClose} />;
+  return <JoinedPeopleManageBody room={room} roster={roster} workers={workers} focusWorker={focusWorker} onMention={onMention} onClose={onClose} />;
+}
+
+function JoinedPeopleManageBody({ room, roster, workers, focusWorker, onMention, onClose }: { room: NonNullable<ReturnType<typeof useActiveJoinedRoom>>; roster: PeopleRoster; workers?: MemberWorkersData; focusWorker?: { workerId?: string; seq: number }; onMention?: (peer: MentionPeer) => void; onClose?: () => void }) {
+  const manage = useJoinedPeopleManage(room);
+  const draft = useBotsDraft();
+  const canEdit = room.status === "joined";
+  const hasFooter = canEdit && (Boolean(room.state?.teamBots) || manage.owner);
+
+  return (
+    <PeopleListBody
+      roster={roster}
+      workers={workers}
+      focusWorker={focusWorker}
+      onMention={onMention}
+      onClose={onClose}
+      actions={{
+        editableSelf: canEdit,
+        canRemovePerson: (person) =>
+          person.kind === "person" && manage.askRemovePerson ? () => manage.askRemovePerson?.({ id: person.id, name: person.name }) : undefined,
+        canRemoveBot: (bot) => manage.removableBot(bot),
+        canWork: (person) =>
+          manage.mine && (person.kind === "host" || person.kind === "person")
+            ? { on: manage.works.has(person.id), onToggle: () => void manage.toggleWorks(person.id) }
+            : undefined,
+        footer: hasFooter ? (
+          <>
+            <JoinedAddBot room={room} draft={draft} />
+            <JoinedInviteCode room={room} compact />
+          </>
+        ) : undefined,
+        problem: manage.problem,
+        codeChanged: manage.codeChanged,
+        dialogs: manage.dialogs,
+      }}
+    />
+  );
+}
+
+/** The side pane's Members tab uses the roster and active workers its chat hands over. */
+export const PeoplePage = memo(function PeoplePage({ roster, workers, focusWorker, target, onMention, onClose, maximized }: { roster: PeopleRoster; workers?: MemberWorkersData; focusWorker?: { workerId?: string; seq: number }; target?: PeopleTarget; onMention?: (peer: MentionPeer) => void; onClose?: () => void; maximized: boolean }) {
+  const { t } = useI18n();
   return (
     <div data-people-list className="verify-watch-frame show-workers" data-maximized={maximized || undefined}>
       <div className="verify-watch-bar show-frame-bar">
@@ -548,50 +1037,19 @@ export const PeoplePage = memo(function PeoplePage({ roster, maximized }: { rost
           <p>{t("show.peopleHere", { count: roster.people.length + roster.bots.length })}</p>
         </div>
       </div>
-      <ul className="min-h-0 overflow-y-auto">
-        {roster.people.map((person) => (
-          <li key={`person:${person.id}`} data-member="person">
-            <div className={entry}>
-              <InitialsAvatar initials={profileInitials({ name: person.name })} size={28} tone="bg-control" />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-medium text-ink">{person.name}</span>
-                {person.role && <span className="truncate text-[12.5px] text-ink-secondary">{person.role}</span>}
-              </span>
-              {person.here && <WorkerStatus state="done" label={t("team.online")} />}
-            </div>
-          </li>
-        ))}
-        {roster.bots.map((bot) => (
-          <li key={`bot:${bot.id}`} data-member="bot">
-            <div className={entry}>
-              <RoomBotAvatar bot={bot.avatar} state="happy" size={28} />
-              <span className="flex min-w-0 flex-1 flex-col">
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate font-medium text-ink">{bot.name}</span>
-                  {bot.isLead && <span className={DEMO_CHIP}>{t("room.lead")}</span>}
-                </span>
-                {/* Only the model: a bot's own title can be a line from its private instructions. */}
-                {bot.modelText && (
-                  <span data-bot-model-line className="flex min-w-0 items-center gap-1.5 text-[13px] text-ink-secondary">
-                    <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full" style={{ backgroundColor: bot.modelAccent }} />
-                    <span className="min-w-0 flex-1 truncate">{bot.modelText}</span>
-                  </span>
-                )}
-              </span>
-              {bot.unreachablePc !== undefined
-                ? <WorkerStatus state={JOB_MARK.unreachable} label={t(JOB_LABEL.unreachable, { name: bot.unreachablePc })} />
-                : bot.status === "idle" ? <WorkerStatus state="ended" label={t("show.idle")} />
-                : <WorkerStatus state={JOB_MARK[bot.status]} label={t(JOB_LABEL[bot.status])} />}
-            </div>
-          </li>
-        ))}
-      </ul>
+      {target?.kind === "host" ? (
+        <HostPeopleBody groupId={target.groupId} roster={roster} workers={workers} focusWorker={focusWorker} onMention={onMention} onClose={onClose} />
+      ) : target?.kind === "joined" ? (
+        <JoinedPeopleBody roomId={target.roomId} roster={roster} workers={workers} focusWorker={focusWorker} onMention={onMention} onClose={onClose} />
+      ) : (
+        <PeopleListBody roster={roster} workers={workers} focusWorker={focusWorker} onMention={onMention} onClose={onClose} />
+      )}
     </div>
   );
 });
 
-const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", cancelled: "ended", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
-const JOB_LABEL = { queued: "workers.queued", working: "workers.working", waiting: "workers.needsSomeone", done: "workers.done", failed: "workers.failed", cancelled: "workers.cancelled", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;
+export const JOB_MARK = { queued: "ended", working: "working", waiting: "waiting", done: "done", failed: "failed", cancelled: "ended", unreachable: "failed" } as const satisfies Record<GroupJobState, WorkerShownState>;
+export const JOB_LABEL = { queued: "workers.queued", working: "workers.working", waiting: "workers.needsSomeone", done: "workers.done", failed: "workers.failed", cancelled: "workers.cancelled", unreachable: "groupJobs.cantReach" } as const satisfies Record<GroupJobState, string>;
 
 /** Registered shared helper receipts for a group, never read from chat history. */
 function HelperJobEntries({ jobs }: { jobs: readonly GroupJob[] }) {

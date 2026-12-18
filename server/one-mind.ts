@@ -282,7 +282,7 @@ export function writeRoomEcho(
 ): Message | null {
   const rows = store.messagesFor(roomThreadId);
   const own = (message: Message) => message.role === "bot" && message.from?.botId === bot.id;
-  const answers = rows.slice(since).filter((message) => own(message) && said(message) && !message.queued && !message.quick && !message.comm);
+  const answers = rows.slice(since).filter((message) => own(message) && said(message) && !message.queued && !message.quick && !message.comm && !message.askEnd);
   const answer = answers.map((message) => message.text!.trim()).join("\n\n");
   if (!answer) return null;
   const before = rows.slice(0, since);

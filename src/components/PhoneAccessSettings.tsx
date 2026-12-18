@@ -7,11 +7,13 @@ import { googleSignInError } from "@/lib/google-signin-error";
 import { revealOnOpen } from "@/lib/reveal-on-open";
 import { cn } from "@/lib/cn";
 import { needsGoogleSignIn, phoneAccessSignInAccount, type GoogleAccountStatus } from "@/lib/phone-access-sign-in";
+import { serverWords } from "@/lib/server-error-text";
 import { api } from "@/state/store";
 import { AddDevice, ReachCard } from "./AddDevice";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DevicePicture } from "./DevicePicture";
 import { DeviceRow, DevicesSection, PendingRow, ROW_ICON, YourDevices } from "./DeviceRows";
+import { ErrorDetails } from "./ErrorDetails";
 import { Fold } from "./Fold";
 import { RoomCode } from "./RoomCode";
 import { ROW_BUTTON } from "./SettingsPrimitives";
@@ -209,7 +211,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const [invite, setInvite] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ text: string; detail?: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const [lookup, setLookup] = useState<{ host: string; code: string | null } | null>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
@@ -317,7 +319,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   // Unknown until the first answer: the row paints at once, a placeholder where the switch goes, never a false Off.
   const known = status !== null || refused !== null;
 
-  const run = async <T,>(work: () => Promise<T>, failure: (cause: unknown) => string) => {
+  const run = async <T,>(work: () => Promise<T>, failure: (cause: unknown) => { text: string; detail?: string }) => {
     if (busy) return;
     setBusy(true);
     setError(null);
@@ -344,12 +346,13 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
         trackSetting("phoneAccess", on ? "off" : "on", on ? "on" : "off");
         return next;
       },
-      () => t("settings.phoneAccess.saveError"),
+      () => ({ text: t("settings.phoneAccess.saveError") }),
     );
   const setupError = (cause: unknown) => {
-    const message = cause instanceof Error ? cause.message : String(cause);
+    // The service's own words: the refusal names are decided from them, and Details shows them.
+    const message = serverWords(cause);
     const known = REFUSED.get(message);
-    return known ? t(known) : t("settings.phoneAccess.setup.error", { message });
+    return known ? { text: t(known) } : { text: t("settings.phoneAccess.setup.error"), detail: message || undefined };
   };
   const join = () =>
     run(
@@ -372,7 +375,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       async () => switched(await request("/api/phone-relay/google-enroll", { method: "POST" })),
       (cause) => {
         onNoRelay();
-        return t(cause instanceof Error && cause.message === "relay-full" ? "settings.devices.reachFull" : unavailableKey);
+        return { text: t(serverWords(cause) === "relay-full" ? "settings.devices.reachFull" : unavailableKey) };
       },
     );
   const remove = (phone: Phone) =>
@@ -383,7 +386,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
         setPhones((list) => list && list.filter((candidate) => candidate.id !== phone.id));
         trackFeature("phone.unpair");
       },
-      () => t("settings.phoneAccess.removeError"),
+      () => ({ text: t("settings.phoneAccess.removeError") }),
     );
   // A second press reopens the browser: the desktop app drops the attempt before it.
   const signIn = async () => {
@@ -400,7 +403,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
       return attempt === signInAttempt.current;
     }
     const failure = googleSignInError(result.error);
-    if (failure) setError(t(failure));
+    if (failure) setError({ text: t(failure) });
     return false;
   };
   const configured = status?.configured === true;
@@ -556,9 +559,10 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const notes = <>
     {mobile && enabled && !connected ? <p data-phone-access-state={state} className={note}>{stateText}</p> : null}
     {enabled && !status?.problem && status?.lastError ? (
-      <p data-phone-access-error className={note}>
-        {connected ? t("settings.phoneAccess.renewalError", { message: status.lastError }) : status.lastError}
-      </p>
+      <div data-phone-access-error className={note}>
+        <p>{connected ? t("settings.phoneAccess.renewalError") : status.lastError}</p>
+        {connected && <ErrorDetails raw={status.lastError} />}
+      </div>
     ) : null}
     {enabled && status?.problem ? (
       <div role="alert" className="mt-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[12.5px] leading-relaxed text-danger">
@@ -567,7 +571,12 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     ) : null}
     {!mobile && failed ? codeForm(code, setCode, () => void setUp()) : null}
     {!mobile && needsInvite ? codeForm(invite, setInvite, () => void join()) : null}
-    {error && !asking ? <p role="alert" className="mt-2 text-[12.5px] text-danger">{error}</p> : null}
+    {error && !asking ? (
+      <div role="alert" className="mt-2 text-[12.5px] text-danger">
+        <p>{error.text}</p>
+        <ErrorDetails raw={error.detail} />
+      </div>
+    ) : null}
   </>;
   const noted = failed || needsInvite || (enabled && Boolean(status?.problem || status?.lastError)) || (error !== null && !asking);
   const sub = onPc ?? (enabled && !connected ? <span data-phone-access-state={state}>{failed ? t("settings.phoneAccess.state.rejected") : stateText}</span>

@@ -581,10 +581,10 @@ describe("ChatView worker rows", () => {
     ] } as Bot;
     const { host, unmount } = await mountChat(current, vi.fn());
     try {
-      expect(rows(host).map((b) => b.textContent)).toEqual(["ADone", "BFailed"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["ADone", "BDidn't finish"]);
       await act(async () => { rows(host)[0]!.click(); });
       const shown = host.querySelector("[data-orbit-worker]")?.textContent ?? "";
-      expect(shown).toBe("Ran in C:\\repoFailedfirst try brokeFinishedAll green.");
+      expect(shown).toBe("Ran in C:\\repoDidn't finishfirst try brokeFinishedAll green.");
       for (const machine of ["Session", "Label", "branch=", "sha=", "dirty=", done]) expect(shown).not.toContain(machine);
       expect(paneLabel(host)).toBe("Side pane");
     } finally {
@@ -1048,10 +1048,15 @@ describe("ChatView worker rows", () => {
       expect(button.querySelector("[data-worker-badge]")?.textContent).toBe("1");
       expect(button.getAttribute("aria-label")).toBe("1 Starting. Show workers");
       await act(async () => button.dispatchEvent(new MouseEvent("click", { bubbles: true })));
-      const list = await paneList();
-      expect(list).not.toBeNull();
-      expect(list?.querySelectorAll("li")).toHaveLength(1);
-      expect(list?.querySelector("button")).toBeNull();
+      const list = await vi.waitFor(() => {
+        const people = document.querySelector<HTMLElement>('[data-side-panel][data-tab="people"] [data-people-list]');
+        if (!people) throw new Error("no members list in the side pane");
+        return people;
+      });
+      const workers = list.querySelectorAll("[data-member-worker]");
+      expect(workers).toHaveLength(1);
+      expect(workers[0]?.textContent).toContain("REVIEW");
+      expect(workers[0]?.querySelector("button")).toBeNull();
     } finally {
       await act(async () => { root.unmount(); closeShow(); });
       host.remove();
@@ -1718,7 +1723,7 @@ describe("error row Retry", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(StoreProvider, null, createElement(Harness))));
-      expect(host.textContent).toContain("Usage limit reached");
+      expect(host.textContent).toContain("Plan used up for now");
       expect(host.querySelector("[data-engine-details]")).toBeNull();
       expect(host.querySelector("[data-engine-details-body]")?.textContent).toBe("Plan spent");
       expect(host.textContent).toContain("Try again after it resets.");
@@ -1732,9 +1737,9 @@ describe("error row Retry", () => {
   });
 
   it.each([
-    ["a real turn error", "error: the engine stopped", true],
-    ["a chat sync notice", "error: This chat also changed on another PC. Both versions were kept.", false],
-  ])("offers Retry on %s: %s", async (_label, name, retry) => {
+    ["a real turn error", "error: the engine stopped", "the engine stopped", true],
+    ["a chat sync notice", "error: This chat also changed on another PC. Both versions were kept.", "This chat was also changed on another PC. Both versions are kept, so nothing is lost.", false],
+  ])("offers Retry on %s: %s", async (_label, name, shown, retry) => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
     vi.stubGlobal("ResizeObserver", class {
@@ -1758,7 +1763,7 @@ describe("error row Retry", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(StoreProvider, null, createElement(ChatView, { bot }))));
-      expect(host.textContent).toContain(name.slice(6).trim());
+      expect(host.textContent).toContain(shown);
       expect(host.textContent?.includes("Retry")).toBe(retry);
     } finally {
       await act(async () => root.unmount());

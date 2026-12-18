@@ -284,6 +284,13 @@ function expired(run: RoutineRun, now: number): boolean {
     now >= run.startedAt + run.durationMinutes * 60_000;
 }
 
+const WAKE_RETRY_MINUTES = [1, 2, 5, 10, 30] as const;
+const PERMANENT_WAKE_ERRORS = new Set([
+  "cancelled",
+  "The routine's chat no longer exists",
+  "The routine's room is no longer available",
+]);
+
 function isBusyRejection(error: Error): boolean {
   return "code" in error && error.code === "BOT_BUSY";
 }
@@ -331,6 +338,7 @@ export class RoutineManager {
   private runs: RoutineRun[] = [];
   // Provider identities are local to this process. A later wake can reuse the same chat.
   private readonly turnIds = new WeakMap<RoutineRun, string>();
+  private readonly wakeRetries = new Map<string, { failures: number; nextAt: number }>();
   private readonly removedRoutineIds = new Set<string>();
   private routineRequestReceipts: RoutineRequestReceipt[] = [];
   private wakeCardsFlagged = false;
@@ -656,6 +664,7 @@ export class RoutineManager {
     const interruptedTurns = interruptedRuns.map((run) => ({ run, turnId: this.turnIds.get(run) }));
     for (const run of cancelledRuns) {
       this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
       this.options.onRunCancelled?.({ ...run });
       this.emitRun(run);
     }
@@ -683,6 +692,7 @@ export class RoutineManager {
       const threadId = run.status === "queued" ? run.threadId : runThread(run);
       const turnId = this.turnIds.get(run);
       this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
       run.status = "cancelled";
       run.attention = undefined;
       run.finishedAt = this.now();
@@ -733,6 +743,7 @@ export class RoutineManager {
     const threadId = run.status === "queued" ? undefined : runThread(run);
     const turnId = this.turnIds.get(run);
     this.turnIds.delete(run);
+    this.wakeRetries.delete(run.id);
     run.status = "cancelled";
     run.attention = undefined;
     run.finishedAt = this.now();
@@ -831,7 +842,9 @@ export class RoutineManager {
       for (const run of caughtUp) this.emitRun(run);
       for (const missed of missedRuns) this.options.onRunFailed?.(missed);
 
-      const queued = this.runs.filter((run) => run.status === "queued").sort((a, b) => a.scheduledFor - b.scheduledFor);
+      const queued = this.runs
+        .filter((run) => run.status === "queued" && (this.wakeRetries.get(run.id)?.nextAt ?? 0) <= now)
+        .sort((a, b) => a.scheduledFor - b.scheduledFor);
       for (const run of queued) {
         if (run.status !== "queued") continue;
         const state = this.options.botState(run.botId, firesInChat(run) ? run.sourceThreadId : undefined);
@@ -899,6 +912,10 @@ export class RoutineManager {
     const triggerSource = run.triggerSource ?? (run.manual ? "manual" : "schedule");
     const fail = (message: string) => {
       if (!["running", "waiting"].includes(run.status)) return;
+      if (run.wake && !PERMANENT_WAKE_ERRORS.has(message)) {
+        this.requeueWake(run);
+        return;
+      }
       // it never reached the bot, so its card is no delivery boundary
       run.startedAt = undefined;
       this.failRun(run, message);
@@ -911,6 +928,14 @@ export class RoutineManager {
       if (error instanceof Error && isBusyRejection(error)) this.requeue(run);
       else fail(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /** Transient start failures put a wake back on a backoff instead of dropping it. */
+  private requeueWake(run: RoutineRun) {
+    const failures = (this.wakeRetries.get(run.id)?.failures ?? 0) + 1;
+    const delay = WAKE_RETRY_MINUTES[Math.min(failures - 1, WAKE_RETRY_MINUTES.length - 1)]! * 60_000;
+    this.wakeRetries.set(run.id, { failures, nextAt: this.now() + delay });
+    this.requeue(run);
   }
 
   /** Lost a start race: the run waits for the next settle instead of failing. */
@@ -948,7 +973,10 @@ export class RoutineManager {
   handleRuntimeEvent(event: RuntimeEvent, ownerBotId: string | undefined, replyMessageId?: string, hold?: (runId: string) => boolean): RoutineRun | null {
     const run = this.liveRunFor(event, ownerBotId);
     if (!run) return null;
-    if (event.type === "turn.started" && event.turnId) this.turnIds.set(run, event.turnId);
+    if (event.type === "turn.started") {
+      this.wakeRetries.delete(run.id);
+      if (event.turnId) this.turnIds.set(run, event.turnId);
+    }
     if ((event.type === "turn.started" || event.type === "turn.retrying" || event.type === "request.resolved") && expired(run, this.now())) {
       void this.cancelRun(run.id);
       return null;
@@ -977,6 +1005,7 @@ export class RoutineManager {
         return null;
       }
       this.turnIds.delete(run);
+      this.wakeRetries.delete(run.id);
       run.cost = event.cost;
       run.denials = event.denials;
       if (!event.ok) {
@@ -1007,6 +1036,7 @@ export class RoutineManager {
   }
 
   private failRun(run: RoutineRun, message: string) {
+    this.wakeRetries.delete(run.id);
     run.status = "failed";
     run.attention = undefined;
     run.error = redactSecretsInText(message).slice(0, 500);

@@ -26,6 +26,7 @@ import { validateProjectNotes, type createProjectNotesCheck } from "./project-no
 import { sectionKey, type BotRecord, type Message, type Store } from "./store.ts";
 import type { TaskResumePacket } from "./task-state.ts";
 import { timelinePicks } from "./timeline-picks.ts";
+import { botTries, chatProject } from "./tries.ts";
 import { isMemoryTopicName, listMemoryTopics, MEMORY_FILE_MAX_BYTES, readMemoryFile, readMemoryTopic, saveMemoryFile, workspaceDir } from "./workspace.ts";
 
 type BotRouteDeps = {
@@ -574,6 +575,13 @@ export function createBotRoutes(deps: BotRouteDeps) {
       if (name !== PICKS_FILE) return json(res, 200, { name, text });
       const entries = timelinePicks(timelineEntries(parseTimeline(text).entries), bot, store);
       return json(res, 200, { name, text, entries });
+    },
+    /** The Timeline's Tries lane: the bot's kept tries, and the project the open chat's tries are saved under. Reads only. */
+    tries: async (res: ServerResponse, m: RegExpMatchArray, chat: string | null) => {
+      const bot = store.bot(m[1]);
+      if (!bot) return json(res, 404, { error: "no such bot" });
+      const project = chatProject(bot, chat ? store.taskByThread(bot.id, chat) : undefined);
+      return json(res, 200, { project, problems: await botTries(bot.id) });
     },
   };
 }

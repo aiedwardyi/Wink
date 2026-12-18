@@ -122,6 +122,8 @@ mac:
       to: cua-sdk
     - from: dist-native/cloudflared/darwin-${arch}/cloudflared
       to: cloudflared/cloudflared
+    - from: node_modules/onnxruntime-node/bin/napi-v6/darwin/${arch}
+      to: server/tts/local/ort-native/bin/napi-v6/darwin/${arch}
     - from: build/mac/ko.lproj
       to: ko.lproj
   extendInfo:
@@ -153,6 +155,19 @@ win:
       to: terminal/node-pty/build/Release/conpty
     - from: dist-native/cloudflared/win32-x64/cloudflared.exe
       to: cloudflared/cloudflared.exe
+    - from: node_modules/onnxruntime-node/bin/napi-v6/win32/${arch}
+      to: server/tts/local/ort-native/bin/napi-v6/win32/${arch}
+      filter:
+        - onnxruntime.dll
+        - onnxruntime_binding.node
+    # onnxruntime needs the VC++ 2015-2022 runtime (vc_redist.x64.exe 14.44.35211), missing on a fresh Windows.
+    - from: build/vc-runtime/${arch}
+      to: server/tts/local/ort-native/bin/napi-v6/win32/${arch}
+      filter:
+        - msvcp140.dll
+        - msvcp140_1.dll
+        - vcruntime140.dll
+        - vcruntime140_1.dll
   # No signing config yet (would go under win.signtoolOptions or
   # win.azureSignOptions — eb 26 nests it, there is no top-level
   # win.certificateFile). The installer is unsigned, so SmartScreen shows
@@ -195,6 +210,8 @@ linux:
       to: cua-linux-x64
     - from: dist-native/cloudflared/linux-x64/cloudflared
       to: cloudflared/cloudflared
+    - from: node_modules/onnxruntime-node/bin/napi-v6/linux/${arch}
+      to: server/tts/local/ort-native/bin/napi-v6/linux/${arch}
   desktop:
     entry:
       Name: Wink

@@ -130,7 +130,7 @@ describe("reorderBots", () => {
 
       store.answerOrder(0, respond(400, { error: "botIds must list every bot exactly once" }));
       await vi.waitFor(() => expect(store.refetchCount()).toBe(1));
-      expect(store.error()).toBe("botIds must list every bot exactly once");
+      expect(store.error()).toBe("Wink couldn't finish that. Try again.");
       store.answerRefetch(0);
       await vi.waitFor(() => expect(store.order()).toEqual(["a", "b", "c"]));
     } finally {
@@ -287,7 +287,7 @@ describe("group patches", () => {
       await store.dispatch({ type: "patchGroup", groupId: "g1", patch: { name: "renamed" } });
       await act(async () => FakeEventSource.current!.send({ kind: "group.deleted", groupId: "g1" }));
       store.answerPatch(0, respond(404, { error: "no such room" }));
-      await vi.waitFor(() => expect(store.current().state.error).toBe("no such room"));
+      await vi.waitFor(() => expect(store.current().state.error).toBe("That group isn't here anymore."));
 
       const { groups } = store.current().state;
       expect.soft(groups).toEqual([]);

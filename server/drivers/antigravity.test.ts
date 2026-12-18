@@ -4097,6 +4097,83 @@ describe("Antigravity on a Gemini API key", () => {
     expect(readOnly.filter((arg) => arg === "--settings")).toHaveLength(1);
     expect(JSON.parse(readOnly[readOnly.indexOf("--settings") + 1]!)).toMatchObject({ allowNonWorkspaceAccess: false, modelProvider: "gemini" });
   });
+
+  it("marks a free-tier limit: 0 error as keyModelUnavailable without busy retries", async () => {
+    ensureDirs();
+    const error = "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details. * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_input_token_count, limit: 0, model: gemini-4-neon, description: Generate content input tokens per day limit exceeded on Free Tier. Please retry in 22h6m33.359904289s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.QuotaFailure violations:[map[quotaDimensions:map[location:global model:gemini-4-neon] quotaId:GenerateContentInputTokensPerModelPerDay-FreeTier]]] map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:79593s]]";
+    process.env.FAKE_AGY_RESULT_ERROR = error;
+    const keyed = await create("agy-free-zero", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      await keyed.adapter.sendTurn({ threadId: "t-free-zero", text: "hi", model: "gemini-4-neon-high" });
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(recorder.events.some((event) => event.type === "turn.retrying")).toBe(false);
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([
+        expect.objectContaining({ message: error, keyModelUnavailable: "gemini-4-neon" }),
+      ]);
+      expect((await keyed.snapshot({ refresh: true })).authenticated).toBe(true);
+    } finally {
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await keyed.dispose();
+    }
+  });
+
+  it("marks a spent free-tier daily quota (> 0) as planSpent with RetryInfo resetsAt", async () => {
+    ensureDirs();
+    const before = Date.now();
+    const error = "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details. * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-4-hydrogen, description: Generate content requests per day limit exceeded on Free Tier. Please retry in 22h6m33.359904289s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.QuotaFailure violations:[map[quotaDimensions:map[location:global model:gemini-4-hydrogen] quotaId:GenerateRequestsPerDayPerProjectPerModel-FreeTier quotaValue:20]]] map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:79593s]]";
+    process.env.FAKE_AGY_RESULT_ERROR = error;
+    const keyed = await create("agy-free-daily", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      await keyed.adapter.sendTurn({ threadId: "t-free-daily", text: "hi", model: "gemini-4-hydrogen-medium" });
+      await recorder.until((event) => event.type === "turn.completed");
+      expect(recorder.events.some((event) => event.type === "turn.retrying")).toBe(false);
+      const errors = recorder.events.filter((event) => event.type === "runtime.error");
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({ message: error, planSpent: true, usageLimit: { resetsAt: expect.any(Number) } });
+      expect(errors[0]!.usageLimit!.resetsAt!).toBeGreaterThanOrEqual(before + 79_500_000);
+      expect(errors[0]!.usageLimit!.resetsAt!).toBeLessThanOrEqual(Date.now() + 79_700_000);
+      expect((await keyed.snapshot({ refresh: true })).authenticated).toBe(true);
+    } finally {
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR;
+      await keyed.dispose();
+    }
+  });
+
+  it("keeps a free-tier per-minute limit on the existing busy resume path", async () => {
+    ensureDirs();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const dir = scratch();
+    const errorFile = join(dir, "rpm-error");
+    writeFileSync(
+      errorFile,
+      "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota, please check your plan and billing details. * Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 15, model: gemini-4-hydrogen, description: Generate content requests per minute limit exceeded on Free Tier. Please retry in 38s., Status: RESOURCE_EXHAUSTED, Details: [map[@type:type.googleapis.com/google.rpc.QuotaFailure violations:[map[quotaDimensions:map[location:global model:gemini-4-hydrogen] quotaId:GenerateRequestsPerMinutePerProjectPerModel-FreeTier quotaValue:15]]] map[@type:type.googleapis.com/google.rpc.RetryInfo retryDelay:38s]]",
+    );
+    process.env.FAKE_AGY_RESULT_ERROR_FILE = errorFile;
+    const keyed = await create("agy-free-rpm", "key");
+    const recorder = recordEvents(keyed.adapter);
+    try {
+      await keyed.adapter.sendTurn({ threadId: "t-free-rpm", text: "hi", model: "gemini-4-hydrogen-medium" });
+      expect(await recorder.until((event) => event.type === "turn.retrying")).toMatchObject({
+        attempt: 1,
+        delayMs: 30_000,
+        reason: "rate_limited",
+      });
+      expect(recorder.events.filter((event) => event.type === "runtime.error")).toEqual([]);
+      rmSync(errorFile);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(await recorder.until((event) => event.type === "turn.completed")).toMatchObject({ ok: true });
+    } finally {
+      vi.useRealTimers();
+      recorder.stop();
+      delete process.env.FAKE_AGY_RESULT_ERROR_FILE;
+      await keyed.dispose();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("Antigravity prompt reporting, call_mcp_tool unwrapping, and quiet end", () => {

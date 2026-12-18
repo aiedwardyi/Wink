@@ -518,7 +518,7 @@ describe("ChatView handoff status lines", () => {
     const { host } = await mount(bot([delivered, failed, steered]));
     expect(rowLabel(host, "delivered")).toBe("Delivered to @Atlas");
     const error = host.querySelector('[data-mid="failed"]')!;
-    expect(error.querySelector(".break-words")?.textContent).toBe("Helper couldn't finish that.");
+    expect(error.querySelector(".break-words")?.textContent).toBe("Helper stopped before finishing. You can send it again.");
     expect(error.querySelector("details")?.open).toBe(false);
     expect(error.querySelector("details div")?.textContent).toBe("delegation failed \u2014 Atlas is offline");
     expect(host.querySelector('[data-mid="steered"]')?.textContent).toContain("sent mid-turn");
@@ -530,7 +530,7 @@ describe("ChatView handoff status lines", () => {
     const { host } = await mount(bot([delivered, failed, steered]));
     expect(rowLabel(host, "delivered")).toBe("@Atlas에게 전달됨");
     const error = host.querySelector('[data-mid="failed"]')!;
-    expect(error.querySelector(".break-words")?.textContent).toBe("Helper의 작업이 끝나지 못했어요.");
+    expect(error.querySelector(".break-words")?.textContent).toBe("Helper의 답장이 중간에 멈췄어요. 다시 보내 볼 수 있어요.");
     expect(error.querySelector("summary")?.textContent).toBe("자세히");
     expect(error.querySelector("details")?.open).toBe(false);
     expect(error.querySelector("details div")?.textContent).toBe("delegation failed \u2014 Atlas is offline");
@@ -543,7 +543,7 @@ describe("ChatView handoff status lines", () => {
     applySkin("terminal");
     const denied: Message = { id: "denied", at: 1, role: "bot", kind: "activity", tool: { name: "Delegation to @Atlas denied by user", ok: false } };
     const { host } = await mount(bot([denied, { ...denied, id: "denied2", at: 2 }]));
-    expect(host.textContent).toContain("@Atlas에게 한 위임을 사용자가 거부했습니다");
+    expect(host.textContent).toContain("@Atlas 봇에게 넘기는 것을 거절했어요.");
     expect(host.textContent).not.toContain("denied by user");
   });
 });

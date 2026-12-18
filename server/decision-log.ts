@@ -42,6 +42,7 @@ type DecisionKind =
  * auto-review sources the isolated model reviewer. */
 type DecisionSource =
   | AutoVerdictSource
+  | "unattended-deny" // historical rows from before unattended Auto deny was removed
   | "question"
   | "auto-fallback"
   | "routine"
