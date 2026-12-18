@@ -1,0 +1,149 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const main = readFileSync(join(here, "main.mjs"), "utf8");
+
+function sourceBetween(source, start, end) {
+  const from = source.indexOf(start);
+  const to = source.indexOf(end, from === -1 ? 0 : from + start.length);
+  if (from < 0 || to < 0) {
+    throw new Error(`missing source markers ${JSON.stringify(start)} .. ${JSON.stringify(end)}`);
+  }
+  return source.slice(from, to);
+}
+
+describe("packaged cold launch does not hide the window behind the harness", () => {
+  it("does not start a built-in browser on launch or activation", () => {
+    expect(main).not.toMatch(/\b(?:startBrowserSurface|createBrowserHost|createBrowserSurfaceManager)\b/);
+  });
+
+  it("wires phone keep-awake before waiting for server readiness", () => {
+    const startOn = sourceBetween(main, "async function startServerOn(", "async function startServerPackaged(");
+    expect(startOn).toContain("keepAwake.setPhoneServer(proc)");
+    expect(startOn.indexOf("keepAwake.setPhoneServer(proc)")).toBeLessThan(startOn.indexOf("await pollServerIdentity("));
+  });
+
+  it("reads AC power and tracks battery changes after Electron is ready", () => {
+    const ready = sourceBetween(main, "app.whenReady().then(async () => {", "app.on(\"window-all-closed\"");
+    expect(ready).toContain("keepAwake.setOnBattery(powerMonitor.isOnBatteryPower())");
+    expect(ready).toContain('powerMonitor.on("on-ac", () => keepAwake.setOnBattery(false))');
+    expect(ready).toContain('powerMonitor.on("on-battery", () => keepAwake.setOnBattery(true))');
+  });
+
+  it("releases every keep-awake reason before quit cleanup", () => {
+    const quit = main.slice(main.indexOf('app.on("before-quit"'));
+    expect(quit).toContain("keepAwake.stop()");
+    expect(quit.indexOf("keepAwake.stop()")).toBeLessThan(quit.indexOf("const cleanup = Promise.race("));
+  });
+
+  it("restarts the packaged server when it dies after startup, but not on quit", () => {
+    const startOn = sourceBetween(main, "async function startServerOn(", "async function startServerPackaged(");
+    const adopted = sourceBetween(startOn, "if (serverProc === proc) {", "slog(`exited code=");
+    expect(adopted).toContain("reviveServer()");
+    expect(main).toContain('connectingPageHref(undefined, "packaged.restarting")');
+    expect(main).toMatch(/app\.on\("before-quit", \(e\) => \{\s+quitting = true;/);
+  });
+
+  it("creates and shows the window before awaiting startServerPackaged", () => {
+    const ready = sourceBetween(main, "app.whenReady().then(async () => {", "app.on(\"window-all-closed\"");
+    const windowAt = ready.indexOf("createWindow()");
+    const serverAt = ready.indexOf("await startServerPackaged()");
+    expect(windowAt).toBeGreaterThan(-1);
+    expect(serverAt).toBeGreaterThan(-1);
+    expect(windowAt).toBeLessThan(serverAt);
+  });
+
+  it("loads a local connecting page when the packaged child is not up yet", () => {
+    const create = sourceBetween(main, "function createWindow() {", "function revealPackagedApp(");
+    expect(create).toContain("packagedWindowHref(");
+    expect(create).toContain("buildConnectingPage(");
+    expect(create).toContain("win.show()");
+    expect(main).toContain("function revealPackagedApp(");
+    expect(main).toContain("buildConnectingPage(");
+  });
+
+  it("starts CUA after the first window exists so the daemon does not contend with first paint", () => {
+    const ready = sourceBetween(main, "app.whenReady().then(async () => {", "app.on(\"window-all-closed\"");
+    expect(ready.indexOf("createWindow()")).toBeLessThan(ready.indexOf("startCua()"));
+  });
+
+  it("overlaps credential I/O with first paint instead of awaiting keys first", () => {
+    const ready = sourceBetween(main, "app.whenReady().then(async () => {", "app.on(\"window-all-closed\"");
+    const start = ready.indexOf("loadSecureCredentials()");
+    const windowAt = ready.indexOf("createWindow()");
+    const awaitCreds = ready.search(/await credentialsReady/);
+    expect(start).toBeGreaterThan(-1);
+    expect(start).toBeLessThan(windowAt);
+    expect(windowAt).toBeLessThan(awaitCreds);
+  });
+
+  it("reveals the live main window so a closed connecting page cannot stick", () => {
+    const reveal = sourceBetween(main, "function revealPackagedApp(", "async function runPackagedSmoke");
+    expect(reveal).toContain("livePackagedWindow(");
+    expect(reveal).toContain("shouldReloadPackagedWindow(");
+    expect(reveal).toMatch(/packagedBootPhase = serverReady \? BOOT_READY : BOOT_FAILED/);
+    expect(reveal).toContain("createWindow()");
+    expect(reveal).toMatch(/target\.isDestroyed\(\)/);
+  });
+
+  it("registers activate before the packaged harness wait", () => {
+    const ready = sourceBetween(main, "app.whenReady().then(async () => {", "app.on(\"window-all-closed\"");
+    const windowAt = ready.indexOf("createWindow()");
+    const activateAt = ready.indexOf("app.on(\"activate\"");
+    const serverAt = ready.indexOf("await startServerPackaged()");
+    expect(windowAt).toBeGreaterThan(-1);
+    expect(activateAt).toBeGreaterThan(windowAt);
+    expect(activateAt).toBeLessThan(serverAt);
+  });
+
+  it("does not consume orbit://install on the connecting page", () => {
+    const deliver = sourceBetween(main, "function deliverPackageInstall(", "function queuePackageInstall(");
+    expect(deliver).toContain("shouldDeliverPackageInstall(");
+  });
+
+  it("runs packaged smoke against the harness URL, not the connecting page", () => {
+    expect(main).toContain("shouldStartPackagedSmoke(");
+    expect(main).toContain("isPackagedAppUrl(");
+    expect(main).toContain("OMB_SMOKE_TEST");
+  });
+
+  it("still requires identity then app token before packaged harness ready", () => {
+    const startOn = sourceBetween(main, "async function startServerOn(", "async function startServerPackaged(");
+    expect(startOn).toContain("waitForAppToken(proc");
+    expect(startOn).toContain("await pollServerIdentity(");
+    const identityAt = startOn.indexOf("await pollServerIdentity(");
+    const tokenAwaitAt = startOn.indexOf("await tokenReady");
+    expect(identityAt).toBeGreaterThan(-1);
+    expect(tokenAwaitAt).toBeGreaterThan(identityAt);
+    // Token alone must not short-circuit: identity outcome must gate the token await.
+    expect(startOn).toMatch(/if \(identity\.outcome === "ready"\) \{\s*const token =\s*await tokenReady/);
+  });
+
+  it("forks the thin packaged-boot entry so health can answer before the fat harness parses", () => {
+    expect(main).toContain("packaged-boot.js");
+    expect(main).toMatch(/server", "packaged-boot\.js"/);
+  });
+
+  it("reveals the live UI before packaged credential migrations", () => {
+    const ready = sourceBetween(main, "app.whenReady().then(async () => {", "app.on(\"window-all-closed\"");
+    const revealAt = ready.indexOf("revealPackagedApp(win)");
+    const composioAt = ready.indexOf("secureComposioConfig()");
+    const workspaceAt = ready.indexOf("secureWorkspaceConfig()");
+    const serverAt = ready.indexOf("await startServerPackaged()");
+    const credentialsAt = ready.indexOf("openSecureCredentialDocument(");
+    expect(revealAt).toBeGreaterThan(-1);
+    expect(composioAt).toBeGreaterThan(-1);
+    expect(workspaceAt).toBeGreaterThan(-1);
+    expect(serverAt).toBeGreaterThan(-1);
+    expect(credentialsAt).toBeGreaterThan(-1);
+    expect(credentialsAt).toBeLessThan(serverAt);
+    expect(serverAt).toBeLessThan(revealAt);
+    expect(revealAt).toBeLessThan(composioAt);
+    expect(revealAt).toBeLessThan(workspaceAt);
+    expect(ready.indexOf("await secureComposioConfig()")).toBeGreaterThan(revealAt);
+    expect(ready.indexOf("await secureWorkspaceConfig()")).toBeGreaterThan(revealAt);
+  });
+});

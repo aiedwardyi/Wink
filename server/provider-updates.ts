@@ -1,0 +1,210 @@
+// Provider maintenance and update flow. See NOTICE.
+import { spawn, type ChildProcess } from "node:child_process";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import { providerVersion, type ProviderUpdate } from "../shared/provider-update.ts";
+import { scrubbedEnv } from "./config.ts";
+import type { EngineInstall, ProviderInstance } from "./contracts.ts";
+import { augmentedPath, resetCliPath } from "./env-path.ts";
+import { clearVersionCache, cliVersion, killCliTree, resolveCli } from "./procs.ts";
+
+const feeds = new Map([
+  ["codex", "https://releases.openai.com/codex/channels/latest"],
+  ["claudeAgent", "https://downloads.claude.ai/claude-code-releases/latest"],
+  ["grokAgent", "https://x.ai/cli/stable"],
+  ["museAgent", "https://api.meta.ai/muse-code/channels/muse-stable"],
+]);
+const os = process.platform === "win32" ? "windows" : process.platform;
+const arch = process.arch === "x64" ? "amd64" : process.arch;
+if (arch === "arm64" || arch === "amd64") {
+  feeds.set("antigravityAgent", "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/" + os + "_" + arch + ".json");
+}
+
+function newer(latest: string, installed: string) {
+  const current = installed.split(/\.|-R/i).map(Number);
+  const next = latest.split(/\.|-R/i).map(Number);
+  for (let i = 0; i < Math.max(current.length, next.length); i++) {
+    const delta = (next[i] ?? 0) - (current[i] ?? 0);
+    if (delta) return delta > 0;
+  }
+  return false;
+}
+
+export async function latestRelease(kind: string): Promise<string | null> {
+  const url = feeds.get(kind);
+  if (!url) return null;
+  const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!response.ok) return null;
+  const body = await response.text();
+  const value = kind === "codex" ? JSON.parse(body).tag_name?.replace(/^rust-v/, "")
+    : kind === "museAgent" || kind === "antigravityAgent" ? JSON.parse(body).version : body.trim();
+  return typeof value === "string" && providerVersion(value) === value ? value : null;
+}
+
+interface Row {
+  driverKind: string;
+  accountOf?: string;
+  cli?: string;
+  cliDefault?: string;
+  snapshot: { state: string; version?: string | null };
+  install?: EngineInstall;
+}
+
+interface Dependencies {
+  nativeMuse(cli: string): boolean;
+  latest(kind: string): Promise<string | null>;
+  probe(cli: string): Promise<string | null>;
+  busy(kind: string, cli: string): Promise<boolean>;
+  hold(kind: string): (() => void) | Promise<() => void>;
+  install(kind: string, command: string): Promise<void>;
+}
+
+export class ProviderUpdates {
+  private releases = new Map<string, { until: number; value: Promise<string | null> }>();
+  private running = new Map<string, Promise<ProviderUpdate>>();
+
+  private readonly deps: Dependencies;
+  constructor(deps: Dependencies) { this.deps = deps; }
+
+  pending(kind: string) {
+    return this.running.get(kind);
+  }
+
+  // Helpers can be selected before installation and run without a warm child.
+  guardHelpers(instance: Pick<ProviderInstance, "driverKind"> &
+    Partial<Pick<ProviderInstance, "generateText" | "reviewPermission" | "snapshot" | "refreshModels">>) {
+    const generate = instance.generateText;
+    const review = instance.reviewPermission;
+    const snapshot = instance.snapshot;
+    const refresh = instance.refreshModels;
+    if (generate) instance.generateText = (prompt, opts) =>
+      this.startHelper(instance.driverKind, opts?.signal, () => generate.call(instance, prompt, opts));
+    if (review) instance.reviewPermission = (prompt, signal) =>
+      this.startHelper(instance.driverKind, signal, () => review.call(instance, prompt, signal));
+    if (snapshot) instance.snapshot = opts =>
+      this.startHelper(instance.driverKind, undefined, () => snapshot.call(instance, opts));
+    if (refresh) Object.assign(instance, {
+      refreshModels: () => this.startHelper(instance.driverKind, undefined, () => refresh.call(instance)),
+    });
+  }
+
+  private async startHelper<T>(kind: string, signal: AbortSignal | undefined, launch: () => Promise<T>) {
+    for (let update = this.pending(kind); update; update = this.pending(kind)) await update;
+    signal?.throwIfAborted();
+    return launch();
+  }
+
+  private release(kind: string) {
+    const cached = this.releases.get(kind);
+    if (cached && cached.until > Date.now()) return cached.value;
+    const value = this.deps.latest(kind).catch(() => null);
+    this.releases.set(kind, { until: Date.now() + 60 * 60_000, value });
+    void value.then((version) => {
+      if (!version && this.releases.get(kind)?.value === value) this.releases.delete(kind);
+    });
+    return value;
+  }
+
+  // GET is a dry run. Only a PC-local POST can reach the installer, with a
+  // command from a built-in driver. Never run an account's custom CLI or login.
+  async check(row: Row, apply = false): Promise<ProviderUpdate | null> {
+    const { driverKind: kind, cliDefault: cli } = row;
+    const command = row.install?.command?.[process.platform as "darwin" | "linux" | "win32"];
+    const installed = providerVersion(row.snapshot.version);
+    if (!feeds.has(kind) || !cli || (row.cli && row.cli !== cli) || row.accountOf ||
+        row.snapshot.state !== "available" || !installed || !command) return null;
+    if (kind === "museAgent" && !this.deps.nativeMuse(cli)) return null;
+    const latest = await this.release(kind);
+    if (!latest || !newer(latest, installed)) return null;
+    const offer: ProviderUpdate = { installed, latest, status: "available" };
+    if (!apply) return offer;
+    const existing = this.running.get(kind);
+    if (existing) return existing;
+    const run = this.update(kind, cli, command, offer).finally(() => this.running.delete(kind));
+    this.running.set(kind, run);
+    return run;
+  }
+
+  private async update(kind: string, cli: string, command: string, offer: ProviderUpdate): Promise<ProviderUpdate> {
+    const failed = { ...offer, status: "failed" as const };
+    try {
+      if (await this.deps.busy(kind, cli)) return { ...offer, status: "busy" };
+      const before = providerVersion(await this.deps.probe(cli));
+      if (!before) return { ...failed, installed: null };
+      if (!newer(offer.latest, before)) return { ...offer, installed: before, status: "current" };
+      if (await this.deps.busy(kind, cli)) return { ...offer, installed: before, status: "busy" };
+      const release = await this.deps.hold(kind);
+      try {
+        // Leave the existing installation in place. Even on a nonzero exit,
+        // report the version that actually answers on PATH.
+        const ok = await this.deps.install(kind, command).then(() => true, () => false);
+        const installed = providerVersion(await this.deps.probe(cli));
+        const updated = ok && installed && !newer(offer.latest, installed);
+        return { ...offer, installed, status: updated ? "updated" : "failed" };
+      } finally {
+        release();
+      }
+    } catch {
+      return failed;
+    }
+  }
+}
+
+export function probeProvider(cli: string): Promise<string | null> {
+  resetCliPath(cli);
+  clearVersionCache();
+  const env = { ...scrubbedEnv(process.env), PATH: augmentedPath(), MUSE_NO_AUTO_UPDATE: "1", MUSE_LOGIN: "0", AGY_CLI_DISABLE_AUTO_UPDATE: "true" };
+  return new Promise((resolve) => {
+    cliVersion(cli, { env, timeout: 10_000 }, resolve);
+  });
+}
+
+export async function installProvider(kind: string, command: string) {
+  if (process.env.VITEST) throw new Error("Tests must supply a fake installer");
+  const env = scrubbedEnv(process.env);
+  env.PATH = augmentedPath();
+  if (kind === "claudeAgent" && process.platform === "win32") env.PATH = join(homedir(), ".local", "bin") + delimiter + env.PATH;
+  env.CODEX_NON_INTERACTIVE = "1";
+  env.MUSE_LOGIN = "0";
+  delete env.GROK_DEPLOYMENT_KEY;
+  // The bootstrap script exits when agy exists. Use the same in-place
+  // updater as antigravity-auth-cli, without starting its sign-in flow.
+  const launch = kind === "antigravityAgent" ? resolveCli("agy", ["update"])
+    : process.platform === "win32"
+      ? { command: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", "$ErrorActionPreference='Stop'; " + command] }
+      : { command: "/bin/bash", args: ["-o", "pipefail", "-c", command] };
+  // No interactive prompt or terminal. Keep the engine held until the
+  // installer exits, including when a timeout requires stopping its children.
+  await waitForInstaller(spawn(launch.command, launch.args, {
+    env, cwd: homedir(), stdio: "ignore", windowsHide: true, detached: process.platform !== "win32",
+  }));
+}
+
+export function waitForInstaller(child: ChildProcess) {
+  return new Promise<void>((resolve, reject) => {
+    let escalation: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      killCliTree(child);
+      if (process.platform === "win32") return;
+      escalation = setTimeout(() => {
+        if (child.pid && child.exitCode === null && child.signalCode === null) {
+          try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+        }
+        reject(new Error("Provider installation timed out"));
+      }, 10_000);
+    }, 300_000);
+    const clearTimers = () => {
+      clearTimeout(timer);
+      clearTimeout(escalation);
+    };
+    child.once("error", error => {
+      clearTimers();
+      reject(error);
+    });
+    child.once("close", (code) => {
+      clearTimers();
+      if (code === 0) resolve();
+      else reject(new Error("Provider installation failed"));
+    });
+  });
+}

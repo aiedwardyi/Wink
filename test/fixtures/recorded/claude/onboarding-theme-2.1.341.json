@@ -1,0 +1,48 @@
+{
+  "stamp": {
+    "engine": "claude",
+    "cliVersion": "2.1.341 (Claude Code)",
+    "recordedAt": "2026-12-10T05:33:43.853Z",
+    "sourcePc": "home",
+    "source": "Isolated unsigned-in node-pty first run with Bedrock provider and no credentials, 120x30"
+  },
+  "reply": {
+    "cols": 120,
+    "rows": 30,
+    "chunks": [
+      {
+        "t": 56,
+        "data": "\u001b[1t"
+      },
+      {
+        "t": 57,
+        "data": "\u001b[c\u001b[?1004h\u001b[?9001h"
+      },
+      {
+        "t": 126,
+        "data": "\u001b]0;claude\u001b\\"
+      },
+      {
+        "t": 196,
+        "data": "\u001b7\u001b[r\u001b8\u001b[?25h"
+      },
+      {
+        "t": 201,
+        "data": "\u001b[?25l"
+      },
+      {
+        "t": 202,
+        "data": "\u001b[?2004h\u001b[?2031h\u001b[?1004h\u001b[?9001l\u001b[?9001h"
+      },
+      {
+        "t": 203,
+        "data": "Welcome\u001b[9Gto\u001b[12GClaude\u001b[19GCode\u001b[24Gv2.1.341\r\n..........................................................\r\n\r\n\u001b[6G*\u001b[46G█████▓▓░\r\n\u001b[34G*\u001b[44G███▓░\u001b[54G░░\r\n\u001b[13G░░░░░░\u001b[43G███▓░\r\n\u001b[5G░░░\u001b[11G░░░░░░░░░░\u001b[43G███▓░\r\n\u001b[4G░░░░░░░░░░░░░░░░░░░\u001b[27G*\u001b[44G██▓░░\u001b[55G▓\r\n\u001b[46G░▓▓███▓▓░\r\n\u001b[2G*\u001b[36G░░░░\r\n\u001b[34G░░░░░░░░\r\n\u001b[32G░░░░░░░░░░░░░░░░\r\n\u001b[8G█████████\u001b[57G*\r\n\u001b[7G██▄█████▄██\u001b[42G*\r\n\u001b[8G█████████\u001b[23G*\r\n.......█\u001b[10G█\u001b[14G█\u001b[16G█..........................................\r\n\r\n\u001b[2GLet's\u001b[8Gget\u001b[12Gstarted.\r\n\r\n\u001b[2GChoose\u001b[9Gthe\u001b[13Gtext\u001b[18Gstyle\u001b[24Gthat\u001b[29Glooks\u001b[35Gbest\u001b[40Gwith\u001b[45Gyour\u001b[50Gterminal\r\n\u001b[2GTo\u001b[5Gchange\u001b[12Gthis\u001b[17Glater,\u001b[24Grun\u001b[28G/theme\r\n\r\n\u001b[2G>\u001b[4G√\u001b[8GAuto\u001b[13G(match\u001b[20Gterminal)\r\n\u001b[8GDark\u001b[13Gmode\r\n\u001b[8GLight\u001b[14Gmode\r\n\u001b[8GDark\u001b[13Gmode\u001b[18G(colorblind-friendly)\r\n\u001b[8GLight\u001b[14Gmode\u001b[19G(colorblind-friendly)\r\n\u001b[8GDark\u001b[13Gmode\u001b[18G(ANSI\u001b[24Gcolors\u001b[31Gonly)\r\n\u001b[8GLight\u001b[14Gmode\u001b[19G(ANSI\u001b[25Gcolors\u001b[32Gonly)\r\n\r\n\u001b[2G╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\r\n\u001b[2G\u001b[2m 1\u001b[6G\u001b[22m\u001b[38;5;81mfunction\u001b[15G\u001b[38;5;148mgreet\u001b[39m()\u001b[23G{\r\n\u001b[2G\u001b[38;5;167m\u001b[48;5;52m 2 -\u001b[38;5;231m  console.log(\"Hello, World!\");                                                                                 \u001b[39m\u001b[49m\r\n\u001b[2G\u001b[38;5;77m\u001b[48;5;22m 2 +\u001b[38;5;231m  console.\u001b[38;5;148mlog\u001b[38;5;231m(\u001b[38;5;186m\"Hello, \u001b[48;5;28mClaude\u001b[48;5;22m!\"\u001b[38;5;231m);                                                                                \u001b[39m\u001b[49m\r\n\u001b[2G\u001b[2m 3\u001b[6G\u001b[22m}\r\n\u001b[2G╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\r\n\u001b[3GSyntax\u001b[10Gtheme:\u001b[17GMonokai\u001b[25GExtended\u001b[34G(ctrl+t\u001b[42Gto\u001b[45Gdisable)\r\n\u001b[1C\u001b[15A"
+      },
+      {
+        "t": 205,
+        "data": "\u001b]11;?\u0007\u001b[c\u001b[>0q\u001b[?u\u001b]7501;?\u0007\u001b[c"
+      }
+    ],
+    "screen": "                                             ░▓▓███▓▓░\n *                                 ░░░░\n                                 ░░░░░░░░\n                               ░░░░░░░░░░░░░░░░\n       █████████                                        *\n      ██▄█████▄██                        *\n       █████████      *\n.......█ █   █ █..........................................\n\n Let's get started.\n\n Choose the text style that looks best with your terminal\n To change this later, run /theme\n\n > √   Auto (match terminal)\n       Dark mode\n       Light mode\n       Dark mode (colorblind-friendly)\n       Light mode (colorblind-friendly)\n       Dark mode (ANSI colors only)\n       Light mode (ANSI colors only)\n\n ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n  1  function greet() {\n  2 -  console.log(\"Hello, World!\");\n  2 +  console.log(\"Hello, Claude!\");\n  3  }\n ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n  Syntax theme: Monokai Extended (ctrl+t to disable)\n"
+  }
+}

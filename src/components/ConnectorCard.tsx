@@ -1,0 +1,161 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, Loader2, PlugZap, RefreshCw, X } from "lucide-react";
+
+import { useI18n } from "@/lib/i18n";
+import { useChatPreview } from "@/lib/chat-preview";
+import { api, type Message } from "@/state/store";
+
+async function openConnectionPage(url: string, blocked: string) {
+  if (window.ogb?.openExternal) {
+    await window.ogb.openExternal(url);
+    return;
+  }
+  const opened = window.open("", "_blank");
+  if (!opened) throw new Error(blocked);
+  opened.opener = null;
+  opened.location.replace(url);
+}
+
+export function ConnectorCard({ botId, threadId, message }: { botId: string; threadId: string; message: Message }) {
+  const preview = useChatPreview();
+  const { t } = useI18n();
+  const connector = message.connector!;
+  const [busy, setBusy] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const polling = useRef(false);
+
+  const endpoint = `/api/bots/${encodeURIComponent(botId)}/connector-cards/${encodeURIComponent(message.id)}`;
+  const checkStatus = useCallback(async () => {
+    const result = await api(`${endpoint}/status?threadId=${encodeURIComponent(threadId)}`);
+    return Boolean(result.connected);
+  }, [endpoint, threadId]);
+
+  useEffect(() => {
+    if (preview || connector.status !== "authorizing" || connector.dismissed) return;
+    polling.current = true;
+    let tries = 0;
+    const timer = setInterval(() => {
+      if (!polling.current) return;
+      void checkStatus()
+        .then((connected) => {
+          tries += 1;
+          if (connected || tries >= 75) {
+            polling.current = false;
+            clearInterval(timer);
+          }
+        })
+        .catch(() => {
+          tries += 1;
+          if (tries >= 75) clearInterval(timer);
+        });
+    }, 4_000);
+    return () => {
+      polling.current = false;
+      clearInterval(timer);
+    };
+  }, [checkStatus, connector.dismissed, connector.status, preview]);
+
+  if (connector.dismissed) return null;
+
+  const connect = async () => {
+    setBusy(true);
+    setLocalError(null);
+    try {
+      const result = await api(`${endpoint}/authorize`, {
+        method: "POST",
+        body: JSON.stringify({ threadId }),
+      });
+      await openConnectionPage(String(result.url), t("connector.popupBlocked"));
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resume = async () => {
+    setBusy(true);
+    setLocalError(null);
+    try {
+      await api(`${endpoint}/resume`, { method: "POST", body: JSON.stringify({ threadId }) });
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const dismiss = () => {
+    void api(`${endpoint}/dismiss`, { method: "POST", body: JSON.stringify({ threadId }) }).catch(() => {});
+  };
+
+  const connected = connector.status === "connected";
+  const authorizing = connector.status === "authorizing";
+  const error = localError ?? connector.error;
+
+  return (
+    <div className="flex w-full justify-start">
+      <div className="w-full max-w-[520px] overflow-hidden rounded-2xl border border-hairline/50 bg-card shadow-sm">
+        <div className="flex items-start gap-3 p-4">
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-control text-[16px] font-semibold text-ink">
+            {connector.label.slice(0, 1).toUpperCase() || <PlugZap size={19} />}
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-2">
+              <span className="truncate text-[14px] font-semibold text-ink">{connector.label}</span>
+              {connected && (
+                <span className="flex items-center gap-1 rounded-full bg-success/15 px-2 py-0.5 text-[11px] font-medium text-success">
+                  <Check size={11} /> {t("connector.connected")}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 text-[12.5px] leading-relaxed text-ink-secondary">
+              {connected
+                ? connector.resumed
+                  ? t("connector.connectedResumed")
+                  : t("connector.connectedPaused")
+                : connector.description}
+            </p>
+            {!connected && (
+              <p className="mt-1 text-[11.5px] text-ink-secondary/80">
+                {t("connector.secureHint")}
+              </p>
+            )}
+            {error && <p className="mt-2 text-[12px] text-danger">{error}</p>}
+          </div>
+          {!connected && (
+            <button onClick={dismiss} aria-label={t("connector.notNow")} title={t("connector.notNow")} className="rounded-md p-1 text-ink-secondary hover:bg-control hover:text-ink">
+              <X size={15} />
+            </button>
+          )}
+        </div>
+        <div className="flex items-center justify-between border-t border-hairline/40 bg-panel/40 px-4 py-2.5">
+          <div className="flex items-center gap-1.5 text-[11.5px] text-ink-secondary">
+            {authorizing ? <Loader2 size={12} className="animate-spin" /> : <PlugZap size={12} />}
+            {authorizing ? t("connector.waiting") : connected ? t("connector.ready") : t("connector.requested")}
+          </div>
+          {!connected ? (
+            <button
+              onClick={() => void connect()}
+              disabled={busy}
+              className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50"
+            >
+              {busy || authorizing ? <Loader2 size={13} className="animate-spin" /> : <PlugZap size={13} />}
+              {authorizing ? t("connector.openAgain") : connector.status === "failed" ? t("connector.tryAgain") : t("connector.connect")}
+            </button>
+          ) : !connector.resumed ? (
+            <button
+              onClick={() => void resume()}
+              disabled={busy}
+              className="flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-[12.5px] font-medium text-accent-ink hover:brightness-110 disabled:opacity-50"
+            >
+              {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />} {t("connector.continueTask")}
+            </button>
+          ) : (
+            <span className="flex items-center gap-1 text-[12px] font-medium text-success"><Check size={13} /> {t("connector.continuing")}</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,440 @@
+import { mkdtempSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { Worker } from "node:worker_threads";
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import type { Message } from "../store.ts";
+import { FakeDrive } from "../testing/fake-drive.ts";
+import { removeTestData, testHome } from "../testing/test-home.ts";
+import type { RawSyncPacket } from "../thread-sync-v2-engine.ts";
+import type { LocalCommitNotice, LiveIngestResult, LivePacketBatch, LiveThreadProgress } from "../thread-sync-v2-store.ts";
+import type { PeerNodeCallArgs, PeerNodeInit, PeerSnapshot } from "./testing/peer-node.ts";
+
+interface PeerHandle {
+  info: { deviceId: string; writerId: string; publicKey: string; port: number };
+  url: string;
+  call<T>(method: string, args?: PeerNodeCallArgs): Promise<T>;
+  snapshot(): Promise<PeerSnapshot>;
+  close(): Promise<void>;
+}
+
+const roots: string[] = [];
+const handles: PeerHandle[] = [];
+const servers: Server[] = [];
+
+function tempDir(prefix: string): string {
+  const dir = mkdtempSync(join(testHome(), prefix));
+  roots.push(dir);
+  return dir;
+}
+
+async function startFakeDriveBridge() {
+  const drive = new FakeDrive();
+  drive.root();
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const headers = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (key.toLowerCase() === "host" || value === undefined) continue;
+        headers.set(key, Array.isArray(value) ? value.join(", ") : value);
+      }
+      const method = req.method ?? "GET";
+      const body = method === "GET" || method === "HEAD" ? undefined : Buffer.concat(chunks);
+      void drive.fetch(`https://www.googleapis.com${req.url ?? "/"}`, { method, headers, body }).then(async (response) => {
+        const outHeaders: Record<string, string> = {};
+        response.headers.forEach((value, key) => { outHeaders[key] = value; });
+        res.writeHead(response.status, outHeaders);
+        res.end(Buffer.from(await response.arrayBuffer()));
+      }, (error: Error) => {
+        res.writeHead(500);
+        res.end(error.message);
+      });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  servers.push(server);
+  // SAFETY: Server is listening on an IPv4 loopback TCP port.
+  const port = (server.address() as AddressInfo).port;
+  return { drive, url: `http://127.0.0.1:${port}` };
+}
+
+async function spawnPeer(init: PeerNodeInit): Promise<PeerHandle> {
+  const worker = new Worker(new URL("./testing/peer-node.ts", import.meta.url), {
+    workerData: init,
+    env: { ...process.env, OMB_DATA_DIR: init.dataDir },
+    execArgv: ["--experimental-strip-types"],
+  });
+  let seq = 0;
+  let gone: Error | null = null;
+  type PeerReplyValue =
+    | PeerHandle["info"]
+    | PeerSnapshot
+    | LiveIngestResult
+    | { message: Message; sentNs: string }
+    | { message: Message | null; sentNs: string }
+    | { sentNs: string[] }
+    | { packets: RawSyncPacket[] }
+    | string
+    | number
+    | boolean
+    | null;
+  const pending = new Map<number, { resolve: (value: PeerReplyValue) => void; reject: (error: Error) => void }>();
+  worker.on("message", ({ id, value, error }: { id: number; value: PeerReplyValue; error?: string }) => {
+    const entry = pending.get(id);
+    pending.delete(id);
+    if (error) entry?.reject(new Error(error));
+    else entry?.resolve(value);
+  });
+  worker.on("error", (error) => {
+    gone = error instanceof Error ? error : new Error(String(error));
+    for (const entry of pending.values()) entry.reject(gone);
+    pending.clear();
+  });
+  const exited = new Promise<void>((resolve) => worker.on("exit", (code) => {
+    gone = new Error(`peer worker exited (${code})`);
+    for (const entry of pending.values()) entry.reject(gone);
+    pending.clear();
+    resolve();
+  }));
+  function call<T>(method: string, args: PeerNodeCallArgs = {}): Promise<T> {
+    if (gone) return Promise.reject(gone);
+    return new Promise((resolve, reject) => {
+      const id = ++seq;
+      // SAFETY: Test callers match each peer worker command with its response contract.
+      pending.set(id, { resolve: (value) => resolve(value as T), reject });
+      worker.postMessage({ id, method, args });
+    });
+  }
+  const info = await call<PeerHandle["info"]>("info");
+  const handle: PeerHandle = {
+    info,
+    url: `http://127.0.0.1:${info.port}`,
+    call,
+    snapshot: () => call<PeerSnapshot>("snapshot"),
+    async close() {
+      const timer = setTimeout(() => void worker.terminate(), 10_000);
+      try {
+        await call("close").catch(() => {});
+        await exited;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+  handles.push(handle);
+  return handle;
+}
+
+function percentile(sorted: readonly number[], p: number): number {
+  if (!sorted.length) return 0;
+  const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[index]!;
+}
+
+async function setupSeededPair(options: { autoBroadcastCommits?: boolean; writerA?: string; writerB?: string } = {}) {
+  const { drive, url: driveBaseUrl } = await startFakeDriveBridge();
+  const rootA = tempDir("live-e2e-a-");
+  const rootB = tempDir("live-e2e-b-");
+  const a = await spawnPeer({
+    dataDir: join(rootA, "data"),
+    mirrorDir: join(rootA, "mirror"),
+    deviceId: "pc-a",
+    ownerSub: "owner-1",
+    workspaceId: "ws-1",
+    driveBaseUrl,
+    writerId: options.writerA ?? "1a000000-0000-4000-8000-000000000000",
+    autoBroadcastCommits: options.autoBroadcastCommits ?? true,
+  });
+  const b = await spawnPeer({
+    dataDir: join(rootB, "data"),
+    mirrorDir: join(rootB, "mirror"),
+    deviceId: "pc-b",
+    ownerSub: "owner-1",
+    workspaceId: "ws-1",
+    driveBaseUrl,
+    writerId: options.writerB ?? "fc000000-0000-4000-8000-000000000000",
+    autoBroadcastCommits: false,
+  });
+  await a.call("allowPeer", { peerDeviceId: "pc-b", peerPublicKey: b.info.publicKey });
+  await b.call("allowPeer", { peerDeviceId: "pc-a", peerPublicKey: a.info.publicKey });
+
+  // Seed one shared message through Drive so both peers start from identical state.
+  await a.call("append", { role: "user", text: "Seed message", at: 1000 });
+  await a.call("flush");
+  await a.call("driveSync");
+  await b.call("driveSync");
+  await b.call("pull");
+  await b.call("clearRecorded");
+  await a.call("clearRecorded");
+  return { drive, a, b };
+}
+
+afterEach(async () => {
+  await Promise.all(handles.splice(0).map((handle) => handle.close()));
+  await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+  for (const dir of roots.splice(0)) removeTestData(dir);
+});
+
+describe("live-sync two-loopback-PC integration", () => {
+  it("streams masked assistant deltas with low latency and zero DB writes per token, lands committed rows directly, and converges with zero Drive duplicates", async () => {
+    // Reference exported store types to keep the public v2 contract covered.
+    const _contractCheck: [LocalCommitNotice | null, LiveThreadProgress | null, LivePacketBatch | null] = [null, null, null];
+    expect(_contractCheck.length).toBe(3);
+
+    const { drive, a, b } = await setupSeededPair();
+    const uploadsBeforeLive = drive.uploads.length;
+
+    await b.call("connect", { peerDeviceId: "pc-a", peerUrl: a.url });
+    await vi.waitFor(async () => {
+      const snap = await b.snapshot();
+      expect(snap.receiverState).toBe("connected");
+      expect(snap.hellos.length).toBe(1);
+    });
+
+    const commitSent: Array<{ id: string; sentNs: bigint }> = [];
+    const q = await a.call<{ message: Message; sentNs: string }>("append", { role: "user", text: "Explain live sync", at: 2000 });
+    commitSent.push({ id: q.message.id, sentNs: BigInt(q.sentNs) });
+    await vi.waitFor(async () => {
+      expect((await b.snapshot()).allIds).toContain(q.message.id);
+    });
+
+    const rowsBeforeDeltas = (await b.snapshot()).messageCount;
+    const rawSecret = "sk-ant-api03-9999999999abcdef999999";
+    const deltaBatch: Array<{ text: string; streamKind?: string }> = [];
+    const assistantIndices: number[] = [];
+    for (let i = 0; i < 60; i++) {
+      assistantIndices.push(deltaBatch.length);
+      deltaBatch.push({ text: `chunk${i} ` });
+    }
+    // Interleave a reasoning delta that must be suppressed.
+    deltaBatch.push({ text: "internal reasoning must not cross", streamKind: "reasoning_text" });
+    // Split a secret across two chunks so redaction masks it cleanly.
+    deltaBatch.push({ text: "token sk-ant" });
+    deltaBatch.push({ text: "-api03-9999999999abcdef999999 ok" });
+
+    const { sentNs } = await a.call<{ sentNs: string[] }>("emitDeltas", { turnId: "turn-1", itemId: "item-1", deltas: deltaBatch });
+    await vi.waitFor(async () => {
+      const snap = await b.snapshot();
+      expect(snap.deltas.length).toBeGreaterThanOrEqual(61);
+      expect(snap.deltas.map((entry) => entry.frame.text).join("")).toContain("ok");
+    });
+
+    const midSnap = await b.snapshot();
+    // Zero DB rows added per streaming token.
+    expect(midSnap.messageCount).toBe(rowsBeforeDeltas);
+    expect(midSnap.deltas.every((entry) => entry.messageCountAtReceipt === rowsBeforeDeltas)).toBe(true);
+    const combinedPreview = midSnap.deltas.map((entry) => entry.frame.text).join("");
+    for (let i = 0; i < 60; i++) expect(combinedPreview).toContain(`chunk${i} `);
+    expect(combinedPreview).not.toContain("internal reasoning");
+    expect(combinedPreview).not.toContain(rawSecret);
+    expect(combinedPreview).toContain("redacted");
+
+    // First-delta and p95 latency across the 60 unheld assistant chunks.
+    const deltaLatenciesMs = assistantIndices.map((idx, order) => {
+      const emitted = BigInt(sentNs[idx]!);
+      const received = BigInt(midSnap.deltas[order]!.receivedNs);
+      return Math.max(0, Number(received - emitted) / 1e6);
+    });
+    const sortedDeltas = [...deltaLatenciesMs].sort((x, y) => x - y);
+    const firstDeltaMs = deltaLatenciesMs[0]!;
+    const p95DeltaMs = percentile(sortedDeltas, 95);
+    expect(firstDeltaMs).toBeLessThan(100);
+    expect(p95DeltaMs).toBeLessThan(1000);
+
+    // Append tool start, patch it complete, and append the final assistant answer.
+    const tool = await a.call<{ message: Message; sentNs: string }>("append", {
+      role: "bot", kind: "activity", text: "Checking", at: 2100, tool: { name: "search" },
+    });
+    commitSent.push({ id: tool.message.id, sentNs: BigInt(tool.sentNs) });
+    await vi.waitFor(async () => {
+      expect((await b.snapshot()).allIds).toContain(tool.message.id);
+    });
+
+    const patched = await a.call<{ message: Message; sentNs: string }>("patch", {
+      id: tool.message.id, tool: { name: "search", ok: true },
+    });
+    commitSent.push({ id: patched.message.id, sentNs: BigInt(patched.sentNs) });
+    await vi.waitFor(async () => {
+      const snap = await b.snapshot();
+      expect(snap.activePath.find((row) => row.id === tool.message.id)?.toolOk).toBe(true);
+    });
+
+    const finalMsg = await a.call<{ message: Message; sentNs: string }>("append", {
+      role: "bot", kind: "text", text: "Live sync delivered every word.", at: 2200,
+    });
+    commitSent.push({ id: finalMsg.message.id, sentNs: BigInt(finalMsg.sentNs) });
+    await vi.waitFor(async () => {
+      const snap = await b.snapshot();
+      expect(snap.allIds).toContain(finalMsg.message.id);
+      expect(snap.clears.some((clear) => clear.reason === "completed")).toBe(true);
+    });
+
+    const beforeDrive = await b.snapshot();
+    const snapA = await a.snapshot();
+    expect(beforeDrive.activePath).toEqual(snapA.activePath);
+    expect(beforeDrive.quarantineCount).toBe(0);
+    expect(beforeDrive.gzipFiles).toEqual([]);
+    expect(beforeDrive.headCount).toBe(1); // only the initial seed head from Drive
+    expect(beforeDrive.fileCount).toBe(0);
+    expect(drive.uploads.length).toBe(uploadsBeforeLive);
+
+    const commitLatenciesMs = commitSent.map(({ id, sentNs: emitted }, index) => {
+      const event = index === 2
+        ? beforeDrive.commitEvents.find((item) => item.type === "message.patch" && item.messageId === id)
+        : beforeDrive.commitEvents.find((item) => item.type === "message" && item.messageId === id);
+      return event ? Math.max(0, Number(BigInt(event.receivedNs) - emitted) / 1e6) : -1;
+    });
+    expect(commitLatenciesMs.every((ms) => ms >= 0 && ms < 1000)).toBe(true);
+    const sortedCommits = [...commitLatenciesMs].sort((x, y) => x - y);
+    console.log(
+      `[live-sync-bench] deltas=${deltaLatenciesMs.length} firstMs=${firstDeltaMs.toFixed(2)} medianMs=${percentile(sortedDeltas, 50).toFixed(2)} p95Ms=${p95DeltaMs.toFixed(2)} maxMs=${sortedDeltas.at(-1)!.toFixed(2)} commits=${commitLatenciesMs.length} commitFirstMs=${commitLatenciesMs[0]!.toFixed(2)} commitMedianMs=${percentile(sortedCommits, 50).toFixed(2)} commitMaxMs=${sortedCommits.at(-1)!.toFixed(2)}`,
+    );
+
+    // Subsequent Drive sync must add zero duplicate messages, zero changes, and zero quarantines.
+    await a.call("settle");
+    await a.call("driveSync");
+    expect(drive.uploads.length).toBeGreaterThan(uploadsBeforeLive);
+    await b.call("driveSync");
+    await b.call("pull");
+
+    const afterDrive = await b.snapshot();
+    expect(afterDrive.messageCount).toBe(beforeDrive.messageCount);
+    expect(afterDrive.packetCount).toBe(beforeDrive.packetCount);
+    expect(afterDrive.changeCount).toBe(beforeDrive.changeCount);
+    expect(afterDrive.quarantineCount).toBe(0);
+    expect(afterDrive.activePath).toEqual(snapA.activePath);
+  });
+
+  it("holds an out-of-order child range until its parent arrives, then converges cleanly with Drive", async () => {
+    const { a, b } = await setupSeededPair({ autoBroadcastCommits: false });
+    const seedEnd = (await a.snapshot()).packetCount;
+    const baseB = await b.snapshot();
+
+    const parent = await a.call<{ message: Message }>("append", { role: "user", text: "Parent", at: 3000 });
+    const afterParent = (await a.call<{ packets: RawSyncPacket[] }>("localPackets", { afterSeq: seedEnd })).packets;
+    const child = await a.call<{ message: Message }>("append", { role: "bot", text: "Child", at: 3100 });
+    const allNew = (await a.call<{ packets: RawSyncPacket[] }>("localPackets", { afterSeq: seedEnd })).packets;
+    const childOnly = allNew.slice(afterParent.length);
+
+    const holdRes = await b.call<LiveIngestResult>("ingest", { writerId: a.info.writerId, packets: childOnly });
+    expect(holdRes.staged).toBe(childOnly.length);
+    expect(holdRes.applied).toBe(0);
+    const heldSnap = await b.snapshot();
+    expect(heldSnap.messageCount).toBe(baseB.messageCount);
+    expect(heldSnap.pendingCount).toBe(childOnly.length);
+
+    const landRes = await b.call<LiveIngestResult>("ingest", { writerId: a.info.writerId, packets: afterParent });
+    expect(landRes.applied).toBe(afterParent.length + childOnly.length);
+    const landedSnap = await b.snapshot();
+    expect(landedSnap.allIds).toContain(parent.message.id);
+    expect(landedSnap.allIds).toContain(child.message.id);
+    expect(landedSnap.pendingCount).toBe(0);
+
+    await a.call("settle");
+    await a.call("driveSync");
+    await b.call("driveSync");
+    await b.call("pull");
+    const afterDrive = await b.snapshot();
+    expect(afterDrive.messageCount).toBe(landedSnap.messageCount);
+    expect(afterDrive.quarantineCount).toBe(0);
+    expect(afterDrive.activePath).toEqual((await a.snapshot()).activePath);
+  });
+
+  it("defers projection while B is busy during simultaneous writes, then settles and preserves both histories", async () => {
+    const { a, b } = await setupSeededPair();
+    const seedLeaf = (await a.snapshot()).leaf;
+    await b.call("connect", { peerDeviceId: "pc-a", peerUrl: a.url });
+    await vi.waitFor(async () => expect((await b.snapshot()).receiverState).toBe("connected"));
+
+    await b.call("setRunning", { running: true });
+    const msgA = await a.call<{ message: Message }>("append", { role: "user", text: "Written on A", at: 4000, parentId: seedLeaf });
+
+    // Wait for B to stage A's packets while busy, without projecting the row into messages.
+    await vi.waitFor(async () => {
+      const snap = await b.snapshot();
+      expect(snap.pendingCount).toBeGreaterThan(0);
+    });
+    const busySnap = await b.snapshot();
+    expect(busySnap.allIds).not.toContain(msgA.message.id);
+
+    // Meanwhile B appends its own message from the same seed parent.
+    const msgB = await b.call<{ message: Message }>("append", { role: "user", text: "Written on B", at: 4100, parentId: seedLeaf });
+
+    // Release busy and settle B: deferred remote packets project cleanly and both rows remain.
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+
+    const settledB = await b.snapshot();
+    expect(settledB.pendingCount).toBe(0);
+    expect(settledB.allIds).toContain(msgA.message.id);
+    expect(settledB.allIds).toContain(msgB.message.id);
+    expect(settledB.quarantineCount).toBe(0);
+
+    // After Drive exchange both PCs keep both messages with identical active paths and zero quarantines.
+    await b.call("driveSync");
+    await a.call("settle");
+    await a.call("driveSync");
+    await a.call("pull");
+    await a.call("settle");
+    await a.call("driveSync");
+    await b.call("driveSync");
+    await b.call("pull");
+
+    const finalA = await a.snapshot();
+    const finalB = await b.snapshot();
+    expect(finalA.allIds).toEqual(expect.arrayContaining([msgA.message.id, msgB.message.id]));
+    expect(finalB.allIds).toEqual(expect.arrayContaining([msgA.message.id, msgB.message.id]));
+    expect(finalA.quarantineCount).toBe(0);
+    expect(finalB.quarantineCount).toBe(0);
+    const stripNotices = (snap: PeerSnapshot) => snap.activePath.filter((row) => !(row.kind === "activity" && row.toolOk === false)).map((row) => row.id);
+    expect(stripNotices(finalB)).toEqual(stripNotices(finalA));
+  });
+
+  it("resumes missed committed packets by cursor and stops delivery immediately on peer revocation", async () => {
+    const { a, b } = await setupSeededPair();
+    await b.call("connect", { peerDeviceId: "pc-a", peerUrl: a.url });
+    await vi.waitFor(async () => expect((await b.snapshot()).receiverState).toBe("connected"));
+
+    const m1 = await a.call<{ message: Message }>("append", { role: "user", text: "Before drop", at: 5000 });
+    await vi.waitFor(async () => expect((await b.snapshot()).allIds).toContain(m1.message.id));
+    const cursor = (await b.snapshot()).receiverCursor;
+    expect(cursor).toBeTruthy();
+
+    // Disconnect B, emit a commit on A, and reconnect with the saved cursor.
+    await b.call("disconnect");
+    const m2 = await a.call<{ message: Message }>("append", { role: "user", text: "While disconnected", at: 5100 });
+    await b.call("connect", { peerDeviceId: "pc-a", peerUrl: a.url, initialCursor: cursor });
+    await vi.waitFor(async () => {
+      const snap = await b.snapshot();
+      expect(snap.allIds).toContain(m2.message.id);
+      expect(snap.hellos.at(-1)?.resumed).toBe(true);
+    });
+
+    // Start a live preview on B, then revoke B on A.
+    await a.call("emitDeltas", { turnId: "turn-rev", itemId: "item-rev", deltas: [{ text: "In flight " }] });
+    await vi.waitFor(async () => expect((await b.snapshot()).deltas.some((entry) => entry.frame.text === "In flight ")).toBe(true));
+
+    await a.call("revokePeer", { peerDeviceId: "pc-b" });
+    await vi.waitFor(async () => {
+      const snap = await b.snapshot();
+      expect(snap.receiverState).not.toBe("connected");
+      expect(snap.rejections.some((entry) => entry.status === 403)).toBe(true);
+      expect(snap.clears.some((clear) => clear.reason === "disconnected")).toBe(true);
+    });
+
+    const m3 = await a.call<{ message: Message }>("append", { role: "user", text: "After revoke", at: 5200 });
+    await a.call("emitDeltas", { turnId: "turn-rev", itemId: "item-rev", deltas: [{ text: "must-not-arrive" }] });
+    await b.call("disconnect");
+    await b.call("connect", { peerDeviceId: "pc-a", peerUrl: a.url });
+    await vi.waitFor(async () => expect((await b.snapshot()).rejections.length).toBeGreaterThanOrEqual(2));
+
+    const afterRevoke = await b.snapshot();
+    expect(afterRevoke.allIds).not.toContain(m3.message.id);
+    expect(afterRevoke.deltas.map((entry) => entry.frame.text).join("")).not.toContain("must-not-arrive");
+  });
+});

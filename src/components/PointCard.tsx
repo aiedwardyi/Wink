@@ -1,0 +1,205 @@
+import { memo, useLayoutEffect, useRef, useState } from "react";
+import { ArrowUp, ArrowUpRight, X } from "lucide-react";
+import { composerEnterIntent } from "@/lib/composer-enter";
+import { useI18n } from "@/lib/i18n";
+import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
+import { BotAvatar } from "./Avatar";
+import { ChatMarkdown } from "./ChatMarkdown";
+import { MessageSurface } from "./MessageSurface";
+import { MessageBoundary, TurnPresence } from "./TurnPresence";
+
+function Face({ target, size }: { target: PointTarget; size: number }) {
+  return target.photo
+    ? <img src={target.photo} alt="" width={size} height={size} className="rounded-full object-cover" style={{ height: size }} />
+    : <BotAvatar bot={target.profile} size={size} animated={false} />;
+}
+
+const Row = memo(function Row({ text, question, streaming, whole, icon }: PointRow & { icon?: string }) {
+  return (
+    <div data-orbit-message={question ? "user" : "bot"} className={question ? "flex items-center justify-end gap-2" : "flex"}>
+      {icon && <img className="point-icon" src={icon} alt="" />}
+      <div data-orbit-message-body className="min-w-0 max-w-full">
+        <MessageSurface user={Boolean(question)}>
+          {question ? text : (
+            <MessageBoundary fallbackText={text}>
+              <ChatMarkdown text={text} streaming={streaming} whole={whole} localLinks={false} reply />
+            </MessageBoundary>
+          )}
+        </MessageSurface>
+      </div>
+    </div>
+  );
+});
+
+export function PointCard({ target }: { target: PointTarget }) {
+  const { t } = useI18n();
+  const panel = useRef<HTMLElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const log = useRef<HTMLDivElement>(null);
+  const pinned = useRef(true);
+  const composing = useRef(false);
+  const outgoing = useRef("");
+  const before = useRef<Keyframe | null>(null);
+  const [draft, setDraft] = useState("");
+  const [icon, setIcon] = useState<string>();
+  const [error, setError] = useState<"captureError" | "sendError">();
+  const [pending, setPending] = useState("");
+  const [chat, setChat] = useState<PointChat>({ type: "chat", rows: [] });
+  const expanded = Boolean(pending || chat.rows.length);
+  const blocked = Boolean(pending || !draft.trim() || error === "captureError");
+
+  function resize() {
+    const { offsetWidth: width, offsetHeight: height } = panel.current!;
+    window.point.size({ width, height });
+  }
+
+  useLayoutEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") window.point.close();
+    };
+    const away = () => {
+      if (!input.current!.value.trim() && !panel.current!.hasAttribute("data-expanded")) window.point.close();
+    };
+    // The see-through edge around the box belongs to its window, so a click there never blurs it.
+    const beside = (event: PointerEvent) => {
+      if (!event.composedPath().includes(panel.current!)) away();
+    };
+    window.addEventListener("keydown", escape);
+    window.addEventListener("blur", away);
+    window.addEventListener("pointerdown", beside);
+    const stop = window.point.watch(update => {
+      if (update.type === "icon") {
+        setIcon("data:image/png;base64," + update.icon);
+      } else if (update.type === "chat") {
+        setChat(update);
+      } else if (update.type === "accepted") {
+        const text = outgoing.current.trim();
+        outgoing.current = "";
+        setPending("");
+        setChat(prev => ({ ...prev, rows: [...prev.rows, { id: update.sendId, question: true, text }] }));
+      } else {
+        setError(update.type);
+        if (outgoing.current) setDraft(outgoing.current);
+        outgoing.current = "";
+        setPending("");
+      }
+    });
+    const observer = new ResizeObserver(() => {
+      if (!panel.current!.hasAttribute("data-expanded")) resize();
+    });
+    observer.observe(panel.current!);
+    return () => {
+      stop();
+      observer.disconnect();
+      window.removeEventListener("keydown", escape);
+      window.removeEventListener("blur", away);
+      window.removeEventListener("pointerdown", beside);
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    const field = input.current!;
+    const entry = field.parentElement!;
+    entry.removeAttribute("data-tall");
+    if (field.scrollHeight > 28) entry.setAttribute("data-tall", "");
+    if (pending || error) field.focus({ preventScroll: true });
+  }, [draft, pending, error]);
+
+  useLayoutEffect(() => {
+    if (!expanded || !before.current) return;
+    const pill = before.current;
+    before.current = null;
+    // The window takes the card's full size at once, or its edge would trail behind the growing card.
+    resize();
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const { width } = getComputedStyle(log.current!.querySelector("[data-orbit-message-body]")!);
+    const motion = { duration: MOTION_LARGE_MS, easing: EASE_STANDARD };
+    panel.current!.animate([pill, {}], motion);
+    // Until the card has its size, any question looks too long for it and would wrap twice.
+    log.current!.animate({ overflow: ["hidden", "hidden"], "--point-line": [width, width] }, motion);
+  }, [expanded]);
+
+  useLayoutEffect(() => {
+    const list = log.current;
+    if (!list) return;
+    const follow = () => { if (pinned.current) list.scrollTop = list.scrollHeight; };
+    follow();
+    const observer = new ResizeObserver(follow);
+    observer.observe(list);
+    observer.observe(list.firstElementChild!);
+    return () => observer.disconnect();
+  }, [chat, pending]);
+
+  function submit() {
+    if (blocked || composing.current || outgoing.current) return;
+    if (!expanded) {
+      const { width, height, padding, borderRadius, backgroundColor } = getComputedStyle(panel.current!);
+      before.current = { width, height, padding, borderRadius, backgroundColor };
+    }
+    pinned.current = true;
+    outgoing.current = draft;
+    setPending(draft);
+    setDraft("");
+    setError(undefined);
+    window.point.submit(draft.trim());
+  }
+
+  const working = pending ? t("activity.preparing") : chat.working;
+  return (
+    <main ref={panel} data-expanded={expanded || undefined} aria-label={target.title}>
+      {expanded && (
+        <>
+          <header>
+            <button aria-label={t("show.close")} onClick={() => window.point.close()}><X size={17} /></button>
+            <div className="point-name">
+              <Face target={target} size={23} />
+              <span className="truncate">{target.name}</span>
+            </div>
+            <button title={t("pointAsk.open")} aria-label={t("pointAsk.open")} onClick={() => window.point.open()}>
+              <ArrowUpRight size={18} />
+            </button>
+          </header>
+          <div
+            className="point-history" ref={log} role="log"
+            onScroll={event => {
+              const list = event.currentTarget;
+              pinned.current = list.scrollHeight - list.clientHeight - list.scrollTop < 20;
+            }}
+          >
+            <div className="flex min-h-full flex-col justify-end gap-3">
+              {chat.rows.map((row, i) => <Row key={row.id} {...row} icon={!i ? icon : undefined} />)}
+              {pending && <Row id="pending" text={pending.trim()} question icon={!chat.rows.length ? icon : undefined} />}
+              {working && <TurnPresence visible avatar={<Face target={target} size={28} />} label={working} />}
+            </div>
+          </div>
+          {chat.needs && (
+            <button className="point-handoff" onClick={() => window.point.open()}>
+              <span className="truncate">{t(chat.needs === "approval" ? "pointAsk.approval" : "pointAsk.choice")}</span>
+              <span className="shrink-0 text-accent-text">{t("pointAsk.open")}</span>
+            </button>
+          )}
+        </>
+      )}
+      <div className="point-entry">
+        <div className="point-face"><Face target={target} size={28} /></div>
+        <textarea
+          ref={input} autoFocus rows={1} value={draft} readOnly={Boolean(pending)}
+          aria-label={target.placeholder} placeholder={target.placeholder}
+          onChange={event => setDraft(event.target.value)}
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={() => { composing.current = false; }}
+          onKeyDown={event => {
+            const intent = composerEnterIntent(event, { composing: composing.current || event.nativeEvent.isComposing, justEnded: false });
+            if (intent !== "send" && intent !== "send-after") return;
+            event.preventDefault();
+            if (!event.repeat) submit();
+          }}
+        />
+        <button disabled={blocked} aria-label={t("composer.send")} onClick={submit}>
+          <ArrowUp size={19} strokeWidth={2.5} />
+        </button>
+      </div>
+      {error && <div role="alert">{t(error === "sendError" ? "pointAsk.sendError" : "pointAsk.captureError")}</div>}
+    </main>
+  );
+}

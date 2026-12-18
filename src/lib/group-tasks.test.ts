@@ -1,0 +1,75 @@
+import { expect, it } from "vitest";
+import type { Group } from "@/state/store";
+import { localActivity } from "./activity-pages";
+import type { GroupJobsInput, JobLine } from "./group-jobs";
+import { firstSentence, groupTasks } from "./group-tasks";
+import { translate } from "./i18n";
+
+const a = { id: "a", name: "One", kind: "bot" } as const;
+const b = { id: "b", name: "Two", kind: "bot" } as const;
+const ask: JobLine = { id: "ask", author: { id: "host", name: "Host", kind: "host" }, at: 1, text: "@One @Two read the draft. Then write." };
+const room: GroupJobsInput = { name: "Video", bots: [a, b], me: { id: "host", host: true }, people: [{ id: "p", name: "Kim" }], host: "Host", lines: [ask], working: [] };
+const tasks = (input: Partial<GroupJobsInput>) => groupTasks({ ...room, ...input }, key => translate("en", key));
+const plan = [{ step: "Write", status: "active" as const }];
+
+it("merges by step, keeps the newest goal, assigns members and sorts done by completion", () => {
+  const rows = tasks({ plans: [
+    { botId: "a", goal: "Earlier", goalAt: 1, updatedAt: 5, plan: [
+      ...plan, { step: "Two films", status: "pending" }, { step: "Kim checks", status: "pending" },
+      { step: "Host: Review at 3:15 PM", status: "pending" }, { step: "Later", status: "done", doneAt: 4 },
+      { step: "Skip", status: "skipped" },
+    ] },
+    { botId: "b", goal: "Latest", goalAt: 2, updatedAt: 3, plan: [
+      { step: "Earlier", status: "done", doneAt: 3 }, { step: "Two films", status: "pending" },
+    ] },
+  ] })!;
+  expect(rows.goal).toBe("Latest");
+  expect(rows.total).toBe(6);
+  expect(rows.done.map(row => row.text)).toEqual(["Later", "Earlier"]);
+  expect(rows.next.map(row => row.owner.name)).toEqual(["Two", "One", "Kim", "Host"]);
+  expect(rows.next.at(-1)).toMatchObject({ title: "Review", when: "At 3:15 PM" });
+  expect(rows.current).toHaveLength(0);
+});
+
+it("shows only live jobs, keeps their labels and cuts English and Korean requests", () => {
+  const rows = tasks({ working: [{ id: "a", label: "Reading files" }, { id: "b", askId: "ask" }],
+    plans: [{ botId: "a", plan, updatedAt: 1 }] })!;
+  expect(rows.goal).toBe("Video");
+  expect(rows.current).toHaveLength(2);
+  expect(rows.next).toEqual([]);
+  expect(rows.current[0]).toMatchObject({ text: "Write", detail: "Reading files" });
+  expect(firstSentence(rows.current[1]!.text)).toBe("read the draft.");
+  expect(firstSentence("영상 1.5초를 잘라요. 다음 장면을 붙여요.")).toBe("영상 1.5초를 잘라요.");
+  expect(firstSentence("Cut!\nLater")).toBe("Cut!");
+});
+
+it("links a file only to one answer by the same bot on the completed turn", () => {
+  const answer = { id: "m", at: 5, author: a, file: "Real.pdf", tie: "ask" };
+  const done = (lines: JobLine[]) => tasks({ lines, plans: [{ botId: "a", updatedAt: 4, plan: [
+    { step: "Print", status: "done", doneAt: 4, lineId: "ask" },
+  ] }] })!.done[0];
+  expect(done([ask, answer])).toMatchObject({ file: "Real.pdf", target: "m" });
+  expect(done([{ ...answer, tie: "other" }])?.file).toBeUndefined();
+  expect(done([{ ...answer, author: b }])?.file).toBeUndefined();
+  expect(done([{ ...answer, progress: true }])?.target).toBeUndefined();
+  expect(done([answer, { ...answer, id: "second" }])?.file).toBeUndefined();
+});
+
+it("marks only an open question the reader can answer", () => {
+  const input = { plans: [{ botId: "a", updatedAt: 2, plan }], needs: new Set(["a"]),
+    questions: new Map([["a", { id: "q", at: 2, card: { title: "Ready?" } }]]) };
+  expect(tasks(input)?.current).toEqual([]);
+  expect(tasks(input)?.next[0]).toMatchObject({ waiting: true, detail: "Ready?", target: "q" });
+  expect(tasks({ ...input, answerable: new Set() })?.next[0]?.waiting).toBeFalsy();
+  expect(tasks({ ...input, needs: new Set() })?.next[0]?.waiting).toBeFalsy();
+});
+
+it("uses old bot plans only at home and never uses seeded steps or goals", () => {
+  const taskState = { botId: "a", goal: "Old", updatedAt: 1, plan };
+  const read = (extra: object) => tasks(localActivity({ name: "Video", messages: [], taskState, ...extra } as unknown as Group, room, ""));
+  expect(read({})?.goal).toBe("Old");
+  expect(read({ taskState: { ...taskState, instructionGoal: "Old" } })?.goal).toBe("Video");
+  expect(read({ taskState: { ...taskState, instructionStep: "Write" } })).toBeUndefined();
+  expect(read({ hosted: { roomId: "shared" } })).toBeUndefined();
+  expect(read({ plans: [{ botId: "a", updatedAt: 3, plan: [] }] })).toBeUndefined();
+});

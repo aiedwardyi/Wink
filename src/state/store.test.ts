@@ -1,0 +1,2203 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { isTaskRecoveryVisible } from "@/lib/task-recovery";
+import { openQuestions, pinnedQuestion } from "@/lib/open-question";
+import { turnPresenceWaiting } from "@/lib/send-accept";
+import {
+  autoSpeaks,
+  buzzOnReply,
+  configStatusFromFrame,
+  formatDateTime,
+  formatTime,
+  initialState,
+  loadSnapshotBoundary,
+  openNotificationTarget,
+  reducer,
+  switchToNotificationThread,
+  terminalAttentionCount,
+  terminalAttentionForBot,
+  terminalAttentionKey,
+  shouldClearSelectedUnread,
+  visibleNotificationThread,
+  visibleMessages,
+  type Action,
+  type AppState,
+  type Bot,
+  type Group,
+  type InstanceInfo,
+  type Message,
+  type TaskResumePacket,
+} from "./store";
+import { openLiveEvents, type LiveEventSourceLike, type LiveEventsPlatform } from "../lib/live-events";
+import { botClears, groupClears } from "../../server/wire-clears.ts";
+
+it("tool detail reaches the client store through message frames unchanged", async () => {
+  const { buildToolDetail } = await import("../../shared/tool-detail.ts");
+  const { redactSecretsInText } = await import("../../server/redact.ts");
+  const detail = buildToolDetail({ input: "echo hi", output: "hi" }, redactSecretsInText);
+  const group: Group = { id: "g1", threadId: "t1", name: "room", memberIds: [], defaultResponder: { kind: "everyone" }, bulletin: "", unread: false, messages: [], createdAt: 1 };
+  const row: Message = { id: "m1", role: "bot", kind: "activity", at: 1, tool: { name: "Bash", ok: true, detail } };
+  const added = reducer({ ...initialState, groups: [group] }, { type: "messageAdded", threadId: "t1", message: row });
+  const updated = { ...row, tool: { ...row.tool!, durationMs: 12 } };
+  const patched = reducer(added, { type: "messagePatched", threadId: "t1", message: updated });
+  expect(patched.groups[0].messages).toEqual([updated]);
+  expect(patched.groups[0].messages[0].tool?.detail).toEqual(detail);
+});
+
+type SnapshotFrame =
+  | { kind: "hello"; resumed: boolean; cursor: string }
+  | { kind: "message"; threadId: string; message: { id: string } };
+
+class SnapshotEventSource implements LiveEventSourceLike {
+  onopen: (() => void) | null = null;
+  onerror: (() => void) | null = null;
+  onmessage: ((event: { data: string; lastEventId?: string }) => void) | null = null;
+  close = vi.fn();
+
+  constructor(readonly url: string) {}
+
+  message(frame: SnapshotFrame, lastEventId = "") {
+    this.onmessage?.({ data: JSON.stringify(frame), lastEventId });
+  }
+}
+
+describe("replacement snapshot boundary", () => {
+  it("flushes bot frames without reconnecting when a peripheral snapshot fails", async () => {
+    const sources: SnapshotEventSource[] = [];
+    const applied: unknown[] = [];
+    const pending: unknown[] = [];
+    const scheduleRetry = vi.fn();
+    let hydrated = false;
+    const platform: LiveEventsPlatform = {
+      createEventSource: (url) => {
+        const source = new SnapshotEventSource(url);
+        sources.push(source);
+        return source;
+      },
+      isOnline: () => true,
+      isVisible: () => true,
+      now: Date.now,
+    };
+    const stop = openLiveEvents(
+      {
+        onSnapshotRequired: async () => {
+          const chatReady = await loadSnapshotBoundary(
+            async () => {},
+            [{ key: "routines", load: async () => Promise.reject(new Error("routines unavailable")) }],
+            (part, error) => scheduleRetry(part.key, error),
+          );
+          if (chatReady) {
+            hydrated = true;
+            applied.push(...pending.splice(0));
+          }
+          return chatReady;
+        },
+        onFrame: (frame) => {
+          if (hydrated) applied.push(frame);
+          else pending.push(frame);
+        },
+        retryMinMs: 1,
+        retryMaxMs: 1,
+      },
+      platform,
+    );
+
+    sources[0]!.message({ kind: "hello", resumed: false, cursor: "stream00:4" });
+    sources[0]!.message(
+      { kind: "message", threadId: "bot-thread", message: { id: "user-1" } },
+      "stream00:5",
+    );
+    await vi.waitFor(() => expect(applied).toHaveLength(1));
+
+    expect(applied).toEqual([
+      { kind: "message", threadId: "bot-thread", message: { id: "user-1" } },
+    ]);
+    expect(scheduleRetry).toHaveBeenCalledWith("routines", expect.any(Error));
+    expect(sources).toHaveLength(1);
+    expect(sources[0]!.close).not.toHaveBeenCalled();
+    stop();
+  });
+});
+
+describe("notification routing", () => {
+  const bots = [{ id: "bot-1", threadId: "main-thread", tasks: [{ threadId: "detached-thread" }] }];
+  const groups = [{
+    id: "room-1",
+    threadId: "room-thread",
+    tasks: [
+      { threadId: "room-thread", title: "Current", createdAt: 1 },
+      { threadId: "older-room-thread", title: "Older", createdAt: 0 },
+    ],
+  }];
+
+  it("closes whatever stands over the chat, also when that chat is already selected", () => {
+    let state: AppState = { ...initialState, bots: bots as never, selectedId: "bot-1", appSettingsOpen: true, pluginsOpen: true, createBotOpen: true };
+
+    openNotificationTarget((action) => { state = reducer(state, action); }, { botId: "bot-1", threadId: "main-thread" }, { bots, groups, hydrated: true }, true);
+
+    expect([state.appSettingsOpen, state.pluginsOpen, state.createBotOpen]).toEqual([false, false, false]);
+    expect(state.revealed).toBe(1);
+  });
+
+  it("selects the bot and switches to the notification's exact task", () => {
+    const dispatch = vi.fn();
+
+    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "detached-thread" }, { bots, groups, hydrated: true });
+
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "select", id: "bot-1", reveal: true },
+      { type: "switchTask", botId: "bot-1", threadId: "detached-thread" },
+    ]);
+  });
+
+  it("opens the room when the thread is a group's — never a bot task switch that would 404", () => {
+    // room approval/question notifications carry the asker bot with the
+    // GROUP's thread id; the exact destination is the room itself
+    const dispatch = vi.fn();
+
+    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "room-thread" }, { bots, groups, hydrated: true });
+
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "select", id: "room-1", reveal: true }]);
+  });
+
+  it("opens the room and restores the exact inactive channel task", () => {
+    const dispatch = vi.fn();
+
+    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "older-room-thread" }, { bots, groups, hydrated: true });
+
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "select", id: "room-1", reveal: true },
+      { type: "switchGroupTask", groupId: "room-1", threadId: "older-room-thread" },
+    ]);
+  });
+
+  it("lands on a plain bot select for a thread it cannot place, not an error", () => {
+    const dispatch = vi.fn();
+
+    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "deleted-task-thread" }, { bots, groups, hydrated: true });
+
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "select", id: "bot-1", reveal: true }]);
+  });
+
+  it("skips the transcript switch when the bot's notification thread is already active", () => {
+    const dispatch = vi.fn();
+
+    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "main-thread" }, { bots, groups, hydrated: true }, true);
+
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([{ type: "select", id: "bot-1", reveal: true }]);
+  });
+
+  it("still switches on a warm tap whose cached state shows the thread active", () => {
+    const dispatch = vi.fn();
+
+    openNotificationTarget(dispatch, { botId: "bot-1", threadId: "main-thread" }, { bots, groups, hydrated: true });
+
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "select", id: "bot-1", reveal: true },
+      { type: "switchTask", botId: "bot-1", threadId: "main-thread" },
+    ]);
+  });
+
+  it("selects from a cached snapshot but switches only on fresh state", () => {
+    const dispatch = vi.fn();
+    const target = { botId: "bot-1", threadId: "main-thread" };
+
+    openNotificationTarget(dispatch, target, { bots, groups, hydrated: false });
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "select", id: "bot-1", reveal: true },
+      { type: "notificationSwitchPending", target },
+    ]);
+
+    dispatch.mockClear();
+    const fresh = [{ id: "bot-1", threadId: "detached-thread", tasks: [{ threadId: "main-thread" }] }];
+    switchToNotificationThread(dispatch, target, { bots: fresh, groups });
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "switchTask", botId: "bot-1", threadId: "main-thread" },
+    ]);
+
+    dispatch.mockClear();
+    switchToNotificationThread(dispatch, target, { bots, groups });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("selects a room from a cached snapshot but switches only on fresh state", () => {
+    const dispatch = vi.fn();
+    const target = { botId: "bot-1", threadId: "room-thread" };
+
+    openNotificationTarget(dispatch, target, { bots, groups, hydrated: false });
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "select", id: "room-1", reveal: true },
+      { type: "notificationSwitchPending", target },
+    ]);
+
+    dispatch.mockClear();
+    const fresh = [{ ...groups[0]!, threadId: "older-room-thread" }];
+    switchToNotificationThread(dispatch, target, { bots, groups: fresh });
+    expect(dispatch.mock.calls.map(([action]) => action)).toEqual([
+      { type: "switchGroupTask", groupId: "room-1", threadId: "room-thread" },
+    ]);
+
+    dispatch.mockClear();
+    switchToNotificationThread(dispatch, target, { bots, groups });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it("identifies only the exact chat thread currently on screen", () => {
+    expect(visibleNotificationThread({
+      selectedId: "bot-1",
+      bots,
+      groups,
+    })).toBe("main-thread");
+    expect(visibleNotificationThread({
+      selectedId: "room-1",
+      bots,
+      groups,
+    })).toBe("room-thread");
+  });
+
+  it("clears unread only when that exact conversation is visible", () => {
+    const owner = { id: "bot-1", unread: true };
+    const visible = { ...initialState, selectedId: "bot-1" };
+    expect(shouldClearSelectedUnread(visible, owner, true)).toBe(true);
+    expect(shouldClearSelectedUnread({ ...visible, selectedId: "room-1" }, owner, true)).toBe(false);
+    expect(shouldClearSelectedUnread({ ...visible, workspaceOpen: true }, owner, true)).toBe(false);
+    expect(shouldClearSelectedUnread(visible, { ...owner, unread: false }, true)).toBe(false);
+  });
+
+  it("does not clear unread on a window that is hidden or unfocused, even with the chat on screen", () => {
+    const owner = { id: "bot-1", unread: true };
+    const visible = { ...initialState, selectedId: "bot-1" };
+    expect(shouldClearSelectedUnread(visible, owner, false)).toBe(false);
+  });
+
+  const coveredBot = {
+    id: "bot-1",
+    threadId: "t1",
+    name: "Echo",
+    title: "",
+    description: "",
+    notifications: true,
+    color: "green",
+    unread: true,
+    modelSelection: { instanceId: "x", model: "y" },
+    messages: [],
+  } satisfies Bot;
+
+  const coveredRoom = {
+    id: "room-1",
+    threadId: "room-thread",
+    name: "Case Lab",
+    memberIds: [],
+    defaultResponder: { kind: "everyone" },
+    bulletin: "",
+    unread: true,
+    createdAt: 1,
+    messages: [],
+  } satisfies Group;
+
+  it("clears the badge when a workspace closes over the visible chat", () => {
+    const open = { ...initialState, bots: [coveredBot], selectedId: "bot-1", workspaceOpen: true };
+    expect(reducer(reducer(open, { type: "setWorkspaceOpen", open: false }), { type: "windowActivated" }).bots[0]?.unread).toBe(false);
+    const room = { ...initialState, groups: [coveredRoom], selectedId: "room-1", workspaceOpen: true };
+    expect(reducer(reducer(room, { type: "setWorkspaceOpen", open: false }), { type: "windowActivated" }).groups[0]?.unread).toBe(false);
+  });
+
+  it("keeps the badge when the covered conversation is reselected", () => {
+    const open = { ...initialState, bots: [coveredBot], selectedId: "bot-1", workspaceOpen: true };
+    expect(reducer(open, { type: "select", id: "bot-1" }).bots[0]?.unread).toBe(true);
+    expect(reducer({ ...open, workspaceOpen: false }, { type: "select", id: "bot-1" }).bots[0]?.unread).toBe(false);
+  });
+
+  it("clears the badge when the window regains focus over the visible chat", () => {
+    const visible = { ...initialState, bots: [coveredBot], selectedId: "bot-1", workspaceOpen: false };
+    expect(reducer(visible, { type: "windowActivated" }).bots[0]?.unread).toBe(false);
+    const room = { ...initialState, groups: [coveredRoom], selectedId: "room-1", workspaceOpen: false };
+    expect(reducer(room, { type: "windowActivated" }).groups[0]?.unread).toBe(false);
+  });
+
+  it("keeps the same state on focus regain when nothing on screen is unread", () => {
+    const read = { ...initialState, bots: [{ ...coveredBot, unread: false }], selectedId: "bot-1", workspaceOpen: false };
+    expect(reducer(read, { type: "windowActivated" })).toBe(read);
+    expect(reducer(read, { type: "connected", value: read.connected })).toBe(read);
+  });
+
+  it("leaves the badge alone on focus regain when the chat is covered or not on screen", () => {
+    const covered = { ...initialState, bots: [coveredBot], selectedId: "bot-1", workspaceOpen: true };
+    expect(reducer(covered, { type: "windowActivated" }).bots[0]?.unread).toBe(true);
+  });
+});
+
+describe("terminal attention state", () => {
+  const bot = {
+    id: "bot-1",
+    threadId: "thread-1",
+    name: "Echo",
+    title: "",
+    description: "",
+    notifications: true,
+    color: "green",
+    unread: false,
+    modelSelection: { instanceId: "x", model: "y" },
+    messages: [],
+  } satisfies Bot;
+
+  const mark = (state: typeof initialState, sessionId: string, reason: "bell" | "exit" | "error", receivedAt: number) =>
+    reducer(state, { type: "markTerminalAttention", botId: bot.id, sessionId, reason, receivedAt });
+
+  it("stores PTY attention without changing durable chat unread", () => {
+    const marked = mark({ ...initialState, bots: [bot] }, "session-1", "bell", 10);
+
+    expect(marked.bots[0]?.unread).toBe(false);
+    expect(marked.terminalAttention[terminalAttentionKey(bot.id, "session-1")]).toEqual({
+      botId: bot.id,
+      sessionId: "session-1",
+      reason: "bell",
+      receivedAt: 10,
+    });
+    expect(terminalAttentionCount(marked.terminalAttention)).toBe(1);
+  });
+
+  it("dedupes a pending session while allowing a rearmed session after acknowledgement", () => {
+    const marked = mark({ ...initialState, bots: [bot] }, "session-1", "bell", 10);
+    expect(mark(marked, "session-1", "bell", 11)).toBe(marked);
+
+    const acknowledged = reducer(marked, { type: "ackTerminalAttention", botId: bot.id, sessionId: "session-1" });
+    expect(terminalAttentionCount(acknowledged.terminalAttention)).toBe(0);
+    const rearmed = mark(acknowledged, "session-1", "bell", 12);
+    expect(rearmed.terminalAttention[terminalAttentionKey(bot.id, "session-1")]).toMatchObject({ receivedAt: 12 });
+  });
+
+  it("acks only the exact session and reports the newest pending session for a bot", () => {
+    const first = mark({ ...initialState, bots: [bot] }, "session-1", "bell", 10);
+    const second = mark(first, "session-2", "error", 20);
+    expect(terminalAttentionForBot(second.terminalAttention, bot.id)).toMatchObject({
+      sessionId: "session-2",
+      reason: "error",
+    });
+
+    const afterOldAck = reducer(second, { type: "ackTerminalAttention", botId: bot.id, sessionId: "session-1" });
+    expect(terminalAttentionCount(afterOldAck.terminalAttention)).toBe(1);
+    expect(terminalAttentionForBot(afterOldAck.terminalAttention, bot.id)?.sessionId).toBe("session-2");
+  });
+
+  it("counts every pending session across bots", () => {
+    const otherBot = { ...bot, id: "bot-2", threadId: "thread-2" };
+    const state = { ...initialState, bots: [bot, otherBot] };
+    const first = reducer(state, { type: "markTerminalAttention", botId: bot.id, sessionId: "session-1", reason: "bell", receivedAt: 10 });
+    const second = reducer(first, { type: "markTerminalAttention", botId: bot.id, sessionId: "session-2", reason: "exit", receivedAt: 20 });
+    const third = reducer(second, { type: "markTerminalAttention", botId: otherBot.id, sessionId: "session-3", reason: "error", receivedAt: 30 });
+    expect(terminalAttentionCount(third.terminalAttention)).toBe(3);
+  });
+
+  it("keeps terminal attention pending while switching bots", () => {
+    const otherBot = { ...bot, id: "bot-2", threadId: "thread-2" };
+    const marked = mark({ ...initialState, bots: [bot, otherBot] }, "session-1", "bell", 10);
+    const switched = reducer(marked, { type: "select", id: otherBot.id });
+    expect(switched.terminalAttention[terminalAttentionKey(bot.id, "session-1")]).toBeDefined();
+  });
+
+  it("drops attention for deleted bots", () => {
+    const marked = mark({ ...initialState, bots: [bot] }, "session-1", "exit", 10);
+    const deleted = reducer(marked, { type: "deleteBot", botId: bot.id });
+    expect(deleted.terminalAttention).toEqual({});
+  });
+
+  it("is a no-op acking a session with no pending attention", () => {
+    const state = { ...initialState, bots: [bot] };
+    expect(reducer(state, { type: "ackTerminalAttention", botId: bot.id, sessionId: "session-1" })).toBe(state);
+  });
+});
+
+describe("config status frames", () => {
+  it("keeps the room turn timeout with the existing config fields", () => {
+    expect(
+      configStatusFromFrame({
+        xai: { configured: true },
+        gemini: { configured: true },
+        composio: { configured: true, mode: "managed" },
+        box: { configured: false },
+        vps: { configured: true, sshAlias: "homelab" },
+        rooms: { turnTimeoutMinutes: 20 },
+        localVm: { mode: "per-bot", maxInstances: 3 },
+        tts: { configured: true, ready: true, voice: "Ada" },
+        profile: { name: "Ian", email: "ian@example.test" },
+        features: { modelDial: true },
+      }),
+    ).toEqual({
+      xai: { configured: true },
+      gemini: { configured: true },
+      composio: { configured: true, mode: "managed" },
+      box: { configured: false },
+      vps: { configured: true, sshAlias: "homelab" },
+      rooms: { turnTimeoutMinutes: 20 },
+      localVm: { mode: "per-bot", maxInstances: 3 },
+      tts: { configured: true, ready: true, voice: "Ada" },
+      profile: { name: "Ian", email: "ian@example.test" },
+      features: { modelDial: true },
+    });
+  });
+});
+
+describe("onboarding quiz", () => {
+  const quizCard = {
+    title: "What do you mostly want help with?",
+    subtitle: "Pick whatever's closest; we can always expand from there.",
+    options: ["Work & projects"],
+  };
+  const bot = {
+    id: "echo",
+    threadId: "t1",
+    name: "Echo",
+    title: "",
+    description: "",
+    notifications: true,
+    color: "green",
+    unread: false,
+    modelSelection: { instanceId: "x", model: "y" },
+    messages: [
+      { id: "g", role: "bot", kind: "text", text: "Hey", at: 1 },
+      { id: "q", role: "bot", kind: "options", card: quizCard, at: 2 },
+    ],
+    activeLeafId: "q",
+  } satisfies Bot;
+
+  it("hides the quiz as soon as the person sends a message", () => {
+    const state = { ...initialState, bots: [bot], selectedId: bot.id };
+    const next = reducer(state, { type: "send", botId: bot.id, text: "Hi bro" });
+    expect(next.bots[0]?.messages.find((message) => message.id === "q")?.card?.dismissed).toBe(true);
+  });
+
+  it("hides the quiz when they pick an option", () => {
+    const state = { ...initialState, bots: [bot], selectedId: bot.id };
+    const next = reducer(state, { type: "answerCard", botId: bot.id, messageId: "q", answer: "Work & projects" });
+    expect(next.bots[0]?.messages.find((message) => message.id === "q")?.card).toMatchObject({
+      answered: "Work & projects",
+      dismissed: true,
+    });
+  });
+
+  it("hides the quiz when they ignore it", () => {
+    const state = { ...initialState, bots: [bot], selectedId: bot.id };
+    const next = reducer(state, { type: "dismissCard", botId: bot.id, messageId: "q" });
+    expect(next.bots[0]?.messages.find((message) => message.id === "q")?.card?.dismissed).toBe(true);
+  });
+
+  it("leaves a live permission card in place", () => {
+    const askBot: Bot = {
+      ...bot,
+      messages: [
+        ...bot.messages,
+        {
+          id: "ask",
+          role: "bot",
+          kind: "options",
+          card: {
+            title: "Approval needed",
+            subtitle: "rm",
+            options: ["Allow", "Deny"],
+            requestId: "r1",
+            tool: "Bash",
+          },
+          at: 3,
+        },
+      ],
+      activeLeafId: "ask",
+    };
+    const state = { ...initialState, bots: [askBot], selectedId: askBot.id };
+    const next = reducer(state, { type: "send", botId: askBot.id, text: "ok" });
+    expect(next.bots[0]?.messages.find((message) => message.id === "ask")?.card?.dismissed).toBeUndefined();
+    expect(next.bots[0]?.messages.find((message) => message.id === "q")?.card?.dismissed).toBe(true);
+  });
+
+  it("settles a tapped ask_user question as answered, never dismissed, and a send leaves it to the derivation", () => {
+    const askCard = { title: "Your bot has a question", subtitle: "Prod?", options: ["Prod"], askUser: true as const };
+    const askBot: Bot = {
+      ...bot,
+      messages: [...bot.messages, { id: "ask", role: "bot", kind: "options", card: askCard, at: 3 }],
+      activeLeafId: "ask",
+    };
+    const state = { ...initialState, bots: [askBot], selectedId: askBot.id };
+    const tapped = reducer(state, { type: "answerCard", botId: askBot.id, messageId: "ask", answer: "Prod" });
+    expect(tapped.bots[0]?.messages.find((message) => message.id === "ask")?.card).toMatchObject({ answered: "Prod" });
+    expect(tapped.bots[0]?.messages.find((message) => message.id === "ask")?.card?.dismissed).toBeUndefined();
+    const sent = reducer(state, { type: "send", botId: askBot.id, text: "Prod" });
+    expect(sent.bots[0]?.messages.find((message) => message.id === "ask")?.card?.dismissed).toBeUndefined();
+    expect(sent.bots[0]?.messages.find((message) => message.id === "q")?.card?.dismissed).toBe(true);
+  });
+
+  it("settles a room member's question on its linked send or dismissal", () => {
+    const group = {
+      id: "room", threadId: "room-thread", name: "Room", memberIds: [], bulletin: "",
+      defaultResponder: { kind: "everyone" as const }, unread: false, createdAt: 1,
+      messages: [{ id: "ask", role: "bot" as const, kind: "options" as const, at: 1, card: { title: "Q", subtitle: "Prod?", options: [], askUser: true as const } }],
+    };
+    const state = { ...initialState, groups: [group] };
+    const tapped = reducer(state, { type: "answerGroupCard", groupId: "room", messageId: "ask", answer: "Prod" });
+    expect(openQuestions(tapped.groups[0]!)).toHaveLength(1);
+    const answered = reducer(tapped, { type: "messageAdded", threadId: group.threadId, message: {
+      id: "answer", at: 2, role: "user", kind: "text", text: "Prod", answersCard: "ask",
+    } });
+    expect(openQuestions(answered.groups[0]!)).toEqual([]);
+    const dismissed = reducer(state, { type: "dismissGroupCard", groupId: "room", messageId: "ask" });
+    expect(dismissed.groups[0]?.messages[0]?.card?.dismissed).toBe(true);
+  });
+});
+
+describe("deleting the open group", () => {
+  it("lands on a bot that is not archived", () => {
+    const bots = [{ id: "old", hidden: true }, { id: "live" }] as unknown as Bot[];
+    const groups = [{ id: "room", threadId: "room-thread", memberIds: [], messages: [] }] as unknown as Group[];
+    const next = reducer({ ...initialState, bots, groups, selectedId: "room" }, { type: "groupDeleted", groupId: "room" });
+    expect(next.selectedId).toBe("live");
+  });
+});
+
+describe("cross-client bot creation", () => {
+  it("adds an announced bot before its greeting frames arrive", () => {
+    const announced = {
+      id: "phone-bot",
+      threadId: "phone-thread",
+      name: "Scout",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+    } satisfies Omit<Bot, "messages">;
+
+    const added = reducer(initialState, { type: "botPatched", bot: announced });
+
+    expect(added.bots).toEqual([{ ...announced, messages: [] }]);
+
+    const greeting = {
+      id: "greeting",
+      role: "bot",
+      kind: "text",
+      text: "Hey — I'm Scout. Nice to meet you.",
+      at: 2,
+    } satisfies Message;
+    const greeted = reducer(added, {
+      type: "messageAdded",
+      threadId: announced.threadId,
+      message: greeting,
+    });
+
+    expect(greeted.bots[0]?.messages).toEqual([greeting]);
+  });
+});
+
+describe("task recovery state", () => {
+  it("folds a live task packet into only its owning task", () => {
+    const bot = {
+      id: "echo",
+      threadId: "t1",
+      name: "Echo",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "x", model: "y" },
+      messages: [],
+      tasks: [
+        { threadId: "t1", title: "Current", createdAt: 1 },
+        { threadId: "t2", title: "Other", createdAt: 2 },
+      ],
+    } satisfies Bot;
+    const packet = {
+      v: 1,
+      threadId: "t1",
+      botId: bot.id,
+      goal: "Publish the brief",
+      plan: [{ step: "Verify citations", status: "active" }],
+      completed: [],
+      evidence: [],
+      artifacts: [],
+      blockers: [],
+      nextAction: "Verify citations",
+      updatedAt: 100,
+      updatedBy: "harness",
+      flushReason: "crash",
+      turnsAtWrite: 2,
+    } satisfies TaskResumePacket;
+
+    const next = reducer({ ...initialState, bots: [bot] }, { type: "taskPacket", threadId: "t1", packet });
+
+    expect(next.bots[0]?.tasks?.find((task) => task.threadId === "t1")?.taskState).toEqual(packet);
+    expect(next.bots[0]?.tasks?.find((task) => task.threadId === "t2")?.taskState).toBeUndefined();
+  });
+
+  it("shows recovery after a stop flush once the bot goes idle", () => {
+    const bot = {
+      id: "echo",
+      threadId: "t1",
+      name: "Echo",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      busy: true,
+      activity: "working",
+      modelSelection: { instanceId: "x", model: "y" },
+      messages: [],
+      tasks: [{ threadId: "t1", title: "Current", createdAt: 1 }],
+    } satisfies Bot;
+    const packet = {
+      v: 1,
+      threadId: "t1",
+      botId: bot.id,
+      goal: "Publish the brief",
+      plan: [{ step: "Verify citations", status: "active" }],
+      completed: [],
+      evidence: [],
+      artifacts: [],
+      blockers: [],
+      nextAction: "Verify citations",
+      updatedAt: 100,
+      updatedBy: "harness",
+      flushReason: "stop",
+      turnsAtWrite: 2,
+    } satisfies TaskResumePacket;
+
+    const flushed = reducer({ ...initialState, bots: [bot] }, { type: "taskPacket", threadId: "t1", packet });
+    const flushedBot = flushed.bots[0]!;
+    expect(isTaskRecoveryVisible(flushedBot.tasks?.[0]?.taskState, flushedBot.busy)).toBe(false);
+
+    const idle = reducer(flushed, {
+      type: "botPatched",
+      bot: { ...flushedBot, busy: false, activity: "idle" },
+    });
+    const idleBot = idle.bots[0]!;
+    expect(isTaskRecoveryVisible(idleBot.tasks?.[0]?.taskState, idleBot.busy)).toBe(true);
+    expect(idleBot.tasks?.[0]?.taskState?.flushReason).toBe("stop");
+  });
+
+  it("folds a room stop packet onto the channel task and shows recovery once idle", () => {
+    const group = {
+      id: "two-bots",
+      threadId: "room-1",
+      name: "Two bots",
+      memberIds: ["echo"],
+      defaultResponder: { kind: "everyone" as const },
+      bulletin: "",
+      unread: false,
+      createdAt: 1,
+      busyBotId: "echo",
+      working: true,
+      messages: [],
+      tasks: [{ threadId: "room-1", title: "Current", createdAt: 1 }],
+    } satisfies Group;
+    const packet = {
+      v: 1,
+      threadId: "room-1",
+      botId: "echo",
+      goal: "Publish the brief",
+      plan: [{ step: "Verify citations", status: "active" }],
+      completed: [],
+      evidence: [],
+      artifacts: [],
+      blockers: [],
+      nextAction: "Verify citations",
+      updatedAt: 100,
+      updatedBy: "harness",
+      flushReason: "stop",
+      turnsAtWrite: 1,
+    } satisfies TaskResumePacket;
+
+    const flushed = reducer({ ...initialState, groups: [group] }, { type: "taskPacket", threadId: "room-1", packet });
+    const flushedRoom = flushed.groups[0]!;
+    expect(flushedRoom.tasks?.find((task) => task.threadId === "room-1")?.taskState).toEqual(packet);
+    expect(flushedRoom.taskState).toEqual(packet);
+    expect(isTaskRecoveryVisible(flushedRoom.taskState, Boolean(flushedRoom.busyBotId))).toBe(false);
+
+    const idle = reducer(flushed, {
+      type: "groupPatched",
+      group: { id: group.id, busyBotId: null, working: false },
+    });
+    const idleRoom = idle.groups[0]!;
+    expect(isTaskRecoveryVisible(idleRoom.taskState, Boolean(idleRoom.busyBotId))).toBe(true);
+    expect(idleRoom.taskState?.flushReason).toBe("stop");
+  });
+
+  it("keeps a dismissed recovery strip hidden for that packet across later paints", () => {
+    const bot = {
+      id: "echo",
+      threadId: "t1",
+      name: "Echo",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "x", model: "y" },
+      messages: [],
+      tasks: [{
+        threadId: "t1",
+        title: "Current",
+        createdAt: 1,
+        taskState: {
+          v: 1 as const,
+          threadId: "t1",
+          botId: "echo",
+          goal: "Publish the brief",
+          plan: [{ step: "Verify citations", status: "active" as const }],
+          completed: [],
+          evidence: [],
+          artifacts: [],
+          blockers: [],
+          nextAction: "Verify citations",
+          updatedAt: 200,
+          updatedBy: "harness" as const,
+          flushReason: "shutdown" as const,
+          turnsAtWrite: 2,
+        },
+      }],
+    } satisfies Bot;
+
+    const dismissed = reducer({ ...initialState, bots: [bot] }, {
+      type: "dismissTaskRecovery",
+      botId: bot.id,
+      threadId: "t1",
+      updatedAt: 200,
+      flushReason: "shutdown",
+    });
+    const packet = dismissed.bots[0]?.tasks?.[0]?.taskState;
+    expect(isTaskRecoveryVisible(packet, false, dismissed.dismissedTaskRecovery["t1"])).toBe(false);
+
+    const painted = reducer(dismissed, { type: "taskPacket", threadId: "t1", packet: packet! });
+    expect(isTaskRecoveryVisible(
+      painted.bots[0]?.tasks?.[0]?.taskState,
+      false,
+      painted.dismissedTaskRecovery["t1"],
+    )).toBe(false);
+
+    const stopped = reducer(painted, {
+      type: "taskPacket",
+      threadId: "t1",
+      packet: { ...packet!, flushReason: "stop", updatedAt: 300 },
+    });
+    expect(isTaskRecoveryVisible(
+      stopped.bots[0]?.tasks?.[0]?.taskState,
+      false,
+      stopped.dismissedTaskRecovery["t1"],
+    )).toBe(true);
+  });
+
+  it("auto-dismisses a v1 completed shutdown leftover that still carries a stale nextAction", () => {
+    const leftover = {
+      v: 1 as const,
+      threadId: "t1",
+      botId: "echo",
+      goal: "Publish the brief",
+      plan: [
+        { step: "Research", status: "done" as const },
+        { step: "Draft", status: "done" as const },
+        { step: "Citations", status: "done" as const },
+        { step: "Publish", status: "done" as const },
+      ],
+      completed: [
+        { note: "Research", at: 1 },
+        { note: "Draft", at: 2 },
+        { note: "Citations", at: 3 },
+        { note: "Published the brief", at: 4 },
+      ],
+      evidence: [],
+      artifacts: [],
+      blockers: [],
+      nextAction: "Publish the brief",
+      updatedAt: 200,
+      updatedBy: "harness" as const,
+      flushReason: "shutdown" as const,
+      turnsAtWrite: 4,
+    };
+    const bot = {
+      id: "echo",
+      threadId: "t1",
+      name: "Echo",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "x", model: "y" },
+      messages: [],
+      tasks: [{ threadId: "t1", title: "Current", createdAt: 1, taskState: leftover }],
+    } satisfies Bot;
+
+    const hydrated = reducer(initialState, {
+      type: "hydrate",
+      bots: [bot],
+      groups: [],
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+    expect(hydrated.dismissedTaskRecovery["t1"]).toEqual({
+      updatedAt: 200,
+      flushReason: "shutdown",
+    });
+    expect(isTaskRecoveryVisible(
+      leftover,
+      false,
+      hydrated.dismissedTaskRecovery["t1"],
+    )).toBe(false);
+  });
+});
+
+describe("instance snapshot usage reports", () => {
+  it("keeps Grok's latest report when a re-probe snapshot races a real message", () => {
+    const report = {
+      observedAt: "2026-09-17T10:00:00.000Z",
+      windows: [{ id: "seven_day", usedPercent: 42, resetsAt: Date.parse("2026-09-24T10:00:00.000Z") }],
+    };
+    const grok = {
+      instanceId: "grok",
+      driverKind: "grokAgent",
+      displayName: "Grok",
+      snapshot: { state: "available" as const },
+      models: { default: "grok-4.6", options: [] },
+      rateLimits: report,
+    } satisfies InstanceInfo;
+
+    const next = reducer(
+      { ...initialState, instances: [grok] },
+      { type: "instances", instances: [{ ...grok, rateLimits: undefined }], preserveRateLimits: true },
+    );
+
+    expect(next.instances[0]?.rateLimits).toEqual(report);
+  });
+
+  it("clears a report when a fresh hydration has no usage data", () => {
+    const report = {
+      observedAt: "2026-09-17T10:00:00.000Z",
+      windows: [{ id: "seven_day", usedPercent: 42, resetsAt: Date.parse("2026-09-24T10:00:00.000Z") }],
+    };
+    const grok = {
+      instanceId: "grok",
+      driverKind: "grokAgent",
+      displayName: "Grok",
+      snapshot: { state: "available" as const },
+      models: { default: "grok-4.6", options: [] },
+      rateLimits: report,
+    } satisfies InstanceInfo;
+
+    const next = reducer(
+      { ...initialState, instances: [grok] },
+      { type: "instances", instances: [{ ...grok, rateLimits: undefined }] },
+    );
+
+    expect(next.instances[0]?.rateLimits).toBeUndefined();
+  });
+
+  // Remote (phone-over-Tailscale) clients hydrate the same way a fresh tab
+  // does: a plain GET /api/instances with no preserveRateLimits flag. This
+  // proves that path keeps whatever rateLimits the server snapshot sent,
+  // which is what the chat strip needs to render and be tappable.
+  it("keeps rateLimits from a fresh /api/instances hydrate with no prior state", () => {
+    const report = {
+      observedAt: "2026-09-17T10:00:00.000Z",
+      windows: [{ id: "five_hour", usedPercent: 12, resetsAt: Date.parse("2026-09-17T15:00:00.000Z") }],
+    };
+    const grok = {
+      instanceId: "grok",
+      driverKind: "grokAgent",
+      displayName: "Grok",
+      snapshot: { state: "available" as const },
+      models: { default: "grok-4.6", options: [] },
+      rateLimits: report,
+    } satisfies InstanceInfo;
+
+    const next = reducer(initialState, { type: "instances", instances: [grok] });
+
+    expect(next.instances[0]?.rateLimits).toEqual(report);
+  });
+});
+
+describe("job-first bot creation", () => {
+  it("opens the sheet and closes it when the created bot arrives", () => {
+    const opened = reducer(initialState, { type: "newBot" });
+    expect(opened.createBotOpen).toBe(true);
+
+    const bot = {
+      id: "briefing-bot",
+      threadId: "briefing-thread",
+      name: "Scout",
+      title: "Weekly competitor brief",
+      description: "Keep a weekly competitor brief.",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { mode: "automatic", instanceId: "first", model: "default" },
+      messages: [],
+    } satisfies Bot;
+    const added = reducer(opened, { type: "botAdded", bot, focusComposer: true });
+
+    expect(added.createBotOpen).toBe(false);
+    expect(added.selectedId).toBe(bot.id);
+    expect(added.composerFocusBotId).toBe(bot.id);
+    expect(reducer(added, { type: "composerFocused", botId: "another-bot" })).toBe(added);
+    expect(reducer(added, { type: "composerFocused", botId: bot.id }).composerFocusBotId).toBeNull();
+    expect(reducer(opened, { type: "botAdded", bot }).composerFocusBotId).toBeNull();
+  });
+
+  it("keeps the current conversation when a bot is created from a group", () => {
+    const state = { ...initialState, selectedId: "group-1" };
+    const bot = {
+      id: "group-bot",
+      threadId: "group-thread",
+      name: "Group bot",
+      title: "Group helper",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { mode: "automatic", instanceId: "first", model: "default" },
+      messages: [],
+    } satisfies Bot;
+    const added = reducer(state, { type: "botAdded", bot, activate: false, focusComposer: false });
+
+    expect(added.selectedId).toBe("group-1");
+    expect(added.bots[0]?.id).toBe(bot.id);
+  });
+
+  it("allows a later create sheet to be cancelled", () => {
+    expect(reducer({ ...initialState, createBotOpen: true }, { type: "closeCreateBot" }).createBotOpen).toBe(false);
+  });
+});
+
+describe("mascot motion", () => {
+  it("rests the mascot once its own motion beat ends", () => {
+    const bot = {
+      id: "bot-1",
+      threadId: "thread-1",
+      name: "Kite",
+      title: "Kite",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { mode: "automatic", instanceId: "first", model: "default" },
+      messages: [],
+    } satisfies Bot;
+    const selected = reducer({ ...initialState, bots: [bot] }, { type: "select", id: bot.id });
+    const motion = selected.mascotMotion!;
+    expect(motion.kind).toBe("switch");
+
+    expect(reducer(selected, { type: "mascotMotionDone", nonce: motion.nonce + 1 })).toBe(selected);
+    expect(reducer(selected, { type: "mascotMotionDone", nonce: motion.nonce }).mascotMotion).toBeNull();
+  });
+});
+
+describe("canonical message races", () => {
+  it("does not rewind the active branch when POST repeats a user message after the reply", () => {
+    const sent = {
+      id: "sent",
+      role: "user",
+      kind: "text",
+      text: "Ship it",
+      at: 1,
+      parentId: null,
+    } satisfies Message;
+    const reply = {
+      id: "reply",
+      role: "bot",
+      kind: "text",
+      text: "Done",
+      at: 2,
+      parentId: sent.id,
+    } satisfies Message;
+    const bot = {
+      id: "race-bot",
+      threadId: "race-thread",
+      name: "Race",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      messages: [sent, reply],
+      activeLeafId: reply.id,
+    } satisfies Bot;
+    const state = { ...initialState, bots: [bot] };
+
+    const next = reducer(state, {
+      type: "messageAdded",
+      threadId: bot.threadId,
+      message: sent,
+    });
+
+    expect(next).toBe(state);
+    expect(next.bots[0]?.activeLeafId).toBe(reply.id);
+    expect(next.bots[0]?.messages).toEqual([sent, reply]);
+  });
+
+  it("keeps an assistant reply visible when its SSE frame beats the user frame", () => {
+    const user = {
+      id: "late-user",
+      role: "user",
+      kind: "text",
+      text: "hello",
+      at: 1,
+      parentId: null,
+    } satisfies Message;
+    const reply = {
+      id: "late-reply",
+      role: "bot",
+      kind: "text",
+      text: "Hi there",
+      at: 2,
+      parentId: user.id,
+    } satisfies Message;
+    const bot = {
+      id: "late-bot",
+      threadId: "late-thread",
+      name: "Late",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      messages: [],
+      activeLeafId: null,
+    } satisfies Bot;
+    const state = { ...initialState, bots: [bot] };
+
+    const afterReply = reducer(state, { type: "messageAdded", threadId: bot.threadId, message: reply });
+    const afterUser = reducer(afterReply, { type: "messageAdded", threadId: bot.threadId, message: user });
+
+    expect(afterUser.bots[0]?.activeLeafId).toBe(reply.id);
+    expect(afterUser.bots[0]?.messages).toEqual([reply, user]);
+  });
+
+  it("folds rapid user and assistant frames back into one canonical path", () => {
+    const messages = [
+      { id: "u1", role: "user", kind: "text", text: "one", at: 1, parentId: null },
+      { id: "a1", role: "bot", kind: "text", text: "reply one", at: 2, parentId: "u1" },
+      { id: "u2", role: "user", kind: "text", text: "two", at: 3, parentId: "a1" },
+      { id: "a2", role: "bot", kind: "text", text: "reply two", at: 4, parentId: "u2" },
+    ] satisfies Message[];
+    const bot: Bot = {
+      id: "rapid-bot",
+      threadId: "rapid-thread",
+      name: "Rapid",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      messages: [],
+      activeLeafId: null,
+    } satisfies Bot;
+    const state = { ...initialState, bots: [bot] };
+    const arrivalOrder: Message[] = [messages[1]!, messages[0]!, messages[3]!, messages[2]!];
+    const folded = arrivalOrder.reduce(
+      (next, message) => reducer(next, { type: "messageAdded", threadId: bot.threadId, message }),
+      state,
+    );
+
+    expect(folded.bots[0]?.activeLeafId).toBe("a2");
+    expect(folded.bots[0] && visibleMessages(folded.bots[0]).map((message) => message.id)).toEqual([
+      "u1",
+      "a1",
+      "u2",
+      "a2",
+    ]);
+  });
+
+  it("bounds visible ancestry when a malformed frame contains a parent cycle", () => {
+    expect(
+      visibleMessages({
+        activeLeafId: "cycle-a",
+        messages: [
+          { id: "cycle-u", role: "user", kind: "text", text: "one", at: 1, parentId: "cycle-a" },
+          { id: "cycle-a", role: "bot", kind: "text", text: "two", at: 2, parentId: "cycle-u" },
+        ],
+      }),
+    ).toEqual([
+      expect.objectContaining({ id: "cycle-u" }),
+      expect.objectContaining({ id: "cycle-a" }),
+    ]);
+  });
+});
+
+describe("section Chiefs", () => {
+  const bot = (id: string, section: string, chiefOfStaff = false) => ({
+    id,
+    threadId: `thread-${id}`,
+    name: id,
+    title: "",
+    description: "",
+    notifications: true,
+    color: "green" as const,
+    unread: false,
+    modelSelection: { instanceId: "codex", model: "default" },
+    section,
+    chiefOfStaff,
+  });
+
+  it("hands off only within the patched bot's section", () => {
+    const workChief = bot("work-a", "Work", true);
+    const workCandidate = bot("work-b", "Work");
+    const personalChief = bot("personal", "Personal", true);
+    const state = {
+      ...initialState,
+      bots: [workChief, workCandidate, personalChief].map((candidate) => ({ ...candidate, messages: [] })),
+    };
+
+    const next = reducer(state, {
+      type: "botPatched",
+      bot: { ...workCandidate, chiefOfStaff: true },
+    });
+
+    expect(next.bots.find((candidate) => candidate.id === workChief.id)?.chiefOfStaff).toBe(false);
+    expect(next.bots.find((candidate) => candidate.id === workCandidate.id)?.chiefOfStaff).toBe(true);
+    expect(next.bots.find((candidate) => candidate.id === personalChief.id)?.chiefOfStaff).toBe(true);
+  });
+
+  it("keeps other section Chiefs during an optimistic settings update", () => {
+    const workChief = bot("work-a", "Work", true);
+    const workCandidate = bot("work-b", "Work");
+    const personalChief = bot("personal", "Personal", true);
+    const state = {
+      ...initialState,
+      bots: [workChief, workCandidate, personalChief].map((candidate) => ({ ...candidate, messages: [] })),
+    };
+
+    const next = reducer(state, {
+      type: "updateBot",
+      botId: workCandidate.id,
+      patch: { chiefOfStaff: true },
+    });
+
+    expect(next.bots.find((candidate) => candidate.id === workChief.id)?.chiefOfStaff).toBe(false);
+    expect(next.bots.find((candidate) => candidate.id === workCandidate.id)?.chiefOfStaff).toBe(true);
+    expect(next.bots.find((candidate) => candidate.id === personalChief.id)?.chiefOfStaff).toBe(true);
+  });
+});
+
+describe("hydrate startup selection", () => {
+  const bot = (id: string, chiefOfStaff = false) => ({
+    id,
+    threadId: `thread-${id}`,
+    name: id,
+    title: "",
+    description: "",
+    notifications: true,
+    color: "green" as const,
+    unread: false,
+    modelSelection: { instanceId: "codex", model: "default" },
+    chiefOfStaff,
+    messages: [],
+  });
+
+  it("opens the chief of staff bot over server creation order", () => {
+    const regular = bot("regular");
+    const chief = bot("chief", true);
+    const hydrated = reducer(initialState, {
+      type: "hydrate",
+      bots: [regular, chief],
+      groups: [],
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+    expect(hydrated.selectedId).toBe("chief");
+  });
+
+  it("falls back to the first item in saved sidebar order when there is no chief", () => {
+    const a = bot("a");
+    const b = bot("b");
+    const hydrated = reducer(initialState, {
+      type: "hydrate",
+      bots: [a, b],
+      groups: [],
+      computerControl: {},
+      sidebarOrder: {
+        sectionOrder: ["unassigned"],
+        itemOrder: { unassigned: ["bot:b", "bot:a"] },
+      },
+    });
+    expect(hydrated.selectedId).toBe("b");
+  });
+
+  it("falls back to bots[0] with no saved order and no chief", () => {
+    const a = bot("a");
+    const b = bot("b");
+    const hydrated = reducer(initialState, {
+      type: "hydrate",
+      bots: [a, b],
+      groups: [],
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+    expect(hydrated.selectedId).toBe("a");
+  });
+
+  it("keeps a previously selected bot that still exists", () => {
+    const a = bot("a");
+    const chief = bot("chief", true);
+    const hydrated = reducer(
+      { ...initialState, selectedId: "a" },
+      {
+        type: "hydrate",
+        bots: [a, chief],
+        groups: [],
+        computerControl: {},
+        sidebarOrder: { sectionOrder: [], itemOrder: {} },
+      },
+    );
+    expect(hydrated.selectedId).toBe("a");
+  });
+});
+
+describe("hydrated flag", () => {
+  it("is false until the first hydrate action", () => {
+    expect(initialState.hydrated).toBe(false);
+  });
+
+  it("flips true after hydrate", () => {
+    const hydrated = reducer(initialState, {
+      type: "hydrate",
+      bots: [],
+      groups: [],
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+    expect(hydrated.hydrated).toBe(true);
+  });
+});
+
+describe("bot details folder after Clear", () => {
+  it("applies a null cwd from a complete bot frame so the field is private", () => {
+    const bot = {
+      id: "folder-bot",
+      threadId: "t-folder",
+      name: "Folder",
+      title: "",
+      description: "",
+      notifications: false,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "grok", model: "grok-4.6" },
+      cwd: "/tmp/project",
+    } satisfies Omit<Bot, "messages">;
+    const withPin = reducer(initialState, { type: "botPatched", bot });
+    expect(withPin.bots[0]?.cwd).toBe("/tmp/project");
+
+    const cleared = reducer(withPin, {
+      type: "botPatched",
+      bot: { ...bot, cwd: null },
+    });
+    expect(cleared.bots[0]?.cwd).toBeNull();
+  });
+});
+
+describe("fields cleared on another client", () => {
+  const bot: Omit<Bot, "messages"> = {
+    id: "b1",
+    threadId: "t1",
+    name: "Home",
+    title: "",
+    description: "",
+    notifications: false,
+    color: "green",
+    unread: false,
+    modelSelection: { instanceId: "grok", model: "grok-4.6" },
+  };
+
+  const room: Omit<Group, "messages"> = {
+    id: "g1",
+    threadId: "gt1",
+    name: "Room",
+    memberIds: ["b1"],
+    defaultResponder: { kind: "member", botId: "b1" },
+    bulletin: "",
+    unread: false,
+    createdAt: 1,
+  };
+
+  // what the other client receives: the record after the store dropped the field, through JSON
+  const botFrame = ({ lastProjectCwd, ...shown }: Parameters<typeof botClears>[0] = {}): Bot =>
+    JSON.parse(JSON.stringify({ ...bot, ...shown, ...botClears({ ...shown, lastProjectCwd }) }));
+  const groupFrame = (shown: Parameters<typeof groupClears>[0] = {}): Group =>
+    JSON.parse(JSON.stringify({ ...room, ...shown, ...groupClears(shown) }));
+
+  const message = { id: "m1", role: "user", kind: "text", text: "keep me", at: 1 } as const;
+
+  it.each([
+    ["pinnedMessageId", "m1", { pinnedMessageId: "m1" }],
+    ["section", "Work", { section: "Work" }],
+    ["mascotStyle", "icon-05", { mascotStyle: "icon-05" }],
+    ["rememberedProjectCwd", "C:/work", { lastProjectCwd: "C:/work" }],
+  ] as const)("clears a bot's %s on a client that did not make the change", (field, value, source) => {
+    const set = reducer(initialState, { type: "botPatched", bot: { ...botFrame(source), messages: [message] } });
+    expect(set.bots[0]?.[field]).toBe(value);
+    const cleared = reducer(set, { type: "botPatched", bot: botFrame() });
+    expect(cleared.bots[0]?.[field]).toBeFalsy();
+    expect(cleared.bots[0]?.messages).toEqual([message]);
+  });
+
+  it.each([
+    ["pinnedMessageId", "m1", { pinnedMessageId: "m1" }],
+    ["section", "Work", { section: "Work" }],
+    ["cwd", "C:/work", { cwd: "C:/work" }],
+  ] as const)("clears a room's %s on a client that did not make the change", (field, value, source) => {
+    const set = reducer(initialState, {
+      type: "groupPatched",
+      group: { ...groupFrame(source), messages: [message], hasMore: true },
+    });
+    expect(set.groups[0]?.[field]).toBe(value);
+    const cleared = reducer(set, { type: "groupPatched", group: groupFrame() });
+    expect(cleared.groups[0]?.[field]).toBeFalsy();
+    expect(cleared.groups[0]).toMatchObject({ messages: [message], hasMore: true });
+  });
+});
+
+describe("pending queued chip", () => {
+  const bot = {
+    id: "b1",
+    threadId: "t1",
+    name: "Ada",
+    title: "",
+    description: "",
+    notifications: false,
+    color: "green",
+    unread: false,
+    modelSelection: { instanceId: "acp", model: "fake" },
+  } satisfies Omit<Bot, "messages">;
+
+  it("records queue-fallback text and drops it when that user line lands", () => {
+    const withBot = reducer(initialState, { type: "botPatched", bot });
+    const queued = reducer(withBot, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "q1",
+      text: "later",
+    });
+    expect(queued.pendingQueued).toEqual({ t1: [{ queueId: "q1", text: "later" }] });
+    const landed = reducer(queued, {
+      type: "consumePendingQueued",
+      threadId: "t1",
+      queueId: "q1",
+    });
+    expect(landed.pendingQueued).toEqual({});
+  });
+
+  it("keeps a Shift+Enter multiline message as one entry", () => {
+    const withBot = reducer(initialState, { type: "botPatched", bot });
+    const queued = reducer(withBot, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "q-ml",
+      text: "line one\nline two",
+    });
+    expect(queued.pendingQueued).toEqual({ t1: [{ queueId: "q-ml", text: "line one\nline two" }] });
+    const landed = reducer(queued, {
+      type: "consumePendingQueued",
+      threadId: "t1",
+      queueId: "q-ml",
+    });
+    expect(landed.pendingQueued).toEqual({});
+  });
+
+  it("leaves the chip on the old thread after a task switch", () => {
+    const withBot = reducer(initialState, { type: "botPatched", bot });
+    const queued = reducer(withBot, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "q-stay",
+      text: "stay here",
+    });
+    const switched = reducer(queued, {
+      type: "botPatched",
+      bot: { ...bot, threadId: "t2", messages: [] },
+    });
+    expect(switched.pendingQueued).toEqual({ t1: [{ queueId: "q-stay", text: "stay here" }] });
+    expect(switched.pendingQueued[switched.bots[0]!.threadId]).toBeUndefined();
+    const drained = reducer(switched, {
+      type: "consumePendingQueued",
+      threadId: "t1",
+      queueId: "q-stay",
+    });
+    expect(drained.pendingQueued).toEqual({});
+  });
+
+  it("consumes only the matching queue id when two pending lines share text", () => {
+    const withBot = reducer(initialState, { type: "botPatched", bot });
+    const first = reducer(withBot, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "qa",
+      text: "same",
+    });
+    const both = reducer(first, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "qb",
+      text: "same",
+    });
+    expect(both.pendingQueued).toEqual({
+      t1: [
+        { queueId: "qa", text: "same" },
+        { queueId: "qb", text: "same" },
+      ],
+    });
+    const afterOther = reducer(both, {
+      type: "consumePendingQueued",
+      threadId: "t1",
+      queueId: "qa",
+    });
+    expect(afterOther.pendingQueued).toEqual({ t1: [{ queueId: "qb", text: "same" }] });
+  });
+
+  it("does not add a chip when the drain frame arrives before the POST continuation", () => {
+    const withBot = reducer(initialState, { type: "botPatched", bot });
+    const drained = reducer(withBot, {
+      type: "consumePendingQueued",
+      threadId: "t1",
+      queueId: "q1",
+    });
+    expect(drained.pendingQueued).toEqual({});
+    const late = reducer(drained, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "q1",
+      text: "later",
+    });
+    expect(late.pendingQueued).toEqual({});
+    expect(late.consumedQueueIds).toEqual({});
+  });
+
+  it("reconciles a missed drain from hydration and rejects its late POST continuation", () => {
+    const withBot = reducer(initialState, { type: "botPatched", bot });
+    const queued = reducer(withBot, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "q-snapshot",
+      text: "already ran",
+    });
+    const canonical = {
+      id: "m-snapshot",
+      at: 100,
+      role: "user",
+      kind: "text",
+      text: "already ran",
+      queueId: "q-snapshot",
+    } satisfies Message;
+    const hydrated = reducer(queued, {
+      type: "hydrate",
+      bots: [{ ...bot, messages: [canonical] }],
+      groups: [],
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+
+    expect(hydrated.pendingQueued).toEqual({});
+    expect(hydrated.consumedQueueIds["q-snapshot"]).toBe(true);
+    const late = reducer(hydrated, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "q-snapshot",
+      text: "already ran",
+    });
+    expect(late.pendingQueued).toEqual({});
+    expect(late.consumedQueueIds["q-snapshot"]).toBeUndefined();
+  });
+
+  it("bounds unmatched queue tombstones from other clients", () => {
+    const withBot = reducer(initialState, { type: "botPatched", bot });
+    let state = withBot;
+    for (let index = 0; index < 100; index += 1) {
+      state = reducer(state, {
+        type: "consumePendingQueued",
+        threadId: "t1",
+        queueId: `foreign-${index}`,
+      });
+    }
+
+    expect(Object.keys(state.consumedQueueIds)).toHaveLength(64);
+    expect(state.consumedQueueIds["foreign-0"]).toBeUndefined();
+    expect(state.consumedQueueIds["foreign-99"]).toBe(true);
+
+    const late = reducer(state, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "foreign-99",
+      text: "already drained",
+    });
+    expect(late.pendingQueued).toEqual({});
+    expect(late.consumedQueueIds["foreign-99"]).toBeUndefined();
+  });
+
+  it("drops a cancelled pending chip without waiting for drain", () => {
+    const withBot = reducer(initialState, { type: "botPatched", bot });
+    const queued = reducer(withBot, {
+      type: "pendingQueued",
+      threadId: "t1",
+      queueId: "q-drop",
+      text: "never mind",
+    });
+    const cancelled = reducer(queued, {
+      type: "cancelQueued",
+      botId: "b1",
+      threadId: "t1",
+      queueId: "q-drop",
+    });
+    expect(cancelled.pendingQueued).toEqual({});
+  });
+});
+
+describe("accepted send chrome", () => {
+  const idleBot = {
+    id: "echo",
+    threadId: "t1",
+    name: "Echo",
+    title: "",
+    description: "",
+    notifications: true,
+    color: "green",
+    unread: false,
+    modelSelection: { instanceId: "x", model: "y" },
+    messages: [{ id: "a1", role: "bot", kind: "text", text: "done", at: 1 }],
+    activeLeafId: "a1",
+  } satisfies Bot;
+
+  it("paints Thinking even when the action omits sendId", () => {
+    const next = reducer({ ...initialState, bots: [idleBot] }, { type: "send", botId: idleBot.id, text: "Hi" });
+    expect(
+      turnPresenceWaiting({
+        busy: next.bots[0]?.busy,
+        lastMessage: next.bots[0]?.messages.at(-1),
+        accepted: next.acceptedSends[idleBot.threadId],
+      }),
+    ).toBe(true);
+  });
+
+  it("paints Thinking in the same reducer turn as an accepted idle send", () => {
+    const next = reducer(
+      { ...initialState, bots: [idleBot] },
+      { type: "send", botId: idleBot.id, text: "Hi", sendId: "s1" },
+    );
+    const bot = next.bots[0]!;
+    expect(
+      turnPresenceWaiting({
+        busy: bot.busy,
+        activity: bot.activity,
+        lastMessage: bot.messages.at(-1),
+        accepted: next.acceptedSends[bot.threadId],
+      }),
+    ).toBe(true);
+    expect(bot.busy).toBe(true);
+  });
+
+  it("accepts a busy follow-up before the POST queueId arrives", () => {
+    const busyBot = { ...idleBot, busy: true, activity: "working" as const };
+    const next = reducer(
+      { ...initialState, bots: [busyBot] },
+      { type: "send", botId: busyBot.id, text: "and then", sendId: "s2" },
+    );
+    expect(next.pendingQueued[busyBot.threadId]).toBeUndefined();
+    expect(next.acceptedSends[busyBot.threadId]).toEqual([
+      { sendId: "s2", kind: "sends-next", text: "and then", at: expect.any(Number), after: undefined },
+    ]);
+    expect(
+      turnPresenceWaiting({
+        busy: next.bots[0]?.busy,
+        lastMessage: next.bots[0]?.messages.at(-1),
+        accepted: next.acceptedSends[busyBot.threadId],
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps Thinking through a stale idle bot patch until the send is rejected", () => {
+    const sent = reducer(
+      { ...initialState, bots: [idleBot] },
+      { type: "send", botId: idleBot.id, text: "Hi", sendId: "s1" },
+    );
+    const stale = reducer(sent, {
+      type: "botPatched",
+      bot: { ...idleBot, busy: false, activity: "idle" },
+    });
+    expect(
+      turnPresenceWaiting({
+        busy: stale.bots[0]?.busy,
+        activity: stale.bots[0]?.activity,
+        lastMessage: stale.bots[0]?.messages.at(-1),
+        accepted: stale.acceptedSends[idleBot.threadId],
+      }),
+    ).toBe(true);
+
+    const rejected = reducer(stale, {
+      type: "sendRejected",
+      botId: idleBot.id,
+      threadId: idleBot.threadId,
+      sendId: "s1",
+    });
+    expect(rejected.acceptedSends[idleBot.threadId]).toBeUndefined();
+    expect(rejected.bots[0]?.busy).toBeFalsy();
+    expect(
+      turnPresenceWaiting({
+        busy: rejected.bots[0]?.busy,
+        lastMessage: rejected.bots[0]?.messages.at(-1),
+        accepted: rejected.acceptedSends[idleBot.threadId],
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps Thinking after POST settle until the server flips busy", () => {
+    const sent = reducer(
+      { ...initialState, bots: [idleBot] },
+      { type: "send", botId: idleBot.id, text: "Hi", sendId: "s1" },
+    );
+    const settled = reducer(sent, { type: "sendSettled", threadId: idleBot.threadId, sendId: "s1" });
+    expect(
+      turnPresenceWaiting({
+        busy: settled.bots[0]?.busy,
+        lastMessage: settled.bots[0]?.messages.at(-1),
+        accepted: settled.acceptedSends[idleBot.threadId],
+      }),
+    ).toBe(true);
+
+    const confirmed = reducer(settled, {
+      type: "botPatched",
+      bot: { ...idleBot, busy: true, activity: "working" },
+    });
+    expect(confirmed.acceptedSends[idleBot.threadId]).toBeUndefined();
+    expect(confirmed.bots[0]?.busy).toBe(true);
+  });
+
+  it("drops Thinking on an idle hydrate snapshot so chrome cannot stay locked", () => {
+    const sent = reducer(
+      { ...initialState, bots: [idleBot] },
+      { type: "send", botId: idleBot.id, text: "Hi", sendId: "s1" },
+    );
+    const hydrated = reducer(sent, {
+      type: "hydrate",
+      bots: [idleBot],
+      groups: [],
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+    expect(hydrated.acceptedSends[idleBot.threadId]).toBeUndefined();
+    expect(hydrated.bots[0]?.busy).toBeFalsy();
+  });
+
+  it("keeps an accepted follow-up through Stop", () => {
+    const busyBot = { ...idleBot, busy: true, activity: "working" as const };
+    const queued = reducer(
+      { ...initialState, bots: [busyBot] },
+      { type: "send", botId: busyBot.id, text: "and then", sendId: "s2" },
+    );
+    const stopped = reducer(queued, { type: "interrupt", botId: busyBot.id });
+    expect(stopped.pendingQueued[busyBot.threadId]).toBeUndefined();
+    expect(stopped.acceptedSends[busyBot.threadId]).toEqual([
+      { sendId: "s2", kind: "sends-next", text: "and then", at: expect.any(Number), after: undefined },
+    ]);
+  });
+
+  it("forgets a rejected follow-up", () => {
+    const busyBot = { ...idleBot, busy: true, activity: "working" as const };
+    const queued = reducer(
+      { ...initialState, bots: [busyBot] },
+      { type: "send", botId: busyBot.id, text: "and then", sendId: "s2" },
+    );
+    const rejected = reducer(queued, {
+      type: "sendRejected",
+      botId: busyBot.id,
+      threadId: busyBot.threadId,
+      sendId: "s2",
+    });
+    expect(rejected.pendingQueued[busyBot.threadId]).toBeUndefined();
+    expect(rejected.acceptedSends[busyBot.threadId]).toBeUndefined();
+  });
+
+  it("clears optimistic Thinking and busy on Stop", () => {
+    const sent = reducer(
+      { ...initialState, bots: [idleBot] },
+      { type: "send", botId: idleBot.id, text: "Hi", sendId: "s1" },
+    );
+    const stopped = reducer(sent, { type: "interrupt", botId: idleBot.id });
+    expect(stopped.acceptedSends[idleBot.threadId]).toBeUndefined();
+    expect(stopped.bots[0]?.busy).toBeFalsy();
+    expect(
+      turnPresenceWaiting({
+        busy: stopped.bots[0]?.busy,
+        lastMessage: stopped.bots[0]?.messages.at(-1),
+        accepted: stopped.acceptedSends[idleBot.threadId],
+      }),
+    ).toBe(false);
+  });
+
+  it("paints room Thinking on sendGroup before busyBotId arrives", () => {
+    const room = {
+      id: "r1",
+      threadId: "gt1",
+      name: "Launch",
+      memberIds: ["echo"],
+      defaultResponder: { kind: "member" as const, botId: "echo" },
+      bulletin: "",
+      unread: false,
+      createdAt: 1,
+      messages: [{ id: "a1", role: "bot" as const, kind: "text" as const, text: "done", at: 1 }],
+    } satisfies Group;
+    const withoutId = reducer(
+      { ...initialState, bots: [idleBot], groups: [room] },
+      { type: "sendGroup", groupId: room.id, text: "go" },
+    );
+    expect(
+      turnPresenceWaiting({
+        lastMessage: withoutId.groups[0]?.messages.at(-1),
+        accepted: withoutId.acceptedSends[room.threadId],
+      }),
+    ).toBe(true);
+
+    const next = reducer(
+      { ...initialState, bots: [idleBot], groups: [room] },
+      { type: "sendGroup", groupId: room.id, text: "go", sendId: "g1" },
+    );
+    expect(
+      turnPresenceWaiting({
+        lastMessage: next.groups[0]?.messages.at(-1),
+        accepted: next.acceptedSends[room.threadId],
+      }),
+    ).toBe(true);
+
+    const settled = reducer(next, { type: "sendSettled", threadId: room.threadId, sendId: "g1" });
+    expect(
+      turnPresenceWaiting({
+        lastMessage: settled.groups[0]?.messages.at(-1),
+        accepted: settled.acceptedSends[room.threadId],
+      }),
+    ).toBe(true);
+  });
+});
+
+describe("resumeTask settle", () => {
+  it("uses independent then branches so callback failure cannot settle twice", async () => {
+    const { readFileSync } = await import("node:fs");
+    const store = readFileSync(new URL("./store.tsx", import.meta.url), "utf8");
+    const resume = store.slice(store.indexOf('case "resumeTask": {'), store.indexOf('case "dismissTaskRecovery":', store.indexOf('case "resumeTask": {')));
+    expect(resume).toMatch(/\.then\(\s*\(result\) => settle\(null, result\?\.pending === true\),\s*\(error\) =>/);
+    expect(resume).not.toContain(".catch(");
+    expect(resume).toContain("if (pendingTaskResumes.current.get(key) !== settle) return;");
+  });
+});
+
+describe("sendGroup reject onError", () => {
+  it("calls action.onError on receipt rejection and cancelled sends", async () => {
+    const { readFileSync } = await import("node:fs");
+    const store = readFileSync(new URL("./store.tsx", import.meta.url), "utf8");
+    const sendGroupCase = store.slice(store.indexOf('/api/groups/${action.groupId}/messages'));
+    const thenBlock = sendGroupCase.slice(0, sendGroupCase.indexOf(".catch("));
+    expect(thenBlock).toMatch(/receiptRejectsAcceptedSend\(body\)[\s\S]*?action\.onError\?\.\(\)/);
+    expect(thenBlock).toMatch(/cancelledSendsRef\.current\.has\(sendId\)[\s\S]*?action\.onError\?\.\(\)/);
+  });
+});
+
+describe("auto-speak", () => {
+  it("skips replies imported from another PC", () => {
+    expect(autoSpeaks({ message: { text: "hello" } })).toBe(true);
+    expect(autoSpeaks({ imported: true, message: { text: "hello" } })).toBe(false);
+    expect(autoSpeaks({ message: { text: "  " } })).toBe(false);
+  });
+
+  it("never reads a summarized note aloud", () => {
+    expect(autoSpeaks({ message: { role: "bot", text: "Checking the logs.", summarized: true } })).toBe(false);
+  });
+
+  it("stays quiet on a reply you stopped, still reads a finished one", () => {
+    expect(autoSpeaks({ message: { role: "bot", text: "Half of the answer", stopped: true } })).toBe(false);
+    expect(autoSpeaks({ message: { role: "bot", text: "The whole answer" } })).toBe(true);
+  });
+});
+
+describe("reply buzz", () => {
+  const screen = { selectedId: "bot-1", bots: [{ id: "bot-1", threadId: "t1" }], groups: [] };
+  const reply = { threadId: "t1", message: { role: "bot", kind: "text" } };
+
+  it("buzzes once for a finished reply in the open chat", () => {
+    const buzz = vi.fn();
+    buzzOnReply(reply, screen, true, buzz);
+    expect(buzz).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays silent for hidden pages, other chats, own messages, streams, imports and summarized notes", () => {
+    const buzz = vi.fn();
+    buzzOnReply(reply, screen, false, buzz);
+    buzzOnReply({ ...reply, threadId: "t2" }, screen, true, buzz);
+    buzzOnReply({ ...reply, message: { role: "user", kind: "text" } }, screen, true, buzz);
+    buzzOnReply({ ...reply, message: { role: "bot", kind: "reasoning" } }, screen, true, buzz);
+    buzzOnReply({ ...reply, imported: true }, screen, true, buzz);
+    buzzOnReply({ ...reply, message: { role: "bot", kind: "text", summarized: true } }, screen, true, buzz);
+    expect(buzz).not.toHaveBeenCalled();
+  });
+});
+
+describe("formatDateTime", () => {
+  const at = Date.UTC(2026, 2, 4, 7, 5);
+
+  it("follows the locale it is given, not the host's", () => {
+    expect(formatDateTime(at, "en")).toMatch(/^\d{1,2}\/\d{1,2}\/2026, /);
+    expect(formatDateTime(at, "ko")).toMatch(/^2026\. \d{1,2}\. \d{1,2}\. /);
+    expect(formatDateTime(at, "ko")).not.toBe(formatDateTime(at, "en"));
+  });
+
+  it("falls back to the host locale when none is given", () => {
+    expect(formatDateTime(at)).toBe(new Date(at).toLocaleString());
+  });
+});
+
+describe("formatTime", () => {
+  const at = Date.UTC(2026, 2, 4, 7, 5);
+
+  it("follows the locale it is given, not the host's", () => {
+    expect(formatTime(at, "en")).toMatch(/^\d{1,2}:\d{2} /);
+    expect(formatTime(at, "ko")).toMatch(/ \d{1,2}:\d{2}$/);
+    expect(formatTime(at, "ko")).not.toBe(formatTime(at, "en"));
+  });
+
+  it("follows a time zone change while the app is open", () => {
+    const tz = process.env.TZ;
+    try {
+      process.env.TZ = "UTC";
+      expect(formatTime(at, "en-GB")).toBe("7:05");
+      process.env.TZ = "Asia/Seoul";
+      expect(formatTime(at, "en-GB")).toBe("16:05");
+    } finally {
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
+    }
+  });
+});
+
+describe("hydrate screen frames", () => {
+  it("keeps pixels only for the newest screen frames", () => {
+    const frames: Message[] = Array.from({ length: 12 }, (_, i) => ({
+      id: `s${i}`,
+      role: "bot",
+      kind: "screen",
+      text: "",
+      at: i,
+      png: `png-${i}`,
+      mime: "image/png",
+    }));
+    const bot = {
+      id: "cua",
+      threadId: "thread-cua",
+      name: "cua",
+      title: "",
+      description: "",
+      notifications: true,
+      color: "green",
+      unread: false,
+      modelSelection: { instanceId: "codex", model: "default" },
+      messages: frames,
+    } satisfies Bot;
+    const hydrated = reducer(initialState, {
+      type: "hydrate",
+      bots: [bot],
+      groups: [],
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+    const pngs = hydrated.bots[0]!.messages.map((message) => message.png);
+    expect(pngs.filter(Boolean)).toEqual(["png-4", "png-5", "png-6", "png-7", "png-8", "png-9", "png-10", "png-11"]);
+    expect(hydrated.bots[0]!.messages).toHaveLength(12);
+  });
+});
+
+describe("paged transcripts", () => {
+  const row = (i: number): Message => ({ id: `m${i}`, at: i, role: "user", kind: "text", text: `row ${i}` });
+  const rows = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => row(from + i));
+  const bot = (messages: Message[], hasMore: boolean): Bot => ({
+    id: "a",
+    threadId: "thread-a",
+    name: "a",
+    title: "",
+    description: "",
+    notifications: true,
+    color: "green",
+    unread: false,
+    modelSelection: { instanceId: "codex", model: "default" },
+    messages,
+    hasMore,
+  });
+  const group = (messages: Message[], hasMore: boolean): Group => ({
+    id: "g",
+    threadId: "thread-a",
+    name: "Room",
+    memberIds: [],
+    defaultResponder: { kind: "everyone" },
+    bulletin: "",
+    unread: false,
+    messages,
+    hasMore,
+    createdAt: 1,
+  });
+  const hydrate = (state: typeof initialState, bots: Bot[], groups: Group[] = []) =>
+    reducer(state, { type: "hydrate", bots, groups, computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+  const ids = (state: typeof initialState) => state.bots[0]!.messages.map((message) => message.id);
+  const question: Message = { ...row(200), role: "bot", kind: "options", card: { title: "Question", subtitle: "Pick one", options: ["Yes", "No"], askUser: true, staysOpen: true } };
+  const scrollBack = (state: AppState) => reducer(state, {
+    type: "olderMessages", threadId: "thread-a", before: "m271", messages: [question, ...rows(201, 271)], hasMore: true,
+  });
+
+  it("prepends an older page only onto the head it was requested before", () => {
+    const state = hydrate(initialState, [bot(rows(4, 6), true)]);
+    const older = reducer(state, { type: "olderMessages", threadId: "thread-a", before: "m4", messages: rows(2, 4), hasMore: true });
+    expect(ids(older)).toEqual(["m2", "m3", "m4", "m5"]);
+    const stale = reducer(older, { type: "olderMessages", threadId: "thread-a", before: "m4", messages: rows(0, 2), hasMore: false });
+    expect(ids(stale)).toEqual(ids(older));
+    const top = reducer(older, { type: "olderMessages", threadId: "thread-a", before: "m2", messages: rows(0, 2), hasMore: false });
+    expect(ids(top)).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
+    expect(top.bots[0]!.hasMore).toBe(false);
+  });
+
+  it("drops loaded scrollback on a re-hydrate, since it may have missed edits", () => {
+    const loaded = hydrate(initialState, [bot(rows(0, 6), false)]);
+    const rehydrated = hydrate(loaded, [bot(rows(3, 7), true)]);
+    expect(ids(rehydrated)).toEqual(["m3", "m4", "m5", "m6"]);
+    expect(rehydrated.bots[0]!.hasMore).toBe(true);
+  });
+
+  it("applies a patch for an unloaded row to the older page before it lands", () => {
+    const room = { id: "g", threadId: "thread-g", name: "Room", memberIds: [], messages: rows(200, 202), hasMore: true } as unknown as Group;
+    const reacted = (id: string): Message => ({ ...row(Number(id.slice(1))), reactions: [{ emoji: "👍", by: "user" }] });
+    let state = reducer(initialState, {
+      type: "hydrate",
+      bots: [bot(rows(200, 202), true)],
+      groups: [room],
+      computerControl: {},
+      sidebarOrder: { sectionOrder: [], itemOrder: {} },
+    });
+    for (const threadId of ["thread-a", "thread-g"]) {
+      state = reducer(state, { type: "messagePatched", threadId, message: reacted("m199") });
+      state = reducer(state, { type: "olderMessages", threadId, before: "m200", messages: rows(198, 200), hasMore: true });
+    }
+    expect(state.bots[0]!.messages.find((m) => m.id === "m199")!.reactions).toHaveLength(1);
+    expect(state.groups[0]!.messages.find((m) => m.id === "m199")!.reactions).toHaveLength(1);
+    expect(state.bots[0]!.messages.find((m) => m.id === "m198")!.reactions).toBeUndefined();
+  });
+
+  it("shows no branch, rather than another one, while a paged leaf is unloaded", () => {
+    expect(visibleMessages({ messages: rows(300, 302), activeLeafId: "m99", hasMore: true })).toEqual([]);
+    expect(visibleMessages({ messages: rows(0, 2), activeLeafId: "m99" }).map((m) => m.id)).toEqual(["m0", "m1"]);
+  });
+
+  it("returns the same visible branch until the messages or the leaf change", () => {
+    const chain = rows(0, 3).map((m, i) => (i ? { ...m, parentId: `m${i - 1}` } : m));
+    const branch = visibleMessages({ messages: chain, activeLeafId: "m2" });
+    expect(branch.map((m) => m.id)).toEqual(["m0", "m1", "m2"]);
+    expect(visibleMessages({ messages: chain, activeLeafId: "m2" })).toBe(branch);
+    expect(visibleMessages({ messages: chain, activeLeafId: "m1" }).map((m) => m.id)).toEqual(["m0", "m1"]);
+    const appended = [...chain, { ...row(3), parentId: "m2" }];
+    const longer = visibleMessages({ messages: appended, activeLeafId: "m3" });
+    expect(longer.map((m) => m.id)).toEqual(["m0", "m1", "m2", "m3"]);
+    expect(visibleMessages({ messages: appended, activeLeafId: "m3" })).toBe(longer);
+  });
+
+  it("drops the old thread's hasMore when a task switch frame carries the full transcript", () => {
+    const state = hydrate(initialState, [bot(rows(4, 6), true)]);
+    const { hasMore: _hasMore, ...full } = bot(rows(0, 2), false);
+    const switched = reducer(state, { type: "botPatched", bot: { ...full, threadId: "thread-b" } });
+    expect(switched.bots[0]!.hasMore).toBeFalsy();
+  });
+
+  it.each([
+    ["botPatched", "full frame"],
+    ["taskSwitched", "direct response"],
+    ["taskSwitched", "after a slim frame"],
+    ["groupPatched", "full frame"],
+    ["groupPatched", "after a slim frame"],
+  ] as const)("pins a waiting card after a cross-thread %s (%s)", (type, delivery) => {
+    const opened = bot(rows(271, 301), true);
+    const room = group(opened.messages, true);
+    const list = type === "groupPatched" ? "groups" : "bots";
+    const state = { ...initialState, bots: list === "bots" ? [opened] : [], groups: list === "groups" ? [room] : [] };
+    const scrolled = scrollBack(state);
+    expect(scrolled[list][0]!.pageHead).toBe("m271");
+
+    const replace = (threadId: string, messages: Message[]): Action => type === "groupPatched"
+      ? { type, group: { id: room.id, threadId, messages, hasMore: true } }
+      : { type, bot: { ...opened, threadId, messages } };
+    const slim: Action = type === "groupPatched"
+      ? { type, group: { id: room.id, threadId: "thread-b" } }
+      : { type: "botPatched", bot: { ...opened, threadId: "thread-b", messages: undefined } };
+    const pending = delivery === "after a slim frame" ? reducer(scrolled, slim) : scrolled;
+    const messages = type === "groupPatched" && delivery === "full frame" ? [...rows(1, 3), row(271)] : rows(1, 3);
+    const switched = reducer(pending, replace("thread-b", messages));
+    expect.soft(switched[list][0]!.pageHead).toBeUndefined();
+    expect.soft(pinnedQuestion(switched[list][0]!)).toBeNull();
+    expect.soft(switched[list][0]!.messages.map((message) => message.id)).toEqual(messages.map((message) => message.id));
+
+    const returned = reducer(switched, replace("thread-a", [...rows(101, 200), question, ...rows(201, 301)]));
+    expect.soft(pinnedQuestion(returned[list][0]!)).toBe(question);
+    expect(returned[list][0]!.pageHead).toBeUndefined();
+  });
+
+  it.each([
+    ["passive window", ["botPatched"]],
+    ["SSE first", ["botPatched", "taskSwitched"]],
+    ["HTTP first", ["taskSwitched", "botPatched"]],
+  ] as const)("pins only the destination question after a slim frame (%s)", (_delivery, frames) => {
+    const opened = bot(rows(271, 301), true);
+    const scrolled = scrollBack({ ...initialState, bots: [opened] });
+    const waiting: Message = { ...question, id: "b1", card: { ...question.card!, subtitle: "Pick for B" } };
+    const live: Message = { id: "b2", role: "bot", kind: "text", text: "Live", at: 302, parentId: waiting.id };
+    const destination = { ...opened, threadId: "thread-b", hasMore: false, activeLeafId: waiting.id };
+    const slim = { ...destination, messages: undefined, activeLeafId: undefined };
+    const pending = reducer(scrolled, { type: "botPatched", bot: slim });
+    expect(pending.bots[0]!.messages).toBe(scrolled.bots[0]!.messages);
+    expect(visibleMessages(pending.bots[0]!)).not.toHaveLength(0);
+
+    let state = reducer(pending, { type: "messageAdded", threadId: "thread-b", message: live });
+    for (const type of frames) {
+      state = reducer(state, { type, bot: { ...destination, messages: [waiting] } });
+      const switched = state.bots[0]!;
+      expect.soft(switched.pageHead).toBeUndefined();
+      expect.soft(ids(state)).toEqual([waiting.id, live.id]);
+      expect.soft(pinnedQuestion(switched)).toBe(waiting);
+      expect.soft(openQuestions(switched)).toEqual([waiting]);
+    }
+  });
+
+  it("keeps older questions unpinned after a same-thread task response", () => {
+    const opened = bot(rows(271, 301), true);
+    const scrolled = scrollBack({ ...initialState, bots: [opened] });
+    expect(pinnedQuestion(scrolled.bots[0]!)).toBeNull();
+
+    const refreshed = reducer(scrolled, {
+      type: "taskSwitched",
+      bot: { ...opened, messages: scrolled.bots[0]!.messages, hasMore: false, pageHead: question.id },
+    });
+    expect.soft(refreshed.bots[0]!.pageHead).toBe("m271");
+    expect(pinnedQuestion(refreshed.bots[0]!)).toBeNull();
+  });
+
+  it("keeps older group questions unpinned after deleting an inactive task", () => {
+    const active = { threadId: "thread-a", title: "Active", createdAt: 1 };
+    const inactive = { threadId: "thread-b", title: "Inactive", createdAt: 2 };
+    const room = { ...group(rows(271, 301), true), tasks: [active, inactive] };
+    const scrolled = scrollBack({ ...initialState, groups: [room] });
+    const refreshed = reducer(scrolled, {
+      type: "groupPatched",
+      group: { id: room.id, threadId: room.threadId, tasks: [active], messages: scrolled.groups[0]!.messages },
+    });
+    expect.soft(refreshed.groups[0]!.pageHead).toBe("m271");
+    expect(pinnedQuestion(refreshed.groups[0]!)).toBeNull();
+  });
+
+  it("keeps messages, hasMore and pageHead on metadata patches", () => {
+    const page = rows(271, 301);
+    const scrolled = scrollBack({ ...initialState, bots: [bot(page, true)], groups: [group(page, true)] });
+    const botPatched = reducer(scrolled, {
+      type: "botPatched", bot: { ...bot(page, false), messages: undefined, name: "Renamed bot", pageHead: question.id },
+    });
+    const patched = reducer(botPatched, {
+      type: "groupPatched", group: { id: "g", name: "Renamed room", hasMore: false, pageHead: question.id },
+    });
+    expect(patched.bots[0]!.name).toBe("Renamed bot");
+    expect(patched.groups[0]!.name).toBe("Renamed room");
+    for (const list of ["bots", "groups"] as const) {
+      expect(patched[list][0]!.messages).toBe(scrolled[list][0]!.messages);
+      expect(patched[list][0]!.hasMore).toBe(true);
+      expect(patched[list][0]!.pageHead).toBe("m271");
+    }
+  });
+
+  it("clears supplied page heads on hydrate and botAdded", () => {
+    const page = rows(271, 301);
+    const incomingBot = { ...bot(page, true), pageHead: "m271" };
+    const incomingGroup = { ...group(page, true), pageHead: "m271" };
+    const hydrated = hydrate(initialState, [incomingBot], [incomingGroup]);
+    const added = reducer(initialState, { type: "botAdded", bot: incomingBot });
+    for (const chat of [hydrated.bots[0]!, hydrated.groups[0]!, added.bots[0]!]) {
+      expect(chat.pageHead).toBeUndefined();
+      expect(chat.messages).toEqual(page);
+      expect(chat.hasMore).toBe(true);
+    }
+  });
+});
+
+describe("task switch snapshot", () => {
+  const msg = (id: string, at: number, parentId?: string): Message =>
+    ({ id, role: "bot", kind: "text", text: id, at, parentId }) as Message;
+  const echo = (threadId: string, messages: Message[], activeLeafId?: string): Bot => ({
+    id: "echo",
+    threadId,
+    name: "Echo",
+    title: "",
+    description: "",
+    notifications: true,
+    color: "green",
+    unread: false,
+    modelSelection: { instanceId: "x", model: "y" },
+    messages,
+    activeLeafId,
+  });
+
+  it("keeps newer live messages and leaf over an older snapshot", () => {
+    const m1 = msg("m1", 1);
+    const m2 = msg("m2", 2, "m1");
+    const state = { ...initialState, bots: [echo("t1", [m1, m2], "m2")] };
+    const next = reducer(state, { type: "taskSwitched", bot: echo("t1", [m1], "m1") });
+    expect(next.bots[0]!.messages.map((m) => m.id)).toEqual(["m1", "m2"]);
+    expect(next.bots[0]!.activeLeafId).toBe("m2");
+  });
+
+  it("drops a response for a task the user already switched away from", () => {
+    let state = { ...initialState, bots: [echo("t0", [msg("a", 1)], "a")] };
+    state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t1", generation: 1 });
+    state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t2", generation: 2 });
+    const next = reducer(state, { type: "taskSwitched", bot: echo("t1", [msg("b", 2)], "b"), generation: 1 });
+    expect(next.bots[0]!.threadId).toBe("t0");
+    expect(next.bots[0]!.messages.map((m) => m.id)).toEqual(["a"]);
+  });
+
+  const forked = () => [msg("r", 1), msg("a", 2, "r"), msg("b", 3, "r")];
+
+  it.each(["edit", "unloaded", "earlier"])("keeps the live branch and its waits over a late wake response (%s)", (change) => {
+    const wait: Message = { ...msg("wait", 0), kind: "note", workerPermission: "open", text: "[pane abc00001] PERMISSION: Review" };
+    const frame = { ...echo("t1", forked(), "b"), hasMore: true, workerPermissions: [wait] };
+    let state = { ...initialState, bots: [echo("t0", [], "old")] };
+    state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t1", generation: 1 });
+    state = reducer(state, { type: "botPatched", bot: frame });
+    expect(state.bots[0]!.workerPermissions).toEqual([wait]);
+    const leaf = change === "earlier" ? "a" : change;
+    state = reducer(state, change === "edit"
+      ? { type: "messageAdded", threadId: "t1", message: { ...msg(leaf, 4), role: "user" }, workerPermissions: [] }
+      : { type: "threadActive", threadId: "t1", activeLeafId: leaf, workerPermissions: [] });
+    expect(state.bots[0]).toMatchObject({ activeLeafId: leaf, workerPermissions: [] });
+    const next = reducer(state, { type: "taskSwitched", bot: frame, generation: 1 });
+    expect(next.bots[0]).toMatchObject({ activeLeafId: leaf, workerPermissions: [] });
+  });
+
+  it("keeps a branch chosen after the switch request over its delayed snapshot", () => {
+    let state = { ...initialState, bots: [echo("t1", forked(), "b")] };
+    state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t1", generation: 1 });
+    state = reducer(state, { type: "switchBranch", botId: "echo", messageId: "a" });
+    const next = reducer(state, { type: "taskSwitched", bot: echo("t1", forked(), "b"), generation: 1 });
+    expect(next.bots[0]!.activeLeafId).toBe("a");
+  });
+
+  it("applies the leaf of a snapshot requested after the branch choice", () => {
+    let state = { ...initialState, bots: [echo("t1", forked(), "b")] };
+    state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t1", generation: 1 });
+    state = reducer(state, { type: "switchBranch", botId: "echo", messageId: "a" });
+    state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t1", generation: 2 });
+    const next = reducer(state, { type: "taskSwitched", bot: echo("t1", forked(), "b"), generation: 2 });
+    expect(next.bots[0]!.activeLeafId).toBe("b");
+  });
+
+  it("applies the leaf of a snapshot for another thread despite a branch choice", () => {
+    let state = { ...initialState, bots: [echo("t1", forked(), "b")] };
+    state = reducer(state, { type: "switchTask", botId: "echo", threadId: "t2", generation: 1 });
+    state = reducer(state, { type: "switchBranch", botId: "echo", messageId: "a" });
+    const next = reducer(state, { type: "taskSwitched", bot: echo("t2", [msg("x", 4)], "x"), generation: 1 });
+    expect(next.bots[0]!.threadId).toBe("t2");
+    expect(next.bots[0]!.activeLeafId).toBe("x");
+  });
+});

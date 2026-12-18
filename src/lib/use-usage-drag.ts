@@ -1,0 +1,228 @@
+import { ordered } from "../../shared/usage-order";
+import { useCallback, useEffect, useRef, type KeyboardEvent, type PointerEvent } from "react";
+import { flushSync } from "react-dom";
+import { reducedMotion, SWIPE_MOTION_MS, SWIPE_SPRING } from "./phone-swipe";
+import { LIFT_SCALE, LONG_PRESS_SLOP, soften, travel, useTouchDrag, type Travel } from "./use-touch-drag";
+import { retryUsageOrder, saveUsageOrder, useUsageOrderFailed, useUsageOrders } from "./usage-order";
+
+const ROW = "[data-account-row]";
+const SECTION = "[data-usage-engine]";
+const PRESSABLE = "[data-usage-reorder]";
+const SKIP = "[data-account-name-editor], input, a, code";
+const DRAGGING = "data-usage-dragging";
+const EDGE = 48;
+const STEP = 10;
+const SLOP = 4;
+
+export const reorderable = (label: string) => ({
+  "data-usage-reorder": "", role: "group", tabIndex: 0, "aria-label": label, "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown",
+});
+
+export { ordered };
+
+type Drag = {
+  node: HTMLElement; items: HTMLElement[]; rects: DOMRect[]; from: number; to: number; key: string; y: number; dy: number; scrollTop: number; travel: Travel;
+};
+
+function scrollParent(node: HTMLElement | null) {
+  for (let each = node; each; each = each.parentElement) if (/auto|scroll/.test(getComputedStyle(each).overflowY)) return each;
+  return null;
+}
+
+export function useUsageDrag(engines: { base: string; accounts: { id: string }[] }[]) {
+  const orders = useUsageOrders();
+  const failedKey = useUsageOrderFailed();
+  const failed = failedKey !== null && (failedKey === "engines" || engines.some((engine) => engine.base === failedKey));
+  const latest = useRef(orders);
+  latest.current = orders;
+  const active = useRef<Drag | null>(null);
+  const list = useRef<HTMLElement | null>(null);
+  const unbind = useRef(() => {});
+  const identify = (node: HTMLElement) => node.dataset.accountRow ?? node.dataset.usageBase!;
+  const siblings = (node: HTMLElement) => {
+    const account = node.matches(ROW);
+    const scope = account ? node.closest(SECTION)! : list.current!;
+    return [...scope.querySelectorAll<HTMLElement>(account ? ROW : SECTION)].filter((item) => !item.closest("[aria-hidden='true']"));
+  };
+  const clean = (drag: Drag) => {
+    document.documentElement.removeAttribute(DRAGGING);
+    for (const node of drag.items) {
+      node.style.removeProperty("translate");
+      node.style.removeProperty("transition");
+      node.removeAttribute("data-usage-lifted");
+    }
+  };
+  const commit = (drag: Drag) => {
+    if (drag.from === drag.to) return;
+    const ids = drag.items.map(identify);
+    ids.splice(drag.to, 0, ids.splice(drag.from, 1)[0]!);
+    const accounts = engines.find((engine) => engine.base === drag.key)?.accounts;
+    const before = latest.current;
+    const visible = new Set(ids);
+    let index = 0;
+    const order = accounts ? ordered(accounts, before[drag.key], (account) => account.id)
+      .map((account) => visible.has(account.id) ? ids[index++]! : account.id) : ids;
+    saveUsageOrder(drag.key, order);
+  };
+  const focus = (drag: Drag) => {
+    const selector = drag.node.matches(ROW) ? ROW : SECTION;
+    const node = [...list.current?.querySelectorAll<HTMLElement>(selector) ?? []].find((each) => identify(each) === identify(drag.node));
+    (node?.matches(PRESSABLE) ? node : node?.querySelector<HTMLElement>(PRESSABLE))?.focus({ preventScroll: true });
+  };
+  const lift = (pressed: HTMLElement) => {
+    const node = pressed.closest<HTMLElement>(`${ROW}, ${SECTION}`);
+    if (!node || active.current) return null;
+    const items = siblings(node);
+    const from = items.indexOf(node);
+    active.current = { node, items, rects: items.map((item) => item.getBoundingClientRect()), from, to: from,
+      key: node.matches(ROW) ? node.closest<HTMLElement>(SECTION)!.dataset.usageBase! : "engines", y: 0, dy: 0, scrollTop: scrollParent(list.current)?.scrollTop ?? 0, travel: travel(node, scrollParent(list.current)) };
+    node.setAttribute("data-usage-lifted", "");
+    // the whole page: a lifted row ignores hits, so a long press would land on the text around it
+    document.documentElement.setAttribute(DRAGGING, "");
+    return node;
+  };
+  const over = (_target: Element | null, y: number) => {
+    const drag = active.current;
+    if (!drag) return null;
+    drag.dy = y - drag.y + (scrollParent(list.current)?.scrollTop ?? 0) - drag.scrollTop;
+    const own = drag.rects[drag.from]!;
+    const center = own.top + own.height / 2 + drag.dy;
+    let to = drag.from;
+    drag.rects.forEach((rect, index) => {
+      if (index < drag.from && center < rect.top + rect.height / 2) to = Math.min(to, index);
+      if (index > drag.from && center > rect.top + rect.height / 2) to = Math.max(to, index);
+    });
+    drag.to = to;
+    const gap = drag.rects[1] ? drag.rects[1]!.top - drag.rects[0]!.bottom : 0;
+    drag.items.forEach((item, index) => {
+      if (item === drag.node) return;
+      const offset = index > drag.from && index <= to ? -(own.height + gap)
+        : index < drag.from && index >= to ? own.height + gap : 0;
+      item.style.transition = reducedMotion() ? "none" : `translate ${SWIPE_MOTION_MS}ms ${SWIPE_SPRING}`;
+      item.style.translate = `0 ${offset}px`;
+    });
+    return null;
+  };
+  const drop = () => {
+    const drag = active.current;
+    if (!drag) return;
+    const own = drag.rects[drag.from]!;
+    const dest = drag.rects[drag.to]!;
+    const offset = drag.to > drag.from ? dest.bottom - own.bottom : dest.top - own.top;
+    const finish = () => {
+      clean(drag);
+      flushSync(() => commit(drag));
+      active.current = null;
+      focus(drag);
+    };
+    if (reducedMotion() || !drag.node.animate) { finish(); return; }
+    drag.node.style.removeProperty("translate");
+    const animation = drag.node.animate([
+      { translate: `0 ${soften(drag.dy, drag.travel)}px`, scale: String(LIFT_SCALE), boxShadow: getComputedStyle(drag.node).boxShadow, backgroundColor: getComputedStyle(drag.node).backgroundColor },
+      { translate: `0 ${offset}px`, scale: "1", boxShadow: "none", backgroundColor: "transparent" },
+    ], { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING, fill: "forwards" });
+    animation.finished.then(() => { finish(); animation.cancel(); }, () => { clean(drag); active.current = null; });
+  };
+  const cancel = () => {
+    if (active.current) clean(active.current);
+    active.current = null;
+  };
+  const touchRef = useTouchDrag(PRESSABLE, `${SECTION}, ${ROW}`, {
+    skip: `button:not([data-edit-name], [data-engine-fold]), ${SKIP}`,
+    selectPressed: true,
+    scroller: () => scrollParent(list.current),
+    lift: (pressed) => {
+      const node = lift(pressed);
+      if (node && active.current) active.current.y = touchY.current;
+      return node;
+    }, over, drop, cancel,
+  });
+  const touchY = useRef(0);
+  const ref = useCallback((node: HTMLElement | null) => { list.current = node; touchRef(node); }, [touchRef]);
+  const onPointerDown = (event: PointerEvent<HTMLElement>) => {
+    touchY.current = event.clientY;
+    if (event.pointerType === "touch" || event.button !== 0 || !(event.target instanceof Element) || active.current || event.target.closest(SKIP)) return;
+    const pressed = event.target.closest<HTMLElement>(PRESSABLE);
+    if (!pressed) return;
+    unbind.current();
+    const { clientX: startX, clientY: startY } = event;
+    // a press on a button keeps a tap's give, so a jiggly click near the list edge stays a click
+    const slop = event.target.closest("button") ? LONG_PRESS_SLOP : SLOP;
+    let node: HTMLElement | null = null;
+    let pointerY = startY;
+    let frame = 0;
+    const place = () => {
+      if (!active.current || !node) return;
+      over(null, pointerY);
+      node.style.translate = `0 ${soften(active.current.dy, active.current.travel)}px`;
+    };
+    const edge = () => {
+      const box = scrollParent(list.current);
+      if (box && active.current) {
+        const rect = box.getBoundingClientRect();
+        const before = box.scrollTop;
+        box.scrollTop += pointerY < rect.top + EDGE ? -STEP : pointerY > rect.bottom - EDGE ? STEP : 0;
+        if (box.scrollTop !== before) place();
+      }
+      frame = requestAnimationFrame(edge);
+    };
+    const move = (next: globalThis.PointerEvent) => {
+      pointerY = next.clientY;
+      if (!node) {
+        if (Math.hypot(next.clientX - startX, next.clientY - startY) <= slop) return;
+        node = lift(pressed);
+        if (!node || !active.current) { unbind.current(); return; }
+        active.current.y = startY;
+        frame = requestAnimationFrame(edge);
+      }
+      place();
+    };
+    const end = () => {
+      unbind.current();
+      if (!node) return;
+      drop();
+      // the drop lands on the press's own button, whose click would still fire
+      const stop = (click: Event) => { click.stopPropagation(); click.preventDefault(); };
+      const release = () => document.removeEventListener("click", stop, true);
+      document.addEventListener("click", stop, { capture: true, once: true });
+      setTimeout(release);
+      unbind.current = release;
+    };
+    const abort = () => { unbind.current(); if (node) cancel(); };
+    const noSelect = (start: Event) => start.preventDefault();
+    // a double click keeps its word selection
+    const second = (down: MouseEvent) => { if (down.detail > 1) unbind.current(); };
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", end, { once: true });
+    document.addEventListener("pointercancel", abort, { once: true });
+    document.addEventListener("selectstart", noSelect);
+    document.addEventListener("mousedown", second, { once: true });
+    unbind.current = () => {
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", end);
+      document.removeEventListener("pointercancel", abort);
+      document.removeEventListener("selectstart", noSelect);
+      document.removeEventListener("mousedown", second);
+      cancelAnimationFrame(frame);
+    };
+  };
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    if (!event.altKey || !["ArrowUp", "ArrowDown"].includes(event.key) || !(event.target instanceof HTMLElement) || !event.target.matches(PRESSABLE)) return;
+    if (!lift(event.target) || !active.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const drag = active.current;
+    drag.to = Math.max(0, Math.min(drag.items.length - 1, drag.from + (event.key === "ArrowDown" ? 1 : -1)));
+    const rects = drag.rects;
+    flushSync(() => commit(drag));
+    if (!reducedMotion()) drag.items.forEach((item, index) => {
+      const dy = rects[index]!.top - item.getBoundingClientRect().top;
+      if (dy) item.animate?.([{ transform: `translateY(${dy}px)` }, { transform: "none" }], { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING });
+    });
+    clean(drag);
+    active.current = null;
+    focus(drag);
+  };
+  useEffect(() => () => { unbind.current(); cancel(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return { orders, failed, retry: retryUsageOrder, ref, onPointerDown, onKeyDown };
+}

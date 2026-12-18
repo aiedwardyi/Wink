@@ -1,0 +1,160 @@
+// Room files over HTTP: the door's file actions for guests, and /api/rooms/ for
+// the host (local only). Callers do the ACL; ids resolve only inside one room.
+import { rmSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { join } from "node:path";
+
+import { attachmentExists, ATTACHMENTS_DIR } from "../attachments.ts";
+import { json, readBody } from "../http-helpers.ts";
+import { isRelayRequest } from "../phone-relay/via.ts";
+import type { Store } from "../store.ts";
+import type { HostedGroup } from "./asks.ts";
+import { committedRoomText, roomEntry } from "./db.ts";
+import { broadcastDoorDeleted, doorEntry } from "./door-streams.ts";
+import { deletedRoomFiles, deleteRoomFile, listRoomFiles, MAX_MESSAGE_FILES, roomFilesState, saveRoomFile, serveRoomFile } from "./files.ts";
+import { moveRoomFiles, roomFilesFolder } from "./files-folder.ts";
+import { hostedSend } from "./send.ts";
+
+export type FileAction = "upload" | "download" | "preview";
+
+/** `/rooms/:roomId/files`, `.../files/:fileId`, `.../files/:fileId/preview`. */
+export const FILE_PATH = /^\/rooms\/([\w-]{1,64})\/files(?:\/([A-Za-z0-9_-]{24})(\/preview)?)?$/;
+
+export const fileAction = (match: RegExpExecArray): FileAction => (match[3] ? "preview" : match[2] ? "download" : "upload");
+
+const LINGER_BYTES = 64 * 1024 ** 2;
+const LINGER_MS = 10_000;
+
+export function reply(res: ServerResponse, status: number, body: unknown, unread?: IncomingMessage): void {
+  const text = JSON.stringify(body);
+  res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", ...(unread ? { connection: "close", "content-length": Buffer.byteLength(text) } : {}) });
+  if (!unread) return void res.end(text);
+  // Closing on unread upload bytes resets the socket, and the client can lose this reply with it.
+  res.write(text);
+  let left = LINGER_BYTES;
+  const timer = setTimeout(() => res.destroy(), LINGER_MS);
+  const done = () => {
+    clearTimeout(timer);
+    if (!res.destroyed && !res.writableEnded) res.end();
+  };
+  unread.on("data", (chunk: Buffer) => {
+    if ((left -= chunk.length) < 0) res.destroy();
+  });
+  unread.once("end", done).once("close", done);
+}
+
+/** Upload, download or preview for one room member: "host" or a person id. `match` is FILE_PATH's. */
+export async function fileRoute(match: RegExpExecArray, req: IncomingMessage, res: ServerResponse, url: URL, roomId: string, owner: string, still?: () => boolean, media = true): Promise<void> {
+  const action = fileAction(match);
+  if (action !== "upload") {
+    try {
+      if (!(await serveRoomFile(req, res, roomId, match[2]!, action === "preview"))) reply(res, 404, { error: "not found" });
+    } catch { reply(res, 503, { error: "room files folder is unavailable" }); }
+    return;
+  }
+  try {
+    const file = await saveRoomFile(req, roomId, { owner, name: url.searchParams.get("name"), uploadId: url.searchParams.get("uploadId"), still, media });
+    reply(res, 200, { file });
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === undefined) throw error;
+    // The rest of a refused body may still be on its way.
+    reply(res, status, { error: (error as Error).message }, req.readableEnded ? undefined : req);
+  }
+}
+
+export const sameFiles = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, at) => id === b[at]);
+
+export const fileIdsOf = (value: unknown): string[] | null =>
+  value === undefined ? [] : Array.isArray(value) && value.length <= MAX_MESSAGE_FILES && value.every((id) => typeof id === "string") ? value : null;
+
+const SEND_ID = /^[A-Za-z0-9_-]{16,80}$/;
+const HOST_ROUTE = /^\/api\/rooms\/([\w-]{1,64})\/(send|files(?:\/[A-Za-z0-9_-]{24}(?:\/preview)?)?)$/;
+
+/** The host's side: upload, download, preview, and a send that carries files. False when the path isn't ours. */
+export async function hostFileRoute(
+  req: IncomingMessage, res: ServerResponse, method: string, url: URL, deps: { store: Pick<Store, "groups" | "messagesFor" | "patchMessage" | "patchGroup">; hostName?: () => string; botCaller: boolean },
+): Promise<boolean> {
+  if (url.pathname === "/api/room-files-folder") {
+    if (isRelayRequest(req)) reply(res, 403, { error: "forbidden" });
+    else {
+      try {
+        if (method === "GET") reply(res, 200, roomFilesFolder());
+        else if (method === "PUT") reply(res, 200, await moveRoomFiles((await readBody(req))?.path));
+        else reply(res, 404, { error: "not found" });
+      } catch { reply(res, 503, { error: "room files folder is unavailable" }); }
+    }
+    return true;
+  }
+  if (!url.pathname.startsWith("/api/rooms/")) return false;
+  const state = /^\/api\/rooms\/([\w-]{1,64})\/files-state$/.exec(url.pathname);
+  if (state) {
+    if (method !== "GET" || !deps.store.groups.some((group) => group.hosted?.roomId === state[1])) reply(res, 404, { error: "not found" });
+    else reply(res, 200, roomFilesState(state[1]!));
+    return true;
+  }
+  const route = HOST_ROUTE.exec(url.pathname);
+  const roomId = route?.[1];
+  const group = roomId ? deps.store.groups.find((candidate) => candidate.hosted?.roomId === roomId) : undefined;
+  const file = route?.[2] === "send" ? null : FILE_PATH.exec(url.pathname.slice("/api".length));
+  const action = file ? fileAction(file) : "send";
+  if (file && group && (method === "DELETE" || (method === "GET" && !file[2]))) {
+    try {
+      if (method === "GET") reply(res, 200, listRoomFiles(roomId!, deps.hostName?.() ?? "The host"));
+      else if (!file[2] || file[3]) reply(res, 404, { error: "not found" });
+      else {
+        await deleteRoomFile(roomId!, file[2]);
+        if (group.picture === file[2]) deps.store.patchGroup(group.id, { picture: undefined });
+        for (const message of deps.store.messagesFor(group.threadId)) {
+          const legacy = message.kind === "screen" && !message.roomFiles ? message.image : undefined;
+          const files = message.roomFiles ?? (legacy && message.roomEntryId
+            ? roomEntry(roomId!, message.roomEntryId)?.files : undefined);
+          if (!files?.some((each) => each.id === file[2])) continue;
+          if (legacy && attachmentExists(legacy)) rmSync(join(ATTACHMENTS_DIR, legacy), { force: true });
+          deps.store.patchMessage(group.threadId, message.id, {
+            roomFiles: files.map((each) => each.id === file[2] ? { ...each, deleted: true } : each),
+            ...(message.kind === "screen" ? { image: undefined, hasImage: false } : {}),
+          });
+        }
+        broadcastDoorDeleted(roomId!, [file[2]], deletedRoomFiles(roomId!).count);
+        reply(res, 200, { ok: true });
+      }
+    } catch { reply(res, 503, { error: "room files folder is unavailable" }); }
+    return true;
+  }
+  if (!route || !group || method !== (action === "upload" || action === "send" ? "POST" : "GET")) {
+    reply(res, 404, { error: "not found" });
+    return true;
+  }
+  if (deps.botCaller) {
+    reply(res, 403, { error: "forbidden" });
+    return true;
+  }
+  if (file) {
+    await fileRoute(file, req, res, url, roomId!, "host");
+    return true;
+  }
+  try {
+    const body = await readBody(req);
+    const text = body?.text ?? "";
+    const replyToId = body?.replyToId;
+    const sendId = body?.sendId;
+    const fileIds = fileIdsOf(body?.fileIds);
+    if (typeof text !== "string" || !fileIds || (replyToId !== undefined && typeof replyToId !== "string") || (sendId !== undefined && (typeof sendId !== "string" || !SEND_ID.test(sendId)))) {
+      json(res, 400, { error: "bad request" });
+      return true;
+    }
+    const earlier = sendId ? deps.store.messagesFor(group.threadId).find((message) => message.sendId === sendId && message.author?.kind === "host") : undefined;
+    const entry = earlier?.roomEntryId ? roomEntry(roomId!, earlier.roomEntryId) : null;
+    if (earlier && (!entry || entry.text !== committedRoomText("host", text) || entry.replyToId !== replyToId || !sameFiles((entry.files ?? []).map((f) => f.id), fileIds))) {
+      json(res, 409, { error: "sendId was used for another message" });
+    } else {
+      json(res, 200, { entry: doorEntry(entry ?? hostedSend(group as HostedGroup, { kind: "host" }, text, replyToId, sendId, fileIds).entry) });
+    }
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === undefined) throw error;
+    json(res, status, { error: (error as Error).message });
+  }
+  return true;
+}

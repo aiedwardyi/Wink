@@ -1,0 +1,254 @@
+import { readFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { runInNewContext } from "node:vm";
+import { describe, expect, it, vi } from "vitest";
+
+import { AskHold } from "./ask-hold.ts";
+import { askUserRequestSchema, closedAskNotes, memberClosedAskNotes, postAskUser, type AskUserDeps } from "./ask-user.ts";
+import { createBotChatRoutes } from "./bot-chat-routes.ts";
+import { createGroupRoutes } from "./group-routes.ts";
+import { Store, type BotRecord } from "./store.ts";
+import { answerPrefix, askStates, scanQuestion } from "../shared/open-question.ts";
+
+function harness() {
+  const store = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
+  const bot = store.createBot({ name: "Ada" });
+  const hold = new AskHold(() => Boolean(store.bot(bot.id)?.busy));
+  const notifyQuestion = vi.fn();
+  const patchMessage = vi.fn(store.patchMessage.bind(store));
+  const deps: AskUserDeps<BotRecord> = {
+    bot: (id) => store.bot(id),
+    conversation: (botId, threadId) => store.conversationForBot(botId, threadId),
+    appendMessage: (threadId, message) => store.appendMessage(threadId, message),
+    activePath: (threadId) => store.activePath(threadId),
+    patchMessage,
+    cancelHeld: (botId, threadId, question) => hold.cancel(botId, threadId, question),
+    alertThread: (_bot, threadId) => threadId,
+    notifyQuestion,
+    whenSettled: (botId, threadId, post, question) => hold.whenSettled(botId, threadId, post, question),
+  };
+  const ask = (question: string, close = false, threadId = bot.threadId, answer?: string) => postAskUser(deps,
+    askUserRequestSchema.parse({ fromBotId: bot.id, fromThreadId: threadId, question, choices: ["Yes", "No"], close, answer }));
+  return { store, bot, hold, ask, notifyQuestion, patchMessage };
+}
+
+describe("close question", () => {
+  it("removes the open card after a typed answer through the persisted card patch", () => {
+    const h = harness();
+    h.ask("Ship it?");
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))).not.toBeNull();
+    expect(h.ask("Ship it?", true, h.bot.threadId, "Use staging first.")).toEqual({ status: 200, body: { closed: true } });
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))).toBeNull();
+    expect(h.patchMessage).toHaveBeenCalledWith(h.bot.threadId, expect.any(String), {
+      card: expect.objectContaining({ answered: "Answered in chat" }),
+    });
+    expect(h.notifyQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it("records the one message holding the words a close names, never one another card holds", () => {
+    const h = harness();
+    h.ask("Ship it?");
+    const path = () => h.store.activePath(h.bot.threadId);
+    const card = path().at(-1)!;
+    const typed = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use  staging first." });
+    h.ask("Which region?");
+    const region = path().at(-1)!;
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging", answersCard: region.id });
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: `${answerPrefix(region)}Use staging, EU` });
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Noted." });
+    expect(h.ask("Ship it?", true, h.bot.threadId, "Use staging")).toMatchObject({ body: { closed: true } });
+    expect(path().find((m) => m.id === card.id)?.card).toMatchObject({ answered: "Answered in chat", answeredBy: typed.id });
+  });
+
+  it.each([
+    ["names no words", undefined, true, /^answer required/],
+    ["comes before the person typed since the card", "Before the card.", false, /^no message/],
+  ])("refuses a close that %s and keeps the card open", (_name, answer, typed, error) => {
+    const h = harness();
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Before the card." });
+    h.ask("Ship it?");
+    if (typed) h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    expect(h.ask("Ship it?", true, h.bot.threadId, answer)).toEqual({ status: 400, body: { error: expect.stringMatching(error) } });
+    expect(h.patchMessage).not.toHaveBeenCalled();
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))?.card?.subtitle).toBe("Ship it?");
+  });
+
+  it.each([[{ answered: "Yes" }, "answered"], [{ dismissed: true }, "dismissed"]] as const)("leaves a settled card unchanged: %j", (patch, settled) => {
+    const h = harness();
+    h.ask("Ship it?");
+    const card = h.store.activePath(h.bot.threadId).at(-1)!;
+    h.store.patchMessage(h.bot.threadId, card.id, { card: { ...card.card!, ...patch } });
+    const before = h.store.activePath(h.bot.threadId);
+    expect(h.ask("Ship it?", true)).toEqual({ status: 200, body: { closed: false, settled } });
+    expect(h.patchMessage).not.toHaveBeenCalled();
+    expect(h.store.activePath(h.bot.threadId)).toEqual(before);
+  });
+
+  it.each([["Yes", ["Yes", "No"]], ["Use staging first.", []]])("reports a card answered in chat (%s) as settled, not missing", (reply, options) => {
+    const h = harness();
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "options", card: { title: "Q", subtitle: "Ship it?", options, askUser: true, staysOpen: true } });
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: reply });
+    expect(h.ask("Ship it?", true)).toEqual({ status: 200, body: { closed: false, settled: "answered" } });
+    expect(h.ask("Never asked", true)).toEqual({ status: 200, body: { closed: false } });
+    expect(h.patchMessage).not.toHaveBeenCalled();
+  });
+
+  it("closes once and leaves other questions open", () => {
+    const h = harness();
+    h.ask("Ship it?");
+    h.ask("Which region?");
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Ship it." });
+    expect(h.ask(" Ship it? ", true, h.bot.threadId, "Ship it.")).toMatchObject({ body: { closed: true } });
+    expect(h.ask("Ship it?", true)).toMatchObject({ body: { closed: false, settled: "answered" } });
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))?.card?.subtitle).toBe("Which region?");
+    expect(h.patchMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels only the matching held question before it can post or alert", () => {
+    const h = harness();
+    h.store.setActivity(h.bot.id, "working", h.bot.threadId);
+    h.ask("Ship it?");
+    h.ask("Which region?");
+    expect(h.ask("Ship it?", true)).toMatchObject({ body: { closed: true } });
+    h.hold.flush();
+    expect(h.store.activePath(h.bot.threadId).filter((m) => m.card?.askUser).map((m) => m.card?.subtitle)).toEqual(["Which region?"]);
+    expect(h.notifyQuestion).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes only its own room card and refuses a foreign thread", () => {
+    const h = harness();
+    const peer = h.store.createBot({ name: "Grace" });
+    const room = h.store.createGroup("Review", [h.bot.id, peer.id]);
+    h.ask("Ship it?", false, room.threadId);
+    h.store.appendMessage(room.threadId, { role: "bot", kind: "options", from: { botId: peer.id, name: peer.name, color: peer.color },
+      card: { title: "Question", subtitle: "Ship it?", options: ["Yes"], askUser: true, staysOpen: true } });
+    h.store.appendMessage(room.threadId, { role: "user", kind: "text", text: "Ship it." });
+    expect(h.ask("Ship it?", true, room.threadId, "Ship it.")).toMatchObject({ body: { closed: true } });
+    expect(scanQuestion(h.store.activePath(room.threadId))?.from?.botId).toBe(peer.id);
+    expect(h.ask("Ship it?", true, peer.threadId)).toMatchObject({ status: 403 });
+  });
+
+  it("never closes a native approval or creates a question when nothing matches", () => {
+    const h = harness();
+    h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "options",
+      card: { title: "Approval", subtitle: "Ship it?", options: ["Yes"], requestId: "approval" } });
+    const before = h.store.activePath(h.bot.threadId);
+    expect(h.ask("Ship it?", true)).toMatchObject({ body: { closed: false } });
+    expect(h.patchMessage).not.toHaveBeenCalled();
+    expect(h.store.activePath(h.bot.threadId)).toEqual(before);
+  });
+});
+
+describe("typed answer to one open card", () => {
+  it("nudges the bot at one open card with choices, and typing alone keeps it open", () => {
+    const h = harness();
+    h.ask("Ship it?");
+    const typed = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    const [note] = closedAskNotes(h.store.activePath(h.bot.threadId), typed.text!, typed.id);
+    expect(note).toContain('"Ship it?"');
+    expect(note).toContain("ask_user close:true");
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))?.card?.subtitle).toBe("Ship it?");
+  });
+
+  it.each([
+    ["quotes and case", "“ship it?”", "Use staging first."],
+    ["spacing and trailing punctuation", "  Ship   it ", "Use staging first."],
+    ["answer words the person never typed", "Ship it?", "staging, then prod"],
+  ])("closes on %s, recording the person's own message", (_name, question, answer) => {
+    const h = harness();
+    h.ask("Ship it?");
+    const card = h.store.activePath(h.bot.threadId).at(-1)!;
+    const typed = h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    expect(h.ask(question, true, h.bot.threadId, answer)).toEqual({ status: 200, body: { closed: true } });
+    expect(h.store.activePath(h.bot.threadId).find((m) => m.id === card.id)?.card).toMatchObject({ answered: "Answered in chat", answeredBy: typed.id });
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))).toBeNull();
+  });
+
+  it("does the same for a room card", () => {
+    const h = harness();
+    const room = h.store.createGroup("Review", [h.bot.id]);
+    h.ask("Ship it?", false, room.threadId);
+    const card = h.store.activePath(room.threadId).find((m) => m.card?.askUser)!;
+    const typed = h.store.appendMessage(room.threadId, { role: "user", kind: "text", text: "Use staging first." });
+    expect(memberClosedAskNotes(h.store.activePath(room.threadId), h.bot.id)).toEqual([expect.stringContaining('"Ship it?"')]);
+    expect(h.ask("ship it", true, room.threadId, "staging")).toMatchObject({ body: { closed: true } });
+    expect(h.store.activePath(room.threadId).find((m) => m.id === card.id)?.card).toMatchObject({ answered: "Answered in chat", answeredBy: typed.id });
+  });
+});
+
+describe("close picks one card", () => {
+  it("closes only the card an exact title names, and none a loose title fits twice", () => {
+    const h = harness();
+    h.ask("Publish Guide.md?");
+    h.ask("Publish guide.md?");
+    const [upper, lower] = h.store.activePath(h.bot.threadId).filter((m) => m.card?.askUser);
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Publish the capitalized file only." });
+    const waiting = () => [...askStates(h.store.activePath(h.bot.threadId))].filter(([, state]) => state.state === "waiting").map(([m]) => m.id);
+    expect(h.ask("publish guide.md", true, h.bot.threadId, "Publish the capitalized file only.")).toMatchObject({ status: 400 });
+    expect(waiting()).toEqual([upper!.id, lower!.id]);
+    expect(h.ask("Publish Guide.md?", true, h.bot.threadId, "Publish the capitalized file only.")).toEqual({ status: 200, body: { closed: true } });
+    expect(waiting()).toEqual([lower!.id]);
+  });
+
+  it.each([
+    ["spacing around punctuation", "Which export format (PDF/CSV)?", "Which export format (PDF / CSV)?"],
+    ["a full-width question mark", "배포를 지금 할까요?", "배포를 지금 할까요？"],
+  ])("closes the only card past %s", (_name, asked, retyped) => {
+    const h = harness();
+    h.ask(asked);
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "PDF please." });
+    expect(h.ask(retyped, true, h.bot.threadId, "PDF please.")).toEqual({ status: 200, body: { closed: true } });
+    expect(scanQuestion(h.store.activePath(h.bot.threadId))).toBeNull();
+  });
+});
+
+describe("stale question taps", () => {
+  const call = async (route: (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => Promise<void>, owner: string, id: string, body: unknown) => {
+    const req = Readable.from([JSON.stringify(body)]) as unknown as IncomingMessage;
+    const res = { writeHead: vi.fn(), end: vi.fn() };
+    await route(req, res as unknown as ServerResponse, ["", owner, id] as RegExpMatchArray);
+    return { status: res.writeHead.mock.calls[0][0], body: JSON.parse(res.end.mock.calls[0][0]) };
+  };
+
+  it("refuses a second answer to a closed card, older or docked, and keeps the open one answerable", async () => {
+    const h = harness();
+    const routes = createBotChatRoutes({ store: h.store, clientMessage: (m: unknown) => m } as unknown as Parameters<typeof createBotChatRoutes>[0]);
+    h.ask("Ship it?");
+    h.ask("Which region?");
+    const [older, newer] = h.store.activePath(h.bot.threadId).filter((m) => m.card?.askUser);
+    h.store.appendMessage(h.bot.threadId, { role: "user", kind: "text", text: "Staging first, then prod." });
+    expect(h.ask("Ship it?", true, h.bot.threadId, "Staging first, then prod.")).toMatchObject({ body: { closed: true } });
+    const stale = await call(routes.patchCard, h.bot.id, older!.id, { answered: "Yes" });
+    expect(stale).toMatchObject({ status: 409, body: { message: { id: older!.id, card: { answered: "Answered in chat" } } } });
+    expect(h.store.activePath(h.bot.threadId).find((m) => m.id === older!.id)?.card?.answered).toBe("Answered in chat");
+    expect(await call(routes.patchCard, h.bot.id, newer!.id, { answered: "No" })).toMatchObject({ status: 200 });
+    expect(await call(routes.patchCard, h.bot.id, newer!.id, { answered: "Yes" })).toMatchObject({ status: 409 });
+  });
+
+  it("refuses a stale tap on a room card", async () => {
+    const h = harness();
+    const room = h.store.createGroup("Review", [h.bot.id]);
+    const routes = createGroupRoutes({ store: h.store, clientMessage: (m: unknown) => m } as unknown as Parameters<typeof createGroupRoutes>[0]);
+    h.ask("Ship it?", false, room.threadId);
+    const card = h.store.activePath(room.threadId).find((m) => m.card?.askUser)!;
+    h.store.appendMessage(room.threadId, { role: "user", kind: "text", text: "Ship it." });
+    expect(h.ask("Ship it?", true, room.threadId, "Ship it.")).toMatchObject({ body: { closed: true } });
+    expect(await call(routes.patchCard, room.id, card.id, { answered: "Yes" })).toMatchObject({ status: 409 });
+    expect(await call(routes.patchCard, room.id, card.id, { dismissed: true })).toMatchObject({ status: 200 });
+  });
+});
+
+describe("default report and question rules", () => {
+  it.each(["ALWAYS_REPLY_INSTRUCTIONS", "DETAILED_REPLY_INSTRUCTIONS"])("includes both rules in %s", (name) => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const start = source.indexOf("const ALWAYS_REPLY_FUNCTIONAL_INSTRUCTIONS =");
+    const constants = source.slice(start, source.indexOf("const CORPUS_SEARCH_INSTRUCTIONS =", start));
+    const prompt = runInNewContext(`${constants}\n${name}`) as string;
+    expect(prompt).toContain("every finished deliverable and every item waiting on the user");
+    expect(prompt).toContain("picture or clickable link");
+    expect(prompt).toContain("skipped, cut, left for them to do by hand, or failed");
+    expect(prompt).toContain("If the user answers an open card in their own words, close the card.");
+  });
+});

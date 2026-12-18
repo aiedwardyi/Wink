@@ -1,0 +1,213 @@
+appId: com.orbit.agentdesk
+productName: Wink
+artifactName: Wink-${version}-${arch}.${ext}
+
+protocols:
+  - name: Wink package install
+    schemes: [orbit]
+
+# In-app updates come from the public release repository, not the source
+# repository. electron-builder writes this destination into app-update.yml.
+publish:
+  - provider: github
+    owner: aiedwardyi
+    repo: orbit-releases
+
+directories:
+  buildResources: build
+  output: release
+
+# electron-builder makes copied directories group-writable by default. The
+# Linux CUA trust boundary requires root-owned package ancestors to be 0755.
+afterPack: ./scripts/after-pack.mjs
+
+# The app is three self-contained pieces, none needing node_modules at
+# runtime: the Electron main/preload (plain .mjs/.cjs), the built UI
+# (Vite → ui/), and the compiled harness server (tsc → server/), both
+# shipped in Resources and run on Electron's own Node via
+# ELECTRON_RUN_AS_NODE (the agentcal-hq pattern).
+files:
+  - electron/**
+  - shared/claude-launch-env.mjs
+  - shared/windows-path.mjs
+  - shared/error-report.mjs
+  - shared/map-empty-tree.mjs
+  - shared/relay-host.mjs
+  - shared/tailscale-commands.mjs
+  - shared/update-error.mjs
+  - "!electron/**/*.test.*"
+  - "!electron/terminal-*.node-test.mjs"
+  - "!electron/worker-host*.node-test.mjs"
+  - "!electron/point-*.native-test.cs"
+  - "!electron/resources/speech-helper"
+  - "!electron/resources/speech-helper.swift"
+  - "!electron/resources/point-*.cs"
+  - "!electron/resources/speech-helper-Info.plist"
+  - "!electron/resources/OpenMausBot Speech.app/**"
+  - "!**/node_modules/**"
+  - package.json
+
+asar: true
+
+extraResources:
+  - from: node_modules/node-pty
+    to: terminal/node-pty
+    filter:
+      - lib/**
+      - build/Release/*.node
+      - build/Release/*.dll
+      - build/Release/*.exe
+      - build/Release/spawn-helper
+      - build/Release/conpty/**
+      - prebuilds/**
+      - package.json
+      - LICENSE
+  # Ship the app's own license terms in every desktop distribution.
+  - from: LICENSE
+    to: licenses/Orbit-LICENSE.txt
+  - from: NOTICE
+    to: licenses/Orbit-NOTICE.txt
+  - from: third_party/reading
+    to: licenses/reading
+  # cloudflared is distributed under Apache-2.0 as a separate executable.
+  # Orbit uses the same full license text; ship another named
+  # copy so the third-party executable's terms remain unambiguous.
+  - from: LICENSE
+    to: licenses/cloudflared-LICENSE.txt
+  - from: third_party/cloudflared/README.md
+    to: licenses/cloudflared-README.md
+  - from: dist
+    to: ui
+  - from: dist-server
+    to: server
+  # the companion sidecar — a separate process because it is the only part
+  # of the app that listens off this machine, and it stays off until asked
+  - from: dist-companion
+    to: companion
+  - from: skills
+    to: skills
+  - from: docs/harness-playbook.md
+    to: docs/harness-playbook.md
+  - from: docs/wink-guide.md
+    to: docs/wink-guide.md
+  - from: dist-native/android-platform-tools
+    to: android-platform-tools
+
+mac:
+  # Two single-arch artifacts rather than one universal binary: the app is
+  # ~177 MB per arch, and universal would make every user download both halves.
+  # electron-updater picks by filename (arm64-marked files on Apple silicon,
+  # unmarked ones on Intel), so latest-mac.yml must list all four files.
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+  icon: build/icon.icns
+  category: public.app-category.productivity
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # the dictation helper is a signed background app — Windows and Linux never see it
+  extraResources:
+    - from: electron/resources/OpenMausBot Speech.app
+      to: OpenMausBot Speech.app
+    # CUA must live outside ASAR. prepare-cua stages the signed executable and
+    # a self-contained JS/native SDK bundle selected for macOS arm64.
+    # ${arch} resolves per built arch — each bundle carries its own natives
+    - from: dist-native/${arch}/cua-driver
+      to: cua-driver
+    - from: dist-native/${arch}/cua-sdk
+      to: cua-sdk
+    - from: dist-native/cloudflared/darwin-${arch}/cloudflared
+      to: cloudflared/cloudflared
+    - from: build/mac/ko.lproj
+      to: ko.lproj
+  extendInfo:
+    NSMicrophoneUsageDescription: Wink uses the microphone for voice dictation into the composer.
+    NSSpeechRecognitionUsageDescription: Wink transcribes your voice on-device to type messages for you.
+    NSAccessibilityUsageDescription: Wink uses Accessibility when you let a bot control this Mac.
+    NSScreenCaptureUsageDescription: Wink uses Screen Recording so bots can see this Mac before acting.
+    NSAppleEventsUsageDescription: Wink opens Terminal to install and sign in to AI engines.
+  # Notarization runs manually after the build (notarytool + staple),
+  # mirroring the BlueyLite ship_release.sh flow.
+  notarize: false
+
+dmg:
+  sign: true
+  # ${arch} is load-bearing: without it the x64 dmg silently overwrites
+  # the arm64 one when both arches build (this section overrides both the
+  # top-level and mac-level artifactName, so it must carry the arch itself)
+  artifactName: Wink-${version}-${arch}.dmg
+
+win:
+  target:
+    - target: nsis
+      arch: x64
+  icon: build/icon-1024.png
+  # Keeps Orbit.exe so taskbar pins and the installer's running-app check survive the rename.
+  executableName: Orbit
+  extraResources:
+    - from: node_modules/node-pty/prebuilds/win32-${arch}/conpty
+      to: terminal/node-pty/build/Release/conpty
+    - from: dist-native/cloudflared/win32-x64/cloudflared.exe
+      to: cloudflared/cloudflared.exe
+  # No signing config yet (would go under win.signtoolOptions or
+  # win.azureSignOptions — eb 26 nests it, there is no top-level
+  # win.certificateFile). The installer is unsigned, so SmartScreen shows
+  # "unknown publisher" on first run (README says so). verifyUpdateCodeSignature
+  # defaults true, but electron-updater skips the check when app-update.yml
+  # carries no publisherName — so auto-update still works today. Do NOT set
+  # publisherName without actually signing, or every update is rejected as
+  # untrusted; and once signed, keep the cert subject stable (or list both old
+  # and new in publisherName) or you strand already-installed users.
+
+nsis:
+  oneClick: true
+  perMachine: false
+  shortcutName: Wink
+  installerLanguages: [en_US]
+  # Versioned, like the .dmg. The README's /latest/download/ button needs a
+  # STABLE filename, so release automation can add a second copy beside it.
+  artifactName: Wink-${version}-setup.${ext}
+
+linux:
+  target:
+    - target: AppImage
+      arch: x64
+    - target: deb
+      arch: x64
+  # Keep the vector source in the freedesktop scalable icon hierarchy. A
+  # lone 1024px PNG is not indexed by GNOME's hicolor theme on Ubuntu 24.04.
+  icon: build/icon.svg
+  category: Utility
+  executableName: orbit
+  synopsis: Your AI teammates in one calm workspace
+  description: A local-first desktop workspace for AI teammates.
+  maintainer: Edward Yi <41576951+aiedwardyi@users.noreply.github.com>
+  vendor: Wink
+  syncDesktopName: true
+  # The reviewed x64 CLI runtime is staged before packaging and remains
+  # outside ASAR so executable modes and adjacent sidecars are preserved.
+  extraResources:
+    - from: dist-native/cua-linux-x64
+      to: cua-linux-x64
+    - from: dist-native/cloudflared/linux-x64/cloudflared
+      to: cloudflared/cloudflared
+  desktop:
+    entry:
+      Name: Wink
+      Comment: Your AI teammates in one calm workspace
+      Keywords: AI;Agents;Chat;Productivity;
+
+deb:
+  packageCategory: utils
+  priority: optional
+  # dpkg can preserve legacy directory modes during an upgrade. This
+  # idempotent hook repairs only the exact package-owned CUA path.
+  afterInstall: build/linux-after-install.sh
+
+# Static AppImage runtime: Ubuntu 24.04 can launch it without legacy FUSE 2.
+toolsets:
+  appimage: "1.0.3"

@@ -1,0 +1,217 @@
+.model-cross-header .picker-style-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px 0 10px;
+  border: 1px solid #ffffff1a;
+  border-radius: 8px;
+  vertical-align: middle;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.model-cross-header .picker-style-button[aria-expanded="true"] { background: #ffffff14; color: #f2f3f5; }
+@media (hover: hover) { .model-cross-header .picker-style-button:hover { color: #f2f3f5; } }
+
+/* The picker under its open style menu stays in view, dimmed and blurred so it reads as background (inert keeps it out of reach).
+   Its wrapper is display: contents and draws nothing, so the look goes on what the wrapper holds. */
+.picker-under-strip:not(.contents), .picker-under-strip.contents > * {
+  filter: blur(6px);
+  opacity: .4;
+}
+
+.picker-style-host {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+}
+
+.picker-style-host .picker-style-strip { pointer-events: auto; }
+
+.picker-style-strip {
+  --pss-ground: #121318;
+  --pss-edge: #ffffff1c;
+  --pss-ink: #f2f3f5;
+  --pss-dim: #9a9ca6;
+  --pss-tile: #ffffff14;
+  --pss-on: #ffffff0f;
+  position: fixed;
+  z-index: 20;
+  top: var(--pss-top, 64px);
+  right: var(--pss-right, 24px);
+  width: 476px;
+  max-height: calc(100dvh - var(--pss-top, 64px) - 12px);
+  overflow-y: auto;
+  padding: 12px 12px 14px;
+  border: 1px solid var(--pss-edge);
+  border-radius: 14px;
+  background: var(--pss-ground);
+  box-shadow: 0 18px 48px #000000b3;
+  color: var(--pss-ink);
+  font: 12px/1.3 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  text-align: left;
+  transform-origin: top right;
+}
+
+.pss-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 2px 8px; font-weight: 600; letter-spacing: .02em; }
+.pss-head small { font-size: 11px; font-weight: 400; color: var(--pss-dim); }
+.pss-tiles + .pss-head, .pss-more + .pss-head { margin-top: 14px; }
+.pss-keys { display: inline-flex; gap: 3px; }
+.pss-keys kbd { padding: 1px 5px; border: 1px solid var(--pss-edge); border-radius: 4px; font: 500 10.5px Inter, sans-serif; color: var(--pss-dim); }
+
+.pss-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+
+.pss-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 6px;
+  border: 1px solid var(--pss-tile);
+  border-radius: 12px;
+  color: inherit;
+  text-align: left;
+  transition: border-color 120ms, background-color 120ms;
+}
+
+.pss-tile[aria-checked="true"] { border-color: var(--picker-accent); background: var(--pss-on); }
+@media (hover: hover) { .pss-tile:not([aria-checked="true"]):hover { background: var(--pss-on); } }
+.pss-tile:focus-visible { outline: 2px solid var(--picker-accent); outline-offset: 2px; }
+
+.pss-name { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 0 2px; font-size: 12px; font-weight: 500; }
+.pss-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pss-name svg { flex: none; color: var(--picker-accent); }
+
+.pss-mini {
+  --pv-face: #0b0c10;
+  --pv-card: #1a1c22;
+  --pv-ink: #eceef2;
+  --pv-dim: #7f828c;
+  --pv-line: #ffffff30;
+  display: block;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--pv-face);
+  box-shadow: 0 0 0 1px var(--pss-edge);
+}
+
+.pss-mini:not([data-look="dark"]) {
+  --pv-face: var(--color-app);
+  --pv-card: var(--color-card);
+  --pv-ink: var(--color-ink);
+  --pv-dim: var(--color-ink-secondary);
+  --pv-line: var(--color-hairline);
+}
+
+.pss-split { position: relative; display: block; }
+.pss-split > .pss-mini + .pss-mini { position: absolute; inset: 0; clip-path: polygon(100% 0, 100% 100%, 0 100%); }
+
+.pss-mini svg { display: block; width: 100%; height: 100%; }
+.pss-mini .f-face { fill: var(--pv-face); }
+.pss-mini .f-card { fill: var(--pv-card); }
+.pss-mini .f-ink { fill: var(--pv-ink); }
+.pss-mini .f-dim { fill: var(--pv-dim); }
+.pss-mini .f-acc { fill: var(--picker-accent); }
+.pss-mini .s-line { stroke: var(--pv-line); }
+.pss-mini .s-acc { stroke: var(--picker-accent); }
+.pss-mini .s-dim { stroke: var(--pv-dim); }
+.pss-mini .s-ink { stroke: var(--pv-ink); }
+.pss-mini svg * { vector-effect: non-scaling-stroke; }
+.pss-mini svg .thick { vector-effect: none; }
+
+.pss-more {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 40px;
+  margin-top: 10px;
+  padding: 6px 12px;
+  border: 1px solid var(--pss-edge);
+  border-radius: 10px;
+  background: var(--pss-on);
+  color: var(--pss-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pss-count {
+  min-width: 21px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--picker-accent) 18%, var(--pss-ground));
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.pss-current { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; font-size: 12px; }
+.pss-chevron { margin-left: auto; transition: transform var(--motion-fast) var(--ease-standard); }
+.pss-current + .pss-chevron { margin-left: 0; }
+.pss-more[aria-expanded="true"] .pss-chevron { transform: rotate(180deg); }
+.pss-more:focus-visible { outline: 2px solid var(--picker-accent); outline-offset: 2px; }
+@media (hover: hover) { .pss-more:hover { border-color: var(--picker-accent); } }
+.pss-more:active { background: color-mix(in srgb, var(--picker-accent) 14%, var(--pss-ground)); }
+
+@media (pointer: coarse) {
+  .pss-keys { display: none; }
+  .pss-more { min-height: 44px; }
+}
+
+@media (max-width: 767px) {
+  .picker-style-button span { display: none; }
+  .model-cross-header .picker-style-button { padding: 0 6px 0 8px; }
+  .picker-style-strip { left: 8px; right: 8px; width: auto; padding: 10px 10px 12px; }
+  .pss-tiles { gap: 6px; }
+  .pss-tile { padding: 4px; gap: 4px; border-radius: 10px; }
+  .pss-name { font-size: 11px; }
+  [data-picker-look="astra-dark"] .pss-name { gap: 2px; padding: 0; letter-spacing: -.02em; }
+  [data-picker-look="astra-dark"] .pss-name span { white-space: normal; }
+}
+
+[data-picker-style="dial"] .pss-mini[data-look="light"],
+[data-picker-look] .pss-mini[data-look="light"] { background: url("../assets/astra-dial.webp") center / 100% 100%; }
+[data-picker-style="dial"] .pss-mini[data-look="astra-dark"],
+[data-picker-look] .pss-mini[data-look="astra-dark"] { background: url("../assets/astra-dark-dial.webp") center / 100% 100%; }
+
+.pss-mini[data-look="astra-dark"] {
+  --pv-line: #687a9d;
+}
+
+@scope (.model-cross-backdrop[data-look="astra-dark"], .picker-style-host[data-look="astra-dark"]) {
+  .model-cross-header .picker-style-button { background: var(--color-raised); border-color: #687a9d; }
+  .picker-style-strip {
+    --pss-ground: var(--color-panel);
+    --pss-edge: #43516f;
+    --pss-ink: var(--color-ink);
+    --pss-dim: #acbad5;
+    --pss-tile: #687a9d;
+    --pss-on: var(--color-raised);
+  }
+}
+
+@scope (.model-cross-backdrop[data-light], .picker-style-host[data-light]) {
+  .model-cross-header .picker-style-button { border-color: color-mix(in srgb, var(--color-ink) 14%, transparent); }
+  .model-cross-header .picker-style-button[aria-expanded="true"] { background: color-mix(in srgb, var(--color-ink) 8%, transparent); color: var(--color-ink); }
+  @media (hover: hover) { .model-cross-header .picker-style-button:hover { color: var(--color-ink); } }
+
+  .picker-style-strip {
+    --pss-ground: var(--color-card);
+    --pss-edge: color-mix(in srgb, var(--color-ink) 14%, transparent);
+    --pss-ink: var(--color-ink);
+    --pss-dim: var(--color-ink-secondary);
+    --pss-tile: color-mix(in srgb, var(--color-ink) 12%, transparent);
+    --pss-on: color-mix(in srgb, var(--color-ink) 5%, transparent);
+    box-shadow: 0 18px 44px color-mix(in srgb, var(--color-ink) 18%, transparent);
+  }
+
+  .pss-tile[aria-checked="true"], .pss-tile:focus-visible, .pss-more:focus-visible { border-color: oklch(from var(--picker-accent) min(l, .45) c h); outline-color: oklch(from var(--picker-accent) min(l, .45) c h); }
+  .pss-name svg { color: oklch(from var(--picker-accent) min(l, .45) c h); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pss-tile { transition: none; }
+}

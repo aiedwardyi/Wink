@@ -1,0 +1,408 @@
+// People-only team rooms: one this PC hosts (a hosted group with no bots), or one it joined elsewhere.
+import type { Group, Message, RoomJoin, TeamBot } from "@/state/store-types";
+import type { AskEnd } from "../../shared/ask-end";
+import type { RoomRule } from "../../shared/room-routing";
+import type { ToolStep } from "../../shared/tool-step";
+
+import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
+
+import { fetchResponse, request, responseBody } from "./api-request";
+import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
+import { askEndWhy, type roomByName } from "./group-jobs";
+import { t, type MessageKey, type Translate } from "./i18n";
+import { phoneAccessSignInAccount } from "./phone-access-sign-in";
+
+export type RoomFile = NonNullable<Message["roomFiles"]>[number];
+export type RoomAuthor = NonNullable<Message["author"]>;
+
+export interface RoomLine {
+  id: string;
+  entryId?: string;
+  at: number;
+  author: RoomAuthor;
+  text: string;
+  files: RoomFile[];
+  replyToId?: string;
+  reactions?: ReactionMark[];
+  message?: Message;
+  color?: string;
+  portrait?: string;
+  mascotStyle?: string;
+}
+
+type ReactionMark = NonNullable<Message["reactions"]>[number];
+
+export type TeamRoom = Group & { hosted: { roomId: string } };
+
+/** A bot room always keeps a bot, so a hosted room with none is people-only. */
+export const isTeamRoom = (group: Group | undefined): group is TeamRoom => Boolean(group?.hosted && group.memberIds.length === 0);
+
+export const roomPeople = (group: Group) => (group.room && "people" in group.room ? group.room.people : []);
+export const roomHost = (group: Group) => (group.room && "people" in group.room ? group.room.host : undefined);
+export const roomHostSeats = (group: Group) => (group.room && "people" in group.room ? group.room.hostSeats : undefined);
+
+/** The host's thread with each ask's end line in the host's words: "You stopped this." */
+export function hostAskEnds(messages: readonly Message[], group: Group, translate: Translate): readonly Message[] {
+  if (!messages.some((message) => message.askWhy)) return messages;
+  const names = { me: { id: "", host: true }, people: roomPeople(group), hostSeats: roomHostSeats(group) };
+  return messages.map((message) => {
+    if (!message.askWhy || message.role !== "bot" || !message.text) return message;
+    const text = askEndText(message.text, message.from?.name ?? message.author?.name ?? "", message.askEnd, message.askWhy, names, translate);
+    return text === message.text ? message : { ...message, text };
+  });
+}
+
+export const roomMentionPeople = (people: JoinedPerson[], host?: string): JoinedPerson[] => host ? [{ id: "host", name: host }, ...people] : people;
+
+const NO_BOTS: TeamBot[] = [];
+
+export const roomTeamBots = (group: Group) => (group.room && "people" in group.room ? group.room.teamBots ?? NO_BOTS : NO_BOTS);
+
+/** "Pete-Coder · Peter's" for a teammate's bot whose owner is still in the room. */
+export const ownerName = (author: RoomAuthor | undefined, people: readonly JoinedPerson[]): string | undefined =>
+  author?.kind === "bot" && author.owner ? people.find((person) => person.id === author.owner)?.name : undefined;
+export const roomRemoved = (group: Group) => (group.room && "people" in group.room ? group.room.removed ?? [] : []);
+/** The pin's preview stops at the cap; the host's room carries the whole line when it is longer. */
+export const roomNoticeText = (group: Group) => (group.room && "people" in group.room ? group.room.noticeText : undefined) ?? group.notice?.text;
+
+const NO_JOINS: RoomJoin[] = [];
+
+// One empty list, so a memoized transcript keeps its props.
+export const roomJoins = (group: Group) => (group.room && "joins" in group.room ? group.room.joins : NO_JOINS);
+
+export const hostLines = (messages: readonly Message[], bots: readonly TeamBot[] = []): RoomLine[] =>
+  messages.flatMap((message) => {
+    // A bot's answer row carries `from`, not `author`; it stays once the room is back to no bots.
+    const bot = !message.author && message.from;
+    const author = bot ? { kind: "bot" as const, id: bot.botId, name: bot.name } : message.author;
+    const look = author?.kind === "bot" ? bots.find((candidate) => candidate.id === author.id) : undefined;
+    const mascotStyle = look?.mascotStyle;
+    return author && message.roomEntryId
+      ? [{ id: message.id, entryId: message.roomEntryId, at: message.at, author, text: message.text ?? "", files: message.roomFiles ?? [], replyToId: message.replyToId, ...(bot ? { color: bot.color } : {}), ...(mascotStyle ? { mascotStyle } : {}), ...(look?.portrait ? { portrait: look.portrait } : {}), message }]
+      : [];
+  });
+
+type JoinedLink = "connecting" | "live" | "offline";
+
+export interface JoinedPerson {
+  id: string;
+  name: string;
+}
+
+export interface JoinedView {
+  plans?: import("../../shared/group-steps").GroupPlan[];
+  roomId: string;
+  status: "joined" | "removed" | "left";
+  link: JoinedLink | null;
+  me: JoinedPerson & { host?: true };
+  state: { roomName: string; host: string; me?: { id: string; host?: true; pinned?: boolean }; hostSeats?: string[]; people: Array<JoinedPerson & { works?: boolean }>; answers?: RoomRule; picture?: string; bots?: JoinedBot[]; teamBots?: TeamBot[]; notice?: { entryId: string; by: string; at: number; text?: string } } | null;
+  unread?: number;
+  lastEntry?: JoinedEntry;
+  /** False for an older host: no emoji row and no notice pin. */
+  canReact?: boolean;
+  /** Who may make this PC's bots work: "host" or a person id. */
+  works?: string[];
+  /** This PC's own bots in the room: the host's id and the local bot's. */
+  myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: "failed" }>;
+  /** Bot lines in a live handoff, for the strip. */
+  botChain?: number;
+  /** Other bots answering now, on the host's PC or a teammate's; a newer host says whose ask and the step. */
+  working?: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>;
+  /** People with the room open now. */
+  online?: string[];
+  /** Host bots waiting on a person's answer or approval. */
+  waiting?: string[];
+  helpers?: import("../../shared/helper-job").HelperStatus[];
+  /** The host answered Leave with 404: the room was deleted. */
+  gone?: boolean;
+}
+
+export interface JoinedBot {
+  portrait?: string;
+  id: string;
+  name: string;
+  color: string;
+  mascotStyle?: string;
+}
+
+export interface JoinedEntry {
+  seq: number;
+  id: string;
+  at: number;
+  author: RoomAuthor;
+  text: string;
+  files?: RoomFile[];
+  replyToId?: string;
+  /** A host bot's answer: the line its turn started from. */
+  turnRootId?: string;
+  /** An ask's line that ended it without an answer. */
+  askEnd?: "failed" | "cancelled";
+  /** Beside askEnd, from a newer host: who stopped it, or why it failed. */
+  askWhy?: string;
+  reactions?: ReactionMark[];
+}
+
+type Names = Parameters<typeof roomByName>[1];
+
+/** "Scout is working on Mina's ask · Running a command": a newer host says whose ask and the step; an older one, neither. */
+export function workingLine(name: string, asker: string | null | undefined, step?: ToolStep): string {
+  if (asker === undefined) return t("teamRoom.botWorking", { name });
+  const on = asker === null ? t("teamRoom.botWorkingOnYours", { name }) : t("teamRoom.botWorkingOn", { name, asker });
+  return step ? `${on} · ${t(`activity.${step}`)}` : `${on}…`;
+}
+
+/** An ask's end line in this reader's words: who stopped it, or why it failed. An older host sends neither, and its line stands. */
+function askEndText(text: string, bot: string, end: AskEnd | undefined, why: string | undefined, names: Names, translate: Translate = t): string {
+  if (!end) return text;
+  const { stoppedBy, failReason } = askEndWhy(end, why, names);
+  if (failReason) return translate("askEnd.failedWhy", { name: bot, reason: translate(`askEnd.reason.${failReason}`) });
+  if (stoppedBy === undefined) return text;
+  return stoppedBy === null ? translate("askEnd.youStopped") : translate("askEnd.stoppedBy", { name: stoppedBy });
+}
+
+export type JoinedPhase = "connecting" | "live" | "offline" | "removed" | "left";
+
+export const joinedPhase = (view: JoinedView): JoinedPhase =>
+  view.status !== "joined" ? view.status : view.link === "live" ? "live" : view.link === "offline" ? "offline" : "connecting";
+
+/** Own marks read as "user", like the bot chat's. */
+export const joinedLines = (entries: readonly JoinedEntry[], bots: readonly JoinedBot[] = [], meId?: string, host = false, names: Omit<Names, "me"> = {}, translate: Translate = t): RoomLine[] =>
+  entries.map((entry) => {
+    const bot = entry.author.kind === "bot" ? bots.find((candidate) => candidate.id === entry.author.id) : undefined;
+    const reactions = entry.reactions?.map((mark) => (mark.by === (host ? "host" : `person:${meId}`) ? { ...mark, by: "user" } : mark));
+    const text = entry.author.kind === "bot" ? askEndText(entry.text, entry.author.name, entry.askEnd, entry.askWhy, { ...names, ...(meId ? { me: { id: meId, host } } : {}) }, translate) : entry.text;
+    return { id: entry.id, at: entry.at, author: entry.author, text, files: entry.files ?? [], replyToId: entry.replyToId, ...(reactions?.length ? { reactions } : {}), ...(bot?.color ? { color: bot.color } : {}), ...(bot?.mascotStyle ? { mascotStyle: bot.mascotStyle } : {}), ...(bot?.portrait ? { portrait: bot.portrait } : {}) };
+  });
+
+/** Reactor names by mark `by`, for chip hovers. */
+export function reactionNames(people: readonly JoinedPerson[], host?: string, bots: readonly JoinedBot[] = []): Map<string, string> {
+  return new Map([
+    ...(host ? [["host", host] as const] : []),
+    ...people.map((person) => [`person:${person.id}`, person.name] as const),
+    ...bots.map((bot) => [`bot:${bot.id}`, bot.name] as const),
+  ]);
+}
+
+export function reactInJoinedRoom(roomId: string, entryId: string, emoji: string): Promise<unknown> {
+  return request(`${joinedRoomBase(roomId)}/entries/${entryId}/reactions`, { method: "POST", body: JSON.stringify({ emoji }) });
+}
+
+export function setJoinedNotice(roomId: string, entryId: string | null): Promise<unknown> {
+  return request(`${joinedRoomBase(roomId)}/notice`, { method: "POST", body: JSON.stringify({ entryId }) });
+}
+
+export function setHostNotice(groupId: string, entryId: string | null): Promise<unknown> {
+  return request(`/api/groups/${groupId}`, { method: "PATCH", body: JSON.stringify({ notice: entryId }) });
+}
+
+export const roomMessage = (line: RoomLine): Message => line.message ?? ({
+  id: line.id, at: line.at, role: "user", kind: "text", text: line.text,
+  author: line.author, roomEntryId: line.id, roomFiles: line.files, replyToId: line.replyToId, reactions: line.reactions,
+});
+
+const JOINED = "joined:";
+
+/** The sidebar selection for a joined room. It never matches a bot or group id. */
+export const joinedSelection = (roomId: string) => `${JOINED}${roomId}`;
+
+export const joinedRoomIdOf = (selectedId: string): string | null => (selectedId.startsWith(JOINED) ? selectedId.slice(JOINED.length) : null);
+
+const CODE = /^wkr1:[a-z0-9.-]{1,253}:[\w-]{1,64}\.wki_[A-Za-z0-9_-]{43}$/;
+
+export const looksLikeRoomCode = (text: string) => CODE.test(text.trim());
+
+export function joinErrorKey(status: number, error: string, short = false): MessageKey {
+  if (error === "room-full") return "teamRoom.full";
+  if (status === 403 && error === "removed") return "teamRoom.removed";
+  if (status === 429) return "teamRoom.busy";
+  if (status === 503) return "teamRoom.unreachable";
+  return short ? "teamRoom.badShortCode" : "teamRoom.badCode";
+}
+
+export { hostRoomBase, isRoomPicture, roomFileUrl };
+export const joinedRoomBase = (roomId: string) => `/api/joined/rooms/${roomId}`;
+
+export const ROOM_IMAGE_MAX_BYTES = 100 * 1024 ** 2;
+export const ROOM_DOCUMENT_MAX_BYTES = 1024 ** 3;
+const MAX_ROOM_FILES = 50;
+
+export function createTeamRoom(name: string): Promise<{ group: Group }> {
+  return request("/api/groups", { method: "POST", body: JSON.stringify({ name, hosted: true, peopleOnly: true, memberIds: [] }) });
+}
+
+/** `groupId` is the room this PC hosts, when its own code was entered. */
+type Refused = { status: number; error: string; groupId?: string };
+
+const refused = (status: number, body: any): Refused => ({
+  status, error: typeof body?.error === "string" ? body.error : "", ...(typeof body?.groupId === "string" ? { groupId: body.groupId } : {}),
+});
+
+/** `short` is the 8-character code (6 if minted before), missing while this PC's relay can't mint one. */
+export type RoomInviteCode = { code: string; short?: string };
+
+const shortOf = (body: any) => (typeof body?.short === "string" ? { short: body.short } : {});
+
+/** `joined`: from another of the owner's PCs, which asks the host PC. */
+export async function inviteToRoom(roomId: string, joined = false): Promise<RoomInviteCode | Refused> {
+  try {
+    const res = await fetchResponse(`${(joined ? joinedRoomBase : hostRoomBase)(roomId)}/invites`, { method: "POST" });
+    const body = await responseBody(res);
+    return res.ok && typeof body?.code === "string" ? { code: body.code, ...shortOf(body) } : refused(res.status, body);
+  } catch {
+    return { status: 0, error: "" };
+  }
+}
+
+/** Invite's one tap: turns on the Devices switch, as Settings does. False when this PC has to be set up there first. */
+export async function turnOnPhoneAccess(): Promise<boolean> {
+  try {
+    const res = await fetchResponse("/api/phone-relay", { method: "PUT", body: JSON.stringify({ enabled: true }) });
+    if (res.status !== 409) return res.ok;
+    const status = await request("/api/phone-relay/status");
+    if (status?.joinable !== true) return false;
+    if (await phoneAccessSignInAccount(null, () => request("/api/google-account"))) return false;
+    return (await fetchResponse("/api/phone-relay/google-enroll", { method: "POST" })).ok;
+  } catch {
+    return false;
+  }
+}
+
+export const inviteErrorKey = (status: number): MessageKey => (status === 409 ? "teamRoom.phoneOff" : "errors.request");
+
+/** Invite in a group: the first press shares it, later ones hand back the same code. */
+export async function shareGroup(groupId: string): Promise<RoomInviteCode & { group: Group } | Refused> {
+  try {
+    const res = await fetchResponse(`/api/groups/${groupId}/share`, { method: "POST" });
+    const body = await responseBody(res);
+    return res.ok && typeof body?.code === "string" && body.group ? { code: body.code, ...shortOf(body), group: body.group } : refused(res.status, body);
+  } catch {
+    return { status: 0, error: "" };
+  }
+}
+
+export const typedRoomName = (value: string) => [...value.normalize("NFC").replace(/[@\r\n]/g, "").trim()].slice(0, 36).join("").trim();
+
+export const shareErrorKey = ({ status, error }: Refused): MessageKey =>
+  error === "phone access is off" ? "teamRoom.phoneOff" : status === 409 ? "teamRoom.shareBusy" : "errors.request";
+
+/** Remove always retires the room code; `barred` when their PC is listed under Let back in. */
+export function removeFromRoom(roomId: string, personId: string): Promise<{ ok: true; codeChanged?: true; barred?: true }> {
+  return request(`${hostRoomBase(roomId)}/people/${personId}`, { method: "DELETE" });
+}
+
+export function setCanWork(roomId: string, personId: string, on: boolean): Promise<{ ok: true }> {
+  return request(`${hostRoomBase(roomId)}/people/${personId}/works`, { method: "POST", body: JSON.stringify({ on }) });
+}
+
+export function removeTeamBot(roomId: string, botId: string): Promise<{ ok: true }> {
+  return request(`${hostRoomBase(roomId)}/bots/${botId}`, { method: "DELETE" });
+}
+
+export function addMyBot(roomId: string, botId: string): Promise<unknown> {
+  return request(`${joinedRoomBase(roomId)}/bots`, { method: "POST", body: JSON.stringify({ botId }) });
+}
+
+export function removeJoinedPerson(roomId: string, personId: string): Promise<unknown> {
+  return request(`${joinedRoomBase(roomId)}/people/${personId}`, { method: "DELETE" });
+}
+
+export function setJoinedCanWork(roomId: string, personId: string, on: boolean): Promise<unknown> {
+  return request(`${joinedRoomBase(roomId)}/people/${personId}/works`, { method: "POST", body: JSON.stringify({ on }) });
+}
+
+export function removeMyBot(roomId: string, id: string): Promise<unknown> {
+  return request(`${joinedRoomBase(roomId)}/bots/${id}`, { method: "DELETE" });
+}
+
+export function letBackIn(roomId: string, personId: string): Promise<{ ok: true }> {
+  return request(`${hostRoomBase(roomId)}/people/${personId}/back`, { method: "POST" });
+}
+
+export async function joinRoom(code: string): Promise<{ room: JoinedView } | Refused> {
+  try {
+    const res = await fetchResponse("/api/joined/join", { method: "POST", body: JSON.stringify({ code: code.trim() }) });
+    const body = await responseBody(res);
+    return res.ok && body?.room ? { room: body.room } : refused(res.status, body);
+  } catch {
+    return { status: 503, error: "" };
+  }
+}
+
+export async function rejoinRoom(roomId: string, code?: string): Promise<{ room: JoinedView } | Refused> {
+  try {
+    const res = await fetchResponse(`${joinedRoomBase(roomId)}/rejoin`, { method: "POST", ...(code === undefined ? {} : { body: JSON.stringify({ code: code.trim() }) }) });
+    const body = await responseBody(res);
+    return res.ok && body?.room ? { room: body.room } : refused(res.status, body);
+  } catch {
+    return { status: 503, error: "" };
+  }
+}
+
+export type RoomProblem = { key: MessageKey; vars?: Record<string, string> };
+
+/** Size and count checks before any byte leaves this PC; the server checks again. */
+export function filesProblem(files: readonly Pick<File, "name" | "size" | "type">[]): RoomProblem | null {
+  if (files.length > MAX_ROOM_FILES) return { key: "teamRoom.tooMany" };
+  const big = files.find((file) => file.size > (isRoomPicture(file) ? ROOM_IMAGE_MAX_BYTES : ROOM_DOCUMENT_MAX_BYTES));
+  return big ? { key: "teamRoom.tooBig", vars: { name: big.name } } : null;
+}
+
+export const roomTextProblem = (text: string): RoomProblem | null => (roomTextTooLong(text) ? { key: "teamRoom.tooLong" } : null);
+
+function uploadProblem(status: number, name: string, error?: string): RoomProblem {
+  if (status === 413) return { key: "teamRoom.tooBig", vars: { name } };
+  if (status === 415) return { key: "teamRoom.fileKinds" };
+  if (status === 429) return { key: "teamRoom.tooFast" };
+  if (status === 507) return { key: "teamRoom.outOfSpace" };
+  if (status === 503 && error === "room files folder is unavailable") return { key: "teamRoom.folderError" };
+  return { key: "teamRoom.sendFailed" };
+}
+
+/** A group send the room refused over its length or the host's files, in a teammate send's words; null for any other failure. */
+export function roomFileRefusal(error: unknown): string | null {
+  const { code, status, file, message } = error as { code?: string; status?: number; file?: string; message?: string };
+  if (code === "ROOM_TEXT") return t("teamRoom.tooLong");
+  if (code !== "ROOM_FILE") return null;
+  const problem = file === undefined ? { key: "teamRoom.tooMany" as const } : uploadProblem(status ?? 500, file, message);
+  return t(problem.key, problem.vars);
+}
+
+/** A retry skips files the room already took and resends the same uploadId for the rest. */
+const uploaded = new WeakMap<File, { base: string; uploadId: string; id?: string }>();
+
+/** Uploads each file, then sends one message. A retry reuses `sendId`, so it never posts twice. */
+export async function sendToRoom(base: string, text: string, files: readonly File[], sendId: string, replyToId?: string, mentionIds?: readonly string[], uploads?: { ready?: (ids: string[]) => boolean; fileIds?: string[] }): Promise<RoomProblem | null> {
+  const ahead = roomTextProblem(text) ?? filesProblem(files);
+  if (ahead) return ahead;
+  try {
+    const fileIds: string[] = uploads?.fileIds ?? [];
+    for (const file of files) {
+      let held = uploaded.get(file);
+      if (held?.base !== base) uploaded.set(file, held = { base, uploadId: crypto.randomUUID() });
+      if (!held.id) {
+        const query = new URLSearchParams({ name: file.name, uploadId: held.uploadId });
+        const res = await fetchResponse(`${base}/files?${query}`, { method: "POST", body: file, headers: { "content-type": "application/octet-stream" } });
+        const body = await responseBody(res);
+        if (!res.ok || typeof body?.file?.id !== "string") return uploadProblem(res.status, file.name, body?.error);
+        held.id = body.file.id;
+      }
+      fileIds.push(held.id!);
+    }
+    if (uploads?.ready && !uploads.ready(fileIds)) return { key: "teamRoom.sendFailed" };
+    const res = await fetchResponse(`${base}/send`, { method: "POST", body: JSON.stringify({ text, sendId, ...(replyToId !== undefined ? { replyToId } : {}), ...(fileIds.length ? { fileIds } : {}), ...(mentionIds?.length ? { mentionIds } : {}) }) });
+    if (res.ok) {
+      // an older host PC cuts a line and still answers 200
+      const kept = (await responseBody(res))?.entry?.text;
+      return typeof kept === "string" && kept.length < cleanRoomText(text).length ? { key: "teamRoom.cut" } : null;
+    }
+    if (res.status === 404) for (const file of files) uploaded.delete(file);
+    return { key: res.status === 429 ? "teamRoom.askLimit" : "teamRoom.sendFailed" };
+  } catch {
+    return { key: "teamRoom.sendFailed" };
+  }
+}
+
+export function roomPictureUrl(base: string, picture?: string | null): string | undefined {
+  if (!picture) return undefined;
+  return base.startsWith("/api/joined/") ? `${base}/picture?id=${encodeURIComponent(picture)}` : `${base}/files/${encodeURIComponent(picture)}/preview`;
+}

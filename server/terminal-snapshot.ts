@@ -1,0 +1,292 @@
+import { z } from "zod";
+import { terminalPaneCountsGrant, terminalReadGrant, terminalSendGrant } from "./terminal-grant.ts";
+import { TERMINAL_KEYS } from "./terminal-keys.ts";
+
+export type TerminalBridgeAccess = { url: string; token: string };
+
+const SNAPSHOT_FIELDS = ["screenText", "screenRuns", "recentText", "state", "sessionId", "generation", "cwd", "exited", "exitCode", "label", "panes"] as const;
+const TERMINAL_SEND_MAX_BYTES = 4 * 1024;
+// ESC covers kitty-mode keys like \x1b[99;5u (Ctrl+C); tab and newlines stay allowed.
+const CONTROL_BYTES = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
+
+const terminalSendSchema = z.union([
+  z.object({ sessionId: z.string().min(1), generation: z.number().int(), text: z.string(), paste: z.boolean().optional() }),
+  z.object({ sessionId: z.string().min(1), generation: z.number().int(), key: z.enum(["up", "down", "enter", "esc", "clear"]) }),
+]);
+
+function snapshotBody(snapshot: Record<string, unknown>): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  for (const key of SNAPSHOT_FIELDS) if (snapshot[key] !== undefined) body[key] = snapshot[key];
+  // Pane screens feed the MCP pane list only.
+  if (Array.isArray(body.panes)) body.panes = body.panes.map(entry => {
+    const { screenText: _screenText, ...pane } = entry ?? {};
+    return pane;
+  });
+  return body;
+}
+
+const BOT_ID = /^[\w-]{1,128}$/;
+const bridgeErrorSchema = z.object({ error: z.string().optional() }).catch({});
+const bridgeSnapshotSchema = z.record(z.string(), z.unknown()).catch({});
+const paneCountsSchema = z.object({
+  sessions: z.record(z.string(), z.array(z.string().uuid())).optional(),
+  counts: z.record(z.string(), z.number()).optional(),
+  panes: z.record(z.string(), z.array(z.string())).optional(),
+});
+
+export type PaneCounts = { counts: Record<string, number>; panes: Record<string, string[]>; sessions?: Record<string, string[]> };
+
+/** Drops anything the bridge did not prove is a live worker pane. Counts follow the label lists. */
+export function acceptedPaneCounts(body: { counts?: Record<string, number>; panes?: Record<string, string[]> }): PaneCounts {
+  const panes: Record<string, string[]> = {};
+  const counts: Record<string, number> = {};
+  for (const [botId, labels] of Object.entries(body.panes ?? {})) {
+    if (!BOT_ID.test(botId) || labels.length < 1) continue;
+    const names = labels.map((label) => label.slice(0, 40));
+    panes[botId] = names;
+    counts[botId] = names.length;
+  }
+  if (Object.keys(panes).length > 0) return { counts, panes };
+  for (const [botId, count] of Object.entries(body.counts ?? {})) {
+    const parsed = z.number().int().min(1).safeParse(count);
+    if (!BOT_ID.test(botId) || !parsed.success) continue;
+    counts[botId] = parsed.data;
+  }
+  return { counts, panes };
+}
+
+/** Read-only worker-pane counts for clients without the Electron preload. */
+export async function terminalPaneCountsResponse(
+  access: TerminalBridgeAccess | null,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ status: number; body: PaneCounts | { error: string } }> {
+  if (!access) return { status: 503, body: { error: "terminal bridge unavailable" } };
+  let res: Response;
+  try {
+    res = await fetchImpl(`${access.url}/v1/terminal/pane-counts`, {
+      headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    return { status: 502, body: { error: "terminal bridge unreachable" } };
+  }
+  if (!res.ok) return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
+  const parsed = paneCountsSchema.safeParse(await res.json().catch(() => ({})));
+  if (!parsed.success) return { status: 502, body: { error: "terminal bridge: bad pane counts" } };
+  const body = acceptedPaneCounts(parsed.data);
+  if (parsed.data.sessions) body.sessions = parsed.data.sessions;
+  return { status: 200, body };
+}
+
+/** Read-only terminal snapshot for clients without the Electron preload (remote browsers). */
+export async function terminalSnapshotResponse(
+  access: TerminalBridgeAccess | null,
+  botId: string,
+  sessionId?: string | null,
+  fetchImpl: typeof fetch = fetch,
+  options: { panesOnly?: boolean } = {},
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  if (!access) return { status: 503, body: { error: "terminal bridge unavailable" } };
+  const params = new URLSearchParams();
+  if (sessionId) params.set("sessionId", sessionId);
+  if (options.panesOnly) params.set("panes", "1");
+  const qs = params.size ? `?${params}` : "";
+  let res: Response;
+  try {
+    res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal${qs}`, {
+      headers: { authorization: `Bearer ${terminalReadGrant(access.token, botId)}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {
+    return { status: 502, body: { error: "terminal bridge unreachable" } };
+  }
+  if (!res.ok) {
+    const errorBody = bridgeErrorSchema.parse(await res.json().catch(() => ({})));
+    if (res.status === 404 || /unknown terminal/i.test(errorBody.error ?? "")) {
+      return { status: 404, body: { error: "Unknown terminal" } };
+    }
+    return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
+  }
+  return { status: 200, body: snapshotBody(bridgeSnapshotSchema.parse(await res.json().catch(() => ({})))) };
+}
+
+/** Starts the bot's main shell on the desktop for a remote browser; answers its snapshot. */
+export async function terminalStartResponse(
+  access: TerminalBridgeAccess | null,
+  botId: string,
+  fetchImpl: typeof fetch = fetch,
+): ReturnType<typeof terminalSnapshotResponse> {
+  if (!access) return { status: 503, body: { error: "terminal bridge unavailable" } };
+  let res: Response;
+  try {
+    // A cold Windows shell can take most of the host's 15 s readiness window.
+    res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal/main`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${terminalReadGrant(access.token, botId)}` },
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    return { status: 502, body: { error: "terminal bridge unreachable" } };
+  }
+  if (!res.ok) {
+    const errorBody = bridgeErrorSchema.parse(await res.json().catch(() => ({})));
+    return { status: 502, body: { error: errorBody.error ?? `terminal bridge: HTTP ${res.status}` } };
+  }
+  return { status: 200, body: snapshotBody(bridgeSnapshotSchema.parse(await res.json().catch(() => ({})))) };
+}
+
+// A line and its Enter are two writes, so a second send to the pane waits for both.
+const paneSends = new Map<string, Promise<unknown>>();
+
+/** Sends a line from a remote browser with a send-only grant; answers the post-send snapshot. */
+export async function terminalSendResponse(
+  access: TerminalBridgeAccess | null,
+  botId: string,
+  input: unknown,
+  fetchImpl: typeof fetch = fetch,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const parsed = terminalSendSchema.safeParse(input);
+  if (!parsed.success) return { status: 400, body: { error: "sessionId, generation and text or key are required" } };
+  const { sessionId, generation } = parsed.data;
+  let writes: string[];
+  if ("key" in parsed.data) {
+    writes = [TERMINAL_KEYS[parsed.data.key]];
+  } else {
+    const { text, paste } = parsed.data;
+    if (Buffer.byteLength(text, "utf8") > TERMINAL_SEND_MAX_BYTES) {
+      return { status: 400, body: { error: `terminal input is capped at ${TERMINAL_SEND_MAX_BYTES / 1024}KB` } };
+    }
+    if (text.includes("\x03")) return { status: 400, body: { error: "Ctrl+C is not allowed" } };
+    if (CONTROL_BYTES.test(text)) return { status: 400, body: { error: "control characters are not allowed" } };
+    // Framed only after validation, so a sender can never supply its own ESC.
+    const body = paste ? `\x1b[200~${text}\x1b[201~` : text.replace(/[\r\n]+$/, "");
+    const enter = paste ? "\n" : text.slice(body.length);
+    // Text plus Enter in one write can land in Claude Code as a paste that never submits.
+    writes = body && enter ? [body, enter] : [text];
+  }
+  if (!access) return { status: 503, body: { error: "terminal bridge unavailable" } };
+  const key = `${botId}:${sessionId}`;
+  const sent = (paneSends.get(key) ?? Promise.resolve()).then(() => writeTerminal(access, botId, sessionId, generation, writes, fetchImpl));
+  const settled = sent.catch(() => {});
+  paneSends.set(key, settled);
+  void settled.then(() => { if (paneSends.get(key) === settled) paneSends.delete(key); });
+  return sent;
+}
+
+async function writeTerminal(
+  access: TerminalBridgeAccess,
+  botId: string,
+  sessionId: string,
+  generation: number,
+  writes: string[],
+  fetchImpl: typeof fetch,
+) {
+  let res: Response | undefined;
+  for (const text of writes) {
+    try {
+      res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal/send`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${terminalSendGrant(access.token, botId)}`, "content-type": "application/json" },
+        body: JSON.stringify({ sessionId, generation, text }),
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch {
+      return { status: 502, body: { error: "terminal bridge unreachable" } };
+    }
+    if (!res.ok) {
+      const errorBody = (await res.json().catch(() => ({}))) as { error?: string };
+      if (res.status === 404 || /unknown terminal/i.test(errorBody.error ?? "")) {
+        return { status: 404, body: { error: "Unknown terminal" } };
+      }
+      if (res.status === 409) return { status: 409, body: { error: errorBody.error ?? "Terminal session is stale" } };
+      return { status: 502, body: { error: `terminal bridge: HTTP ${res.status}` } };
+    }
+  }
+  return { status: 200, body: snapshotBody(((await res?.json().catch(() => ({}))) ?? {}) as Record<string, unknown>) };
+}
+
+/** A pane's terminal label, if the desktop bridge knows one. */
+export async function paneLabel(
+  access: TerminalBridgeAccess | null,
+  botId: string,
+  paneId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string | null> {
+  if (!access) return null;
+  try {
+    const res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal`, {
+      headers: { authorization: `Bearer ${terminalReadGrant(access.token, botId)}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return null;
+    const body = (await res.json().catch(() => ({}))) as { panes?: Array<{ sessionId?: string; label?: string | null }> };
+    return body.panes?.find((pane) => pane.sessionId === paneId)?.label ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const openPanesSchema = z.object({ panes: z.array(z.object({ sessionId: z.string(), exited: z.boolean().optional() }).passthrough()) });
+
+/** Whether this bot's pane is still open with a running shell; false when the bridge can't say. */
+export async function paneOpen(
+  access: TerminalBridgeAccess | null,
+  botId: string,
+  paneId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  if (!access) return false;
+  try {
+    const res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal?panes=1`, {
+      headers: { authorization: `Bearer ${terminalReadGrant(access.token, botId)}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return false;
+    const parsed = openPanesSchema.safeParse(await res.json().catch(() => ({})));
+    return parsed.success && parsed.data.panes.some((pane) => pane.sessionId === paneId && pane.exited !== true);
+  } catch {
+    return false;
+  }
+}
+
+const closedPanesSchema = z.object({ closedPanes: z.array(z.string()) });
+
+/** Panes the bot closed with terminal_close; null when the bridge can't say. User closes are never listed. */
+export async function botClosedPanes(
+  access: TerminalBridgeAccess | null,
+  botId: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<string[] | null> {
+  if (!access) return null;
+  try {
+    const res = await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal`, {
+      headers: { authorization: `Bearer ${terminalReadGrant(access.token, botId)}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return null;
+    const parsed = closedPanesSchema.safeParse(await res.json().catch(() => ({})));
+    return parsed.success ? parsed.data.closedPanes : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function raisePaneAttention(
+  access: TerminalBridgeAccess | null,
+  botId: string,
+  sessionId: string,
+  kind?: "report" | "auto" | "stall",
+  text?: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<void> {
+  if (!access) return;
+  try {
+    // The kind lets the pane's stall watch tell a final report from a passing note.
+    await fetchImpl(`${access.url}/v1/bots/${encodeURIComponent(botId)}/terminal/attention`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${terminalReadGrant(access.token, botId)}`, "content-type": "application/json" },
+      body: JSON.stringify({ sessionId, kind, text }),
+      signal: AbortSignal.timeout(5_000),
+    });
+  } catch {}
+}

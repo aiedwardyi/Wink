@@ -1,0 +1,410 @@
+// Chat pictures stay out of the thread JSON. Each PC copies a local attachment
+// into <sync folder>/pictures/<name> once, and pulls that file back only when
+// /api/attachments misses. The ledger is local, so a PC deletes only what it wrote.
+import { createHash } from "node:crypto";
+import { closeSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { z } from "zod";
+
+import { attachmentPictureName, markdownPictureTargets, PICTURE_NAME, savedPictureName } from "../shared/markdown-pictures.ts";
+import { isShownMessage } from "../src/lib/shown-message.ts";
+import { IMAGE_MAX_BYTES, sniffImageMime } from "./attachments.ts";
+import { writeFileAtomic } from "./atomic.ts";
+import { PROFILE_SYNC_ASSETS_DIR, validateSyncFolder } from "./profile-sync.ts";
+
+export const PICTURES_DIR = "pictures";
+export const PICTURE_MAX_BYTES = IMAGE_MAX_BYTES;
+export const PICTURE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+const LEDGER_FILE = "picture-sync.json";
+const ATTACHED_IMAGE = /<attached-image\s+path="([^"]*)"\s*\/?>/g;
+
+export interface PictureMessage {
+  id?: string;
+  role?: string;
+  kind?: string;
+  summarized?: boolean;
+  roomEcho?: unknown;
+  pictures?: Record<string, string>;
+  image?: string;
+  text?: string;
+  at: number;
+}
+
+function syncRoot(folder: string): string | null {
+  try {
+    return validateSyncFolder(folder);
+  } catch {
+    return null;
+  }
+}
+
+function ledgerPath(dataDir: string): string {
+  return join(dataDir, LEDGER_FILE);
+}
+
+const ledgerFileSchema = z.record(z.string(), z.unknown());
+const pendingSchema = z.object({
+  mirror: z.string(),
+  threadId: z.string(),
+  rowId: z.string(),
+  name: z.string().regex(PICTURE_NAME),
+});
+type PendingPicture = z.infer<typeof pendingSchema>;
+const nestedLedgerSchema = z.object({
+  pictures: z.record(z.string(), z.unknown()),
+  scanned: z.array(z.string()).optional(),
+  pending: z.record(z.string(), z.unknown()).optional(),
+}).strict();
+const writtenAtSchema = z.number().int().positive().safe();
+const THREAD_KEY = /^[A-Za-z0-9_-]{1,96}$/;
+const mirrorKey = (folder: string) => createHash("sha256").update(folder).digest("hex").slice(0, 32);
+const pendingKey = ({ mirror, threadId, rowId, name }: PendingPicture) => JSON.stringify([mirror, threadId, rowId, name]);
+
+interface PictureLedger {
+  pictures: Map<string, number>;
+  scanned: Set<string>;
+  pending: Map<string, PendingPicture>;
+}
+
+function emptyLedger(): PictureLedger {
+  return { pictures: new Map(), scanned: new Set(), pending: new Map() };
+}
+
+function loadLedger(dataDir: string): PictureLedger {
+  const ledger = emptyLedger();
+  try {
+    const raw = ledgerFileSchema.parse(JSON.parse(readFileSync(ledgerPath(dataDir), "utf8")));
+    const nested = nestedLedgerSchema.safeParse(raw);
+    const pictureMap = nested.success ? nested.data.pictures : raw;
+    for (const [name, at] of Object.entries(pictureMap)) {
+      const writtenAt = writtenAtSchema.safeParse(at);
+      if (PICTURE_NAME.test(name.split(":").at(-1)!) && writtenAt.success) ledger.pictures.set(name, writtenAt.data);
+    }
+    if (!nested.success) return ledger;
+    for (const id of nested.data.scanned ?? []) {
+      if (THREAD_KEY.test(id.split(":").at(-1)!)) ledger.scanned.add(id);
+    }
+    for (const candidate of Object.values(nested.data.pending ?? {})) {
+      const pending = pendingSchema.safeParse(candidate);
+      if (pending.success && THREAD_KEY.test(pending.data.threadId)) ledger.pending.set(pendingKey(pending.data), pending.data);
+    }
+  } catch {
+    // missing or unreadable ledger
+  }
+  return ledger;
+}
+
+function saveLedger(dataDir: string, ledger: PictureLedger): void {
+  mkdirSync(dataDir, { recursive: true });
+  const body = {
+    pictures: Object.fromEntries(ledger.pictures),
+    scanned: [...ledger.scanned],
+    pending: Object.fromEntries(ledger.pending),
+  };
+  writeFileAtomic(ledgerPath(dataDir), `${JSON.stringify(body, null, 2)}\n`, { mode: 0o600 });
+}
+
+function unescapeAttr(raw: string): string {
+  return raw.replaceAll("&quot;", "\"").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+}
+
+function fileInDir(root: string, candidate: string, name: string): { path: string; size: number } | null {
+  // a network path would make realpathSync open the share
+  if (/^[\\/]{2}/.test(candidate)) return null;
+  try {
+    const real = realpathSync(candidate);
+    const stat = statSync(real);
+    if (!stat.isFile() || relative(root, real) !== name) return null;
+    return { path: real, size: stat.size };
+  } catch {
+    return null;
+  }
+}
+
+function picturesDir(root: string): string | null {
+  const dir = join(root, PICTURES_DIR);
+  mkdirSync(dir, { recursive: true });
+  try {
+    const real = realpathSync(dir);
+    const rel = relative(root, real);
+    // A link named pictures must not land in the profile assets directory.
+    if (rel === PROFILE_SYNC_ASSETS_DIR || rel !== PICTURES_DIR) return null;
+    return real;
+  } catch {
+    return null;
+  }
+}
+
+// wx so a file another PC already published is left alone, ledger included.
+function copyOnce(source: string, dest: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(dest, "wx", 0o600);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") return false;
+    throw error;
+  }
+  try {
+    writeFileSync(fd, readFileSync(source));
+    closeSync(fd);
+    return true;
+  } catch (error) {
+    try { closeSync(fd); } catch { /* already closed */ }
+    try { unlinkSync(dest); } catch { /* partial copy */ }
+    throw error;
+  }
+}
+
+/** A new reply carries a snapshot. For history, only already-immutable URLs qualify. */
+function replyPictures(message: PictureMessage): Set<string> {
+  const names = new Set<string>();
+  if (message.role !== "bot" || message.kind !== "text" || !isShownMessage(message) || !message.text?.includes("[")) return names;
+  if (!message.pictures && !message.text.includes("/api/attachments/")) return names;
+  for (const { href } of markdownPictureTargets(message.text)) {
+    const name = savedPictureName(message.pictures, href) ?? attachmentPictureName(href);
+    if (name) names.add(name);
+  }
+  return names;
+}
+
+/** A name with no source still belongs to the row and can become available on a later pass. */
+function localPictures(message: PictureMessage, attachmentsRoot: string): Map<string, string | undefined> {
+  const found = new Map<string, string | undefined>();
+  if (!isShownMessage(message)) return found;
+  const consider = (name: string, candidate: string, markdown = false) => {
+    if (!PICTURE_NAME.test(name) || found.get(name)) return;
+    found.set(name, undefined);
+    const file = fileInDir(attachmentsRoot, candidate, name);
+    if (!file || file.size === 0 || file.size > PICTURE_MAX_BYTES) return;
+    if (markdown) {
+      const header = Buffer.alloc(12);
+      try {
+        const fd = openSync(file.path, "r");
+        try {
+          if (!sniffImageMime(header.subarray(0, readSync(fd, header, 0, header.length, 0)))) return;
+        } finally {
+          closeSync(fd);
+        }
+      } catch {
+        return;
+      }
+    }
+    found.set(name, file.path);
+  };
+  if (message.image) consider(message.image, join(attachmentsRoot, message.image));
+  for (const match of (message.text ?? "").matchAll(ATTACHED_IMAGE)) {
+    const path = unescapeAttr(match[1] ?? "");
+    const name = path.split(/[\\/]/).pop() ?? "";
+    if (path) consider(name, path);
+  }
+  for (const name of replyPictures(message)) consider(name, join(attachmentsRoot, name), true);
+  return found;
+}
+
+export function hasThreadPictures(message: PictureMessage): boolean {
+  return isShownMessage(message) && Boolean(message.image || message.pictures
+    || message.text?.includes("<attached-image") || message.text?.includes("/api/attachments/"));
+}
+
+function tryCopy(root: string, name: string, source: string): "copied" | "kept" | "failed" {
+  try {
+    const dir = picturesDir(root);
+    if (!dir) return "failed";
+    const dest = join(dir, name);
+    if (relative(dir, dest) !== name) return "failed";
+    return copyOnce(source, dest) ? "copied" : "kept";
+  } catch (error) {
+    console.warn("picture sync: skipped", name, error);
+    return "failed";
+  }
+}
+
+/** Deletes this PC's pictures once they are 30 days old. Other PCs' files are not in the ledger. */
+export function pruneSyncedPictures(folder: string, dataDir: string, now = Date.now()): void {
+  const ledger = loadLedger(dataDir);
+  if (!ledger.pictures.size) return;
+  const root = syncRoot(folder);
+  if (!root) return;
+  let pictures: string | null = null;
+  try {
+    const real = realpathSync(join(root, PICTURES_DIR));
+    const rel = relative(root, real);
+    if (rel === PROFILE_SYNC_ASSETS_DIR || rel !== PICTURES_DIR) return;
+    pictures = real;
+  } catch {
+    pictures = null;
+  }
+  const mirror = mirrorKey(root);
+  let changed = false;
+  for (const [key, at] of ledger.pictures) {
+    const [scope, scopedName] = key.split(":");
+    if (scopedName && scope !== mirror) continue;
+    const name = scopedName ?? scope!;
+    if (now - at < PICTURE_MAX_AGE_MS) continue;
+    if (pictures) {
+      const dest = join(pictures, name);
+      if (relative(pictures, dest) !== name) continue;
+      try {
+        unlinkSync(dest);
+      } catch (error) {
+        // a locked file keeps its entry so the next prune retries it
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) continue;
+      }
+    }
+    ledger.pictures.delete(key);
+    changed = true;
+  }
+  if (changed) saveLedger(dataDir, ledger);
+}
+
+function attachmentRoot(dataDir: string): string | undefined {
+  try {
+    const root = realpathSync(join(dataDir, "attachments"));
+    if (statSync(root).isDirectory()) return root;
+  } catch {
+    return undefined;
+  }
+}
+
+function recordCopy(ledger: PictureLedger, root: string, mirror: string, name: string, source: string, now: number): boolean {
+  const result = tryCopy(root, name, source);
+  if (result === "failed") return false;
+  const key = `${mirror}:${name}`;
+  if (result === "copied" || ledger.pictures.has(key) || ledger.pictures.has(name)) {
+    ledger.pictures.delete(name);
+    ledger.pictures.set(key, now);
+  }
+  return true;
+}
+
+function publishRows(
+  root: string, mirror: string, attachmentsRoot: string, ledger: PictureLedger,
+  threadId: string, messages: readonly PictureMessage[], now: number,
+): void {
+  const copied = new Set<string>();
+  for (const message of messages) {
+    if (now - message.at >= PICTURE_MAX_AGE_MS) continue;
+    for (const [name, source] of localPictures(message, attachmentsRoot)) {
+      if (!source) continue;
+      const pending = message.id ? { mirror, threadId, rowId: message.id, name } : undefined;
+      if (!copied.has(name) && recordCopy(ledger, root, mirror, name, source, now)) copied.add(name);
+      if (!pending) continue;
+      if (copied.has(name)) ledger.pending.delete(pendingKey(pending));
+      else ledger.pending.set(pendingKey(pending), pending);
+    }
+  }
+}
+
+/** Copies local attachment pictures referenced by a synced chat. The thread file is not touched. */
+export function publishThreadPictures(input: {
+  folder: string;
+  dataDir: string;
+  threadId: string;
+  messages: readonly PictureMessage[];
+  now?: number;
+}): boolean {
+  const now = input.now ?? Date.now();
+  const root = syncRoot(input.folder);
+  if (!root) return false;
+  if (!input.messages.some(hasThreadPictures)) return true;
+  const attachmentsRoot = attachmentRoot(input.dataDir);
+  if (!attachmentsRoot) return false;
+  pruneSyncedPictures(input.folder, input.dataDir, now);
+  const ledger = loadLedger(input.dataDir);
+  publishRows(root, mirrorKey(root), attachmentsRoot, ledger, input.threadId, input.messages, now);
+  saveLedger(input.dataDir, ledger);
+  return true;
+}
+
+export function dropPendingThreadPictures(dataDir: string, threadId: string): void {
+  const ledger = loadLedger(dataDir);
+  let changed = false;
+  for (const [key, pending] of ledger.pending) {
+    if (pending.threadId === threadId) changed = ledger.pending.delete(key) || changed;
+  }
+  for (const key of ledger.scanned) {
+    if (key.split(":").at(-1) === threadId) changed = ledger.scanned.delete(key) || changed;
+  }
+  if (changed) saveLedger(dataDir, ledger);
+}
+
+/** Backfills fresh immutable references and retries rows that still need a picture. */
+export function publishUnsyncedPictures(input: {
+  folder: string;
+  dataDir: string;
+  threadIds: readonly string[];
+  messagesFor(threadId: string): readonly PictureMessage[];
+  rowFor(threadId: string, rowId: string): PictureMessage | null | undefined;
+  now?: number;
+}): void {
+  const now = input.now ?? Date.now();
+  const root = syncRoot(input.folder);
+  const attachmentsRoot = attachmentRoot(input.dataDir);
+  if (!root || !attachmentsRoot) return;
+  const mirror = mirrorKey(root);
+  const ledger = loadLedger(input.dataDir);
+  const threads = new Set(input.threadIds);
+  let changed = false;
+  for (const [key, pending] of ledger.pending) {
+    if (pending.mirror !== mirror) continue;
+    const row = threads.has(pending.threadId) ? input.rowFor(pending.threadId, pending.rowId) : undefined;
+    const pictures = row && now - row.at < PICTURE_MAX_AGE_MS ? localPictures(row, attachmentsRoot) : undefined;
+    if (pictures?.has(pending.name)) {
+      const source = pictures.get(pending.name);
+      if (!source || !recordCopy(ledger, root, mirror, pending.name, source, now)) continue;
+    }
+    ledger.pending.delete(key);
+    changed = true;
+  }
+  for (const threadId of threads) {
+    const key = `${mirror}:${threadId}`;
+    if (!THREAD_KEY.test(threadId) || ledger.scanned.has(key)) continue;
+    try {
+      publishRows(root, mirror, attachmentsRoot, ledger, threadId, input.messagesFor(threadId), now);
+      ledger.scanned.add(key);
+      changed = true;
+    } catch (error) {
+      console.warn("picture sync: skipped thread", threadId, error);
+    }
+  }
+  if (changed) saveLedger(input.dataDir, ledger);
+}
+
+/** Copies one pictures/<name> into the local attachments folder. Looks up that name only. */
+export function pullSyncedPicture(folder: string, attachmentsDir: string, name: string): boolean {
+  if (!PICTURE_NAME.test(name)) return false;
+  const root = syncRoot(folder);
+  if (!root) return false;
+  let source: string;
+  let size: number;
+  try {
+    const pictures = realpathSync(join(root, PICTURES_DIR));
+    if (relative(root, pictures) !== PICTURES_DIR) return false;
+    source = realpathSync(join(pictures, name));
+    if (relative(pictures, source) !== name) return false;
+    const stat = statSync(source);
+    if (!stat.isFile()) return false;
+    size = stat.size;
+  } catch {
+    return false;
+  }
+  if (size === 0 || size > PICTURE_MAX_BYTES) return false;
+  mkdirSync(attachmentsDir, { recursive: true, mode: 0o700 });
+  let attachmentsRoot: string;
+  try {
+    attachmentsRoot = realpathSync(attachmentsDir);
+  } catch {
+    return false;
+  }
+  const dest = join(attachmentsRoot, name);
+  if (relative(attachmentsRoot, dest) !== name) return false;
+  try {
+    if (statSync(dest).isFile()) return true;
+  } catch { /* local miss */ }
+  try {
+    return copyOnce(source, dest);
+  } catch {
+    return false;
+  }
+}

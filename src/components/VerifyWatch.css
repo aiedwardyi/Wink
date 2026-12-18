@@ -1,0 +1,81 @@
+@property --dock-overhang { syntax: "<length>"; inherits: false; initial-value: 0px; }
+.verify-watch-dock { container: verify-watch / inline-size; }
+.verify-watch { --dock: clamp(380px, min(44cqi, 100cqi - 960px), 560px); position: relative; z-index: 0; flex-shrink: 0; width: calc(var(--dock) + var(--dock-overhang)); margin-left: calc(-1 * var(--dock-overhang)); min-height: 0; display: flex; align-items: flex-start; border-left: 1px solid var(--color-hairline); background: var(--color-app); transition: --dock-overhang var(--motion-large) var(--ease-standard), border-left-width var(--motion-large) var(--ease-standard), z-index 0s var(--motion-large); }
+@container verify-watch (max-width: 659px) {
+  .verify-watch { --dock: min(380px, calc(100cqi - 56px)); position: absolute; top: 0; right: 0; bottom: 0; margin-left: 0; z-index: 15; box-shadow: -12px 0 28px rgb(0 0 0 / .28); }
+}
+/* A closing docked panel gives its column back on the first frame, like the other side panels, and slides out over the chat. */
+@container verify-watch (min-width: 660px) {
+  /* Snap the default to Chromium's layout unit before adding the overhang. Otherwise width and negative margin round separately and resize the chat mid-animation. */
+  .verify-watch[data-wide] { --dock: clamp(min(500px, max(380px, 100cqi - 420px)), var(--pane-width, round(down, 46cqi, 1px / 64)), max(380px, 100cqi - 420px)); }
+  .verify-watch[data-closing] { position: absolute; inset: 0 0 0 auto; transition: none; }
+}
+/* Maximized, the panel grows leftward over the chat without taking its column, so the chat never reflows. */
+.verify-watch:not([data-closing]):has(> .verify-watch-frame[data-maximized]) { --dock-overhang: calc(100cqi - var(--dock)); z-index: 15; border-left-width: 0; transition-property: --dock-overhang, border-left-width; }
+
+.verify-watch-frame { flex: 1; min-width: 0; min-height: 0; max-height: calc(100% - 24px); display: flex; flex-direction: column; margin: 12px; border: 1px solid var(--color-hairline); border-radius: 10px; overflow: hidden; background: var(--color-panel); color: var(--color-ink); font-size: 12px; transition: min-height var(--motion-large) var(--ease-standard); }
+.verify-watch-frame[data-maximized] { min-height: calc(100% - 24px); }
+.verify-watch-frame[data-inline] { margin: 8px 0 0; max-height: none; }
+.verify-watch-bar { display: flex; flex-shrink: 0; align-items: center; gap: 10px; height: 36px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--color-hairline); background: var(--color-raised); }
+.verify-watch-dots { display: flex; gap: 6px; }
+.verify-watch-dots i { width: 10px; height: 10px; border-radius: 50%; background: #f05d5d; }
+.verify-watch-dots i:nth-child(2) { background: #e6b450; }
+.verify-watch-dots i:nth-child(3) { background: #6cc070; }
+.verify-watch-tabs { display: flex; flex-shrink: 0; align-self: stretch; align-items: flex-end; gap: 2px; padding-top: 6px; }
+.verify-watch-tabs button { flex-shrink: 0; height: 100%; padding: 0 12px; white-space: nowrap; overflow-wrap: normal; border-radius: 7px 7px 0 0; color: var(--color-ink-secondary); cursor: pointer; }
+.verify-watch-tabs button[aria-selected="true"] { background: var(--color-panel); color: var(--color-ink); font-weight: 500; }
+.verify-watch-grow { flex: 1; }
+.verify-watch-icon { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 6px; color: var(--color-ink-secondary); cursor: pointer; flex-shrink: 0; }
+@media (hover: hover) { .verify-watch-icon:hover { background: var(--color-control); color: var(--color-ink); } }
+.verify-watch-icon:focus-visible { background: var(--color-control); color: var(--color-ink); }
+.verify-watch-icon:disabled { opacity: .45; cursor: default; }
+.verify-watch-again { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; align-self: center; gap: 6px; min-height: 32px; margin: 0 12px 12px; padding: 6px 12px; border: 1px solid var(--color-hairline); border-radius: 6px; background: var(--color-raised); cursor: pointer; }
+@media (hover: hover) { .verify-watch-again:hover { background: var(--color-inset); } }
+.verify-watch-address { display: flex; align-items: center; gap: 6px; padding: 5px 8px; border-bottom: 1px solid var(--color-hairline); }
+.verify-watch-url { flex: 1; min-width: 0; padding: 4px 10px; border-radius: 999px; background: var(--color-inset); color: var(--color-ink-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.verify-watch-error { padding: 6px 12px; color: var(--color-ink-secondary); }
+.verify-watch-stage { position: relative; flex: 0 1 auto; min-height: 160px; display: flex; align-items: center; justify-content: center; background: #0a0d14; overflow: hidden; transition: none; }
+.verify-watch-stage[data-pending] { visibility: hidden; }
+.verify-watch-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.verify-watch-frame[data-inline] .verify-watch-stage { flex: none; max-height: min(56vh, 460px, var(--verify-room, 460px)); }
+/* The stage canvas's cursor as an element, for a watch whose stage is text. */
+.verify-watch-cursor { position: absolute; top: 0; left: 0; will-change: transform; }
+.verify-watch-cursor svg { display: block; overflow: visible; fill: var(--role); stroke: #f8fafc; stroke-width: 1.2; }
+.verify-watch-cursor span { position: absolute; top: 0; left: 0; height: 14px; padding: 0 4px; background: var(--role); color: #0a0d14; font: 10px/14px "Cascadia Mono", ui-monospace, monospace; white-space: nowrap; }
+.verify-watch-pill, .verify-watch-banner, .verify-watch-caption { position: absolute; left: 50%; transform: translateX(-50%); max-width: calc(100% - 24px); padding: 6px 14px; border: 1px solid rgb(255 255 255 / .1); border-radius: 999px; background: rgb(10 13 20 / .94); color: #e2e8f0; font: 12px/1.4 "Cascadia Mono", ui-monospace, monospace; white-space: nowrap; box-shadow: 0 8px 28px rgb(0 0 0 / .45); }
+.verify-watch-pill { bottom: 12px; translate: 0 0; transition: bottom var(--motion-large) var(--ease-standard), translate var(--motion-large) var(--ease-standard); }
+.verify-watch-pill[data-top] { bottom: calc(100% - 12px); translate: 0 100%; }
+@media (prefers-reduced-motion: reduce) {
+  .verify-watch-pill { transition: none; }
+}
+.verify-watch-pill [data-red] { color: #ff8a8a; }
+.verify-watch-banner { top: 50%; translate: 0 -50%; font-size: 13px; padding: 8px 18px; }
+.verify-watch-caption { bottom: 56px; display: flex; flex-direction: column; gap: 2px; border-radius: 8px; border-color: #f05d5d; background: rgb(44 13 15 / .96); white-space: normal; text-align: left; width: max-content; }
+.verify-watch-caption b { font-weight: 400; color: #ff8a8a; }
+.verify-watch-frame > .verify-watch-caption { position: static; transform: none; flex-shrink: 0; margin: 8px 12px; }
+.verify-watch-captions { display: grid; grid-template-columns: minmax(0, 1fr); flex-shrink: 0; margin: 8px 12px; }
+.verify-watch-captions > .verify-watch-caption { grid-area: 1 / 1; align-self: start; position: static; transform: none; max-width: 100%; }
+.verify-watch-captions > [aria-hidden] { visibility: hidden; }
+.verify-watch-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 8px 12px; border-top: 1px solid var(--color-hairline); color: var(--color-ink-secondary); }
+.verify-watch-line span { display: inline-flex; align-items: center; gap: 4px; }
+.verify-watch-line [data-done] { color: var(--color-ink); }
+.verify-watch-line [data-current] { color: var(--color-ink); font-weight: 600; }
+.verify-watch-live { color: #f05d5d; font-weight: 600; }
+.verify-watch-live::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.verify-watch-seconds { margin-left: auto; font-variant-numeric: tabular-nums; }
+.verify-watch-checks { padding: 0 12px 10px; }
+.verify-watch-count { margin-bottom: 4px; font: 500 12px/1.5 "Cascadia Mono", ui-monospace, monospace; font-variant-numeric: tabular-nums; }
+.verify-watch-checks ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 2px 14px; }
+.verify-watch-checks li { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--color-ink-secondary); }
+.verify-watch-checks li span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.verify-watch-checks li b { font-weight: 400; font-variant-numeric: tabular-nums; color: var(--color-ink); }
+.verify-watch-checks li i { flex-shrink: 0; width: 7px; height: 7px; border-radius: 2px; }
+.verify-watch-checks li[data-issue] { color: #f05d5d; }
+@media (max-width: 767px) {
+  .verify-watch-bar { height: auto; }
+  .verify-watch-dots { display: none; }
+  .verify-watch-tabs button { height: 44px; }
+  .verify-watch-address { padding: 0 8px 0 0; }
+  .verify-watch-icon { width: 44px; height: 44px; }
+  .verify-watch-again { min-height: 44px; }
+}

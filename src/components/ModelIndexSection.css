@@ -1,0 +1,90 @@
+/* Dark values are the model picker's family accents (model-chip.ts); light
+   values darken the same hues to >= 3:1. "other" is fainter so it doesn't
+   read as xAI. */
+.model-index {
+  --mi-anthropic: light-dark(#e0553a, #ed6549);
+  --mi-openai: light-dark(#2783f0, #3594ff);
+  --mi-google: light-dark(#9a66f5, #aa7bfa);
+  --mi-xai: light-dark(#7d848e, #8b929c);
+  --mi-meta: light-dark(#1f9d64, #43ce8b);
+  --mi-other: light-dark(#b3b1ab, #5f5e5a);
+  --mi-ease: 560ms var(--ease-standard);
+}
+
+.model-index [data-mi-move] {
+  transition: transform var(--mi-ease), opacity var(--mi-ease);
+}
+.model-index [data-mi-paint] {
+  transition: fill var(--mi-ease), stroke var(--mi-ease), stroke-width var(--mi-ease), opacity var(--mi-ease);
+}
+.model-index [data-mi-line] {
+  transition: d var(--mi-ease), opacity var(--mi-ease);
+}
+.model-index [data-mi-bar] {
+  transition: width var(--mi-ease), background-color var(--mi-ease), box-shadow var(--mi-ease);
+}
+.model-index [data-mi-size] {
+  transition: height var(--mi-ease);
+}
+.model-index [data-segmented-thumb] {
+  transition: transform var(--mi-ease), width var(--mi-ease);
+}
+.model-index [data-mi-pop] {
+  transition: transform var(--motion-moderate) var(--ease-standard);
+}
+.model-index [data-mi-focus] {
+  transition: opacity var(--motion-moderate) var(--ease-standard);
+}
+.model-index [data-mi-focus="dim"] {
+  opacity: 0.62;
+}
+.model-index text[data-mi-current] {
+  fill: color-mix(in srgb, var(--mi-series) 60%, var(--color-ink));
+  font-weight: 600;
+}
+.model-index [data-mi-selected] {
+  filter: drop-shadow(0 0 1px var(--color-panel));
+}
+.model-index [data-mi-choice][aria-pressed="true"] {
+  border-color: var(--mi-series);
+  background: color-mix(in srgb, var(--mi-series) 16%, var(--color-panel));
+  box-shadow: inset 0 0 0 1px var(--mi-series);
+}
+.model-index [data-mi-leave] {
+  transition: opacity var(--motion-fast) var(--ease-standard), transform var(--motion-fast) var(--ease-standard);
+}
+.model-index [data-mi-enter] {
+  animation: mi-fade var(--motion-large) var(--ease-standard) backwards;
+}
+.model-index [data-mi-rise] {
+  animation: mi-rise var(--motion-large) var(--ease-standard) backwards;
+}
+.model-index [data-mi-view] {
+  animation: mi-rise var(--mi-ease);
+}
+
+@keyframes mi-fade {
+  from { opacity: 0; }
+}
+@keyframes mi-rise {
+  from { opacity: 0; transform: translateY(6px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-index [data-mi-move],
+  .model-index [data-mi-paint],
+  .model-index [data-mi-line],
+  .model-index [data-mi-bar],
+  .model-index [data-mi-size],
+  .model-index [data-segmented-thumb],
+  .model-index [data-mi-pop],
+  .model-index [data-mi-focus],
+  .model-index [data-mi-leave] {
+    transition: none;
+  }
+  .model-index [data-mi-enter],
+  .model-index [data-mi-rise],
+  .model-index [data-mi-view] {
+    animation: none;
+  }
+}

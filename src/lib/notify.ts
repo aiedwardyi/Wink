@@ -1,0 +1,172 @@
+// Desktop notifications, driven by the harness's {kind:"notify"} frames.
+// The server decides *whether* something is worth an interruption (it owns
+// the per-bot toggle); this only decides how to show it here.
+import { t } from "./i18n";
+import type { Notification } from "../../server/notify.ts";
+import { botNotifyIconPath, type BotAvatarProfileInput } from "../../shared/bot-avatar.ts";
+import { pointShows } from "./point-stream";
+import { roomAlertsOff } from "./room-alerts";
+
+export type NotifyFrame = Notification & { openTerminal?: boolean; terminalSessionId?: string };
+
+export type NotificationTarget = Pick<NotifyFrame, "botId" | "threadId"> & {
+  openTerminal?: boolean;
+  terminalSessionId?: string;
+};
+
+/** Ask while handling the settings click. Browsers may reject permission
+ * requests that are triggered later by an incoming SSE frame. */
+export function requestNotificationPermission(): Promise<NotificationPermission> | null {
+  if (typeof Notification === "undefined" || Notification.permission !== "default") return null;
+  return Notification.requestPermission();
+}
+
+export type TerminalAttentionReason = "bell" | "activity" | "exit" | "error";
+
+export interface TerminalAttentionCopy {
+  label: string;
+  tooltip: string;
+}
+
+export function terminalAttentionCopy(
+  reason: TerminalAttentionReason,
+  locale: "en" | "ko" = "en",
+): TerminalAttentionCopy {
+  if (locale === "ko") {
+    if (reason === "bell") return { label: "대기 중", tooltip: "터미널이 입력을 기다리고 있습니다." };
+    if (reason === "activity") return { label: "활동", tooltip: "터미널에 새 활동이 있습니다." };
+    if (reason === "exit") return { label: "완료", tooltip: "터미널 프로세스가 끝났습니다." };
+    return { label: "오류", tooltip: "터미널에서 오류를 보고했습니다." };
+  }
+  if (reason === "bell") return { label: "Waiting", tooltip: "The terminal is waiting for input." };
+  if (reason === "activity") return { label: "Activity", tooltip: "New terminal activity." };
+  if (reason === "exit") return { label: "Finished", tooltip: "The terminal process finished." };
+  return { label: "Error", tooltip: "The terminal reported an error." };
+}
+
+export function buildTerminalNotification(
+  bot: BotAvatarProfileInput & { id: string; name: string; threadId: string; notifications?: boolean },
+  reason: TerminalAttentionReason,
+  terminalSessionId?: string,
+): NotifyFrame | null {
+  if (bot.notifications === false) return null;
+  const finished = reason === "exit";
+  const activity = reason === "activity";
+  const frame: NotifyFrame = {
+    kind: finished ? "done" : "takeover",
+    botId: bot.id,
+    botName: bot.name,
+    threadId: bot.threadId,
+    title: finished ? `${bot.name} terminal finished` : activity ? `${bot.name} terminal activity` : `${bot.name} terminal needs attention`,
+    body:
+      reason === "bell"
+        ? "The terminal is waiting for you."
+        : activity
+          ? "New terminal activity."
+        : reason === "error"
+          ? "The terminal reported an error."
+          : "The terminal process finished.",
+    icon: botNotifyIconPath(bot),
+    openTerminal: true,
+  };
+  if (terminalSessionId) frame.terminalSessionId = terminalSessionId;
+  return frame;
+}
+
+/** The identity a notification groups under: one bot, wherever it was
+ * working. Keyed by bot rather than thread so a single bot running across
+ * tasks and rooms coalesces into one stack instead of stacking banners. */
+export interface NotificationBotIdentity {
+  id: string;
+  icon?: string;
+}
+
+/** Presentation options for one bot's notifications: the stable per-bot
+ * coalescing key platforms replace on (`tag`) and its face. Pure so the
+ * grouping rule stays testable on its own. */
+export function buildNotificationOptions(bot: NotificationBotIdentity): NotificationOptions {
+  return { tag: `openmausbot:${bot.id}`, icon: bot.icon || undefined };
+}
+
+const NOTIFY_ICON_MAX_PX = 256;
+
+/** Main can only toast a local image, so the shell gets the bot's face as PNG bytes. Undefined on any failure. */
+async function notifyIconDataUrl(path: string | undefined): Promise<string | undefined> {
+  if (!path) return undefined;
+  try {
+    const res = await fetch(path);
+    if (!res.ok) return undefined;
+    const bitmap = await createImageBitmap(await res.blob());
+    const side = Math.min(bitmap.width, bitmap.height);
+    const size = Math.min(side, NOTIFY_ICON_MAX_PX);
+    const canvas = document.createElement("canvas");
+    canvas.width = size;
+    canvas.height = size;
+    const context = canvas.getContext("2d");
+    if (!context || !size) return undefined;
+    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size);
+    bitmap.close();
+    return canvas.toDataURL("image/png");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Show one only while the app is unfocused: an OS toast over a focused app
+ * sits on the Send button and turns a send click into a chat switch.
+ * `group` is the group a bot frame's thread belongs to, so its bell quiets bot replies too. */
+export function showNotification(
+  frame: NotifyFrame,
+  onOpen: (target: NotificationTarget) => void,
+  visibleThreadId?: string | null,
+  group?: string,
+) {
+  const chat = frame.kind === "room" ? frame.botId : group;
+  if (chat && roomAlertsOff().includes(chat)) return;
+  // The question box already shows this chat's answer and what it waits for.
+  if (!frame.openTerminal && ["done", "question", "approval"].includes(frame.kind) && pointShows(frame.threadId)) return;
+  const native = typeof window !== "undefined" ? window.ogb?.showNotification : undefined;
+  if (typeof native === "function") {
+    const payload: Parameters<typeof native>[0] = {
+      title: frame.title,
+      body: frame.kind === "routine-failed" ? t("errors.unfinished", { bot: frame.botName }) : frame.body,
+      botId: frame.botId,
+      threadId: frame.threadId,
+      visibleThreadId: visibleThreadId ?? null,
+    };
+    if (frame.openTerminal) {
+      payload.openTerminal = true;
+      if (frame.terminalSessionId) payload.terminalSessionId = frame.terminalSessionId;
+    }
+    void notifyIconDataUrl(frame.icon).then((icon) => native(icon ? { ...payload, icon } : payload));
+    return;
+  }
+
+  if (typeof Notification === "undefined") return;
+  if (document.hasFocus()) return;
+
+  const open = () => {
+    window.focus();
+    const target: NotificationTarget = {
+      botId: frame.botId,
+      threadId: frame.threadId,
+    };
+    if (frame.openTerminal) {
+      target.openTerminal = true;
+      if (frame.terminalSessionId) target.terminalSessionId = frame.terminalSessionId;
+    }
+    onOpen(target);
+  };
+
+  if (Notification.permission === "granted") {
+    const options: NotificationOptions = {
+      body: frame.kind === "routine-failed" ? t("errors.unfinished", { bot: frame.botName }) : frame.body,
+      ...buildNotificationOptions({ id: frame.botId, icon: frame.icon }),
+    };
+    try {
+      new Notification(frame.title, options).onclick = open;
+    } catch {
+      // Android browsers only allow worker notifications; Web Push covers the phone.
+    }
+  }
+}

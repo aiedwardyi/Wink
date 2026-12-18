@@ -1,0 +1,1004 @@
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { z } from "zod";
+
+import { isVoiceLine } from "../shared/live-call.ts";
+import type { BootRows } from "./boot-reads.ts";
+import { lastMessageAt, messageDatabase, threadVersion, withMessageTransaction } from "./message-db.ts";
+import { soonAfterWake, wakeClock } from "./pc-wake.ts";
+import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures, publishUnsyncedPictures } from "./picture-sync.ts";
+import { isRoomScope, type RoomThreads } from "./room-thread-sync.ts";
+import type { Message, Store } from "./store.ts";
+import { syncHold } from "./sync-hold.ts";
+import { CONFLICT_NOTICE_V2, isConflictNotice, shared, THREAD_SYNC_POLL_MS } from "./thread-sync.ts";
+import { noticesOnPath, onActivePath, pathHolds, storedLeaf } from "./thread-sync-path.ts";
+import { createSyncEngine, type LivePacketIngestResult, type RawSyncPacket } from "./thread-sync-v2-engine.ts";
+import { initializeMigration, registerMigration, type MigrationProgress } from "./thread-sync-v2-migration.ts";
+import { findSplit } from "./thread-sync-v2-split.ts";
+import { ThreadSyncV2, type SyncChange, type SyncMutation, type SyncNotices, type SyncOptions, type SyncScope, type SyncSeen, type SyncSplit } from "./thread-sync-v2.ts";
+
+const FLUSH_DELAY_MS = 3_000;
+const JOIN_WINDOW_MS = 10 * 60_000;
+
+interface Target {
+  botId: string;
+  botSyncId: string;
+}
+
+const storedTaskSchema = z.object({
+  threadId: z.string(), botId: z.string(), botSyncId: z.string(), title: z.string(),
+  createdAt: z.number(), deleted: z.number(), eligible: z.number(), cursor: z.number(),
+});
+type StoredTask = z.infer<typeof storedTaskSchema>;
+
+export interface LocalCommitNotice {
+  botSyncId: string;
+  threadId: string;
+  writerId: string;
+  firstSeq: number;
+  lastSeq: number;
+}
+
+export interface LiveThreadProgress {
+  botSyncId: string;
+  threadId: string;
+  seen: SyncSeen;
+}
+
+export interface LivePacketBatch {
+  botSyncId: string;
+  threadId: string;
+  writerId: string;
+  packets: readonly RawSyncPacket[];
+}
+
+export interface LiveIngestResult extends LivePacketIngestResult {
+  deferred: boolean;
+}
+
+interface PathReader {
+  onPath(threadId: string, ids: string[]): Promise<boolean>;
+  notices(scope: SyncScope): Promise<SyncNotices>;
+  split(scope: SyncScope, main: string, own: string, leaf: string | null): Promise<SyncSplit | undefined>;
+}
+
+export interface SyncStoreHost {
+  store: Store;
+  dataDir: string;
+  deviceId: string;
+  folder(): string | null;
+  enabled(): boolean;
+  target(threadId: string): Target | null;
+  bots(): Target[];
+  running(threadId: string): boolean;
+  openThread?(): string | null;
+  project(message: Message): Message;
+  imported(botId: string): void;
+  maintenance(): void | Promise<void>;
+  /** Owners of `room-*` scopes; the store's bot calls go here for them. */
+  rooms?: RoomThreads;
+  /** Boot's notice finders, run off the main thread (boot-reads.ts); a saved task publishes only after its cleanup lands. */
+  bootReads(): Promise<Pick<BootRows, "migration" | "conflicts">>;
+  /** Settles once the first page has painted; the first poll waits for it. */
+  painted?(): Promise<unknown>;
+  /** Fires after a local transaction commits new packets for an eligible direct chat. */
+  onLocalCommit?(commit: LocalCommitNotice): void;
+}
+
+/** The cutover time v1 notices are cleaned from, or null before a cutover. */
+export function migrationCutoverAt(dataDir: string): number | null {
+  const path = join(dataDir, "thread-sync-v2-cutover.json");
+  if (!existsSync(path)) return null;
+  try {
+    return z.object({ version: z.literal(2), cutoverAt: z.number().finite().nonnegative() }).parse(JSON.parse(readFileSync(path, "utf8"))).cutoverAt;
+  } catch {
+    return null;
+  }
+}
+
+export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
+  if (!enabled) return null;
+  const ownership = new DatabaseSync(join(host.dataDir, "thread-sync-v2-owner.db"));
+  // the open exclusive transaction is the single-writer lock; a server still exiting gets a few seconds to let go
+  ownership.exec("PRAGMA busy_timeout = 5000");
+  try {
+    ownership.exec("BEGIN EXCLUSIVE");
+  } catch (error) {
+    ownership.close();
+    throw new Error(`chat sync v2: another Wink server holds the sync lock in ${host.dataDir}`, { cause: error });
+  }
+  const options: SyncOptions = { dataDir: host.dataDir, deviceId: host.deviceId, folder: join(host.dataDir, "sync-v2-staging"), staged: true };
+  const engine = createSyncEngine(options);
+  const writer = String(withMessageTransaction((db) => db.prepare("SELECT writer FROM sync_v2_identity WHERE id = 1").get()!.writer));
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  const retry = new Set<string>();
+  const deferredLive = new Set<string>();
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let worker: ThreadSyncV2 | undefined;
+  let workerFolder: string | undefined;
+  let queue = Promise.resolve();
+  const migrationProgress = new Map<string, MigrationProgress>();
+  let bytesPublished = 0;
+  let republishing = 0;
+  withMessageTransaction((db) => db.exec(`
+    CREATE TABLE IF NOT EXISTS sync_v2_store (
+      threadId TEXT PRIMARY KEY, botId TEXT NOT NULL, botSyncId TEXT NOT NULL,
+      title TEXT NOT NULL, createdAt INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+      eligible INTEGER NOT NULL, cursor INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS sync_v2_pictures (id INTEGER PRIMARY KEY, thread TEXT NOT NULL, json TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sync_v2_migration_log (id INTEGER PRIMARY KEY, ended INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sync_v2_notices (thread TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sync_v2_cleaned (thread TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS sync_v2_joins (thread TEXT PRIMARY KEY, missed INTEGER NOT NULL, tip TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS sync_v2_conflict_changes ON sync_v2_changes(thread, cursor) WHERE conflict = 1;
+    INSERT OR IGNORE INTO sync_v2_migration_log VALUES (1, 0);
+  `));
+  withMessageTransaction(initializeMigration);
+  // CROSS JOIN keeps thread_state outer; a plain JOIN lets the planner scan every message, a full cold read at boot
+  const noticeHeads = new Map(withMessageTransaction((db) => z.array(z.object({
+    threadId: z.string(), leaf: z.string(), parent: z.string().nullable(),
+  })).parse(db.prepare(`SELECT s.thread_id AS threadId, m.id AS leaf, json_extract(m.json, '$.parentId') AS parent
+    FROM thread_state s CROSS JOIN messages m ON m.thread_id = s.thread_id AND m.id = s.active_leaf_id
+    WHERE m.kind = 'activity' AND json_extract(m.json, '$.tool.name') = ?`)
+    .all(`error: ${CONFLICT_NOTICE_V2}`))).map((notice) => [notice.threadId, notice]));
+
+  const room = (target: Target) => host.rooms && isRoomScope(target.botSyncId) ? host.rooms : undefined;
+  const fresh = (threadId: string) => lastMessageAt(threadId) === null && !existsSync(join(host.dataDir, `messages-${threadId}.json`));
+
+  function taskOf(target: Target, threadId: string): { title: string; createdAt: number } | undefined {
+    const rooms = room(target);
+    return rooms ? rooms.task(target.botId, threadId) : host.store.taskByThread(target.botId, threadId);
+  }
+
+  /** `local` rows are this PC's own and skip the bot id mapping. */
+  function applyTo(target: Target, threadId: string, changes: SyncChange[], local = false, pathChanged?: boolean): void {
+    const rooms = room(target);
+    if (!rooms) return host.store.applySyncChanges(target.botId, threadId, changes, pathChanged);
+    // SAFETY: The sync engine validates each row before adding a change page.
+    rooms.apply(target.botId, threadId, local ? changes : changes.map((change) => change.kind === "row" ? { ...change, value: rooms.incoming(change.value as Message) } : change));
+  }
+
+  function stored(threadId: string): StoredTask | undefined {
+    return withMessageTransaction((db) => storedTaskSchema.optional().parse(db.prepare("SELECT * FROM sync_v2_store WHERE threadId = ?").get(threadId)));
+  }
+
+  /** A cleared bot map mints new sync ids; chats stay on the old ones until this runs. */
+  function followBotIds(): string[] {
+    const wanted = new Map(host.bots().map((bot) => [bot.botId, bot.botSyncId]));
+    const tasks = withMessageTransaction((db) => z.array(storedTaskSchema).parse(db.prepare("SELECT * FROM sync_v2_store").all()));
+    const moved: string[] = [];
+    for (const task of tasks) {
+      const botSyncId = wanted.get(task.botId);
+      if (!botSyncId) continue;
+      const rebound = engine.rebind(task.threadId, botSyncId);
+      if (botSyncId === task.botSyncId) {
+        if (rebound) moved.push(task.threadId);
+        continue;
+      }
+      withMessageTransaction((db) => {
+        db.prepare("UPDATE sync_v2_store SET botSyncId = ? WHERE threadId = ?").run(botSyncId, task.threadId);
+        db.prepare("UPDATE sync_v2_migration SET bot = ? WHERE thread = ?").run(botSyncId, task.threadId);
+      });
+      moved.push(task.threadId);
+    }
+    return moved;
+  }
+
+  /** Null for a room thread while sync is off; one with earlier rows is seeded like a legacy thread. */
+  function register(threadId: string, target: Target, legacy = false): StoredTask | null {
+    const task = taskOf(target, threadId);
+    const existing = stored(threadId);
+    if (!existing && room(target) && !host.enabled()) return null;
+    if (!existing) withMessageTransaction((db) => db.prepare(
+      "INSERT OR IGNORE INTO sync_v2_store(threadId, botId, botSyncId, title, createdAt, eligible) VALUES (?, ?, ?, ?, ?, ?)",
+    ).run(threadId, target.botId, target.botSyncId, task?.title ?? "New task", task?.createdAt ?? 0, Number(fresh(threadId))));
+    const saved = existing ?? stored(threadId)!;
+    if (legacy && !withMessageTransaction((db) => db.prepare("SELECT 1 FROM sync_v2_migration WHERE thread = ?").get(threadId))) {
+      withMessageTransaction((db) => db.prepare("UPDATE sync_v2_store SET eligible = 0 WHERE threadId = ?").run(threadId));
+      saved.eligible = 0;
+    }
+    if (!saved.eligible) withMessageTransaction((db) => registerMigration(db, { botSyncId: target.botSyncId, threadId }, saved.title, saved.createdAt));
+    return saved;
+  }
+
+  /** Moves with every committed write to a chat's rows or head; a worker's answer holds only while it stays. */
+  const chatStamp = (threadId: string) => `${threadVersion(threadId)}:${withMessageTransaction((db) => storedLeaf(db, threadId))}`;
+
+  function nextPage(task: StoredTask): { changes: SyncChange[]; cursor: number; moves: boolean | string[] } | undefined {
+    const page = engine.changes(task, task.cursor);
+    if (!page.length) return undefined;
+    const { deleted } = engine.deletion(task);
+    if (task.deleted && !deleted) restore(task);
+    const changes = page.filter((change) => change.kind !== "delete" || deleted);
+    return { changes, cursor: page.at(-1)!.cursor, moves: room(task) ? false : host.store.syncPathChange(task.botId, task.threadId, underNotice(task, changes).changes) };
+  }
+
+  function consume(task: StoredTask, { changes, cursor }: { changes: SyncChange[]; cursor: number }, moves: boolean): void {
+    withMessageTransaction((db) => {
+      applyChanges(task, changes, moves);
+      for (const change of changes) {
+        if (change.kind === "metadata") {
+          // SAFETY: The sync engine validates metadata before adding a change page.
+          const metadata = change.value as { title: string; createdAt: number };
+          db.prepare("UPDATE sync_v2_store SET title = ?, createdAt = ?, deleted = 0 WHERE threadId = ?")
+            .run(metadata.title, metadata.createdAt, task.threadId);
+        } else if (change.kind === "delete") {
+          db.prepare("UPDATE sync_v2_store SET deleted = 1 WHERE threadId = ?").run(task.threadId);
+          db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ?").run(task.threadId);
+          task.deleted = 1;
+        }
+      }
+      task.cursor = cursor;
+      db.prepare("UPDATE sync_v2_store SET cursor = ? WHERE threadId = ?").run(task.cursor, task.threadId);
+    });
+  }
+
+  /** Lands the next page; false when there is none. */
+  async function land(task: StoredTask, transport: PathReader): Promise<boolean> {
+    const page = nextPage(task);
+    if (!page) return false;
+    let { moves } = page;
+    if (Array.isArray(moves)) {
+      const stamp = chatStamp(task.threadId);
+      moves = await transport.onPath(task.threadId, moves);
+      // the chat moved or a turn began while the worker read, so the page is asked about again
+      if (host.running(task.threadId) || chatStamp(task.threadId) !== stamp) return true;
+    }
+    consume(task, page, moves);
+    return true;
+  }
+
+  /** Equal peer tips omit the PC-local notice above them. */
+  function underNotice(task: StoredTask, changes: SyncChange[]) {
+    let notice = noticeHeads.get(task.threadId);
+    const lifted = changes.map((change) => {
+      if (change.kind === "head" && notice && change.value === notice.parent) return { ...change, value: notice.leaf };
+      if (change.kind === "head" || change.kind === "delete") notice = undefined;
+      return change;
+    });
+    return { changes: lifted, notice };
+  }
+
+  function applyChanges(task: StoredTask, changes: SyncChange[], pathChanged?: boolean): void {
+    const { changes: lifted, notice } = underNotice(task, changes);
+    if (!notice) noticeHeads.delete(task.threadId);
+    applyTo(task, task.threadId, lifted, false, pathChanged);
+  }
+
+  function restore(task: StoredTask): void {
+    const metadata = engine.variants(task, "metadata")[0]?.version.value ?? { title: task.title, createdAt: task.createdAt };
+    applyTo(task, task.threadId, [{ cursor: 0, kind: "metadata", rowId: "", value: metadata, conflict: false }]);
+    let after = "";
+    for (;;) {
+      const rows = engine.recoveryRows(task, after);
+      if (!rows.length) break;
+      applyTo(task, task.threadId, rows);
+      after = rows.at(-1)!.rowId;
+    }
+    const head = engine.variants(task, "head")[0];
+    if (head) applyTo(task, task.threadId, [{ cursor: 0, kind: "head", rowId: "", value: head.version.value, conflict: false }]);
+    const restored = taskOf(task, task.threadId)!;
+    withMessageTransaction((db) => db.prepare("UPDATE sync_v2_store SET title = ?, createdAt = ?, deleted = 0 WHERE threadId = ?")
+      .run(restored.title, restored.createdAt, task.threadId));
+    task.deleted = 0;
+  }
+
+  /** The newest conflict change notifyConflict has not looked at. */
+  function newConflict(task: StoredTask, db: DatabaseSync): number | undefined {
+    const conflict = db.prepare("SELECT cursor FROM sync_v2_changes WHERE thread = ? AND conflict = 1 AND cursor <= ? ORDER BY cursor DESC LIMIT 1")
+      .get(task.threadId, task.cursor)?.cursor;
+    const checked = db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(task.threadId)?.cursor;
+    return conflict === undefined || checked === conflict ? undefined : Number(conflict);
+  }
+
+  async function checkConflict(task: StoredTask, transport: PathReader): Promise<void> {
+    while (!host.running(task.threadId) && withMessageTransaction((db) => newConflict(task, db)) !== undefined) {
+      const stamp = chatStamp(task.threadId);
+      const { conflicted, notices } = await transport.notices(task);
+      if (chatStamp(task.threadId) === stamp) return notifyConflict(task, notices, () => conflicted);
+    }
+  }
+
+  /** `onPath`: a worker already walked the active path; those notice ids are read again by key. A rewind in the seconds before boot's worker replies can leave one off the path; the next conflict change notices again. */
+  function notifyConflict(task: StoredTask, onPath: string[], conflicted = () => engine.conflicted(task)): void {
+    if (host.running(task.threadId)) return;
+    withMessageTransaction((db) => {
+      const conflict = newConflict(task, db);
+      if (conflict === undefined) return;
+      db.prepare("INSERT INTO sync_v2_notices VALUES (?, ?) ON CONFLICT(thread) DO UPDATE SET cursor = excluded.cursor")
+        .run(task.threadId, conflict);
+      if (!conflicted()) return;
+      if (!onPath.some((id) => host.store.row(task.threadId, id))) addNotice(task, db);
+    });
+  }
+
+  function addNotice(task: StoredTask, db: DatabaseSync): void {
+    const parent = storedLeaf(db, task.threadId);
+    // a notice the head sits on is on the path, also one the worker read before
+    if (parent && noticeHeads.get(task.threadId)?.leaf === parent) return;
+    const message: Message = { id: randomUUID(), at: Date.now(), parentId: parent, role: "bot", kind: "activity", tool: { name: `error: ${CONFLICT_NOTICE_V2}`, ok: false } };
+    applyTo(task, task.threadId, [
+      { cursor: 0, kind: "row", rowId: message.id, value: message, conflict: false },
+      { cursor: 0, kind: "head", rowId: "", value: message.id, conflict: false },
+    ], true);
+    noticeHeads.set(task.threadId, { threadId: task.threadId, leaf: message.id, parent: message.parentId ?? null });
+  }
+
+  /** `ids` are the boot worker's v1 notices; sync_v2_cleaned marks the task so the finder runs once, and sync_v2_notices stays notifyConflict's memo. */
+  function removeMigrationNotices(task: StoredTask, ids: string[]): void {
+    if (host.running(task.threadId)) return;
+    withMessageTransaction((db) => {
+      if (!db.prepare("SELECT 1 FROM sync_v2_notices WHERE thread = ?").get(task.threadId)) return;
+      if (ids.length && !engine.hadNativeConflict(task)) host.store.removeSyncNotices(task.threadId, ids);
+      db.prepare("INSERT OR IGNORE INTO sync_v2_cleaned VALUES (?)").run(task.threadId);
+    });
+  }
+
+  for (const bot of host.store.bots) {
+    for (const task of host.store.tasks(bot.id)) {
+      const target = host.target(task.threadId);
+      if (target) register(task.threadId, target);
+    }
+  }
+  const saved = withMessageTransaction((db) => z.array(storedTaskSchema).parse(db.prepare("SELECT * FROM sync_v2_store").all()));
+  // a task's notices are cleaned before its first flush; until then publish waits
+  const cleaning = new Map<string, StoredTask>();
+  for (const task of saved) {
+    if (room(task) ? !room(task)!.owns(task.botId) : !host.store.bot(task.botId)) continue;
+    cleaning.set(task.threadId, task);
+    const change: SyncChange = task.deleted
+      ? { cursor: 0, kind: "delete", rowId: "", value: { deletedAt: 0 }, conflict: false }
+      : { cursor: 0, kind: "metadata", rowId: "", value: { title: task.title, createdAt: task.createdAt }, conflict: false };
+    const current = taskOf(task, task.threadId);
+    // A pull registers the thread before any metadata or messages arrive.
+    const pending = !current && !room(task) && !task.cursor && task.createdAt === 0 && task.title === "New task" && fresh(task.threadId);
+    if (task.deleted || (!pending && (!current || current.title !== task.title || current.createdAt !== task.createdAt))) {
+      applyTo(task, task.threadId, [change]);
+    }
+    if (!task.eligible) continue;
+    const page = nextPage(task);
+    // a page only the worker can place lands with the first pull
+    if (page && !Array.isArray(page.moves)) consume(task, page, page.moves);
+  }
+  // per task: one chat's bad row must not leave the rest uncleaned
+  const isolated = (threadId: string, work: () => void) => {
+    try {
+      work();
+    } catch (error) {
+      console.warn("chat sync v2: boot notice cleanup failed", threadId, error);
+    }
+  };
+  const cleaned = host.bootReads().then((rows) => {
+    for (const { threadId, ids } of rows.migration) {
+      const task = cleaning.get(threadId);
+      if (task) isolated(threadId, () => removeMigrationNotices(task, ids));
+    }
+    for (const { threadId, notices } of rows.conflicts) {
+      const task = cleaning.get(threadId);
+      if (task?.eligible) isolated(threadId, () => notifyConflict(task, notices));
+    }
+  }).catch((error: unknown) => console.warn("chat sync v2: boot notice cleanup failed", error)).finally(() => cleaning.clear());
+  // the cleanup is awaited outside serial(): a task in it flushes when it lands, not on a retry timer, and other tasks don't queue behind it
+  let closed = false;
+  const flushNow = async (threadId: string) => {
+    if (cleaning.has(threadId)) await cleaned;
+    // close() drained the queue without this flush; running it now would reopen the worker
+    if (closed) return "skipped" as const;
+    return serial(() => flush(threadId));
+  };
+
+  function project(threadId: string, target: Target, mutations: SyncMutation[]): SyncMutation[] {
+    if (!mutations.some((mutation) => mutation.kind === "row" || mutation.kind === "head")) return mutations;
+    const lift = (id: string | null) => {
+      const visited = new Set<string>();
+      while (id && !visited.has(id)) {
+        visited.add(id);
+        // by key: a synced write to an unloaded chat must not load the whole transcript
+        const parent = host.store.row(threadId, id);
+        if (!parent || !isConflictNotice(parent)) break;
+        id = parent.parentId ?? null;
+      }
+      return id;
+    };
+    return mutations.flatMap((mutation): SyncMutation[] => {
+      if (mutation.kind === "head") return [{ kind: "head", value: lift(mutation.value) }];
+      if (mutation.kind !== "row") return [mutation];
+      const projected = room(target)?.outgoing(host.project(mutation.value)) ?? host.project(mutation.value);
+      const { messages: rows } = shared({ title: "", createdAt: 0, messages: [projected], activeLeafId: null });
+      return rows.map((row) => ({ kind: "row", value: { ...row, parentId: lift(row.parentId ?? null) } }));
+    });
+  }
+
+  const stopPictureCleanup = host.store.onChange((change) => {
+    if (change.type !== "thread.deleted") return;
+    try {
+      dropPendingThreadPictures(host.dataDir, change.threadId);
+    } catch (error) {
+      console.warn("picture sync: delete cleanup failed", error);
+    }
+  });
+
+  function notifyLocalCommit(commit: LocalCommitNotice | null): void {
+    if (!commit || !host.onLocalCommit || isRoomScope(commit.botSyncId)) return;
+    try {
+      host.onLocalCommit(commit);
+    } catch (error) {
+      console.warn("chat sync v2: live commit listener failed", commit.threadId, error);
+    }
+  }
+
+  host.store.setSyncWriter((threadId, mutations, write) => {
+    if (host.store.importingSync) {
+      withMessageTransaction((db) => {
+        write();
+        if (mutations.some((mutation) => mutation.kind === "delete")) {
+          db.prepare("UPDATE sync_v2_store SET deleted = 1 WHERE threadId = ?").run(threadId);
+          db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ?").run(threadId);
+        }
+      });
+      return;
+    }
+    const target = host.target(threadId) ?? (mutations.some((mutation) => mutation.kind === "delete") ? stored(threadId) : null);
+    if (!target) return write();
+    const outcome = withMessageTransaction(() => {
+      const task = register(threadId, target);
+      if (!task) {
+        write();
+        return { changed: false, commit: null };
+      }
+      const beforeSeq = engine.seen(threadId)[writer] ?? 0;
+      const outgoing = project(threadId, target, mutations).filter((mutation) => {
+        const rowId = mutation.kind === "row" ? mutation.value.id : "";
+        const variants = engine.variants(task, mutation.kind, rowId);
+        return variants.length !== 1 || JSON.stringify(variants[0].version.value) !== JSON.stringify(mutation.value);
+      });
+      const metadata = taskOf(target, threadId);
+      if (metadata && !outgoing.some((mutation) => mutation.kind === "metadata" || mutation.kind === "delete")) {
+        if (!engine.variants(task, "metadata").length || task.title !== metadata.title || task.createdAt !== metadata.createdAt) {
+          outgoing.unshift({ kind: "metadata", value: { title: metadata.title, createdAt: metadata.createdAt } });
+        }
+      }
+      engine.commit(task, outgoing, undefined, (db) => {
+        write();
+        // a local write revives a deleted thread, so a restart must not replay the delete
+        if (task.deleted && outgoing.some((mutation) => mutation.kind !== "delete")) {
+          db.prepare("UPDATE sync_v2_store SET deleted = 0 WHERE threadId = ?").run(threadId);
+          task.deleted = 0;
+        }
+        for (const mutation of outgoing) {
+          if (mutation.kind === "metadata") {
+            db.prepare("UPDATE sync_v2_store SET title = ?, createdAt = ?, deleted = 0 WHERE threadId = ?")
+              .run(mutation.value.title, mutation.value.createdAt, threadId);
+          } else if (mutation.kind === "delete") {
+            db.prepare("UPDATE sync_v2_store SET deleted = 1 WHERE threadId = ?").run(threadId);
+            db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ?").run(threadId);
+          } else if (mutation.kind === "row" && hasThreadPictures(mutation.value)) {
+            db.prepare("INSERT INTO sync_v2_pictures(thread, json) VALUES (?, ?)").run(threadId, JSON.stringify(mutation.value));
+          }
+        }
+      });
+      const afterSeq = engine.seen(threadId)[writer] ?? 0;
+      const commit = task.eligible && outgoing.length > 0 && afterSeq > beforeSeq
+        ? { botSyncId: task.botSyncId, threadId, writerId: writer, firstSeq: beforeSeq + 1, lastSeq: afterSeq }
+        : null;
+      return { changed: outgoing.length > 0, commit };
+    });
+    if (mutations.some((mutation) => mutation.kind === "delete"
+      || (mutation.kind === "head" && mutation.value !== noticeHeads.get(threadId)?.leaf))) noticeHeads.delete(threadId);
+    if (outcome.changed) schedule(threadId);
+    notifyLocalCommit(outcome.commit);
+  });
+
+  async function client(): Promise<ThreadSyncV2 | null> {
+    const folder = host.folder();
+    if (!host.enabled() || !folder) return null;
+    if (worker && (workerFolder !== folder || worker.failed)) {
+      await worker.close();
+      worker = undefined;
+    }
+    if (!worker) {
+      worker = new ThreadSyncV2({ ...options, folder });
+      workerFolder = folder;
+    }
+    return worker;
+  }
+
+  function serial<T>(work: () => Promise<T>): Promise<T> {
+    const next = queue.then(work);
+    queue = next.then(() => {}, (error) => console.warn("chat sync v2:", error));
+    return next;
+  }
+
+  async function flush(threadId: string): Promise<"running" | "written" | "skipped"> {
+    if (host.running(threadId) || cleaning.has(threadId)) return "running";
+    const task = stored(threadId);
+    if (!task?.eligible) return "skipped";
+    if (deferredLive.has(threadId)) {
+      const deferred = await projectLive(task);
+      if (deferred || host.running(threadId)) return "running";
+    }
+    const transport = await client();
+    if (!transport) return "skipped";
+    if (host.running(threadId)) return "running";
+    const folder = workerFolder!;
+    bytesPublished += (await transport.flush(task, undefined, engine.seen(task.threadId)[writer] ?? 0)).bytesWritten;
+    setImmediate(() => {
+      if (closed || !host.enabled() || host.folder() !== folder) return;
+      try {
+        flushPictures(threadId, folder);
+      } catch (error) {
+        console.warn("picture sync: publish failed", error);
+      }
+    }).unref();
+    return "written";
+  }
+
+  function flushPictures(threadId: string, folder: string): void {
+    if (stored(threadId)?.deleted || !host.target(threadId)) return;
+    for (;;) {
+      const queued = withMessageTransaction((db) => z.array(z.object({ id: z.number(), json: z.string() })).parse(
+        db.prepare("SELECT id, json FROM sync_v2_pictures WHERE thread = ? ORDER BY id LIMIT 128").all(threadId)));
+      if (!queued.length) return;
+      const rows = new Set(queued.map(({ json }) => (JSON.parse(json) as Message).id));
+      const messages = [...rows].flatMap((id) => host.store.row(threadId, id) ?? []);
+      if (!publishThreadPictures({ folder, dataDir: host.dataDir, threadId, messages })) return;
+      withMessageTransaction((db) => db.prepare("DELETE FROM sync_v2_pictures WHERE thread = ? AND id <= ?").run(threadId, queued.at(-1)!.id));
+    }
+  }
+
+  function publish(threadId: string): Promise<"running" | "written" | "skipped"> {
+    return flushNow(threadId).then((result) => {
+      if (result === "running") schedule(threadId);
+      else if (result === "written") retry.delete(threadId);
+      return result;
+    }, () => {
+      retry.add(threadId);
+      return "skipped" as const;
+    });
+  }
+
+  function schedule(threadId: string): void {
+    if (timers.has(threadId)) return;
+    const timer = setTimeout(() => {
+      timers.delete(threadId);
+      void publish(threadId);
+    }, FLUSH_DELAY_MS);
+    timer.unref?.();
+    timers.set(threadId, timer);
+  }
+
+  async function pull(threadId: string, target = host.target(threadId)): Promise<void> {
+    if (!host.enabled() || !target || host.running(threadId)) return;
+    const task = register(threadId, target);
+    if (!task?.eligible) return;
+    const transport = await client();
+    if (!transport || host.running(threadId)) return;
+    const pulled = await transport.pull(task);
+    if (!host.enabled() || host.folder() !== workerFolder || host.running(threadId)) return;
+    const cursor = task.cursor;
+    const own = ownHead(threadId);
+    await adopt(task, transport);
+    await resolveHeads(task, transport, task.cursor !== cursor, own);
+    await checkConflict(task, transport);
+    if (!host.running(threadId)) deferredLive.delete(threadId);
+    if (task.cursor !== cursor && !room(target)) host.store.applySyncImport(() => host.imported(target.botId));
+    if (host.enabled() && host.folder() === workerFolder) syncHold.pulled(workerFolder!, task, pulled.heads);
+  }
+
+  async function resolveHeads(task: StoredTask, transport: PathReader, changed: boolean, own: string | null | undefined): Promise<void> {
+    for (;;) {
+      if (host.running(task.threadId) || task.deleted || engine.variants(task, "delete").some((item) => !item.version.legacy) || engine.changes(task, task.cursor, 1).length) return;
+      const heads = engine.variants(task, "head").filter((item) => !item.version.legacy);
+      if (!heads.length) return;
+      let resolve = heads.length > 1;
+      if (resolve && heads.every((item) => item.version.value === heads[0].version.value)) {
+        // Equal heads still look like a fork to older builds; one elected writer folds them so the others never race it.
+        const resolvers = heads.filter((item) => engine.automatic(task, item));
+        resolve = (resolvers.length ? resolvers : heads).map((item) => item.writerId).sort()[0] === writer;
+      }
+      if (!resolve && !changed) return;
+      const value = z.string().nullable().parse(heads[0].version.value);
+      let split: SyncSplit | undefined;
+      if (own && value && own !== value && !withMessageTransaction((db) => pathHolds(db, task.threadId, value, new Set([own])))) {
+        const stamp = chatStamp(task.threadId);
+        split = await transport.split(task, value, own, resolve ? value : withMessageTransaction((db) => storedLeaf(db, task.threadId)));
+        // the chat moved or a turn began while the worker read
+        if (host.running(task.threadId) || chatStamp(task.threadId) !== stamp) continue;
+      }
+      const reason = split && (split.reason ?? (soonAfterWake(split.first.at, JOIN_WINDOW_MS) ? split.lateReason : "outside wake window"));
+      if (split && !reason) return joinStale(task, split);
+      if (resolve) {
+        // One head that has seen every head lets older builds, which pick by writer id, converge too.
+        const beforeSeq = engine.seen(task.threadId)[writer] ?? 0;
+        engine.commit(task, [{ kind: "head", value }], undefined, () => {
+          applyChanges(task, [{ cursor: 0, kind: "head", rowId: "", value, conflict: false }]);
+        });
+        const afterSeq = engine.seen(task.threadId)[writer] ?? 0;
+        schedule(task.threadId);
+        if (task.eligible && afterSeq > beforeSeq) {
+          notifyLocalCommit({ botSyncId: task.botSyncId, threadId: task.threadId, writerId: writer, firstSeq: beforeSeq + 1, lastSeq: afterSeq });
+        }
+      }
+      if (!split) return;
+      if (!split.noticed) withMessageTransaction((db) => addNotice(task, db));
+      console.log(`chat sync v2: kept ${task.threadId} split (${reason})`);
+      return;
+    }
+  }
+
+  function ownHead(threadId: string): string | null | undefined {
+    const row = withMessageTransaction((db) => db.prepare(`SELECT json_extract(json, '$.value') AS value FROM sync_v2_frontier
+      WHERE thread = ? AND kind = 'head' AND row_id = '' AND writer = ? AND json_extract(json, '$.legacy') IS NULL ORDER BY seq DESC LIMIT 1`)
+      .get(threadId, writer));
+    return row && z.string().nullable().parse(row.value);
+  }
+
+  function joinStale(task: StoredTask, stale: SyncSplit): void {
+    const beforeSeq = engine.seen(task.threadId)[writer] ?? 0;
+    engine.commit(task, project(task.threadId, task, [{ kind: "row", value: stale.first }, { kind: "head", value: stale.tip }]), undefined, (db) => {
+      applyTo(task, task.threadId, [
+        { cursor: 0, kind: "row", rowId: stale.first.id, value: stale.first, conflict: false },
+        { cursor: 0, kind: "head", rowId: "", value: stale.tip, conflict: false },
+      ], true);
+      if (stale.missed) db.prepare("INSERT INTO sync_v2_joins VALUES (?, ?, ?) ON CONFLICT(thread) DO UPDATE SET missed = excluded.missed, tip = excluded.tip").run(task.threadId, stale.missed, stale.tip);
+    });
+    const afterSeq = engine.seen(task.threadId)[writer] ?? 0;
+    schedule(task.threadId);
+    if (task.eligible && afterSeq > beforeSeq) {
+      notifyLocalCommit({ botSyncId: task.botSyncId, threadId: task.threadId, writerId: writer, firstSeq: beforeSeq + 1, lastSeq: afterSeq });
+    }
+  }
+
+  async function adopt(
+    task: StoredTask,
+    transport: PathReader,
+    canContinue: () => boolean = () => host.enabled() && host.folder() === workerFolder && !host.running(task.threadId),
+    counts?: Pick<LiveIngestResult, "applied" | "conflicts" | "quarantined" | "rejected">,
+  ): Promise<void> {
+    // an immediate set while a worker's reply is handled runs before waiting requests; from here on they get in between pages
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    while (canContinue()) {
+      if (!await land(task, transport)) {
+        const drained = engine.applyPending(task);
+        if (counts) {
+          counts.applied += drained.applied;
+          counts.conflicts += drained.conflicts;
+          counts.quarantined += drained.quarantined;
+          counts.rejected += drained.rejected;
+        }
+        if (!drained.applied) break;
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  // Uses the sync worker only when a live batch triggers a deep path check, split, or conflict notice.
+  const liveReader: PathReader = {
+    async onPath(threadId, ids) {
+      const transport = await client();
+      return transport ? transport.onPath(threadId, ids) : onActivePath(messageDatabase(), threadId, ids);
+    },
+    async notices(scope) {
+      const transport = await client();
+      if (transport) return transport.notices(scope);
+      const conflicted = engine.conflicted(scope);
+      return { conflicted, notices: conflicted ? noticesOnPath(messageDatabase(), scope.threadId) : [] };
+    },
+    async split(scope, main, own, leaf) {
+      const transport = await client();
+      return transport ? transport.split(scope, main, own, leaf) : findSplit(messageDatabase(), engine, { writer, deviceId: host.deviceId }, scope, main, own, leaf);
+    },
+  };
+
+  async function projectLive(task: StoredTask, counts?: Pick<LiveIngestResult, "applied" | "conflicts" | "quarantined" | "rejected">): Promise<boolean> {
+    if (closed || !host.enabled() || !task.eligible) return false;
+    if (host.running(task.threadId)) {
+      deferredLive.add(task.threadId);
+      return true;
+    }
+    const cursor = task.cursor;
+    const own = ownHead(task.threadId);
+    await adopt(task, liveReader, () => !closed && host.enabled() && !host.running(task.threadId), counts);
+    if (host.running(task.threadId)) {
+      deferredLive.add(task.threadId);
+      return true;
+    }
+    await resolveHeads(task, liveReader, task.cursor !== cursor, own);
+    await checkConflict(task, liveReader);
+    if (host.running(task.threadId)) {
+      deferredLive.add(task.threadId);
+      return true;
+    }
+    deferredLive.delete(task.threadId);
+    const target = host.target(task.threadId);
+    if (task.cursor !== cursor && target && !room(target)) host.store.applySyncImport(() => host.imported(target.botId));
+    return false;
+  }
+
+  function emptyLiveResult(rejected = 0): LiveIngestResult {
+    return { applied: 0, rowsTouched: 0, sqlRowsTouched: 0, conflicts: 0, quarantined: 0, rejected, staged: 0, duplicates: 0, deferred: false };
+  }
+
+  async function ingestLivePackets(input: LivePacketBatch): Promise<LiveIngestResult> {
+    if (closed || !host.enabled() || isRoomScope(input.botSyncId)) return emptyLiveResult(input.packets.length);
+    const knownTarget = host.target(input.threadId);
+    if (knownTarget && knownTarget.botSyncId !== input.botSyncId) return emptyLiveResult(input.packets.length);
+    const target = knownTarget ?? host.bots().find((bot) => bot.botSyncId === input.botSyncId) ?? null;
+    if (!target || isRoomScope(target.botSyncId)) return emptyLiveResult(input.packets.length);
+    const existing = stored(input.threadId);
+    if (existing) {
+      if (!existing.eligible || existing.botSyncId !== target.botSyncId) return emptyLiveResult(input.packets.length);
+    } else if (!fresh(input.threadId)) {
+      return emptyLiveResult(input.packets.length);
+    }
+    const ingested = engine.ingestLivePackets({ botSyncId: target.botSyncId, threadId: input.threadId }, input.writerId, input.packets);
+    const result: LiveIngestResult = { ...ingested, deferred: false };
+    if (result.rejected > 0 && result.staged === 0) return result;
+    if (!existing && result.staged === 0) return result;
+    const task = existing ?? register(input.threadId, target);
+    if (!task?.eligible) return result;
+    if (host.running(input.threadId)) {
+      if (result.staged > 0) deferredLive.add(input.threadId);
+      result.deferred = result.staged > 0;
+      return result;
+    }
+    result.deferred = await projectLive(task, result);
+    return result;
+  }
+
+  function localPackets(threadId: string, afterSeq = 0, limit = 128): { botSyncId: string; threadId: string; writerId: string; packets: RawSyncPacket[] } | null {
+    const task = stored(threadId);
+    if (!task?.eligible || isRoomScope(task.botSyncId)) return null;
+    return { botSyncId: task.botSyncId, threadId, writerId: writer, packets: engine.localPackets(threadId, afterSeq, limit) };
+  }
+
+  function progress(): LiveThreadProgress[] {
+    const rows = withMessageTransaction((db) => z.array(z.object({
+      botSyncId: z.string(), threadId: z.string(), writer: z.string().nullable(), seq: z.number().nullable(),
+    })).parse(db.prepare(`SELECT s.botSyncId AS botSyncId, s.threadId AS threadId, p.writer AS writer, p.seq AS seq
+      FROM sync_v2_store s LEFT JOIN sync_v2_progress p ON p.thread = s.threadId
+      WHERE s.eligible = 1 ORDER BY s.threadId, p.writer`).all()));
+    const byThread = new Map<string, LiveThreadProgress>();
+    for (const row of rows) {
+      if (isRoomScope(row.botSyncId)) continue;
+      let entry = byThread.get(row.threadId);
+      if (!entry) {
+        entry = { botSyncId: row.botSyncId, threadId: row.threadId, seen: {} };
+        byThread.set(row.threadId, entry);
+      }
+      if (row.writer !== null && row.seq !== null) entry.seen[row.writer] = row.seq;
+    }
+    return [...byThread.values()];
+  }
+
+  function unfinished(threadId: string): number {
+    return withMessageTransaction((db) => Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_sources WHERE thread = ? AND done = 0").get(threadId)?.n ?? 0));
+  }
+
+  function markReady(task: StoredTask): void {
+    if (task.eligible) return;
+    withMessageTransaction((db) => db.prepare("UPDATE sync_v2_store SET eligible = 1 WHERE threadId = ?").run(task.threadId));
+    task.eligible = 1;
+    schedule(task.threadId);
+  }
+
+  async function migrate(task: StoredTask, snapshotOnly = false): Promise<void> {
+    const transport = await client();
+    if (!transport || (task.eligible && !unfinished(task.threadId))) return;
+    let defer = false;
+    while (host.enabled() && host.folder() === workerFolder && !host.running(task.threadId)) {
+      const phase = withMessageTransaction((db) => db.prepare("SELECT phase FROM sync_v2_migration WHERE thread = ?").get(task.threadId)?.phase);
+      if (snapshotOnly && phase !== "snapshot") return;
+      if (phase === "recover" || phase === "done") await adopt(task, transport);
+      if (host.running(task.threadId)) return;
+      const progress = await transport.migrate(task, undefined, defer, room(task)?.seedIds(task.botId));
+      migrationProgress.set(task.threadId, progress);
+      if ((progress.localReady || progress.phase === "done") && !task.eligible) {
+        markReady(task);
+        await adopt(task, transport);
+        await checkConflict(task, transport);
+      }
+      if (progress.error) {
+        if (progress.phase === "legacy" && !defer) { defer = true; continue; }
+        return;
+      }
+      defer = false;
+      if (progress.phase === "done") {
+        await checkConflict(task, transport);
+        return;
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+  }
+
+  function migrationStatus() {
+    return withMessageTransaction((db) => ({
+      threads: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_migration").get()!.n),
+      completed: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_migration WHERE phase = 'done'").get()!.n),
+      rows: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_snapshot").get()!.n),
+      published: Number(db.prepare("SELECT COALESCE(SUM(published), 0) AS n FROM sync_v2_migration").get()!.n),
+      pendingSources: Number(db.prepare("SELECT COUNT(*) AS n FROM sync_v2_sources WHERE done = 0").get()!.n),
+      errors: db.prepare("SELECT thread, error FROM sync_v2_migration WHERE error IS NOT NULL").all().map((row) => ({ threadId: String(row.thread), error: String(row.error) })),
+      workerHeapBytes: Math.max(0, ...[...migrationProgress.values()].map((item) => item.heapBytes)),
+      workerBaselineHeapBytes: Math.max(0, ...[...migrationProgress.values()].map((item) => item.baselineHeapBytes)),
+      bytesPublished,
+    }));
+  }
+
+  /** `scanned` skips a second walk when the caller just ran followBotIds. */
+  function republishChats(scanned = false): void {
+    const folder = host.folder();
+    if (!host.enabled() || !folder) return;
+    if (!scanned) followBotIds();
+    const tasks = withMessageTransaction((db) => {
+      db.prepare("UPDATE sync_v2_threads SET cut = 0").run();
+      return z.array(z.object({ threadId: z.string() })).parse(db.prepare("SELECT threadId FROM sync_v2_store WHERE eligible = 1 AND deleted = 0").all());
+    });
+    for (const { threadId } of tasks) {
+      setImmediate(() => {
+        if (closed || !host.enabled() || host.folder() !== folder || stored(threadId)?.deleted || !host.target(threadId)) return;
+        try {
+          publishThreadPictures({ folder, dataDir: host.dataDir, threadId, messages: host.store.messagesFor(threadId) });
+        } catch (error) {
+          console.warn("picture sync: republish failed", error);
+        }
+      }).unref();
+      republishing++;
+      void flushNow(threadId).then((result) => {
+        if (result === "running") schedule(threadId);
+      }, () => { retry.add(threadId); }).finally(() => { republishing--; });
+    }
+  }
+
+  async function poll(): Promise<void> {
+    const transport = await client();
+    if (!transport) return;
+    for (const threadId of retry) schedule(threadId);
+    const pendingMaintenance = host.maintenance();
+    if (pendingMaintenance instanceof Promise) await pendingMaintenance;
+    // Maintenance can mint sync ids after start() saw an empty bot map.
+    const moved = followBotIds();
+    if (moved.length) republishChats(true);
+    const tasks: StoredTask[] = [];
+    for (const target of host.bots()) {
+      for (const local of host.store.tasks(target.botId)) {
+        if (host.target(local.threadId)) register(local.threadId, target);
+      }
+      for (const threadId of await transport.legacyThreads(target.botSyncId)) register(threadId, target, true);
+    }
+    if (host.rooms) for (const target of host.rooms.scopes()) for (const threadId of host.rooms.threads(target.botId)) register(threadId, target);
+    tasks.push(...withMessageTransaction((db) => z.array(storedTaskSchema).parse(db.prepare("SELECT * FROM sync_v2_store WHERE eligible = 0").all())));
+    for (const task of tasks) await migrate(task, true);
+    if (withMessageTransaction((db) => db.prepare("SELECT 1 FROM sync_v2_migration WHERE phase = 'snapshot' AND error IS NULL LIMIT 1").get())) return;
+    for (const task of tasks) await migrate(task);
+    const seen = new Set(tasks.map((task) => task.threadId));
+    const pendingTasks = withMessageTransaction((db) => z.array(storedTaskSchema).parse(db.prepare(
+      `SELECT s.* FROM sync_v2_store s WHERE s.eligible = 1 AND EXISTS (
+        SELECT 1 FROM sync_v2_sources u WHERE u.thread = s.threadId AND u.done = 0)`).all()));
+    for (const task of pendingTasks) if (!seen.has(task.threadId)) await migrate(task);
+    if (!withMessageTransaction((db) => db.prepare("SELECT ended FROM sync_v2_migration_log WHERE id = 1").get()!.ended)) {
+      const status = migrationStatus();
+      if (status.threads && status.threads === status.completed) {
+        withMessageTransaction((db) => db.prepare("UPDATE sync_v2_migration_log SET ended = 1 WHERE id = 1").run());
+        console.log(`chat sync v2: migration complete (${status.threads} threads, ${status.rows} local rows, ${status.published} versions)`);
+      }
+    }
+    const openThread = host.openThread?.();
+    const openTarget = openThread ? host.target(openThread) : null;
+    if (openThread && openTarget) await pull(openThread, openTarget);
+    for (const target of [...host.bots(), ...host.rooms?.scopes() ?? []]) {
+      for (const threadId of await transport.threads(target.botSyncId)) {
+        if (threadId !== openThread || !openTarget) await pull(threadId, target);
+      }
+    }
+    const folder = workerFolder!;
+    if (!host.enabled() || host.folder() !== folder) return;
+    const queued = withMessageTransaction((db) => z.array(z.object({ thread: z.string() })).parse(
+      db.prepare("SELECT DISTINCT thread FROM sync_v2_pictures").all()
+    ));
+    for (const { thread } of queued) schedule(thread);
+    setImmediate(() => {
+      if (closed || !host.enabled() || host.folder() !== folder) return;
+      try {
+        const threadIds = withMessageTransaction((db) => z.array(z.object({ threadId: z.string() })).parse(
+          db.prepare("SELECT threadId FROM sync_v2_store WHERE eligible = 1 AND deleted = 0").all()
+        )).map(({ threadId }) => threadId).filter((threadId) => host.target(threadId));
+        publishUnsyncedPictures({
+          folder, dataDir: host.dataDir, threadIds,
+          messagesFor: (threadId) => host.store.messagesFor(threadId),
+          rowFor: (threadId, rowId) => host.store.row(threadId, rowId),
+        });
+      } catch (error) {
+        console.warn("picture sync: backfill failed", error);
+      }
+    }).unref();
+  }
+
+  return {
+    writerId: writer,
+    localPackets,
+    progress,
+    ingestLivePackets: (input: LivePacketBatch) => serial(() => ingestLivePackets(input)),
+    schedule,
+    migrationStatus,
+    flush: flushNow,
+    /** A settled turn publishes now instead of on the three-second timer. */
+    settle(threadId: string): Promise<"running" | "written" | "skipped"> {
+      clearTimeout(timers.get(threadId));
+      timers.delete(threadId);
+      return publish(threadId);
+    },
+    pull: (threadId: string) => serial(() => pull(threadId)),
+    poll: () => serial(poll),
+    /** Sends every sealed segment and fresh picture again; files the folder already holds are kept. */
+    republish(): void {
+      republishChats();
+    },
+    republishing: () => republishing > 0,
+    /** Rebuilds a returning bot's chats from this PC's own sync records. */
+    rebuild(botId: string): void {
+      const tasks = withMessageTransaction((db) => z.array(storedTaskSchema).parse(db.prepare("SELECT * FROM sync_v2_store WHERE botId = ?").all(botId)))
+        .filter((task) => !isRoomScope(task.botSyncId));
+      for (const task of tasks) if (!task.deleted) restore(task);
+      if (tasks.length) host.store.applySyncImport(() => host.imported(botId));
+    },
+    /** A synced room thread whose delete has not arrived. */
+    holds(threadId: string): boolean {
+      const task = stored(threadId);
+      return Boolean(task && !task.deleted && isRoomScope(task.botSyncId));
+    },
+    messageWriter(threadId: string, messageId: string): string | null {
+      const task = stored(threadId);
+      return task ? engine.variants(task, "row", messageId)[0]?.version.origin ?? null : null;
+    },
+    /** A failed turn leaves the note for the next prompt. */
+    notes(threadId: string): string[] {
+      const missed = withMessageTransaction((db) => {
+        const row = db.prepare("SELECT missed, tip FROM sync_v2_joins WHERE thread = ?").get(threadId);
+        if (!row) return 0;
+        const path = host.store.activePath(threadId);
+        const at = path.findIndex((message) => message.id === row.tip);
+        if (at < 0 || path.slice(at + 1).some((message) => message.role === "bot" && message.kind === "text" && !isVoiceLine(message))) {
+          db.prepare("DELETE FROM sync_v2_joins WHERE thread = ?").run(threadId);
+          return 0;
+        }
+        return Number(row.missed);
+      });
+      return missed ? [`[Chat sync] ${missed} message${missed === 1 ? "" : "s"} from the other PC arrived before your last reply.`] : [];
+    },
+    start(): void {
+      const moved = followBotIds();
+      void Promise.resolve(host.painted?.()).then(() => serial(poll)).catch(() => {});
+      if (!pollTimer) {
+        const tick = wakeClock(THREAD_SYNC_POLL_MS);
+        pollTimer = setInterval(() => {
+          tick();
+          void serial(poll).catch(() => {});
+        }, THREAD_SYNC_POLL_MS);
+        pollTimer.unref?.();
+      }
+      const tasks = withMessageTransaction((db) => z.array(z.object({ threadId: z.string() })).parse(db.prepare("SELECT threadId FROM sync_v2_store").all()));
+      for (const task of tasks) schedule(task.threadId);
+      if (moved.length) republishChats(true);
+    },
+    stop(): void {
+      clearInterval(pollTimer);
+      pollTimer = undefined;
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    },
+    async close(): Promise<void> {
+      closed = true;
+      deferredLive.clear();
+      this.stop();
+      stopPictureCleanup();
+      host.store.setSyncWriter(undefined);
+      await queue;
+      await worker?.close();
+      ownership.close();
+    },
+  };
+}

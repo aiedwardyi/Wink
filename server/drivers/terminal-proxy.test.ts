@@ -1,0 +1,1181 @@
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi, type Mock } from "vitest";
+import { DATA_DIR } from "../config.ts";
+import { PLAYBOOK_HOLD, createPlaybookGate } from "../harness-playbook.ts";
+import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
+import { STATIC_GROK_MODELS } from "./acp/grok.ts";
+import { STATIC_CLAUDE_MODELS } from "./claude.ts";
+import { STATIC_CODEX_MODELS } from "./codex-catalog.ts";
+import { STATIC_ANTIGRAVITY_MODELS } from "./antigravity.ts";
+import { MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS } from "./msp/muse.ts";
+import { TOOLS, WORKER_LAUNCH_TEXT, WORKER_GEMINI_EFFORTS, WORKER_GEMINI_FAMILIES, callTool, claudeState, readTerminalSnapshot, terminalReadGrant, terminalSnapshotText, workerModelsText, workerReportText } from "./terminal-proxy.ts";
+import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
+import { createTerminalScreen } from "../../electron/terminal-screen.mjs";
+
+const CONFIG = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" };
+const BUSY = "● Working on it\n✽ Undulating… (3s · ↓ 75 tokens · thought for 2s)\n────────────────────\n❯\n────────────────────";
+const IDLE = "● pong\n✻ Sautéed for 5s · done 11:34 PM\n──⏸─manual─mode─on──────────\n❯\n────────────────────";
+const IDLE_BACKGROUND = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/claude/idle-background-shell.json", import.meta.url), "utf8")).reply.screen.join("\n");
+const AGY_FIXTURE = JSON.parse(readFileSync(new URL("../../electron/terminal-host.agy-trust.fixture.json", import.meta.url), "utf8"));
+const AGY_SCREEN = (() => {
+  const screen = createTerminalScreen({ cols: AGY_FIXTURE.cols, rows: AGY_FIXTURE.rows });
+  for (const { data } of AGY_FIXTURE.redraw) screen.consume(data);
+  return screen.snapshot().screenText;
+})();
+const AGY_WORKING = "> Fix the failing test\n\n⣷ Editing server/a.ts\n\n◆ Gemini 3.8 Flash │ w2\n▰▰▰▱▱ 60%";
+const CODEX_MENU = "Select Model and Effort\n› 1. GPT-6.1-Sol (current)\n  2. GPT-6-Astra\n\n  enter select · esc back";
+
+type FetchMock = Mock<(url: string | URL | Request, init?: RequestInit) => Promise<Response>>;
+
+// GETs walk the given reads (the last repeats); POSTs answer with a mid-render screen.
+function scripted(...reads: object[]): FetchMock {
+  let next = 0;
+  return vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
+    new Response(JSON.stringify(init?.method === "POST" ? { screenText: "mid-render" } : reads[Math.min(next++, reads.length - 1)]), { status: 200 }));
+}
+
+const posted = (fetchImpl: FetchMock) => fetchImpl.mock.calls.filter(([, init]) => init?.method === "POST").map(([, init]) => JSON.parse(String(init?.body)).text);
+const methods = (fetchImpl: FetchMock) => fetchImpl.mock.calls.map(([, init]) => init?.method ?? "GET");
+
+async function send(fetchImpl: typeof fetch, args: Parameters<typeof callTool>[3]) {
+  vi.useFakeTimers({ toFake: ["setTimeout"] });
+  try {
+    const result = callTool("terminal_send", fetchImpl, CONFIG, args);
+    await vi.runAllTimersAsync();
+    return await result;
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+describe("terminal proxy", () => {
+  it("shows each worker pane's account name in terminal_read Panes", async () => {
+    const panes = [
+      { sessionId: "main", generation: 1, label: null, main: true },
+      { sessionId: "one", generation: 2, label: "builder", account: { id: "claude.fixture", generation: 3 }, context: { tokens: 120_000, left: 60 } },
+      { sessionId: "two", generation: 3, label: "checker", account: { id: "codex.fixture", generation: 4 } },
+    ];
+    const fetchImpl = scripted({ sessionId: "main", generation: 1, panes });
+    const nameOf = vi.fn((id: string) => id === "claude.fixture" ? "Claude 2" : "검토");
+    const result = await callTool("terminal_read", fetchImpl, { ...CONFIG, nameOf });
+    expect(result.content[0].text).toContain("- builder: sessionId one (generation 2) · context 120k · on Claude 2");
+    expect(result.content[0].text).toContain("- checker: sessionId two (generation 3) · on 검토");
+    expect(result.content[0].text).toContain("- main: sessionId main (generation 1), main\n");
+    expect(result.content[0].text).not.toContain("Main");
+    expect(nameOf.mock.calls).toEqual([["claude.fixture"], ["codex.fixture"]]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const before = terminalSnapshotText({ sessionId: "main", generation: 1, panes });
+    expect(Buffer.byteLength(result.content[0].text) - Buffer.byteLength(before)).toBe(Buffer.byteLength(" · on Claude 2") + Buffer.byteLength(" · on 검토"));
+  });
+
+  it("leaves rows without an account unchanged", async () => {
+    const snapshot = { sessionId: "main", generation: 1, panes: [
+      { sessionId: "main", generation: 1, label: null, main: true },
+      { sessionId: "one", generation: 2, label: "builder", exited: true },
+    ] };
+    const nameOf = vi.fn(() => "Claude 2");
+    const result = await callTool("terminal_read", scripted(snapshot), { ...CONFIG, nameOf });
+    expect(result.content[0].text).toBe(terminalSnapshotText(snapshot));
+    expect(nameOf).not.toHaveBeenCalled();
+    const captured = { ...snapshot, panes: [{ ...snapshot.panes[1], account: { id: "claude.fixture", generation: 3 } }] };
+    expect((await callTool("terminal_read", scripted(captured), CONFIG)).content[0].text).toBe(terminalSnapshotText(captured));
+  });
+
+  it("derives distinct bot-bound read grants", () => {
+    expect(terminalReadGrant("bridge-secret", "bot-1")).not.toBe(terminalReadGrant("bridge-secret", "bot-2"));
+    expect(() => terminalReadGrant("bridge-secret", "bot/2")).toThrow(/grant/);
+  });
+
+  it("exposes a read-only read tool and destructive send, spawn and close tools, all bot-scoped", () => {
+    expect(TOOLS.map((tool) => tool.name)).toEqual(["terminal_read", "terminal_send", "terminal_spawn", "terminal_close", "terminal_playbook"]);
+    expect(TOOLS[0]).toMatchObject({ annotations: { readOnlyHint: true, destructiveHint: false } });
+    expect(Object.keys(TOOLS[0].inputSchema.properties)).toEqual(["sessionId", "waitFor", "groupJobs", "jobId", "timeoutMs"]);
+    expect(TOOLS[1]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["sessionId", "generation"] } });
+    expect(Object.keys(TOOLS[1].inputSchema.properties)).not.toContain("botId");
+    expect(TOOLS[1].description).toContain("End with a newline to submit the line.");
+    expect(TOOLS[1].description).toContain("Ctrl+C is refused");
+    expect(TOOLS[1].description).toContain("esc interrupts a running Claude turn, so it is refused while the pane shows Claude: busy.");
+    expect(TOOLS[0].description).toContain("\"Claude: busy\" while its spinner line says a turn is running");
+    expect(TOOLS[2]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["label"], additionalProperties: false } });
+    expect(Object.keys(TOOLS[2].inputSchema.properties)).toEqual(["label", "cwd", "command", "host", "jobId", "after"]);
+    expect(TOOLS[3]).toMatchObject({ annotations: { readOnlyHint: false, destructiveHint: true }, inputSchema: { required: ["sessionId"], additionalProperties: false } });
+  });
+
+  it("reads status without opening a terminal and stops a denied or replayed launch before the bridge", async () => {
+    const config = { harness: "http://fixture", commsToken: "test" };
+    const fetcher = vi.fn(async (url: Parameters<typeof fetch>[0]) => {
+      if (String(url).endsWith("/spawn-usage")) return Response.json({});
+      return Response.json({ helpers: [{ id: "two", state: "queued" }] });
+    });
+    const jobs = await callTool("terminal_read", fetcher, config, { groupJobs: true });
+    expect(jobs.content[0].text).toContain("queued");
+    const args = { label: "test", command: "codex test", jobId: "two", after: "one", host: "Home" };
+    expect((await callTool("terminal_spawn", fetcher, config, args)).content[0].text).toContain("No new launch");
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(["http://fixture/api/internal/helper-jobs", "http://fixture/api/internal/spawn-usage", "http://fixture/api/internal/helper-jobs"]);
+    const denied = await callTool("terminal_spawn", async () => new Response(null, { status: 403 }), config, args);
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0].text).toContain("403");
+  });
+
+  it("carries the worker spawn recipe in the tool descriptions", () => {
+    expect(WORKER_LAUNCH_TEXT).toContain(`claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${workerReportText(process.platform).claude}'Read <card path> and do it.'`);
+    expect(WORKER_LAUNCH_TEXT).toContain(`${workerReportText(process.platform).env}${workerReportText(process.platform).notify}'<prompt>'`);
+    expect(WORKER_LAUNCH_TEXT).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+    expect(WORKER_LAUNCH_TEXT).toContain(workerReportText(process.platform).spawn);
+    expect(TOOLS[0].description).toContain(workerReportText(process.platform).read);
+    expect(WORKER_LAUNCH_TEXT).toContain("NICKNAME | MODEL | EFFORT");
+    expect(WORKER_LAUNCH_TEXT).toContain("git worktree");
+    expect(WORKER_LAUNCH_TEXT).toMatch(/read-only review of a plain folder runs in a scratch copy of it, never in place/);
+    expect(WORKER_LAUNCH_TEXT).toContain("one editing worker in place for a plain folder or a checkout with uncommitted changes, after a safety copy");
+    expect(WORKER_LAUNCH_TEXT).toContain("Never send /effort in a pane");
+    expect(TOOLS[1].description).not.toContain("/effort <level>");
+    expect(TOOLS[1].description).toContain("Text sent while a Claude worker is busy queues for its next step");
+  });
+
+  it("trusts only the Codex worker folder for that launch", () => {
+    expect(WORKER_LAUNCH_TEXT).toContain(`-c "projects={'<cwd>'={trust_level='trusted'}}"`);
+    expect(WORKER_LAUNCH_TEXT).toContain("Use the pane's absolute native cwd in the trust table");
+    expect(WORKER_LAUNCH_TEXT).not.toContain("a new folder shows a trust prompt first");
+  });
+
+  it("answers Claude's folder trust menu and keeps Grok's trust fallback", () => {
+    expect(WORKER_LAUNCH_TEXT).toContain("grok -m <model-id> --effort <effort> --always-approve --trust '<prompt>'");
+    expect(WORKER_LAUNCH_TEXT).toContain("Wink answers the folder-trust menu itself");
+    expect(WORKER_LAUNCH_TEXT).not.toContain("pick Yes with terminal_send");
+    expect(WORKER_LAUNCH_TEXT).toContain("it may ask a y/n trust question first; send y");
+  });
+
+  it("lists every picker model of the four worker engines with its name and --model id", () => {
+    const description = WORKER_LAUNCH_TEXT;
+    const names = (catalog: { options: { id: string; label: string }[] }) => catalog.options.filter((option) => !RETIRED_PICKER_MODEL_IDS.includes(option.id)).map((option) => [option.label.replace(/^(Claude|Meta) /, ""), option.id]);
+    for (const [name, id] of [STATIC_CLAUDE_MODELS, STATIC_CODEX_MODELS, MSP_MUSE_MODELS, STATIC_GROK_MODELS].flatMap(names)) {
+      expect(description, id).toContain(`${name} = ${id}`);
+    }
+    expect(description).toContain("Astra = gpt-6.3-astra");
+    expect(description).not.toContain("Fable 5 = claude-fable-5");
+    expect(description).toContain(`effort ${MSP_MUSE_EFFORT_LEVELS.join("/")}`);
+    expect(description).toMatch(/models to launch in panes \(not bots\)/i);
+    expect(description).toContain(workerModelsText());
+    expect(description).toContain("Muse Ember 1.1 = muse-ember-1.1");
+    expect(workerModelsText().length).toBeLessThan(1100);
+    expect(description).toContain("Gemini: Gemini 4 Carbon = gemini-4-carbon-<effort>, Gemini 4 Neon = gemini-4-neon-<effort>, Gemini 4 Hydrogen = gemini-4-hydrogen-<effort> (effort high/medium/low, part of the id; Neon and Hydrogen also have xhigh).");
+    const ids = STATIC_ANTIGRAVITY_MODELS.options.map((option) => option.id);
+    for (const family of WORKER_GEMINI_FAMILIES) {
+      for (const effort of WORKER_GEMINI_EFFORTS) expect(ids).toContain(`${family.id}-${effort}`);
+    }
+  });
+
+  it("gives Gemini workers the agy template, with the updater switch on Windows only", () => {
+    const flags = "agy --model <model-id> --dangerously-skip-permissions -i '<prompt>'.";
+    expect(workerReportText("win32").agy).toBe("$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; ");
+    expect(workerReportText("linux").agy).toBe("");
+    expect(WORKER_LAUNCH_TEXT).toContain(`Gemini: ${workerReportText(process.platform).agy}${flags}`);
+    expect(WORKER_LAUNCH_TEXT.indexOf("Gemini: ")).toBeGreaterThan(WORKER_LAUNCH_TEXT.indexOf("Grok: grok"));
+  });
+
+  it("lists Grok 4.7 efforts without max in the spawn description", () => {
+    for (const description of [workerModelsText(), WORKER_LAUNCH_TEXT]) {
+      const grok = description.match(/Grok: Grok 4\.7 = grok-4\.7[^\n]*?(?= Gemini:)/)?.[0];
+      expect(grok).toContain("(effort low/medium/high/xhigh)");
+      expect(grok).not.toMatch(/\bmax\b/);
+    }
+  });
+
+  it("adds Codex pane env, notify and orbit-msg reports on Windows only", () => {
+    const orbitMsg = join(DATA_DIR, "bin", "orbit-msg.ps1").replace(/\\/g, "/");
+    const win = workerReportText("win32");
+    expect(win.env).not.toMatch(/\$env:ORBIT_|shell_environment_policy\.set/);
+    expect(win.env).toContain("--no-daemon ");
+    if (process.platform === "win32") expect(WORKER_LAUNCH_TEXT).not.toMatch(/\$env:ORBIT_/);
+    expect(win.env).toContain("shell_environment_policy.inherit='all'");
+    expect(win.env).not.toContain("include_only");
+    expect(win.notify).toBe(`-c 'notify=[''powershell.exe'',''-NoProfile'',''-ExecutionPolicy'',''Bypass'',''-File'',''''''${orbitMsg}'''''',''--notify'',''last-assistant-message'']' `);
+    expect(win.spawn).toContain("orbit-msg --report DONE|FAIL|BLOCKED <NICKNAME>");
+    expect(win.read).toContain("pane note");
+    const linux = workerReportText("linux");
+    expect(linux.env).toBe("");
+    expect(linux.notify).toBe("");
+    expect(linux.spawn).toContain("orbit-msg is not installed on this platform");
+    expect(linux.read).not.toContain("pane note");
+  });
+
+  it("points Claude workers at the hook settings on Windows once installed", () => {
+    const settings = join(DATA_DIR, "bin", "claude-worker.json").replace(/\\/g, "/");
+    expect(workerReportText("win32", true).claude).toBe(`--settings '${settings}' `);
+    expect(workerReportText("win32", false).claude).toBe("");
+    expect(workerReportText("linux", true).claude).toBe("");
+  });
+
+  it("maps terminal_spawn args to a POST on the bot's open route", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response(JSON.stringify({ sessionId: "p1", generation: 1 }), { status: 200 }));
+    const result = await callTool("terminal_spawn", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { label: "Opus 5.5 | high | ORCH", command: "claude" });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain("sessionId p1 (generation 1)");
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("http://127.0.0.1:1/v1/bots/bot-1/terminal/open");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ label: "Opus 5.5 | high | ORCH", command: "claude" });
+  });
+
+  it.each([
+    ["darwin", true, false], ["linux", true, false], ["win32", false, false], ["win32", true, true],
+  ] as const)("automatic registration on %s with sharedRoom=%s preserves ordinary calls", async (platform, sharedRoom, tracked) => {
+    const config = { platform, sharedRoom, requestId: 42, host: "http://bridge", token: "grant", botId: "pixel", harness: "http://fixture", commsToken: "scoped" };
+    const opens: unknown[] = [];
+    const ids: string[] = [];
+    const fetcher = async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      if (String(url).endsWith("/helper-jobs")) {
+        expect(init?.headers).toMatchObject({ authorization: "Bearer scoped" });
+        expect(Object.keys(body)).toEqual(["jobId"]);
+        const duplicate = ids.includes(body.jobId);
+        ids.push(body.jobId);
+        return Response.json(duplicate ? { helpers: [] } : { run: "a".repeat(36) });
+      }
+      if (String(url).endsWith("/open")) {
+        opens.push(body);
+        return Response.json({ sessionId: "p", generation: 1 });
+      }
+      return Response.json({});
+    };
+    const input = { label: "round", command: "codex 'Read card.md'" };
+    expect((await callTool("terminal_spawn", fetcher, config, input)).isError).toBeUndefined();
+    if (!tracked) {
+      expect(ids).toEqual([]);
+      expect(opens).toEqual([input]);
+      return;
+    }
+    expect(opens).toEqual([{ ...input, helperRun: "a".repeat(36) }]);
+    await callTool("terminal_spawn", fetcher, config, input);
+    expect(opens).toHaveLength(1);
+    await callTool("terminal_spawn", fetcher, { ...config, requestId: 43 }, input);
+    expect(opens).toHaveLength(2);
+    expect(ids[0]).toMatch(/^[\w-]{16,128}$/);
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it.each([
+    [503, "no reservation"], [403, "no shared room for this turn"],
+  ] as const)("launches a Windows guest's worker on its own PC when the host answers %s (%s)", async (status, error) => {
+    const config = { platform: "win32" as const, sharedRoom: true, requestId: 7, host: "http://bridge", token: "grant", botId: "pixel", harness: "http://fixture", commsToken: "scoped" };
+    const opens: unknown[] = [];
+    const fetcher = async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(url).endsWith("/helper-jobs")) return Response.json({ error }, { status });
+      if (String(url).endsWith("/open")) {
+        opens.push(JSON.parse(String(init?.body)));
+        return Response.json({ sessionId: "p", generation: 1 });
+      }
+      return Response.json({});
+    };
+    const input = { label: "round", command: "claude 'Review card'" };
+    const result = await callTool("terminal_spawn", fetcher, config, input);
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain("sessionId p (generation 1)");
+    expect(result.content[0].text).not.toContain("Shared jobId");
+    expect(opens).toEqual([input]);
+    const named = await callTool("terminal_spawn", fetcher, config, { ...input, jobId: "named-round" });
+    expect(named.isError).toBe(true);
+    expect(opens).toHaveLength(1);
+  });
+
+  it("keeps the generated round identity after a lost bridge reply and never retries a claimed launch", async () => {
+    const config = { platform: "win32" as const, sharedRoom: true, requestId: "rpc-1", host: "http://bridge", token: "grant", botId: "pixel", harness: "http://fixture", commsToken: "scoped" };
+    const ids = new Set<string>();
+    let opens = 0;
+    const fetcher = async (url: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      if (String(url).endsWith("/helper-jobs")) {
+        const { jobId } = JSON.parse(String(init?.body));
+        if (ids.has(jobId)) return Response.json({ helpers: [{ id: jobId, state: "unreachable" }] });
+        ids.add(jobId);
+        return Response.json({ run: "a".repeat(36) });
+      }
+      if (String(url).endsWith("/open")) {
+        opens++;
+        throw new Error("reply lost");
+      }
+      return Response.json({});
+    };
+    const input = { label: "first", command: "claude 'Review card'", host: "Home" };
+    expect((await callTool("terminal_spawn", fetcher, config, input)).isError).toBe(true);
+    const retry = await callTool("terminal_spawn", fetcher, config, input);
+    expect(retry.content[0].text).toContain("unreachable");
+    expect(opens).toBe(1);
+  });
+
+  it("passes a terminal_spawn host through to the open route", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response(JSON.stringify({ sessionId: "p1", generation: 1 }), { status: 200 }));
+    const config = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" };
+    const spawn = TOOLS.find((tool) => tool.name === "terminal_spawn");
+    expect(spawn?.inputSchema.properties).toHaveProperty("host");
+    const result = await callTool("terminal_spawn", fetchImpl, config, { label: "far", host: "work", cwd: "D:/wink-remote/wt/far", command: "claude" });
+    expect(result.isError).toBeUndefined();
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({ label: "far", host: "work", cwd: "D:/wink-remote/wt/far", command: "claude" });
+    const bad = await callTool("terminal_spawn", fetchImpl, config, { label: "far", host: 7 });
+    expect(bad.isError).toBe(true);
+    expect(bad.content[0].text).toContain("host");
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("posts one launch note to the harness after a spawn", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response(JSON.stringify({ sessionId: "p1", generation: 1 }), { status: 200 }));
+    const config = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1", harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const result = await callTool("terminal_spawn", fetchImpl, config, { label: "worker" });
+    expect(result.isError).toBeUndefined();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchImpl.mock.calls[1];
+    expect(url).toBe("http://127.0.0.1:2/api/internal/launch-note");
+    expect(init?.method).toBe("POST");
+    expect(init?.headers).toMatchObject({ authorization: "Bearer comms" });
+    expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1", sessionId: "p1" });
+  });
+
+  it("posts no launch note when the spawn fails, and a failed note never fails the spawn", async () => {
+    const config = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1", harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const refused = vi.fn(async () => new Response(JSON.stringify({ error: "Not enough free memory for another terminal (0.1 GB free, 0.6 GB needed)." }), { status: 400 }));
+    expect((await callTool("terminal_spawn", refused, config, { label: "worker" })).isError).toBe(true);
+    expect(refused).toHaveBeenCalledTimes(1);
+    const harnessDown = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes("/api/internal/")) throw new Error("ECONNREFUSED");
+      return new Response(JSON.stringify({ sessionId: "p1", generation: 1 }), { status: 200 });
+    });
+    const result = await callTool("terminal_spawn", harnessDown, config, { label: "worker" });
+    expect(result.isError).toBeUndefined();
+    expect(harnessDown).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns a successful spawn without waiting on a stalled launch note", async () => {
+    let release!: (value: Response) => void;
+    const stalled = new Promise<Response>((resolve) => { release = resolve; });
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => String(url).includes("/launch-note")
+      ? stalled : new Response(JSON.stringify({ sessionId: "p1", generation: 1 }), { status: 200 }));
+    const config = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1", harness: "http://127.0.0.1:2", commsToken: "comms" };
+    let settled = false;
+    const result = callTool("terminal_spawn", fetchImpl, config, { label: "worker" }).then((value) => { settled = true; return value; });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const settledBeforeNote = settled;
+    release(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    expect((await result).isError).toBeUndefined();
+    expect(settledBeforeNote).toBe(true);
+  });
+
+  it("rejects terminal_spawn without a label before fetching", async () => {
+    const fetchImpl = vi.fn();
+    const result = await callTool("terminal_spawn", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { command: "ls" });
+    expect(result.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("returns a spawn hold as a plain result and opens no pane", async () => {
+    const hold = "Held: this session has not read the worker playbook. Call terminal_playbook, follow it (card, worktree or safety copy, label), then send the spawn again.";
+    const fetchImpl = vi.fn(async (url: string | URL | Request, _init?: RequestInit) =>
+      new Response(JSON.stringify(String(url).includes("/spawn-usage") ? { hold } : { sessionId: "p1", generation: 1 }), { status: 200 }));
+    const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const args = { label: "CAREER | gpt-6-astra | high", cwd: "D:/wt/career", command: "codex --model gpt-6-astra 'Do it.'" };
+    expect(await callTool("terminal_spawn", fetchImpl, config, args)).toEqual({ content: [{ type: "text", text: hold }] });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("http://127.0.0.1:2/api/internal/spawn-usage");
+    expect(init?.headers).toMatchObject({ authorization: "Bearer comms" });
+    expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1", ...args });
+  });
+
+  it("adds the usage line to an opened pane, and opens without one when the harness has no answer", async () => {
+    const line = "Codex usage left: 5h 62% (resets 13:40), weekly 87%.";
+    const opened = 'Opened pane "worker": sessionId p1 (generation 1). Use terminal_read and terminal_send with this sessionId.';
+    const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const answered = vi.fn(async (url: string | URL | Request, _init?: RequestInit) =>
+      new Response(JSON.stringify(String(url).includes("/spawn-usage") ? { line } : { sessionId: "p1", generation: 1 }), { status: 200 }));
+    expect((await callTool("terminal_spawn", answered, config, { label: "worker", command: "codex" })).content[0].text).toBe(`${opened}\n${line}`);
+    expect(answered.mock.calls.map(([url]) => String(url))).toEqual([
+      "http://127.0.0.1:2/api/internal/spawn-usage",
+      "http://127.0.0.1:1/v1/bots/bot-1/terminal/open",
+      "http://127.0.0.1:2/api/internal/launch-note",
+    ]);
+    const harnessDown = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes("/api/internal/")) throw new Error("ECONNREFUSED");
+      return new Response(JSON.stringify({ sessionId: "p1", generation: 1 }), { status: 200 });
+    });
+    const result = await callTool("terminal_spawn", harnessDown, config, { label: "worker", command: "codex" });
+    expect(result).toEqual({ content: [{ type: "text", text: opened }] });
+  });
+
+  it("keeps the launch recipes out of the spawn description and points at the playbook", () => {
+    expect(TOOLS[2].description).toContain("To run a worker, call terminal_playbook first");
+    expect(TOOLS[2].description).toContain("Max 128 live panes per bot");
+    expect(TOOLS[2].description).not.toContain("--dangerously-skip-permissions");
+    expect(TOOLS[2].description).not.toContain(workerModelsText());
+    expect(TOOLS.map((tool) => tool.description).join("\n")).not.toContain("muse-ember-1.0");
+    expect(TOOLS[2].description.split("\n")[0].length).toBeLessThan(500);
+  });
+
+  it("holds a launch line sent into a bare pane until the playbook is read, and leaves shell text alone", async () => {
+    const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
+      if (path.endsWith("/spawn-usage")) {
+        const { fromBotId, command } = JSON.parse(String(init?.body));
+        return Response.json({ hold: await gate.hold(fromBotId, command) });
+      }
+      return Response.json({ sessionId: "p1", generation: 1, screenText: "PS> " });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const typed = async (text: string) => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const result = callTool("terminal_send", fetchImpl, config, { text, sessionId: "p1", generation: 1 });
+        await vi.runAllTimersAsync();
+        return (await result).content[0].text;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    const sentLines = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/terminal/send")).map(([, init]) => JSON.parse(String(init?.body)).text).filter((text) => text !== "\r");
+    const checked = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/spawn-usage")).length;
+
+    expect(await callTool("terminal_spawn", fetchImpl, config, { label: "EVAL-V4 | OPUS | MAX" })).toMatchObject({ content: [{ text: expect.stringContaining("Opened pane") }] });
+    for (const launch of ["claude --model claude-opus-5-5 --effort max 'Read D:/cards/EVAL-V4.md and do it.'\n", "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy -i 'go'\n", "& 'C:\\tools\\codex.exe' 'go'"]) {
+      expect(await typed(launch)).toBe(PLAYBOOK_HOLD);
+    }
+    expect(sentLines()).toEqual([]);
+
+    for (const shell of ["git log --grep claude\n", "echo ok\n", "y\n"]) await typed(shell);
+    expect(checked()).toBe(3);
+    expect(sentLines()).toEqual(["git log --grep claude", "echo ok", "y"]);
+
+    await callTool("terminal_playbook", fetchImpl, config);
+    expect(await typed("claude --model claude-opus-5-5 'Read D:/cards/EVAL-V4.md and do it.'\n")).toContain("Terminal session");
+    expect(sentLines()).toHaveLength(4);
+  });
+
+  it("holds a launch only in a bare pane, and sends shell lines and worker follow-ups that name an engine", async () => {
+    const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
+    const panes = [{ sessionId: "main", generation: 1, label: null, main: true }, { sessionId: "w1", generation: 1, label: "worker" }, { sessionId: "g1", generation: 1, label: "gemini" }, { sessionId: "g2", generation: 1, label: "gemini" }, { sessionId: "p1", generation: 1, label: "bare" }];
+    const screens = new Map([["main", { screenText: "PS D:\\wink> ", cwd: "D:/wink" }], ["w1", { screenText: IDLE, cwd: "D:/wt/w1" }], ["g1", { screenText: AGY_SCREEN, cwd: "D:/wt/g1" }], ["g2", { screenText: AGY_WORKING, cwd: "D:/wt/g2" }], ["p1", { screenText: "PowerShell 7.5\nPS D:\\wt\\p1> ", cwd: "D:/wt/p1" }]]);
+    screens.set("py", { screenText: "Python 3.13.0\n>>> ", cwd: "D:/wt/py" });
+    const usage: unknown[] = [];
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/spawn-usage")) {
+        const body = JSON.parse(String(init?.body));
+        usage.push(body);
+        return Response.json({ hold: await gate.hold(body.fromBotId, body.command, body.cwd) });
+      }
+      const sessionId = init?.method === "POST" ? JSON.parse(String(init.body)).sessionId : new URL(path).searchParams.get("sessionId");
+      return Response.json({ sessionId, generation: 1, panes, ...screens.get(sessionId) });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const typed = async (sessionId: string, text: string) => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const result = callTool("terminal_send", fetchImpl, config, { text, sessionId, generation: 1 });
+        await vi.runAllTimersAsync();
+        return (await result).content[0].text;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+
+    for (const line of ["claude --version\n", 'rg "claude|codex" server/\n', 'git commit -m "fix claude; codex"\n', "claude --model x 'go'\n"]) {
+      expect(await typed("main", line)).toContain("Terminal session: main");
+    }
+    expect(await typed("w1", "claude failed on test 3; fix it\n")).toContain("Terminal session: w1");
+    expect(AGY_SCREEN.trimEnd().split("\n").at(-1)).toBe("▰▰▰▰▰ 100%");
+    expect(await typed("g1", "claude failed on test 3; fix it\n")).toContain("Terminal session: g1");
+    expect(await typed("g2", "claude failed on test 3; fix it\n")).toContain("Terminal session: g2");
+    expect(await typed("py", "claude = 1\n")).toContain("Terminal session: py");
+    expect(await typed("p1", "claude --version\n")).toContain("Terminal session: p1");
+    expect(usage).toEqual([]);
+
+    expect(await typed("p1", "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n")).toBe(PLAYBOOK_HOLD);
+    expect(usage).toEqual([expect.objectContaining({ command: "claude --model claude-opus-5-5 --effort max 'Read C:/c/X.md and do it.'\n", cwd: "D:/wt/p1" })]);
+  });
+
+  it("publishes the same card rules the launch gate enforces", async () => {
+    let card = "";
+    const gate = createPlaybookGate("## Cards", () => card, undefined, () => false);
+    const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      const path = String(url);
+      if (path.endsWith("/worker-playbook")) return Response.json({ text: gate.read(CONFIG.botId) });
+      if (path.endsWith("/spawn-usage")) {
+        const { fromBotId, command } = JSON.parse(String(init?.body));
+        return Response.json({ hold: await gate.hold(fromBotId, command) });
+      }
+      return Response.json({ sessionId: "p1", generation: 1 });
+    });
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms" };
+    const result = await callTool("terminal_playbook", fetchImpl, config);
+    const rules = TOOLS[2].description.split("\n").slice(1).join("\n");
+    expect(result.content[0].text?.endsWith(rules)).toBe(true);
+
+    const launch = async (purpose: string, sections = "", title = "TASK | FRESH", instruction = "Read <path>.md and do it.") => {
+      card = `# ${title}\n## Purpose\n${purpose}\n${sections}`;
+      const command = `codex "${instruction.replace("<path>.md", "C:/cards/TASK.md")}"`;
+      return (await callTool("terminal_spawn", fetchImpl, config, { label: "worker", command })).content[0].text;
+    };
+    expect(await launch("Fix the header.", "", "TASK | FRESH", "CARD: Fix the header.")).toContain("Opened pane");
+    expect(await launch("Fix the header.")).toContain("Fill ## Already built");
+
+    const quoted = (line: string) => [...line.matchAll(/`([^`]+)`/g)].map((match) => match[1]);
+    const lines = rules.split("\n");
+    const [scope, fixes, reviews] = lines.map(quoted);
+    const [instruction, built] = scope;
+    const words = fixes.slice(0, -3);
+    const undo = fixes.slice(-3);
+    const openings = reviews.slice(0, 4);
+    const exemptions = reviews.slice(4);
+    expect(scope).toEqual(["Read <path>.md and do it.", "none found (searched: <terms>)"]);
+    expect(words).toEqual(["fix", "fixed", "fixes", "fixing", "bug", "bugs", "broke", "broken", "regression", "regressed"]);
+    expect(openings).toEqual(["read-only", "read only", "review-only", "review only"]);
+    expect(exemptions).toEqual(["audit", "gate", "review", "vote", "triage", "take", "check", "critique", "consult", "opinion", "talk"]);
+
+    const priorHeading = lines[0].match(/\bfill (## .+?) with /i)?.[1];
+    const undoHeading = lines[1].match(/\bfill (## .+?) with /i)?.[1];
+    const prior = `${priorHeading}\n${built}`;
+    expect(await launch("Read-only review of the fix.", "", "TASK", instruction)).toContain("Fill ## Already built");
+    for (const opening of openings) {
+      expect(await launch("Review the bug.", prior, `TASK | ${opening}`)).toContain("Opened pane");
+      for (const noun of exemptions) {
+        for (const suffix of ["", "s"]) {
+          const purpose = `${opening} ${noun}${suffix} of the fix.`;
+          expect(await launch(purpose, prior), purpose).toContain("Opened pane");
+        }
+      }
+    }
+    for (const word of words) {
+      expect(await launch(`Check what ${word} means.`, prior), word).toContain("Fill ## Undo first");
+    }
+    expect(await launch("Prevent regressions.", prior)).toContain("Opened pane");
+    expect(await launch("Read-only. Review the fix.", prior, "Read-only | TASK")).toContain("Fill ## Undo first");
+    for (const form of undo) {
+      const evidence = form.replace("<sha or PR>", "PR #123").replace("<terms>", "header").replace("<user's words>", "Build the header").replace("<date>", "12-08");
+      expect(await launch("Fix the header.", `${prior}\n${undoHeading}\n${evidence}`), form).toContain("Opened pane");
+    }
+  });
+
+  it("fetches the on-demand playbook from the harness as this bot", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ text: "## Cards" }), { status: 200 }));
+    const config = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const result = await callTool("terminal_playbook", fetchImpl, config, {});
+    expect(result.content[0].text?.startsWith(`## Cards\n\n## Launch commands\n\n${WORKER_LAUNCH_TEXT}\n\n`)).toBe(true);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("http://127.0.0.1:2/api/internal/worker-playbook");
+    expect(init?.headers).toMatchObject({ authorization: "Bearer comms" });
+    expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1" });
+    const down = vi.fn(async () => new Response("{}", { status: 503 }));
+    expect((await callTool("terminal_playbook", down, config, {})).isError).toBe(true);
+  });
+
+  it("maps terminal_close to a POST on the bot's close route", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ closed: true }), { status: 200 }));
+    const result = await callTool("terminal_close", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { sessionId: "p1" });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toBe("Closed pane p1");
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe("http://127.0.0.1:1/v1/bots/bot-1/terminal/close");
+    expect(init?.method).toBe("POST");
+    expect(JSON.parse(String(init?.body))).toEqual({ sessionId: "p1" });
+  });
+
+  it("rejects terminal_close without a sessionId before fetching", async () => {
+    const fetchImpl = vi.fn();
+    const result = await callTool("terminal_close", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, {});
+    expect(result.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("passes keep through terminal_close for scratch hand-offs", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ closed: true }), { status: 200 }));
+    await callTool("terminal_close", fetchImpl, CONFIG, { sessionId: "p1", keep: true });
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({ sessionId: "p1", keep: true });
+  });
+
+  it("rejects a non-boolean keep before closing", async () => {
+    const fetchImpl = vi.fn();
+    const result = await callTool("terminal_close", fetchImpl, CONFIG, { sessionId: "p1", keep: "true" });
+    expect(result.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("reports success, not an error, when the pane was already closed", async () => {
+    const fetchImpl = async () => new Response(JSON.stringify({ closed: true, alreadyClosed: true }), { status: 200 });
+    const result = await callTool("terminal_close", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { sessionId: "p1" });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toBe("Pane p1 was already closed");
+  });
+
+  it("reads one pane by session id and lists every pane with its label", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({
+      sessionId: "p1",
+      generation: 1,
+      label: "worker",
+      screenText: "ok",
+      panes: [
+        { sessionId: "m1", generation: 3, label: null, main: true, exited: false },
+        { sessionId: "p1", generation: 1, label: "worker", main: false, exited: false },
+      ],
+    }), { status: 200 }));
+    const result = await callTool("terminal_read", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { sessionId: "p1" });
+    expect(fetchImpl.mock.calls[0][0]).toBe("http://127.0.0.1:1/v1/bots/bot-1/terminal?sessionId=p1&observe=1");
+    expect(result.content[0].text).toContain("Label: worker");
+    expect(result.content[0].text).toContain("- main: sessionId m1 (generation 3), main");
+    expect(result.content[0].text).toContain("- worker: sessionId p1 (generation 1)");
+  });
+
+  it("passes waitFor and timeoutMs as query params and reports a hit", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
+      new Response(JSON.stringify({ sessionId: "p1", generation: 1, screenText: "ready>", waited: "hit" }), { status: 200 }));
+    const result = await callTool("terminal_read", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { sessionId: "p1", waitFor: "ready>", timeoutMs: 20_000 });
+    expect(fetchImpl.mock.calls[0][0]).toBe("http://127.0.0.1:1/v1/bots/bot-1/terminal?sessionId=p1&waitFor=ready%3E&timeoutMs=20000&observe=1");
+    expect(result.content[0].text).toContain("Waited for text: found");
+  });
+
+  it("reports a timeout with the current screen when waitFor never matches", async () => {
+    const fetchImpl = async () => new Response(JSON.stringify({ sessionId: "p1", generation: 1, screenText: "still booting", waited: "timeout" }), { status: 200 });
+    const result = await callTool("terminal_read", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { sessionId: "p1", waitFor: "ready>" });
+    expect(result.content[0].text).toContain("Waited for text: timed out");
+    expect(result.content[0].text).toContain("still booting");
+  });
+
+  it("gives a waitFor read a margin above timeoutMs, still bounded, and leaves other calls alone", async () => {
+    const fetchImpl = async () => new Response(JSON.stringify({ screenText: "" }), { status: 200 });
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
+    const config = { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" };
+
+    await callTool("terminal_read", fetchImpl, config, { waitFor: "x", timeoutMs: 30_000 });
+    expect(timeoutSpy.mock.calls.at(-1)?.[0]).toBe(35_000); // requested timeout plus 5s margin
+
+    await callTool("terminal_read", fetchImpl, config, { waitFor: "x", timeoutMs: 999_999_999 });
+    expect(timeoutSpy.mock.calls.at(-1)?.[0]).toBe(65_000); // clamped to the 60s max plus margin
+
+    await callTool("terminal_read", fetchImpl, config, { waitFor: "x" });
+    expect(timeoutSpy.mock.calls.at(-1)?.[0]).toBe(20_000); // default 15s wait plus margin
+
+    await callTool("terminal_read", fetchImpl, config, {});
+    expect(timeoutSpy.mock.calls.at(-1)?.[0]).toBe(10_000); // a plain read keeps its own deadline
+
+    await callTool("terminal_close", fetchImpl, config, { sessionId: "p1" });
+    expect(timeoutSpy.mock.calls.at(-1)?.[0]).toBe(10_000); // other routes are unaffected
+
+    await callTool("terminal_spawn", fetchImpl, config, { label: "worker" });
+    expect(timeoutSpy.mock.calls.at(-1)?.[0]).toBe(30_000); // spawn outlasts the host's ready wait
+
+    timeoutSpy.mockRestore();
+  });
+
+  it("does not send waitFor or timeoutMs when waitFor is omitted", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ screenText: "ok" }), { status: 200 }));
+    await callTool("terminal_read", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, {});
+    expect(fetchImpl.mock.calls[0][0]).toBe("http://127.0.0.1:1/v1/bots/bot-1/terminal?observe=1");
+  });
+
+  it("marks explicit terminal_read as observed while background snapshots stay unmarked", async () => {
+    const fetchImpl = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ screenText: "ok" })));
+    await callTool("terminal_read", fetchImpl, CONFIG, { sessionId: "worker" });
+    expect(new URL(String(fetchImpl.mock.calls[0][0])).searchParams.get("observe")).toBe("1");
+    await readTerminalSnapshot(fetchImpl, CONFIG, "worker");
+    expect(new URL(String(fetchImpl.mock.calls[1][0])).searchParams.has("observe")).toBe(false);
+  });
+
+  it("maps terminal_send args to a POST on the bot's send route", async () => {
+    const fetchImpl = scripted({ sessionId: "s1", generation: 2, screenText: "PS> echo ok", seq: 3 });
+    const result = await send(fetchImpl, { text: "echo ok\r", sessionId: "s1", generation: 2 });
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toContain("echo ok");
+    const [url, init] = fetchImpl.mock.calls.find(([, call]) => call?.method === "POST")!;
+    expect(url).toBe("http://127.0.0.1:1/v1/bots/bot-1/terminal/send");
+    expect(JSON.parse(String(init?.body))).toEqual({ sessionId: "s1", generation: 2, text: "echo ok" });
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer grant");
+  });
+
+  it("returns the last 30 screen lines from terminal_send and the full snapshot from terminal_read", async () => {
+    const rows = Array.from({ length: 50 }, (_, index) => `row ${index + 1}`);
+    const snapshot = { sessionId: "s1", generation: 2, screenText: `${rows.join("\n")}\n\n\n`, recentText: "old scrollback", panes: [{ sessionId: "s1", generation: 2, label: "worker" }] };
+    const sent = (await send(scripted(snapshot), { text: "x", sessionId: "s1", generation: 2 })).content[0].text;
+    expect(sent).toContain("Terminal session: s1 (generation 2)\n");
+    expect(sent).toContain("State: shell open (worker status unconfirmed)\n");
+    expect(sent.endsWith(`\n\nCurrent screen (last 30 lines):\n${rows.slice(-30).join("\n")}\n\nPanes:\n- worker: sessionId s1 (generation 2)`)).toBe(true);
+    const short = { ...snapshot, screenText: "PS> echo ok\n\n" };
+    expect((await send(scripted(short), { text: "x", sessionId: "s1", generation: 2 })).content[0].text).toContain("\n\nCurrent screen:\nPS> echo ok\n\nPanes:");
+    const read = (await callTool("terminal_read", scripted(snapshot), CONFIG)).content[0].text;
+    expect(read).toBe(terminalSnapshotText(snapshot));
+    expect(read).toContain(`Current screen:\n${snapshot.screenText}\n\nRecent scrollback:\nold scrollback`);
+  });
+
+  it("posts a resumed launch note for a submitted line, not a key or the main terminal", async () => {
+    const harness = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const snap = (sessionId: string, main: boolean) => ({
+      sessionId,
+      generation: 2,
+      screenText: "ok",
+      panes: [
+        { sessionId: "main-1", generation: 1, label: null, main: true },
+        { sessionId: "p1", generation: 2, label: "worker", main: sessionId === "p1" ? main : false },
+      ],
+    });
+    const sendTo = async (fetchImpl: FetchMock, args: Parameters<typeof callTool>[3]) => {
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        const result = callTool("terminal_send", fetchImpl, harness, args);
+        await vi.runAllTimersAsync();
+        return await result;
+      } finally {
+        vi.useRealTimers();
+      }
+    };
+    const notes = (fetchImpl: FetchMock) => fetchImpl.mock.calls.filter(([url]) => String(url).includes("/launch-note"));
+
+    const worker = scripted(snap("p1", false));
+    expect((await sendTo(worker, { text: "echo ok\n", sessionId: "p1", generation: 2 })).isError).toBeUndefined();
+    await vi.waitFor(() => expect(notes(worker)).toHaveLength(1));
+    const [, init] = notes(worker)[0]!;
+    expect(JSON.parse(String(init?.body))).toEqual({ fromBotId: "bot-1", sessionId: "p1", resumed: true, submittedAgo: expect.any(Number) });
+
+    const typed = scripted(snap("p1", false));
+    expect((await sendTo(typed, { text: "echo ok", sessionId: "p1", generation: 2 })).isError).toBeUndefined();
+    expect(notes(typed)).toHaveLength(0);
+
+    const keyed = scripted(snap("p1", false));
+    expect((await sendTo(keyed, { key: "enter", sessionId: "p1", generation: 2 })).isError).toBeUndefined();
+    expect(notes(keyed)).toHaveLength(0);
+
+    const main = scripted(snap("main-1", true));
+    expect((await sendTo(main, { text: "echo ok\n", sessionId: "main-1", generation: 2 })).isError).toBeUndefined();
+    expect(notes(main)).toHaveLength(0);
+  });
+
+  it("posts the resumed note right after the final write, before the settle reads", async () => {
+    const harness = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const snap = { sessionId: "p1", generation: 2, screenText: "ok", panes: [{ sessionId: "p1", generation: 2, label: "worker", main: false }] };
+    const fetchImpl = scripted(snap);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const result = callTool("terminal_send", fetchImpl, harness, { text: "echo ok\n", sessionId: "p1", generation: 2 });
+      await vi.runAllTimersAsync();
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
+    const urls = fetchImpl.mock.calls.map(([url, init]) => (String(url).includes("/launch-note") ? "note" : (init?.method ?? "GET")));
+    expect(urls[urls.lastIndexOf("POST") + 1]).toBe("note");
+    expect(urls.filter((entry) => entry === "note")).toHaveLength(1);
+  });
+
+  it("posts no resumed note when the write is refused", async () => {
+    const harness = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
+    const snap = { sessionId: "p1", generation: 3, screenText: "ok", panes: [{ sessionId: "p1", generation: 3, label: "worker", main: false }] };
+    const fetchImpl: FetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
+      init?.method === "POST" ? new Response(JSON.stringify({ error: "stale generation" }), { status: 409 }) : new Response(JSON.stringify(snap), { status: 200 }));
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const result = callTool("terminal_send", fetchImpl, harness, { text: "echo ok\n", sessionId: "p1", generation: 2 });
+      await vi.runAllTimersAsync();
+      expect((await result).isError).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(fetchImpl.mock.calls.filter(([url]) => String(url).includes("/launch-note"))).toHaveLength(0);
+  });
+
+  it.each([
+    ["LF submits", "echo ok\n", ["echo ok", "\r"]],
+    ["CRLF does not double-submit", "echo ok\r\n", ["echo ok", "\r"]],
+    ["plain text stays unchanged", "echo ok", ["echo ok"]],
+  ])("normalizes terminal_send text: %s", async (_label, text, expected) => {
+    const fetchImpl = scripted({ screenText: "echo ok" });
+    await send(fetchImpl, { text, sessionId: "s1", generation: 2 });
+    expect(posted(fetchImpl)).toEqual(expected);
+  });
+
+  it("submits with a separate Enter once the typed text shows, as a bracketed paste", async () => {
+    const fetchImpl = scripted({ sessionId: "s1" }, { screenText: "❯", modes: [2004] }, { screenText: "❯" }, { screenText: "❯ Reply with\n  pong" });
+    await send(fetchImpl, { text: "Reply with pong\n", sessionId: "s1", generation: 2 });
+    expect(posted(fetchImpl)).toEqual(["\x1b[200~Reply with pong\x1b[201~", "\r"]);
+    expect(methods(fetchImpl).slice(0, 6)).toEqual(["GET", "GET", "POST", "GET", "GET", "POST"]);
+  });
+
+  it("submits long text once Claude folds it into [Pasted text]", async () => {
+    const text = Array.from({ length: 60 }, (_, line) => `step ${line}`).join("\n");
+    const fetchImpl = scripted({ sessionId: "s1" }, { screenText: "❯", modes: [2004] }, { screenText: "❯ [Pasted text #1 +59 lines]" });
+    await send(fetchImpl, { text: `${text}\n`, sessionId: "s1", generation: 2 });
+    expect(posted(fetchImpl).at(-1)).toBe("\r");
+    expect(methods(fetchImpl).slice(0, 5)).toEqual(["GET", "GET", "POST", "GET", "POST"]);
+  });
+
+  it("still presses Enter when the typed text never shows, after a bounded wait", async () => {
+    const fetchImpl = scripted({ screenText: "❯" });
+    await send(fetchImpl, { text: "hidden\n", sessionId: "s1", generation: 2 });
+    const calls = methods(fetchImpl);
+    expect(posted(fetchImpl)).toEqual(["hidden", "\r"]);
+    expect(calls.indexOf("POST", 3) - calls.indexOf("POST") - 1).toBe(15);
+  });
+
+  it("keeps concurrent sends to one pane, by full id or prefix, from interleaving", async () => {
+    const id = "0123456789abcdef";
+    const writes: string[] = [];
+    let line = "";
+    const fetchImpl: FetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        const text: string = JSON.parse(String(init.body)).text;
+        writes.push(text);
+        line = text === "\r" ? "" : line + text;
+      }
+      return new Response(JSON.stringify({ sessionId: id, generation: 2, screenText: `PS> ${line}` }), { status: 200 });
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const one = callTool("terminal_send", fetchImpl, CONFIG, { text: "echo one\n", sessionId: id, generation: 2 });
+      const two = callTool("terminal_send", fetchImpl, CONFIG, { text: "echo two\n", sessionId: id.slice(0, 8), generation: 2 });
+      await vi.runAllTimersAsync();
+      expect((await one).isError).toBeUndefined();
+      expect((await two).isError).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(writes).toEqual(["echo one", "\r", "echo two", "\r"]);
+  });
+
+  it("returns the snapshot after the screen settles, not the mid-render one", async () => {
+    const fetchImpl = scripted({ sessionId: "s1" }, { screenText: "frame 1" }, { screenText: "frame 2" }, { screenText: "done" });
+    const result = await send(fetchImpl, { key: "enter", sessionId: "s1", generation: 2 });
+    expect(result.content[0].text).toContain("done");
+    expect(result.content[0].text).not.toContain("mid-render");
+    expect(methods(fetchImpl)).toEqual(["GET", "POST", "GET", "GET", "GET", "GET"]);
+  });
+
+  it("stops settling after a bounded number of reads when the screen keeps changing", async () => {
+    let frame = 0;
+    const fetchImpl: FetchMock = vi.fn(async (_url: string | URL | Request, init?: RequestInit) =>
+      new Response(JSON.stringify({ screenText: init?.method === "POST" ? "mid-render" : `frame ${frame++}` }), { status: 200 }));
+    const result = await send(fetchImpl, { key: "down", sessionId: "s1", generation: 2 });
+    expect(methods(fetchImpl).filter((method) => method === "GET")).toHaveLength(14);
+    expect(result.content[0].text).toContain("frame 13");
+  });
+
+  it("refuses esc while the Claude pane is busy, without sending it", async () => {
+    const fetchImpl = scripted({ screenText: BUSY });
+    const result = await send(fetchImpl, { key: "esc", sessionId: "s1", generation: 2 });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("esc would interrupt the running Claude turn");
+    expect(posted(fetchImpl)).toEqual([]);
+  });
+
+  it.each([
+    ["up", "\x1b[A", "continue\n"],
+    ["down", "\x1b[B", "2"],
+    ["enter", "\r", "\n"],
+    ["esc", "\x1b", "cancel"],
+  ])("refuses text in a Codex selection menu and accepts key %s", async (key, bytes, text) => {
+    const fetchImpl = scripted({ screenText: "›" }, { screenText: `${CODEX_MENU}\n  \n` });
+    const result = await send(fetchImpl, { text, sessionId: "s1", generation: 2 });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("key (up, down, enter, esc)");
+    expect(posted(fetchImpl)).toEqual([]);
+    const keyed = scripted({ screenText: CODEX_MENU });
+    expect((await send(keyed, { key, sessionId: "s1", generation: 2 })).isError).toBeUndefined();
+    expect(posted(keyed)).toEqual([bytes]);
+    const prompt = scripted({ screenText: "1. First task\n2. Second task\n›" });
+    expect((await send(prompt, { text: "continue", sessionId: "s1", generation: 2 })).isError).toBeUndefined();
+    expect(posted(prompt)).toEqual(["continue"]);
+  });
+
+  it.each(["$ ", "› "])("accepts text after a printed menu footer followed by a %s prompt", async (prompt) => {
+    const fetchImpl = scripted({ screenText: `enter select · esc back\n${prompt}` });
+    expect((await send(fetchImpl, { text: "continue", sessionId: "s1", generation: 2 })).isError).toBeUndefined();
+    expect(posted(fetchImpl)).toEqual(["continue"]);
+  });
+
+  it("sends esc when the Claude pane is idle", async () => {
+    const fetchImpl = scripted({ screenText: IDLE });
+    const result = await send(fetchImpl, { key: "esc", sessionId: "s1", generation: 2 });
+    expect(result.isError).toBeUndefined();
+    expect(posted(fetchImpl)).toEqual(["\x1b"]);
+  });
+
+  it("prints the capture time the send route returns", async () => {
+    const capturedAt = Date.parse("2026-09-21T01:02:03.000Z");
+    const fetchImpl = async () => new Response(JSON.stringify({ botId: "bot-1", sessionId: "s1", generation: 2, capturedAt, exited: false, screenText: "ok" }), { status: 200 });
+    const result = await send(fetchImpl, { text: "x", sessionId: "s1", generation: 2 });
+    expect(result.content[0].text).toContain("Captured at: 2026-09-21T01:02:03.000Z");
+    expect(result.content[0].text).toContain("State: shell open (worker status unconfirmed)");
+  });
+
+  it("surfaces bridge send errors as tool errors", async () => {
+    const fetchImpl = async () => new Response(JSON.stringify({ error: "Terminal session is stale; take a fresh snapshot" }), { status: 409 });
+    const result = await callTool("terminal_send", fetchImpl, CONFIG, { text: "x", sessionId: "s1", generation: 1 });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("stale");
+  });
+
+  it.each([
+    ["up", "\x1b[A"],
+    ["down", "\x1b[B"],
+    ["enter", "\r"],
+    ["esc", "\x1b"],
+  ])("sends the %s key as its bytes", async (key, expected) => {
+    const fetchImpl = scripted({ screenText: "ok" });
+    const result = await send(fetchImpl, { key, sessionId: "s1", generation: 2 });
+    expect(result.isError).toBeUndefined();
+    expect(posted(fetchImpl)).toEqual([expected]);
+  });
+
+  it("adds each pane's Claude state to the pane list, and nothing for an unknown one", () => {
+    const text = terminalSnapshotText({
+      sessionId: "s1",
+      generation: 1,
+      panes: [
+        { sessionId: "s1", generation: 1, label: null, main: true, screenText: "PS C:\\work>" },
+        { sessionId: "s2", generation: 1, label: "A | M | H", screenText: BUSY },
+        { sessionId: "s3", generation: 2, label: "B | M | H", screenText: IDLE },
+      ],
+    });
+    const list = text.split("Panes:\n")[1].split("\n");
+    expect(list[0]).not.toContain("Claude:");
+    expect(list[1]).toMatch(/A \| M \| H: sessionId s2 \(generation 1\), Claude: busy$/);
+    expect(list[2]).toMatch(/B \| M \| H: sessionId s3 \(generation 2\), Claude: idle$/);
+  });
+
+  it("adds each pane's context to the pane list, and nothing when its screen shows none", () => {
+    const text = terminalSnapshotText({
+      sessionId: "s1",
+      generation: 1,
+      panes: [
+        { sessionId: "s1", generation: 1, label: null, main: true },
+        { sessionId: "s2", generation: 1, label: "A | M | H", context: { tokens: 213_000, left: 17 } },
+        { sessionId: "s3", generation: 2, label: "B | M | H", context: { left: 45 } },
+        { sessionId: "s4", generation: 1, label: "C | M | H", exited: true },
+      ],
+    });
+    const list = text.split("Panes:\n")[1].split("\n");
+    expect(list[0]).toBe("- main: sessionId s1 (generation 1), main");
+    expect(list[1]).toBe("- A | M | H: sessionId s2 (generation 1) · context 213k");
+    expect(list[2]).toBe("- B | M | H: sessionId s3 (generation 2) · context 45% left");
+    expect(list[3]).toBe("- C | M | H: sessionId s4 (generation 1), exited");
+  });
+
+  const IDLE_GT = [
+    "✻ Worked for 54m 33s · done 12:11 AM",
+    "────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────",
+    "  ◆ Opus 5.5 │ recycle-budget/fix/recycle-budget",
+    "  ▰▰▰▱▱ 59% │ ↑409.3k ↓444 │ 5h: ▱▱▱▱▱ 0% (1h47m) │ 7d: ▰▰▰▰▱ 82% (1d3h) │ 1h54m",
+    "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents",
+  ].join("\n");
+
+  const muse = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/muse/terminal-screens.json", import.meta.url), "utf8"));
+  const claudeIdle = JSON.parse(readFileSync(new URL("../../test/fixtures/recorded/claude/idle-background-shell.json", import.meta.url), "utf8"));
+
+  it.each(["busy", "idle"])("does not label a recorded Muse %s screen as Claude", async (state) => {
+    const screenText = muse.reply[state].join("\n");
+    expect(claudeState(screenText)).toBeUndefined();
+    const snapshot = { sessionId: "s1", generation: 2, screenText, panes: [{ sessionId: "s1", generation: 2, label: "Muse", screenText }] };
+    const result = await callTool("terminal_read", scripted(snapshot), CONFIG);
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).not.toContain("Claude:");
+    const fetchImpl = scripted(snapshot);
+    const sent = await send(fetchImpl, { key: "esc", sessionId: "s1", generation: 2 });
+    expect(sent.isError).toBeUndefined();
+    expect(sent.content[0].text).not.toContain("Claude:");
+    expect(posted(fetchImpl)).toEqual(["\x1b"]);
+  });
+
+  it("keeps the recorded Claude background-shell screen idle", async () => {
+    const screenText = claudeIdle.reply.screen.join("\n");
+    expect(claudeState(screenText)).toBe("idle");
+    expect(terminalSnapshotText({ screenText })).toContain("Claude: idle");
+    const fetchImpl = scripted({ screenText });
+    expect((await send(fetchImpl, { key: "esc", sessionId: "s1", generation: 2 })).isError).toBeUndefined();
+    expect(posted(fetchImpl)).toEqual(["\x1b"]);
+  });
+
+  it.each(["busy", "idle"])("rules out the recorded Muse %s screen after its banner scrolls off", (state) => {
+    const screenText = muse.reply[state].slice(7).join("\n");
+    expect(claudeState(screenText)).toBeUndefined();
+    expect(terminalSnapshotText({ screenText })).not.toContain("Claude:");
+  });
+
+  it.each([
+    ["manual", "busy"],
+    ["manual", "idle"],
+    ["plan", "busy"],
+    ["plan", "idle"],
+  ])("keeps a footerless %s-mode Claude pane %s", async (mode, state) => {
+    const screenText = [
+      state === "busy" ? "✽ Undulating… (3s · ↓ 75 tokens)" : "✻ Sautéed for 5s",
+      `──⏸─${mode}─mode─on──────────`,
+      "❯",
+      "────────────────────",
+    ].join("\n");
+    expect(claudeState(screenText)).toBe(state);
+    expect(terminalSnapshotText({ screenText })).toContain(`Claude: ${state}`);
+    const fetchImpl = scripted({ screenText });
+    const result = await send(fetchImpl, { key: "esc", sessionId: "s1", generation: 2 });
+    if (state === "busy") {
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("esc would interrupt the running Claude turn");
+      expect(posted(fetchImpl)).toEqual([]);
+    } else {
+      expect(result.isError).toBeUndefined();
+      expect(posted(fetchImpl)).toEqual(["\x1b"]);
+    }
+  });
+
+  it.each([
+    ["a running turn", BUSY, "busy"],
+    ["the first spinner frame", "❯ go\n* Fermenting…\n────────────\n❯", "busy"],
+    ["a finished turn at its prompt", IDLE, "idle"],
+    ["a recorded idle pane with a background shell", IDLE_BACKGROUND, "idle"],
+    ["a shell", "PS C:\\work> echo done…", undefined],
+    ["an idle 2.1.293 pane at its > prompt", IDLE_GT, "idle"],
+    ["a busy 2.1.293 pane above its > prompt", `* Considering… (10m 9s · ↓ 32.8k tokens · thinking with max effort)\n${IDLE_GT}`, "busy"],
+    ["PowerShell with a continuation prompt", "PS C:\\> Get-ChildItem |\n>> Select-Object Name\n>> \nPS C:\\>", undefined],
+    ["Codex at its prompt", "────────────\n› Ask Codex to do anything\n\n  ? for shortcuts", undefined],
+  ])("reads the Claude state from %s", (_label, screenText, state) => {
+    expect(claudeState(screenText)).toBe(state);
+    const text = terminalSnapshotText({ sessionId: "s1", generation: 1, screenText });
+    if (state) expect(text).toContain(`Claude: ${state}`);
+    else expect(text).not.toContain("Claude:");
+  });
+
+  it.each([
+    ["an unknown key", { key: "ctrl+c" }],
+    ["both text and key", { key: "up", text: "x" }],
+    ["neither text nor key", {}],
+  ])("rejects terminal_send with %s before fetching", async (_label, input) => {
+    const fetchImpl = vi.fn();
+    const result = await callTool("terminal_send", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { ...input, sessionId: "s1", generation: 2 });
+    expect(result.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("rejects terminal_send without a session pair before fetching", async () => {
+    const fetchImpl = vi.fn();
+    const result = await callTool("terminal_send", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" }, { text: "x" });
+    expect(result.isError).toBe(true);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("formats session identity, screen, and truncation metadata", () => {
+    expect(terminalSnapshotText({
+      sessionId: "session-1",
+      generation: 2,
+      cwd: "C:\\work",
+      seq: 9,
+      capturedAt: Date.parse("2026-09-18T05:52:00.000Z"),
+      exited: false,
+      screenText: "ready >",
+      recentText: "previous",
+      truncated: true,
+    })).toContain("generation 2");
+    expect(terminalSnapshotText({ state: "no-terminal" })).toContain("no active Wink terminal");
+  });
+
+  it("returns a read error when the bridge is unavailable", async () => {
+    const fetchImpl = async () => new Response(JSON.stringify({ error: "stale terminal" }), { status: 409 });
+    const result = await callTool("terminal_read", fetchImpl, { host: "http://127.0.0.1:1", token: "grant", botId: "bot-1" });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("stale terminal");
+  });
+
+  it("does not fetch when terminal sharing is disabled", async () => {
+    const fetchImpl = vi.fn();
+    const result = await callTool("terminal_read", fetchImpl);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("not enabled");
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("sends the already bot-scoped bearer without exposing a master token", async () => {
+    const grant = terminalReadGrant("bridge-secret", "bot-1");
+    let authorization = "";
+    const snapshot = await readTerminalSnapshot(
+      async (_url, init) => {
+        authorization = String(new Headers(init?.headers).get("authorization"));
+        return new Response(JSON.stringify({ state: "no-terminal" }), { status: 200 });
+      },
+      { host: "http://127.0.0.1:1", token: grant, botId: "bot-1" },
+    );
+    expect(snapshot).toMatchObject({ state: "no-terminal" });
+    expect(authorization).toBe(`Bearer ${grant}`);
+  });
+});
+
+const PROXY = join(dirname(fileURLToPath(import.meta.url)), "terminal-proxy.ts");
+
+/** A short-lived proxy with exactly this OMB_* identity: its tools/list and a terminal_read call. */
+function probeWithIdentity(identity: Record<string, string>): Promise<{ list: any; call: any }> {
+  const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OMB_")));
+  const proxy = spawn(process.execPath, [PROXY], { windowsHide: true, env: { ...inherited, ...identity }, stdio: ["pipe", "pipe", "inherit"] });
+  return new Promise((resolve, reject) => {
+    const replies = new Map<number, any>();
+    const timer = setTimeout(() => {
+      proxy.kill();
+      reject(new Error("proxy probe timed out"));
+    }, 10_000);
+    let buf = "";
+    proxy.stdout.on("data", (chunk) => {
+      buf += chunk;
+      let nl;
+      while ((nl = buf.indexOf("\n")) !== -1) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        const msg = JSON.parse(line);
+        replies.set(msg.id, msg);
+      }
+      if (!replies.has(1) || !replies.has(2)) return;
+      clearTimeout(timer);
+      proxy.kill();
+      resolve({ list: replies.get(1), call: replies.get(2) });
+    });
+    proxy.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+    proxy.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "terminal_read", arguments: {} } })}\n`);
+  });
+}
+
+describe("terminal proxy identity gate", () => {
+  it("shows account suffixes only for ids in the session names map", async () => {
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ panes: [
+        { sessionId: "unknown", generation: 1, label: "Grok", account: { id: "grok", generation: 0 } },
+        { sessionId: "known", generation: 2, label: "Builder", account: { id: "claude.fixture", generation: 3 } },
+      ] }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("Missing fixture port");
+      const { call } = await probeWithIdentity({ OMB_TERMINAL_URL: `http://127.0.0.1:${address.port}`, OMB_TERMINAL_TOKEN: "grant",
+        OMB_BOT_ID: "bot-1", OMB_ACCOUNT_NAMES: JSON.stringify({ "claude.fixture": "Claude 2" }) });
+      const text = call.result.content[0].text;
+      expect(text.split("\n").find((line: string) => line.startsWith("- Grok:"))).toBe("- Grok: sessionId unknown (generation 1)");
+      expect(text).toContain("- Builder: sessionId known (generation 2) · on Claude 2");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it.each([
+    ["no identity", {}],
+    ["an agents-only identity", { OMB_BOT_ID: "bot-1", OMB_HARNESS_URL: "http://127.0.0.1:9", OMB_COMMS_TOKEN: "comms" }],
+  ])("lists no tools and refuses calls with %s", async (_label, identity) => {
+    const { list, call } = await probeWithIdentity(identity);
+    expect(list.result.tools).toEqual([]);
+    expect(call.error.code).toBe(-32602);
+  });
+
+  it("lists every tool once the terminal url, grant and bot id are all set", async () => {
+    const { list } = await probeWithIdentity({ OMB_TERMINAL_URL: "http://127.0.0.1:9", OMB_TERMINAL_TOKEN: "grant", OMB_BOT_ID: "bot-1" });
+    expect(list.result.tools.map((tool: { name: string }) => tool.name)).toEqual(TOOLS.map((tool) => tool.name));
+  });
+});

@@ -1,0 +1,114 @@
+.kgm-svg,
+.kgm-wrap {
+  --kg-accent: var(--color-accent);
+  --kg-ink: color-mix(in srgb, var(--kg-accent) 76%, white);
+  --kg-core: var(--kg-accent);
+  --kg-glow-soft: color-mix(in srgb, var(--kg-accent) 44%, transparent);
+  --kg-glow-tight: color-mix(in srgb, var(--kg-accent) 30%, transparent);
+  --kg-paused: color-mix(in srgb, var(--kg-ink) 74%, var(--color-ink-secondary));
+}
+
+.kgm-svg[data-light],
+.kgm-wrap[data-light] {
+  --kg-ink: oklch(from var(--kg-accent) min(l, 0.44) c h);
+  --kg-core: oklch(from var(--kg-accent) min(l, 0.5) c h);
+  --kg-glow-soft: color-mix(in srgb, var(--kg-accent) 28%, transparent);
+  --kg-glow-tight: color-mix(in srgb, var(--kg-accent) 18%, transparent);
+  --kg-paused: color-mix(in srgb, var(--kg-ink) 72%, var(--color-ink-secondary));
+}
+
+.kgm-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.kgm-svg[data-kgm-state="on"] {
+  color: var(--kg-ink);
+  filter:
+    drop-shadow(0 0 4px var(--kg-glow-soft))
+    drop-shadow(0 0 1.25px var(--kg-glow-tight));
+}
+
+.kgm-svg[data-kgm-state="on"][data-kgm-surface="sidebar"] {
+  filter: drop-shadow(0 0 2.5px var(--kg-glow-soft));
+}
+
+.kgm-svg[data-kgm-state="on"][data-light] {
+  filter: drop-shadow(0 0 3px var(--kg-glow-soft));
+}
+
+.kgm-svg[data-kgm-state="on"][data-light][data-kgm-surface="sidebar"] {
+  filter: drop-shadow(0 0 1.5px var(--kg-glow-tight));
+}
+
+.kgm-svg[data-kgm-state="paused"] {
+  color: var(--kg-paused);
+  filter: none;
+}
+
+.kgm-svg[data-kgm-state="off"] {
+  color: var(--color-ink-secondary);
+  opacity: 0.62;
+  filter: none;
+}
+
+.kgm-surge-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+
+.kgm-surge-ring {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 42px;
+  height: 42px;
+  margin: -21px 0 0 -21px;
+  border-radius: 999px;
+  opacity: 0;
+  will-change: transform, opacity;
+  background: radial-gradient(
+    closest-side,
+    transparent 68%,
+    color-mix(in srgb, var(--kg-accent) 78%, white) 86%,
+    var(--kg-accent) 94%,
+    transparent 100%
+  );
+}
+
+.kgm-surge-sparks {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 0;
+  height: 0;
+}
+
+.kgm-surge-spark {
+  position: absolute;
+  left: -1.75px;
+  top: -1.75px;
+  width: 3.5px;
+  height: 3.5px;
+  border-radius: 999px;
+  opacity: 0;
+  background: var(--kg-accent);
+  box-shadow: 0 0 7px var(--kg-accent);
+  will-change: transform, opacity;
+}
+
+.kgm-surge-spark[data-bright] {
+  background: color-mix(in srgb, var(--kg-accent) 38%, white);
+  box-shadow: 0 0 9px var(--kg-accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kgm-surge-layer {
+    display: none !important;
+  }
+}

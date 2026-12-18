@@ -1,0 +1,244 @@
+html[data-point],
+html[data-point] body,
+html[data-point] #root {
+  background: transparent !important;
+}
+
+[data-point] #root {
+  display: flex;
+  padding: 12px 20px 24px;
+  align-items: start;
+  justify-content: start;
+}
+
+[data-point][data-above] #root {
+  align-items: end;
+}
+
+[data-point][data-right] #root {
+  justify-content: end;
+}
+
+[data-point] main {
+  --point-away: translateY(-4px) scale(.94);
+  transform-origin: var(--point-x) 0;
+  animation: point-in var(--motion-moderate) var(--ease-standard);
+  display: flex;
+  flex-direction: column;
+  width: min(320px, 100%);
+  max-height: 100%;
+  overflow: clip;
+  border-radius: 26px;
+  background: color-mix(in srgb, var(--color-panel) 70%, var(--color-control));
+  color: var(--color-ink);
+  box-shadow: 0 1px 3px #0002, 0 7px 19px #0002, inset 0 0 0 1px color-mix(in srgb, var(--color-hairline) 65%, transparent);
+}
+
+[data-point][data-above] main {
+  --point-away: translateY(4px) scale(.94);
+  transform-origin: var(--point-x) 100%;
+}
+
+/* The opening waits on its first frame, already drawn. */
+[data-point]:not([data-placed]) main {
+  opacity: .001;
+  animation-play-state: paused;
+}
+
+/* The opening stays listed, so a box closed halfway leaves from where it is. */
+[data-point] main[data-closing] {
+  animation: point-in var(--motion-moderate) var(--ease-standard), point-out var(--motion-fast) var(--ease-exit) forwards;
+}
+
+@keyframes point-in {
+  /* At 0 the page counts as empty and the browser holds its first frame for half a second. */
+  from { transform: var(--point-away); opacity: .001; }
+}
+
+@keyframes point-out {
+  to { transform: var(--point-away); opacity: 0; }
+}
+
+[data-point] main[data-expanded] {
+  width: 100%;
+  height: min(384px, 100%);
+  /* While it grows, the message box keeps the pill's place. */
+  justify-content: flex-end;
+  padding: 10px;
+  gap: 8px;
+  border-radius: calc(var(--radius-xl) + 12px);
+  background: var(--color-panel);
+}
+
+[data-point] header {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 34px;
+  align-items: center;
+  gap: 12px;
+  margin: -10px -10px 0;
+  padding: 10px 14px 0;
+  flex: none;
+  -webkit-app-region: drag;
+}
+
+.point-name,
+[data-point] header button,
+.point-entry button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: var(--color-control);
+  border-radius: 100px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-hairline) 52%, transparent);
+}
+
+.point-name {
+  max-width: 100%;
+  justify-self: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 550;
+  padding: 6px 13px 6px 8px;
+}
+
+[data-point] header button,
+.point-entry button {
+  width: 32px;
+  height: 32px;
+  transition: background-color var(--motion-fast), color var(--motion-fast);
+}
+
+[data-point] header button {
+  -webkit-app-region: no-drag;
+}
+
+[data-point] header button:last-child {
+  justify-self: end;
+}
+
+@media (hover: hover) {
+  [data-point] button:enabled:hover {
+    filter: brightness(1.08);
+  }
+}
+
+[data-point] button:enabled:active {
+  transform: scale(.94);
+}
+
+.point-history {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 4px 6px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-scrollbar) transparent;
+  overflow-anchor: none;
+}
+
+.point-history [data-orbit-message-body] {
+  min-width: var(--point-line, 0);
+}
+
+.point-icon {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  flex: none;
+}
+
+.point-entry {
+  display: grid;
+  grid-template-areas: "face text send";
+  grid-template-columns: 28px minmax(0, 1fr) 32px;
+  gap: 12px;
+  align-items: center;
+  padding: 9px 12px;
+  flex: none;
+  transition: background-color var(--motion-large) var(--ease-standard), box-shadow var(--motion-large) var(--ease-standard);
+}
+
+[data-expanded] .point-entry {
+  background: var(--color-control);
+  border-radius: 26px;
+  box-shadow: inset 0 0 0 1px var(--color-hairline);
+}
+
+.point-entry[data-tall] {
+  grid-template-areas: "text text text" "face . send";
+  padding-top: 13px;
+}
+
+.point-face {
+  grid-area: face;
+  display: flex;
+}
+
+.point-entry textarea {
+  grid-area: text;
+  min-width: 0;
+  field-sizing: content;
+  min-height: 23px;
+  max-height: min(138px, 30vh);
+  overflow-x: hidden;
+  overflow-y: auto;
+  resize: none;
+  background: transparent;
+  line-height: 23px;
+  font-size: 15px;
+  caret-color: var(--color-accent);
+  outline: none;
+  word-break: normal;
+}
+
+.point-entry[data-tall] textarea {
+  padding-inline: 4px;
+}
+
+[data-point] main:not([data-expanded]) textarea {
+  font-size: 16.5px;
+}
+
+.point-entry textarea:placeholder-shown {
+  text-overflow: ellipsis;
+}
+
+.point-entry textarea::placeholder {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--color-ink-secondary);
+}
+
+.point-entry button {
+  grid-area: send;
+  background: var(--color-accent);
+  color: var(--color-accent-ink);
+  box-shadow: none;
+}
+
+.point-entry button:disabled {
+  background: color-mix(in srgb, var(--color-ink-secondary) 18%, transparent);
+  color: var(--color-ink-secondary);
+}
+
+.point-handoff,
+[data-point] [role="alert"] {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  white-space: nowrap;
+  font-size: 13px;
+  padding: 4px 12px;
+}
+
+[data-point] [role="alert"] {
+  color: var(--color-danger);
+  padding: 0 12px 10px;
+  white-space: normal;
+}
+
+[data-point][data-shape="boxy"] :is(main, .point-entry, .point-name) {
+  border-radius: 6px;
+}

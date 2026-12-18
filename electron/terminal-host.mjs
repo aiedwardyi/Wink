@@ -1,0 +1,2468 @@
+import { execFile } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { maskMailboxGrants, postPaneNote, terminalPaneEnv } from "./terminal-mailbox.mjs";
+import { spawnTerminalPty } from "./terminal-pty.mjs";
+import { remoteSlot, startingPanes } from "./terminal-remote.mjs";
+import { createTerminalScreen } from "./terminal-screen.mjs";
+import { managedWorkerCommand, unroutedWorkerCommand } from "./terminal-worker.mjs";
+import { createWorkerSession, captureWorkerSession, engineStatusLine } from "./worker-session.mjs";
+import { workerActivity, workerModelEvent } from "./worker-activity.mjs";
+import { workerHookLaunch } from "./worker-hook-peer.mjs";
+import { workerResumeStatus } from "./worker-resume.mjs";
+import { createWorkerMoves, takeOver } from "./worker-move.mjs";
+import { watchCodexPromo } from "./codex-promo.mjs";
+import { nudgeApiBlip } from "./pane-blip.mjs";
+import { mapBase } from "./map-base.mjs";
+import { paneTagged } from "./pane-reap.mjs";
+import { createMapEvents } from "./map-events.mjs";
+import { withClaudePaneEnv } from "../shared/claude-launch-env.mjs";
+import { withKnownWindowsDirs } from "../shared/windows-path.mjs";
+
+const require = createRequire(import.meta.url);
+const OUTPUT_LIMIT = 256 * 1024;
+// History is kept in full blocks; one string per progress line costs more than the text itself.
+const OUTPUT_BLOCK = 2 * 1024;
+const OUTPUT_TAIL_PIECES = 32;
+// Own copies: a slice would keep the whole write alive until its last piece ages out.
+const own = (text) => Buffer.from(text, "utf16le").toString("utf16le");
+export function createOutputHistory() {
+  let blocks = [];
+  let first = 0;
+  let length = 0;
+  let tail = [];
+  let tailLength = 0;
+  const seal = () => {
+    blocks.push(tail.length === 1 ? tail[0] : tail.join(""));
+    tail = [];
+    tailLength = 0;
+  };
+  return {
+    append(data) {
+      if (!data.length) return false;
+      const truncated = length + data.length > OUTPUT_LIMIT;
+      const chunk = data.length > OUTPUT_LIMIT ? data.slice(-OUTPUT_LIMIT) : data;
+      length += chunk.length;
+      let rest = chunk;
+      while (tailLength + rest.length >= OUTPUT_BLOCK) {
+        const take = OUTPUT_BLOCK - tailLength;
+        tail.push(take === rest.length && rest === data ? rest : own(rest.slice(0, take)));
+        seal();
+        rest = rest.slice(take);
+      }
+      if (rest.length) {
+        tail.push(rest === data ? rest : own(rest));
+        tailLength += rest.length;
+        if (tail.length >= OUTPUT_TAIL_PIECES) tail = [tail.join("")];
+      }
+      while (first < blocks.length && length - blocks[first].length >= OUTPUT_LIMIT) {
+        length -= blocks[first].length;
+        blocks[first++] = undefined;
+      }
+      if (first && first * 2 >= blocks.length) {
+        blocks = blocks.slice(first);
+        first = 0;
+      }
+      return truncated;
+    },
+    // Reads are rare (open, watch, bot send); keeping the joined copy would hold history twice.
+    read() {
+      const parts = blocks.slice(first).concat(tail);
+      if (length > OUTPUT_LIMIT) parts[0] = parts[0].slice(length - OUTPUT_LIMIT);
+      return parts.join("");
+    },
+    stored: () => length,
+  };
+}
+
+// A live viewer this far behind is dropped and reattaches from the ring; the PTY never waits on it.
+const VIEWER_BACKLOG_LIMIT = 1024 ** 2;
+const READY_TIMEOUT_MS = 5_000;
+const WINDOWS_READY_TIMEOUT_MS = 15_000;
+const SHUTDOWN_TIMEOUT_MS = 500;
+const QUIT_PANE_MS = 1_000;
+const KEEP_IDLE_MS = 2 * 60_000;
+const TERMINAL_ACTIVITY_COALESCE_MS = 750;
+const TERMINAL_ACTIVITY_ACK_COOLDOWN_MS = 3_000;
+const TERMINAL_STALL_MS = 120_000;
+const TERMINAL_TURN_END_MS = 90_000;
+// A final report can leave the spinner up while the worker signs off.
+const REPORT_WRAP_MS = 60_000;
+// A worker idle on its own background jobs keeps its turn-end note this long at most.
+const JOBS_HOLD_MS = 30 * 60_000;
+// Claude ends a background shell by 2 h and wakes its worker on each monitor line or timeout, so either wait holds STALLED that long plus slack.
+const WAIT_HOLD_MS = 125 * 60_000;
+// Long enough for an agent woken by its finished job to show busy and drop the note.
+const JOBS_QUIET_MS = 30_000;
+const JOBS_FOOTER_LINES = 4;
+const STALL_CHECK_MS = 10_000;
+const CODEX_CAPACITY_WAIT_MS = 60_000;
+const CODEX_CAPACITY_COOLDOWN_MS = 10 * 60_000;
+// Stop hooks and Codex notify land seconds after the screen settles.
+const STALL_NOTE_SLACK_MS = 30_000;
+const STALL_TAIL_LINES = 15;
+// Claude draws one row per background agent under the limit line.
+const LIMIT_TAIL_LINES = 30;
+// A failed STALLED post (server restarting) tries again this often, this many times.
+const STALL_RETRY_MS = 60_000;
+const STALL_TRIES = 5;
+const STALL_REPEAT_MS = 30 * 60_000;
+const STALL_REPEATS = 2;
+// A worker still stuck this long after its last STALLED note, or after a failed report, goes to the team relay owner.
+const SNAG_AFTER_MS = 10 * 60_000;
+const SNAG_TAIL_LINES = 30;
+// A TUI repaints after a resize; that redraw is not the worker moving again.
+const RESIZE_REPAINT_MS = 2_000;
+// Script panes go quiet when they finish; only an agent CLI waits on its teacher.
+const WORKER_CLI_RE = /(?:^|[;&|\r\n])\s*&?\s*["']?(?:[^\s"';&|]*[\\/])?(claude|codex|muse|grok|gemini|agy)(?:\.(?:exe|cmd|ps1))?["']?(?=\s|$)/i;
+const AGENT_BUSY_RE = /(?:esc to interrupt|^[·✢✳✶✻✽*][\s─]+\S[^\n]*…(?:\s+\(|\s*$)|^[ \t]*[\u2800-\u28ff][\s─]+\S[^\n]*(?:…|\.{3})(?:\s+\(|\s*$))/mu;
+// Claude Code's status line counts live jobs in a "·" segment; its "done ... still running" line is history and never clears.
+const AGENT_JOBS_RE = /^(?!.*still running)(?=.*·)(?:.*·)?\s*(?:\d+ [^,·]+, )*\d+ (?:shells?|monitors?|local agents?)(?:, \d+ [^,·]+)*\s*(?:·|$)/u;
+// Background agents stay out of that count: Claude Code lists them under its input box, and only its newest turn line, right above the box, waits on them.
+const AGENTS_RUNNING_RE = /^✻ Waiting for \d+ background agents?\b.*\n+─+$(?=(?:\n(?!─+$).*)*\n─+$(?![\s\S]*^─+$))|^─+$(?![\s\S]*^─+$)[\s\S]*^\s*● main$/mu;
+// Wrapping, borders, spinner glyphs and clocks change on a redraw without the worker moving; a busy agent's ticking timer still counts.
+const STALL_CHURN_RE = /[\u2500-\u257f\u2800-\u28ff✻✢✳✶✽·*●]|\b\d+[hms]\b|\d{1,2}:\d{2}(?::\d{2})?|\b\d+(?:\.\d+)?%(?=\s+context left\b)/gu;
+const stallSignature = (screenText) => AGENT_BUSY_RE.test(screenText) ? screenText : screenText.replace(STALL_CHURN_RE, "").replace(/\s+/g, "");
+const agentJobsRunning = (screenText, waitsOnly = false) => AGENTS_RUNNING_RE.test(screenText) || screenText.split("\n").filter((line) => line.trim()).slice(-JOBS_FOOTER_LINES).some((line) => AGENT_JOBS_RE.test(line) && (!waitsOnly || /\b[1-9]\d* (?:shells?|monitors?)\b/u.test(line)));
+const INPUT_ECHO_LIMIT = 4_096;
+const BOT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+// Exited panes stay readable until this many terminals are open.
+const SESSION_LIMIT = 32;
+const MB = 1024 ** 2;
+const ENGINE_MEMORY_FLOOR = { claude: 600 * MB, codex: 150 * MB, muse: 150 * MB };
+const OTHER_MEMORY_FLOOR = 300 * MB;
+const SHELL_MEMORY_FLOOR = 100 * MB;
+const LABEL_LIMIT = 40;
+const MIN_ID_PREFIX_LEN = 8;
+const CLOSED_PANE_HISTORY_LIMIT = 32;
+const WAIT_POLL_MS = 100;
+const READ_WAIT_DEFAULT_MS = 15_000;
+const READ_WAIT_MAX_MS = 60_000;
+// Pre-started main shells nobody has shown yet: at most this many, each for this long.
+const PRESTART_LIMIT = 3;
+const PRESTART_IDLE_MS = 10 * 60_000;
+// A stray Enter on an empty Claude prompt submits its suggestion as a real turn.
+const BOT_PANE_ENV = { CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false" };
+// conpty.dll asks once at start and holds the shell about 3 s for the answer; a panel only replays it, so the host answers as xterm.js would.
+const CONPTY_DEVICE_QUERY = "\x1b[c";
+const DEVICE_ATTRIBUTES = "\x1b[?1;2c";
+// Same rule as pane-cleanup's nick, so the ledger finds the folder this makes.
+const NICK_RE = /^[A-Z0-9][A-Z0-9-]{0,63}$/;
+// Survivors of a closed pane get this long to exit on their own.
+const LEFTOVER_MS = 3_000;
+// STATUS_DLL_INIT_FAILED: the shell died loading, before it ran anything.
+const DLL_INIT_FAILED = 0xC0000142;
+const RESPAWN_MS = 5_000;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Resolves a bot's own pane by full id or a unique prefix of at least MIN_ID_PREFIX_LEN chars. */
+export function resolveBotSession(live, idOrPrefix) {
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Session ids cross the local proxy boundary.
+  if (typeof idOrPrefix !== "string" || !idOrPrefix) return {};
+  const exact = live.find((candidate) => candidate.id === idOrPrefix);
+  if (exact) return { session: exact };
+  if (idOrPrefix.length < MIN_ID_PREFIX_LEN) return {};
+  const matches = live.filter((candidate) => candidate.id.startsWith(idOrPrefix));
+  if (matches.length === 1) return { session: matches[0] };
+  if (matches.length > 1) return { ambiguous: true };
+  return {};
+}
+
+const stringControl = new Set(["P", "^", "_", "X"]);
+
+function isPrintable(char) {
+  const code = char.charCodeAt(0);
+  return code >= 0x20 && code !== 0x7f;
+}
+
+export function createTerminalOutputParser(onOsc = () => {}) {
+  let state = "normal";
+  let osc = "";
+  return {
+    consume(data) {
+      let text = "";
+      let bell = false;
+      for (const char of data) {
+        if (state === "normal") {
+          if (char === "\x1b") state = "escape";
+          else if (char === "\x9b") state = "csi";
+          else if (char === "\x9d") { state = "osc"; osc = ""; }
+          else if (char === "\x07") bell = true;
+          else if (isPrintable(char) || char === "\r" || char === "\n" || char === "\t") text += char;
+          continue;
+        }
+        if (state === "escape") {
+          if (char === "[") state = "csi";
+          else if (char === "]") { state = "osc"; osc = ""; }
+          else if (stringControl.has(char)) state = "string";
+          else state = "normal";
+          continue;
+        }
+        if (state === "csi") {
+          const code = char.charCodeAt(0);
+          if (code >= 0x40 && code <= 0x7e) state = "normal";
+          continue;
+        }
+        if (state === "osc") {
+          if (char === "\x07") { onOsc(osc); state = "normal"; }
+          else if (char === "\x1b") state = "osc-escape";
+          else if (osc.length < 128) osc += char;
+          continue;
+        }
+        if (state === "osc-escape") {
+          if (char === "\\" || char === "\x07") onOsc(osc);
+          state = char === "\\" ? "normal" : char === "\x07" ? "normal" : "osc";
+          continue;
+        }
+        if (state === "string") {
+          if (char === "\x1b") state = "string-escape";
+          continue;
+        }
+        state = char === "\\" ? "normal" : "string";
+      }
+      return { text, bell };
+    },
+  };
+}
+
+function inputEchoText(data) {
+  const parsed = createTerminalOutputParser().consume(data);
+  return parsed.text.replace(/[\r\n\t]/g, "").slice(0, INPUT_ECHO_LIMIT);
+}
+
+function isSubmitInput(data) {
+  return /[\r\n]/.test(data) || data === "\x1bOM" || data === "\x1b[27;13~" || /^\x1b\[13(?:;\d+)?u$/.test(data);
+}
+
+function normalizeTerminalText(text) {
+  return text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+}
+
+// Real limit screens only: Claude's line sits at the start of its gutter row, Codex's starts the "■" error block. Quoted sentences in diffs, greps and logs carry a prefix.
+const CLAUDE_LIMIT_RE = /^\s*(?:⎿\s+)?You['’]ve hit your [^·\n]*limit\s*·\s*resets (\S.*)$/i;
+const CODEX_LIMIT_RE = /^\s*■\s+You['’]ve hit your usage limit\..{0,400}?try again at (.+?)\.(?: |$)/i;
+// A model cap names the model and no reset: "You've reached your Fable limit. Switch to another model, ..., to continue."
+const CLAUDE_MODEL_LIMIT_RE = /^\s*(?:⎿\s+)?You['’]ve (?:hit|reached) your (?!(?:usage|session|weekly) )([a-z][\w.-]*) limit\..*to continue\.$/i;
+
+const LIMIT_START = { claude: /^\s*(?:⎿\s+)?You['’]ve (?:hit|reached) your /i, codex: /^\s*■\s+You['’]ve hit your usage limit\./i };
+const LIMIT_IDLE_RE = /^(?:What do you want to do\?|[❯›]?\s*\d+\. .+|Approaching rate limits|Switch to .+|Fast and affordable .+|enter select · esc back|› .*|\d+ background terminals? running · \/ps to view.*|\? for shortcuts.*|(?:gpt|GPT)-.+|\d+(?:\.\d+)?% context left.*|⏵.*|[❯›?]|[─━]+|● Usage limit reached · .+|\/usage-credits .+|✻ \S+ for \d.+)$/u;
+const CLAUDE_RESUME_RE = /^● Usage limit reached · continuing automatically at (.+?)(?: · |$)/u;
+
+function usageLimit(screenText, engine, cols = 80) {
+  const lines = screenText.split("\n").map((line) => line.trimEnd());
+  const nonempty = lines.flatMap((line, i) => line ? [i] : []);
+  const tail = [];
+  let wrapped = false;
+  for (const line of lines.slice(nonempty.at(-LIMIT_TAIL_LINES) ?? 0)) {
+    if (wrapped && line && !/^\s*[●•■❯›⎿]/u.test(line)) tail[tail.length - 1] += line;
+    else tail.push(line);
+    wrapped = line.length === cols && !/^[─━]+$/u.test(line);
+  }
+  const start = tail.findLastIndex((line) => LIMIT_START[engine]?.test(line));
+  if (start < 0) return null;
+  const reader = engine === "claude" ? CLAUDE_LIMIT_RE : CODEX_LIMIT_RE;
+  let end = start;
+  let text = tail[start];
+  let reset = reader.exec(text)?.[1];
+  const model = () => engine === "claude" && !reset ? CLAUDE_MODEL_LIMIT_RE.exec(text)?.[1] : undefined;
+  while ((!reset || (reset.includes("(") && !reset.includes(")"))) && !model() && end + 1 < tail.length) {
+    const next = tail[end + 1];
+    if (!next.trim() || LIMIT_IDLE_RE.test(next.trim())) break;
+    text += next;
+    end += 1;
+    reset = reader.exec(text)?.[1];
+  }
+  // Claude's footer under its current input box holds notices and the user's own status line; an older box above it is history.
+  const borders = tail.flatMap((line, i) => /^[─━]+$/u.test(line) && !/^[─━]+$/u.test(tail[i - 1] ?? "") ? [i] : []);
+  const box = engine === "claude" && borders.at(-2) > end ? borders.at(-2) : -1;
+  const after = tail.slice(end + 1, box < 0 ? undefined : box);
+  if (after.some((line) => line.trim() && !LIMIT_IDLE_RE.test(line.trim()))) return null;
+  reset = reset?.trim();
+  const resumes = after.map((line) => CLAUDE_RESUME_RE.exec(line.trim())?.[1]).find(Boolean);
+  return reset || model() ? { engine: engine === "claude" ? "Claude" : "Codex", reset, resumes, model: model() } : null;
+}
+
+// A turn that dies on a usage limit or a menu runs no engine hook, so the screen is the only signal.
+function stallNoteText(screenText, stallMs, cwd, engine, cols, next) {
+  const lines = maskMailboxGrants(screenText).split("\n").map((line) => line.trimEnd()).filter(Boolean).slice(-STALL_TAIL_LINES);
+  const limit = usageLimit(screenText, engine, cols);
+  if (limit?.model) return `LIMIT: ${limit.engine} hit its ${limit.model} limit. Its work so far stays in ${cwd}. Switch it to another model, or move the job to another engine.`;
+  if (limit) return `LIMIT: ${limit.engine} hit its usage limit (resets ${limit.reset}). Its work so far stays in ${cwd}. ${limit.resumes ? `It resumes by itself at ${limit.resumes}.` : 'Send "continue" after the reset, or move the job to another engine.'}${next ? ` Next in the Usage order with room: ${next}.` : ""}`;
+  const tail = lines.join("\n");
+  return `STALLED: no screen change for ${Math.max(1, Math.round(stallMs / 60_000))} min and no report. It may be stuck on a usage limit, a menu or an error. terminal_read its pane, then act or tell the user. Last lines:\n${tail}`;
+}
+
+// What each engine's own footer shows; Claude's appears only near its compact threshold.
+const CONTEXT_RES = {
+  claude: [[/\b(\d{1,3})% until auto-compact\b/, "left"], [/\bContext low \((\d{1,3})% remaining\)/, "left"], [/\b(\d{1,3})% context used\b/, "used"]],
+  codex: [[/\b(\d{1,3})% context left\b/, "left"], [/\bContext (\d{1,3})% left\b/, "left"], [/\bContext (\d{1,3})% used\b/, "used"]],
+};
+const GROK_CONTEXT_RE = /^\s*grok-[\w.-]+ · (\d+(?:\.\d+)?)([KM])? \/ (\d+(?:\.\d+)?)([KM])\s*$/;
+// The Claude worker status line's own last line, scaled to its compact window.
+const CLAUDE_STATUS_RE = /^\s*ctx (\d+)k\/(\d+)k\s*$/;
+const CONTEXT_FOOTER_LINES = 6;
+const CONTEXT_NOTE_TOKENS = 200_000;
+const CONTEXT_EARLY_SHARE = 0.8;
+const CONTEXT_SAVE_LINE = "Context is getting full. Update your progress file now (done, in flight, left), then continue.";
+// Both queue typed text while busy; a menu would take the Enter as a pick.
+const SAVE_LINE_ENGINES = new Set(["claude", "codex"]);
+const PANE_MENU_RE = /^\s*[❯›]\s*\d+\.\s/u;
+const CLAUDE_COMPACTING_RE = /^[·✢✳✶✻✽*][\s─]+Compacting conversation…/mu;
+const CLAUDE_INPUT_BORDER_RE = /^[─━]{3,}$/u;
+const CLAUDE_CHAT_PROMPT_RE = /^[ \t]*[❯>](?:[ \t\u00a0]|$)/u;
+const CLAUDE_CHAT_FOOTER_RE = /^[ \t]*(?:\? for shortcuts(?:[ \t]*$|[ \t]+·)|⏵⏵ (?:bypass permissions|accept edits) on\b|⏸ plan mode on\b)/u;
+const BRACKETED_PASTE_MODE = 2004;
+const SAVE_ENTER_MS = 5_000;
+const CLAUDE_TRUST_SETTLE_MS = 500;
+const tokenCount = (value, unit) => Math.round(Number(value) * (unit === "M" ? 1_000_000 : unit === "K" ? 1_000 : 1));
+
+function codexCapacity({ screenText, cursor }) {
+  const lines = screenText.split("\n");
+  const prompt = lines[cursor.row] ?? "";
+  if (!/^\s*›\s*$/u.test(prompt) || cursor.col !== prompt.indexOf("›") + 2
+    || AGENT_BUSY_RE.test(screenText) || lines.some((line) => PANE_MENU_RE.test(line))
+    || /(?:^|\n)\s*enter select · esc back\s*$/u.test(screenText)) return false;
+  const before = lines.slice(0, cursor.row);
+  const last = before.findLastIndex((line) => line.trim());
+  let first = last;
+  while (first > 0 && before[first - 1].trim()) first -= 1;
+  // A soft wrap can split a word, so compare with all whitespace removed.
+  const output = before.slice(first, last + 1).join("").replace(/\s+/gu, "");
+  return /^(?:■)?Selectedmodelisatcapacity\.Pleasetryadifferentmodel\.$/u.test(output);
+}
+
+function cancelClaudeStartup(session) {
+  clearTimeout(session.claudeTrustTimer);
+  session.claudeStartupFrame = null;
+  session.claudeStartupScreen = null;
+}
+
+// A bare "❯" line can come from a two-line shell prompt or a partial menu frame; require Claude's input box or chat footer.
+function claudeChatPrompt(screenText) {
+  const lines = screenText.split("\n").map((line) => line.trimEnd());
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!CLAUDE_CHAT_PROMPT_RE.test(lines[i])) continue;
+    if (i > 0 && CLAUDE_INPUT_BORDER_RE.test(lines[i - 1].trim())) {
+      let j = i + 1;
+      while (j < lines.length && lines[j].trim() && !CLAUDE_INPUT_BORDER_RE.test(lines[j].trim())) j += 1;
+      if (j < lines.length && CLAUDE_INPUT_BORDER_RE.test(lines[j].trim())) return true;
+    }
+    if (lines.slice(i + 1, i + 8).some((line) => CLAUDE_CHAT_FOOTER_RE.test(line))) return true;
+  }
+  return false;
+}
+
+const CLAUDE_THEME_OPTIONS = [
+  "Auto (match terminal)",
+  "Dark mode",
+  "Light mode",
+  "Dark mode (colorblind-friendly)",
+  "Light mode (colorblind-friendly)",
+  "Dark mode (ANSI colors only)",
+  "Light mode (ANSI colors only)",
+];
+
+function claudeOnboardingScreen(screenText) {
+  const lines = screenText.split("\n").map((line) => line.trim().replace(/\s+/gu, " ")).filter(Boolean);
+  const start = lines.findIndex((line) => line === "Let's get started." || line === "Security notes:");
+  if (start < 0 || !lines.slice(0, start).every((line) => /^Welcome to Claude Code v[\d.]+$/u.test(line) || /^[ .*░▒▓█▄]+$/u.test(line))) return null;
+  const tail = lines.slice(start);
+  if (tail[0] === "Let's get started.") {
+    if (tail.length !== 17
+      || tail[1] !== "Choose the text style that looks best with your terminal"
+      || tail[2] !== "To change this later, run /theme") return null;
+    let selected = 0;
+    for (let i = 0; i < CLAUDE_THEME_OPTIONS.length; i += 1) {
+      const line = tail[3 + i];
+      const option = CLAUDE_THEME_OPTIONS[i];
+      if (line === option) continue;
+      if (/^[❯>] [✔√] (.+)$/u.exec(line)?.[1] === option) selected += 1;
+      else return null;
+    }
+    if (selected !== 1) return null;
+    return /^╌+\n1 function greet\(\) \{\n2 - console\.log\("Hello, World!"\);\n2 \+ console\.log\("Hello, Claude!"\);\n3 \}\n╌+\nSyntax theme: (?:Monokai Extended|GitHub|ansi) \(ctrl\+t to disable\)$/u.test(tail.slice(10).join("\n")) ? "theme" : null;
+  }
+  return /^Security notes:\n1\. Claude can make mistakes\.\nYou're responsible for Claude's actions and should always\nreview them, especially when running code\.\n2\. Due to prompt injection risks, only use it with code you trust\nLearn more: https:\/\/code\.claude\.com\/docs\/en\/security\nPress Enter to continue…?$/u.test(tail.join("\n")) ? "notes" : null;
+}
+
+function folderTrustKeys(screenText, engine) {
+  const lines = screenText.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (engine === "agy") {
+    const footer = lines.findLastIndex((line) => line === "↑/↓ Navigate · enter Confirm");
+    if (footer < 5 || !lines.slice(footer + 1).every(engineStatusLine)) return null;
+    const title = lines.lastIndexOf("Accessing workspace:", footer - 5);
+    const [question, permission, yes, no] = lines.slice(footer - 4, footer);
+    if (title < 0 || question !== "Do you trust the contents of this project?"
+      || permission !== "Antigravity CLI requires permission to read, edit, and execute files here."
+      || yes !== "> Yes, I trust this folder" || no !== "No, exit") return null;
+    return "\r";
+  }
+  if (engine !== "claude") return null;
+  const text = lines.join(" ");
+  if (!lines.includes("Accessing workspace:")
+    || !text.includes("Quick safety check: Is this a project you created or one you trust?")
+    || !text.includes("Claude Code'll be able to read, edit, and execute files here.")) return null;
+  const [no, yes, footer] = lines.slice(-3);
+  if (!/^[Ee]nter to confirm · [Ee]sc to cancel$/u.test(footer ?? "")) return null;
+  // No is the default; Enter alone would exit.
+  if (/^[>❯] No, exit$/u.test(no) && /^Yes, I trust this folder(?: and its repository)?$/u.test(yes)) return "\x1b[B";
+  if (no === "No, exit" && /^[>❯] Yes, I trust this folder(?: and its repository)?$/u.test(yes)) return "\r";
+  return null;
+}
+
+function paneContext(screenText, engine) {
+  const lines = screenText.split("\n").filter((line) => line.trim()).slice(-CONTEXT_FOOTER_LINES).reverse();
+  const status = engine === "claude" ? lines.map((line) => CLAUDE_STATUS_RE.exec(line)).find(Boolean) : null;
+  if (status && Number(status[2]) > 0) {
+    const tokens = Number(status[1]) * 1_000;
+    const windowTokens = Number(status[2]) * 1_000;
+    return { tokens, window: windowTokens, left: Math.max(0, Math.round((1 - tokens / windowTokens) * 100)) };
+  }
+  for (const line of lines) {
+    if (engine === "grok") {
+      const match = GROK_CONTEXT_RE.exec(line);
+      if (!match) continue;
+      const tokens = tokenCount(match[1], match[2]);
+      const windowTokens = tokenCount(match[3], match[4]);
+      if (windowTokens > 0 && tokens <= windowTokens) return { tokens, left: Math.round((1 - tokens / windowTokens) * 100) };
+      continue;
+    }
+    for (const [re, kind] of CONTEXT_RES[engine] ?? []) {
+      const match = re.exec(line);
+      const percent = match ? Number(match[1]) : NaN;
+      if (percent <= 100) return { left: kind === "left" ? percent : 100 - percent };
+    }
+  }
+  return null;
+}
+
+const contextOver = (context) => context.window ? context.tokens >= context.window * CONTEXT_EARLY_SHARE
+  : context.tokens !== undefined ? context.tokens >= CONTEXT_NOTE_TOKENS : context.left <= 50;
+
+function contextNoteText(label, context) {
+  const nick = label?.split("|")[0].trim() || "this worker";
+  const used = `${100 - context.left}% of its window`;
+  const size = context.window ? `${Math.round(context.tokens / 1000)}k of ${Math.round(context.window / 1000)}k`
+    : context.tokens !== undefined ? `${Math.round(context.tokens / 1000)}k context (${used})` : used;
+  return `CONTEXT: ${nick} is at ${size}. It could not get the save line; terminal_read the pane.`;
+}
+
+const canTakeSaveLine = (screenText, engine) => SAVE_LINE_ENGINES.has(engine) && AGENT_BUSY_RE.test(screenText)
+  && !screenText.split("\n").filter((line) => line.trim()).slice(-STALL_TAIL_LINES).some((line) => PANE_MENU_RE.test(line));
+
+function canSubmitSaveLine(screen, engine) {
+  const { screenText, cursor } = screen;
+  const lines = screenText.split("\n");
+  if (!SAVE_LINE_ENGINES.has(engine) || lines.some((line) => PANE_MENU_RE.test(line))
+    || /Allow .+\?|Do you want to (?:proceed|allow|run)|Would you like to (?:proceed|run)|\(y\/n\)|esc to cancel|enter to (?:confirm|select)/i.test(screenText)) return false;
+  if (cursor.col !== lines[cursor.row]?.length) return false;
+  let start = cursor.row;
+  // Claude Code draws its live prompt with a no-break space, its transcript with a plain one.
+  while (start > 0 && !/^\s*[>❯›]\s/u.test(lines[start])) start -= 1;
+  const input = lines.slice(start, cursor.row + 1).join("").replace(/^\s*[>❯›]\s/u, "");
+  return input.replace(/\s+/g, "") === CONTEXT_SAVE_LINE.replace(/\s+/g, "");
+}
+
+function finishedNoteText(screenText) {
+  const tail = maskMailboxGrants(screenText).split("\n").map((line) => line.trimEnd()).filter(Boolean).slice(-STALL_TAIL_LINES).join("\n");
+  return `FINISHED: command ended without a report. terminal_read its pane, then act or tell the user. Last lines:\n${tail}`;
+}
+
+function exitNoteText(screenText, exitCode) {
+  const tail = maskMailboxGrants(screenText).split("\n").map((line) => line.trimEnd()).filter(Boolean).slice(-STALL_TAIL_LINES).join("\n");
+  const text = `EXITED: pane shell ended with code ${exitCode} (0x${(exitCode >>> 0).toString(16).toUpperCase()}) before a report. terminal_read the pane list, then respawn or tell the user.`;
+  return tail ? `${text} Last lines:\n${tail}` : text;
+}
+
+import { helperLine } from "./helper-runner.mjs";
+
+function commandHash(command) {
+  return createHash("sha256").update(command.trim()).digest("base64");
+}
+
+// Wrap the existing reader without loading a module; Write-Error preserves a failed $? for the user's prompt.
+// Get-Module guard: calling the cmdlet would autoload PSReadLine. Separate tries: 2.0 has no PredictionSource.
+export function workerShellArgs(id, noProfile = false) {
+  const script = `if (Get-Module PSReadLine) {
+  try { Set-PSReadLineOption -PredictionSource None } catch {}
+  try { Set-PSReadLineOption -HistorySaveStyle SaveNothing } catch {}
+}
+$global:OrbitPrompt = $function:prompt
+$global:OrbitReadLine = $null
+$global:OrbitHash = $null
+function global:prompt {
+  $ok = $?
+  $last = Get-History -Count 1
+  $last = if ($last) { $last.Id } else { 0 }
+  [Console]::Write("$([char]27)]133;D;${id};$last$([char]7)")
+  if (-not $global:OrbitReadLine -and $function:PSConsoleHostReadLine) {
+    $global:OrbitReadLine = $function:PSConsoleHostReadLine
+    function global:PSConsoleHostReadLine {
+      $line = & $global:OrbitReadLine
+      if (-not $global:OrbitHash) { $global:OrbitHash = [Security.Cryptography.SHA256]::Create() }
+      $hash = [Convert]::ToBase64String($global:OrbitHash.ComputeHash([Text.Encoding]::UTF8.GetBytes(([string]$line).Trim())))
+      [Console]::Write("$([char]27)]133;C;${id};$hash$([char]7)")
+      $line
+    }
+  }
+  if (-not $ok) { Write-Error '' -ErrorAction Ignore }
+  & $global:OrbitPrompt
+}`;
+  return ["-NoLogo", ...(noProfile ? ["-NoProfile"] : []), "-NoExit", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")];
+}
+
+// Bash 4.4+ (for PS0) and zsh mark each prompt and each command start as workerShellArgs does for PowerShell, without its command hash; any other shell stays unmarked.
+const BASH_MARKS = [
+  'if [ -n "$ORBIT_SHELL_LOGIN" ]; then',
+  '  unset ORBIT_SHELL_LOGIN',
+  '  [ -r /etc/profile ] && . /etc/profile',
+  '  for __orbit_rc in ~/.bash_profile ~/.bash_login ~/.profile; do [ -r "$__orbit_rc" ] && { . "$__orbit_rc"; break; }; done',
+  '  unset __orbit_rc',
+  'else',
+  '  [ -r /etc/bash.bashrc ] && . /etc/bash.bashrc',
+  '  [ -r ~/.bashrc ] && . ~/.bashrc',
+  'fi',
+  'if (( BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404 )); then',
+  '  __orbit_mark=0',
+  '  __orbit_prompt() { local __orbit_status=$?; __orbit_mark=$((__orbit_mark + 1)); printf \'\\033]133;D;%s;%s\\007\' "$ORBIT_PANE" "$__orbit_mark"; return $__orbit_status; }',
+  '  PROMPT_COMMAND="__orbit_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"',
+  '  PS0="\\e]133;C;$ORBIT_PANE;\\a$PS0"',
+  'fi',
+].join("\n");
+// Each file sources the user's own from their ZDOTDIR, then hands the next file back to this folder; the last one leaves theirs set.
+const zshFile = (name, extra = []) => [
+  ...(name === ".zshenv" ? ['ORBIT_ZDOTDIR="$ZDOTDIR"'] : []),
+  'ZDOTDIR="${ORBIT_USER_ZDOTDIR:-$HOME}"',
+  `[[ -r "$ZDOTDIR/${name}" ]] && . "$ZDOTDIR/${name}"`,
+  ...(name === ".zlogin" ? [] : ['ORBIT_USER_ZDOTDIR="$ZDOTDIR"', 'ZDOTDIR="$ORBIT_ZDOTDIR"']),
+  ...extra,
+].join("\n");
+const ZSH_MARKS = {
+  ".zshenv": zshFile(".zshenv", ['[[ -o interactive ]] || ZDOTDIR="$ORBIT_USER_ZDOTDIR"']),
+  ".zprofile": zshFile(".zprofile"),
+  ".zshrc": zshFile(".zshrc", [
+    "typeset -gi __orbit_mark=0",
+    "__orbit_precmd() { __orbit_mark+=1; printf '\\033]133;D;%s;%s\\007' \"$ORBIT_PANE\" \"$__orbit_mark\"; }",
+    "__orbit_preexec() { printf '\\033]133;C;%s;\\007' \"$ORBIT_PANE\"; }",
+    "autoload -Uz add-zsh-hook && add-zsh-hook precmd __orbit_precmd && add-zsh-hook preexec __orbit_preexec",
+    '[[ -o login ]] || ZDOTDIR="$ORBIT_USER_ZDOTDIR"',
+  ]),
+  ".zlogin": zshFile(".zlogin"),
+};
+
+/** Args and env that load the user's own startup files and then the prompt marks; null for a shell without them. */
+function unixShellMarks(shell, dir, login, env) {
+  const name = path.basename(shell).replace(/\.exe$/i, "");
+  if (name === "bash") return { args: ["--rcfile", path.join(dir, "orbit.bash")], env: login ? { ORBIT_SHELL_LOGIN: "1" } : {} };
+  if (name === "zsh") return { args: login ? ["-l"] : [], env: { ZDOTDIR: path.join(dir, "zsh"), ORBIT_USER_ZDOTDIR: env.ZDOTDIR || env.HOME || "" } };
+  return null;
+}
+
+function writeShellMarks(root = os.tmpdir()) {
+  const dir = fs.mkdtempSync(path.join(root, "orbit-shell-"));
+  fs.writeFileSync(path.join(dir, "orbit.bash"), BASH_MARKS + "\n", { mode: 0o600 });
+  fs.mkdirSync(path.join(dir, "zsh"), { mode: 0o700 });
+  for (const [name, text] of Object.entries(ZSH_MARKS)) fs.writeFileSync(path.join(dir, "zsh", name), text + "\n", { mode: 0o600 });
+  return dir;
+}
+
+// X10/RXVT (ESC [ M + 3 bytes), SGR (ESC [ < ... M/m), focus (ESC [ I/O).
+// X10 trailing bytes bypass the CSI parser as printable text, so without
+// this they would read as typed input.
+function isMouseReport(data) {
+  return /^(?:\x1b\[M[\s\S]{3}|\x1b\[<[0-9;]*[mM]|\x1b\[[IO])+$/.test(data);
+}
+
+// DA, DSR/CPR, DECRPM, window, kitty, OSC and DCS replies.
+function isTerminalReply(data) {
+  return /^(?:\x1b\[(?:[?>][0-9;]+c|\??[0-9;]+[nR]|\??\d+;\d+\$y|\d+(?:;\d+)*t|\?\d+u)|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+(?![\s\S])/u.test(data);
+}
+
+function consumeInputEcho(text, pending) {
+  if (!pending || !text.replace(/[\r\n\t]/g, "")) return { text, pending };
+  let consumed = 0;
+  let mismatch = false;
+  const rest = [];
+  for (const char of text) {
+    if (consumed < pending.length && /[\r\n\t]/.test(char)) {
+      rest.push(char);
+      continue;
+    }
+    if (consumed < pending.length) {
+      if (char !== pending[consumed]) mismatch = true;
+      else {
+        consumed += 1;
+        continue;
+      }
+    }
+    rest.push(char);
+  }
+  if (mismatch) return { text, pending: "" };
+  if (consumed < pending.length) return { text: "", pending: pending.slice(consumed) };
+  return { text: rest.join(""), pending: "" };
+}
+
+export function terminalReadyTimeoutMs(platform = process.platform) {
+  return platform === "win32" ? WINDOWS_READY_TIMEOUT_MS : READY_TIMEOUT_MS;
+}
+
+export function terminalEnvironment(env) {
+  return Object.fromEntries(Object.entries(env).filter(([key, value]) =>
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Environment values cross the native spawn boundary.
+    typeof value === "string" && !/^(OMB_|OGB_|ORBIT_|COMMS_|ELECTRON_|NODE_OPTIONS$)/i.test(key)
+      && !/(TOKEN|SECRET|PASSWORD|API_KEY|APIKEY|CREDENTIAL)/i.test(key),
+  ));
+}
+
+export function trustedTerminalSender(event, owner, origin) {
+  if (!owner || owner.isDestroyed() || event.sender !== owner || event.senderFrame !== owner.mainFrame) return false;
+  try {
+    return new URL(event.senderFrame.url).origin === origin && new URL(owner.getURL()).origin === origin;
+  } catch {
+    return false;
+  }
+}
+
+// First command token names the pane's engine; $env:... assignments before it (agy line) do not.
+function paneMemoryFloor(command) {
+  if (!command || !command.trim()) return SHELL_MEMORY_FLOOR;
+  const bare = command.replace(/^(?:\s*\$env:[^;]*;)+/i, "").trim();
+  const m = bare.match(/^[&\s]*(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))/);
+  const token = m?.[1] ?? m?.[2] ?? m?.[3] ?? "";
+  const engine = token.split(/[\\/]/).pop().replace(/\.(exe|cmd|ps1)$/i, "").toLowerCase();
+  return ENGINE_MEMORY_FLOOR[engine] ?? OTHER_MEMORY_FLOOR;
+}
+
+function paneNick(label) {
+  const first = label?.split("|")[0].trim();
+  return NICK_RE.test(first ?? "") ? first : null;
+}
+
+const execText = (file, args, options) => new Promise((resolve, reject) => {
+  execFile(file, args, { windowsHide: true, timeout: 15_000, maxBuffer: 16 * 1024 * 1024, ...options }, (error, stdout) => error ? reject(error) : resolve(stdout));
+});
+
+/** Every process as { pid, ppid, created } in epoch ms; POSIX creation times are whole seconds. */
+async function listProcesses(platform = process.platform, env = process.env) {
+  if (platform === "win32") {
+    const script = "Get-CimInstance Win32_Process | ForEach-Object { if ($_.CreationDate) { '{0} {1} {2}' -f $_.ProcessId, $_.ParentProcessId, ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } }";
+    const shell = path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    const text = await execText(shell, ["-NoProfile", "-NonInteractive", "-Command", script]);
+    return text.split(/\r?\n/).map((line) => line.trim().split(" ").map(Number)).filter((row) => row.length === 3 && row.every(Number.isFinite)).map(([pid, ppid, created]) => ({ pid, ppid, created }));
+  }
+  const text = await execText("ps", ["-A", "-o", "pid=,ppid=,lstart="], { env: { ...env, LC_ALL: "C" } });
+  return text.split("\n").map((line) => line.trim().match(/^(\d+)\s+(\d+)\s+(.+)$/)).filter(Boolean)
+    .map((match) => ({ pid: Number(match[1]), ppid: Number(match[2]), created: Date.parse(match[3]) })).filter((row) => Number.isFinite(row.created));
+}
+
+export const paneProcesses = { list: () => listProcesses(), tagged: (panes) => paneTagged(panes), stop: (pid) => process.kill(pid) };
+
+// A pid whose parent is younger than it is a reused pid, not a descendant; so is a child of the root born after the shell died.
+function paneDescendants(table, root, since, until, slack) {
+  const born = new Map([[root, -Infinity]]);
+  for (let added = true; added;) {
+    added = false;
+    for (const row of table) {
+      if (born.has(row.pid) || !born.has(row.ppid) || row.created + slack < since || row.created < born.get(row.ppid) || (row.ppid === root && row.created > until)) continue;
+      born.set(row.pid, row.created);
+      added = true;
+    }
+  }
+  born.delete(root);
+  return born;
+}
+
+function paneLabel(value) {
+  if (value === undefined || value === null) return undefined;
+  // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Labels cross the local proxy and IPC boundaries.
+  if (typeof value !== "string") throw new Error("Invalid terminal label");
+  return value.replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, LABEL_LIMIT) || undefined;
+}
+
+export function createTerminalHost({ authorize, resolveCwd, owner: paneOwner = () => null, mailbox = async () => null, loadPty = () => ({ spawn: (shell, args, options) => spawnTerminalPty(require.resolve("node-pty"), shell, args, options) }), env = process.env, platform = process.platform, readyTimeoutMs = terminalReadyTimeoutMs(platform), activityCoalesceMs = TERMINAL_ACTIVITY_COALESCE_MS, attentionCooldownMs = TERMINAL_ACTIVITY_ACK_COOLDOWN_MS, stallMs = TERMINAL_STALL_MS, stallCheckMs = STALL_CHECK_MS, prestartIdleMs = PRESTART_IDLE_MS, notePane = postPaneNote, now = () => Date.now(), freeMemory = () => os.freemem(), setPriority = os.setPriority, paneRuns = null, paneCleanup = null, scratchRoot = null, processes = null, botNames = async () => ({}), snag = () => {}, workerLaunch = null, workerAccountsEnabled = true, sessionBridge = () => null, remote = null, hostPty = null }) {
+  const sessions = new Map();
+  const mapEvents = createMapEvents();
+  const watchedOwners = new WeakSet();
+  const active = new Map();
+  const generations = new Map();
+  const pending = new Map();
+  const remoteOpens = new Set();
+  let loadingPanes = [];
+  const deletedBots = new Set();
+  const closedBotPanes = new Map();
+  const reservedPanes = new Set();
+  // Each local open of an engine until its pane is active, so an update sees it.
+  let openingEngines = [];
+  let disposed = false;
+  let disposal = null;
+  paneCleanup?.start(() => [...sessions.values()].filter((session) => !session.retired));
+  // conpty.node edits one unlocked process-wide pty list on every shell exit, so panes stop one at a time.
+  let stopTail = null;
+  const stopInTurn = (stop) => {
+    const run = stopTail ? stopTail.then(stop) : stop();
+    const tail = run.catch(() => {}).then(() => {
+      if (stopTail === tail) stopTail = null;
+    });
+    stopTail = tail;
+    return run;
+  };
+  // Retired panes whose worker thread may outlive the shell; quit waits for these too.
+  const exiting = new Set();
+  let stallTimer = null;
+  // Panes that exited on their own with notes still to post; reclaiming them keeps the notes, a close drops them.
+  const exitNotes = new Set();
+  const rememberClosedPane = (botId, sessionId) => {
+    const list = closedBotPanes.get(botId) ?? [];
+    list.push(sessionId);
+    if (list.length > CLOSED_PANE_HISTORY_LIMIT) list.shift();
+    closedBotPanes.set(botId, list);
+  };
+  const wasClosedPane = (botId, idOrPrefix) => {
+    const list = closedBotPanes.get(botId);
+    if (!list) return false;
+    return list.some((id) => id === idOrPrefix || (idOrPrefix.length >= MIN_ID_PREFIX_LEN && id.startsWith(idOrPrefix)));
+  };
+  const dimensions = (cols, rows) => {
+    if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || cols > 500 || rows < 1 || rows > 300) {
+      throw new Error("Invalid terminal dimensions");
+    }
+  };
+  const timeout = (promise, duration, message) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), duration);
+    Promise.resolve(promise).then((value) => { clearTimeout(timer); resolve(value); }, (cause) => { clearTimeout(timer); reject(cause); });
+  });
+  const errorValue = (value) => value instanceof Error ? value : new Error(String(value));
+  const current = (key) => {
+    const id = active.get(key);
+    const session = id ? sessions.get(id) : null;
+    if (!session) active.delete(key);
+    return session ?? null;
+  };
+  const snapshot = (session) => {
+    const screen = session.screen.snapshot();
+    const output = session.output.read();
+    const result = {
+      id: session.id,
+      sessionId: session.id,
+      generation: session.generation,
+      cwd: session.cwd,
+      shell: session.shell,
+      // Trimmed history can drop a full-screen app's alt-screen switch.
+      output: session.truncated && screen.alternate ? `\x1b[?1049h${output}` : output,
+      exitCode: session.exitCode,
+      seq: session.seq,
+      ...screen,
+    };
+    if (session.launchProject !== undefined) result.launchProject = session.launchProject;
+    if (session.label) result.label = session.label;
+    return result;
+  };
+  const botSessions = (botId) => [...sessions.values()].filter((candidate) => candidate.botId === botId && !candidate.retired && active.get(candidate.key) === candidate.id);
+  const paneSummary = (session) => {
+    const summary = { sessionId: session.id, generation: session.generation, label: session.label ?? null, cwd: session.cwd, baseHead: session.baseHead, main: !session.botPane, exited: session.exitCode !== null, changedAt: session.stallScreenAt,
+      ...(session.botPane && session.workerAccount ? { account: session.workerAccount } : {}) };
+    const activity = workerActivity(session);
+    if (activity) summary.workerActivity = activity;
+    if (session.remote) summary.host = session.remote.host;
+    return summary;
+  };
+  const remotePanes = () => [...[...sessions.values()].filter((session) => session.remote && !session.retired && session.exitCode === null).map((session) => session.remote), ...remoteOpens];
+  const liveAccountRuns = ({ botId, engine } = {}) => {
+    const runs = [];
+    for (const session of sessions.values()) {
+      const runEngine = session.workerEngine?.toLowerCase();
+      if (!session.botPane || !session.workerAccount || (runEngine !== "claude" && runEngine !== "codex") || session.workerFinished || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
+      if (botId && session.botId !== botId || engine && runEngine !== engine) continue;
+      const text = session.screen.text();
+      const state = usageLimit(text, runEngine, session.cols) ? "limit" : AGENT_BUSY_RE.test(text) ? "busy" : session.agentSeen ? "idle" : "starting";
+      runs.push({ botId: session.botId, paneId: session.id, label: session.label ?? null, engine: runEngine,
+        accountId: session.workerAccount.id, accountGeneration: session.workerAccount.generation, state });
+    }
+    return runs;
+  };
+  const owned = (event, id) => {
+    authorize(event);
+    const session = sessions.get(id);
+    if (!session || session.owner !== event.sender || session.retired || active.get(session.key) !== id) throw new Error("Unknown terminal");
+    return session;
+  };
+  const emit = (session, channel, value) => {
+    if (channel === "terminal:opened" || channel === "terminal:closed" || channel === "terminal:exit") mapEvents.emit(session.botId);
+    try {
+      authorize({ sender: session.owner, senderFrame: session.owner.mainFrame });
+      session.owner.send(channel, value);
+    } catch {}
+  };
+  const fanOut = (session, frame) => {
+    for (const viewer of session.viewers) {
+      let backlog = Infinity;
+      try { backlog = viewer.send(frame); } catch {}
+      if (backlog <= VIEWER_BACKLOG_LIMIT) continue;
+      session.viewers.delete(viewer);
+      try { viewer.drop(); } catch {}
+    }
+  };
+  const endViewers = (session) => {
+    for (const viewer of session.viewers) viewer.end();
+    session.viewers.clear();
+  };
+  const clearActivityTimer = (session) => {
+    if (!session.activityTimer) return;
+    clearTimeout(session.activityTimer);
+    session.activityTimer = null;
+  };
+  const reportAttention = (session, reason) => {
+    // A pane the bot spawned is the bot's to watch; its WAITING and STALLED notes reach the bot, not the user.
+    if (session.retired || session.attentionReported || session.botPane || session.prestartedAt !== null) return false;
+    session.attentionReported = true;
+    session.activityArmed = false;
+    emit(session, "terminal:attention", { id: session.id, botId: session.botId, reason });
+    return true;
+  };
+  const scheduleActivity = (session) => {
+    if (!session.activityArmed || session.retired || session.attentionReported || now() < session.activityCooldownUntil) return;
+    // Settle-based so a redrawing TUI reports when it goes quiet, not on its first frame.
+    clearActivityTimer(session);
+    session.activityTimer = setTimeout(() => {
+      session.activityTimer = null;
+      if (session.retired || session.attentionReported || !session.activityArmed || now() < session.activityCooldownUntil) return;
+      reportAttention(session, "activity");
+    }, activityCoalesceMs);
+    session.activityTimer.unref?.();
+  };
+  const snagPane = (session, event, detail, extra = {}) => {
+    try {
+      const tail = maskMailboxGrants(session.screen.text()).split("\n").slice(-SNAG_TAIL_LINES).join("\n").slice(-20_000);
+      snag({ event, key: session.id, bot: session.teacher, worker: session.engine ?? "", pane: session.id, label: session.label ?? "", detail: detail.slice(0, 300), tail, ...extra });
+    } catch {}
+  };
+  // An open pane can outlive the server at its original port.
+  const sendNote = async (session, scope, text, identity, permission) => {
+    if (session.refreshMail) session.mail = await Promise.resolve().then(mailbox).catch(() => null) ?? session.mail;
+    session.refreshMail = false;
+    try {
+      await notePane(session.mail, scope, text, undefined, identity, permission);
+    } catch (error) {
+      session.refreshMail = true;
+      throw error;
+    }
+  };
+  // An infinite retryAt holds the next try while this one is in flight.
+  const postNote = (session, note, text, settle) => {
+    // Keep one receipt when the server stores the event but the reply is lost.
+    note.identity ??= { messageId: randomUUID() };
+    note.tries += 1;
+    note.retryAt = Infinity;
+    const scope = { pane: session.id, bot: session.botId, teacher: session.teacher };
+    void sendNote(session, scope, text, note.identity, note.permission).then(() => settle(true), () => {
+      if (note.permission) note.inFlight = false;
+      note.retryAt = now() + STALL_RETRY_MS;
+      if (note.tries < STALL_TRIES) return;
+      settle(false);
+      snagPane(session, "note-lost", `a pane note failed ${STALL_TRIES} times`);
+    });
+  };
+  const typeIntoPane = (session, data) => {
+    void Promise.resolve().then(() => session.pty.write(data)).catch((cause) => fail(session, cause));
+  };
+  const submitSaveLine = (session, note) => {
+    void Promise.resolve().then(() => {
+      const screen = session.screen.snapshot({ maxScrollbackChars: 0 });
+      if (session.retired || session.exitCode !== null || session.contextNote !== note) return;
+      if (!canSubmitSaveLine(screen, session.engine)) {
+        if (note.save !== "sent") note.save = "failed";
+        return;
+      }
+      const busy = AGENT_BUSY_RE.test(screen.screenText);
+      if (note.save === "sent" && (busy || note.idleSent)) return;
+      note.save = "sent";
+      note.idleSent = !busy;
+      return session.pty.write("\r");
+    }).catch((cause) => fail(session, cause));
+  };
+  const postAuto = (session, auto) => postNote(session, auto, auto.text, (delivered) => {
+    if (delivered) session.noteAt = now();
+    if (session.autoNote !== auto) return;
+    session.autoNote = null;
+    session.autoDelivered = delivered;
+    if (delivered && auto.identity?.turnEnded) {
+      session.reportAt = now();
+      session.doneReported = true;
+      if (session.runningCommand) session.runningCommand.reported = true;
+      paneRuns?.reported(session.id, true);
+    }
+  });
+  const sendPermission = (session) => {
+    const next = session.permissions?.outbox[0];
+    if (!next || session.adopting || session.retired || session.workerFinished || session.exitCode !== null || disposed) return;
+    const current = session.permissionNote;
+    if (current && (current.identity.messageId === next.messageId || current.inFlight)) return;
+    if (!session.mail) {
+      if (session.findingMailbox) return;
+      session.findingMailbox = true;
+      void Promise.resolve().then(mailbox).catch(() => null).then(mail => {
+        session.findingMailbox = false;
+        if (mail) {
+          session.mail = mail;
+          sendPermission(session);
+        }
+      });
+      return;
+    }
+    const text = next.waiting
+      ? "PERMISSION: Review the request in the worker. Leave any required approval to the user. Never send keys to approve."
+      : "PERMISSION CLOSED: The worker has moved on.";
+    const note = session.permissionNote = { tries: 0, retryAt: 0, identity: { messageId: next.messageId }, permission: next.waiting ? "open" : "closed" };
+    note.send = () => {
+      note.inFlight = true;
+      postNote(session, note, text, delivered => {
+        if (delivered) {
+          paneRuns.permissionSent(session.id, next.messageId);
+          if (next.waiting) session.noteAt = now();
+        }
+        note.inFlight = false;
+        note.retryAt = Infinity;
+        if (delivered || session.permissions?.outbox[0]?.messageId !== next.messageId) {
+          session.permissionNote = null;
+          sendPermission(session);
+        }
+      });
+    };
+    note.send();
+  };
+  const checkStalls = () => {
+    const at = now();
+    for (const session of new Set([...sessions.values(), ...exitNotes])) {
+      const exited = exitNotes.has(session);
+      if ((session.retired || session.exitCode !== null) && !exited) continue;
+      if (session.permissions?.outbox.length) sendPermission(session);
+      if (session.permissionNote && at >= session.permissionNote.retryAt) session.permissionNote.send();
+      const waiting = !exited && !session.workerFinished && session.permissions?.pending.length;
+      if (!waiting && watchCodexPromo(session, at, postNote)) continue;
+      if (!session.mail) session.finished = [];
+      if (moves.restarts(session)) continue;
+      for (const finished of session.finished) {
+        if (at < finished.retryAt) continue;
+        postNote(session, finished, finishedNoteText(finished.text), () => { session.finished = session.finished.filter((entry) => entry !== finished); });
+      }
+      const exitNote = session.exitNote;
+      if (exitNote && at >= exitNote.retryAt) postNote(session, exitNote, exitNote.text, () => { session.exitNote = null; });
+      const auto = session.autoNote;
+      // Once tried, or once its pane is gone, the busy and job checks no longer apply.
+      if (auto && (auto.tries || exited)) {
+        if (!session.mail) session.autoNote = null;
+        else if (at >= auto.retryAt) postAuto(session, auto);
+      } else if (auto && at - auto.at >= TERMINAL_TURN_END_MS) {
+        const text = session.screen.text();
+        const busy = AGENT_BUSY_RE.test(text);
+        if (!busy && at - auto.at < JOBS_HOLD_MS && agentJobsRunning(text)) auto.jobsAt = at;
+        else if (busy || !auto.jobsAt || at - auto.jobsAt >= JOBS_QUIET_MS || at - auto.at >= JOBS_HOLD_MS) {
+          if (busy || !session.mail) session.autoNote = null;
+          else postAuto(session, auto);
+        }
+      }
+      if (exited) {
+        if (!session.autoNote && !session.finished.length && !session.exitNote) exitNotes.delete(session);
+        continue;
+      }
+      if (!session.worker || session.retired || session.exitCode !== null) continue;
+      if (session.reportSignal && fs.existsSync(session.reportSignal)) {
+        try {
+          const failedAt = Math.min(at, fs.statSync(session.reportSignal).mtimeMs);
+          const detail = fs.readFileSync(session.reportSignal, "utf8");
+          if (session.reportAt < failedAt && (!session.reportLost || failedAt < session.reportLost.at)) session.reportLost = { at: failedAt, detail };
+          fs.unlinkSync(session.reportSignal);
+        } catch {}
+      }
+      if (session.reportLost && at - session.reportLost.at >= SNAG_AFTER_MS) {
+        if (session.reportAt < session.reportLost.at) snagPane(session, "note-lost", session.reportLost.detail);
+        session.reportLost = null;
+      }
+      if (session.engine === "claude" && session.compactSignal && fs.existsSync(session.compactSignal)) {
+        try {
+          fs.unlinkSync(session.compactSignal);
+          session.contextCompactPending = true;
+        } catch {}
+      }
+      // The hook can be lost or remain open. Keep watching for a stall
+      // without ever typing into a pending approval.
+      const text = session.screen.text();
+      const context = waiting ? null : paneContext(text, session.engine);
+      // The compact hook can run before Claude clears its old low-context footer.
+      if (session.contextCompactPending && (!context || !contextOver(context))) {
+        session.contextCompactPending = false;
+        session.contextNote = null;
+      }
+      // A compaction back under the line re-arms the note.
+      if (context && !contextOver(context)) session.contextNote = null;
+      // Claude's spinner counts as busy, but its own compaction needs no save line.
+      else if (!session.contextCompactPending && context && !(session.engine === "claude" && CLAUDE_COMPACTING_RE.test(text))) {
+        const note = session.contextNote ??= { tries: 0, retryAt: 0, save: null, typedAt: 0 };
+        if (!note.save) {
+          // A compaction re-arms the note while the last save line can still sit unsent in the input.
+          const queued = canSubmitSaveLine(session.screen.snapshot({ maxScrollbackChars: 0 }), session.engine);
+          note.save = queued || canTakeSaveLine(text, session.engine) ? "typed" : "failed";
+          if (queued) note.typedAt = at;
+          else if (note.save === "typed") {
+            const paste = session.screen.snapshot({ maxScreenChars: 1, maxScrollbackChars: 0 }).modes?.includes(BRACKETED_PASTE_MODE);
+            note.typedAt = at;
+            session.pendingInputEcho = `${session.pendingInputEcho}${CONTEXT_SAVE_LINE}`.slice(-INPUT_ECHO_LIMIT);
+            typeIntoPane(session, paste ? `\x1b[200~${CONTEXT_SAVE_LINE}\x1b[201~` : CONTEXT_SAVE_LINE);
+          }
+        } else if (note.typedAt && at - note.typedAt >= SAVE_ENTER_MS && !note.idleSent
+          && (note.save === "typed" || !AGENT_BUSY_RE.test(text))) {
+          // Text plus Enter in one write can land in Claude Code as a paste that never submits.
+          submitSaveLine(session, note);
+        }
+        if (note.save === "failed" && session.mail && at >= note.retryAt) {
+          // The pane receipt can arrive even when the HTTP response is lost.
+          if (note.tries && session.noteAt > note.attendedAt) note.retryAt = Infinity;
+          else {
+            note.attendedAt = session.noteAt;
+            postNote(session, note, contextNoteText(session.label, context), () => { note.retryAt = Infinity; });
+          }
+        }
+      }
+      const limit = usageLimit(text, session.engine, session.cols);
+      // A model cap names no reset, so it is told once per task, not once per pane.
+      const limitKey = limit ? JSON.stringify([session.engine, limit.reset?.replace(/\s+/g, "") ?? [limit.model, session.stallArmedAt]]) : null;
+      if (session.stallDirty) {
+        session.stallDirty = false;
+        const signature = limitKey ?? stallSignature(text);
+        if (signature !== session.stallText && !session.idleCompacting) {
+          session.stallText = signature;
+          session.stallReceipt = null;
+          session.stallChangedAt = at;
+          session.stallScreenAt = at;
+          session.stallFired = false;
+          session.stallTries = 0;
+          session.stallPosts = 0;
+          session.stallRepeatAt = Infinity;
+          session.stallNotes = [];
+          session.stallSnagAt = Infinity;
+        }
+      }
+      if (at >= session.stallSnagAt) {
+        session.stallSnagAt = Infinity;
+        const last = session.stallNotes.at(-1);
+        if (session.reportAt < last) {
+          const minutes = (ms) => Math.round(ms / 60_000);
+          snagPane(session, "stalled", `${session.stallNotes.length} STALLED notes, no screen change or report since`, {
+            minutes: minutes(at - session.stallChangedAt), notes: session.stallNotes.map((noteAt) => ["stalled", minutes(at - noteAt)]),
+          });
+        }
+      }
+      if (!waiting && !limit && nudgeApiBlip(session, text, at, AGENT_BUSY_RE.test(text), (data) => typeIntoPane(session, data))) continue;
+      const capacity = !waiting && session.engine === "codex" && codexCapacity(session.screen.snapshot({ maxScrollbackChars: 0 }));
+      const held = !limit && (!session.agentSeen || session.engine === "claude" && agentJobsRunning(text, true));
+      const threshold = capacity ? CODEX_CAPACITY_WAIT_MS : !held ? stallMs : session.agentSeen && !AGENTS_RUNNING_RE.test(text) ? WAIT_HOLD_MS : JOBS_HOLD_MS;
+      if (session.stallFired && (limit || capacity || AGENT_BUSY_RE.test(text) || session.stallPosts > STALL_REPEATS || at <= session.stallRepeatAt)) continue;
+      if (at - session.stallChangedAt < threshold || at < session.stallRetryAt) continue;
+      // Typed input can sit in the PTY before the screen echoes it
+      if (capacity && session.userInputAt < session.stallChangedAt && session.stallChangedAt - session.capacityContinuedAt >= CODEX_CAPACITY_COOLDOWN_MS) {
+        session.capacityContinuedAt = at;
+        session.stallFired = true;
+        typeIntoPane(session, "continue\r");
+        session.stallText = null;
+        continue;
+      }
+      if (limitKey && session.limitsNoted.has(limitKey)) continue;
+      // Its report on this task, or a hook note on this task as the screen settled, already reached the teacher.
+      if (session.reportAt >= session.stallArmedAt) continue;
+      if (session.noteAt >= session.stallArmedAt && session.noteAt >= session.stallChangedAt - STALL_NOTE_SLACK_MS) continue;
+      if (session.stallFired) session.stallTries = 0;
+      session.stallFired = true;
+      session.stallRepeatAt = Infinity;
+      if (!session.mail) continue;
+      if (limitKey) session.limitsNoted.add(limitKey);
+      const scope = { pane: session.id, bot: session.botId, teacher: session.teacher };
+      const stall = session.stallChangedAt;
+      session.stallTries += 1;
+      const elapsed = session.stallPosts ? at - stall : threshold;
+      const sentAt = now();
+      const delivered = () => {
+        if (session.stallChangedAt !== stall) return;
+        session.stallPosts += 1;
+        session.stallRepeatAt = now() + STALL_REPEAT_MS * 2 ** (session.stallPosts - 1);
+        session.stallNotes.push(now());
+        if (session.stallPosts > STALL_REPEATS) session.stallSnagAt = now() + SNAG_AFTER_MS;
+      };
+      // If the permission post lost its reply, share its mailbox receipt.
+      // Retries and later checks of the same stuck screen are one event.
+      const receipt = session.stallReceipt ??= waiting && session.permissionNote?.permission === "open"
+        ? session.permissionNote.identity : { messageId: randomUUID() };
+      void moves.settle(session, limit, limitKey).then(async (next) => {
+        if (next === null) return;
+        await sendNote(session, scope, stallNoteText(text, elapsed, session.cwd, session.engine, session.cols, next), receipt);
+        delivered();
+      }).catch(() => {
+        // The mailbox can store the note and send its receipt even when the response is lost.
+        if (session.stallReceiptAt >= sentAt) return delivered();
+        if (limitKey) session.limitsNoted.delete(limitKey);
+        // A LIMIT receipt raises noteAt, which stops the retry above.
+        if (session.stallChangedAt !== stall) return;
+        if (session.stallTries >= STALL_TRIES) return snagPane(session, "note-lost", `a STALLED note failed ${STALL_TRIES} times`);
+        session.stallFired = false;
+        session.stallRetryAt = now() + STALL_RETRY_MS;
+      });
+    }
+  };
+  const watchNotes = () => {
+    if (stallTimer || disposed) return;
+    stallTimer = setInterval(checkStalls, stallCheckMs);
+    stallTimer.unref?.();
+  };
+  const watchStalls = (session) => {
+    session.worker = true;
+    watchNotes();
+  };
+  const resolveFolder = async (input, event) => {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Optional session-only override from an explicit folder pick.
+    if (typeof input.cwd === "string" && input.cwd.trim()) return { cwd: input.cwd.trim() };
+    const resolved = await resolveCwd(input.botId, event);
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Discriminated folder resolution may ask the UI to choose.
+    if (resolved && typeof resolved === "object" && resolved.needsFolder === true) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Preserve the server's optional folder resolution reason.
+      return { needsFolder: true, reason: typeof resolved.reason === "string" ? resolved.reason : "choose-folder" };
+    }
+    // Server returns { cwd, source }; older stubs may still return a path string.
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Normalize server and test stub shapes.
+    const cwd = typeof resolved === "string" ? resolved : resolved?.cwd;
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Preserve the server's project/workspace distinction as metadata.
+    const source = resolved && typeof resolved === "object" ? resolved.source : undefined;
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The mailbox teacher rides the folder resolution.
+    const teacher = resolved && typeof resolved === "object" && typeof resolved.teacherId === "string" && BOT_ID_RE.test(resolved.teacherId) ? resolved.teacherId : undefined;
+    return { cwd, source, teacher };
+  };
+  const launchProject = (input, folder, cwd) => {
+    if (Object.prototype.hasOwnProperty.call(input, "projectCwd")) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Project selection is renderer metadata, never a spawn path.
+      if (input.projectCwd !== null && typeof input.projectCwd !== "string") throw new Error("Invalid terminal project folder");
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Normalize the optional project metadata before storing it.
+      return typeof input.projectCwd === "string" ? input.projectCwd.trim() || null : null;
+    }
+    return folder.source === "project" ? cwd : undefined;
+  };
+  const retire = async (session, forceKill = false, keepNotes = false) => {
+    if (!keepNotes) exitNotes.delete(session);
+    if (session.retired && session.stopPromise) return session.stopPromise;
+    const wasRetired = session.retired;
+    session.retired = true;
+    clearActivityTimer(session);
+    clearTimeout(session.claudeTrustTimer);
+    if (active.get(session.key) === session.id) active.delete(session.key);
+    if (!wasRetired) emit(session, "terminal:closed", { id: session.id, botId: session.botId });
+    endViewers(session);
+    const exited = session.pty.exited;
+    if (exited) {
+      exiting.add(exited);
+      const drop = () => exiting.delete(exited);
+      Promise.resolve(exited).then(drop, drop);
+    }
+    session.stopPromise = (async () => {
+      const leftovers = stopLeftovers(session);
+      // Quit cannot wait out a Windows process list, which takes seconds.
+      if (leftovers && platform !== "win32") await timeout(leftovers, SHUTDOWN_TIMEOUT_MS, "Process snapshot timed out").catch(() => {});
+      else if (leftovers && !disposed) await leftovers.catch(() => {});
+      if (forceKill || session.exitCode === null) {
+        try {
+          if (!session.workerReady) {
+            // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may expose readiness only when worker-backed.
+            const ptyReady = session.pty.ready;
+            if (ptyReady && typeof ptyReady.then === "function") {
+              try { await timeout(ptyReady, disposed ? QUIT_PANE_MS : readyTimeoutMs, "Terminal worker did not become ready"); } catch {}
+            }
+            session.workerReady = true;
+          }
+          await stopInTurn(async () => {
+            const result = session.pty.kill();
+            // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may acknowledge operations synchronously or asynchronously.
+            if (result && typeof result.then === "function") await timeout(result, disposed ? QUIT_PANE_MS : SHUTDOWN_TIMEOUT_MS, "Terminal shutdown timed out");
+          });
+        } catch {
+          // Quit waits for the worker instead: terminating it under a live ConPTY aborts the process.
+          if (!disposed) {
+            try { session.pty.terminate?.(); } catch {}
+          }
+        }
+      }
+      if (session.compactSignal) { try { fs.unlinkSync(session.compactSignal); } catch {} }
+      if (session.reportSignal) { try { fs.unlinkSync(session.reportSignal); } catch {} }
+      if (sessions.get(session.id) === session) sessions.delete(session.id);
+    })();
+    return session.stopPromise;
+  };
+  // One tag scan at a time serves every pane waiting when it starts: each is a PowerShell that compiles its reader.
+  let recheckNext = null;
+  let recheckTail = Promise.resolve();
+  const recheck = (pane) => {
+    if (!recheckNext) {
+      const next = { panes: new Set() };
+      next.done = recheckTail.then(async () => {
+        if (recheckNext === next) recheckNext = null;
+        const tagged = next.panes.size ? await Promise.resolve().then(() => processes.tagged([...next.panes])).catch(() => []) : [];
+        return { tagged, table: await processes.list() };
+      });
+      recheckTail = next.done.catch(() => {});
+      recheckNext = next;
+    }
+    if (pane) recheckNext.panes.add(pane);
+    return recheckNext.done;
+  };
+  // The list comes before the kill: a process is traced to the pane only through parents still in the table, and the kill takes the CLI.
+  // An orphan whose parent already exited is in no trace; on Windows the pane's env tag finds it on close, so a process meant to outlive its pane calls leavePane.
+  const stopLeftovers = (session) => {
+    const root = session.pty.pid;
+    if (!processes || !session.botPane || !Number.isInteger(root) || session.pty.released?.()) return null;
+    if (session.leftovers) return session.leftovers;
+    const slack = platform === "win32" ? 0 : 999;
+    const until = session.exitedAt ?? now();
+    const tag = platform === "win32" && session.closing && session.typed && processes.tagged ? session.id : null;
+    const snapshot = Promise.resolve().then(() => processes.list());
+    session.swept = snapshot.then(async (first) => {
+      const before = paneDescendants(first, root, session.startedAt, until, slack);
+      if (!before.size && !tag) return;
+      await new Promise((resolve) => setTimeout(resolve, LEFTOVER_MS));
+      const { tagged, table } = await recheck(tag);
+      // A Wink that lost the worker host no longer owns the pane; only the one that took it over may end what it left.
+      if (session.pty.released?.()) return;
+      // A tagged pid stands for the process that held it at close, so a pid reused since is never stopped.
+      const born = new Map(first.map((row) => [row.pid, row.created]));
+      for (const { pane, pid } of tagged) if (pane === session.id && pid !== root && born.has(pid)) before.set(pid, born.get(pid));
+      for (const row of table) {
+        if (before.get(row.pid) !== row.created) continue;
+        try { processes.stop(row.pid); } catch {}
+      }
+    });
+    session.swept.catch(() => {});
+    session.leftovers = snapshot;
+    return snapshot;
+  };
+  const closePane = (session) => {
+    session.closing = true;
+    return retire(session, true);
+  };
+  const retireQuietly = (session, forceKill = false, keepNotes = false) => {
+    void retire(session, forceKill, keepNotes).catch(() => {});
+  };
+  // Finished work still ends at quit; only a hosted pane in the middle of a run carries over to the next start.
+  const carriesOver = (session) => {
+    if (!session.botPane || session.retired || session.exitCode !== null) return false;
+    const text = session.screen.text();
+    const finished = session.reportAt > 0 && session.reportAt >= session.stallArmedAt && !AGENT_BUSY_RE.test(text) && !agentJobsRunning(text)
+      && now() - Math.max(session.stallChangedAt, session.reportAt, session.userInputAt) >= KEEP_IDLE_MS;
+    return session.adopting || (session.shellExecuting && !finished);
+  };
+  // The worker host keeps running the pane: nothing of it is stopped, and its record tells the next start to take it back. False = the pane ends here.
+  const leave = (session) => {
+    if (!carriesOver(session) || session.pty.detach?.() !== true) return false;
+    session.retired = true;
+    clearActivityTimer(session);
+    clearTimeout(session.claudeTrustTimer);
+    if (active.get(session.key) === session.id) active.delete(session.key);
+    endViewers(session);
+    exitNotes.delete(session);
+    sessions.delete(session.id);
+    paneRuns?.kept(session.id);
+    return true;
+  };
+  const watchOwner = (owner) => {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Electron sender mocks may omit lifecycle events.
+    if (typeof owner.once !== "function" || watchedOwners.has(owner)) return;
+    watchedOwners.add(owner);
+    owner.once("destroyed", () => {
+      // Closing the window ends the app on Windows, and this runs before dispose() does.
+      for (const live of [...sessions.values()]) if (live.owner === owner && !leave(live)) retireQuietly(live, true);
+    });
+  };
+  const reclaimExited = () => {
+    for (const [id, session] of sessions) {
+      if (session.exitCode !== null || session.owner.isDestroyed?.()) {
+        paneCleanup?.exited?.(session);
+        active.delete(session.key);
+        sessions.delete(id);
+        retireQuietly(session, true, true);
+      }
+    }
+  };
+  const openTerminals = (names) => {
+    const panes = new Map();
+    let main = 0;
+    for (const id of active.values()) {
+      const session = sessions.get(id);
+      if (!session || session.exitCode !== null) continue;
+      if (session.botPane) panes.set(session.botId, (panes.get(session.botId) ?? 0) + 1);
+      else main += 1;
+    }
+    const open = [...panes].sort((a, b) => b[1] - a[1]).map(([botId, count]) => `${names[botId] || botId} ${count}`);
+    if (main) open.push(`main ${main}`);
+    return open.length ? ` Open: ${open.join(", ")}.` : "";
+  };
+  const reportExit = (session, exitCode) => {
+    if (session.retired) return;
+    if (session.botPane && !session.respawned && exitCode >>> 0 === DLL_INIT_FAILED && now() - session.startedAt < RESPAWN_MS && !session.screen.text().trim()) {
+      void respawn(session, exitCode);
+      return;
+    }
+    if (session.botPane) paneRuns?.ended(session.id);
+    if (session.exitCode === null) {
+      session.exitCode = exitCode;
+      session.exitedAt = now();
+      paneCleanup?.exited?.(session);
+      if (session.botPane && session.mail && (exitCode !== 0 || session.worker) && !session.autoNote && !session.finished.length
+        && !(session.reportAt && session.reportAt >= session.stallArmedAt)) {
+        const text = exitCode === 0 ? finishedNoteText(session.screen.text()) : exitNoteText(session.screen.text(), exitCode);
+        session.exitNote = { text, tries: 0, retryAt: 0 };
+      }
+    }
+    if (session.autoNote || session.finished.length || session.exitNote) exitNotes.add(session);
+    clearActivityTimer(session);
+    session.activityArmed = false;
+    reportAttention(session, exitCode === 0 ? "exit" : "error");
+    if (!session.exitReported) {
+      session.exitReported = true;
+      emit(session, "terminal:exit", { id: session.id, exitCode: session.exitCode });
+      if (session.viewers.size) fanOut(session, { exitCode: session.exitCode });
+      endViewers(session);
+    }
+    if (session.retired && sessions.get(session.id) === session) sessions.delete(session.id);
+  };
+  const fail = (session, cause) => {
+    if (session.retired) return;
+    const error = errorValue(cause);
+    session.failure = error;
+    reportAttention(session, "error");
+    if (!session.errorReported) {
+      session.errorReported = true;
+      emit(session, "terminal:error", { id: session.id, message: error.message });
+    }
+    reportExit(session, 1);
+    retireQuietly(session, true, true);
+  };
+  const attach = (session, pty = session.pty) => {
+    let handshake = platform === "win32";
+    // A query prefix at a chunk end, kept from the panel until the next chunk shows whether it is the answered query.
+    let held = "";
+    pty.onData((data) => {
+      if (session.retired || (session.pty !== pty && session.replacement !== pty)) return;
+      if (session.output.append(data)) session.truncated = true;
+      let parsed = { text: "", bell: false };
+      try {
+        parsed = session.outputParser.consume(data);
+      } catch {}
+      try {
+        session.screen.consume(data);
+      } catch {}
+      let shown = data;
+      if (handshake && !session.adopting) {
+        const window = held + data;
+        const at = window.indexOf(CONPTY_DEVICE_QUERY);
+        held = "";
+        if (at !== -1) {
+          handshake = false;
+          try { void Promise.resolve(pty.write(DEVICE_ATTRIBUTES)).catch(() => {}); } catch {}
+          // The panel's emulator would answer it again, and the spare reply reaches the shell as input.
+          shown = window.slice(0, at) + window.slice(at + CONPTY_DEVICE_QUERY.length);
+        } else {
+          held = [2, 1].map((length) => CONPTY_DEVICE_QUERY.slice(0, length)).find((prefix) => window.endsWith(prefix)) ?? "";
+          shown = window.slice(0, window.length - held.length);
+        }
+      }
+      if (parsed.text.trim() && handshake) {
+        handshake = false;
+        shown += held;
+        held = "";
+      }
+      cancelClaudeStartup(session);
+      if (session.worker && session.exitCode === null && session.botPane
+        && (session.claudeOnboarding?.active || (session.claudeTrust && !session.claudeTrustAnswered))) {
+        const engine = session.engine;
+        const startup = session.claudeOnboarding;
+        const frame = session.claudeStartupFrame = {};
+        const screenText = session.screen.text();
+        if (engine === "claude" && (AGENT_BUSY_RE.test(screenText) || claudeChatPrompt(screenText) || session.workerSession?.confirmed)) {
+          if (startup) startup.active = false;
+          session.claudeTrustAnswered = true;
+        }
+        const onboarding = startup?.active ? claudeOnboardingScreen(screenText) : null;
+        const trustKeys = session.claudeTrust && !session.claudeTrustAnswered ? folderTrustKeys(screenText, engine) : null;
+        if (onboarding || trustKeys) session.claudeStartupScreen = screenText;
+        const keys = onboarding ? (startup.answered.has(onboarding) ? null : "\r") : trustKeys;
+        if (keys && (onboarding || keys === "\r" || !session.claudeTrustMoved)) {
+          const launchGeneration = session.workerSession?.run.launchGeneration;
+          const userInputAt = session.userInputAt;
+          const commandInput = session.commandInput;
+          // Startup can redraw No after the first menu frame.
+          session.claudeTrustTimer = setTimeout(() => {
+            session.claudeTrustTimer = null;
+            void Promise.resolve().then(() => {
+              if (session.retired || session.pty !== pty || !session.worker || session.exitCode !== null || !session.botPane
+                || active.get(session.key) !== session.id || session.engine !== engine || session.claudeOnboarding !== startup
+                || session.claudeStartupFrame !== frame
+                || session.workerSession?.run.launchGeneration !== launchGeneration || session.userInputAt !== userInputAt
+                || session.commandInput !== commandInput || session.screen.text() !== screenText) return;
+              if (onboarding) {
+                if (!startup.active || startup.answered.has(onboarding) || session.workerSession?.confirmed || claudeOnboardingScreen(screenText) !== onboarding) return;
+                startup.answered.add(onboarding);
+              } else {
+                if (!session.claudeTrust || session.claudeTrustAnswered || (engine === "claude" && session.workerSession?.confirmed) || folderTrustKeys(screenText, engine) !== keys) return;
+                if (keys === "\r") session.claudeTrustAnswered = true;
+                else session.claudeTrustMoved = true;
+              }
+              return pty.write(keys);
+            }).catch((cause) => fail(session, cause));
+          }, CLAUDE_TRUST_SETTLE_MS);
+          session.claudeTrustTimer.unref?.();
+        }
+      }
+      if (session.worker && !session.agentSeen) {
+        const chunk = parsed.text.replace(/\s+/g, "");
+        const output = chunk.includes(session.agentCommand) ? chunk : session.screen.text().replace(/\s+/g, "");
+        const start = output.lastIndexOf(session.agentCommand);
+        if (start !== -1) {
+          session.agentEchoed = true;
+          session.agentSeen = output.length > start + session.agentCommand.length;
+        } else if (session.agentEchoed && parsed.text.trim()) session.agentSeen = true;
+      }
+      for (const finished of session.finished) if (finished.text === null) finished.text = session.screen.text();
+      if (now() - session.resizedAt >= RESIZE_REPAINT_MS) {
+        const busy = AGENT_BUSY_RE.test(session.screen.text());
+        if (busy) {
+          // Past the trust menu, so stop scanning every chunk for it.
+          if (session.engine !== "agy" || !/^[ \t]*[\u2800-\u28ff]\s+Signing in\.\.\.[ \t]*$/mu.test(session.screen.text())) session.claudeTrustAnswered = true;
+          session.autoNote = null;
+          // Claude compacts an idle pane on its own before its prompt cache expires; that is not the worker moving.
+          if (session.engine !== "claude" || !CLAUDE_COMPACTING_RE.test(session.screen.text())) session.idleCompacting = false;
+          else if (!session.agentBusy) session.idleCompacting = true;
+          // A final spinner or repaint after DONE is still the same task.
+          const resumed = !session.doneReported && !session.idleCompacting && session.worker && session.reportAt >= session.stallArmedAt && now() > session.reportAt
+            && (!session.agentBusy || now() - session.reportAt >= REPORT_WRAP_MS);
+          if (!session.doneReported && (!session.agentBusy || resumed)) {
+            session.autoDelivered = false;
+            session.autoReported = false;
+          }
+          if (resumed) session.stallArmedAt = now();
+        }
+        session.agentBusy = busy;
+      }
+      if (session.worker && now() - session.resizedAt >= RESIZE_REPAINT_MS) session.stallDirty = true;
+      const echo = consumeInputEcho(parsed.text, session.pendingInputEcho);
+      session.pendingInputEcho = echo.pending;
+      if (parsed.bell && session.activityArmed) reportAttention(session, "bell");
+      if (!parsed.bell && echo.text.trim()) scheduleActivity(session);
+      const seq = ++session.seq;
+      if (shown && !session.adopting) emit(session, "terminal:data", { id: session.id, data: shown, seq });
+      if (shown && session.viewers.size) fanOut(session, { seq, data: shown });
+    });
+  };
+  const watchExit = (session) => {
+    const { pty } = session;
+    pty.onExit(({ exitCode }) => { if (session.pty === pty) reportExit(session, exitCode); });
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The test adapter predates worker error events.
+    if (typeof pty.onError === "function") pty.onError((error) => { if (session.pty === pty) fail(session, error); });
+  };
+  const stopReplacement = (pty) => {
+    if (pty.exited) {
+      exiting.add(pty.exited);
+      const drop = () => exiting.delete(pty.exited);
+      Promise.resolve(pty.exited).then(drop, drop);
+    }
+    void stopInTurn(async () => {
+      const result = pty.kill();
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may acknowledge operations synchronously or asynchronously.
+      if (result && typeof result.then === "function") await timeout(result, disposed ? QUIT_PANE_MS : SHUTDOWN_TIMEOUT_MS, "Terminal shutdown timed out");
+    }).catch(() => {
+      if (!disposed) {
+        try { pty.terminate?.(); } catch {}
+      }
+    });
+  };
+  // Writes that land mid-respawn wait for the new shell.
+  const respawn = async (session, exitCode) => {
+    session.respawned = true;
+    session.respawn = [];
+    let pty;
+    let replacementExit = null;
+    try {
+      pty = await session.spawn();
+      session.replacement = pty;
+      attach(session, pty);
+      pty.onExit(({ exitCode: code }) => { replacementExit ??= code; });
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may expose readiness only when worker-backed.
+      if (pty.ready && typeof pty.ready.then === "function") await timeout(pty.ready, readyTimeoutMs, "Terminal worker did not become ready");
+    } catch {
+      session.respawn = null;
+      session.replacement = null;
+      if (pty) stopReplacement(pty);
+      if (session.retired) paneRuns?.ended(session.id);
+      reportExit(session, replacementExit ?? exitCode);
+      return;
+    }
+    const queued = session.respawn;
+    session.respawn = null;
+    session.replacement = null;
+    if (session.retired) {
+      paneRuns?.ended(session.id);
+      stopReplacement(pty);
+      return;
+    }
+    const run = session.workerSession?.run;
+    const generation = run?.hookTarget ? run.launchGeneration : undefined;
+    if (paneRuns?.respawned(session.id, !pty.hosted?.(), pty.pid, generation) === false) {
+      stopReplacement(pty);
+      reportExit(session, exitCode);
+      return;
+    }
+    if (run?.hookTarget) run.hookTarget = { ...run.hookTarget, root: pty.pid };
+    session.pty = pty;
+    watchExit(session);
+    if (Number.isInteger(pty.pid)) {
+      try { setPriority(pty.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+    }
+    for (const text of session.command && !queued.includes(session.command) ? [session.command, ...queued] : queued) typeIntoPane(session, text);
+  };
+  let marksDir = null;
+  // A folder that can't be written leaves the shell unmarked, so its panes stay unknown.
+  const shellMarks = (shell, paneEnv) => {
+    try { marksDir ??= writeShellMarks(); } catch { return null; }
+    return unixShellMarks(shell, marksDir, platform === "darwin", paneEnv);
+  };
+  const start = async ({ key, event, input, folder, cwd, cancelPromise, botPane = false, worker = null, moved = null, id = moved?.id ?? randomUUID(), prepareCommand }) => {
+    const shell = platform === "win32"
+      ? [path.join(env.ProgramFiles || "C:\\Program Files", "PowerShell", "7", "pwsh.exe"), path.join(env.SystemRoot || "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")].find((file) => fs.existsSync(file))
+      : (worker?.kind === "managed" ? "/bin/sh" : env.SHELL || "/bin/sh");
+    if (!shell) throw new Error("No terminal shell is available");
+    // A pane without orbit-msg beats no pane at all.
+    const mail = await Promise.resolve().then(mailbox).catch(() => null);
+    const managed = worker?.kind === "managed";
+    const source = managed ? { ...worker.environment } : terminalEnvironment(env);
+    if (managed) for (const key of ["ENV", "BASH_ENV", "ZDOTDIR"]) delete source[key];
+    if (managed && worker.session) for (const key of Object.keys(source)) if (/^(?:CODEX_(?:THREAD|SESSION|TOOL_CALL)_ID|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_(?:CODE_)?SESSION(?:_ID)?)$/i.test(key)) delete source[key];
+    const workerSession = createWorkerSession(worker, id, cwd, sessionBridge());
+    const baseHead = moved ? moved.baseHead : botPane ? await mapBase(cwd) : null;
+    const paneEnv = terminalPaneEnv(source, { pane: id, bot: input.botId, teacher: folder.teacher, mailbox: mail });
+    // Windows never pushes PATH changes into a running app, so a CLI installed since launch is added here.
+    const pathKey = platform === "win32" ? Object.keys(paneEnv).find((name) => name.toUpperCase() === "PATH") : null;
+    if (pathKey) paneEnv[pathKey] = withKnownWindowsDirs(paneEnv[pathKey], env);
+    if (workerSession) Object.assign(paneEnv, workerSession.env);
+    const nick = botPane && scratchRoot ? paneNick(input.label) : null;
+    if (nick) {
+      const scratch = path.resolve(scratchRoot, `wink-${nick}`);
+      try {
+        // Only a folder Wink makes gets its mark: one already there may be a user's.
+        if (await fs.promises.mkdir(scratch, { recursive: true })) paneCleanup?.mark?.(scratch);
+        for (const key of Object.keys(paneEnv)) if (/^(?:TEMP|TMP|TMPDIR)$/i.test(key)) delete paneEnv[key];
+        Object.assign(paneEnv, { ORBIT_SCRATCH: scratch, TEMP: scratch, TMP: scratch, TMPDIR: scratch });
+      } catch {}
+    }
+    if (botPane) await withClaudePaneEnv(Object.assign(paneEnv, BOT_PANE_ENV, { ORBIT_COMPACT_SIGNAL: path.join(os.tmpdir(), `orbit-compact-${id}`), ORBIT_REPORT_SIGNAL: path.join(os.tmpdir(), `orbit-report-${id}`) }));
+    const marks = platform !== "win32" && botPane && !managed ? shellMarks(shell, paneEnv) : null;
+    if (marks) Object.assign(paneEnv, marks.env);
+    const shellArgs = platform === "win32" ? (botPane ? workerShellArgs(id, managed) : ["-NoLogo"]) : marks ? marks.args : platform === "darwin" && !managed ? ["-l"] : [];
+    const options = { name: "xterm-256color", cols: input.cols, rows: input.rows, cwd, env: paneEnv, useConptyDll: platform === "win32" };
+    // Render against the final pane environment before allocating or publishing a PTY.
+    prepareCommand?.(paneEnv, mail);
+    const local = () => loadPty().spawn(shell, shellArgs, options);
+    // A bot pane runs in the worker host when one is connected; it never waits for one.
+    const spawn = () => (botPane && hostPty?.({ id, tag: input.botId, shell, args: shellArgs, options }, local)) || local();
+    let pty;
+    try {
+      pty = await spawn();
+    } catch (cause) {
+      throw errorValue(cause);
+    }
+    if (moved && (disposed || moved.retired)) {
+      stopReplacement(pty);
+      throw new Error("Terminal closed while its worker moved");
+    }
+    return awaitSession(createSession({ id, key, event, input, folder, cwd, botPane, worker, managed, workerSession, baseHead, paneEnv, shell, pty, spawn, mail, moved }), cancelPromise);
+  };
+  const createSession = ({ id, key, event, input, folder, cwd, botPane, worker, managed, workerSession, baseHead, paneEnv, shell, pty, spawn, mail, moved = null }) => {
+    const session = {
+      id, key, botId: input.botId, botPane, workerSession, baseHead, owner: event.sender, cwd, tempRoot: scratchRoot ?? (paneEnv.TEMP || paneEnv.TMP || os.tmpdir()), shell, pty, spawn, startedAt: now(), respawned: false, respawn: null, replacement: null, command: null, output: createOutputHistory(), exitCode: null, seq: 0, viewers: new Set(),
+      workerAccount: managed ? Object.freeze({ id: worker.account.id, generation: worker.account.generation }) : null, workerEngine: managed ? worker.executable : null, workerFinished: false, workerEnvironment: paneEnv,
+      launchProject: launchProject(input, folder, cwd), retired: false, exitReported: false, errorReported: false,
+      failure: null, attentionReported: false, activityArmed: false, activityCooldownUntil: 0, activityTimer: null,
+      outputParser: createTerminalOutputParser(), screen: createTerminalScreen({ cols: input.cols, rows: input.rows }), cols: input.cols ?? 80, rows: input.rows ?? 24, desktopSize: null, pendingInputEcho: "", truncated: false,
+      workerReady: false, mail, compactSignal: paneEnv.ORBIT_COMPACT_SIGNAL ?? null, reportSignal: paneEnv.ORBIT_REPORT_SIGNAL ?? null, reportLost: null, teacher: folder.teacher ?? input.botId, worker: false, engine: null, stallArmedAt: 0, stallChangedAt: 0, stallScreenAt: 0, stallText: null,
+      stallDirty: false, stallFired: false, stallTries: 0, stallRetryAt: 0, stallPosts: 0, stallRepeatAt: Infinity, stallNotes: [], stallSnagAt: Infinity, stallReceiptAt: -Infinity, capacityContinuedAt: -Infinity, commandEngine: null, blipNudge: null, userInputAt: -Infinity, limitsNoted: new Set(), resizedAt: -Infinity, reportAt: 0, noteAt: 0, prestartedAt: null, prestartTimer: null,
+      commandInputs: [], commandInput: "", commandUserInput: false, typed: false, closing: false, runningCommand: null, shellExecuting: false, historyId: null, finished: [], exitNote: null, autoNote: null, autoDelivered: false, autoReported: false, agentBusy: false, idleCompacting: false, agentSeen: false, contextNote: null, contextCompactPending: false,
+      claudeTrust: false, claudeTrustMoved: false, claudeTrustAnswered: false, claudeTrustTimer: null,
+    };
+    session.outputParser = createTerminalOutputParser((osc) => {
+      if (!session.botPane) return;
+      const [kind, markerId, value] = osc.startsWith("133;") ? osc.slice(4).split(";") : [];
+      if (markerId !== session.id) return;
+      // A Unix shell's start mark carries no hash: it matches no command Wink typed.
+      if (kind === "C" && (value === "" || /^[A-Za-z0-9+/]{43}=$/.test(value))) {
+        session.marked = true;
+        session.shellExecuting = true;
+        // Input consumed by a program never reaches the shell's reader.
+        const index = session.commandInputs.findIndex((command) => command.hash === value);
+        session.runningCommand = index !== -1 ? session.commandInputs.splice(0, index + 1).at(-1) : null;
+        if (session.commandUserInput) session.runningCommand = null;
+        session.commandUserInput = false;
+        return;
+      }
+      if (kind !== "D" || !/^\d+$/.test(value)) return;
+      session.marked = true;
+      if (session.shellExecuting) {
+        session.worker = false;
+        session.workerFinished = true;
+        session.commandEngine = null;
+        paneRuns?.ended(session.id);
+        session.autoNote = null;
+        session.autoDelivered = true;
+      }
+      session.shellExecuting = false;
+      const command = session.runningCommand;
+      if (session.historyId !== null && value !== session.historyId && command && !command.reported) session.finished.push({ text: null, tries: 0, retryAt: 0 });
+      session.historyId = value;
+      session.runningCommand = null;
+      session.commandInput = "";
+      session.commandUserInput = false;
+    });
+    if (botPane) watchNotes();
+    session.generation = moved?.generation ?? (generations.get(key) ?? 0) + 1;
+    if (workerSession) workerSession.run.generation = session.generation;
+    generations.set(key, session.generation);
+    sessions.set(session.id, session);
+    if (moved) {
+      takeOver(session, moved);
+      // Open views still show the old program's screen.
+      const reset = { data: "\x1bc", seq: ++session.seq };
+      emit(session, "terminal:data", { id: session.id, ...reset });
+      fanOut(session, reset);
+      mapEvents.emit(session.botId);
+    }
+    watchOwner(event.sender);
+    attach(session);
+    watchExit(session);
+    return session;
+  };
+  const awaitSession = async (session, cancelPromise) => {
+    const { pty, botPane } = session;
+    try {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may expose readiness only when worker-backed.
+      const ready = pty.ready && typeof pty.ready.then === "function"
+        ? timeout(pty.ready, readyTimeoutMs, "Terminal worker did not become ready")
+        : Promise.resolve();
+      // ConPTY aborts the whole process if we kill/terminate the worker during
+      // spawn. Always wait for ready (or ready failure) before retiring.
+      await ready;
+      session.workerReady = true;
+      // Workers yield a busy CPU to Wink; children inherit the class.
+      if (botPane && Number.isInteger(pty.pid)) {
+        try { setPriority(pty.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
+      }
+      if (session.failure) throw session.failure;
+      let cancelled = false;
+      await Promise.race([
+        cancelPromise.then(() => { cancelled = true; }),
+        Promise.resolve(),
+      ]);
+      if (cancelled) throw new Error("Terminal open cancelled");
+      return session;
+    } catch (cause) {
+      await retire(session, true);
+      throw errorValue(cause);
+    }
+  };
+  // `launch` is the engine command when the typed text only wraps it, as a remote pane's ssh line does.
+  const botWrite = (session, raw, worker, launch = null) => {
+    const text = normalizeTerminalText(raw);
+    cancelClaudeStartup(session);
+    clearActivityTimer(session);
+    const echo = inputEchoText(text);
+    const submit = isSubmitInput(text);
+    const commands = `${session.commandInput}${text}`.split("\r");
+    if (submit && !text.includes("\r")) commands.push("");
+    session.commandInput = commands.pop().slice(-INPUT_ECHO_LIMIT);
+    // An Enter sent apart from its line still launches what the line typed.
+    const submitted = commands.join("\r");
+    for (const command of commands) {
+      if (command.trim()) session.commandInputs.push({ hash: commandHash(command), reported: false });
+    }
+    // only a command the user typed arms their alert
+    if (submit) {
+      session.typed = true;
+      session.autoNote = null;
+      session.autoDelivered = false;
+      session.autoReported = false;
+      session.attentionReported = false;
+      session.activityCooldownUntil = 0;
+      session.stallArmedAt = now();
+      session.stallReceipt = null;
+      session.stallChangedAt = session.stallArmedAt;
+      session.doneReported = false;
+      session.idleCompacting = false;
+      const engineText = launch ?? submitted;
+      const launched = session.botPane ? WORKER_CLI_RE.exec(engineText) : null;
+      if (launched) {
+        session.engine = launched[1].toLowerCase();
+        session.commandEngine = session.engine;
+        const args = worker ? worker.args : engineText.slice(launched.index + launched[0].length).match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+        session.claudeTrust = (session.engine === "claude" || session.engine === "agy") && args.includes("--dangerously-skip-permissions");
+        session.claudeOnboarding = { active: session.engine === "claude", answered: new Set() };
+        session.claudeStartupScreen = null;
+        session.claudeTrustMoved = false;
+        session.claudeTrustAnswered = false;
+        session.agentSeen = false;
+        session.agentEchoed = false;
+        session.agentCommand = (launch ? text : submitted).replace(/\s+/g, "");
+        session.contextNote = null;
+        session.contextCompactPending = false;
+        watchStalls(session);
+      }
+      if (session.botPane) paneRuns?.started({ id: session.id, botId: session.botId, teacher: session.teacher, label: session.label, cwd: session.cwd, baseHead: session.baseHead, spawnedAt: session.spawnedAt, session: session.workerFinished || session.registeredHelper ? undefined : session.workerSession?.run,
+        worker: { engine: session.engine, executable: session.workerEngine, account: session.workerAccount, shell: session.shell, remote: session.remote, local: session.pty.hosted?.() ? null : true } });
+      // A registered helper is recovered by the shared job, not resumed, but its hook still names the worker's session.
+      if (session.registeredHelper && !session.workerFinished && session.workerSession) {
+        paneRuns?.registerHelperHook(session.id, session.workerSession.run);
+      }
+    }
+    if (echo) session.pendingInputEcho = `${session.pendingInputEcho}${echo}`.slice(-INPUT_ECHO_LIMIT);
+    if (session.respawn) {
+      session.respawn.push(text);
+      return undefined;
+    }
+    try {
+      return session.pty.write(text);
+    } catch (cause) {
+      fail(session, cause);
+      throw cause;
+    }
+  };
+  const typeCommand = (session, worker, plain = "", launch = null, helper = false) => {
+    const rendered = worker?.kind === "managed" || (worker?.kind === "unrouted" && worker.executable) ? worker : null;
+    if (session.workerSession?.run.engine === "codex") {
+      session.workerSession.run.hookTarget = { root: session.pty.pid, dir: session.mail?.binDir, helper,
+        launch: workerHookLaunch(session.workerEnvironment, helper) };
+    }
+    const command = normalizeTerminalText(rendered ? managedWorkerCommand(rendered, session.workerEnvironment, platform, session.mail?.binDir)
+      : worker?.kind === "unrouted" ? unroutedWorkerCommand(worker, plain, session.mail?.binDir) : plain);
+    session.command = command.endsWith("\r") ? command : `${command}\r`;
+    return botWrite(session, session.command, rendered, launch);
+  };
+  const moves = createWorkerMoves({ launch: workerLaunch, record: (id) => paneRuns?.session(id), environment: () => terminalEnvironment(env), platform, checkMs: stallCheckMs, readyMs: readyTimeoutMs,
+    retire, timeout, start, typeCommand, typeIntoPane, fail: (session, cause) => { if (!disposed) fail(session, cause); } });
+  const runOpen = async (operation) => {
+    let input = operation.input;
+    let folder = await resolveFolder(input, operation.event);
+    if (operation.cancelled) throw new Error("Terminal open cancelled");
+    if (operation.restartInput && operation.restartInput !== input) {
+      input = operation.restartInput;
+      folder = await resolveFolder(input, operation.event);
+      if (operation.cancelled) throw new Error("Terminal open cancelled");
+    }
+    if (folder.needsFolder) return { needsFolder: true, reason: folder.reason };
+    if (!operation.trusted) authorize(operation.event);
+    if (disposed) throw new Error("Terminal host is shutting down");
+    const cwd = folder.cwd;
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Validate the API or picked folder before spawning.
+    if (typeof cwd !== "string" || !path.isAbsolute(cwd) || !(await fs.promises.stat(cwd).then((s) => s.isDirectory()).catch(() => false))) {
+      throw new Error("Terminal folder is unavailable");
+    }
+    if (operation.cancelled) throw new Error("Terminal open cancelled");
+    const replacement = await start({ key: operation.key, event: operation.event, input, folder, cwd, cancelPromise: operation.cancelPromise });
+    if (operation.cancelled) {
+      await retire(replacement, true);
+      throw new Error("Terminal open cancelled");
+    }
+    if (disposed) {
+      await retire(replacement, true);
+      throw new Error("Terminal host is shutting down");
+    }
+    active.set(operation.key, replacement.id);
+    if (operation.existing && operation.existing !== replacement) retireQuietly(operation.existing);
+    if (operation.prestart && !operation.claimed) holdPrestarted(replacement);
+    return { ...snapshot(replacement), start: operation.prestart ? "starting" : "cold" };
+  };
+  // The newest background ask is the chat on screen: its shell outlives the idle drop until a newer ask.
+  let newestPrestart = null;
+  const holdPrestarted = (session) => {
+    const previous = newestPrestart;
+    newestPrestart = session;
+    if (previous && previous !== session && previous.prestartedAt !== null && now() - previous.prestartedAt >= prestartIdleMs) retireQuietly(previous, true);
+    session.prestartedAt = now();
+    clearTimeout(session.prestartTimer);
+    session.prestartTimer = setTimeout(() => {
+      if (session.prestartedAt !== null && session !== newestPrestart) retireQuietly(session, true);
+    }, prestartIdleMs);
+    session.prestartTimer.unref?.();
+  };
+  const unshownPrestarts = () => [...sessions.values()].filter((session) => session.prestartedAt !== null && !session.retired && active.get(session.key) === session.id);
+  const openMain = async (event, input, { prestart = false, trusted = false } = {}) => {
+    if (disposed) throw new Error("Terminal host is shutting down");
+    const key = `${event.sender.id}:${input.botId}`;
+    while (true) {
+      const inFlight = pending.get(key);
+      if (!inFlight) break;
+      if (inFlight.cancelled) {
+        try { await inFlight.promise; } catch {}
+        continue;
+      }
+      if (prestart) return null;
+      inFlight.claimed = true;
+      if (input.restart === true) {
+        inFlight.restartInput = input;
+      }
+      return inFlight.promise;
+    }
+    const existing = current(key);
+    if (existing && prestart) {
+      if (existing.prestartedAt !== null) holdPrestarted(existing);
+      return null;
+    }
+    if (existing && input.restart !== true) {
+      const start = existing.prestartedAt === null ? "reopen" : "held";
+      existing.prestartedAt = null;
+      const { cols, rows, alternate } = existing.screen.snapshot();
+      // Diff-rendering TUIs cannot be rebuilt from trimmed history; a size bounce forces a full repaint.
+      if (existing.truncated && alternate && existing.exitCode === null && rows > 1) {
+        try {
+          void Promise.resolve(existing.pty.resize(cols, rows - 1)).catch(() => {});
+          void Promise.resolve(existing.pty.resize(cols, rows)).catch(() => {});
+        } catch {}
+      }
+      return { ...snapshot(existing), start };
+    }
+    if (prestart) {
+      // The oldest never-shown shell makes room for the chat the user is on now.
+      const unshown = unshownPrestarts().sort((a, b) => a.prestartedAt - b.prestartedAt);
+      const evicted = unshown.slice(0, Math.max(0, unshown.length - PRESTART_LIMIT + 1));
+      if (evicted.length) {
+        await Promise.all(evicted.map((session) => retire(session, true)));
+        if (disposed || pending.has(key) || current(key)) return null;
+      }
+    }
+    if (!existing && active.size + reservedPanes.size >= SESSION_LIMIT) reclaimExited();
+    let cancelResolve;
+    const cancelPromise = new Promise((resolve) => { cancelResolve = resolve; });
+    const operation = { key, event, input, existing, restartInput: input.restart === true ? input : null, cancelled: false, cancelPromise, cancelResolve, promise: null, prestart, trusted, claimed: false };
+    operation.promise = runOpen(operation);
+    pending.set(key, operation);
+    try {
+      return await operation.promise;
+    } finally {
+      if (pending.get(key) === operation) pending.delete(key);
+    }
+  };
+  const writeInput = (session, data, desktop = false) => {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Reject non-text IPC payloads before passing them to the PTY.
+    if (typeof data !== "string" || data.length > 64 * 1024) throw new Error("Invalid terminal input");
+    if (session.exitCode !== null) throw new Error("Terminal has exited");
+    const mouse = isMouseReport(data);
+    const userInput = !mouse && !isTerminalReply(data);
+    if (userInput) cancelClaudeStartup(session);
+    const echo = mouse ? "" : inputEchoText(data);
+    const submit = mouse ? false : isSubmitInput(data);
+    // Mouse and focus reports from a TUI are not the user taking over.
+    if (echo || submit) {
+      if (session.botPane && !session.runningCommand) session.commandUserInput = true;
+      clearActivityTimer(session);
+      session.userInputAt = now();
+      session.idleCompacting = false;
+    }
+    if (submit) session.activityArmed = true;
+    if (echo) session.pendingInputEcho = `${session.pendingInputEcho}${echo}`.slice(-INPUT_ECHO_LIMIT);
+    // A shell can emit a bell more than once; arm the next command after Enter.
+    if (submit) {
+      if (session.doneReported) {
+        session.doneReported = false;
+        session.stallArmedAt = session.stallChangedAt = now();
+        if (session.worker) paneRuns?.resumed?.(session.id);
+      }
+      session.typed = true;
+      session.autoNote = null;
+      session.autoDelivered = false;
+      session.autoReported = false;
+      session.attentionReported = false;
+      session.activityCooldownUntil = 0;
+    }
+    // X10 bytes past column/row 95 exceed 0x7F; a UTF-8 string write
+    // would expand them to two bytes, so send the raw binary instead.
+    const payload = mouse && data.includes("\x1b[M") ? Buffer.from(data, "binary") : data;
+    if (session.respawn) {
+      if (!mouse) session.respawn.push(data);
+      return undefined;
+    }
+    const size = desktop && userInput && session.desktopSize;
+    if (size && (size.cols !== session.cols || size.rows !== session.rows)) {
+      // The typer reclaims its dimensions on the same ordered channel as input.
+      try { void Promise.resolve(resizePane(session, size.cols, size.rows)).catch(() => {}); } catch {}
+    }
+    try {
+      const result = session.pty.write(payload);
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may acknowledge operations synchronously or asynchronously.
+      return result && typeof result.then === "function" ? result.catch((cause) => { fail(session, cause); throw cause; }) : result;
+    } catch (cause) {
+      fail(session, cause);
+      throw cause;
+    }
+  };
+  const resizePane = (session, cols, rows) => {
+    dimensions(cols, rows);
+    if (session.exitCode !== null) return undefined;
+    session.resizedAt = now();
+    try {
+      const result = session.pty.resize(cols, rows);
+      session.screen.resize(cols, rows);
+      session.cols = cols;
+      session.rows = rows;
+      if (session.viewers.size) fanOut(session, { cols, rows });
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may acknowledge operations synchronously or asynchronously.
+      return result && typeof result.then === "function" ? result.catch((cause) => { fail(session, cause); throw cause; }) : result;
+    } catch (cause) {
+      fail(session, cause);
+      throw cause;
+    }
+  };
+  const inputSession = (botId, input) => {
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+    if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Live input crosses the local proxy boundary.
+    if (!input || typeof input !== "object" || typeof input.sessionId !== "string" || !Number.isInteger(input.generation)) throw new Error("Invalid terminal input");
+    const session = resolveBotSession(botSessions(botId), input.sessionId).session;
+    if (!session || session.generation !== input.generation) throw new Error("Terminal session is stale; take a fresh snapshot");
+    return session;
+  };
+  return {
+    async open(event, input) {
+      authorize(event);
+      if (disposed) throw new Error("Terminal host is shutting down");
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IPC input must be validated before resolving a shell folder.
+      if (!input || typeof input.botId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(input.botId)) throw new Error("Invalid bot");
+      dimensions(input.cols, input.rows);
+      if (input.sessionId !== undefined) {
+        const session = sessions.get(input.sessionId);
+        if (!session?.botPane || session.botId !== input.botId || session.owner !== event.sender || session.retired || active.get(session.key) !== session.id) throw new Error("Unknown terminal");
+        return snapshot(session);
+      }
+      return openMain(event, input);
+    },
+    /** Starts the bot's main shell before its panel is shown; the panel's open attaches to it. */
+    async prestart(event, input) {
+      authorize(event);
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IPC input must be validated before resolving a shell folder.
+      if (!input || typeof input.botId !== "string" || !BOT_ID_RE.test(input.botId)) throw new Error("Invalid bot");
+      dimensions(input.cols, input.rows);
+      const main = { botId: input.botId, cols: input.cols, rows: input.rows };
+      if (input.projectCwd !== undefined) main.projectCwd = input.projectCwd;
+      const result = await openMain(event, main, { prestart: true });
+      return Boolean(result && !result.needsFolder);
+    },
+    cancelOpen(event, botId) {
+      authorize(event);
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- IPC bot ids cross the untyped preload boundary.
+      if (typeof botId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(botId)) throw new Error("Invalid bot");
+      const key = `${event.sender.id}:${botId}`;
+      const operation = pending.get(key);
+      // A pre-start belongs to no panel, so a panel unmounting cannot cancel it.
+      if (!operation || (operation.prestart && !operation.claimed)) return false;
+      operation.cancelled = true;
+      operation.cancelResolve();
+      return true;
+    },
+    write(event, id, data) {
+      return writeInput(owned(event, id), data, true);
+    },
+    acknowledge(event, id) {
+      const session = owned(event, id);
+      clearActivityTimer(session);
+      session.attentionReported = false;
+      session.activityArmed = false;
+      session.activityCooldownUntil = now() + attentionCooldownMs;
+    },
+    resize(event, id, cols, rows) {
+      const session = owned(event, id);
+      const resized = resizePane(session, cols, rows);
+      session.desktopSize = { cols, rows };
+      return resized;
+    },
+    read(event, id, options = {}) {
+      const session = owned(event, id);
+      const maxScreenChars = Number.isInteger(options.maxScreenChars) ? Math.max(1, Math.min(options.maxScreenChars, 64 * 1024)) : 64 * 1024;
+      const maxScrollbackChars = Number.isInteger(options.maxScrollbackChars) ? Math.max(0, Math.min(options.maxScrollbackChars, 16 * 1024)) : 16 * 1024;
+      const screen = session.screen.snapshot({ maxScreenChars, maxScrollbackChars });
+      return {
+        botId: session.botId,
+        sessionId: session.id,
+        generation: session.generation,
+        cwd: session.cwd,
+        seq: session.seq,
+        capturedAt: now(),
+        exitCode: session.exitCode,
+        exited: session.exitCode !== null,
+        ...screen,
+      };
+    },
+    liveAccountRuns,
+    // An open CLI can hold its executable even at an idle prompt. Include
+    // engines without account routing and omit finished panes kept for history.
+    activeWorkerEngines() {
+      const engines = new Set(openingEngines.flatMap((opening) => opening.engine ?? []));
+      for (const session of sessions.values()) {
+        if (!session.botPane || session.remote || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
+        // A finished worker's pane can start another command, which its captured account does not cover.
+        const engine = session.workerFinished ? session.commandEngine : session.engine ?? session.workerEngine?.toLowerCase();
+        if (engine) engines.add(engine);
+      }
+      return [...engines];
+    },
+    watchMap: mapEvents.watch,
+    readBot(botId, options = {}) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+      if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+      const buildSnapshot = () => {
+        const live = botSessions(botId);
+        // A user close or app quit never lands here, so notes from those panes still wake the bot.
+        const closedPanes = [...(closedBotPanes.get(botId) ?? [])];
+        if (options.panesOnly) return { botId, ...(live.length ? {} : { state: "no-terminal" }), capturedAt: now(), panes: live.map(paneSummary), closedPanes };
+        let session;
+        if (options.sessionId) {
+          const match = resolveBotSession(live, options.sessionId);
+          if (!match.session) throw new Error("Unknown terminal");
+          session = match.session;
+        } else {
+          session = live.find((candidate) => !candidate.botPane) ?? live[0];
+        }
+        if (!session) return { botId, state: "no-terminal", screenText: "", recentText: "", seq: 0, capturedAt: now(), exitCode: null, exited: false, truncated: false, panes: [], closedPanes };
+        const maxScreenChars = Number.isInteger(options.maxScreenChars) ? Math.max(1, Math.min(options.maxScreenChars, 64 * 1024)) : 64 * 1024;
+        const maxScrollbackChars = Number.isInteger(options.maxScrollbackChars) ? Math.max(0, Math.min(options.maxScrollbackChars, 16 * 1024)) : 16 * 1024;
+        if (options.observe) session.finished = [];
+        return {
+          botId,
+          sessionId: session.id,
+          generation: session.generation,
+          label: session.label ?? null,
+          cwd: session.cwd,
+          seq: session.seq,
+          capturedAt: now(),
+          exitCode: session.exitCode,
+          exited: session.exitCode !== null,
+          ...session.screen.snapshot({ maxScreenChars, maxScrollbackChars }),
+          panes: live.map((pane) => {
+            const screenText = pane.screen.text();
+            const entry = { ...paneSummary(pane), screenText };
+            const context = pane.botPane ? paneContext(screenText, pane.engine) : null;
+            if (context) entry.context = context;
+            return entry;
+          }),
+          closedPanes,
+        };
+      };
+      const first = buildSnapshot();
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Wait text is untyped proxy input.
+      const waitFor = typeof options.waitFor === "string" && options.waitFor ? options.waitFor : null;
+      if (!waitFor || options.panesOnly) return first;
+      if (first.screenText.includes(waitFor)) return Promise.resolve({ ...first, waited: "hit" });
+      const timeoutMs = Math.min(Math.max(Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : READ_WAIT_DEFAULT_MS, WAIT_POLL_MS), READ_WAIT_MAX_MS);
+      const deadline = now() + timeoutMs;
+      return (async () => {
+        let snap = first;
+        while (now() < deadline) {
+          await sleep(WAIT_POLL_MS);
+          snap = buildSnapshot();
+          if (snap.screenText.includes(waitFor)) return { ...snap, waited: "hit" };
+        }
+        return { ...snap, waited: "timeout" };
+      })();
+    },
+    enableWorkerAccounts() {
+      if (!workerLaunch) throw new Error("Worker launch service is unavailable");
+      workerAccountsEnabled = true;
+    },
+    hookTarget(authorization, input) {
+      return paneRuns?.hookTarget(input, authorization);
+    },
+    captureWorkerSession(authorization, input) {
+      if (sessions.get(input?.pane)?.respawn) return false;
+      if (["PermissionRequest", "PreModelRequest", "Stop", "Interrupt"].includes(input?.source)) {
+        const session = sessions.get(input.pane);
+        if (session && (!session.workerSession || session.retired || session.workerFinished || session.exitCode !== null)) return false;
+        const state = paneRuns?.permission(input, authorization);
+        if (!state) return false;
+        if (!session || session.adopting) return true;
+        workerModelEvent(session, input);
+        if (session.permissions?.pending.length && !state.pending.length) {
+          session.stallChangedAt = now();
+          session.stallFired = false;
+        }
+        session.permissions = state;
+        sendPermission(session);
+        return true;
+      }
+      return captureWorkerSession(sessions, paneRuns, authorization, input);
+    },
+    workerResumeStatus(id) {
+      return workerResumeStatus(sessions.get(id));
+    },
+    storage: () => paneCleanup?.storage?.() ?? null,
+    cleanStorage: () => paneCleanup?.clean?.() ?? null,
+    paneLabels(sessionsByBot) {
+      const labels = {};
+      for (const session of sessions.values()) {
+        if (!session.botPane || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
+        (labels[session.botId] ??= []).push(session.label ?? "");
+        if (sessionsByBot) (sessionsByBot[session.botId] ??= []).push(session.id);
+      }
+      return labels;
+    },
+    /** `closing` counts only the workers a quit would stop: one the worker host keeps is not lost. */
+    liveWorkerCount({ closing = false } = {}) {
+      let count = 0;
+      for (const session of sessions.values()) {
+        if (session.botPane && !session.retired && session.exitCode === null && active.get(session.key) === session.id && !(closing && session.pty.hosted?.())) count++;
+      }
+      return count;
+    },
+    livePanesForAccount(accountId, engine = accountId) {
+      const program = engine === "antigravity" ? "agy" : engine;
+      let count = 0;
+      // Only helpers for this engine can be using a login the host cannot name.
+      let unknown = 0;
+      for (const opening of reservedPanes) if (opening.engine === program) unknown++;
+      const generations = {};
+      for (const session of sessions.values()) {
+        if (!session.botPane || session.retired || session.exitCode !== null || active.get(session.key) !== session.id) continue;
+        if (!session.workerAccount || session.workerFinished) {
+          if (session.worker && session.engine === program) unknown++;
+          continue;
+        }
+        if (session.workerAccount.id !== accountId) continue;
+        count++;
+        const generation = session.workerAccount.generation;
+        generations[generation] = (generations[generation] ?? 0) + 1;
+      }
+      return { count, unknown, generations };
+    },
+    sendBot(botId, input, { person = false } = {}) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+      if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Confirmed send payloads cross the local IPC boundary.
+      if (!input || typeof input !== "object") throw new Error("Invalid terminal send");
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Validate every field before using the untyped IPC payload.
+      if (typeof input.sessionId !== "string" || typeof input.generation !== "number" || !Number.isInteger(input.generation) || typeof input.text !== "string" || input.text.length > 64 * 1024) {
+        throw new Error("Invalid terminal send");
+      }
+      const live = botSessions(botId);
+      if (!live.length) throw new Error("No active terminal for this bot");
+      // A restarted pane's old id is expected to stop resolving here (its
+      // replacement took over the slot), so an unmatched or ambiguous id
+      // keeps the existing "stale" wording rather than "Unknown terminal".
+      const match = resolveBotSession(live, input.sessionId);
+      const session = match.session;
+      if (!session || session.generation !== input.generation) throw new Error("Terminal session is stale; take a fresh snapshot");
+      if (session.exitCode !== null) throw new Error("Terminal has exited");
+      if (input.text.includes("\x03")) throw new Error("Ctrl+C is not allowed in a confirmed terminal send");
+      if (!person && input.caller && workerLaunch) {
+        return workerLaunch({ mode: "pane", paneId: session.id, botId, caller: input.caller })
+          .then(({ threadId }) => this.sendBot(botId, { ...input, sessionId: session.id, caller: undefined, threadId }));
+      }
+      // Only a bot's own send is held to terminal_spawn; a person types here as at the host.
+      if (!person && workerLaunch && !session.worker && !session.shellExecuting && (!session.workerAccount || session.workerFinished)
+        && (workerAccountsEnabled || /\b(?:codex|claude|grok|muse|agy)\b/i.test(session.commandInput + input.text))) {
+        return Promise.resolve(workerLaunch({ botId, threadId: input.threadId, command: `${session.commandInput}${input.text}`.replace(/\x1b\[(?:200|201)~/g, ""), environment: terminalEnvironment(env), mode: "send" }))
+          .then(() => botWrite(session, input.text)).then(() => snapshot(session));
+      }
+      const result = botWrite(session, input.text);
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- PTY adapters may acknowledge writes synchronously or asynchronously.
+      return result && typeof result.then === "function" ? result.then(() => snapshot(session)) : snapshot(session);
+    },
+    /** Adds a live viewer to a bot pane; its snapshot and later chunks share one seq order. */
+    watchBot(botId, sessionId, viewer) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+      if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+      const live = botSessions(botId);
+      const session = sessionId ? resolveBotSession(live, sessionId).session : live.find((candidate) => !candidate.botPane) ?? live[0];
+      if (!session) throw new Error(sessionId ? "Unknown terminal" : "No active terminal for this bot");
+      const { generation, output, seq, cols, rows, modes, resetModes, exitCode } = snapshot(session);
+      if (exitCode === null) session.viewers.add(viewer);
+      return { snapshot: { sessionId: session.id, generation, output, seq, cols, rows, modes, resetModes, exitCode }, stop: () => session.viewers.delete(viewer) };
+    },
+    inputBot(botId, input) {
+      return writeInput(inputSession(botId, input), input.data);
+    },
+    resizeBot(botId, input) {
+      return resizePane(inputSession(botId, input), input.cols, input.rows);
+    },
+    attendBot(botId, sessionId, kind, text, identity) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+      if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+      const session = botSessions(botId).find((candidate) => candidate.id === sessionId);
+      if (session && kind === "report") {
+        session.reportAt = now();
+        session.doneReported = /^\s*(?:DONE|FAIL)\b/.test(text ?? "");
+        session.reportLost = null;
+        if (session.reportSignal) { try { fs.unlinkSync(session.reportSignal); } catch {} }
+        if (session.runningCommand) session.runningCommand.reported = true;
+        // BLOCKED waits on the teacher, so the run is still live for a restart to bring back.
+        const blocked = /^\s*BLOCKED\b\s*([\s\S]*)/.exec(text ?? "");
+        if (blocked) paneRuns?.blocked(session.id, blocked[1].trim().slice(0, 2000) || "your last report");
+        else paneRuns?.reported(session.id, session.doneReported);
+        session.finished = [];
+        session.autoNote = null;
+        session.autoReported = true;
+      } else if (session && kind === "stall") session.stallReceiptAt = now();
+      else if (session) session.noteAt = now();
+      if (session && session.exitCode === null && kind === "auto" && typeof text === "string") {
+        if (!session.autoReported && !session.autoDelivered && !session.autoNote?.tries) {
+          const original = session.engine === "codex" && identity?.messageId && identity.sentAt !== undefined ? { ...identity, turnEnded: true } : identity;
+          session.autoNote = { at: now(), text, identity: original, tries: 0, retryAt: 0 };
+        }
+        watchNotes();
+        return true;
+      }
+      if (!session || session.exitCode !== null || session.attentionReported) return false;
+      clearActivityTimer(session);
+      return reportAttention(session, "activity");
+    },
+    closeBotPanes(botId) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+      if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+      deletedBots.add(botId);
+      for (const session of botSessions(botId)) if (session.botPane) paneRuns?.closed(session.id);
+      return Promise.all(botSessions(botId).filter((session) => session.botPane).map((session) => closePane(session).then(() => { void paneCleanup?.closed(session); })));
+    },
+    closeForBot(botId, sessionId, keep = false, caller) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+      if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+      const match = resolveBotSession(botSessions(botId), sessionId);
+      if (match.session) {
+        if (!match.session.botPane) throw new Error("Only bot terminals can be closed");
+        if (caller && workerLaunch) {
+          return workerLaunch({ mode: "pane", paneId: match.session.id, botId, caller })
+            .then(() => this.closeForBot(botId, match.session.id, keep));
+        }
+        rememberClosedPane(botId, match.session.id);
+        paneRuns?.closed(match.session.id);
+        return closePane(match.session).then(() => {
+          void paneCleanup?.closed(match.session, keep);
+          return { alreadyClosed: false };
+        });
+      }
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Session ids cross the local proxy boundary.
+      if (!match.ambiguous && typeof sessionId === "string" && wasClosedPane(botId, sessionId)) return Promise.resolve({ alreadyClosed: true });
+      // A pane a worker host out of reach may still run has no session here; its record goes, so nothing brings it back.
+      const held = match.ambiguous ? null : resolveBotSession(paneRuns?.heldBy(botId) ?? [], sessionId).session;
+      if (held && paneRuns.closed(held.id)) return Promise.resolve({ alreadyClosed: true });
+      throw new Error("Unknown terminal");
+    },
+    async openForBot(botId, input = {}, recovery = null, onDispatch) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+      if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+      if (deletedBots.has(botId)) throw new Error("Terminal bot was deleted");
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Spawn requests cross the local proxy boundary.
+      if (!input || typeof input !== "object") throw new Error("Invalid terminal open");
+      const label = paneLabel(input.label);
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Validate the optional first command before spawning.
+      if (input.command !== undefined && (typeof input.command !== "string" || input.command.length > 64 * 1024 || input.command.includes("\x03"))) throw new Error("Invalid terminal command");
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Validate the optional folder before resolving it.
+      if (input.cwd !== undefined && typeof input.cwd !== "string") throw new Error("Invalid terminal folder");
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Hosts cross the local proxy boundary.
+      if (input.host !== undefined && (typeof input.host !== "string" || !remote)) throw new Error("Invalid terminal host");
+      if (input.host !== undefined && platform !== "win32") throw new Error("Remote terminals need Windows");
+      if (input.helperRun && (platform !== "win32" || !/^[a-f0-9-]{36}$/.test(input.helperRun))) throw new Error("Shared jobs need a registered Windows pane");
+      if (disposed) throw new Error("Terminal host is shutting down");
+      const sender = paneOwner();
+      if (!sender || sender.isDestroyed?.()) throw new Error("Wink window is not available");
+      const slot = input.host === undefined ? null : remoteSlot(input.host, remotePanes(), now());
+      if (active.size + reservedPanes.size >= SESSION_LIMIT) reclaimExited();
+      const floor = paneMemoryFloor(slot ? "" : input.command);
+      const free = freeMemory();
+      // A pane still loading is missing from the reading, so it holds its own floor until it shows or closes.
+      const loading = { at: now(), memory: floor, engine: WORKER_CLI_RE.exec(input.command)?.[1].toLowerCase() };
+      loadingPanes = startingPanes(loadingPanes, loading.at).filter((pane) => !pane.session || (pane.session.exitCode === null && !pane.session.retired));
+      const needed = loadingPanes.reduce((sum, pane) => sum + pane.memory, floor);
+      if (free < needed) {
+        const names = await Promise.resolve().then(botNames).catch(() => ({}));
+        throw new Error(`Not enough free memory for another terminal (${(free / 1024 ** 3).toFixed(1)} GB free, ${(needed / 1024 ** 3).toFixed(1)} GB needed).${openTerminals(names)} Close a finished pane with terminal_close or open it on another PC with host.`);
+      }
+      reservedPanes.add(loading);
+      loadingPanes.push(loading);
+      if (slot) remoteOpens.add(slot);
+      const opening = { engine: slot ? null : WORKER_CLI_RE.exec(input.command ?? "")?.[1].toLowerCase() };
+      openingEngines.push(opening);
+      let session;
+      let worker;
+      let commandText = input.command;
+      let command;
+      let rendered;
+      let remoteLine;
+      let claimed = false;
+      try {
+        if (recovery) {
+          claimed = paneRuns?.claim(recovery.id);
+          if (!claimed) throw new Error("Worker recovery already claimed or unavailable");
+        }
+        const id = randomUUID();
+        const owner = (input.caller || recovery) && workerLaunch
+          ? await workerLaunch({ mode: "pane", paneId: id, botId, caller: input.caller, recoveredFrom: recovery?.id, opening: true })
+          : null;
+        const launchInput = { botId, ...(owner?.threadId && { threadId: owner.threadId }), label, command: input.command ?? "", environment: terminalEnvironment(env) };
+        if (recovery) launchInput.resume = recovery.blocked ? { ...recovery.session, blocked: recovery.blocked } : recovery.session;
+        else if (!workerAccountsEnabled && workerLaunch && input.command) launchInput.unrouted = true;
+        if (slot) remoteLine = await remote.open({ name: input.host, command: input.command, cwd: input.cwd, slot, ...(input.helperRun ? { run: input.helperRun } : {}) });
+        else if (launchInput.unrouted) {
+          const launch = await Promise.resolve(launchInput).then(workerLaunch).catch(error => {
+            if (/\bcodex\b/i.test(input.command)) throw error;
+            return null;
+          });
+          if (launch?.kind === "hold") return { hold: launch.hold };
+          if (loading.engine === "codex" && (launch?.kind !== "unrouted" || !launch.executable)) {
+            throw new Error("Worker launch service is unavailable");
+          }
+          commandText = launch?.command ?? commandText;
+          if (launch?.kind === "unrouted" && (launch.executable || (platform === "win32" && launch.session))) worker = launch;
+        }
+        else worker = (workerAccountsEnabled || recovery) && workerLaunch ? await workerLaunch(launchInput) : null;
+        if (worker?.kind === "hold") return { hold: worker.hold };
+        if (recovery && worker?.kind !== "managed" && worker?.kind !== "unrouted") throw new Error("Worker resume service is unavailable");
+        if (recovery && worker.session) worker.session.recoveredFrom = recovery.id;
+        // input.cwd of a remote pane is a folder on its host.
+        const folder = slot ? { cwd: os.homedir() } : await resolveFolder({ botId, cwd: input.cwd });
+        if (recovery) folder.teacher = recovery.teacher ?? botId;
+        if (folder.needsFolder) throw new Error("Terminal folder is unavailable");
+        const cwd = folder.cwd;
+        // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Validate the API or requested folder before spawning.
+        if (typeof cwd !== "string" || !path.isAbsolute(cwd) || !(await fs.promises.stat(cwd).then((s) => s.isDirectory()).catch(() => false))) {
+          throw new Error("Terminal folder is unavailable");
+        }
+        if (disposed) throw new Error("Terminal host is shutting down");
+        if (deletedBots.has(botId)) throw new Error("Terminal bot was deleted");
+        const key = `${sender.id}:${botId}:pane:${randomUUID()}`;
+        rendered = worker?.kind === "managed" || (worker?.kind === "unrouted" && worker.executable) ? worker : null;
+        const prepareCommand = (environment, mail) => {
+          if (!input.command) return;
+          if (input.helperRun && !slot && rendered) {
+            command = helperLine(input.helperRun, rendered, mail?.profile, environment, mail?.binDir) + "\r";
+            return;
+          }
+          const line = normalizeTerminalText(slot ? remoteLine : rendered ? managedWorkerCommand(rendered, environment, platform, mail?.binDir)
+            : worker?.kind === "unrouted" ? unroutedWorkerCommand(worker, commandText, mail?.binDir) : commandText);
+          command = input.helperRun && !slot ? helperLine(input.helperRun, line, mail?.profile, environment) + "\r" : line.endsWith("\r") ? line : `${line}\r`;
+        };
+        session = await start({ id, key, event: { sender }, input: { botId, label, cols: 120, rows: 30 }, folder, cwd, cancelPromise: new Promise(() => {}), botPane: true, worker, prepareCommand });
+        if (disposed) {
+          await retire(session, true);
+          throw new Error("Terminal host is shutting down");
+        }
+        if (deletedBots.has(botId)) {
+          await retire(session, true);
+          throw new Error("Terminal bot was deleted");
+        }
+        session.botPane = true;
+        session.label = label;
+        if (slot) session.remote = slot;
+        paneCleanup?.opened(session);
+        session.spawnedAt = now();
+        active.set(key, session.id);
+      } finally {
+        if (claimed && (!session || session.retired)) paneRuns.releaseClaim(recovery.id);
+        remoteOpens.delete(slot);
+        openingEngines = openingEngines.filter((entry) => entry !== opening);
+        if (session) loading.session = session;
+        else loadingPanes = loadingPanes.filter((pane) => pane !== loading);
+        reservedPanes.delete(loading);
+      }
+      // Once visible, the pane may receive input even if the first write or its reply fails.
+      onDispatch?.();
+      emit(session, "terminal:opened", { id: session.id, botId, label: label ?? null, generation: session.generation });
+      if (input.command) {
+        session.registeredHelper = Boolean(input.helperRun);
+        if (session.workerSession?.run.engine === "codex") {
+          const helper = Boolean(input.helperRun);
+          session.workerSession.run.hookTarget = { root: session.pty.pid, dir: session.mail?.binDir, helper,
+            launch: workerHookLaunch(session.workerEnvironment, helper) };
+        }
+        session.command = command;
+        await botWrite(session, session.command, rendered, slot || input.helperRun ? input.command : null);
+      }
+      return { sessionId: session.id, generation: session.generation, ...(worker?.line ? { line: worker.line } : {}) };
+    },
+    /** Starts the bot's main shell for a remote viewer: the same session the host's panel attaches to. */
+    async openMainForBot(botId) {
+      // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Bot ids cross the local proxy boundary.
+      if (typeof botId !== "string" || !BOT_ID_RE.test(botId)) throw new Error("Invalid bot");
+      if (deletedBots.has(botId)) throw new Error("Terminal bot was deleted");
+      const sender = paneOwner();
+      if (!sender || sender.isDestroyed?.()) throw new Error("Wink window is not available");
+      const result = await openMain({ sender }, { botId, cols: 120, rows: 30 }, { trusted: true });
+      if (!result || result.needsFolder) throw new Error("Terminal folder is unavailable");
+      return { sessionId: result.id, generation: result.generation };
+    },
+    close(event, id, keep = false) {
+      const session = owned(event, id);
+      if (!session.botPane) throw new Error("Only bot terminals can be closed");
+      paneRuns?.closed(session.id);
+      return closePane(session).then(() => { void paneCleanup?.closed(session, keep); });
+    },
+    /** Takes back a pane the worker host kept through a quit, under its old id. `pty` must not have handed on any output yet. */
+    adoptPane(run, pane, { pty, replayed }, mail = null) {
+      const sender = paneOwner();
+      if (disposed || sessions.has(run.id) || deletedBots.has(run.botId) || !sender || sender.isDestroyed?.()) return null;
+      const managed = Boolean(run.account);
+      const hook = run.session ?? run.helperSession;
+      const session = createSession({
+        id: run.id, key: `${sender.id}:${run.botId}:pane:${randomUUID()}`, event: { sender }, input: { botId: run.botId, label: run.label ?? undefined, cols: pane.cols, rows: pane.rows }, folder: { teacher: run.teacher }, cwd: run.cwd, botPane: true,
+        worker: managed ? { kind: "managed", account: run.account, executable: run.executable } : null, managed, workerSession: hook ? { auth: null, env: {}, run: { ...hook } } : null, baseHead: run.baseHead ?? null,
+        paneEnv: { ORBIT_COMPACT_SIGNAL: path.join(os.tmpdir(), `orbit-compact-${run.id}`), ORBIT_REPORT_SIGNAL: path.join(os.tmpdir(), `orbit-report-${run.id}`) }, shell: run.shell, pty, spawn: null, mail,
+      });
+      // Old output only rebuilds the screen: no keys are typed at it, no note is sent for it and the window does not see it twice.
+      Object.assign(session, { adopting: true, respawned: true, exitReported: true, startedAt: pane.start, spawnedAt: run.spawnedAt, label: run.label ?? undefined, resizedAt: Infinity, reportAt: Infinity });
+      if (run.remote) session.remote = run.remote;
+      return replayed.then(() => {
+        if (session.retired) return null;
+        const at = now();
+        // The listed mark is older than the replay, so it only stands in when the replay had none.
+        const running = session.exitCode === null && (!session.marked && pane.mark?.value.startsWith(`${run.id};`) ? pane.mark.kind === "C" : session.shellExecuting);
+        const reported = run.state === "reported";
+        session.doneReported = reported && run.doneReported !== false;
+        session.autoReported = reported;
+        Object.assign(session, { adopting: false, workerReady: true, exitReported: session.exitCode !== null, resizedAt: -Infinity, reportAt: reported ? at : 0, stallArmedAt: at, stallChangedAt: at, engine: run.engine ?? null, agentSeen: true, claudeTrustAnswered: true, shellExecuting: running, workerFinished: !running, typed: true });
+        // The prompt before a kept command may be past the ring, so its end counts whatever history id it shows.
+        if (running) Object.assign(session, { runningCommand: { hash: null, reported }, historyId: session.historyId ?? "" });
+        if (running && run.engine) watchStalls(session);
+        session.registeredHelper = Boolean(run.helperSession);
+        if (running && (run.session ?? run.helperSession)?.permissions) {
+          session.permissions = (run.session ?? run.helperSession).permissions;
+          sendPermission(session);
+        }
+        if (session.exitCode === null) paneCleanup?.opened(session);
+        active.set(session.key, session.id);
+        paneRuns?.adopted(run.id);
+        // A run that ended while the app was away is told once; its record must not bring it back again.
+        if (!running) paneRuns?.ended(run.id);
+        emit(session, "terminal:opened", { id: session.id, botId: run.botId, label: run.label ?? null, generation: session.generation });
+        // A pane that ended while the app was away gets its row first, so the row shows as ended.
+        if (session.exitCode !== null) emit(session, "terminal:exit", { id: session.id, exitCode: session.exitCode });
+        return { sessionId: session.id, running, exitCode: session.exitCode, reported };
+      });
+    },
+    dispose() {
+      if (disposal) return disposal;
+      disposed = true;
+      paneCleanup?.dispose();
+      if (marksDir) fs.rm(marksDir, { recursive: true, force: true }, () => {});
+      if (stallTimer) clearInterval(stallTimer);
+      active.clear();
+      const stopping = [...sessions.values()];
+      const stops = stopping.map((session) => {
+        if (leave(session)) return undefined;
+        session.retired = true;
+        return retire(session);
+      });
+      sessions.clear();
+      exitNotes.clear();
+      disposal = Promise.all(stops)
+        .then(() => timeout(Promise.all(exiting), QUIT_PANE_MS, "Terminal worker did not exit"))
+        .catch(() => {});
+      return disposal;
+    },
+  };
+}

@@ -1,0 +1,156 @@
+.show-pane {
+  --tray-bay: light-dark(color-mix(in oklab, var(--color-panel) 55%, var(--color-app)), var(--color-app));
+  --tray-bay-top: light-dark(color-mix(in oklab, var(--color-panel) 85%, var(--color-app)), color-mix(in oklab, var(--color-panel) 78%, var(--color-app)));
+  --tray-plate: light-dark(color-mix(in oklab, var(--color-card) 55%, var(--color-panel)), color-mix(in oklab, var(--color-card) 30%, var(--color-panel)));
+  --tray-plate-top: light-dark(var(--color-card), color-mix(in oklab, var(--color-card) 62%, var(--color-panel)));
+  --tray-well: light-dark(color-mix(in oklab, var(--color-inset) 45%, var(--color-panel)), color-mix(in oklab, var(--color-inset) 58%, var(--color-panel)));
+  --tray-slot: linear-gradient(180deg, light-dark(var(--color-card), color-mix(in oklab, var(--color-card) 95%, white)), var(--color-card));
+  --tray-slot-edge: color-mix(in oklab, var(--color-hairline) 78%, transparent);
+  --tray-slot-shadow: inset 0 1px 0 var(--tray-hi), 0 1px 1px var(--tray-shade);
+  --tray-edge: color-mix(in oklab, var(--color-hairline) 92%, transparent);
+  --tray-edge-soft: color-mix(in oklab, var(--color-hairline) 55%, transparent);
+  --tray-groove: light-dark(color-mix(in oklab, var(--color-hairline) 75%, var(--color-card)), rgb(0 0 0 / .55));
+  --tray-hi: light-dark(rgb(255 255 255 / .95), rgb(255 255 255 / .06));
+  --tray-hi-soft: light-dark(rgb(255 255 255 / .7), rgb(255 255 255 / .03));
+  --tray-shade: light-dark(rgb(16 24 40 / .07), rgb(0 0 0 / .45));
+  --tray-shade-deep: light-dark(rgb(16 24 40 / .18), rgb(0 0 0 / .7));
+  --tray-socket: light-dark(rgb(16 24 40 / .13), rgb(0 0 0 / .6));
+  --tray-recess: linear-gradient(180deg, light-dark(rgb(16 24 40 / .05), rgb(0 0 0 / .32)), transparent 22px);
+  --tray-face: var(--color-panel);
+}
+.show-pane[data-tab="map"] { --tray-face: var(--tray-well); }
+.show-pane:has(> .verify-watch-frame:not([data-kept]) > :is(.verify-watch-bar, .code-bar)) { --tray-face: var(--tray-plate-top); }
+.verify-watch.show-pane { border-left-color: var(--tray-edge); background: linear-gradient(180deg, var(--tray-bay-top), var(--tray-bay) 75%); }
+/* The narrow overlay keeps its own shadow. The shadow ends above the composer's mask, which would cut it. */
+@container verify-watch (min-width: 660px) {
+  .verify-watch.show-pane { box-shadow: inset 1px 0 0 var(--tray-hi-soft), -22px -48px 40px -24px light-dark(rgb(16 24 40 / .12), rgb(0 0 0 / .55)); }
+}
+
+.show-pane > .verify-watch-frame { border-color: var(--tray-edge); border-radius: 10px; box-shadow: 0 1px 2px light-dark(rgb(16 24 40 / .05), transparent), 0 18px 40px -22px light-dark(rgb(16 24 40 / .3), transparent), 0 22px 44px -20px light-dark(transparent, rgb(0 0 0 / .8)); }
+.show-pane > :is(.show-workers, .code-pane) { background: var(--tray-well); }
+.show-pane > .verify-watch-frame > :is(.verify-watch-bar, .code-bar) { z-index: 1; border-bottom-color: var(--tray-groove); background: linear-gradient(180deg, var(--tray-plate-top), var(--tray-plate)); box-shadow: 0 1px 0 var(--tray-hi-soft); }
+/* The row paints over the frame's top edge so the open tab joins it, and the chevron sits over the tabs. */
+.show-pane .show-pane-row { z-index: 1; }
+.show-pane .show-pane-tabs { isolation: isolate; border-radius: 0; background: none; }
+.show-pane .show-pane-tab { --tray-tab-left: 3px; }
+.show-pane .show-pane-tab[data-selected]:first-child { --tray-tab-left: 8px; }
+.show-pane .show-pane-tab::before { content: ""; position: absolute; z-index: -1; inset: 5px 3px 0 var(--tray-tab-left); border: 1px solid var(--tray-edge-soft); border-bottom: 0; border-radius: 9px 9px 0 0; background: linear-gradient(180deg, color-mix(in oklab, var(--color-card) 30%, var(--tray-bay-top)), color-mix(in oklab, var(--color-card) 12%, var(--tray-bay-top))) var(--tray-bay-top); box-shadow: inset 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
+/* Center the label against the face, allowing for the inset of the visible x glyph. The moved label takes no clicks, so it never covers the x. */
+.show-pane .show-pane-tab > [role="tab"] > * {
+  --label-center: calc((21px + var(--tray-tab-left) - var(--tab-label-inset)) / 2);
+  --label-with-close: calc(5.5px + var(--tray-tab-left) - var(--tab-label-inset));
+  translate: var(--label-translate, calc(var(--label-center) + var(--tab-close-visible, 0) * (var(--label-with-close) - var(--label-center))));
+  pointer-events: none;
+}
+@media (max-width: 767px) {
+  /* Phone tabs leave room for the x on both sides, so a shown x keeps the label in place; a face cut short on the left moves the label and the x by half the cut. */
+  .show-pane .show-pane-tab { --tab-shift: calc((var(--tray-tab-left) + 8px - var(--tab-label-inset)) / 2); }
+  .show-pane .show-pane-tab > [role="tab"] > * { --label-center: calc((23px + var(--tray-tab-left) - var(--tab-label-inset)) / 2); --label-with-close: var(--tab-shift); }
+  /* Set on the tab, not its children: a :has() rule whose subject is any child makes Chrome restyle the whole pane on every node added inside it. */
+  .show-pane .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] { --label-translate: none; }
+  .show-pane .show-pane-tab-close { translate: var(--tab-shift); }
+  :where(.show-pane .show-pane-tab[data-selected]) > .show-pane-tab-close { background: var(--tray-face); }
+}
+.show-pane .show-pane-tab > [role="tab"] > svg { opacity: .85; }
+.show-pane .show-pane-tab[data-selected] { z-index: 1; background: none; box-shadow: none; }
+.show-pane .show-pane-tab[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
+.show-pane .show-pane-tab[data-selected]::before { top: 0; bottom: -1px; border-color: var(--tray-edge); border-radius: 10px 10px 0 0; background: var(--tray-face); box-shadow: inset 0 1px 0 var(--tray-hi); }
+.show-pane .show-pane-tab[data-selected]::after { --l: 8px; --r: 8px; content: ""; position: absolute; z-index: -1; right: calc(3px - var(--r)); bottom: -1px; left: calc(3px - var(--l)); height: 9px; background: radial-gradient(circle at .5px .5px, transparent calc(var(--l) - .8px), var(--tray-edge) calc(var(--l) - .3px) calc(var(--l) + .3px), var(--tray-face) calc(var(--l) + .8px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--r) + .5px) .5px, transparent calc(var(--r) - .8px), var(--tray-edge) calc(var(--r) - .3px) calc(var(--r) + .3px), var(--tray-face) calc(var(--r) + .8px)) 100% 100% / calc(var(--r) + 1px) calc(var(--r) + 1px) no-repeat; pointer-events: none; }
+.show-pane .show-pane-tab[data-selected]:first-child::after { --l: 10px; left: calc(var(--tray-tab-left) - var(--l)); height: calc(var(--l) + 1px); }
+.show-pane:has(.show-pane-tab[data-selected]:first-child) > .verify-watch-frame { border-top-left-radius: 12px; }
+.show-pane .show-pane-tab[data-selected]:last-child::after { --r: 5px; }
+/* The desktop pane's tabs run down a rail on its right edge. The open one keeps the deep cut on its side, so its face must match the card where they join. */
+.show-pane[data-rail] { --rail: 42px; }
+.show-pane[data-rail] > :not(.show-pane-head, .show-pane-edge, .pane-rail) { margin-right: var(--rail); }
+/* Include the selected face's 1px overlap inside the scroll clip without moving any tabs. */
+.pane-rail { position: absolute; z-index: 2; top: var(--head); right: 0; bottom: 8px; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; width: calc(var(--rail) + 1px); padding-top: 18px; padding-left: 1px; overflow-y: auto; overscroll-behavior-y: contain; scrollbar-width: thin; }
+.pane-rail-title { display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 4px; font-size: 13.5px; font-weight: 600; letter-spacing: -.005em; }
+.pane-rail-title > svg { flex-shrink: 0; color: var(--color-accent-text); }
+.pane-rail-item { position: relative; display: grid; flex-shrink: 0; width: 35px; height: 34px; color: var(--color-ink-secondary); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+/* The open item's cut lines ride on its tab, so the tab holds still while pressed and its icon takes the press dip. */
+.pane-rail-item > [role="tab"] { display: grid; place-items: center; border-radius: 0 9px 9px 0; outline-offset: -2px; cursor: default; scale: none; }
+.pane-rail-item > [role="tab"] > svg { opacity: .85; transition: scale var(--motion-fast) var(--ease-standard); }
+.pane-rail-item > [role="tab"]:active > svg { scale: 0.97; }
+.pane-rail-item > .show-pane-tab-close { position: absolute; top: -3px; right: -4px; width: 16px; height: 16px; margin: 0; border-radius: 50%; background: var(--color-raised); box-shadow: 0 0 0 1px var(--tray-edge); }
+.pane-rail-item > .show-pane-tab-close { pointer-events: none; }
+.pane-rail-item:focus-within { --tab-close-visible: 1; }
+.pane-rail-item:focus-within > .show-pane-tab-close { pointer-events: auto; }
+@media (hover: hover) {
+  .pane-rail-item:hover { --tab-close-visible: 1; }
+  .pane-rail-item:hover > .show-pane-tab-close { pointer-events: auto; }
+  .pane-rail-item:not([data-selected]):hover { color: var(--color-ink); }
+  .pane-rail-item:not([data-selected]):hover > [role="tab"] { background: color-mix(in oklab, var(--color-raised) 70%, transparent); }
+}
+.pane-rail-item[data-ghost] { border-radius: 9px; }
+.show-pane .pane-rail-item[data-selected] { z-index: 1; --rail-face: var(--color-panel); --rail-face-end: var(--color-panel); }
+.show-pane .pane-rail-item[data-selected] > [role="tab"] > svg { opacity: 1; color: var(--color-accent-text); }
+.show-pane:is([data-tab="workers"], [data-tab="map"], [data-tab="activity"], [data-people]) .pane-rail-item[data-selected] { --rail-face: var(--tray-well); --rail-face-end: var(--tray-well); }
+.show-pane:not([data-people]):has(> .verify-watch-frame:not([data-kept]) > :is(.verify-watch-bar, .code-bar)) .pane-rail-item[data-selected]:first-child { --rail-face: color-mix(in oklab, var(--tray-plate-top) 75%, var(--tray-plate)); --rail-face-end: color-mix(in oklab, var(--tray-plate-top) 16%, var(--tray-plate)); }
+.show-pane .pane-rail-item[data-selected]::before { content: ""; position: absolute; z-index: -1; inset: 0 0 0 -1px; border: 1px solid var(--tray-edge); border-left: 0; border-radius: 0 10px 10px 0; background: linear-gradient(180deg, var(--rail-face), var(--rail-face-end)); box-shadow: inset -1px 0 0 var(--tray-hi); pointer-events: none; }
+.show-pane .pane-rail-item[data-selected]::after { --l: 8px; content: ""; position: absolute; z-index: -1; top: calc(-1 * var(--l)); bottom: calc(-1 * var(--l)); left: -1px; width: calc(var(--l) + 1px); background: radial-gradient(circle at calc(var(--l) + .5px) .5px, transparent calc(var(--l) - .25px), var(--rail-face) calc(var(--l) + .25px)) 0 0 / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat, radial-gradient(circle at calc(var(--l) + .5px) calc(var(--l) + .5px), transparent calc(var(--l) - .25px), var(--rail-face-end) calc(var(--l) + .25px)) 0 100% / calc(var(--l) + 1px) calc(var(--l) + 1px) no-repeat; pointer-events: none; }
+/* The cut's lines are borders sized from the item's left edge, so they snap onto the card border's pixels; gradient lines land a pixel off at fractional scales. */
+.show-pane .pane-rail-item[data-selected] > [role="tab"]::before, .show-pane .pane-rail-item[data-selected] > [role="tab"]::after { --l: 8px; content: ""; position: absolute; right: calc(100% - var(--l)); box-sizing: content-box; width: var(--l); height: var(--l); border: 0 solid var(--tray-edge); border-left-width: 1px; pointer-events: none; }
+.show-pane .pane-rail-item[data-selected] > [role="tab"]::before { top: calc(-1 * var(--l)); border-bottom-width: 1px; border-bottom-left-radius: calc(var(--l) + .5px); }
+.show-pane .pane-rail-item[data-selected] > [role="tab"]::after { bottom: calc(-1 * var(--l)); border-top-width: 1px; border-top-left-radius: calc(var(--l) + .5px); }
+.pane-rail-add { display: grid; flex-shrink: 0; place-items: center; width: 35px; }
+/* The rule stands clear of the fillet an open item under it grows, so it never reads as part of the cut. */
+.pane-rail-rule { flex-shrink: 0; width: 18px; height: 1px; margin: 10px 8.5px; background: var(--tray-edge); }
+.show-pane-holder [data-worker-badge] { --tw-ring-color: var(--tray-bay-top); }
+@media (min-width: 768px) {
+  .show-pane-holder { position: relative; isolation: isolate; display: flex; flex-shrink: 0; gap: 4px; }
+  .show-pane-holder::before { content: ""; position: absolute; z-index: -1; inset: -2px; border-radius: 10px; background: color-mix(in oklab, var(--color-inset) 75%, transparent); box-shadow: inset 0 1px 2px var(--tray-socket), 0 1px 0 var(--tray-hi-soft); pointer-events: none; }
+}
+
+.show-pane .show-pane-tab[data-pane-activity] > [role="tab"] { padding-inline: 13px; --label-translate: none; }
+.group-activity { position: relative; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; padding-bottom: 8px; }
+.group-activity h3 { display: flex; align-items: center; gap: 12px; padding: 15px 16px 5px; color: var(--color-ink-secondary); font-size: 13px; font-weight: 600; }
+.group-activity h3::after { content: ""; flex: 1; height: 1px; background: var(--tray-edge-soft); }
+.group-activity button { outline-offset: -2px; }
+.group-activity .mm-steps i[data-done] { background: var(--color-accent); box-shadow: none; }
+.group-activity li:has(.needs-you-glow) { margin: 4px 8px; }
+.group-activity .needs-you-glow { padding-inline: 8px; }
+.group-activity [aria-current] { background: color-mix(in oklab, var(--color-accent) 11%, transparent); box-shadow: inset 3px 0 var(--color-accent); }
+.group-activity [aria-disabled] { cursor: default; }
+.activity-empty { display: grid; place-content: center; justify-items: center; gap: 12px; height: 100%; color: var(--color-ink-secondary); font-size: 14px; }
+.activity-empty svg { color: var(--color-accent-text); }
+
+.show-workers > .verify-watch-bar { gap: 12px; height: 64px; padding: 0 16px; }
+.show-workers-crest { display: grid; flex-shrink: 0; place-items: center; width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(180deg, color-mix(in oklab, var(--color-accent) 22%, var(--tray-plate-top)), color-mix(in oklab, var(--color-accent) 9%, var(--tray-plate))); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--color-accent) 32%, transparent), inset 0 1px 0 rgb(255 255 255 / .12), 0 2px 6px -2px var(--tray-shade-deep); color: var(--color-accent-text); }
+.show-workers-title { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.show-workers-title > h2 { flex: none; font-size: 15px; font-weight: 600; line-height: 1.25; letter-spacing: -.01em; }
+.show-workers-title > p { color: var(--color-ink-secondary); font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; }
+.show-workers > ul, .show-workers-empty { background: var(--tray-recess); }
+/* Each row is its li's only child, so its own last:border-b-0 would hide every hairline. */
+.show-workers > ul > li:not(:last-child) > * { border-bottom-width: 1px; }
+.show-workers > ul > li > button:focus-visible { outline-offset: -2px; }
+
+/* The hidden copy of every label keeps the list's tags as wide as the widest one, in any language. Group job tags carry none and stay plain labels. */
+.show-workers [data-tag-fit] { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 0; }
+.show-workers [data-tag-fit]::after { content: attr(data-tag-fit); grid-column: 1 / -1; height: 0; padding-left: 16px; overflow: hidden; white-space: pre; visibility: hidden; }
+.show-workers [data-tag-fit] > [data-worker-mark] { margin-right: 4px; }
+:is([data-skin="atelier"], [data-skin="dim-sand"], [data-skin="merlot"], [data-skin="vscode-dark"], [data-skin="messenger"], [data-skin="astra"], [data-skin="midnight"], [data-skin="blueprint-gray"], [data-skin="github-dimmed"]) .show-workers [data-tag-fit][data-worker-state="working"] { color: var(--color-accent-text); }
+:is([data-skin="messenger"], [data-skin="astra"]) .show-workers [data-tag-fit][data-worker-state="done"] { color: #266f41; }
+[data-skin="code-review"] .show-workers [data-tag-fit]:is([data-worker-state="waiting"], [data-worker-state="helpers"], [data-worker-state="blocked"]) { color: #885d04; }
+[data-skin="code-review"] .show-workers [data-tag-fit][data-worker-state="done"] { color: #187733; }
+[data-skin="github-dimmed"] .show-workers [data-tag-fit]:is([data-worker-state="waiting"], [data-worker-state="helpers"], [data-worker-state="blocked"]) { color: #cc952b; }
+@media (prefers-reduced-motion: no-preference) { .show-workers [data-tag-fit][data-worker-state="working"] > [data-worker-mark] > * { animation: worker-breathe 2.4s ease-in-out infinite; } }
+@keyframes worker-breathe { 50% { opacity: .4; } }
+
+.show-workers-empty { display: grid; gap: 8px; padding: 12px; }
+.show-workers-empty > * { display: flex; align-items: center; gap: 10px; min-height: 38px; padding: 4px 9px; border-radius: 10px; background: color-mix(in oklab, var(--color-inset) 45%, var(--tray-well)); box-shadow: inset 0 1px 3px var(--tray-socket), 0 1px 0 var(--tray-hi-soft); color: var(--color-ink-secondary); font-size: 13px; }
+.show-workers-empty > p > span { display: grid; flex-shrink: 0; place-items: center; width: 24px; height: 24px; border-radius: 7px; box-shadow: inset 0 0 0 1px var(--tray-edge-soft); }
+.show-workers-empty > :nth-child(2) { opacity: .55; }
+.show-workers-empty > :nth-child(3) { opacity: .3; }
+.show-workers-empty > :nth-child(4) { opacity: .13; }
+
+@media (max-width: 767px) {
+  .show-pane > .verify-watch-frame { border-radius: 10px 10px 0 0; }
+  /* The open first tab rises from the frame corner through a small flare, so its left edge stays upright. */
+  .show-pane .show-pane-tab[data-selected]:first-child { --tray-tab-left: 6px; }
+  .show-pane .show-pane-tab[data-selected]:first-child::after { --l: 8px; }
+  .show-pane-holder { display: contents; }
+  .show-workers > .verify-watch-bar { height: 60px; padding: 0 14px; }
+  .show-workers-crest { width: 36px; height: 36px; }
+  .show-workers-empty { padding: 10px; }
+  .show-workers-empty > * { min-height: 40px; }
+}

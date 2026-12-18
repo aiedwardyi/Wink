@@ -1,0 +1,473 @@
+/**
+ * Supervise one browser EventSource for `/api/events`.
+ *
+ * EventSource hides SSE comment keepalives, so a half-open proxy can leave the
+ * UI looking connected forever. The server also sends a visible `ping` frame;
+ * this supervisor uses it as liveness, owns reconnects itself, and carries an
+ * explicit replay cursor whenever it replaces the native EventSource.
+ */
+import { retryAvatars } from "./avatar-keep";
+import { COLD_OPEN_QUERY, firstStreamId, markColdOpen, noteResumeCurrent, noteSse } from "./cold-open-timing";
+
+export const LIVE_EVENTS_PATH = "/api/events";
+export const LIVE_EVENTS_STALE_MS = 40_000;
+const LIVE_EVENTS_RETRY_MIN_MS = 500;
+const LIVE_EVENTS_RETRY_MAX_MS = 10_000;
+// The reconnecting cue's 2 s grace follows this, so a dead link still shows at 10 s.
+export const LIVE_EVENTS_WAKE_QUIET_MS = 8_000;
+
+export interface LiveFrame {
+  kind: string;
+  cursor?: string;
+  resumed?: boolean;
+  /** Set here on frames a resumed stream replays from before it reconnected. */
+  replayed?: boolean;
+  /** The server's clock as it wrote a hello or ping. */
+  now?: number;
+  event?: unknown;
+}
+
+interface LiveMessageEvent {
+  data: string;
+  lastEventId?: string;
+}
+
+export interface LiveEventSourceLike {
+  onopen: (() => void) | null;
+  onerror: (() => void) | null;
+  onmessage: ((event: LiveMessageEvent) => void) | null;
+  close: () => void;
+}
+
+interface ListenerTarget {
+  addEventListener: (type: string, listener: () => void) => void;
+  removeEventListener: (type: string, listener: () => void) => void;
+}
+
+export interface LiveEventsPlatform {
+  createEventSource: (url: string) => LiveEventSourceLike;
+  windowTarget?: ListenerTarget;
+  documentTarget?: ListenerTarget;
+  isVisible: () => boolean;
+  isOnline: () => boolean;
+  now: () => number;
+}
+
+export interface LiveEventsHandlers {
+  onFrame: (frame: LiveFrame) => void;
+  /** Rebuild the consumer's complete snapshot after the server says its
+   * replay gap cannot be filled. The transport commits the new cursor only
+   * after this succeeds; false/rejection closes the stream and retries from
+   * the last known-good boundary. */
+  onSnapshotRequired: (cursor?: string) => Promise<boolean>;
+  onOpen?: () => void;
+  onError?: () => void;
+  /** The server's clock off each hello and ping; undefined from a server that sends none. */
+  onServerTime?: (now?: number) => void;
+  screens?: boolean;
+  staleMs?: number;
+  retryMinMs?: number;
+  retryMaxMs?: number;
+  /** A phone's link dies while it sits in the background and takes seconds to return, so
+   * onError waits this long after the page comes back, and stays silent while hidden. */
+  wakeQuietMs?: number;
+}
+
+export function liveEventsUrl(options?: { since?: string | null; screens?: boolean; coldOpen?: string }): string {
+  const params = new URLSearchParams();
+  if (options?.since) params.set("since", options.since);
+  if (options?.screens === false) params.set("screens", "off");
+  if (options?.coldOpen) params.set(COLD_OPEN_QUERY, options.coldOpen);
+  const query = params.toString();
+  return query ? `${LIVE_EVENTS_PATH}?${query}` : LIVE_EVENTS_PATH;
+}
+
+export function isLivePing(frame: Pick<LiveFrame, "kind">): boolean {
+  return frame.kind === "ping";
+}
+
+// Cursors read `<stream>:<seq>`; NaN when there is no sequence to compare.
+function cursorSeq(cursor?: string): number {
+  return Number(cursor?.slice(cursor.lastIndexOf(":") + 1) || NaN);
+}
+
+export function snapshotCoversHello(snapshot: unknown, hello?: string): boolean {
+  if (typeof snapshot !== "string" || !hello) return false;
+  const split = snapshot.lastIndexOf(":");
+  const boundary = hello.lastIndexOf(":");
+  const seq = cursorSeq(snapshot);
+  const since = cursorSeq(hello);
+  return split > 0 && boundary > 0 && snapshot.slice(0, split) === hello.slice(0, boundary) &&
+    Number.isSafeInteger(seq) && Number.isSafeInteger(since) && seq >= since;
+}
+
+export function shouldReconnectLiveEvents(
+  lastHeardAt: number,
+  now: number,
+  staleMs = LIVE_EVENTS_STALE_MS,
+): boolean {
+  return now - lastHeardAt >= staleMs;
+}
+
+/** Parse only the transport envelope here. Payloads remain owned by their
+ * consumers; cloning every token delta through a general schema would put
+ * avoidable work on the hottest renderer path. */
+function parseLiveFrame(data: string): LiveFrame | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(data);
+  } catch {
+    return null;
+  }
+  if (!value || Array.isArray(value) || Object(value) !== value) return null;
+  // SAFETY: the object guard above establishes an indexable JSON object; each
+  // transport-owned field is validated below before exposing LiveFrame.
+  const candidate = value as {
+    kind?: unknown;
+    cursor?: unknown;
+    resumed?: unknown;
+    now?: unknown;
+    event?: unknown;
+  };
+  if (candidate.kind !== String(candidate.kind)) return null;
+  if (candidate.cursor !== undefined && candidate.cursor !== String(candidate.cursor)) return null;
+  if (candidate.resumed !== undefined && candidate.resumed !== Boolean(candidate.resumed)) return null;
+  if (candidate.now !== undefined && !Number.isFinite(candidate.now)) return null;
+  // SAFETY: kind is a string and the optional transport fields were
+  // checked against their exact primitive representations above.
+  return candidate as LiveFrame;
+}
+
+function browserPlatform(overrides: Partial<LiveEventsPlatform>): LiveEventsPlatform | null {
+  const NativeEventSource = globalThis.EventSource;
+  const createEventSource =
+    overrides.createEventSource ??
+    (!NativeEventSource
+      ? undefined
+      : (url: string) => {
+          const native = new NativeEventSource(url);
+          const adapter: LiveEventSourceLike = {
+            onopen: null,
+            onerror: null,
+            onmessage: null,
+            close: () => native.close(),
+          };
+          native.onopen = () => adapter.onopen?.();
+          native.onerror = () => adapter.onerror?.();
+          native.onmessage = (event) => adapter.onmessage?.(event);
+          return adapter;
+        });
+  if (!createEventSource) return null;
+
+  const browserWindow = globalThis.window;
+  const browserDocument = globalThis.document;
+  return {
+    createEventSource,
+    windowTarget:
+      overrides.windowTarget ??
+      (browserWindow
+        ? {
+            addEventListener: (type, listener) => browserWindow.addEventListener(type, listener),
+            removeEventListener: (type, listener) => browserWindow.removeEventListener(type, listener),
+          }
+        : undefined),
+    documentTarget:
+      overrides.documentTarget ??
+      (browserDocument
+        ? {
+            addEventListener: (type, listener) => browserDocument.addEventListener(type, listener),
+            removeEventListener: (type, listener) => browserDocument.removeEventListener(type, listener),
+          }
+        : undefined),
+    isVisible:
+      overrides.isVisible ?? (() => !browserDocument || browserDocument.visibilityState === "visible"),
+    isOnline: overrides.isOnline ?? (() => globalThis.navigator?.onLine !== false),
+    now: overrides.now ?? Date.now,
+  };
+}
+
+/**
+ * Open and supervise one live stream. The returned function owns all cleanup:
+ * after it runs, no EventSource, reconnect timer, or browser listener remains.
+ * The optional platform is intentionally narrow so connection behavior can be
+ * tested without a browser or network.
+ */
+export function openLiveEvents(
+  handlers: LiveEventsHandlers,
+  platformOverrides: Partial<LiveEventsPlatform> = {},
+) {
+  const platform = browserPlatform(platformOverrides);
+  if (!platform) {
+    handlers.onError?.();
+    const stop = () => {};
+    return Object.assign(stop, { reconnect: stop });
+  }
+
+  const staleMs = handlers.staleMs ?? LIVE_EVENTS_STALE_MS;
+  const retryMinMs = Math.max(1, handlers.retryMinMs ?? LIVE_EVENTS_RETRY_MIN_MS);
+  const retryMaxMs = Math.max(retryMinMs, handlers.retryMaxMs ?? LIVE_EVENTS_RETRY_MAX_MS);
+  const staleCheckMs = Math.min(10_000, Math.max(250, staleMs / 2));
+  const wakeQuietMs = handlers.wakeQuietMs ?? 0;
+
+  let stopped = false;
+  let source: LiveEventSourceLike | null = null;
+  let linkOpen = false;
+  let wakeQuietTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let retryAttempt = 0;
+  let cursor: string | null = null;
+  let lastHeardAt = platform.now();
+  let wakePending = false;
+  let wasHidden = !platform.isVisible();
+  let snapshotGeneration = 0;
+  let pendingSnapshot: {
+    generation: number;
+    source: LiveEventSourceLike;
+    boundaryCursor: string | null;
+    newestFrameCursor: string | null;
+  } | null = null;
+
+  const clearRetry = () => {
+    if (retryTimer === null) return;
+    clearTimeout(retryTimer);
+    retryTimer = null;
+  };
+
+  const clearWakeQuiet = () => {
+    if (wakeQuietTimer === null) return;
+    clearTimeout(wakeQuietTimer);
+    wakeQuietTimer = null;
+  };
+
+  const reportLost = () => {
+    if (wakeQuietMs > 0 && (wakeQuietTimer !== null || !platform.isVisible())) return;
+    handlers.onError?.();
+  };
+
+  const holdReportsForWake = () => {
+    if (wakeQuietMs === 0 || wakeQuietTimer !== null) return;
+    wakeQuietTimer = setTimeout(() => {
+      wakeQuietTimer = null;
+      if (!linkOpen) handlers.onError?.();
+    }, wakeQuietMs);
+  };
+
+  const closeSource = () => {
+    const current = source;
+    source = null;
+    linkOpen = false;
+    if (!current) return;
+    if (pendingSnapshot?.source === current) {
+      snapshotGeneration += 1;
+      pendingSnapshot = null;
+    }
+    current.onopen = null;
+    current.onerror = null;
+    current.onmessage = null;
+    current.close();
+  };
+
+  let connect: () => void;
+  const scheduleReconnect = () => {
+    if (stopped || retryTimer !== null || !platform.isOnline() || !platform.isVisible()) return;
+    const exponent = Math.min(retryAttempt, 20);
+    const delay = Math.min(retryMaxMs, retryMinMs * 2 ** exponent);
+    retryAttempt += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (!platform.isVisible()) return;
+      connect();
+    }, delay);
+  };
+
+  const connectionLost = (current: LiveEventSourceLike) => {
+    if (stopped || source !== current) return;
+    wakePending = false;
+    closeSource();
+    reportLost();
+    scheduleReconnect();
+  };
+
+  connect = () => {
+    if (stopped || source || !platform.isOnline()) return;
+    let current: LiveEventSourceLike;
+    try {
+      current = platform.createEventSource(
+        liveEventsUrl({ since: cursor, screens: handlers.screens, coldOpen: firstStreamId() }),
+      );
+    } catch {
+      reportLost();
+      scheduleReconnect();
+      return;
+    }
+
+    noteSse("created");
+    source = current;
+    lastHeardAt = platform.now();
+    // A resumed hello's cursor is the newest frame the server replays.
+    let replayedThrough = NaN;
+    current.onopen = () => {
+      if (stopped || source !== current) return;
+      lastHeardAt = platform.now();
+      linkOpen = true;
+      clearWakeQuiet();
+      markColdOpen("sseOpen");
+      noteSse("open");
+      retryAvatars();
+      handlers.onOpen?.();
+    };
+    current.onerror = () => {
+      noteSse("error");
+      connectionLost(current);
+    };
+    current.onmessage = (event) => {
+      if (stopped || source !== current) return;
+      lastHeardAt = platform.now();
+
+      const frame = parseLiveFrame(event.data);
+      if (!frame) return;
+      if (frame.kind === "hello" || isLivePing(frame)) handlers.onServerTime?.(frame.now);
+
+      // Heartbeats prove this socket is alive, but they are not application
+      // state and never establish a replay boundary of their own.
+      if (isLivePing(frame)) {
+        // An open event only proves that a TCP handshake happened. A ping
+        // proves the stream stayed usable, so only now forgive prior flaps.
+        retryAttempt = 0;
+        return;
+      }
+
+      if (frame.kind === "hello") {
+        markColdOpen("hello");
+        wakePending = false;
+        if (platform.isVisible()) wasHidden = false;
+        replayedThrough = frame.resumed ? cursorSeq(frame.cursor) : NaN;
+        // `resumed:true` is followed by replay frames. Advancing to hello's
+        // newest cursor here would skip any replay frame not yet delivered if
+        // this socket died mid-replay. A failed resume has no replay, but its
+        // cursor is safe only after the consumer's replacement snapshot loads.
+        if (frame.resumed === false) {
+          const generation = ++snapshotGeneration;
+          pendingSnapshot = {
+            generation,
+            source: current,
+            boundaryCursor: frame.cursor || null,
+            newestFrameCursor: null,
+          };
+          void (async () => {
+            let loaded = false;
+            try {
+              loaded = await handlers.onSnapshotRequired(frame.cursor);
+            } catch {
+              loaded = false;
+            }
+            const pending = pendingSnapshot;
+            if (
+              stopped ||
+              source !== current ||
+              !pending ||
+              pending.generation !== generation
+            ) {
+              return;
+            }
+            if (!loaded) {
+              pendingSnapshot = null;
+              connectionLost(current);
+              return;
+            }
+            // The consumer resolved only after applying every frame it held
+            // behind the snapshot. Commit the newest delivered cursor, or the
+            // hello boundary when no application frame arrived meanwhile.
+            cursor = pending.newestFrameCursor ?? pending.boundaryCursor;
+            pendingSnapshot = null;
+            noteResumeCurrent();
+          })();
+        } else {
+          noteResumeCurrent();
+        }
+      } else if (event.lastEventId) {
+        if (pendingSnapshot?.source === current) {
+          pendingSnapshot.newestFrameCursor = event.lastEventId;
+        } else {
+          cursor = event.lastEventId;
+        }
+      }
+
+      // Hello is transport control, not application state. Consumers rebuild
+      // through onSnapshotRequired and receive only numbered application data.
+      if (frame.kind === "hello") return;
+      handlers.onFrame(cursorSeq(event.lastEventId) <= replayedThrough ? { ...frame, replayed: true } : frame);
+    };
+  };
+
+  const reconnectNow = (reportDisconnect: boolean) => {
+    if (stopped || !platform.isOnline()) return;
+    clearRetry();
+    if (source) {
+      closeSource();
+      if (reportDisconnect) reportLost();
+    }
+    connect();
+  };
+
+  const recover = (wake = false) => {
+    // Background tabs suspend timers and network delivery. Let visibility or
+    // focus perform one recovery on wake instead of churning hidden sockets.
+    if (stopped || !platform.isOnline() || !platform.isVisible()) return;
+    const stale = shouldReconnectLiveEvents(lastHeardAt, platform.now(), staleMs);
+    if (!source || (wake && !wakePending) || stale) {
+      // Replay on wake even after a recent ping; coalesce signals until hello.
+      wakePending = wake;
+      // Failures from before the page went away say nothing about the network now.
+      if (wake) retryAttempt = 0;
+      // A wake replay of a stream that still pinged is not an outage; reporting
+      // one re-renders the app twice before the restored window's first frame.
+      reconnectNow(source !== null && stale);
+    }
+  };
+  const onOnline = () => recover(true);
+  const onReturn = () => {
+    // a closed link counts as a wake too
+    if (wasHidden || !linkOpen) holdReportsForWake();
+    recover(wasHidden);
+  };
+  const onFocus = () => {
+    if (platform.isVisible()) onReturn();
+  };
+  const onVisibilityChange = () => {
+    if (platform.isVisible()) onReturn();
+    else {
+      wasHidden = true;
+      wakePending = false;
+      clearWakeQuiet();
+    }
+  };
+  // A back/forward-cache restore keeps the old source object, but its socket
+  // was dropped while the page sat in the cache.
+  const onPageShow = (event?: { persisted?: boolean }) => {
+    if (!event?.persisted) return;
+    holdReportsForWake();
+    recover(true);
+  };
+
+  connect();
+  const staleTimer = setInterval(() => recover(), staleCheckMs);
+  platform.windowTarget?.addEventListener("online", onOnline);
+  platform.windowTarget?.addEventListener("focus", onFocus);
+  platform.windowTarget?.addEventListener("pageshow", onPageShow);
+  platform.documentTarget?.addEventListener("visibilitychange", onVisibilityChange);
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(staleTimer);
+    clearRetry();
+    clearWakeQuiet();
+    closeSource();
+    platform.windowTarget?.removeEventListener("online", onOnline);
+    platform.windowTarget?.removeEventListener("focus", onFocus);
+    platform.windowTarget?.removeEventListener("pageshow", onPageShow);
+    platform.documentTarget?.removeEventListener("visibilitychange", onVisibilityChange);
+  };
+  return Object.assign(stop, { reconnect: () => reconnectNow(false) });
+}

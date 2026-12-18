@@ -1,0 +1,109 @@
+.show-pane { --head: 43px; flex-direction: column; align-items: stretch; }
+.show-pane-head { display: flex; flex-shrink: 0; align-items: center; gap: 4px; height: var(--head); padding: 10px 6px 3px 12px; }
+/* Tabs that do not fit scroll, so the head's buttons stay in the pane. */
+.show-pane-tabs { position: relative; display: flex; min-width: 0; padding: 2px; border-radius: 8px; background: var(--color-inset); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+/* The row starts 4px in, clear of the frame's round corner, and gives them back on its right: its tabs keep the room the drag measures and + stays put. */
+.show-pane-row { position: relative; display: flex; align-self: flex-start; min-width: 0; margin: -5px -4px 0 4px; }
+/* A tab keeps room for its close x, so the x showing on hover never moves the row. */
+.show-pane-tab { --tab-label-inset: 10px; position: relative; display: flex; flex-shrink: 0; align-items: center; height: 36px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+@media (hover: hover) { .show-pane-tab:hover { color: var(--color-ink); } }
+.show-pane-tab[data-selected] { background: var(--color-raised); color: var(--color-ink); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .2); }
+.show-pane-tab > [role="tab"] { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 168px; height: 100%; padding: 0 2px 0 var(--tab-label-inset); outline-offset: -2px; cursor: default; }
+.show-pane-tab > [role="tab"] > span { overflow: hidden; text-overflow: ellipsis; }
+.show-pane-tab-close { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 4px; border-radius: 4px; color: var(--color-ink-secondary); opacity: var(--tab-close-visible, 0); cursor: default; }
+.show-pane-tab:focus-within { --tab-close-visible: 1; }
+@media (hover: hover) {
+  .show-pane-tab:hover { --tab-close-visible: 1; }
+  .show-pane-tab-close:hover { background: var(--color-control); color: var(--color-ink); }
+}
+.show-pane-tab[data-slot], .pane-rail-item[data-slot] { visibility: hidden; }
+.show-pane-tab[data-ghost], .pane-rail-item[data-ghost] { position: fixed; z-index: 60; background: var(--color-raised); color: var(--color-ink); scale: 1.03; box-shadow: 0 8px 24px rgb(0 0 0 / .35); pointer-events: none; will-change: translate; }
+.verify-watch-icon[aria-expanded="true"] { background: var(--color-control); color: var(--color-ink); }
+/* The row and the frame end right at the head buttons' edges; the buttons stay on top so every pixel of them still takes the click. */
+.show-pane-head .verify-watch-icon { position: relative; z-index: 2; }
+/* The head's buttons are the chat header's icon buttons on a panel: one box, hover and focus ring. */
+@media (min-width: 768px) {
+  :is(.show-pane-head, .pane-rail-add) .verify-watch-icon { width: 30px; height: 30px; cursor: default; }
+  :is(.show-pane-head, .pane-rail-add) .verify-watch-icon:focus-visible { background: none; color: var(--color-ink-secondary); }
+  :is(.show-pane-head, .pane-rail-add) .verify-watch-icon[aria-expanded="true"] { background: var(--color-raised); color: var(--color-ink); }
+}
+@media (min-width: 768px) and (hover: hover) {
+  :is(.show-pane-head, .pane-rail-add) .verify-watch-icon:hover { background: var(--color-raised); color: var(--color-ink); }
+}
+.show-pane-tools { display: flex; flex: 1; flex-direction: column; align-items: center; gap: 10px; padding-top: 16vh; }
+.show-pane-tools > p { color: var(--color-ink-secondary); font-size: 12px; }
+.show-pane > .verify-watch-frame { flex: 0 1 auto; margin: 0 4px 8px; max-height: calc(100% - var(--head) - 8px); }
+.show-pane > .verify-watch-frame[data-maximized], .show-pane > .show-frame, .show-pane > .show-media, .show-pane > .show-workers { min-height: calc(100% - var(--head) - 8px); }
+.show-pane > .verify-watch-frame.show-terminal { min-height: calc(100% - var(--head) - 8px); max-height: none; }
+.show-terminal header { height: 63px; }
+.show-terminal [data-orbit-terminal] { padding-block: 6px; }
+/* A click on the file already showing; an inset ring above the frame, since the pane sits flush against the window edge. */
+.show-pane.arrival-glow::before { z-index: 1; animation-duration: 1.2s; box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--color-accent) 92%, transparent), inset 0 0 14px 3px color-mix(in oklab, var(--color-accent) 60%, transparent); }
+/* A tab opened before stays mounted behind the open one: no reload, its scroll kept, and no layout while the pane resizes. */
+.show-pane > [data-kept] { position: absolute; inset: var(--head) 0 0; visibility: hidden; content-visibility: hidden; }
+.show-pane > .map-pane, .show-pane > .timeline-pane { min-height: calc(100% - var(--head) - 8px); }
+
+.show-frame-icon { flex-shrink: 0; color: var(--color-ink-secondary); }
+.show-frame-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.show-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--color-inset); overflow: hidden; }
+.show-stage > :not(.verify-watch-banner) { opacity: 0; transition: opacity var(--motion-moderate) var(--ease-standard); }
+.show-stage[data-ready] > * { opacity: 1; }
+.show-stage img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.show-stage iframe { width: 100%; height: 100%; border: 0; background: #fff; }
+.show-stage pre { align-self: stretch; flex: 1; min-height: 0; margin: 0; padding: 12px 14px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.65 var(--font-mono, monospace); color: var(--color-ink); user-select: text; scrollbar-width: thin; }
+.show-pdf { flex: 1; min-height: 0; width: 100%; padding: 12px; object-fit: contain; touch-action: pan-y pinch-zoom; }
+.show-pager { display: flex; flex-shrink: 0; align-items: center; gap: 6px; padding: 4px 0 8px; color: var(--color-ink-secondary); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) {
+  .show-stage > * { transition: none; }
+}
+
+.show-media-kinds { display: flex; flex-shrink: 0; margin: 6px 6px 2px; padding: 2px; border-radius: 8px; background: var(--color-inset); }
+.show-media-kinds button { flex: 1; height: 26px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; cursor: default; }
+.show-media-kinds button[aria-selected="true"] { background: var(--color-raised); color: var(--color-ink); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .2); }
+.show-media-body { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.show-media-scroll { isolation: isolate; flex: 1; min-height: 0; padding: 0 6px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; }
+.show-media-scroll::-webkit-scrollbar { display: none; }
+.show-media [data-media-grid] { position: relative; margin: 6px 0; }
+.show-media [data-media-grid] > section { position: absolute; left: 0; right: 0; }
+.show-media-month { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: 34px; padding: 0 4px; background: var(--color-panel); color: var(--color-ink-secondary); font-size: 12px; font-weight: 500; }
+.show-media [data-media-grid] :is(img, video) { opacity: 0; transition: opacity var(--motion-moderate) var(--ease-standard); }
+.show-media [data-media-grid] :is(img, video)[data-loaded] { opacity: 1; }
+.show-media [data-media-file] { position: absolute; height: 52px; }
+.show-media-rail { position: absolute; top: 0; right: 0; bottom: 0; width: 20px; pointer-events: none; }
+.show-media-thumb { position: absolute; top: 0; right: 0; width: 100%; pointer-events: auto; touch-action: none; }
+.show-media-thumb::before { content: ""; position: absolute; inset: 0 6px 0 auto; width: 8px; border-radius: 4px; background: var(--color-ink-secondary); opacity: .35; }
+.show-media-bubble { position: absolute; top: 0; right: 26px; translate: 0 -50%; padding: 4px 10px; border-radius: 999px; background: var(--color-raised); color: var(--color-ink); font-size: 12px; font-weight: 500; white-space: nowrap; box-shadow: 0 1px 2px rgb(0 0 0 / .2); opacity: 0; pointer-events: none; transition: opacity var(--motion-moderate) var(--ease-standard); }
+.show-media-bubble[data-shown] { opacity: 1; }
+.show-media-empty { padding: 28px 8px; color: var(--color-ink-secondary); font-size: 13px; text-align: center; }
+
+/* A phone has no side room: the pane is a full-screen sheet over the chat. */
+@media (max-width: 767px) {
+  .verify-watch.show-pane { position: fixed; inset: 0; z-index: 50; width: 100%; margin: 0; padding-top: env(safe-area-inset-top); border-left-width: 0; box-shadow: none; }
+  .show-pane-head { height: auto; padding: 6px 0 0 12px; }
+  .show-pane-row { margin: 2px 0 -2px 4px; }
+  .show-pane-tab { --tab-label-inset: 11px; height: 40px; }
+  .show-media-kinds button { height: 32px; }
+  .show-pane-tab > [role="tab"] { position: relative; max-width: none; }
+  .show-pane-tab > [role="tab"] > svg { display: none; }
+  .show-pane-tab > [role="tab"] > span { overflow: visible; text-overflow: clip; white-space: nowrap; }
+  /* The label's tap area runs under its hidden x, so a tap there opens the tab. */
+  .show-pane-tab > [role="tab"]::after { content: ""; position: absolute; inset: -6px -24px -6px 0; }
+  /* No hover on touch, so the open tab keeps its x. */
+  .show-pane-tab[data-selected] { --tab-close-visible: 1; }
+  /* A tap focuses its tab first, and focus-within would show the x under the finger: only the open tab's x takes a tap. */
+  .show-pane-tab:not([data-selected]) .show-pane-tab-close { pointer-events: none; }
+  .show-pane-tab-close { position: relative; margin-right: 6px; }
+  /* Pin the x across the strip's 2px padding so the filename scrolls behind it. */
+  :where(.show-pane-tab[data-selected]) > .show-pane-tab-close { position: sticky; inset-inline-end: -2px; background: var(--color-raised); }
+  .show-pane-tab-close::after { content: ""; position: absolute; inset: -7px -4px; }
+  /* On narrow strips a closed tab gives the label the space reserved for its hidden x. */
+  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] { padding-inline: 9px; }
+  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"]::after { inset-inline-end: 0; }
+  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) .show-pane-tab-close { position: absolute; inset-inline-end: 0; opacity: 0; }
+  .show-pane > .verify-watch-frame { margin: 0 4px; max-height: none; min-height: 0; flex: 1; border-bottom-width: 0; }
+  /* The sheet also covers a narrow desktop window, where the native buttons sit over its top right. */
+  html[data-orbit-caption="win32"] .verify-watch.show-pane { top: var(--orbit-caption-height); }
+  /* a thumb a finger can catch */
+  .show-media-rail { width: 44px; }
+  .show-media-bubble { right: 50px; }
+}

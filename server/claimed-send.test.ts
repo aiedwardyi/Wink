@@ -1,0 +1,327 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+import { isEffortOffered } from "../shared/model-effort.ts";
+import { sameModelSelection } from "../shared/model-selection.ts";
+import { CODEX_ASTRA, currentModel, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
+import type { AccountService } from "./accounts.ts";
+import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
+import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
+import { coldLoad } from "./cold-thread.ts";
+import { createCrossChatPause } from "./cross-chat-pause.ts";
+import * as compaction from "./context-compaction.ts";
+import type { ModelSelection } from "./contracts.ts";
+import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
+import { ProviderRegistry } from "./harness/registry.ts";
+import { closeMessageDb } from "./message-db.ts";
+import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
+import { applyPendingModel } from "./pending-model.ts";
+import { composeUserTurnPrompt } from "./replies.ts";
+import { startedTurn, type StartedTurn } from "./send-receipt.ts";
+import { _resetSteerQueue, continueQueuedDrainIfIdle, isSendCancelled, markSendCancelled, queueMark } from "./steer-queue.ts";
+import { Store, type Message } from "./store.ts";
+import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer } from "./summary-build.ts";
+import { summaryInstance } from "./summary-instance.ts";
+import { asksNudge, isStatusTurn } from "./task-asks.ts";
+import * as recovery from "./task-recovery-flush.ts";
+import * as packets from "./task-state-fold.ts";
+import { makeFakeDriver } from "./testing/fake-driver.ts";
+import { deferred } from "./testing/fragile.ts";
+import { runTestNode } from "./testing/harness-auth.ts";
+import { createFixtureHome } from "./testing/test-home.ts";
+import * as turnContext from "./turn-context.ts";
+import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
+
+// Run the claim through context publication without booting the server.
+const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+function section(first: string, last: string) {
+  const start = source.indexOf(first);
+  const end = source.indexOf(last, start);
+  if (start < 0 || end < 0) throw new Error(first);
+  return source.slice(start, end);
+}
+const code = [
+  section("const automaticCandidate =", "const automaticAvailability ="),
+  section("function rememberAutomaticAvailability(", "// New bots prefer"),
+  section("function describeInstances(", "async function defaultSelection("),
+  section("function seedFromLastUser(", "function releaseInterruptedBot("),
+  section("function takeStartingHold(", "/** A driver still owns"),
+  section("function tryClaimTurnStart(", "/** A startTurn 409"),
+  section("async function startTurn(botId:", "// The spawn shape"),
+  section("async function startClaimedTurn(", "  ensureChatLatency({ sendId: latencySendId, threadId, userMessageId: userMessage.id });"),
+  "  preparedTurn(threadId, prepared); return startedTurn(userMessage); }",
+].join("\n");
+const setup = new Function("scope", `with (scope) {
+  ${ts.transpileModule(code, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}
+  return { startTurn, flushInterruptedTask, rememberAutomaticAvailability };
+}`) as (scope: object) => {
+  startTurn(id: string, text: string, options: { sendId?: string; userMessage?: Message }): Promise<StartedTurn>;
+  flushInterruptedTask(thread: string, bot: string, reason: "stop"): void;
+  rememberAutomaticAvailability(entries: Awaited<ReturnType<ProviderRegistry["describeCached"]>>): void;
+};
+
+const original: ModelSelection = { mode: "automatic", instanceId: "codex", model: "gpt-6.3-astra" };
+const alternate: ModelSelection = { mode: "automatic", instanceId: "claude", model: "claude-opus-5-5", effort: "medium" };
+const noop = () => {};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.spyOn(console, "info").mockImplementation(noop);
+});
+
+afterEach(() => {
+  _resetSteerQueue();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+async function fixture(selection: ModelSelection) {
+  const store = new Store(() => original);
+  const bot = store.createBot({ modelSelection: { ...selection } });
+  const { id, threadId } = bot;
+  const drivers = [original, alternate].map(({ instanceId, model }) => {
+    const { driver } = makeFakeDriver({ kind: instanceId === "codex" ? "codex" : "claudeAgent", effortLevels: ["medium"] });
+    driver.models.default = model;
+    driver.models.options = [{ id: model, label: model, contextWindow: 200_000 }];
+    return driver;
+  });
+  const registry = new ProviderRegistry(drivers);
+  const accounts = { get: noop, defaultFor: noop, drains: {}, snapshot: [] } as unknown as AccountService;
+  const botAccounts = new BotAccounts(accounts, registry, store, { captured: () => null });
+  const turnStartClaims = new Map<string, string>();
+  const preparedTurn = vi.fn();
+  const observe = vi.fn();
+  const reload = vi.fn(async () => {});
+  const startup = vi.fn(async () => {});
+  const load = vi.fn(coldLoad);
+  const recall = vi.fn<() => Promise<void> | undefined>(() => undefined);
+  const summaryBuild = createSummaryBuild({ store, sendInputs: async () => null, busy: () => false, userName: () => "User" });
+  let epoch = 0;
+  const turn = setup({
+    ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
+    sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
+    hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
+    automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), signInWarm: { observe },
+    turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
+    currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
+    botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
+    limitWaits: { cancel: noop, continuation: () => undefined }, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), clearUnattended: noop, resumePaneWakes: noop,
+    crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
+    keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop,
+    decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
+    taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
+    roomTaskThreads: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
+    closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
+    isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
+    summaryInstance, goalsOf: () => [], logSummaryCall: noop, memoryLookup: { ready: recall },
+  });
+  await registry.load({ codex: { driver: "codex" } });
+  registry.get("codex")!.snapshot = async () => ({ state: "unavailable" });
+  turn.rememberAutomaticAvailability(await registry.describeCached());
+  observe.mockClear();
+  await registry.load({ claude: { driver: "claudeAgent" } });
+  const engine = registry.get("claude")!;
+  // A first automatic send needs a confirmed sign-in.
+  engine.snapshot = async () => ({ state: "available", version: "0.0.0-fake", authenticated: true });
+  Object.assign(engine.adapter.capabilities, { resumeCursor: true, sessionModelSwitch: "in-session" });
+  const send = (sendId = "request") => turn.startTurn(id, "Continue", { sendId });
+  const drain = (userMessage: Message) => turn.startTurn(id, "Continue", { userMessage });
+  const stop = () => {
+    epoch++;
+    turn.flushInterruptedTask(threadId, id, "stop");
+  };
+  const reopen = () => {
+    closeMessageDb();
+    return new Store(() => original);
+  };
+  return {
+    store, bot, threadId, engine, send, drain, stop, reopen, turnStartClaims, preparedTurn, observe, reload, startup, load, recall, summaryBuild,
+    async dispose() { summaryBuild.dispose(); await registry.disposeAll(); },
+  };
+}
+
+async function checkReplacement(order: string, phase: "folder" | "completion") {
+  const home = createFixtureHome("replacement-");
+  const script = fileURLToPath(new URL("./testing/replacement-send.ts", import.meta.url));
+  const result = await runTestNode([script, order, phase], {
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    timeout: 15_000,
+  });
+  expect(result.status, result.stderr || result.stdout).toBe(0);
+}
+
+it.each(["pending", "running"])("Stop during folder lookup keeps the %s replacement", async (order) => {
+  await checkReplacement(order, "folder");
+});
+
+it.each(["pending", "running"])("a late completion after Stop keeps the %s replacement", async (order) => {
+  await checkReplacement(order, "completion");
+});
+
+it.each(["stop", "send ID", "epoch", "delete", "normal", "switch"])("first Auto send during a delayed registry probe: %s", async (action) => {
+  const f = await fixture(original);
+  const { store, bot, threadId } = f;
+  const entered = deferred<void>();
+  const probe = deferred<void>();
+  const sibling = store.createTask(bot.id, "Other", false);
+  const patch = vi.spyOn(store, "patchBot");
+  f.engine.snapshot = async () => {
+    entered.resolve();
+    await probe.promise;
+    return { state: "available", authenticated: true };
+  };
+  try {
+    if (!sibling) throw new Error("expected a sibling task");
+    const sent = f.send();
+    await Promise.race([entered.promise, sent.then(() => { throw new Error("expected a registry probe"); })]);
+    expect(f.turnStartClaims.get(bot.id)).toBe(threadId);
+    expect(bot.busy).toBeFalsy();
+    if (action === "stop" || action === "send ID") markSendCancelled("request");
+    if (action === "stop" || action === "epoch") f.stop();
+    if (action === "delete") store.deleteTask(bot.id, threadId);
+    if (action === "switch") store.switchTask(bot.id, sibling.threadId);
+    probe.resolve();
+    const result = await sent;
+    expect(f.turnStartClaims.size).toBe(0);
+    const normal = action === "normal" || action === "switch";
+    const reopened = f.reopen();
+    expect({
+      cancelled: !!result.cancelled,
+      observations: f.observe.mock.calls.length,
+      saves: patch.mock.calls.filter(([, change]) => change.modelSelection).length,
+      model: reopened.bot(bot.id)?.modelSelection,
+      reloads: f.reload.mock.calls.length,
+      requests: reopened.messagesFor(threadId).length,
+      prepared: f.preparedTurn.mock.calls.length,
+    }).toEqual({
+      cancelled: !normal, observations: normal ? 1 : 0, saves: normal ? 1 : 0, model: normal ? alternate : original,
+      reloads: normal ? 1 : 0, requests: normal ? 1 : 0, prepared: normal ? 1 : 0,
+    });
+    expect(reopened.messagesFor(sibling.threadId)).toEqual([]);
+    if (!normal) expect(reopened.taskPacket(threadId)).toBeNull();
+  } finally {
+    probe.resolve();
+    await f.dispose();
+  }
+});
+
+it.each(["stop", "epoch", "send ID", "recall", "branch", "normal"])("inline summary on a claimed send: %s", async (action) => {
+  const f = await fixture(alternate);
+  const { store, threadId } = f;
+  store.activePath(threadId);
+  const root = store.appendMessage(threadId, { role: "user", kind: "text", text: "Keep this" });
+  const text = "the harbor lights came on early and the tide was calm.\n".repeat(1_255);
+  for (let i = 0; i < 12; i++) {
+    store.appendMessage(threadId, { role: "user", kind: "text", text: `go ${i}` });
+    store.appendMessage(threadId, { role: "bot", kind: "text", text });
+  }
+  const generate = vi.fn(() => new Promise<string>((resolve) => {
+    setTimeout(() => resolve("SUMMARY\nKeep the earlier decisions."), 8_000);
+  }));
+  f.engine.generateText = generate;
+  const writes = vi.spyOn(store, "appendCompaction");
+  const recall = deferred<void>();
+  if (action === "recall") f.recall.mockReturnValueOnce(recall.promise);
+  try {
+    const sent = f.send();
+    await vi.advanceTimersByTimeAsync(8_001);
+    expect(generate).toHaveBeenCalledTimes(2);
+    if (action === "recall") {
+      await vi.advanceTimersByTimeAsync(72_000);
+      expect(f.recall).toHaveBeenCalledOnce();
+    }
+    const before = generate.mock.calls.length;
+    if (action === "branch") store.appendMessage(threadId, { role: "user", kind: "text", text: "Other branch", parentId: root.id });
+    if (action === "stop" || action === "send ID") markSendCancelled("request");
+    if (action === "stop" || action === "epoch" || action === "recall") f.stop();
+    recall.resolve();
+    await vi.advanceTimersByTimeAsync(90_000);
+    const result = await sent;
+    const normal = action === "normal";
+    const reopened = f.reopen();
+    const rows = reopened.messagesFor(threadId);
+    expect({ calls: generate.mock.calls.length, writes: writes.mock.calls.length, cancelled: !!result.cancelled,
+      persisted: rows.filter((row) => row.kind === "compaction").length, prepared: f.preparedTurn.mock.calls.length,
+    }).toEqual({ calls: normal ? 10 : before, writes: normal ? 1 : 0, cancelled: !normal, persisted: normal ? 1 : 0, prepared: normal ? 1 : 0 });
+    expect(rows.filter((row) => row.sendId === "request")).toHaveLength(1);
+    if (action === "stop" || action === "epoch" || action === "recall") expect(reopened.taskPacket(threadId)?.flushReason).toBe("stop");
+    expect(f.turnStartClaims.size).toBe(0);
+  } finally {
+    recall.resolve();
+    await f.dispose();
+  }
+});
+
+it.each([["sendId", false], ["queueId", false], ["sendId", true], ["queueId", true]] as const)(
+  "uses a drained message's %s while resolving Auto (both IDs present = %s)", async (key, both) => {
+  const f = await fixture(original);
+  const message = f.store.appendMessage(f.threadId, {
+    role: "user", kind: "text", text: "Continue", ...(both ? { sendId: "send", queueId: "queue" } : {}), [key]: "drained",
+  });
+  const probe = deferred<void>();
+  const entered = deferred<void>();
+  f.engine.snapshot = async () => {
+    entered.resolve();
+    await probe.promise;
+    return { state: "available", authenticated: true };
+  };
+  try {
+    const sent = f.drain(message);
+    await Promise.race([entered.promise, sent.then(() => { throw new Error("expected a registry probe"); })]);
+    markSendCancelled("drained");
+    probe.resolve();
+    expect(await sent).toEqual({ message, cancelled: true });
+    expect(f.observe).not.toHaveBeenCalled();
+    expect(f.preparedTurn).not.toHaveBeenCalled();
+    expect(f.bot.modelSelection).toEqual(original);
+    expect(f.store.messagesFor(f.threadId)).toEqual([message]);
+  } finally {
+    probe.resolve();
+    await f.dispose();
+  }
+});
+
+it("answers an earlier message late on the model the bot is on now", async () => {
+  const f = await fixture(alternate);
+  const message = f.store.appendMessage(f.threadId, {
+    role: "user", kind: "text", text: "Continue", turnModel: { instanceId: "codex", model: "gpt-6.3-astra", effort: "high" },
+  });
+  const patch = vi.spyOn(f.store, "patchBot");
+  try {
+    expect((await f.drain(message)).cancelled).toBeUndefined();
+    expect(patch.mock.calls.filter(([, change]) => change.modelSelection)).toEqual([]);
+    expect(f.store.messagesFor(f.threadId)[0]?.turnModel).toEqual({ instanceId: "claude", model: "claude-opus-5-5", effort: "medium" });
+  } finally {
+    await f.dispose();
+  }
+});
+
+it.each(["startup", "reload", "load", "build"] as const)("Stop during %s leaves the next send free to start", async (phase) => {
+  const f = await fixture(alternate);
+  const wait = deferred<void>();
+  const entered = deferred<void>();
+  const pause = async () => { entered.resolve(); await wait.promise; };
+  if (phase === "build") vi.spyOn(f.summaryBuild, "settle").mockImplementationOnce(async () => { await pause(); return 0; });
+  else if (phase === "load") {
+    vi.spyOn(f.store, "loaded").mockReturnValueOnce(false);
+    f.load.mockImplementationOnce(pause);
+  } else f[phase].mockImplementationOnce(pause);
+  try {
+    const sent = f.send();
+    await Promise.race([entered.promise, sent.then(() => { throw new Error("expected a paused send"); })]);
+    f.stop();
+    wait.resolve();
+    expect((await sent).cancelled).toBe(true);
+    expect(f.preparedTurn).not.toHaveBeenCalled();
+    expect(f.store.messagesFor(f.threadId)).toHaveLength(phase === "build" || phase === "load" ? 1 : 0);
+    expect(f.turnStartClaims.size).toBe(0);
+    expect((await f.send("next")).cancelled).toBeUndefined();
+    expect(f.preparedTurn).toHaveBeenCalledOnce();
+    expect(f.store.messagesFor(f.threadId).at(-1)?.sendId).toBe("next");
+  } finally {
+    wait.resolve();
+    await f.dispose();
+  }
+});

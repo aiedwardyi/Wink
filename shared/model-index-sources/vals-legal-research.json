@@ -1,0 +1,196 @@
+{
+  "benchmark": "vals-legal-research",
+  "version": "2",
+  "index": "legal",
+  "label": "Vals.ai Legal Research Bench v2 (all-pass)",
+  "updated": "2026-12-10",
+  "rows": [
+    {
+      "model": "claude-fable-5-2",
+      "effort": "all",
+      "value": 50.481,
+      "cost_per_task": 3.851965,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "claude-opus-5-5",
+      "effort": "all",
+      "value": 57.212,
+      "cost_per_task": 23.445084,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "claude-sonnet-5-5",
+      "effort": "all",
+      "value": 55.288,
+      "cost_per_task": 13.551702,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "claude-haiku-5-5",
+      "effort": "all",
+      "value": 49.038,
+      "cost_per_task": 1.638228,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-carbon",
+      "effort": "all",
+      "value": 63.942,
+      "cost_per_task": 8.721768,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-neon",
+      "effort": "all",
+      "value": 63.462,
+      "cost_per_task": 7.040637,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-argon",
+      "effort": "all",
+      "value": 62.981,
+      "cost_per_task": 3.109089,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-4-hydrogen",
+      "effort": "all",
+      "value": 61.058,
+      "cost_per_task": 5.77625,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gemini-3.8-flash",
+      "effort": "all",
+      "value": 46.154,
+      "cost_per_task": 1.601498,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "muse-spark-1.3",
+      "effort": "max",
+      "value": 59.615,
+      "cost_per_task": 0.582148,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6.3-astra",
+      "effort": "all",
+      "value": 58.173,
+      "cost_per_task": 21.635382,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6.2-sol",
+      "effort": "all",
+      "value": 43.269,
+      "cost_per_task": 3.706651,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6-astra",
+      "effort": "all",
+      "value": 47.115,
+      "cost_per_task": 10.428232,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6-luna",
+      "effort": "all",
+      "value": 35.577,
+      "cost_per_task": 0.292722,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6.1-sol",
+      "effort": "all",
+      "value": 44.231,
+      "cost_per_task": 2.055629,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "grok-4.7",
+      "effort": "all",
+      "value": 53.846,
+      "cost_per_task": 2.525195,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    },
+    {
+      "model": "gpt-6.1-terra",
+      "effort": "all",
+      "value": 29.808,
+      "cost_per_task": 3.175199,
+      "cost_benchmark": "vals-legal-research",
+      "cost_source": "https://www.vals.ai/benchmarks/legal_research",
+      "source_url": "https://www.vals.ai/benchmarks/legal_research",
+      "retrieved_at": "2026-12-12T05:29:39.203Z",
+      "kind": "independent"
+    }
+  ]
+}
