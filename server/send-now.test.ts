@@ -3,7 +3,8 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { acceptedSendMatch, KeyedTurns, parsePasted, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
+import { acceptedSendMatch, parsePasted, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
+import { createCardAnswers } from "./live-sync/card-claims.ts";
 import { steersSend } from "./send-deliver.ts";
 import { isAskUserCard, shownAnswer } from "../shared/open-question.ts";
 import { askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk } from "./ask-user.ts";
@@ -19,6 +20,7 @@ import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { CodexDriver } from "./drivers/codex.ts";
 import { recordEvents } from "./testing/events.ts";
 import * as queue from "./steer-queue.ts";
+import { syncHold } from "./sync-hold.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { sendClock } from "../shared/send-clock.ts";
 import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
@@ -61,7 +63,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const busyResumeThreads = new Set<string>();
   const scope = {
     ...queue, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
-    store, startTurn, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: new KeyedTurns(), preflights: new WeakSet(), m: ["", bot.id], req: {}, res: {},
+    store, startTurn, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
@@ -532,6 +534,31 @@ it("keeps overlapping sends in order when the server clock steps back between th
   expect((await first).body.message).toMatchObject({ actedAt: before, sendSeq: 1 });
 });
 
+function question(): Message {
+  return { id: "card", role: "bot", kind: "options", at: 1, card: { title: "Q", subtitle: "Ship?", options: ["Yes", "No"], askUser: true } };
+}
+
+it.each(["drain", "fold"])("drops a held pick after importing another PC's linked answer before %s", (how) => {
+  const h = harness();
+  h.bot.busy = false;
+  h.messages.push(question());
+  queue.queueSteeredMessage(h.bot.id, h.bot.threadId, "No", { answersCard: "card", syncUntil: Date.now() + 10_000 });
+  h.drain();
+  expect(h.drainRun).not.toHaveBeenCalled();
+  h.messages.push({ id: "remote", parentId: "card", role: "user", kind: "text", at: 2, text: "Yes", answersCard: "card" });
+  syncHold.initialize(() => {}, () => false);
+  try {
+    const prompts = how === "fold" ? queue.foldQueuedSends(h.store, h.bot.id, h.bot.threadId, 0) : [];
+    h.drain();
+    h.drain();
+    expect({ prompts, starts: h.drainRun.mock.calls.length, answers: h.messages.filter(row => row.answersCard).map(row => row.id) })
+      .toEqual({ prompts: [], starts: 0, answers: ["remote"] });
+    expect(queue.waitingSends()).toEqual({});
+  } finally {
+    syncHold.reset();
+  }
+});
+
 describe("the person's line into a working Codex bot (fake app-server)", () => {
   let codex: ProviderInstance | undefined;
   afterEach(async () => { await codex?.dispose(); codex = undefined; });
@@ -559,6 +586,32 @@ describe("the person's line into a working Codex bot (fake app-server)", () => {
     const ended = async () => { await events.until((event) => event.type === "turn.completed"); h.drain(); h.drain(); };
     return { h, reactions, ended };
   }
+
+  it("delivers an accepted but unread card answer once using its linked row", async () => {
+    for (const action of ["stop", "cancel", "read"]) {
+      const latestStop = new WeakMap();
+      const turn = harness(undefined, true, { latestStop, requeueDroppedCall });
+      Object.assign(turn.store, { addReactionsDelivered: vi.fn() });
+      turn.messages.push(question());
+      const sendId = `card-steer-test-${action}`;
+      await turn.post({ text: "Yes", cardId: "card", answered: "Yes", sendId });
+      if (action === "stop") latestStop.set(turn.bot, {});
+      if (action === "cancel") queue.cancelSteeredMessage(turn.bot.id, sendId);
+      // SAFETY: the steer adapter receives its consumption callback third.
+      const consumed = turn.steer.mock.calls[0]![2] as (read: boolean) => void;
+      consumed(action === "read");
+      turn.bot.busy = false;
+      turn.drain();
+      expect(turn.drainRun).not.toHaveBeenCalled();
+    }
+    const { h, ended } = await working(["accept", "done"]);
+    h.messages.push(question());
+    const { body } = await h.post({ text: "Yes", cardId: "card", answered: "Yes" });
+    expect(body.steered).toBe(true);
+    await ended();
+    expect(h.messages.filter(row => row.answersCard)).toEqual([body.message]);
+    expect(h.drainRun).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, "Yes", expect.objectContaining({ id: body.message.id, answersCard: "card" }), [body.message.id]);
+  });
 
   it.each([["read", ["accept", "read:0", "work", "done"]], ["unread", ["accept", "done"]]] as const)("keeps one row in the chat and sends nothing again (%s)", async (how, steps) => {
     const { h, reactions, ended } = await working([...steps]);

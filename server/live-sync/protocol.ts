@@ -1,7 +1,7 @@
 // Narrow, versioned peer-feed frame schema for live chat sync.
 // Carries only session handshakes, per-writer progress summaries, masked
 // assistant preview deltas, original committed chat-sync packets, preview
-// clears, and heartbeats — never reasoning, memory, screens, or commands.
+// clears, card claims and heartbeats — never reasoning, memory, screens, or commands.
 import { z } from "zod";
 
 import { parseJson } from "../schema.ts";
@@ -92,6 +92,20 @@ const previewClearFrameSchema = z.object({
   reason: previewClearReasonSchema,
 }).strict();
 
+const cardClaimSchema = z.object({
+  v: z.literal(LIVE_SYNC_PROTOCOL_VERSION),
+  kind: z.literal("card.claim"),
+  source: liveSyncIdSchema,
+  threadId: liveSyncThreadIdSchema,
+  cardId: keyIdSchema,
+  seq: posInt,
+}).strict();
+
+const cardReplySchema = cardClaimSchema.extend({
+  kind: z.literal("card.reply"),
+  choice: z.union([nonNegInt, z.literal("dismissed"), z.literal("answered")]).optional(),
+});
+
 const heartbeatFrameSchema = z.object({
   v: z.literal(LIVE_SYNC_PROTOCOL_VERSION),
   kind: z.literal("heartbeat"),
@@ -104,6 +118,8 @@ export const liveSyncFrameSchema = z.discriminatedUnion("kind", [
   deltaFrameSchema,
   packetsFrameSchema,
   previewClearFrameSchema,
+  cardClaimSchema,
+  cardReplySchema,
   heartbeatFrameSchema,
 ]).superRefine((frame, ctx) => {
   if (frame.kind !== "packets") return;
@@ -120,6 +136,7 @@ export const liveSyncFrameSchema = z.discriminatedUnion("kind", [
 });
 
 export type LiveSyncPacket = RawSyncPacket;
+export type LiveCardFrame = z.infer<typeof cardClaimSchema> | z.infer<typeof cardReplySchema>;
 export type LiveSyncThreadProgress = z.infer<typeof threadProgressSchema>;
 export type LiveSyncHelloFrame = z.infer<typeof helloFrameSchema>;
 export type LiveSyncProgressFrame = z.infer<typeof progressFrameSchema>;

@@ -63,6 +63,7 @@ export interface PeerNodeCallArgs {
   port?: number;
   events?: LiveSyncRuntimeEvent[];
   publishWriter?: boolean;
+  group?: boolean;
 }
 
 export interface RecordedPreview {
@@ -167,8 +168,9 @@ const sync = createThreadSyncV2Store({
   maintenance: () => {},
   bootReads: testBootReads(init.dataDir),
   onLocalCommit: (commit) => {
+    if (!autoBroadcastCommits) return;
     if (wire) wire.localCommit(commit);
-    else if (autoBroadcastCommits) feed.publishCommit(commit);
+    else feed.publishCommit(commit);
   },
 })!;
 
@@ -248,6 +250,7 @@ if (init.wired) {
     devices: () => listDevices(deviceFolder, init.deviceId, Date.now()),
     sync: () => sync,
     isThreadEligible: (threadId) => Boolean(store.taskByThread(bot.id, threadId)),
+    store,
     preview: (frame) => previews.push({ frame, receivedNs: process.hrtime.bigint().toString() }),
     pull: (threadId) => void sync.pull(threadId),
     relay: (listed, owner) => relay?.access.syncRelay.recheck(listed, owner),
@@ -342,6 +345,33 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
   try {
     let value: object | string | number | boolean | null = null;
     switch (method) {
+      case "prepareCard": {
+        await import("./tap.ts");
+        const replyId = args.parentId ?? undefined;
+        if (args.group) store.addSyncedGroup({
+          id: "group", threadId, name: "Group", memberIds: [bot.id], defaultResponder: { kind: "everyone" },
+          tasks: [{ threadId, title: "Shared", createdAt: 1 }], bulletin: "", unread: false, createdAt: 1, busyBotId: null,
+        });
+        const card: Message = {
+          id: args.id!, role: "bot", kind: "options", at: 2000,
+          from: { botId: bot.id, name: bot.name, color: bot.color },
+          card: { title: "Q", subtitle: "Ship?", options: ["Yes", "No"], askUser: true, staysOpen: true, replyId },
+        };
+        store.appendMessage(threadId, card);
+        if (replyId) {
+          store.appendMessage(threadId, { role: "bot", kind: "text", text: "Still working", parentId: replyId });
+          store.setActivity(bot.id, "working");
+        }
+        break;
+      }
+      case "rows":
+        value = store.messagesFor(threadId);
+        break;
+      case "tap": {
+        const { tap } = await import("./tap.ts");
+        value = await tap(store, bot, wire, args);
+        break;
+      }
       case "bot":
         value = args.botPatch ? store.patchBot(bot.id, args.botPatch) : bot;
         break;

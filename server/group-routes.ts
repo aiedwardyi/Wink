@@ -19,7 +19,8 @@ import { roomFile } from "./rooms/files.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoster, setPeopleOnly } from "./rooms/people-only.ts";
 import { groupOthers } from "./group-responders.ts";
 import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
-import { acceptedSendMatch, KeyedTurns, parsePasted, parseSendId, type SendSequencer } from "./send-idempotency.ts";
+import { acceptedSendMatch, parsePasted, parseSendId, type SendSequencer } from "./send-idempotency.ts";
+import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
 import { ANSWERED_IN_CHAT, answerPrefix, isAskUserCard, scanQuestion, shownAnswer } from "../shared/open-question.ts";
 import { EVERYONE_MENTION } from "../shared/room-routing.ts";
@@ -32,6 +33,7 @@ const GROUP_BUSY = "this group is working or waiting on you - finish that turn f
 const GROUP_WORKING = "this group is working - stop that turn first";
 
 type GroupRouteDeps = {
+  cardClaims?: CardClaims;
   store: Store;
   clientMessage: (message: Message) => Message;
   registry: ProviderRegistry;
@@ -108,7 +110,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   } = deps;
   // a Stop that lands while a room send awaits its steer
   const roomStops = new Map<string, number>();
-  const cardAnswers = new KeyedTurns();
+  const cardAnswers = createCardAnswers(deps.cardClaims);
   // A synced room displays every row, including siblings outside the selected parent chain.
   const questionConflict = (rows: Message[], asked: Message) => {
     const settled = settledAsk(rows, asked.id);
@@ -509,7 +511,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const receipt = await sendSequencer.run(
         sendId ? `group:${group.id}:${threadId}:${sendId}` : undefined,
         JSON.stringify([text, replyTo?.id, cardId, answered]),
-        () => cardAnswers.run(cardId ? `${threadId}:${cardId}` : undefined, async () => {
+        () => cardAnswers.answer(threadId, cardId, async (remote) => {
           if (sendId) {
             const accepted = acceptedSendMatch(store.messagesFor(threadId), sendId, text, replyTo?.id);
             if (accepted.kind === "conflict" || (accepted.kind === "match" && accepted.message.answersCard !== cardId)) {
@@ -540,6 +542,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             }
             const conflict = questionConflict(rows, asked);
             if (conflict) return conflict;
+            if (remote) return { status: 409, body: { error: "question already settled", message: clientMessage(remote) } };
             const asker = asked.from?.botId;
             const bot = asker ? store.bot(asker) : undefined;
             if (!bot || bot.hidden || !current.memberIds.includes(bot.id)) {

@@ -182,6 +182,33 @@ afterEach(async () => {
 });
 
 describe("live-sync two-loopback-PC integration", () => {
+  it("keeps a steered pick after another steer linked and closed on a PC loading the chat later", async () => {
+    const { url: driveBaseUrl } = await startFakeDriveBridge();
+    const pc = (deviceId: string) => {
+      const root = tempDir("live-card-");
+      return spawnPeer({ dataDir: join(root, "data"), mirrorDir: join(root, "mirror"), deviceId, ownerSub: "owner-1", workspaceId: "ws-1", driveBaseUrl });
+    };
+    const a = await pc("pc-a");
+    const threadId = "thread-shared";
+    const { message } = await a.call<{ message: Message }>("append", { role: "bot", text: "Ready", at: 1000 });
+    await a.call("prepareCard", { id: "question", parentId: message.id });
+    await a.call("tap", { threadId, text: "Check the build" });
+    await a.call("tap", { threadId, id: "question", text: "Yes" });
+    await a.call("flush");
+    await a.call("driveSync");
+    const b = await pc("pc-b");
+    await b.call("driveSync");
+    await b.call("pull");
+    const rows = await b.call<Message[]>("rows");
+    const { openQuestions } = await vi.importActual<{ openQuestions(chat: { messages: Message[] }): readonly Message[] }>("../../src/lib/open-question.ts");
+    const previous = rows.find(row => row.text === "Check the build");
+    const pick = rows.find(row => row.text === "Yes");
+    expect(previous).toMatchObject({ steered: true, parentId: rows.find(row => row.text === "Still working")!.id });
+    expect(pick).toMatchObject({ steered: true, parentId: previous!.id });
+    expect({ link: pick?.answersCard, saved: rows.find(row => row.id === "question")?.card?.answered,
+      open: openQuestions({ messages: rows }).map(row => row.id) }).toEqual({ link: "question", saved: "Yes", open: [] });
+  });
+
   it("streams masked assistant deltas with low latency and zero DB writes per token, lands committed rows directly, and converges with zero Drive duplicates", async () => {
     // Reference exported store types to keep the public v2 contract covered.
     const _contractCheck: [LocalCommitNotice | null, LiveThreadProgress | null, LivePacketBatch | null] = [null, null, null];
@@ -441,6 +468,27 @@ describe("live-sync two-loopback-PC integration", () => {
 });
 
 describe("live chat sync through the app's wired entry points", () => {
+  it.each([false, true])("dispatches one answer across two PCs before replication (group: %s)", async (group) => {
+    const { a, b } = await wiredPair();
+    const card = { id: "question", threadId: group ? "room-shared" : "thread-shared", group };
+    for (const pc of [a, b]) {
+      await pc.call("publishRecord");
+      await pc.call("setAutoBroadcast", { autoBroadcastCommits: false });
+      await pc.call("prepareCard", card);
+    }
+    for (const pc of [a, b]) await pc.call("recheck");
+    for (const pc of [a, b]) await vi.waitFor(async () => expect((await pc.snapshot()).wirePeers[0]?.state).toBe("connected"));
+    const tap = (pc: PeerHandle, text: string) => pc.call<{ starts: number; status: number; answered: string }>("tap", { ...card, text });
+    const [first, second] = await Promise.all([tap(a, "Yes"), tap(b, "Yes")]);
+    expect(first.starts + second.starts).toBe(1);
+    expect([first.status, second.status].sort()).toEqual([202, 409]);
+    expect([first.answered, second.answered]).toEqual(["Yes", "Yes"]);
+    const other = first.starts ? b : a;
+    const rows = await other.call<Message[]>("rows", card);
+    expect(rows.some(row => row.answersCard === card.id)).toBe(false);
+    expect(await tap(other, "No")).toEqual({ starts: 0, status: 409, answered: "Yes" });
+  });
+
   async function wiredPair(relay = false) {
     const { drive, url: driveBaseUrl } = await startFakeDriveBridge();
     const deviceFolder = tempDir("live-wired-devices-");

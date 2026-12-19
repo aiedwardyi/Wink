@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import type { CallTag } from "../shared/live-call.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { settledAsk } from "./ask-user.ts";
 import { DATA_DIR } from "./config.ts";
 import { EFFORT_LEVELS, newId, type ModelSelection } from "./contracts.ts";
 import { parseJson } from "./schema.ts";
@@ -375,6 +376,21 @@ export function queuedCardAnswer(botId: string, threadId: string, cardId: string
   if (item) return { queueId: item.messageId, answered: shownAnswer({ role: "user", kind: "text", text: item.text, answersCard: cardId }) };
 }
 
+function dropSettledCards(store: Pick<SteerStore, "messagesFor">, key: string, entry: QueueEntry) {
+  const items = entry.items.filter(item => {
+    if (isRoomItem(item) || !item.answersCard) return true;
+    const rows = store.messagesFor(entry.threadId);
+    // The unread steer's own linked row is the delivery we still owe.
+    const own = rows.find(row => row.answersCard === item.answersCard && showsQueued(row, item.messageId));
+    if (own) return !rows.some(row => row !== own && row.answersCard === item.answersCard);
+    return !settledAsk(rows, item.answersCard);
+  });
+  if (items.length === entry.items.length) return;
+  entry.items = items;
+  if (!items.length) queues.delete(key);
+  saveQueueAfterAppend();
+}
+
 function settleQueuedCard(store: Pick<SteerStore, "messagesFor" | "patchMessage">, threadId: string, answer: Message) {
   if (!answer.answersCard) return;
   const asked = store.messagesFor(threadId).find((row) => row.id === answer.answersCard);
@@ -418,6 +434,8 @@ export function drainSteeredMessages(
     const roomOnly = laneFree && entry.items.every(isRoomItem);
     const owner = roomOnly ? laneKey(entry.botId) : entry.botId;
     if (draining.has(owner) || (roomOnly ? !laneFree(entry.botId) : busy || promotingBots.has(entry.botId))) continue;
+    dropSettledCards(store, key, entry);
+    if (!entry.items.length) continue;
     const first = entry.items.find((item) => !isRoomItem(item) && !isSendCancelled(item.sendId));
     if (first && !isRoomItem(first) && syncHold.waiting(entry.threadId, first.syncUntil)) continue;
     // committed to draining: the entry leaves the map before anything runs,
@@ -542,6 +560,7 @@ export function foldQueuedSends(
   const key = entryKey(botId, threadId);
   const entry = queues.get(key);
   const appended = new Set<string>();
+  if (entry) dropSettledCards(store, key, entry);
   try {
     const prompts = takeQueuedSteers(botId, threadId, since, steering).map((item) => {
       const ask = store.messagesFor(threadId).find((message) => showsQueued(message, item.id));

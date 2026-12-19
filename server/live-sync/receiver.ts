@@ -24,6 +24,7 @@ import {
   LIVE_SYNC_MAX_FRAME_BYTES,
   parseLiveSyncCursor,
   parseLiveSyncFrame,
+  type LiveCardFrame,
   type LiveSyncDeltaFrame,
   type LiveSyncFrame,
   type LiveSyncHelloFrame,
@@ -94,6 +95,7 @@ export interface LiveSyncReceiverOptions {
    */
   hostWriterId(): string | null;
   onDelta?(frame: LiveSyncDeltaFrame): void;
+  onCard?(frame: LiveCardFrame): void;
   onPreviewClear?(frame: LiveSyncPreviewClearFrame): void;
   onHello?(frame: LiveSyncHelloFrame): void;
   onProgress?(frame: LiveSyncProgressFrame): void;
@@ -419,6 +421,10 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     }
 
     switch (frame.kind) {
+      case "card.claim":
+      case "card.reply":
+        if (activeWriterId && frame.source === peerClient.hostDeviceId) options.onCard?.(frame);
+        return;
       case "heartbeat":
         return;
       case "hello": {
@@ -558,6 +564,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       "cache-control": "no-cache",
       [LIVE_SYNC_AUTH_HEADER]: completed.header,
     };
+    if (options.onCard) headers["x-wink-card-claims"] = "1";
     if (peerClient.ownerProof) {
       const proof = await peerClient.ownerProof({
         challenge: completed.challenge,

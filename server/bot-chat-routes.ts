@@ -27,7 +27,8 @@ import { answerQuick, askStopped, cancelQuickAsks, pending, quickAskRecovery, re
 import { composeUserTurnPrompt, promptWithReply, userTurnReactionKeys } from "./replies.ts";
 import type { RoutineManager } from "./routines.ts";
 import { steersSend } from "./send-deliver.ts";
-import { acceptedSendMatch, KeyedTurns, parsePasted, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
+import { acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, type SendSequencer } from "./send-idempotency.ts";
+import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
 import { sendPostReceipt, type StartedTurn } from "./send-receipt.ts";
 import { cancelQueuedSends, cancelSteeredMessage, hasQueuedSwitch, isSendCancelled, queuedCardAnswer, queuedSteeredMessage, queueMark, queueSteeredMessage, withQueuedSend } from "./steer-queue.ts";
 import type { BotRecord, Message, Store, TaskRecord } from "./store.ts";
@@ -45,6 +46,7 @@ const ANSWER_NOW =
   "[Wink note, automated, not from the person. The person is waiting on the message below. Answer it now in one short line about what it says, never a stock 'Got it', then continue your work. In your final reply say only what is new.]";
 
 type BotChatRouteDeps = {
+  cardClaims?: CardClaims;
   cancelUsageWait?: (botId: string, waitId?: string, preserveTurn?: boolean) => void;
   cfg: AppConfig;
   threadSyncGate: ReturnType<typeof createThreadSyncV2Gate>;
@@ -120,7 +122,7 @@ function beginStop(bot: BotRecord, switching: boolean): StopGeneration | undefin
 
 export function createBotChatRoutes(deps: BotChatRouteDeps) {
   const instanceForBot = deps.instanceForBot ?? ((bot: BotRecord) => deps.registry.get(bot.modelSelection.instanceId));
-  const cardAnswers = new KeyedTurns();
+  const cardAnswers = createCardAnswers(deps.cardClaims);
   const preflights = new WeakSet<Message>();
   const prewarmBot = (bot: BotRecord, instance: ProviderInstance) => {
     const { model, effort } = bot.modelSelection;
@@ -214,9 +216,9 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     let steered = false;
     let dropped = false;
     let recorded = false;
-    let callRow: Message | undefined;
+    let retryRow: Message | undefined;
     // the note on a covered send promises it a reply, so a late drop requeues it like a call
-    const requeues = Boolean(call) || Boolean(covered);
+    const requeues = Boolean(call || covered || answersCard);
     let peerInput: ReturnType<typeof beginPeerUserReply>;
     // a held switch: the adapter is still the old turn's engine, so this send queues for the chip's model
     const switched = hasQueuedSwitch(bot, threadId, queuedModel);
@@ -252,11 +254,12 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       steered = !moved && await adapter
         .steer(threadId, peerInput?.prompt ?? prompt, (taken) => {
           pressure?.settle(taken);
-          // A dropped ask or call already has a queue owner. Never retry it twice.
-          if (!taken && recorded && (ask || callRow)) {
+          // A dropped line already has a queue owner. Never hand it to the peer as well.
+          if (!taken && recorded && (ask || retryRow)) {
             peerInput?.cancel();
+            if (!ownsReply()) return;
             if (ask) requeueDroppedAsk(store, bot.id, threadId, ask, drainQueuedSends);
-            else if (callRow) requeueDroppedCall(store, bot.id, threadId, callRow, drainQueuedSends);
+            else if (retryRow) requeueDroppedCall(store, bot.id, threadId, retryRow, drainQueuedSends, answersCard ? input : undefined);
             return;
           }
           if (taken) store.addReactionsDelivered(bot.id, threadId, reactions);
@@ -292,7 +295,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
     }
     if (steered) {
       // an ask the engine accepted counts as delivered: a replay would answer it twice
-      if (!current.busy && !ask && !call) {
+      if (!current.busy && !ask && !call && !answersCard) {
         throw Object.assign(
           new Error("the running turn ended before the steered message could be recorded"),
           { status: 409 },
@@ -320,7 +323,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           sentAfterId,
           waited,
         });
-      if (requeues) callRow = message;
+      if (requeues) retryRow = message;
       if (covered) takeLine(store, threadId, bot.id, message);
       peerInput?.accept(message);
       cancelUsageWait?.(bot.id, undefined, true);
@@ -459,7 +462,7 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
       // a tapped choice is recorded with its answer, never before it
       const answered = answersCard ? askUserCardPatchSchema.parse(body).answered ?? shownAnswer({ role: "user", kind: "text", text, answersCard }) : undefined;
       // two screens answering one question take turns, so the second sees the first's answer
-      return cardAnswers.run(answersCard && `${threadId}:${answersCard}`, async () => {
+      return cardAnswers.answer(threadId, answersCard, async (remote) => {
         const settled = answersCard && settledAsk(store.messagesFor(threadId), answersCard);
         const preflight = settled && body.answered === undefined && !settled.answer && !settled.message.card?.dismissed &&
           settled.message.card?.answered === answered && preflights.delete(settled.message) && settled.message;
@@ -470,6 +473,10 @@ export function createBotChatRoutes(deps: BotChatRouteDeps) {
           }
         };
         const held = answersCard && queuedCardAnswer(bot.id, threadId, answersCard);
+        if (remote) {
+          releasePreflight();
+          return json(res, 409, { error: "question already settled", message: clientMessage(remote) });
+        }
         if (held && asked) {
           const message = { ...asked, card: { ...asked.card!, answered: held.answered } };
           return json(res, 409, { error: "question already settled", message: clientMessage(message), queueId: held.queueId });

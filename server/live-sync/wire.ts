@@ -8,6 +8,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { stillListed, type DeviceListItem } from "../device-sync.ts";
 import type { LiveIngestResult, LivePacketBatch, LiveThreadProgress, LocalCommitNotice } from "../thread-sync-v2-store.ts";
 import { seatKey } from "../rooms/seat-key.ts";
+import type { Store } from "../store.ts";
+import { createCardClaims, type CardClaims } from "./card-claims.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, refuseLiveSync } from "./auth.ts";
 import { createLiveSyncFeed, type LiveSyncFeed, type LiveSyncFeedOptions, type LocalPacketRange } from "./feed.ts";
 import { livePeers } from "./peers.ts";
@@ -37,6 +39,7 @@ export type LiveSyncRuntimeEvent =
   | { type: string; threadId: string; turnId?: string };
 
 export interface LiveSyncWireHost {
+  store?: Store;
   dataDir: string;
   deviceId(): string;
   ownerSub(): string | null;
@@ -57,6 +60,7 @@ export interface LiveSyncWireHost {
 }
 
 export interface LiveSyncWire {
+  cardClaims?: CardClaims;
   handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
   runtime(event: LiveSyncRuntimeEvent): void;
   localCommit(commit: LocalCommitNotice): void;
@@ -122,6 +126,11 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
 
   const ready = () => !closed && host.sync() !== null && host.ownerSub() !== null && host.workspaceId() !== null;
   const contextKey = () => ready() ? JSON.stringify([host.deviceId(), host.ownerSub(), host.workspaceId(), host.sync()!.writerId]) : null;
+  const cardClaims = host.store && createCardClaims(host.store, host.deviceId,
+    () => context && context === contextKey() ? [...peers].filter(([, peer]) => peer.receiver.state() === "connected").map(([id]) => id) : [],
+    (id, frame) => feed?.sendCard(id, frame) ?? false,
+    host.isThreadEligible,
+  );
 
   // A new account or workspace replays nothing, shows no preview and pulls nothing from the old one.
   function followContext(): void {
@@ -170,6 +179,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
         progress: () => host.sync()?.progress() ?? [],
       },
       isThreadEligible: host.isThreadEligible,
+      cardPeerClosed: cardClaims?.disconnected,
       ...host.feedOptions,
     });
     return feed;
@@ -215,6 +225,10 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
         onDelta: ({ v: _v, kind: _kind, ...delta }) => showPreview({ kind: "peer.preview", threadId: delta.threadId, delta }),
         onPreviewClear: ({ v: _v, kind: _kind, ...clear }) => showPreview({ kind: "peer.preview", threadId: clear.threadId, clear }),
         onProgress,
+        onCard: cardClaims?.receive,
+        onStateChange: state => {
+          if (state !== "connected") cardClaims?.disconnected(device.deviceId);
+        },
         ...host.receiverOptions,
       });
     } catch {
@@ -271,6 +285,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
   }
 
   return {
+    cardClaims,
     async handle(req, res) {
       // Another PC sends no Origin; a page in a browser always does.
       if (req.headers.origin !== undefined) return refuseLiveSync(res);

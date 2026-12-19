@@ -2736,6 +2736,7 @@ let threadSyncV2: ReturnType<typeof createThreadSyncV2Store> = null;
 const liveSyncOn = () => Boolean(threadSyncV2 && profileSyncSettings.syncChats && profileSyncSettings.folder);
 // Typing and saved rows reach the owner's other PCs within a second; Drive sync still carries everything.
 const liveSync = createLiveSyncWire({
+  store,
   dataDir: DATA_DIR,
   deviceId: () => profileSyncSettings.deviceId,
   ownerSub: () => liveSyncOwner(googleAccount.status().state, googleAccount.owner()?.sub, googleSync.mirrorOwner(profileSyncSettings.folder)),
@@ -10335,6 +10336,7 @@ startupTiming.mark("boot.routes");
 // ── HTTP plumbing ─────────────────────────────────────────────────────
 const teamRoutes = createTeamRoutes({ cfg, store, routines: routines!, defaultSelection, publicBot, publicGroupState, broadcast });
 const groupRoutes = createGroupRoutes({
+  cardClaims: liveSync.cardClaims,
   replies: roomReplies,
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),
   store,
@@ -10555,6 +10557,7 @@ applyBrandLeadBot({
 });
 const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
 const botChatRoutes = createBotChatRoutes({
+  cardClaims: liveSync.cardClaims,
   continuations: bus,
   liveDivertedThread,
   instanceForBot: (bot, threadId) => botAccounts.instance(bot, threadId),

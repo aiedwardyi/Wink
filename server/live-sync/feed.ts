@@ -27,7 +27,9 @@ import {
   LIVE_SYNC_MAX_PACKETS_PER_FRAME,
   LIVE_SYNC_MAX_THREADS_PER_PROGRESS,
   LIVE_SYNC_PROTOCOL_VERSION,
+  liveSyncFrameSchema,
   parseLiveSyncCursor,
+  type LiveCardFrame,
   type LiveSyncDeltaFrame,
   type LiveSyncFrame,
   type LiveSyncHelloFrame,
@@ -90,6 +92,7 @@ export interface LiveSyncFeedOptions {
   maxPacketFrameBytes?: number;
   challengeMaxBytes?: number;
   isThreadEligible?(threadId: string): boolean;
+  cardPeerClosed?(deviceId: string): void;
 }
 
 export interface LiveSyncFeed {
@@ -102,6 +105,7 @@ export interface LiveSyncFeed {
   publishCommit(commit: LocalCommitNotice): void;
   clearPreview(input: { threadId: string; turnId?: string; itemId?: string; reason: LiveSyncPreviewClearReason }): void;
   publishProgress(): void;
+  sendCard(deviceId: string, frame: LiveCardFrame): boolean;
   recheckEligibility(): number;
   stats(): LiveSyncFeedStats;
   close(): void;
@@ -123,6 +127,7 @@ interface ReplaySlot {
 }
 
 interface FeedClient {
+  cards: boolean;
   res: ServerResponse;
   session: VerifiedPeerSession;
   draining: boolean;
@@ -277,6 +282,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     client.queuedBytes = 0;
     client.replay.length = 0;
     clients.delete(client);
+    if (client.cards) options.cardPeerClosed?.(client.session.peerDeviceId);
     try {
       client.res.destroy();
     } catch {
@@ -708,6 +714,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     res.flushHeaders();
 
     const client: FeedClient = {
+      cards: req.headers["x-wink-card-claims"] === "1",
       res,
       session,
       draining: false,
@@ -757,6 +764,15 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     publishCommit,
     clearPreview,
     publishProgress,
+    sendCard(deviceId, frame) {
+      if (!liveSyncFrameSchema.safeParse(frame).success) return false;
+      for (const client of clients) {
+        if (!client.cards || client.session.peerDeviceId !== deviceId) continue;
+        const { sse, bytes } = encodeSse(frame);
+        return enqueue(client, { kind: frame.kind, sse, bytes });
+      }
+      return false;
+    },
     recheckEligibility,
     stats: () => ({
       clients: clients.size,
