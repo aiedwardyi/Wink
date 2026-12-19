@@ -18,15 +18,18 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 import type { Login } from "./limit-rotation.ts";
 import type { LimitWait } from "./limit-wait-store.ts";
 import type { BotRecord } from "./store.ts";
+import { usageAccountName } from "./usage-pc.ts";
 
 const terminalEngines = new Map<string, Login["engine"]>([["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["museAgent", "muse"]]);
 const keyConfig = z.object({ auth: z.literal("key") });
 
 export const accountKey = (account = "") => createHash("sha256").update(account.toLowerCase()).digest("hex");
 
-export function subscriptionLabel(slot: Login, number = 1) {
+export function subscriptionLabel(slot: Login, row: Pick<LimitWait, "origin"> | undefined, name: { number: number; nickname: string | null } | null, account?: string) {
+  const known = row && !row.origin.roomLimitId && usageAccountName(name?.nickname, account);
+  if (known) return known;
   const names = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" };
-  return names[slot.engine] + (slot.engine === "gemini" || slot.engine === "muse" ? "" : " " + number);
+  return names[slot.engine] + (slot.engine === "gemini" || slot.engine === "muse" ? "" : " " + (name?.number ?? 1));
 }
 
 export function subscriptionLogin(id: string, config: InstanceConfigMap[string], registry: ProviderRegistry, accounts: AccountService,

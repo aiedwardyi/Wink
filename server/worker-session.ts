@@ -7,7 +7,7 @@ export const CODEX_EFFORT_CONFIG = /^(\s*(?:model_reasoning_effort|"model_reason
 
 export function workerSession(engine: string, args: string[], env: NodeJS.ProcessEnv, template?: { executable: string; args: string[] }, marks: Pick<WorkerResume, "movable" | "forkOf" | "left"> = {}) {
   engine = engine.toLowerCase();
-  if (engine !== "claude" && engine !== "codex") return undefined;
+  if (engine !== "claude" && engine !== "codex" && engine !== "grok") return undefined;
   for (const key of Object.keys(env)) {
     if (/^(?:CODEX_(?:THREAD|SESSION|TOOL_CALL)_ID|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CLAUDE_(?:CODE_)?SESSION(?:_ID)?)$/i.test(key)) delete env[key];
   }

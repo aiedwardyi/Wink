@@ -265,12 +265,14 @@ it("holds a starting turn's account until it is accepted", async () => {
   expect(await run(scope(() => Promise.reject(new Error("provider unavailable"))))).toEqual([["claim released", 1], ["refused", 1], ["settled", 0], ["early exit", 0]]);
 });
 
+const spawnUsageDeps = () => section("const spawnUsageDeps:", "\n};\nconst spawnUsage = createSpawnUsage(spawnUsageDeps);");
+
 it("records each quota update path exactly once", async () => {
   expect(count(source, "usageBoard.recordReport(")).toBe(7);
   const direct = [...source.matchAll(/rateLimitsByInstance\.set\(([^,]+), ([^)]+?)\);\n(\s+)scheduleSaveRateLimits\(rateLimitsByInstance, DATA_DIR\);\n\s+usageBoard\.recordReport\(([^,]+), ([^)]+?)\);/g)];
   expect(direct.map((match) => [match[1] === match[4], match[2] === match[5]])).toEqual(Array(4).fill([true, true]));
-  const spawnSave = section("  save: (id, report) => { scheduleSaveRateLimits", "\n", section("const spawnUsage = createSpawnUsage({", "\n});"));
-  expect(section("const spawnUsage = createSpawnUsage({", "\n});")).toContain(spawnSave);
+  const spawnSave = section("  save: (id, report) => { scheduleSaveRateLimits", "\n", spawnUsageDeps());
+  expect(spawnUsageDeps()).toContain(spawnSave);
   const usageSave = section("save: (id, report) => { saveRateLimits", " }),");
   expect(section("  usage: createAccountUsage({", "\n});")).toContain(usageSave);
   const invalidation = section("saveRateLimits: () => {", "}");
@@ -302,7 +304,7 @@ it("records each quota update path exactly once", async () => {
 
 it("renders one name on every surface", async () => {
   const spawnName = section("  nameOf: (id, engine) => accountNames.nameOf(id, engine),", "\n");
-  expect(section("const spawnUsage = createSpawnUsage({", "\n});")).toContain(spawnName);
+  expect(spawnUsageDeps()).toContain(spawnName);
   expect(section("const workerLaunch = createWorkerMove(createWorkerLaunch({", "\n})")).toContain("nameOf: (id, engine) => accountNames.nameOf(id, engine)");
   expect(section("const accountRoutes = createAccountRoutes(", "\n});")).toContain("names: accountNames, onNamesChanged: () => { usageBoard.touch(); void accountUpdates(); }");
   const env = compile(`return { ${section("      OMB_ACCOUNT_NAMES:", "\n", section("function terminalIntegration(", "\n}\n"))} }.OMB_ACCOUNT_NAMES;`);

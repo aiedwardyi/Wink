@@ -35,6 +35,8 @@ async function until(ready, what) {
 
 async function tree(t, { bystanders = 20, worktrees = 3, files = 0, scratch = 10, nested = 0, budget = SWEEP_BUDGET, cpu } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "pane-budget-"));
+  assert.equal(path.dirname(home), os.tmpdir());
+  assert.equal(fs.lstatSync(home).isSymbolicLink(), false);
   const worktreeRoot = path.join(home, "worktrees");
   const tempRoot = path.join(home, "temp");
   const shared = path.join(home, "shared", "node_modules");
@@ -100,6 +102,7 @@ async function tree(t, { bystanders = 20, worktrees = 3, files = 0, scratch = 10
     return closed;
   };
   const rows = await close(0, scratch);
+  await cleanup.flush();
   const roots = () => {
     const found = count(worktreeRoot);
     found.dirs++;
@@ -184,9 +187,28 @@ test("deleting a worktree does not make the sweep walk again", async (t) => {
   assert.deepEqual(f.warnings, []);
 });
 
+test("five rows share one named checkout proof per removal phase", async (t) => {
+  const f = await tree(t, { bystanders: 0, worktrees: 1, scratch: 0, nested: 4 });
+  const [target] = f.targets;
+  git(target, "commit", "-q", "--allow-empty", "-m", "local");
+  let checks = 0;
+  const execFile = childProcess.execFile;
+  t.mock.method(childProcess, "execFile", (...args) => {
+    if (args[0] === "git" && args[1].includes("HEAD^{commit}")) checks++;
+    return execFile(...args);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  await f.cleanup.sweep();
+  assert.equal(checks, 3);
+  assert.equal(fs.existsSync(target), false);
+  assert.deepEqual(f.warnings, []);
+});
+
 test("git runs once per worktree, not once per ledger row", async (t) => {
   const f = await tree(t, { bystanders: 0, worktrees: 1, scratch: 0, nested: 4 });
   const [target] = f.targets;
+  git(target, "switch", "-q", "--detach");
   fs.writeFileSync(path.join(target, "file"), "local");
   git(target, "commit", "--quiet", "-am", "local");
   let spawns = 0;
@@ -195,7 +217,7 @@ test("git runs once per worktree, not once per ledger row", async (t) => {
   const execFile = childProcess.execFile;
   t.mock.method(childProcess, "execFile", (...args) => {
     if (args[0] === "git" && args[1][1].endsWith(".git") && args[1].slice(2).join(" ") === "worktree list --porcelain") lists++;
-    else if (args[0] === "git" && args[1].slice(2).join(" ") === "symbolic-ref -q HEAD") headChecks++;
+    else if (args[0] === "git" && args[1].slice(2).join(" ") === "symbolic-ref -q --no-recurse HEAD") headChecks++;
     else if (args[0] === "git") spawns++;
     return execFile(...args);
   });
@@ -206,7 +228,7 @@ test("git runs once per worktree, not once per ledger row", async (t) => {
   assert.equal(headChecks, 1, "one HEAD check for 5 rows");
   await f.cleanup.sweep();
   assert.equal(fs.existsSync(target), true);
-  assert.ok(first <= 6, `${first} git spawns for 5 rows`);
+  assert.ok(first <= 7, `${first} git spawns for 5 rows`);
   assert.ok(spawns - first <= 1, `${spawns - first} git spawns on an unchanged sweep`);
   assert.equal(headChecks, 1, "no HEAD check on an unchanged sweep");
   assert.equal(lists, 2, "one worktree list per known repo per pass");
@@ -338,6 +360,8 @@ test("a sweep builds one incoming-link index for an old backup", async (t) => {
   const backup = path.join(f.worktreeRoot, ".pane-cleanup-abcdef");
   fs.mkdirSync(path.join(backup, "tree"), { recursive: true });
   fs.writeFileSync(path.join(backup, "tree", "file"), "saved");
+  const { dev, ino } = fs.lstatSync(backup, { bigint: true });
+  fs.writeFileSync(path.join(f.home, ".orbit", "cleanup-discards.json"), JSON.stringify({ [backup]: `${dev}:${ino}` }));
   const dirs = f.roots().dirs - 2;
 
   await f.cleanup.sweep();

@@ -40,9 +40,29 @@ function harness(opts: { activeTurn?: boolean } = {}) {
 it("an idle tap starts the same turn and marks the line with its card", async () => {
   const h = harness();
   await h.send({ text: "Can't tonight", cardId: h.card.id });
-  await h.send({ text: "Can't tonight", cardId: "not-a-card" });
   expect(h.startTurn.mock.calls[0]).toEqual([h.bot.id, "Can't tonight", expect.objectContaining({ answersCard: h.card.id })]);
-  expect(h.startTurn.mock.calls[1]![2]).not.toHaveProperty("answersCard", expect.anything());
+});
+
+it("refuses an unknown or non-question cardId and saves nothing", async () => {
+  const h = harness();
+  const plain = h.store.appendMessage(h.bot.threadId, { role: "bot", kind: "text", text: "Not a card" });
+  const other = h.store.createBot({}, { seedMessages: false });
+  const foreign = h.store.appendMessage(other.threadId, { role: "bot", kind: "options", card: { title: "Q", subtitle: "Other?", options: ["Yes"], askUser: true, staysOpen: true } });
+  const before = h.store.messagesFor(h.bot.threadId).length;
+  for (const [cardId, status] of [["not-a-card", 404], [plain.id, 404], [foreign.id, 404], ["", 400]] as const) {
+    const res = await h.call("send", { text: "Can't tonight", cardId, answered: "Can't tonight" });
+    expect(res.status).toBe(status);
+    expect(res.data.error).toBeTruthy();
+  }
+  const busy = harness();
+  busy.busy();
+  const busyRes = await busy.call("send", { text: "Can't tonight", cardId: "not-a-card" });
+  expect(busyRes.status).toBe(404);
+  expect(busyRes.data.error).toBeTruthy();
+  expect(h.startTurn).not.toHaveBeenCalled();
+  expect(busy.steer).not.toHaveBeenCalled();
+  expect(h.store.messagesFor(h.bot.threadId)).toHaveLength(before);
+  expect(busy.store.messagesFor(busy.bot.threadId).filter((row) => row.role === "user")).toEqual([]);
 });
 
 it("keeps the click time through idle, steering and queued delivery", async () => {
@@ -113,11 +133,35 @@ it("a tap on a settled question is refused with its stored row", async () => {
   expect(h.startTurn).not.toHaveBeenCalled();
 });
 
-it("a tap marks only a card on the active path", async () => {
-  const h = harness();
-  h.store.branchMessage(h.bot.threadId, h.card.id, "start over");
-  await h.send({ text: "Can't tonight", cardId: h.card.id });
-  expect(h.startTurn.mock.calls[0]![2]).not.toHaveProperty("answersCard", expect.anything());
+it("links an answer and sets answered on a card whose row is off the current path", async () => {
+  const idle = harness();
+  idle.store.branchMessage(idle.bot.threadId, idle.card.id, "start over");
+  expect(idle.store.activePath(idle.bot.threadId).some((row) => row.id === idle.card.id)).toBe(false);
+  const idleRes = await idle.call("send", { text: "Can't tonight", cardId: idle.card.id, answered: "Can't tonight" });
+  expect(idleRes.status).toBe(202);
+  expect(idle.startTurn.mock.calls[0]).toEqual([idle.bot.id, "Can't tonight", expect.objectContaining({ answersCard: idle.card.id })]);
+  expect(idle.store.row(idle.bot.threadId, idle.card.id)?.card?.answered).toBe("Can't tonight");
+  const reloaded = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
+  expect(reloaded.row(idle.bot.threadId, idle.card.id)?.card?.answered).toBe("Can't tonight");
+  const repeat = await idle.call("send", { text: "Sure", cardId: idle.card.id, answered: "Sure" });
+  expect(repeat.status).toBe(409);
+  expect(repeat.data.message.card.answered).toBe("Can't tonight");
+  expect(idle.startTurn).toHaveBeenCalledOnce();
+
+  const busy = harness();
+  const root = busy.store.appendMessage(busy.bot.threadId, { role: "user", kind: "text", text: "hello" });
+  const offPath = busy.store.appendMessage(busy.bot.threadId, { role: "bot", kind: "options", parentId: root.id, card: { title: "Q", subtitle: "Later?", options: ["Yes", "No"], askUser: true, staysOpen: true } });
+  busy.store.appendMessage(busy.bot.threadId, { role: "bot", kind: "text", parentId: root.id, text: "current branch" });
+  expect(busy.store.activePath(busy.bot.threadId).some((row) => row.id === offPath.id)).toBe(false);
+  busy.busy();
+  const busyRes = await busy.call("send", { text: "Yes", cardId: offPath.id, answered: "Yes" });
+  expect(busyRes.status).toBe(202);
+  expect(busy.last()).toMatchObject({ role: "user", kind: "text", text: "Yes", steered: true, answersCard: offPath.id });
+  expect(busy.store.row(busy.bot.threadId, offPath.id)?.card?.answered).toBe("Yes");
+  const second = await busy.call("send", { text: "No", cardId: offPath.id, answered: "No" });
+  expect(second.status).toBe(409);
+  expect(second.data.message.card.answered).toBe("Yes");
+  expect(busy.steer).toHaveBeenCalledOnce();
 });
 
 it("a tap into a running turn steers the same prompt and marks the row", async () => {

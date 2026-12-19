@@ -12,7 +12,7 @@ import { loadWebTerminalFonts, webTerminalFonts, type LiveOutput, type TerminalB
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns } from "@/lib/worker-runs";
-import { finishedWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
+import { watchWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -191,9 +191,7 @@ export function TerminalWorkspace({
     };
   }, [bot.id]);
 
-  const watchWorkers = visible && panes.some(item => !item.exited && !item.workerActivity?.unavailable
-    && (item.workerActivity || workers.some(run => run.sessionId === item.id && run.state === "starting"))
-    && !finishedWorker(latestPaneRun(workers, item.id)?.state ?? "unknown"));
+  const watchWorkers = visible && panes.some(item => !item.exited && watchWorker(latestPaneRun(workers, item.id), item.workerActivity));
   useEffect(() => {
     const bridge = webBridge ?? window.ogb?.terminal;
     if (!bridge || !watchWorkers) return;

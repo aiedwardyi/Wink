@@ -348,6 +348,23 @@ describe("Usage desk", () => {
     expect(all).not.toContain(CLAUDE_2);
   });
 
+  it("shows both Gemini groups and the signed-in name on each login", async () => {
+    const board = fresh();
+    const gemini = engineOf(board, "gemini");
+    const first = gemini.accounts[0]!;
+    first.poolWindows = ["gemini", "3p"].flatMap((pool) => accountOf(board, "claude").windows.map((window) => ({ ...window, id: pool + ":" + window.id })));
+    gemini.accounts.push({ ...first, id: "second", number: 2, main: false, nickname: "Studio", name: "Studio" });
+    server.board = board;
+    await mount({ email: (id) => id + "@example.test" });
+    for (const id of ["gemini", "second"]) {
+      expect(text(row(id))).toContain("Gemini Models");
+      expect(text(row(id))).toContain("Claude and GPT models");
+      expect(row(id)?.querySelectorAll("[data-window]")).toHaveLength(4);
+    }
+    expect(text(row("gemini")?.querySelector("[data-account-name]"))).toBe("gemini");
+    expect(text(row("second")?.querySelector("[data-account-name]"))).toBe("Studio");
+  });
+
   it.each([false, true])("names a row without a nickname by its email in Settings (phone=%s)", async (phone) => {
     const board = fresh();
     engineOf(board, "codex").accounts.push({ ...structuredClone(accountOf(board, CODEX_2)), id: "codex-3", number: 3, name: "Codex 3" });

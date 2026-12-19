@@ -38,6 +38,7 @@ const SITES = {
   "server/drivers/acp/core.ts": { launches: 2 },
   "server/drivers/acp/muse.ts": { launches: 1 },
   "server/drivers/antigravity.ts": { launches: 5 },
+  "server/drivers/antigravity-home.ts": { launches: 1 },
   "server/drivers/cli-text.ts": { launches: 1 },
   "server/drivers/codex-account.ts": { launches: 1 },
   "server/drivers/codex-catalog.ts": { launches: 1 },

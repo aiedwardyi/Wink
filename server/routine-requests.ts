@@ -121,6 +121,7 @@ const routineRequestCardDataSchema = z.object({
   threadId: z.string().min(1).max(128),
   createdAt: z.number().int().nonnegative(),
   operation: storedOperationSchema,
+  webhook: z.literal(true).optional(),
   requestedBy: z.array(z.string().min(1)).optional(),
   appliedAt: z.number().int().nonnegative().optional(),
   resultId: z.string().min(1).max(128).optional(),
@@ -185,6 +186,7 @@ export interface RoutineRequestServiceOptions {
 }
 
 export interface ProposeRoutineRequestArgs {
+  webhook?: true;
   botId: string;
   threadId: string;
   /** Untrusted model output; normalized by routineProposalSchema in propose(). */
@@ -515,7 +517,7 @@ function canonicalValue(value: JsonValue): JsonValue {
  * operation. Recursive key sorting keeps old receipts valid if a future
  * schema refactor changes object construction order. */
 export function routineRequestFingerprint(
-  payload: Pick<RoutineRequestCardData, "version" | "requestId" | "botId" | "threadId" | "operation" | "requestedBy">,
+  payload: Pick<RoutineRequestCardData, "version" | "requestId" | "botId" | "threadId" | "operation" | "requestedBy" | "webhook">,
   messageId: string,
 ): string {
   const document = parseJson(JSON.stringify({
@@ -526,6 +528,7 @@ export function routineRequestFingerprint(
     botId: payload.botId,
     threadId: payload.threadId,
     operation: payload.operation,
+    ...(payload.webhook && { webhook: true }),
     requestedBy: payload.requestedBy,
   }));
   return createHash("sha256").update(JSON.stringify(canonicalValue(document))).digest("hex");
@@ -546,15 +549,16 @@ function verifyManageSnapshot(
   return current;
 }
 
-function requestCommit(payload: RoutineRequestCardData, messageId: string): RoutineRequestCommit {
+function requestCommit(payload: RoutineRequestCardData, messageId: string, fingerprint = routineRequestFingerprint(payload, messageId)): RoutineRequestCommit {
   return {
     requestId: payload.requestId,
     messageId,
     botId: payload.botId,
     threadId: payload.threadId,
     action: payload.operation.action,
+    webhook: payload.webhook,
     fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-    fingerprint: routineRequestFingerprint(payload, messageId),
+    fingerprint,
   };
 }
 
@@ -624,6 +628,7 @@ export class RoutineRequestService {
       botId,
       threadId,
       createdAt: cardAt,
+      ...(args.webhook && { webhook: true }),
       ...(requestedBy?.length && { requestedBy }),
       operation,
     };
@@ -863,28 +868,19 @@ export class RoutineRequestService {
 
   private apply(payload: RoutineRequestCardData, messageId: string, fingerprint: string): string {
     const operation = payload.operation;
+    const request = requestCommit(payload, messageId, fingerprint);
     switch (operation.action) {
       case "create":
         return this.routines.create(inputFromDefinition(operation.routine, payload.botId), {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
+          ...request,
           action: "create",
           requestedBy: payload.requestedBy,
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
         }).id;
       case "update": {
         verifyManageSnapshot(operation, this.routines);
         const updated = this.routines.update(operation.routineId, updateFromChanges(operation.changes), {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
+          ...request,
           action: "update",
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
         });
         if (!updated) throw new RoutineRequestError("That routine no longer exists", 404);
         return updated.id;
@@ -893,13 +889,8 @@ export class RoutineRequestService {
       case "resume": {
         verifyManageSnapshot(operation, this.routines);
         const updated = this.routines.update(operation.routineId, { enabled: operation.action === "resume" }, {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
+          ...request,
           action: operation.action,
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
         });
         if (!updated) throw new RoutineRequestError("That routine no longer exists", 404);
         return updated.id;
@@ -907,13 +898,8 @@ export class RoutineRequestService {
       case "run_now": {
         verifyManageSnapshot(operation, this.routines);
         const run = this.routines.runNow(operation.routineId, {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
+          ...request,
           action: "run_now",
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
         });
         if (!run) throw new RoutineRequestError("That routine no longer exists", 404);
         return run.id;
@@ -921,13 +907,8 @@ export class RoutineRequestService {
       case "delete":
         verifyManageSnapshot(operation, this.routines);
         if (!this.routines.remove(operation.routineId, {
-          requestId: payload.requestId,
-          messageId,
-          botId: payload.botId,
-          threadId: payload.threadId,
+          ...request,
           action: "delete",
-          fingerprintVersion: ROUTINE_REQUEST_FINGERPRINT_VERSION,
-          fingerprint,
         })) {
           throw new RoutineRequestError("That routine no longer exists", 404);
         }

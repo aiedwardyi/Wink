@@ -48,6 +48,28 @@ const BARE_LIMIT_MS = 5 * 60 * 60_000;
 export const OVERFLOW_FILE = "auto-notes-overflow.md";
 const OVERFLOW_HEAD = "# Auto notes overflow\n\nAuto Notes saved here while MEMORY.md was full.\n\n";
 const OVERFLOW_POINTER = `memory/${OVERFLOW_FILE}: Auto Notes saved while this file was full; read it when a fact seems missing`;
+const SENTENCE = /(?<=[.!?。])\s+/;
+const ASK_START = String.raw`(?:^|[.!,;:\n]\s*|\b(?:please|pls|plz|and|also|so|ok|okay|hey|btw|now|just|always|oh|yes|yeah|yea|but|then|anyway|anyways)\s+|\b(?:you|u)\s+(?:should|must|need to|have to|gotta)\s+|\bmake sure\s+(?:(?:you|u)\s+)?)`;
+const NOT_ME = String.raw`(?<!\b(?:i|we|they|he|she)(?:'ll|'d|ll)?\s+(?:(?:will|would|shall|can|could|might|do|did|still|just|really|always|also)\s+)?)`;
+const BOT_MEMORY = String.raw`(?:(?:your|ur) memory\b|(?:the )?memory(?=\s*(?:$|[.!?,;:)&+]|\s(?:please|pls|plz|too|now|as well|for (?:me|later|next time)|so|and|on|that|thats|to|with|about|in case|because|cause|since|bc|asap|again|accordingly|ok|okay|never|always)\b)))`;
+const ASKED_BEFORE = String.raw`(?<!\b(?:asked|told)\s+(?:for\s+)?(?:you|u)\s+to\s+)`;
+const UPDATE_ASK = String.raw`(?<!\b(?:did|do|does|not|never|(?!(?:want|went|meant|sent|spent|front|point|print)\b)\w*n'?t)\s+(?:(?:you|u|we|i|it|they)\s+)?)${ASKED_BEFORE}${NOT_ME}\bupdate\s+(?:(?:the\s+)?docs?\s+(?:and|&|\+)\s+)?${BOT_MEMORY}`;
+const HABIT = String.raw`\s+(?:when|what|how)\s+(?:i|we)\s+(?:say|ask|tell|want|need|like|prefer|use|type|write|send|mention|mean|call|said|told|do)\b`;
+// 나/내가 + 기억해 is the speaker remembering, 한 말 기억해 asks whether the bot does
+const KO_NOT_ME = String.raw`(?<!(?:^|\s)(?:나|난|내가|저|전|제가)\s+(?:(?!\S*(?:야|다|요)\s)\S+\s+){0,3})(?<!(?:한|했던|하던|던)\s+(?:말|거|것|적|일)\s*)`;
+const REMEMBER_ASK = new RegExp([
+  String.raw`\b(?:can|could|will|would)\s+(?:you|u)\s+(?:please\s+|pls\s+)?(?:remember|memori[sz]e)\b(?:\s+(?:this|that|it|these|those)(?:\s+for\s+(?:me|later|next\s+time))?\s*[?.!]|(?!\s+(?:when|what|where|how|why|if|whether|which|who)\b)(?![^.!?\n]*\?))`,
+  String.raw`${ASK_START}${NOT_ME}(?:remember|memori[sz]e|keep (?:(?:this|that|it|these|those) )?in mind)\b(?:(?=${HABIT})|(?!\s+(?:when|what|where|how|why|if|whether|which|who)\b))(?![^.!?\n]*\?)`,
+  String.raw`${NOT_ME}(?<!\b(?:do|did|does|you|u|can'?t|cant|couldn'?t|to|if)\s+)\b(?:remember|memori[sz]e)(?:\s+(?:this|that|it|these|those))?(?:\s+(?:for (?:me|later|next time)|too|pls|please|plz|ok|okay|as well))?[ \t.!~)]*(?:\n|$)`,
+  String.raw`${ASK_START}(?:note (?:this|that|it)|(?:make|take) (?:a )?notes?)|${UPDATE_ASK}`,
+  String.raw`(?<!\b(?:did|do|does|have|has|had)\s+(?:you|u|we|i|it)\s+)${ASKED_BEFORE}\b(?:save|add|put|write|store|keep)\b[^.?!\n]{0,40}\b(?:(?:to|in|into) (?:your|ur) memory\b|(?:to|into) ${BOT_MEMORY})|(?<!\b(?:did|do|does|have|has|had)\s+(?:you|u|we|i|it)\s+)\b(?:save|write|add|note)\s+(?:(?:this|that|it|these|those|everything|all (?:of )?(?:this|that))\s+)?in ${BOT_MEMORY}`,
+  String.raw`${NOT_ME}\b(?:don'?t|do not|never)\s+forget\b`,
+  String.raw`기억\s*(?:해\s*(?:줘|주세요|둬|두세요|놔)|하세요(?!\s*[?？]))|${KO_NOT_ME}기억\s*해(?!요?\s*[?？])|잊지\s*(?:마|말)|명심\s*해|메모\s*해(?!\s*(?:뒀|놨|두었|놓았))`,
+].join("|"), "i");
+const QUOTED_SPAN = /"[^"\n]*"|“[^”\n]*”|`[^`\n]*`|「[^」\n]*」/g;
+const SIGNED = /\s[-–—]\s*\p{Lu}[\p{L}'.-]*(?:\s\p{Lu}[\p{L}'.-]*)?\s*$/u;
+const POINTER = /\b(?:ok(?:ay)?|hey|so|and|also|now|just|please|pls|plz|can|could|will|would|you|u|remember|memori[sz]e|keep|in|mind|note|notes|make|take|a|update|save|add|put|write|store|to|into|your|ur|the|memory|docs?|don'?t|do|not|never|forget|this|that|it|these|those|for|next|time|later|me|too)\b|기억\s*(?:해\s*(?:줘|주세요|둬|두세요|놔)?|하세요)|잊지\s*(?:마|말)\S*|명심\s*해|메모\s*해\S*|이거|이것|이건|그거|그것|꼭|좀|잘/gi;
+const ASKED_LINE = "Asked to remember: ";
 
 const listSchema = z.union([z.array(z.string()), z.string()]).nullish();
 const factsSchema = z
@@ -83,7 +105,7 @@ export type NoteGenerator = ((prompt: string, signal: AbortSignal, onUsage?: Usa
 export type Fact = z.infer<typeof factsSchema>[number];
 export type Note = { line: string; replaces?: string; kind?: "decision" | "tweak"; pick?: PickChange };
 /** A user line, with the end of the bot's reply before it when the line is short, the pictures the bot showed before it, and the user's own attached images; typedAnswer: a card answer in the user's typed words, not a press of one of its own options; cardOnly: filed under its card in code, never sent to the note-taker. */
-export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; files?: string[]; at?: number; tap?: boolean; typedAnswer?: boolean; cardOnly?: boolean; thread?: string; repliedTo?: string; contextFrom?: string; priorFrom?: string };
+export type UserLine = Partial<ReplyPictures> & { text: string; id?: string; files?: string[]; at?: number; tap?: boolean; typedAnswer?: boolean; cardOnly?: boolean; thread?: string; repliedTo?: string; contextFrom?: string; priorFrom?: string; pasted?: string[] };
 type DroppedCount = z.infer<typeof droppedSchema>;
 type Landed = z.infer<typeof landedSchema>;
 // the user's words it came from, so a restart checks it against MEMORY.md as a retry does
@@ -177,8 +199,20 @@ export function withoutBlocks(text: string): string {
     .replace(/(^|\n)(```|~~~)[\s\S]*?(\n\2[^\n]*|$)/g, "$1");
 }
 
+export function pastedParts({ text = "", pasted = [] }: Pick<Message, "text" | "pasted">): string[] {
+  const blocks = [...text.matchAll(/<pasted-text\b[^>]*>([\s\S]*?)<\/pasted-text>/gi)].map((block) => block[1]!);
+  return [...pasted.map(([from, to]) => text.slice(from, to)), ...blocks].map((part) => part.trim()).filter(Boolean);
+}
+
+function pastedParagraph(paragraph: string, pasted: readonly string[]): boolean {
+  const flat = squash(paragraph);
+  const parts = pasted.map(squash).filter(Boolean);
+  if (!flat || !parts.length) return false;
+  return parts.some((part) => part.includes(flat)) || parts.reduce((sum, part) => (flat.includes(part) ? sum + part.length : sum), 0) * 2 > flat.length;
+}
+
 /** whole: a card answer, never cut for length: a card's own option keeps its quotes and blockquotes, a typed answer loses only pastes and code. */
-export function userTyping(text: string, dropSensitive = true, keepImages = false, whole?: "option" | "answer"): string {
+export function userTyping(text: string, dropSensitive = true, keepImages = false, whole?: "option" | "answer", pasted: readonly string[] = []): string {
   const attached = text.replace(/<attached-(image|file)\b[^>]*\/>/gi, (tag, kind) => keepImages && kind.toLowerCase() === "image" ? tag : "");
   const typed = whole === "option" ? attached : withoutBlocks(attached);
   // a quote of earlier chat is screened apart from the user's own words, so a secret it carries costs only the quote
@@ -190,8 +224,13 @@ export function userTyping(text: string, dropSensitive = true, keepImages = fals
   const unwrapped = typed.replace(/(?<!=)"[^"\n]{81,}"|“[^”\n]{81,}”|'[^'\n]{81,}'/g, "");
   const kept = unwrapped
     .split(/\n\s*\n/)
-    .filter((paragraph) => paragraph.length <= 400 && paragraph.split("\n").length <= 6)
+    .filter((paragraph) => paragraph.split("\n").length <= 6)
     .map((paragraph) => paragraph.split("\n").filter((line) => !line.trimStart().startsWith(">")).join("\n").trim())
+    .map((paragraph) => {
+      if (paragraph.length <= 400) return paragraph;
+      if (!dropSensitive || pastedParagraph(paragraph, pasted) || holdsLogin(paragraph)) return "";
+      return paragraph.split(SENTENCE).filter((sentence) => sentence.length <= 400).join(" ");
+    })
     .filter(Boolean);
   return redactSecretsInText(kept.join("\n\n"));
 }
@@ -331,6 +370,28 @@ const TOKEN_TALK = [
 ];
 // login, lock and key-name words; the nightly cleaner (memory-clean.ts) skips a note holding one
 export const LABEL_WORDS = /\b(?:pw|pwd|pass|passphrase|passkey|p\/w|log[- ]?in|sign[- ]?in|user ?name|admin|wi-?fi|router|modem|nas|door|gate|lock|unlock|safe|vault|alarm|garage|locker|combo|ssh|ftp|sftp)\b|\b(?:license|product|encryption|recovery|backup|secret|access|security|auth)\s+(?:keys?|codes?|phrase|answer|word)\b|\b[A-Z][A-Z0-9]*_(?:PASS|PWD|KEY|SECRET|TOKEN)\w*|로그인|아이디|와이파이|공유기|도어락|현관|금고|비밀/i;
+const holdsLogin = (text: string) => secretLike(text) || LABEL_WORDS.test(text) || holdsValue(text);
+
+// A quote can leave the label behind, even in another paragraph.
+const LOGIN = /\b(?:pw(?!\s+reset\b)|pwd(?!\s+is\s+\/)|pass[- ]?word|pasword|passphrase|passkey|p\/w|(?<!two-factor )log[- ]?in(?!\s+(?:page|screen|button|form|with passkeys)\b)|security (?:question|answer)|seed phrase|phrase to get in|the key you asked for)\b|로그인|パスワード|密码|contraseña/i;
+const PASS_VALUE = /(?<!\b(?:season|boarding) )\bpass(?:\s+(?:for|code|\S*\d)|\s*[:=]\s*(?:\S*[!#\d]|\S+\s*$|\S+\s+for\b))|\b[A-Z0-9]+_(?:PASS|PWD|KEY)\s*=|:\/\/[^\s/:@]+:[^\s/@]+@|🔑\s*\S*\d/i;
+const ACCESS_CODE = /\b(?:invite code|room invite|locker combo|unlock (?:code|the))\b|\b(?:(?:garage|door|gate|entry|alarm|lockbox|room|building|shed|access)\s+(?:\w+ )?|(?:my|your) )code\b(?:\s+for (?:the )?\w+)?(?:\s+is(?! changed\b)|\s*[:=\-#](?!\s*posted\b)|\s+\w*\d)|\b(?:door|garage|gym):\s*\d{4}/i;
+const ACCESS_CODE_KO = /(?:도어락|현관)(?:은|\s*번호는?)?\s*[:：]?\s*\d{4}(?!호)|핀(?:\s*[:：]|\s*코드)|(?:복구|초대)\s*코드/;
+const INVITE = /(?<![a-zA-Z0-9_])(?=[A-Z0-9]{6}(?![a-zA-Z0-9_]))[A-Z0-9]*[A-Z]\d+[A-Z]\d/;
+const NETWORK = /\bwi-?fi\b|와이파이/i;
+const NETWORK_LOGIN = /(?:\bwi-?fi\b|와이파이)(?:는)?(?:\s*[:：=]\s*|\s+is\s+)[a-z]{6,}(?=\s*$|[.,!])/i;
+const NETWORK_VALUE = /\b(?:(?:[a-z]{3,}|[A-Z]{3,})\d{3,}|[A-Za-z]+[_#]\d{3,}|\d{6,}|[a-z]+-[a-z]+-\d{2,}|[a-z]+_[a-z]+\d{2}|[A-F0-9]{10,})\b/;
+const KEY_LABEL = /\b(?:(?:license|product|encryption|recovery|backup|access|wi-?fi) keys?|recovery (?:codes?|phrase))\b(?!\s+(?:are printed|renewal|sticker)\b|:\s*stored in\b)/i;
+const TOKEN_HANDOFF = /\b(?:header|fresh one|one per box|rotate|reuse|opens|unlocked|master phrase|code|key|letters|type it|(?:guard|reader) asks|runs out in a minute)\b|\b(?:is|use|put|send|wants|tokens?\.?)\s+(?:\S{8,}|\d{3,}|\w+\.\w+\s+and\b)|\S+는\s+\S+\s*이야/i;
+
+function credentialSource(text: string): boolean {
+  return LOGIN.test(text) || PASS_VALUE.test(text) || ACCESS_CODE.test(text) || ACCESS_CODE_KO.test(text) ||
+    INVITE.test(text) || /\b\d{4}(?:[ -]?\d{4}){3}\b/.test(text) ||
+    (NETWORK.test(text) && (NETWORK_LOGIN.test(text) || NETWORK_VALUE.test(text) || /[:：]\s*\n\s*\S+\s*$/.test(text))) ||
+    KEY_LABEL.test(text) || /\b(?:router|nas)\b.*\busername\b|\blogins\b[\s\S]*[!#]\d/i.test(text) ||
+    (/\btokens?\b/i.test(text) && TOKEN_HANDOFF.test(text));
+}
+const ASK_VALUE = /\d{3,}|\b\d(?:\s\d){3,}\b|\b(?:passwords?|passcodes?|phrases?)\b/i;
 // token talk clears a message base drops only when no login word, value handed over on its line or bare code sits in it
 const VALUE_HINT = new RegExp(`${LABEL_WORDS.source}|\\b(?:below|next line|last line|coming|incoming|here(?:'s| is| are))\\b|:[ \\t]*\\S|(?<![\\w#$.,:/-])(?<!\\bPR )\\d{4,9}(?![\\w%.,:/-])`, "i");
 
@@ -545,6 +606,51 @@ function confirmed(sources: UserLine[], said: string, picked: string, before: Pi
   return sameOption(option, picked) ? answer : undefined;
 }
 
+function ownTyping(text: string, pasted: readonly string[]): string {
+  if (!pasted.length) return text;
+  const parts = pasted.flatMap((part) => [part, ...part.split(/\n\s*\n/)]).map((part) => part.trim().split(/\s+/).join(" ")).filter(Boolean);
+  // a run of spaces reads as one, found by plain search: a pattern built from a long paste is more than the regex engine takes
+  let flat = "";
+  const from: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    if (/\s/.test(text[i]!) && /\s/.test(text[i - 1] ?? "")) continue;
+    flat += /\s/.test(text[i]!) ? " " : text[i];
+    from.push(i);
+  }
+  const out = text.split("");
+  for (const part of new Set(parts)) {
+    for (let hit = flat.indexOf(part); hit >= 0; hit = flat.indexOf(part, hit + part.length)) {
+      for (let i = from[hit]!; i <= from[hit + part.length - 1]!; i++) if (/\S/.test(out[i]!)) out[i] = " ";
+    }
+  }
+  return out.join("");
+}
+
+const pointerOnly = (paragraph: string) => !/[\p{L}\p{N}]/u.test(paragraph.replace(POINTER, " "));
+
+function askedWords(paragraph: string): string {
+  const max = FACT_MAX - ASKED_LINE.length - 2;
+  const flat = paragraph.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const sentences = flat.split(SENTENCE);
+  const ask = Math.max(0, sentences.findIndex((sentence) => REMEMBER_ASK.test(sentence)));
+  const hit = REMEMBER_ASK.exec(sentences[ask]!);
+  const back = pointerOnly(sentences[ask]!) || (hit !== null && hit.index * 2 > sentences[ask]!.length);
+  let out = "";
+  for (const sentence of back ? sentences.slice(0, ask + 1).reverse() : sentences.slice(ask)) {
+    const next = (back ? `${sentence} ${out}` : `${out} ${sentence}`).trim();
+    if (next.length > max) {
+      // "... do u get it? update memory": the end of the sentence before, not the ask alone
+      if (back && out && pointerOnly(out)) out = `…${[...sentence].slice(out.length + 3 - max).join("").replace(/^\S*\s+/, "")} ${out}`;
+      break;
+    }
+    out = next;
+  }
+  if (out) return out;
+  const chars = [...sentences[ask]!];
+  return back ? `…${chars.slice(1 - max).join("").replace(/^\S*\s+/, "")}` : `${chars.slice(0, max - 1).join("").replace(/\s+\S*$/, "")}…`;
+}
+
 /** Facts that quote one non-sensitive user paragraph verbatim, carry no secret, and are not already noted. Decisions first, each picked in the user's own words; a tweak only on a current pick. A fact on a decision's quote yields to it. */
 export function acceptFacts(facts: Fact[], userText: string | UserLine[], notes: string, archived = "", dropped: string[] = []): Note[] {
   return acceptQuoted(facts, userText, notes, archived, dropped).map(({ quote: _quote, ...note }) => note);
@@ -669,7 +775,34 @@ function acceptQuoted(facts: Fact[], userText: string | UserLine[], notes: strin
   for (const { pick } of cards) for (const key of [pick?.key, pick?.kind === "pick" ? pick.noted : undefined]) if (key) live.add(pickKey(key));
   for (const { fact, index } of order) if (fact.kind !== "decision") kept.set(index, accept(fact));
   const picked = (decision: boolean) => facts.flatMap((fact, index) => (fact.kind === "decision") === decision ? kept.get(index) ?? [] : []);
-  return [...picked(true), ...cards, ...picked(false)];
+  const accepted = [...picked(true), ...cards, ...picked(false)];
+  if (typeof userText === "string") return accepted;
+  // an ask to remember lands in the owner's words when no note quotes it
+  const said = accepted.flatMap(({ quote, pick }) => quote ?? (pick && "said" in pick ? pick.said : []));
+  let written: string[][] | undefined;
+  for (const { text, pasted = [] } of sources.filter(({ cardOnly, tap, typedAnswer }) => !cardOnly && (!tap || typedAnswer))) {
+    const own = text.split(/\n\s*\n/);
+    const typing = ownTyping(text, pasted);
+    let end = 0;
+    own.forEach((paragraph, at) => {
+      const start = text.indexOf(paragraph, end);
+      end = start + paragraph.length;
+      const typed = typing.slice(start, end);
+      if (secretValue(paragraph) || SIGNED.test(paragraph) || !REMEMBER_ASK.test(typed.replace(QUOTED_SPAN, " "))) return;
+      if (typed !== paragraph && pointerOnly(typed)) return;
+      // "remember this" keeps what it points at: the paragraph beside it, "remember that" the one before
+      const back = /\b(?:that|those|it)\b|그거|그것/i.test(paragraph) && !/\b(?:this|these)\b|:\s*$|이거|이것|이건/i.test(paragraph);
+      const kept = pointerOnly(paragraph) ? (back ? own[at - 1] ?? own[at + 1] : own[at + 1] ?? own[at - 1]) : paragraph;
+      if (!kept || (kept !== paragraph && pastedParagraph(kept, pasted)) || holdsLogin(kept) || ASK_VALUE.test(kept) || said.some((quote) => quotes(kept, quote))) return;
+      const asked = askedWords(kept);
+      written ??= [...lines, ...archived.split("\n"), ...accepted.map(({ line }) => line)].map(words);
+      const needed = contentWords(asked);
+      if (pointerOnly(asked) || (needed.length && written.some((note) => needed.every((word) => note.includes(word))))) return;
+      accepted.push({ line: `${ASKED_LINE}"${asked}"` });
+      written.push(words(asked));
+    });
+  }
+  return accepted;
 }
 
 // a long card question is cut in the middle: two questions that open alike differ at the end, a topic set first stays; a cut another card holds is a different question, cut at the end
@@ -1181,14 +1314,15 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
       return [first, ...(first?.also ?? [])].flatMap((reply, n) => {
         const cardOnly = n > 0 || closed.has(id);
         if (cardOnly && !reply?.cardId) return [];
-        // a pasted tag cannot open or close a prompt block
-        // a card answer is the user's own words after the question it quotes, whole
-        const text = userTyping(reply?.answer ?? row.text!, true, false, reply?.answer === undefined ? undefined : reply.choice === reply.answer ? "option" : "answer").replace(CONTEXT_TAGS, " ").trim();
+        const source = reply?.answer ?? row.text!;
+        if (credentialSource(withoutBlocks(source))) return [];
+        const pasted = pastedParts(row);
+        const text = userTyping(source, true, false, reply?.answer === undefined ? undefined : reply.choice === reply.answer ? "option" : "answer", pasted).replace(CONTEXT_TAGS, " ").trim();
         const pressed = Boolean(row.answersCard) && reply?.choice !== undefined && reply.choice === reply.answer;
-        return text ? [{ id, reply, text, at: Math.max(row.actedAt ?? row.at, (reply?.edits ?? -Infinity) + 1), tap: Boolean(row.answersCard || reply?.cardId), pressed, cardOnly, files: attachedImages(row.text ?? "") }] : [];
+        return text ? [{ id, reply, text, at: Math.max(row.actedAt ?? row.at, (reply?.edits ?? -Infinity) + 1), tap: Boolean(row.answersCard || reply?.cardId), pressed, cardOnly, files: attachedImages(row.text ?? ""), pasted }] : [];
       });
     });
-    const lines = typed.sort((a, b) => a.at - b.at).map(({ id, reply, text, at, tap, pressed, cardOnly, files }) => {
+    const lines = typed.sort((a, b) => a.at - b.at).map(({ id, reply, text, at, tap, pressed, cardOnly, files, pasted }) => {
       const line: UserLine & { id: string } = { id, text, at, thread: sourceThread(threadId) };
       if (tap) line.tap = true;
       if (tap && !pressed) line.typedAnswer = true;
@@ -1214,6 +1348,7 @@ export function createMemoryPass(deps: MemoryPassDeps): MemoryPass {
         if (line.prior) line.priorFrom = authorsOf(reply?.prior?.contextIds);
       }
       if (files.length) line.files = files;
+      if (pasted.length) line.pasted = pasted;
       return line;
     });
     if (!lines.length) return done(threadId, ids, owes);

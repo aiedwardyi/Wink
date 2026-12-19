@@ -68,6 +68,13 @@ describe("a group's roster while a member is answering", () => {
     expect(interruptTurn).not.toHaveBeenCalled();
   });
 
+  it("removes the answering bot from the roster saved now, so a bot another device just added stays", async () => {
+    expect((await patch({ memberIds: [kai.id, ray.id, zed.id] })).status).toBe(200);
+    expect((await patch({ removeMemberId: kai.id })).status).toBe(200);
+    expect(interruptTurn).toHaveBeenCalledWith(group.threadId);
+    expect(store.group(group.id)).toMatchObject({ memberIds: [ray.id, zed.id], busyBotId: null });
+  });
+
   it("stops the answering bot's reply, then removes it", async () => {
     const rosterAtStop: string[][] = [];
     interruptTurn.mockImplementation(async () => { rosterAtStop.push([...store.group(group.id)!.memberIds]); });

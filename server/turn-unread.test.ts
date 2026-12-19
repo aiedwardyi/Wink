@@ -67,7 +67,7 @@ function rig(target: "bot" | "group") {
     && node.expression.getText(parsed) === "!member && store.group(group.id)?.busyBotId === bot.id")!;
   const memoryPass = { onTurn: vi.fn() };
   const deps: Record<string, unknown> = {
-    runtimeErrorTool, accounts: new Map(), refreshCodexPromo: () => {}, usageBoard: { touch() {} },
+    runtimeErrorTool, accounts: new Map(), refreshCodexPromo: () => {}, usageBoard: { touch() {} }, profileSyncSettings: { deviceId: "pc-a" },
     reportServerFailure: () => {}, terminalBridgeAccess: null, INCOMPLETE_LOG_MESSAGE: "internal log failure",
     ...turnReply, store, bot: { id: "bot-1" }, group: { id: "group-1" },
     askTexts: { started() {}, text() {} },

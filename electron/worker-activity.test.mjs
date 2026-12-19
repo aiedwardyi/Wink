@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { listedRuns, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
 import { workerActivity, workerModelEvent } from "./worker-activity.mjs";
 import { capturedSession, captureWorkerSession, createWorkerSession } from "./worker-session.mjs";
 
@@ -26,12 +27,35 @@ function stream(engine) {
   return { session, write };
 }
 
+function listed(session, launched) {
+  const sessionId = "aaaaaaaa-1";
+  const label = "Build | " + session.engine;
+  const messages = launched ? [{ id: "launch", at: 1000, role: "bot", kind: "launch", text: `Launched ${label}\nLabel: ${label}\nSession: ${sessionId}` }] : [];
+  const pane = { sessionId, label, exited: session.exitCode !== null, workerActivity: workerActivity(session) };
+  const chip = rosterChip(workerRuns(messages), [pane]);
+  return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes, chip.activities)[0].state;
+}
+
+it.each(["claude", "codex", "gemini", "grok", "muse", "script"])("shows a running %s command before session events and after adoption", engine => {
+  const run = ["claude", "codex", "grok"].includes(engine) ? { engine } : null;
+  const session = { botPane: true, engine, spawnedAt: 1000, exitCode: null, typed: true, shellExecuting: true, workerSession: run && { run } };
+  expect.soft(listed(session, engine !== "script")).toBe("working");
+  expect.soft(listed({ ...session, workerSession: run && { run }, workerFinished: false }, false)).toBe("working");
+  expect(listed({ ...session, exitCode: 0 }, false)).toBe("ended");
+});
+
+it("does not count an empty shell or a command back at its prompt as working", () => {
+  const session = { botPane: true, spawnedAt: 1000, exitCode: null, shellExecuting: false, engine: "script" };
+  expect(listed({ ...session, typed: false }, false)).toBe("waiting");
+  expect(listed({ ...session, typed: true, workerFinished: true }, false)).toBe("ended");
+});
+
 it("marks Claude launches with file settings as unavailable for activity reads", () => {
   const worker = { args: ["--settings", "settings.json"], session: { engine: "claude" } };
   const workerSession = createWorkerSession(worker, "pane", tmpdir(), null);
   expect(workerSession).toBeNull();
   const session = { workerSession, botPane: true, engine: "claude", spawnedAt: 1000, exitCode: null };
-  expect(workerActivity(session)).toEqual({ state: "unknown", at: 1000, unavailable: true });
+  expect(workerActivity(session)).toEqual({ state: "working", at: 1000, unavailable: true });
   expect(workerActivity({ ...session, exitCode: 0 })).toBeUndefined();
   expect(workerActivity({ ...session, botPane: false })).toBeUndefined();
 });
@@ -66,7 +90,7 @@ it("tracks a Codex turn and only waits for an outstanding helper call", async ()
   expect(await item("function_call", "wait", "wait_agent")).toBe("helpers");
   expect(await item("function_call_output", "spawn")).toBe("helpers");
   expect(await item("function_call_output", "wait")).toBe("working");
-  expect(await event("task_complete")).toBe("unknown");
+  expect(await event("task_complete")).toBe("ended");
 });
 
 it("ignores old turns and quoted events in the session stream", async () => {
@@ -78,13 +102,13 @@ it("ignores old turns and quoted events in the session stream", async () => {
 it("uses model hook order without treating a permission hook as a user prompt", () => {
   const { session } = stream("codex");
   session.workerSession.run.transcriptPath = null;
-  expect(workerActivity(session).state).toBe("starting");
+  expect(workerActivity(session).state).toBe("working");
   workerModelEvent(session, { source: "PreModelRequest", started: 2000 });
   workerModelEvent(session, { source: "PermissionRequest", started: 2100 });
   expect(workerActivity(session).state).toBe("working");
   workerModelEvent(session, { source: "Interrupt", started: 2300 });
   workerModelEvent(session, { source: "PreModelRequest", started: 2200 });
-  expect(workerActivity(session).state).toBe("unknown");
+  expect(workerActivity(session).state).toBe("ended");
 });
 
 it("keeps parallel foreground Claude agents distinct from background work", async () => {
@@ -96,5 +120,5 @@ it("keeps parallel foreground Claude agents distinct from background work", asyn
   expect(await write({ type: "assistant", message: { content: [agent("b"), agent("c")] } })).toBe("helpers");
   expect(await result("b")).toBe("helpers");
   expect(await result("c")).toBe("working");
-  expect(await write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } })).toBe("unknown");
+  expect(await write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } })).toBe("ended");
 });

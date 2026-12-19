@@ -100,6 +100,19 @@ describe("Store", () => {
     expect(reloaded?.tool?.detail?.output?.[0]).toContain("redacted");
   });
 
+  it("reloads a send's paste marks only on the row that carried them", async () => {
+    const { closeMessageDb } = await import("./message-db.ts");
+    const store = new Store(selection);
+    const { threadId } = store.createBot();
+    const row = { role: "user", kind: "text", text: "see hello" } as const;
+    store.appendMessage(threadId, { ...row, sendId: "send_paste_000000000001", pasted: [[4, 9]] });
+    store.appendMessage(threadId, { ...row, sendId: "send_paste_000000000002" });
+    closeMessageDb();
+    const rows = new Store(selection).messagesFor(threadId).filter((m) => m.role === "user");
+    expect(rows.map((m) => m.pasted)).toEqual([[[4, 9]], undefined]);
+    expect(rows.map((m) => m.text)).toEqual([row.text, row.text]);
+  });
+
   it("keeps a tool verb through completion folding", async () => {
     const { completedTool } = await import("./tool-activity.ts");
     const store = new Store(selection);

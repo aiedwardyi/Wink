@@ -26,16 +26,13 @@ test("real PTY accepts input, resizes, replays output and reports shell exit", {
 
 test("app shutdown closes its idle shell", { timeout: 20000 }, async (t) => {
   let ready;
-  let finish;
   let output = "";
   const started = new Promise((resolve) => { ready = resolve; });
-  const exited = new Promise((resolve) => { finish = resolve; });
   const owner = { id: 2, mainFrame: {}, send(channel, value) {
     if (channel === "terminal:data") {
       output += value.data;
       if (/ORBIT_SHELL_PID=(\d+)/.test(output)) ready(Number(output.match(/ORBIT_SHELL_PID=(\d+)/)[1]));
     }
-    if (channel === "terminal:exit") finish(value);
   } };
   const host = createTerminalHost({ authorize() {}, resolveCwd: async () => os.tmpdir() });
   t.after(() => host.dispose());
@@ -43,8 +40,7 @@ test("app shutdown closes its idle shell", { timeout: 20000 }, async (t) => {
   const session = await host.open(event, { botId: "shutdown", cols: 80, rows: 24 });
   await host.write(event, session.id, process.platform === "win32" ? "Write-Output ('ORBIT_SHELL_PID=' + $PID)\r" : "echo ORBIT_SHELL_PID=$$\n");
   const pid = await started;
-  host.dispose();
-  await exited;
+  await host.dispose();
   assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 });
 

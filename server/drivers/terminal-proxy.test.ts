@@ -195,6 +195,14 @@ describe("terminal proxy", () => {
     expect(WORKER_LAUNCH_TEXT.indexOf("Gemini: ")).toBeGreaterThan(WORKER_LAUNCH_TEXT.indexOf("Grok: grok"));
   });
 
+  it("gives Muse workers the updater hold on Windows only", () => {
+    const flags = "muse --model <model-id> --reasoning-effort <effort> --yolo '<prompt>'.";
+    expect(workerReportText("win32").muse).toBe("$env:MUSE_NO_AUTO_UPDATE='1'; ");
+    expect(workerReportText("darwin").muse).toBe("");
+    expect(workerReportText("linux").muse).toBe("");
+    expect(WORKER_LAUNCH_TEXT).toContain(`Muse: ${workerReportText(process.platform).muse}${flags}`);
+  });
+
   it("lists Grok 4.7 efforts without max in the spawn description", () => {
     for (const description of [workerModelsText(), WORKER_LAUNCH_TEXT]) {
       const grok = description.match(/Grok: Grok 4\.7 = grok-4\.7[^\n]*?(?= Gemini:)/)?.[0];
@@ -462,6 +470,15 @@ describe("terminal proxy", () => {
     expect(TOOLS[2].description.split("\n")[0].length).toBeLessThan(500);
   });
 
+  it("opens a sign-in pane without checking usage or registering a shared worker", async () => {
+    const fetchImpl = vi.fn(async (url: string | URL | Request) => Response.json(String(url).endsWith("/spawn-usage")
+      ? { hold: PLAYBOOK_HOLD } : { sessionId: "p1", generation: 1 }));
+    const config = { ...CONFIG, harness: "http://fixture", commsToken: "comms", sharedRoom: true, platform: "win32" as const };
+    const result = await callTool("terminal_spawn", fetchImpl, config, { label: "login", command: "codex login --device-auth" });
+    expect(result.content[0].text).toContain("Opened pane");
+    expect(fetchImpl.mock.calls.map(([url]) => String(url))).not.toContainEqual(expect.stringContaining("/api/internal/"));
+  });
+
   it("holds a launch line sent into a bare pane until the playbook is read, and leaves shell text alone", async () => {
     const gate = createPlaybookGate("## Cards", () => undefined, undefined, () => false);
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -497,9 +514,16 @@ describe("terminal proxy", () => {
     expect(checked()).toBe(3);
     expect(sentLines()).toEqual(["git log --grep claude", "echo ok", "y"]);
 
+    const notes = () => fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/launch-note")).length;
+    const before = notes();
+    await typed("agy login --no-browser\n");
+    expect(notes()).toBe(before);
+    expect(sentLines().at(-1)).toBe("agy login --no-browser");
+    expect(checked()).toBe(3);
+
     await callTool("terminal_playbook", fetchImpl, config);
     expect(await typed("claude --model claude-opus-5-5 'Read D:/cards/EVAL-V4.md and do it.'\n")).toContain("Terminal session");
-    expect(sentLines()).toHaveLength(4);
+    expect(sentLines()).toHaveLength(5);
   });
 
   it("holds a launch only in a bare pane, and sends shell lines and worker follow-ups that name an engine", async () => {

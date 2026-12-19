@@ -4,7 +4,7 @@
 // sidebar glow, the pin over the composer and the inline record can never disagree.
 import type { Message } from "@/state/store";
 import { isShownMessage } from "./shown-message";
-import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, type AskState } from "../../shared/open-question";
+import { askStates, isAskUserCard, isOpenRequest, isSentByPerson, threadAskStates, type AskState } from "../../shared/open-question";
 
 export { ANSWERED_IN_CHAT, shownAnswer } from "../../shared/open-question";
 export { isAskUserCard, isSentByPerson };
@@ -53,8 +53,8 @@ export function needsYou({ messages, pageHead, hasMore = false }: OpenedChat): N
   const cached = cache.get(messages);
   if (cached && cached.head === pageHead && cached.more === hasMore) return cached.result;
   const head = pageHead ? messages.findIndex((message) => message.id === pageHead) : -1;
-  const rows = head > 0 ? messages.slice(head) : messages;
-  const questions = [...askStates(rows, rows.length, undefined, head > 0 || hasMore)].flatMap(([card, status]) => (status.state === "waiting" ? [card] : []));
+  const states = questionStates(messages, hasMore);
+  const questions = messages.filter((row, i) => i >= head && states.get(row.id)?.state === "waiting");
   const question = questions.at(-1) ?? null;
   const indexed = requests.get(messages);
   const request = indexed ? indexed.length > 0 : messages.some(isOpenRequest);
@@ -109,13 +109,19 @@ export function chatNeedsYou(chat: OpenedChat): boolean {
 
 export type AskUserStatus = Exclude<AskState, { state: "answered" }> | { state: "answered"; reply: string };
 
-const statuses = new WeakMap<readonly Message[], Map<string, AskState>>();
+const statuses = new WeakMap<readonly Message[], { cut: boolean; states: Map<string, AskState> }>();
+
+function questionStates(messages: readonly Message[], cut = false) {
+  const cached = statuses.get(messages);
+  if (cached?.cut === cut) return cached.states;
+  const states = new Map([...threadAskStates(messages, cut)].map(([card, state]) => [card.id, state]));
+  statuses.set(messages, { cut, states });
+  return states;
+}
 
 /** How a marked card reads in the transcript. */
 export function askUserStatus(messages: readonly Message[], message: Message): AskUserStatus {
-  let states = statuses.get(messages);
-  if (!states) statuses.set(messages, (states = new Map([...askStates(messages)].map(([card, state]) => [card.id, state]))));
-  const status = states.get(message.id) ?? askStates([message]).get(message)!;
+  const status = questionStates(messages).get(message.id) ?? askStates([message]).get(message)!;
   return status.state === "answered" ? { state: "answered", reply: status.reply } : status;
 }
 
@@ -123,6 +129,47 @@ export function askUserStatus(messages: readonly Message[], message: Message): A
 export function canAnswerCard(messages: readonly Message[], messageId: string): boolean {
   const message = messages.find((candidate) => candidate.id === messageId);
   return !message || !isAskUserCard(message) || askUserStatus(messages, message).state === "waiting";
+}
+
+export function canAnswerBotCard(chat: OpenedChat, messageId: string, view?: readonly Message[]): boolean {
+  const loaded = chat.messages.find((row) => row.id === messageId);
+  const asked = loaded ?? (chat.hasMore && view?.find((row) => row.id === messageId));
+  if (!asked || asked.kind !== "options" || !asked.card || asked.card.answered || asked.card.dismissed) return false;
+  if (!isAskUserCard(asked)) return true;
+  if (loaded) return questionStates(chat.messages, chat.hasMore).get(messageId)?.state === "waiting";
+  return !chat.messages.some((row) => row.answersCard === messageId) && canAnswerCard(view!, messageId);
+}
+
+export type CardAnswerGate = ReturnType<typeof createCardAnswerGate>;
+
+/** Synchronous per-card gate so rapid taps send only the first answer while it is in flight and once accepted. */
+export function createCardAnswerGate() {
+  const locked = new Map<string, { queueId?: string; cancelled?: string; reopen?: () => void }>();
+  const key = (threadId: string, messageId: string) => `${threadId}\n${messageId}`;
+  return {
+    claim: (threadId: string, messageId: string) => {
+      const id = key(threadId, messageId);
+      if (locked.has(id)) return false;
+      locked.set(id, {});
+      return true;
+    },
+    queued(threadId: string, messageId: string, queueId: string, reopen: () => void) {
+      const claim = locked.get(key(threadId, messageId));
+      if (!claim) return;
+      if (claim.cancelled === queueId) reopen();
+      else Object.assign(claim, { queueId, reopen });
+    },
+    cancel({ threadId, answersCard, queueId }: { threadId: string; answersCard?: string; queueId: string }) {
+      const claim = answersCard && locked.get(key(threadId, answersCard));
+      if (!claim) return;
+      // Stop can reach this window before the queued POST receipt.
+      if (!claim.queueId) claim.cancelled = queueId;
+      else if (claim.queueId === queueId) claim.reopen?.();
+    },
+    release: (threadId: string, messageId: string) => {
+      locked.delete(key(threadId, messageId));
+    },
+  };
 }
 
 /** For the control hiding the rows (drawer button, collapsed sidebar or

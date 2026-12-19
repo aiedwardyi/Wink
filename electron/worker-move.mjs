@@ -4,6 +4,8 @@ import { RESUME_FAILED_RE } from "./worker-resume.mjs";
 const REFUSED_RE = /^\s*(?:[^\w\s+-]\s+)?(?:Error: )?(?:Nothing was sent: this session |This conversation ran under |This session (?:does not run under|wasn['’]t opened)|This thread was created with a different ChatGPT account)/m;
 // It refuses as it opens, so the same words later are the worker's own output.
 const OPENING_MS = 120_000;
+// Engines whose conversation does not carry over, so a move starts them again on their task.
+const RESTARTS = { grok: "Grok" };
 
 /** Keeps a moved pane where it was: same row, same place, same open views. */
 export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize, launchProject, respawn }) {
@@ -11,7 +13,7 @@ export function takeOver(session, { label, spawnedAt, seq, viewers, desktopSize,
 }
 
 /** Moves a worker at its usage limit to the next sign-in of the same AI, in its own pane. */
-export function createWorkerMoves({ launch, record, environment, platform, checkMs, readyMs, retire, timeout, start, typeCommand, typeIntoPane, fail }) {
+export function createWorkerMoves({ launch, record, environment, platform, checkMs, readyMs, retire, timeout, start, typeCommand, typeIntoPane, fail, note }) {
   const carried = new WeakSet();
   const restarting = new WeakSet();
   const ask = (session, fresh) => Promise.resolve()
@@ -49,6 +51,7 @@ export function createWorkerMoves({ launch, record, environment, platform, check
       if (current.respawn === session.respawn) current.respawn = null;
       await typeCommand(current, worker);
       for (const text of session.respawn) typeIntoPane(current, text);
+      return true;
     } catch (cause) {
       fail(current, cause);
     }
@@ -81,7 +84,8 @@ export function createWorkerMoves({ launch, record, environment, platform, check
         return null;
       }
       if (worker?.kind !== "managed" || touched(session)) return worker?.next;
-      await replace(session, worker);
+      const restarted = RESTARTS[worker.session.engine];
+      if (await replace(session, worker) && restarted) note(session, `LIMIT: ${restarted} hit its usage limit and started again on ${worker.moved} in the same pane. Its conversation did not carry over, so it reads its task again and goes on from the work in ${session.cwd}.`);
       return null;
     },
     /** Whether a worker that could not open its conversation is starting again on its card, so its end is no news. */

@@ -379,7 +379,7 @@ process.stdin.on("data", (chunk) => {
         }
         const prompt = msg.params.input?.[0]?.text ?? "";
         const summaryFile = process.env.FAKE_CODEX_SUMMARY_FILE;
-        if (summaryFile && prompt.startsWith("Create a provider-neutral durable summary")) {
+        if (summaryFile && prompt.endsWith("\n</new_history>")) {
           const { body, quotes }: { body: string; quotes: string[] } = JSON.parse(readFileSync(summaryFile, "utf8"));
           // Background summaries must not overwrite the chat turn's dump.
           const batch = String(process.pid).padStart(8, "0");

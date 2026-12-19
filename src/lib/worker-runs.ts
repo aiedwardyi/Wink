@@ -1,7 +1,7 @@
 import type { Message } from "../../server/store.ts";
 import { parsePaneNote, type PaneNote } from "../../shared/pane-note.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
-import { activeWorker, finishedWorker, paneActivities, workerState, type WorkerActivity, type WorkerShownState, type WorkerState } from "./worker-state.ts";
+import { activeWorker, finishedWorker, paneActivities, type WorkerActivity, type WorkerShownState, type WorkerState } from "./worker-state.ts";
 
 export type { WorkerShownState, WorkerState } from "./worker-state.ts";
 
@@ -67,7 +67,7 @@ export function parseWorkerLabel(label: string | null | undefined) {
   return { nick: nick || null, model: model || null, effort: normalizeEffort(effort, workerProvider(model || null)) };
 }
 
-const URGENCY = { waiting: 0, blocked: 1, failed: 1, helpers: 2, starting: 2, working: 2, done: 3, unknown: 4, ended: 5 } satisfies Record<WorkerShownState, number>;
+const URGENCY = { waiting: 0, blocked: 1, failed: 1, helpers: 2, working: 2, done: 3, ended: 4 } satisfies Record<WorkerShownState, number>;
 
 export function byUrgency<T extends { run: WorkerRun; state: WorkerShownState }>(a: T, b: T): number {
   return URGENCY[a.state] - URGENCY[b.state] || Number(a.run.provider === "script") - Number(b.run.provider === "script") || a.run.at - b.run.at;
@@ -121,8 +121,8 @@ function paneRuns<T extends ShownLike>(runs: readonly T[], livePanes: ReadonlySe
   return panes;
 }
 
-/** Only a matched run can speak for an open pane. */
-export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<string> | null, labels?: ReadonlyMap<string, string>, ended?: ReadonlySet<string>): ShownLike[] {
+/** A pane without a loaded launch still has its host's activity. */
+export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<string> | null, labels?: ReadonlyMap<string, string>, ended?: ReadonlySet<string>, activities?: ReadonlyMap<string, WorkerActivity>): ShownLike[] {
   if (!livePanes) {
     // A differently named result may own the pane even before the roster loads.
     const finished = new Map<string, WorkerRun["latest"]>();
@@ -149,9 +149,10 @@ export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<st
     if (claimed.has(sessionId)) continue;
     const pane8 = sessionId.slice(0, 8);
     const { nick, model, effort } = parseWorkerLabel(labels?.get(sessionId));
+    const state = ended?.has(sessionId) ? "ended" : activities?.get(sessionId)?.state ?? "working";
     listed.push({
-      state: ended?.has(sessionId) ? "ended" : "unknown",
-      run: { id: `pane:${sessionId}`, nick: nick ?? pane8, model, effort, provider: workerProvider(model), state: "unknown", at: Number.MAX_SAFE_INTEGER, latest: { at: 0, index: 0 }, pane8, sessionId, folder: null, botId: null, messageIds: [], notes: [] },
+      state,
+      run: { id: `pane:${sessionId}`, nick: nick ?? pane8, model, effort, provider: workerProvider(model), state, at: Number.MAX_SAFE_INTEGER, latest: { at: 0, index: 0 }, pane8, sessionId, folder: null, botId: null, messageIds: [], notes: [] },
     });
   }
   return listed.sort(byUrgency);
@@ -162,7 +163,8 @@ type RosterPane = { sessionId: string; label?: string | null; exited?: boolean; 
 /** A terminal view's chip input from its own pane roster: exited panes stay listed so their last screen can still open. */
 export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPane[]) {
   const live = new Set(panes.filter((pane) => !pane.exited).map((pane) => pane.sessionId));
-  const shown = shownWorkers(runs, live, paneActivities(panes));
+  const activities = paneActivities(panes);
+  const shown = shownWorkers(runs, live, activities);
   const livePanes = new Set(panes.map((pane) => pane.sessionId));
   const listed = panePrefixes(livePanes);
   const permissionPanes = new Set<string>();
@@ -171,7 +173,7 @@ export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPan
     if (id && live.has(id)) permissionPanes.add(id);
   }
   return {
-    runs: shown, livePanes, permissionPanes,
+    runs: shown, livePanes, permissionPanes, activities,
     endedPanes: new Set(panes.filter((pane) => pane.exited).map((pane) => pane.sessionId)),
     paneLabels: new Map(panes.flatMap((pane) => (pane.label ? [[pane.sessionId, pane.label] as const] : []))),
   };
@@ -211,8 +213,10 @@ export function shownState(run: WorkerRun, livePanes: Set<string> | null, activi
   lookup ??= panePrefixes(livePanes);
   const live = run.sessionId ? livePanes.has(run.sessionId) : !run.pane8 || lookup(run.pane8) !== undefined;
   if (!live) return "ended";
-  const activity = run.sessionId ? activities?.get(run.sessionId) : undefined;
-  return workerState(run.state, activity && activity.at >= (run.activitySince ?? 0) ? activity : undefined);
+  if (run.permission) return "waiting";
+  const sessionId = run.sessionId ?? (run.pane8 && lookup(run.pane8));
+  const activity = sessionId ? activities?.get(sessionId) : undefined;
+  return activity && activity.at >= (run.activitySince ?? 0) ? activity.state : run.state;
 }
 
 export function shownWorkers(runs: readonly WorkerRun[], livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>) {
@@ -238,7 +242,8 @@ export function workerAnchors<T extends { run: WorkerRun }>(workers: readonly T[
 export function noteState(note: PaneNote): WorkerState | null {
   if (note.permission === "closed") return null;
   if (note.status) return note.status;
-  if (note.alert && note.alert.kind !== "kept") return "unknown";
+  if (note.alert?.kind === "finished" || note.alert?.kind === "restarted") return "ended";
+  if (note.alert && note.alert.kind !== "kept") return "waiting";
   return null;
 }
 
@@ -254,7 +259,7 @@ export function parseWorkerLaunch(message: Pick<WorkerMessage, "text" | "at">) {
   return { label, sessionId, pane8: sessionId?.slice(0, 8) ?? null, folder: field("Working folder"), resumedAt, submitted: Number.isSafeInteger(parsed) };
 }
 
-type WorkerEvent = { at: number; index: number; state: WorkerState; launch?: boolean; resume?: boolean; permission?: PaneNote["permission"] };
+type WorkerEvent = { at: number; index: number; state: WorkerState; report?: boolean; resume?: boolean };
 const newestEvent = <T extends WorkerRun["latest"]>(a: T, b: T) => b.at > a.at || (b.at === a.at && b.index > a.index) ? b : a;
 
 type Launch = ReturnType<typeof parseWorkerLaunch>;
@@ -551,7 +556,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
   const add = (pane: string, key: string, seed: Omit<WorkerRun, "id" | "state" | "latest" | "messageIds" | "notes">, index: number, rank = true): WorkerRun => {
     let run = runs.get(key);
     if (!run) {
-      run = { ...seed, id: key, state: "unknown", latest: { at: 0, index: -1 }, messageIds: [], notes: [] };
+      run = { ...seed, id: key, state: "working", latest: { at: 0, index: -1 }, messageIds: [], notes: [] };
       runs.set(key, run);
       events.set(run, []);
       paneByRun.set(run, pane);
@@ -581,8 +586,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       if (launched) launched.push(message.id);
       else launches.set(run, [message.id]);
       run.at = Math.min(run.at, message.at);
-      const state = run.provider === "codex" || run.provider === "claudeAgent" ? "starting" : "working";
-      events.get(run)!.push({ at: message.at, index, state, launch: true });
+      events.get(run)!.push({ at: message.at, index, state: "working" });
       return;
     }
     if (!note?.pane8) return;
@@ -605,7 +609,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     const state = note.permission ? "working" : noteState(note);
     if (!state) return;
     // Closing a wait defaults to working only when the run has no report.
-    events.get(run)!.push({ at, index, state, permission: note.permission });
+    events.get(run)!.push({ at, index, state, report: !!note.status && !note.permission });
     if (note.permission || !note.status) return;
     const newest = paneNotes.get(pane);
     if (!newest || at > newest.at || (at === newest.at && index > newest.index)) paneNotes.set(pane, { at, index });
@@ -622,11 +626,10 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       continue;
     }
     // A fast pane's final report can land before its launch note.
-    const reported = run.notes.some(({ note }) => note.status && !note.permission);
-    const updates = reported ? current.filter((event) => !event.launch && !event.permission && event.state !== "unknown") : current;
+    const updates = current.some(event => event.report) ? current.filter(event => event.report || event.resume) : current;
     const currentEvent = updates.reduce(newestEvent);
     run.state = currentEvent.state;
-    if (currentEvent.resume) run.activitySince = currentEvent.at;
+    if (currentEvent.resume || currentEvent.state === "waiting") run.activitySince = currentEvent.at;
     if (run.permission) run.state = "waiting";
   }
   return [...runs.values()];

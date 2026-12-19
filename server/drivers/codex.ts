@@ -743,7 +743,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         active.delete(threadId);
         dropSteers();
         // kept before turn.completed: the queue drain on it sends the next turn at once
-        const kept = ok && stopReason === null && nativeDone && !stopRequested && !ending && !abandoned && !!nativeThreadId
+        const kept = !turn.webhook && ok && stopReason === null && nativeDone && !stopRequested && !ending && !abandoned && !!nativeThreadId
           && keepWarm(server, threadId, fingerprint, nativeThreadId);
         if (ok && !stopRequested && updateVersion && updateVersion === cliVersion && !astraUpdateShown) {
           astraUpdateShown = true;
@@ -1270,7 +1270,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const expected = usingPreviousAstra ? decodeSavedCodexSelection(turn.exactModel) : decodeCodexSelection(turn.exactModel);
           if ((startedModel && startedModel !== expected.model) || (astra && actualModel !== expected.model)) return settle(false, "interrupted");
         }
-        if (codexThreadId) {
+        if (codexThreadId && !turn.webhook) {
           lastThread.set(threadId, { cwd: turn.cwd ?? homedir(), model, cursor: codexThreadId });
           readOnlyThreads.set(codexThreadId, turn.readOnly === true);
         }

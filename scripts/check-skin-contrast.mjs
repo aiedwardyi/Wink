@@ -211,7 +211,7 @@ function emittedForegrounds(theme) {
 function parseCssRemaps(source) {
   const bySkin = new Map();
   for (const [, selectors, token] of source.matchAll(
-    /([^{}]+)\{[^{}]*color:\s*var\((--color-syntax-[\w-]+)\)/gi,
+    /([^{}]+)\{[^{}]*color:\s*var\((--color-syntax-[\w-]+|--color-ink)\)/gi,
   )) {
     const skins = [...selectors.matchAll(/\[data-skin="([a-z0-9-]+)"\]/gi)].map((m) => m[1]);
     const hexes = [
@@ -428,6 +428,19 @@ if (isDirectRun()) {
     let measured = 0;
     const badgePairs = BADGE_PAIRS.map(([fg, bg, min]) => [badgeInk.get(id)?.get(bg) ?? fg, bg, min]);
     const pairs = [...PAIRS, ...badgePairs];
+    const minima = new Map();
+    if (id === "terminal-gray") {
+      pairs.push(
+        ["--color-reply", "--color-app", 7, "prose"],
+        ["--color-accent-text", "--color-app", 7, "prose"],
+        ["--color-step", "--color-app", 4.5, "steps"],
+        ["--color-ink-secondary", "--color-app", 4.5, "steps"],
+        ["--color-danger", "--color-app", 4.5, "steps"],
+        ["--color-ink", CODE_BLOCK_BG, SYNTAX_MIN, "code"],
+      );
+      const syntax = remaps.get(id);
+      for (const hex of emitted) pairs.push([syntax?.get(hex) ?? hex, CODE_BLOCK_BG, SYNTAX_MIN, "code"]);
+    }
     if (isLightSkin(tokens) || SYNTAX_SKINS.has(id)) {
       const skinRemaps = remaps.get(id) ?? new Map();
       for (const hex of emitted) {
@@ -440,17 +453,20 @@ if (isDirectRun()) {
       }
     }
     for (const pair of pairs) {
-      const [fg, bg, min] = pair;
+      const [fg, bg, min, group] = pair;
       // A pair we cannot measure is reported, never silently skipped: an
       // unmeasured pair used to be counted as a passing one.
-      if (!tokens[fg] || !tokens[bg]) {
-        missing.push(!tokens[fg] ? fg : bg);
+      const ink = fg.startsWith("#") ? fg : tokens[fg];
+      if (!ink || !tokens[bg]) {
+        missing.push(!ink ? fg : bg);
         continue;
       }
       measured++;
-      const ratio = contrast(tokens[fg], tokens[bg]);
+      const ratio = contrast(ink, tokens[bg]);
+      if (group) minima.set(group, Math.min(minima.get(group) ?? Infinity, ratio));
       if (ratio < min) problems.push({ fg, bg, ratio, min, badge: badgePairs.includes(pair) });
     }
+    if (minima.size) console.log(id, ...[...minima].map(([group, ratio]) => `${group} ${ratio.toFixed(2)}:1`));
     const iconProblems = sceneIconProblems(id, tokens, stills, sceneCss, backdrops);
     const advisory = ADVISORY.has(id);
     if (missing.length) {

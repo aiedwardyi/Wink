@@ -120,8 +120,8 @@ function joinedPostError(name: string, result: Extract<GuestResult<unknown>, { o
   return `Couldn't post in "${name}": ${result.error}.`;
 }
 
-function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string): void {
-  const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: bot.id, name: bot.name, color: bot.color } });
+function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string, webhook = false): void {
+  const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, ...(webhook && { webhook: true }), from: { botId: bot.id, name: bot.name, color: bot.color } });
   linkRoomEntry(store, group, row);
   store.patchGroup(group.id, { unread: true });
 }
@@ -209,7 +209,7 @@ export function createRoomFixes(deps: RoomFixDeps) {
         return { error: WEBHOOK_GROUP_POST_DENY_NOTE, skipped: true };
       }
       if (target.kind === "hosted") {
-        postRoomText(deps.store, target.group, bot, text);
+        postRoomText(deps.store, target.group, bot, text, context?.webhook);
         return { text: `Posted in "${target.group.name}".` };
       }
       const sent = await deps.botSend!(target.room.roomId, target.room.roomBotId, text);

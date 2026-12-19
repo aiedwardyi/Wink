@@ -165,6 +165,39 @@ export function closeTab(threadId: string, key: string, next: PaneEntry | null) 
   } else if (was === key) openEntry(threadId, "tools");
   emit();
 }
+
+/** Closes every tab in this chat except `key`, keeping `key` open and selected. */
+export function closeOtherTabs(threadId: string, key: string) {
+  const tabs = paneTabs(threadId);
+  const keep = tabs.find((entry) => tabKey(entry) === key);
+  if (!keep) return;
+  const was = onTab(threadId);
+  const open = paneOpen(threadId) || checking === threadId;
+  const covered = groupTab?.threadId === threadId || activityPicks.has(threadId);
+  keepTabs(threadId, [keep]);
+  if (showing?.threadId === threadId && tabKey(showing) !== key) showing = null;
+  if (checking === threadId && key !== "check") checking = null;
+  if (keep !== "check" && keep !== "terminal") pick(threadId, keep);
+  if (open && (was !== key || covered)) openEntry(threadId, keep === "check" ? "tools" : keep);
+  emit();
+}
+
+/** Closes every tab in this chat, handing an open pane to the tool list. */
+export function closeAllTabs(threadId: string) {
+  const tabs = paneTabs(threadId);
+  const was = onTab(threadId);
+  if (!tabs.length && !was) return;
+  keepTabs(threadId, []);
+  if (showing?.threadId === threadId) showing = null;
+  if (checking === threadId) checking = null;
+  if (was) {
+    if (groupTab?.threadId === threadId || activityPicks.has(threadId)) {
+      tools = threadId;
+      media = mapping = working = timeline = terminal = folders = null;
+    } else openEntry(threadId, "tools");
+  }
+  emit();
+}
 const picked = new Map<string, PaneTab | "folders">();
 
 function picks(): Record<string, PaneTab> {

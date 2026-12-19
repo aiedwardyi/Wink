@@ -3844,7 +3844,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const scope = {
         ...autoApprove,
         event, bot: owner, speaker: undefined, group: undefined, store: {}, readOnlyTurnThreads: new Set(), readOnlyAskTurn: () => false, teammateAskTurn: () => false,
-        isUnattended: () => false, turnCwdByThread: new Map(), registry: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, pushMessage, appendDecision: vi.fn(), DATA_DIR,
+        isUnattended: () => false, origin: undefined, turnCwdByThread: new Map(), registry: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, pushMessage, appendDecision: vi.fn(), DATA_DIR,
       };
       new Function(...Object.keys(scope), js(`switch (event.type) { ${fold!.getText(index)} }`))(...Object.values(scope));
       return { respondToRequest, pushMessage };
@@ -3858,7 +3858,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         ts.forEachChild(node, walk);
       });
       expect(init).toBeDefined();
-      const scope = { ...autoApprove, event, asker: owner, permission: true, readOnly: false, cardless: Boolean((event as { background?: boolean }).background), unattended: false, webhook: false, turnCwdByThread: new Map() };
+      const scope = { ...autoApprove, event, asker: owner, permission: true, readOnly: false, cardless: Boolean("background" in event && event.background), unattended: false, webhook: false, origin: undefined, turnCwdByThread: new Map() };
       return new Function(...Object.keys(scope), js(`return (${init!.getText(index)});`))(...Object.values(scope)) as autoApprove.AutoVerdict | null;
     }
 

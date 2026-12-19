@@ -10,6 +10,7 @@ import { z } from "zod";
 import { applyCredentialAllowlist, scrubbedEnv } from "./config.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 import { acpChildEnv } from "./drivers/acp/core.ts";
+import { antigravityQuotaPids, antigravityRpcPids, assertSafeAntigravityHome, firstAntigravityDriver } from "./drivers/antigravity-home.ts";
 import { grokSupport } from "./drivers/acp/grok.ts";
 import { classifyMuseError, museDefaultCli, resolveWslMuseCli, withWslKeySharing } from "./drivers/acp/muse.ts";
 import { antigravityRateLimitWindows, codexRateLimitWindows, codexSingleWindow, grokRateLimitWindows, museUsageReport, usageLimitFromError } from "./drivers/rate-limits.ts";
@@ -302,6 +303,10 @@ export function isCsrfRejection(body: string): boolean {
   return /^(missing|invalid) CSRF token$/i.test(message);
 }
 
+// Only the same open connection can carry a standalone reading across the addition of an idle login.
+type QuotaListener = { pid: string; port: number; secure: boolean; socket: IncomingMessage["socket"] };
+const firstListeners = new WeakMap<object, QuotaListener>();
+
 /** Quota from the local Antigravity language server — the same
  * RetrieveUserQuotaSummary RPC behind agy's own `/usage`. The server only
  * exists while agy or the IDE runs, on a random loopback port behind a
@@ -325,7 +330,10 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
         (error, stdout) => resolve(error ? null : stdout),
       );
     });
-  const post = (secure: boolean, port: number, path: string): Promise<{ status: number; json: JsonValue; body?: string } | null> =>
+  const first = firstAntigravityDriver(env);
+  const scoped = antigravityRpcPids(env);
+  const previous = first && scoped?.size === 0 ? firstListeners.get(first) : undefined;
+  const post = (secure: boolean, port: number, path: string): Promise<{ status: number; json: JsonValue; body?: string; socket?: IncomingMessage["socket"] } | null> =>
     new Promise((resolve) => {
       if (remaining() <= 0) {
         resolve(null);
@@ -340,6 +348,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
         headers: { "content-type": "application/json", "connect-protocol-version": "1", "content-length": Buffer.byteLength(body) },
       };
       const done = (response: IncomingMessage) => {
+        const socket = response.socket;
         let text = "";
         response.on("data", (chunk) => {
           text += chunk;
@@ -355,7 +364,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
             return;
           }
           try {
-            resolve({ status, json: parseJson(text) });
+            resolve({ status, json: parseJson(text), socket });
           } catch {
             resolve(null);
           }
@@ -368,14 +377,17 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
       });
       request.on("error", () => resolve(null));
       request.setTimeout(Math.max(1, remaining()));
-      request.write(body);
-      request.end();
+      request.on("socket", socket => {
+        if (previous && socket !== previous.socket) request.destroy(new Error("refresh"));
+        else request.end(body);
+      });
     });
   return (async (): Promise<JsonValue> => {
     const base = cli.split(/[\\/]/).pop()?.trim() || "agy";
     const windows = process.platform === "win32";
-    const listing = windows ? await run("tasklist", ["/FO", "CSV", "/NH"]) : await run("ps", ["-ax", "-o", "pid=,command="]);
-    const pids = new Set<string>();
+    if (previous && !previous.socket.destroyed) scoped?.add(previous.pid);
+    const listing = scoped ? null : windows ? await run("tasklist", ["/FO", "CSV", "/NH"]) : await run("ps", ["-ax", "-o", "pid=,command="]);
+    const pids = scoped ?? new Set<string>();
     if (listing) {
       for (const line of listing.split("\n")) {
         if (windows) {
@@ -399,7 +411,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
       }
     }
     if (pids.size === 0) throw new Error("refresh");
-    const ports: number[] = [];
+    const ports = new Map<number, string>();
     if (windows) {
       const table = await run("netstat", ["-ano", "-p", "TCP"]);
       if (table) {
@@ -408,7 +420,7 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
           if (cells.length >= 4 && cells[3] === "LISTENING" && pids.has(cells[4] ?? "")) {
             const local = cells[1] ?? "";
             const port = Number(local.startsWith("127.0.0.1:") || local.startsWith("[::1]:") ? local.slice(local.lastIndexOf(":") + 1) : "");
-            if (Number.isInteger(port) && port > 0 && !ports.includes(port) && ports.length < 4) ports.push(port);
+            if (Number.isInteger(port) && port > 0 && ports.size < 4) ports.set(port, cells[4]);
           }
         }
       }
@@ -418,35 +430,54 @@ export function readAntigravityQuotaRpc(cli: string, env: NodeJS.ProcessEnv): Pr
         if (!open) continue;
         for (const match of open.matchAll(/(?:127\.0\.0\.1|\[?::1\]?):(\d+)/g)) {
           const port = Number(match[1]);
-          if (Number.isInteger(port) && port > 0 && !ports.includes(port) && ports.length < 4) ports.push(port);
+          if (Number.isInteger(port) && port > 0 && ports.size < 4) ports.set(port, pid);
         }
-        if (ports.length >= 4) break;
+        if (ports.size >= 4) break;
       }
     }
-    if (ports.length === 0) throw new Error("refresh");
+    if (!ports.size) throw new Error("refresh");
     let auth = false;
-    for (const port of ports) {
+    for (const [port, pid] of ports) {
       if (remaining() <= 0) break;
       for (const secure of [true, false] as const) {
+        if (previous && (previous.port !== port || previous.secure !== secure)) continue;
+        const accept = (data: JsonValue, socket?: IncomingMessage["socket"]) => {
+          const owners = antigravityRpcPids(env);
+          if (owners && !owners.has(pid) && !(previous && firstAntigravityDriver(env) === first && socket === previous.socket)) throw new Error("refresh");
+          if (!owners && first && socket) firstListeners.set(first, { pid, port, secure, socket });
+          return data;
+        };
         const quota = await post(secure, port, agyQuotaPaths[0]);
         if (!quota) continue;
         if (quota.status === 401 || quota.status === 403) {
           if (!isCsrfRejection(quota.body ?? "")) auth = true;
           continue;
         }
-        if (quota.status === 200 && antigravityRateLimitWindows(quota.json).length > 0) return quota.json;
+        if (quota.status === 200 && antigravityRateLimitWindows(quota.json).length > 0) return accept(quota.json, quota.socket);
         const status = await post(secure, port, agyQuotaPaths[1]);
         if (!status) continue;
         if (status.status === 401 || status.status === 403) {
           if (!isCsrfRejection(status.body ?? "")) auth = true;
           continue;
         }
-        if (status.status === 200 && antigravityRateLimitWindows(status.json).length > 0) return status.json;
+        if (status.status === 200 && antigravityRateLimitWindows(status.json).length > 0) return accept(status.json, status.socket);
         break;
       }
     }
     throw new Error(auth ? "signin" : "refresh");
   })();
+}
+
+// Keep the binding limits for routing and each pool for Usage.
+function antigravityPools(payload: JsonValue, now: number) {
+  const groups = z.object({ groups: z.array(z.looseObject({ name: z.string().optional(), displayName: z.string().optional() })) });
+  const result = z.union([z.object({ response: groups }).transform(value => value.response), groups]).safeParse(payload);
+  if (!result.success) return [];
+  return result.data.groups.flatMap(group => {
+    const name = group.displayName ?? group.name;
+    const pool = name === "Gemini Models" ? "gemini" : name === "Claude and GPT models" ? "3p" : undefined;
+    return pool ? antigravityRateLimitWindows({ groups: [group] }, now).map(window => ({ ...window, id: pool + ":" + window.id })) : [];
+  });
 }
 
 /** Antigravity quota for usage refresh: the /usage command first (no
@@ -469,6 +500,7 @@ export function readAntigravityQuota(
     } catch (error) {
       // agy said there is no plan quota to scrape, or Google holds the account: the language-server leg would only repeat it.
       if (error instanceof AgyVerifyRequired || (error instanceof Error && error.message === "noplan")) throw error;
+      if (antigravityQuotaPids(env)?.size === 0) throw error;
       return rpc(cli, env);
     }
   })();
@@ -725,6 +757,7 @@ export function createUsageRefresh(deps: {
         const env = options.account ? accountLaunch(options.account, driver, [], merged).env : merged;
         const home = env.HOME || env.USERPROFILE || homedir();
         let windows: RateLimitWindow[];
+        let poolWindows: RateLimitWindow[] | undefined;
         let singleWindow = false;
         let observedAt: string | undefined;
         if (driver === "codex") {
@@ -755,7 +788,11 @@ export function createUsageRefresh(deps: {
           // grok's first answer after renewing an expired login can lack the plan tier
           if (!windows.length) windows = grokRateLimitWindows(await billing(options.cli || "grok", env));
         } else if (driver === "antigravityAgent") {
-          windows = antigravityRateLimitWindows(await (deps.antigravity ?? readAntigravityQuota)(options.cli || "agy", env), clock());
+          if (options.account) assertSafeAntigravityHome(options.account.home, { config: true });
+          const quota = await (deps.antigravity ?? readAntigravityQuota)(options.cli || "agy", env);
+          const at = clock();
+          windows = antigravityRateLimitWindows(quota, at);
+          poolWindows = antigravityPools(quota, at);
         } else if (driver === "museAgent") {
           const payload = await (deps.muse ?? readMuseUsage)(options.cli || museDefaultCli(), env, { model: options.museModel });
           const report = museUsageReport(payload);
@@ -777,7 +814,7 @@ export function createUsageRefresh(deps: {
           singleWindow = report.singleWindow === true;
         }
         if (!windows.length) throw new Error("refresh");
-        const report = { windows, observedAt: observedAt ?? new Date(clock()).toISOString(), ...(singleWindow && { singleWindow }) };
+        const report = { windows, ...(poolWindows?.length && { poolWindows }), observedAt: observedAt ?? new Date(clock()).toISOString(), ...(singleWindow && { singleWindow }) };
         if (observedAt !== undefined && usableReport(previous) && Date.parse(report.observedAt) <= Date.parse(previous.observedAt)) {
           return { report: previous, status: "retained", retryAt };
         }

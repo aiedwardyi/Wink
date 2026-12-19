@@ -106,6 +106,7 @@ const CLAUDE_PATH = "$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ";
 
 function signInEnv(driverKind, platform) {
   if (driverKind === "antigravityAgent") return platform === "win32" ? "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; " : "AGY_CLI_DISABLE_AUTO_UPDATE=true ";
+  if (driverKind === "museAgent") return platform === "win32" ? "$env:MUSE_NO_AUTO_UPDATE='1'; " : "";
   return platform === "win32" && driverKind === "claudeAgent" ? CLAUDE_PATH : "";
 }
 

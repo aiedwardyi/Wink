@@ -84,6 +84,35 @@ for (const platform of ["linux", "win32"]) {
   });
 }
 
+for (const mode of ["terminal_spawn", "terminal_send"]) {
+  test(`${mode} lets a signed-out Gemini sign in without starting a worker`, async (t) => {
+    const command = "agy login --no-browser";
+    const prepare = policy.createWorkerLaunch({ enabled: () => true, bases: () => ({ antigravity: { driver: "antigravityAgent" } }),
+      resolveWorkerTurn: () => ({ instanceId: "antigravity", driverKind: "antigravityAgent" }), available: () => false, usage: assert.fail });
+    const runs = [];
+    const f = fixture(prepare, { paneRuns: { started: run => runs.push(run), ended() {} } });
+    t.after(() => f.host.dispose());
+    await assert.rejects(f.host.openForBot("bot-1", { command: "agy -i task" }), /Worker account is unavailable/);
+    const pane = await f.host.openForBot("bot-1", mode === "terminal_spawn" ? { command } : {});
+    if (mode === "terminal_send") await f.host.sendBot("bot-1", { ...pane, text: command + "\r" });
+    assert.deepEqual(f.children[0].writes, [command + "\r"]);
+    assert.equal(runs.length, 1);
+    assert.equal(runs[0].session, undefined);
+    assert.ok(!runs[0].worker.engine && !runs[0].worker.account);
+    assert.deepEqual(f.host.activeWorkerEngines(), []);
+    assert.deepEqual(f.host.liveAccountRuns(), []);
+    await assert.rejects(f.host.sendBot("bot-1", { ...pane, text: "agy -i task\r" }), /Managed worker launches/);
+  });
+}
+
+test("Codex login runs as typed with account routing off", async t => {
+  const prepare = policy.createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: () => assert.fail("unexpected worker") });
+  const f = fixture(prepare, { workerAccountsEnabled: false });
+  t.after(() => f.host.dispose());
+  await f.host.openForBot("bot-1", { command: "codex login" });
+  assert.deepEqual(f.children[0].writes, ["codex login\r"]);
+});
+
 test("split engine input on a plain shell is still refused before submission", async (t) => {
   const f = fixture(async (input) => {
     if (input.mode === "send" && /^codex\b/.test(input.command)) throw new Error("Managed worker launches require terminal_spawn");

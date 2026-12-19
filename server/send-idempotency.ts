@@ -12,6 +12,12 @@ export function parseSendId(value: string | null | undefined): string | undefine
   return parsed.data;
 }
 
+export function parsePasted(value: unknown, text: string): Array<[number, number]> | undefined {
+  if (!Array.isArray(value) || !value.length) return undefined;
+  const spans = value.filter((span): span is [number, number] => Array.isArray(span) && span.length === 2 && Number.isInteger(span[0]) && Number.isInteger(span[1]) && span[0] >= 0 && span[0] < span[1] && span[1] <= text.length);
+  return spans.length === value.length ? spans : undefined;
+}
+
 export type AcceptedSendMatch =
   | { kind: "none" }
   | { kind: "match"; message: Message }

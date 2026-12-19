@@ -763,6 +763,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
   }
   if (hold) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
+    if (hold === "guard-web2") out({ type: "system", subtype: "task_started", task_id: "held-helper", is_backgrounded: true });
     const heldTool = process.env.FAKE_CLAUDE_HOLD_TOOL === "1";
     if (heldTool) {
       out({ type: "assistant", message: { content: [{ type: "tool_use", id: "held-read", name: "Read", input: { file_path: "notes.txt" } }] } });

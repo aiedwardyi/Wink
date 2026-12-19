@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { _resetCommsRoots, commit, release, reserve, ROOT_TURNS, rootForStart, type Reservation } from "./comms-root.ts";
+import { webhookWake } from "./webhook-work.ts";
 import { paneWakeStart } from "./pane-wake.ts";
 import { traceClaimedTurn } from "./turn-timing.ts";
 
@@ -86,16 +87,16 @@ it("hands the wake's own admission to startTurn and re-arms a busy wake", async 
   expect(compact(property("admit").initializer.getText(source))).toBe("(botId, threadId) => store.groupByThread(threadId) || joinedRoomThreads.has(threadId) ? { rootId: null, reservation: null } : admitPaneWake(store, botId, threadId, commsBus.replyUnwoken)");
   const startTurn = vi.fn(async (..._args: unknown[]) => undefined);
   const defer = vi.fn();
-  const store = { groupByThread: () => undefined, activePath: () => [{ id: "note-1", role: "bot", kind: "note", text: "done" }] };
-  const wake = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWake", "isBusyRejection", "console", "teamSnags", "paneWakeStart", "store", "joinedRoomThreads",
-    `return ${js(property("wake").initializer.getText(source))}`)(startTurn, "wake prompt", { defer }, (error: { busy?: boolean }) => error.busy === true, console, undefined, paneWakeStart, store, new Set());
+  const store = { taskByThread: () => undefined, groupByThread: () => undefined, activePath: () => [{ id: "note-1", role: "bot", kind: "note", text: "done" }] };
+  const wake = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWake", "isBusyRejection", "console", "teamSnags", "paneWakeStart", "store", "joinedRoomThreads", "webhookWake",
+    `return ${js(property("wake").initializer.getText(source))}`)(startTurn, "wake prompt", { defer }, (error: { busy?: boolean }) => error.busy === true, console, undefined, paneWakeStart, store, new Set(), webhookWake);
   const rootStart = { kind: "scheduled", fireKey: "pane:note-1" };
   const reservation: Reservation = { id: "credit", rootId: "root-a", kind: "wake" };
   wake("bot", "t", { rootId: "root-a", reservation });
   wake("bot", "t", { rootId: null, reservation: null });
   expect(startTurn.mock.calls.map((call) => call[2])).toEqual([
-    { threadId: "t", cardContinuation: true, paneNoteWake: true, onDispatchError: expect.any(Function), rootStart, commsRoot: "root-a", reservation },
-    { threadId: "t", cardContinuation: true, paneNoteWake: true, onDispatchError: expect.any(Function), rootStart },
+    { threadId: "t", webhook: false, cardContinuation: true, paneNoteWake: true, onDispatchError: expect.any(Function), rootStart, commsRoot: "root-a", reservation },
+    { threadId: "t", webhook: false, cardContinuation: true, paneNoteWake: true, onDispatchError: expect.any(Function), rootStart },
   ]);
   startTurn.mockRejectedValueOnce(Object.assign(new Error("busy"), { busy: true }));
   wake("bot", "t", { rootId: "root-a", reservation });

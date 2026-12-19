@@ -49,6 +49,8 @@ import {
   isImageFile,
   isLongPaste,
   movePasteAnchors,
+  notePaste,
+  pasteMarks,
   pasteAttachment,
   rereadEmptyImages,
   roomCopyPath,
@@ -90,7 +92,7 @@ import {
   rearmRoomFlushHold,
   roomLineSteers,
 } from "@/lib/composer-busy";
-import { composerIsBusy } from "@/lib/send-accept";
+import { composerIsBusy, withAcceptedMessages } from "@/lib/send-accept";
 import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
@@ -197,6 +199,7 @@ function roomHoldFromQueued(entry: QueuedGroupSend): PersistedRoomHold {
     text: entry.draft.text,
     requestText: entry.draft.requestText,
     sendId: entry.draft.sendId,
+    pasted: entry.draft.pasted,
     threadId: entry.draft.threadId,
     revision: entry.draft.revision,
     replyToId: entry.replyToId,
@@ -215,6 +218,7 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
       draftId,
       revision: hold.revision,
       sendId: hold.sendId,
+      pasted: hold.pasted,
       text: hold.text,
       requestText: hold.requestText,
       attachments: hold.attachments,
@@ -297,18 +301,19 @@ export function Composer({
     Boolean(steerBot) && state.instances.find((i) => i.instanceId === steerBot!.modelSelection.instanceId)?.capabilities?.queueing === true;
   const routingPeople = group?.hosted ? groupRoutingPeople(group) : undefined;
   const teammateBots = group?.hosted ? roomTeamBots(group) : undefined;
-  const openAsker = group && groupQuestionAsker({ messages: group.messages }, members ?? []);
+  const groupMessages = useMemo(() => (group ? withAcceptedMessages(group.messages, acceptedSends) : undefined), [group, acceptedSends]);
+  const openAsker = group && groupQuestionAsker({ messages: groupMessages! }, members ?? []);
   // only a line that member alone would answer joins its turn
   const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked, routingPeople, teammateBots, openAsker?.id));
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
-  const threadMessages = group ? group.messages : bot ? visibleMessages(bot) : [];
+  const threadMessages = group ? groupMessages! : bot ? visibleMessages(bot) : [];
   const approvals = useMemo(() => pendingApprovals(threadMessages), [threadMessages]);
   const approval = approvals[0];
   const repliedTo = (id?: string) => (id && threadMessages.find((message) => message.id === id)) || null;
   // A bot's open ask_user question pins above the composer but never locks
   // it; a pending approval shows first and the pin waits behind it.
-  const chatMessages = group ? group.messages : (bot?.messages ?? []);
+  const chatMessages = group ? groupMessages! : (bot?.messages ?? []);
   const pageHead = (group ?? bot)?.pageHead;
   const hasMore = (group ?? bot)?.hasMore;
   const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, hasMore }, threadMessages), [chatMessages, pageHead, hasMore, threadMessages]);
@@ -510,6 +515,7 @@ export function Composer({
         restore: (prev) => [...prev.slice(0, index), attachment, ...prev.slice(index)],
       };
       markDraftEdited(draftId);
+      notePaste(draftId, attachment.text);
       textRef.current = nextText;
       setText(nextText);
       // a paste anchored at the same spot but listed later stays after this one
@@ -838,7 +844,7 @@ export function Composer({
         mentionIds: entry.draft.mentionIds,
         actedAt: entry.at,
         waited: true,
-        keep: { draftId: entry.draft.draftId, text: entry.draft.text },
+        keep: { draftId: entry.draft.draftId, text: entry.draft.text, pasted: entry.draft.pasted },
         onError: () => restoreDraft(entry.draft),
       });
     } : undefined,
@@ -937,12 +943,13 @@ export function Composer({
       replyToId: failed.replyToId,
       threadId: failed.threadId,
       after: failed.after,
-      keep: { draftId, text: failed.text },
+      keep: { draftId, text: failed.text, pasted: failed.pasted },
       onError: () => {
         rememberFailedComposerSend(draftId, {
           sendId: failed.sendId,
           text: failed.text,
           requestText: failed.requestText,
+          pasted: failed.pasted,
           replyToId: failed.replyToId,
           threadId: failed.threadId,
           after: failed.after,
@@ -999,6 +1006,7 @@ export function Composer({
       sendId: takeRestoredSendId(draftId) ?? crypto.randomUUID(),
       text: liveText,
       requestText: t,
+      pasted: pasteMarks(draftId, t),
       attachments: [...attachments],
       reply: replyTo ?? null,
       replyToId: replyTo?.id,
@@ -1032,11 +1040,11 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         mentionIds: sentDraft.mentionIds,
-        keep: { draftId, text: liveText },
+        keep: { draftId, text: liveText, pasted: sentDraft.pasted },
         onError: () => restoreDraft(sentDraft),
       });
     } else if (bot) {
-      rememberQueuedDraft(sentDraft.sendId, { text: liveText, attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
+      rememberQueuedDraft(sentDraft.sendId, { text: liveText, pasted: sentDraft.pasted, attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
       dispatch({
         type: "send",
         botId: bot.id,
@@ -1045,7 +1053,7 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         after,
-        keep: { draftId, text: liveText },
+        keep: { draftId, text: liveText, pasted: sentDraft.pasted },
         onError: () => restoreDraft(sentDraft),
       });
     }
@@ -1142,7 +1150,7 @@ export function Composer({
       mentionIds: next.draft.mentionIds,
       actedAt: next.at,
       waited: true,
-      keep: { draftId: next.draft.draftId, text: next.draft.text },
+      keep: { draftId: next.draft.draftId, text: next.draft.text, pasted: next.draft.pasted },
       onError: () => {
         restoreDraft(next.draft);
         if (!mountedRef.current) return;
@@ -1568,7 +1576,11 @@ export function Composer({
             // a wall of text becomes a chip instead of burying the input
             const pasted = e.clipboardData.getData("text/plain");
             // A pasted-text chip reaches people as raw markup.
-            if (room || !isLongPaste(pasted)) return;
+            if (room) return;
+            if (!isLongPaste(pasted)) {
+              notePaste(draftId, pasted);
+              return;
+            }
             e.preventDefault();
             // Preserve native paste replacement semantics: if text was
             // selected, the attachment replaces that selection.

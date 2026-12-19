@@ -29,11 +29,11 @@ export const SKINS = [
   "wink", "wink-cyber", "wink-violet", "wink-black", "wink-day", "midnight", "atelier", "foundry", "lagoon", "ledger",
   "catppuccin-frappe", "tokyo-night", "vesper", "onyx", "peach", "coral", "dracula", "cobalt", "gruvbox", "kanagawa",
   "hurtado", "rose-pine", "nord", "github-dimmed", "tui", "tui-black", "tui-amber", "tui-ice", "tui-slate", "tui-smoke",
-  "terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal", "vscode-dark", "studio-gray", "steel-gray",
+  "terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal", "vscode-dark", "studio-gray", "steel-gray",
   "claude", "precision", "precision-arcade", "precision-arcade-light", "mono-hud", "servo-gray", "notebook", "messenger", "astra", "community", "community-light", "code-review", "blueprint",
   "blueprint-gray", "blueprint-charcoal", "instrument", "matte", "carbon", "pewter", "pewter-dusk", "pewter-night", "coal", "folio",
   "inkwell", "graphite", "merlot", "precision-dimmed", "bronze", "dim-sand", "lagoon-night", "snow", "snow-night", "neon-grid",
-  "samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "astra-dark",
+  "samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "astra-dark", "event-horizon",
   "other",
 ] as const;
 // The queue and upload schema still accept effort values from older builds.

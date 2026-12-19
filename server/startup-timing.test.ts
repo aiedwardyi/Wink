@@ -419,7 +419,7 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     _resetSteerQueue();
     const pending = runInNewContext(`(async () => { ${ts.transpile(`${prefix}\n${folded}\n${stopped}\ndispatch(folded);`, { target: ts.ScriptTarget.ES2022 })} })()`, {
-      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
+      botId: bot.id, bot, threadId, text: "", opts: {}, lane: false, webhook: false, store, startupTiming, queueMark, foldPeerQueuedSends, foldedOwners: [], isSendCancelled, currentTurnTrace,
       instance: { adapter: { capabilities: { queueing: false } } },
       currentTurnEpoch: () => epoch, logSummaryWait() {}, startedTurn() {}, userMessage: {}, dispatch, memoryLookup: { release() {} }, laneKey, roomLanes: createRoomLanes(),
     }) as Promise<void>;

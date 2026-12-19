@@ -672,6 +672,7 @@ describe("send path wiring", () => {
     return source.slice(start, end);
   };
   const body = [
+    section("  const webhook = opts?.automationSource", "\n"),
     section("  const resumeCursor =", "\n  const syncNotes"),
     section("  const syncNotes = threadSyncV2", "\n  let turnTranscript"),
     "return turnPrompt;",

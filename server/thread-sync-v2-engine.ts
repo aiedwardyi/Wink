@@ -376,7 +376,8 @@ export function createSyncEngine(input: SyncOptions) {
       ? all(writerSeqSchema, "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete'", scope.threadId)
         .some((row) => !deletes.some((item) => saw(item.version, row.writer, row.seq)))
       : deletes.some((item) => !saw(item.version, writer, version.seq));
-    const conflict = (version.kind !== "head" && next.filter((item) => !item.version.legacy).length > 1)
+    const native = next.filter((item) => !item.version.legacy);
+    const conflict = (version.kind !== "head" && native.length > 1 && new Set(native.map((item) => contentHash(item.version))).size > 1)
       || (!version.legacy && deletionConflict && deletes.some((item) => !item.version.legacy));
     if (conflict) result.conflicts++;
     if (version.kind === "row" && !options.staged) {
@@ -512,9 +513,9 @@ export function createSyncEngine(input: SyncOptions) {
         const current = variants(scope, mutation.kind, rowId)[0];
         let origin: string | undefined;
         if (mutation.kind === "row") {
-          const { reactions: _reactions, ...content } = mutation.value;
+          const { reactions: _reactions, parentId: _parentId, ...content } = mutation.value;
           // SAFETY: A row frontier only contains values checked by validateVersion.
-          const { reactions: _priorReactions, ...priorContent } = (current?.version.value ?? {}) as Message;
+          const { reactions: _priorReactions, parentId: _priorParentId, ...priorContent } = (current?.version.value ?? {}) as Message;
           origin = mutation.origin ?? (current && isDeepStrictEqual(content, priorContent) ? current.version.origin : options.deviceId);
         }
         const version: SyncVersion = {
@@ -977,12 +978,21 @@ export function createSyncEngine(input: SyncOptions) {
     const deletes = variants(scope, "delete").filter((item) => !item.version.legacy);
     const rows = deletes.length ? all(writerSeqSchema,
       "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete' AND json_extract(json, '$.legacy') IS NULL", scope.threadId) : [];
+    if (deletes.some((item) => rows.some((row) => !saw(item.version, row.writer, row.seq)))) return true;
     // duplicate keys come from the primary key alone; json is read only for those groups, CROSS JOIN keeps them outer
-    return deletes.some((item) => rows.some((row) => !saw(item.version, row.writer, row.seq))) || Boolean(sql(
-      `SELECT 1 FROM (SELECT kind, row_id FROM sync_v2_frontier WHERE thread = ? AND kind != 'head' GROUP BY kind, row_id HAVING COUNT(*) > 1) d
+    const dupes = all(z.object({ kind: z.string(), row_id: z.string(), json: z.string() }),
+      `SELECT f.kind AS kind, f.row_id AS row_id, f.json AS json FROM (SELECT kind, row_id FROM sync_v2_frontier WHERE thread = ? AND kind != 'head' GROUP BY kind, row_id HAVING COUNT(*) > 1) d
         CROSS JOIN sync_v2_frontier f ON f.thread = ? AND f.kind = d.kind AND f.row_id = d.row_id
-        WHERE json_extract(f.json, '$.legacy') IS NULL GROUP BY d.kind, d.row_id HAVING COUNT(*) > 1 LIMIT 1`,
-    ).get(scope.threadId, scope.threadId));
+        WHERE json_extract(f.json, '$.legacy') IS NULL`, scope.threadId, scope.threadId);
+    const hashes = new Map<string, Set<string>>();
+    for (const row of dupes) {
+      const key = `${row.kind}\0${row.row_id}`;
+      let set = hashes.get(key);
+      if (!set) hashes.set(key, (set = new Set()));
+      set.add(contentHash(previewVersion(JSON.parse(row.json))));
+      if (set.size > 1) return true;
+    }
+    return false;
   }
 
   function hadNativeConflict(scope: SyncScope): boolean {
@@ -1000,7 +1010,7 @@ export function createSyncEngine(input: SyncOptions) {
       const item = { writerId: row.writer, version };
       const key = JSON.stringify([version.kind, version.rowId]);
       const previous = fields.get(key) ?? [];
-      if ((version.kind !== "head" && previous.some((prior) => concurrent(item, prior))) || deletes.some((prior) => concurrent(item, prior))) return true;
+      if ((version.kind !== "head" && previous.some((prior) => concurrent(item, prior) && contentHash(prior.version) !== contentHash(version))) || deletes.some((prior) => concurrent(item, prior))) return true;
       if (version.kind === "delete") {
         if ([...fields.values()].some((values) => values.some((prior) => concurrent(item, prior)))) return true;
         deletes.push(item);
@@ -1033,5 +1043,5 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   const recover = (scope: SyncScope, mutations: SyncRecovery[], crash?: string) => commit(scope, mutations, crash, undefined, true);
-  return { writerId, commit, recover, flush, pull, localPackets, ingestLivePackets, state, deletion, seen, variants, automatic, changes, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
+  return { writerId, commit, recover, flush, pull, localPackets, ingestLivePackets, state, deletion, seen, variants, automatic, choiceHeads, changes, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
 }

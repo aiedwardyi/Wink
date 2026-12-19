@@ -14,7 +14,7 @@ type HotkeyPane = { sessionId: string; main?: boolean; label?: string | null; ex
 
 export function workerPaneOrder(panes: readonly HotkeyPane[], workers: readonly WorkerRun[] = []): string[] {
   const chip = rosterChip(workers, panes.filter((pane) => !pane.main));
-  return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes).flatMap(({ run }) => {
+  return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes, chip.activities).flatMap(({ run }) => {
     const sessionId = listedSessionId(run, chip.livePanes);
     return sessionId ? [sessionId] : [];
   });

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -149,6 +149,79 @@ describe("another PC's answer in an open chat", () => {
     kind: "peer.preview",
     threadId: "thread-a",
     delta: { source: "pc-a", threadId: "thread-a", turnId: "turn-1", itemId: "text", offset, text },
+  });
+
+  it.each(["sending PC", "second PC", "sync off", "reply saved first"] as const)("keeps every row in its first position through a mid-reply send (%s)", async (pc) => {
+    const threadId = "thread-a";
+    const text = "Checking the list";
+    const follow = "Include the totals";
+    let store: ReturnType<typeof useStore>;
+    const positions: string[][] = [];
+    function OpenChat() {
+      store = useStore();
+      const shown = store.state.bots[0];
+      return shown ? createElement(ChatView, { bot: shown }) : null;
+    }
+    const record = () => {
+      const rows = [...document.querySelectorAll("[data-mid]")].map((row) =>
+        row.textContent?.includes(follow) ? "follow" : row.getAttribute("data-mid")?.startsWith("stream:") ? "reply" : row.getAttribute("data-mid")!);
+      if (rows.length && rows.join() !== positions.at(-1)?.join()) positions.push(rows);
+    };
+    const view = createElement(Profiler, { id: "chat", onRender: record }, createElement(OpenChat));
+    await mount([bot("a", true)], [], view);
+    if (pc !== "sending PC") {
+      await act(async () => store.dispatch({ type: "instances", instances: [{
+        instanceId: "inst", driverKind: "codex", displayName: "Engine", models: { default: "m", options: [] },
+        snapshot: { state: "available" }, capabilities: { queueing: true },
+      }] }));
+    }
+    await emit({ kind: "runtime", event: { type: "turn.started", threadId, turnId: "turn-1" } });
+    await emit({ kind: "runtime", event: { type: "content.delta", threadId, turnId: "turn-1", streamKind: "assistant_text", delta: text } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(document.querySelector('[data-mid^="stream:"]')?.textContent).toContain(text);
+    let receipt!: (response: Response) => void;
+    let sent!: Pick<Message, "sendId" | "actedAt" | "sentAfterId" | "sendSeq">;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url !== "/api/bots/a/messages") return new Response("{}", { status: 404 });
+      const { sendId, actedAt, sentAfterId, sendSeq } = JSON.parse(String(init.body));
+      sent = { sendId, actedAt, sentAfterId, sendSeq };
+      return new Promise<Response>((resolve) => { receipt = resolve; });
+    });
+    await act(async () => store.dispatch({ type: "send", botId: "a", threadId, sendId: "s1", text: follow }));
+    expect(document.body.textContent).toContain(follow);
+    record();
+    const message: Message = { ...sent, id: "u2", role: "user", kind: "text", text: follow, at: Date.now(), parentId: "u-a", steered: true };
+    if (pc === "second PC") {
+      await act(async () => receipt(Response.json({ threadId, message })));
+      await unmount!();
+      positions.length = 0;
+      await mount([bot("a", false)], [], view);
+      await emit(peerDelta(0, text));
+      expect(document.querySelector('[data-mid^="stream:"]')?.textContent).toContain(text);
+    }
+    const reply: Message = { id: "reply", role: "bot", kind: "text", text, at: Date.now(), parentId: "u2", replyTurnId: "turn-1" };
+    if (pc === "reply saved first") {
+      message.parentId = reply.id;
+      reply.parentId = "u-a";
+      await emit(frame({ kind: "message", threadId, message: reply }));
+      record();
+    }
+    await emit(frame({ kind: "message", threadId, message }));
+    record();
+    if (pc !== "second PC") await act(async () => receipt(Response.json({ threadId, message })));
+    record();
+    if (pc !== "reply saved first") await emit(frame({ kind: "message", threadId, message: reply }));
+    record();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(document.querySelector('[data-mid="reply"]')?.textContent).toContain(text);
+    expect(document.querySelector('[data-mid="u2"]')?.textContent).toContain(follow);
+    record();
+    expect(positions).toEqual([["u-a"], ["u-a", "reply"], ["u-a", "reply", "follow"]]);
+    await unmount!();
+    const saved = bot("a", false);
+    saved.messages.push(...(pc === "reply saved first" ? [reply, message] : [message, reply]));
+    await mount([saved], [], view);
+    expect([...document.querySelectorAll("[data-mid]")].map((row) => row.getAttribute("data-mid"))).toEqual(["u-a", "reply", "u2"]);
   });
 
   it("types in the live row this PC's own answers use, then becomes the saved answer with one copy", async () => {

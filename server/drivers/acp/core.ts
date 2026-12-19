@@ -1069,7 +1069,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             billingStops.delete(stop);
             borrowedHandshakes.delete(threadId);
             const current = capture();
-            const keep = eligibility && ok && stopReason === null && sessionId && alive(entry)
+            const keep = !turn.webhook && eligibility && ok && stopReason === null && sessionId && alive(entry)
               && !disposed && !interruptTimer && !canceledBeforePrompt && !controller.signal.aborted
               && epoch === pool.generation(keyFor(threadId)) && current.generation === captured.generation
               && current.identity === captured.identity;

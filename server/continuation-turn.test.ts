@@ -326,7 +326,7 @@ describe("joinRunningTurn", () => {
       bot: { id: "bot", autoApprove: true }, live, threadId, workerTurns, myRoomBotTurns: { workerAsk: () => undefined }, joinRunningTurn, turnStartedByUser, lane: false, pauseTarget: null,
       folded: [], late: [], foldedOwners: [], notOwnerChats: () => new Set(),
       input: { ...turn, threadId, approval: "auto", attended: true, readOnly: false },
-      opts: { sendId: "send", commsDepth: 0 }, isUnattended: () => false, isSendCancelled: () => false,
+      opts: { sendId: "send", commsDepth: 0 }, webhook: false, session: undefined, isUnattended: () => false, isSendCancelled: () => false,
       epoch: 1, currentTurnEpoch: () => 1, holdNotes: false, paneNoteIds: ["note"],
       ownsSend: (): boolean => scope.currentTurnEpoch() === scope.epoch && !scope.isSendCancelled(),
       prepareInput: (): { input: typeof turn; leaf: string } => ({ input: scope.input, leaf: "current" }),

@@ -12,7 +12,7 @@ function record(activity, row) {
       if (event?.type === "task_started") waits.clear();
       else if (event?.type === "task_complete" || event?.type === "turn_aborted") {
         waits.clear();
-        return setActivity(activity, "unknown", at);
+        return setActivity(activity, "ended", at);
       } else if (event?.type !== "agent_message" && event?.type !== "user_message") return;
     } else if (row.type === "response_item" && event?.call_id) {
       if (event.type === "function_call") {
@@ -31,7 +31,7 @@ function record(activity, row) {
         if (block?.type === "tool_result") waits.delete(block.tool_use_id);
       }
     } else return;
-    if (row.message.stop_reason === "end_turn" && !waits.size) return setActivity(activity, "unknown", at);
+    if (row.message.stop_reason === "end_turn" && !waits.size) return setActivity(activity, "ended", at);
   }
   setActivity(activity, waits.size ? "helpers" : "working", at);
 }
@@ -74,11 +74,12 @@ function observation(session) {
 export function workerActivity(session, hook) {
   const capture = session.workerSession;
   if (session.exitCode !== null) return;
+  if (session.workerFinished) return { state: session.shellExecuting ? "working" : "ended", at: session.spawnedAt };
+  if (session.botPane && !session.shellExecuting && (session.typed === false || session.marked)) return { state: "waiting", at: session.spawnedAt };
   if (!capture) {
-    if (session.botPane && session.engine === "claude") return { state: "unknown", at: session.spawnedAt, unavailable: true };
+    if (session.botPane && session.engine === "claude") return { state: "working", at: session.spawnedAt, unavailable: true };
     return;
   }
-  if (session.workerFinished) return { state: "unknown", at: session.spawnedAt };
   const activity = observation(session);
   const id = hook?.session_id ?? capture.run.nativeId;
   const file = hook ? hook.transcript_path : capture.run.transcriptPath;
@@ -91,10 +92,10 @@ export function workerActivity(session, hook) {
   }
   if (activity.file && !activity.reading) {
     activity.reading = refresh(activity).catch(() => {
-      activity.value ??= { state: "unknown", at: activity.at };
+      activity.value ??= { state: "working", at: activity.at };
     }).finally(() => { activity.reading = null; });
   }
-  return activity.value ?? { state: "starting", at: session.spawnedAt };
+  return activity.value ?? { state: "working", at: session.spawnedAt };
 }
 
 export function workerModelEvent(session, { source, started }) {
@@ -103,5 +104,5 @@ export function workerModelEvent(session, { source, started }) {
   if (started < activity.at) return;
   if (source === "permission_prompt") return setActivity(activity, "waiting", started);
   activity.waits.clear();
-  setActivity(activity, source === "PreModelRequest" ? "working" : "unknown", started);
+  setActivity(activity, source === "PreModelRequest" ? "working" : "ended", started);
 }

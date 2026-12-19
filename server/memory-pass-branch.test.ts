@@ -65,6 +65,15 @@ describe("auto notes read only the active branch", () => {
     expect(memoryFileRaw(bot.id)).not.toContain(FACT);
   });
 
+  it("drops an explicit request edited out while the helper returns no facts", async () => {
+    const request = "remember that the ferry runs on Fridays";
+    const { store, bot, pass, say, settle } = chat(() => store.branchMessage(bot.threadId, sent.id, EDITED));
+    const sent = say(request);
+    await settle();
+    pass.dispose();
+    expect(memoryFileRaw(bot.id)).not.toContain(request);
+  });
+
   it("keeps a note an earlier row on the branch also says", async () => {
     let edit: (() => void) | undefined;
     const { store, bot, pass, say, settle } = chat(() => {

@@ -19,6 +19,7 @@ export function createAccountRuntime(deps: {
   changed?(usageId?: string): void;
   onMainChanged?(change: MainChange): void;
   number?(id: string): number | undefined;
+  leaveGeminiKeyMode?(baseId: string): Promise<void>;
 }) {
   const bots = deps.bots ?? new BotAccounts(deps.accounts, deps.registry, deps.store, {
     captured: (threadId) => deps.providers.current(threadId),
@@ -30,6 +31,7 @@ export function createAccountRuntime(deps: {
     changed: deps.changed,
     onMainChanged: deps.onMainChanged,
     number: deps.number,
+    leaveGeminiKeyMode: deps.leaveGeminiKeyMode,
     configBusy: deps.configBusy,
     panesBusy: (id, check) => accountPanesBusy(deps.terminal(), id, engineOf(id), check),
     glance: (id) => {

@@ -28,6 +28,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 
+import { accountLaunch } from "../account-policy.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import { computerProxyEnv } from "../container-computer.ts";
 import { augmentedPath } from "../env-path.ts";
@@ -57,7 +58,7 @@ import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, quotaReached, textUsageError 
 import { BUSY_RESUME_DELAYS_MS, busyResumeReason, interruptibleDelay, isResumeCursorRejected } from "./retry.ts";
 import { systemLedger } from "./system-ledger.ts";
 import { antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, readAntigravityAccount, readAntigravityKeyring, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
-import { antigravityHelperHome, dropAntigravityHelperToken } from "./antigravity-home.ts";
+import { antigravityFileStore, antigravityHelperHome, antigravityIdentity, assertSafeAntigravityHome, dropAntigravityHelperToken, trackAntigravityHome } from "./antigravity-home.ts";
 import { AGY_INLINE_BYTES, makePromptDir, writePromptOverflow } from "./antigravity-prompt.ts";
 import { removeWorkspaceDir } from "../workspace.ts";
 import { QUIET_TOOL } from "../quiet-turn.ts";
@@ -245,7 +246,7 @@ export function readAntigravityLiveModels(
   env: NodeJS.ProcessEnv = process.env,
   opts?: { force?: boolean; timeoutMs?: number },
 ): Promise<ModelCatalog | null> {
-  const key = JSON.stringify([cliRevision(cli) ?? cli, readAntigravityAccount(env) ?? "", Boolean(env[GEMINI_KEY_ENV]), env.FAKE_AGY_MODELS_FILE ?? ""]);
+  const key = JSON.stringify([cliRevision(cli) ?? cli, env.HOME || env.USERPROFILE, readAntigravityAccount(env) ?? "", Boolean(env[GEMINI_KEY_ENV]), env.FAKE_AGY_MODELS_FILE ?? ""]);
   if (!opts?.force) {
     const cached = liveModelsCache.get(key);
     if (cached) return Promise.resolve(cached);
@@ -799,15 +800,14 @@ type Standby = {
   account: string | undefined;
 };
 
-/** Idle standbys of every instance, each resolving when its process exits. */
-const standbyExits = new Set<Promise<void>>();
+const standbyExits = new Map<Promise<void>, { instanceId: string; isolated?: string }>();
 
-/** agy's sign-in is one per machine: retires every idle Gemini standby and waits for their exits (5 s at most). */
-async function retireStandbys(reason: string): Promise<void> {
-  warmPool.invalidate({ engine: DRIVER_KIND }, reason);
-  if (!standbyExits.size) return;
+async function retireStandbys(reason: string, isolated?: string): Promise<void> {
+  const matching = [...standbyExits].filter(([, owner]) => owner.isolated === isolated);
+  for (const instanceId of new Set(matching.map(([, owner]) => owner.instanceId))) warmPool.invalidate({ instanceId }, reason);
+  if (!matching.length) return;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  await Promise.race([Promise.all([...standbyExits]), new Promise<void>((done) => { timer = setTimeout(done, 5_000); })]);
+  await Promise.race([Promise.all(matching.map(([exit]) => exit)), new Promise<void>((done) => { timer = setTimeout(done, 5_000); })]);
   clearTimeout(timer);
 }
 
@@ -823,8 +823,7 @@ const credentialStore = (env = antigravityEnvironment()) => antigravityCredentia
   forget: forgetAntigravitySignIn,
 });
 
-// agy's saved sign-in is one per machine, so every instance shares one keyring sign-out and its running turns.
-const keyringSignOut = antigravityKeyringSignOut(async () => {
+const sharedSignOut = antigravityKeyringSignOut(async () => {
   await retireStandbys("sign-out");
   return credentialStore().clear();
 }, {
@@ -856,18 +855,21 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
   async create(input: DriverCreateInput<AntigravityConfig>): Promise<ProviderInstance> {
     const { instanceId, config } = input;
     // Per call, so agy installed after Wink started is on PATH without a restart.
-    const keyMode = config.auth === "key";
+    const keyMode = !input.account && config.auth === "key";
     // a new key is a new instance, so a refusal holds only for the key it was about
     let keyRefused = false;
-    const env = () => antigravityEnvironment(input.environment, keyMode);
+    const env = () => accountLaunch(input.account, DRIVER_KIND, [], antigravityEnvironment(input.environment, keyMode)).env;
     sweepAntigravityMcpLeftover(env());
-    const credentials = () => credentialStore(env());
+    const files = input.account && antigravityFileStore(input.account.home, input.account.identity);
+    const credentials = () => files ?? credentialStore(env());
+    const keyringSignOut = files ? antigravityKeyringSignOut(files.clear) : sharedSignOut;
     const signIn = antigravitySignIn(() => credentials().has(), () => readAntigravityLogSignIn(env()), () => readAntigravitySignedInAt(env()), Date.now,
-      signedOutMarkFile(join(DATA_DIR, "gemini-sign-in-refused")));
+      signedOutMarkFile(join(input.account?.home ?? DATA_DIR, "gemini-sign-in-refused")));
     const forgetSignedOut = keyringSignOut.onSignedOut(() => {
+      files?.clearStatus();
       dropAntigravityHelperToken(env());
       signIn.record(false);
-      void retireStandbys("signed out");
+      void retireStandbys("signed out", input.account?.id);
     });
     keyringSignOut.attach();
     let disposed = false;
@@ -930,6 +932,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     // hang AFTER emitting `result` (so it's already removed from `active`), and
     // dispose()/stopAll() must still be able to reap it. Removed on process exit.
     const children = new Set<ChildProcess>();
+    const untrack = trackAntigravityHome(env(), children);
 
     const emit = (event: RuntimeEvent) => {
       // A key's answer says nothing about agy's own sign-in. Google refusing the account means agy signed in.
@@ -1086,7 +1089,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         child.off("close", onClose);
         standbyExits.delete(standby.exited);
       };
-      standbyExits.add(standby.exited);
+      standbyExits.set(standby.exited, { instanceId, isolated: input.account?.id });
       standbys.set(lease, standby);
       standbyOf.set(threadId, standby);
       lease.attach({
@@ -1308,6 +1311,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           return { turnId };
         }
         try {
+          if (input.account) assertSafeAntigravityHome(input.account.home, { config: true });
           restoreMcp = mountAntigravityMcp(computer, env());
         } catch (error) {
           releaseMcpLock();
@@ -1793,16 +1797,18 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       if (!version) return missing ? cliNotFound(config.cli) : { state: "unavailable", reason: `\`${config.cli}\` did not answer --version` };
       if (keyMode) return { state: "available", version, authenticated: Boolean(env()[GEMINI_KEY_ENV]) && !keyRefused };
       const authenticated = await signIn.check(opts?.rescan || opts?.refresh);
-      const account = authenticated ? credentials().account() : undefined;
+      const account = authenticated ? (files ? await files.currentAccount(config.cli, env(), Boolean(opts?.refresh || opts?.rescan)) : credentials().account()) : undefined;
       // a sign-in made outside Wink changes agy's account under the idle standbys
-      if ([...standbyOf.values()].some((standby) => standby.account !== account)) void retireStandbys("account changed");
-      return { state: "available", version, authenticated, account };
+      if ([...standbyOf.values()].some((standby) => standby.account !== account)) void retireStandbys("account changed", input.account?.id);
+      return { state: "available", version, authenticated, account,
+        ...(input.account && { accountAuthenticated: authenticated, accountIdentity: account && antigravityIdentity(account) }) };
     };
 
     const textModelDenied = new Set<string>();
 
     return {
       instanceId,
+      account: input.account,
       driverKind: DRIVER_KIND,
       displayName: input.displayName,
       enabled: input.enabled,
@@ -1816,28 +1822,28 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       textTimeoutMs: AGY_SUMMARY_TIMEOUT_MS,
       refreshModels,
       snapshot,
-      loginConfig: () => ({
+      loginConfig: () => files ? { cli: config.cli, env: env() } : ({
         cli: `"${process.execPath}" "${SPAWNED_PROXIES.antigravityAuth}"`,
         env: { ...env(), ELECTRON_RUN_AS_NODE: "1", OMB_AGY_CLI: config.cli },
       }),
       // agy older than 1.5 has no ACP logout, and could not update to get one: delete its saved sign-in instead.
       signOutWithoutCli: async (failure) => {
-        if (failure !== "update_offline" && failure !== "update_failed") return false;
-        await retireStandbys("sign-out");
+        if (!files && failure !== "update_offline" && failure !== "update_failed") return false;
+        await retireStandbys("sign-out", input.account?.id);
         return keyringSignOut.signOut();
       },
       signingIn: async () => {
-        await retireStandbys("sign-in");
+        await retireStandbys("sign-in", input.account?.id);
         const ended = await keyringSignOut.signingIn();
         return (succeeded) => {
-          if (succeeded) signIn.record(true);
+          if (succeeded) { files?.markSignedIn(); signIn.record(true); }
           ended(succeeded);
         };
       },
-      onSignInChanged: (listener) => signIn.onChange((authenticated) => listener({ authenticated, account: authenticated ? credentials().account() : undefined })),
+      onSignInChanged: (listener) => signIn.onChange((authenticated) => listener({ authenticated, account: authenticated ? (files ? files.cachedAccount() : credentials().account()) : undefined })),
       signedOutByCli: () => {
         dropAntigravityHelperToken(env());
-        void retireStandbys("signed out");
+        void retireStandbys("signed out", input.account?.id);
         keyringSignOut.signedOutByAgy();
       },
       // a chat with a conversation gets its standby when its last turn exits, or when next opened if the pool was full then
@@ -1856,6 +1862,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         const releaseMcpLock = await acquireAntigravityMcpLock(false).granted;
         let restoreMcp: () => void;
         try {
+          if (input.account) assertSafeAntigravityHome(input.account.home, { config: true });
           restoreMcp = mountAntigravityMcp(null, env());
         } catch {
           releaseMcpLock();
@@ -1921,6 +1928,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         }
         let cwd: string | null = null;
         try {
+          if (input.account) assertSafeAntigravityHome(input.account.home);
           const helperEnv = env();
           const home = antigravityHelperHome(helperEnv);
           Object.assign(helperEnv, { HOME: home, USERPROFILE: home });
@@ -2023,6 +2031,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         if (disposed) return;
         disposed = true;
         forgetSignedOut();
+        untrack();
         warmPool.invalidate({ instanceId, incarnation }, "dispose");
         for (const { stop } of active.values()) stop();
         reapChildren(true); // escalate to SIGKILL — disposal must reap every child

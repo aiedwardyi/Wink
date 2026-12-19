@@ -13,13 +13,13 @@ export function writeChatError(line: string, access: TerminalBridgeAccess | null
 }
 
 /** accountId only for a sign-in error on an added account: the card then names that account, not the bot's engine. */
-export function runtimeErrorTool(event: Extract<RuntimeEvent, { type: "runtime.error" }>, isAccount: (id: string) => boolean) {
+export function runtimeErrorTool(event: Extract<RuntimeEvent, { type: "runtime.error" }>, isAccount: (id: string) => boolean, deviceId?: string) {
   const { providerInstanceId } = event;
   return {
     name: `error: ${event.message}`,
     ok: false,
     setup: event.setup,
-    usageLimit: event.usageLimit,
+    usageLimit: event.usageLimit && { ...event.usageLimit, ...(deviceId && { ownerDeviceId: deviceId }) },
     signIn: event.signIn,
     accountRefused: event.accountRefused,
     accountId: event.signIn && providerInstanceId && isAccount(providerInstanceId) ? providerInstanceId : undefined,

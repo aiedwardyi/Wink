@@ -73,6 +73,7 @@ function chat(threadId: string, capturePictures?: (reply: Omit<Message, "id" | "
     Object.assign(messages.find((message) => message.id === id)!, patch);
   };
   const deps: Record<string, unknown> = {
+    origin: undefined,
     capturePictures, roomThreadId: threadId, roomReplies: { room: (id: string) => id },
     turnSummaries, takePeerReplyStamp, isVoiceLine, persistPeerUserReply, peerReplyComm, lastReply: new Map(), markChatLatency: () => {}, paneNoteTurnThreads: new Set<string>(), askTexts: { text() {} }, turnOwnerId: undefined,
     store: {

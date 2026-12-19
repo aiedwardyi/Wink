@@ -170,12 +170,16 @@ test("rejects reserved account ids in worker run output", async (t) => {
 
 test("strips unknown keys from worker run output", async (t) => {
   const run = { botId: "bot-1", paneId: "pane", label: null, engine: "claude", accountId: "claude.fixture", accountGeneration: 0, state: "busy" };
-  const bridge = createTerminalBridge({ host: { readBot() {}, sendBot() {}, liveAccountRuns: () => [{ ...run, extra: "private" }] } });
+  const gemini = { botId: "bot-1", paneId: "pane-g", label: "Review", engine: "gemini", accountId: "antigravity", accountGeneration: 0, state: "busy" };
+  const bridge = createTerminalBridge({ host: { readBot() {}, sendBot() {}, liveAccountRuns: ({ engine }) => (engine === "gemini" ? [gemini] : [{ ...run, extra: "private" }, gemini]) } });
   t.after(() => bridge.close());
   const access = await bridge.start();
   const response = await fetch(`${access.url}/v1/terminal/account-runs`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { runs: [run] });
+  assert.deepEqual(await response.json(), { runs: [run, gemini] });
+  const filtered = await fetch(`${access.url}/v1/terminal/account-runs?engine=gemini`, { headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` } });
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(await filtered.json(), { runs: [gemini] });
 });
 
 for (const [name, input] of [["fractional generations", { accountGeneration: 0.5 }], ["41-character labels", { label: "a".repeat(41) }]]) {

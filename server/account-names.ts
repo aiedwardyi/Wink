@@ -5,8 +5,8 @@ import { z } from "zod";
 import { isInstanceId, type AccountService } from "./accounts.ts";
 import { writeFileAtomic } from "./atomic.ts";
 
-type Engine = "claude" | "codex" | "grok";
-export const ENGINE_OF: Record<string, Engine> = { claudeAgent: "claude", codex: "codex", grokAgent: "grok" };
+type Engine = "claude" | "codex" | "grok" | "gemini";
+export const ENGINE_OF: Record<string, Engine> = { claudeAgent: "claude", codex: "codex", grokAgent: "grok", antigravityAgent: "gemini" };
 type AccountRow = ReturnType<AccountService["list"]>[number];
 type AccountName = { id: string; engine: Engine; number: number; nickname: string | null; name: string };
 type NameCode = "too-long" | "invalid-character" | "taken" | "reserved" | "unknown-account";
@@ -15,7 +15,7 @@ type Resolution = { kind: "account"; id: string } | { kind: "ambiguous" } | { ki
 const LABELS: Record<string, string> = { claude: "Claude", claudeagent: "Claude", codex: "Codex", grok: "Grok", grokagent: "Grok", gemini: "Gemini", antigravity: "Gemini", antigravityagent: "Gemini", muse: "Muse", museagent: "Muse" };
 const RESERVED = /^(?:claude|codex|grok|gemini|muse)\s+\d+$/i;
 const recordSchema = z.object({
-  engine: z.enum(["claude", "codex", "grok"]), number: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  engine: z.enum(["claude", "codex", "grok", "gemini"]), number: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   generation: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), nickname: z.string().optional(),
 }).strict();
 const stateSchema = z.object({ version: z.literal(1), accounts: z.record(z.string().refine(isInstanceId), recordSchema) }).strict();
@@ -46,15 +46,25 @@ export interface AccountNames {
   sync(rows: readonly AccountRow[]): void;
   get(id: string): AccountName | null;
   nameOf(id: string, engine: string): string;
+  setDisplayNames?(names: ReadonlyMap<string, string>): void;
+  displayNameOf?(id: string): string | undefined;
   setNickname(id: string, value: string | null): AccountName;
   selectorOf(id: string): string | null;
   resolve(engine: string, text: string): Resolution;
+}
+
+const displayedByNameOf = new WeakMap<(id: string, engine: string) => string, (id: string) => string | undefined>();
+
+export function displayNameFor(nameOf: ((id: string, engine: string) => string) | undefined, id: string): string | undefined {
+  return nameOf ? displayedByNameOf.get(nameOf)?.(id) : undefined;
 }
 
 export function createAccountNames(dataDir: string): AccountNames {
   const file = join(dataDir, "account-names.json");
   let state: State = { version: 1, accounts: {} };
   let rows: ReadonlyArray<Pick<AccountRow, "id" | "of">> = [];
+  // In-memory Usage labels (email local parts); never persisted or returned by nameOf().
+  let displayed = new Map<string, string>();
   try {
     const saved = stateSchema.parse(JSON.parse(readFileSync(file, "utf8")));
     for (const row of Object.values(saved.accounts)) {
@@ -84,6 +94,12 @@ export function createAccountNames(dataDir: string): AccountNames {
     const row = rows.find((row) => row.id === id);
     return row ? `${row.of}:${row.id === row.of ? "base" : row.id}` : null;
   };
+  const displayNameOf = (id: string) => displayed.get(id);
+  const nameOf = (id: string, engine: string) => {
+    const label = LABELS[engine.toLowerCase()] ?? "Account";
+    return get(id)?.name ?? (label === "Gemini" || label === "Muse" ? label : `${label} (removed)`);
+  };
+  displayedByNameOf.set(nameOf, displayNameOf);
   return {
     sync(list) {
       if (list.some((row) => row.error)) return;
@@ -109,11 +125,9 @@ export function createAccountNames(dataDir: string): AccountNames {
       rows = supported.map(({ id, of }) => ({ id, of }));
     },
     get,
-    nameOf(id, engine) {
-      const label = LABELS[engine.toLowerCase()] ?? "Account";
-      if (["Gemini", "Muse"].includes(label)) return label;
-      return get(id)?.name ?? `${label} (removed)`;
-    },
+    nameOf,
+    setDisplayNames(names) { displayed = new Map(names); },
+    displayNameOf,
     setNickname(id, value) {
       const row = Object.hasOwn(state.accounts, id) ? state.accounts[id] : undefined;
       if (!row) throw new AccountNameError("unknown-account");
@@ -128,13 +142,13 @@ export function createAccountNames(dataDir: string): AccountNames {
     selectorOf,
     resolve(engine, text) {
       const label = LABELS[engine.toLowerCase()];
-      if (label !== "Claude" && label !== "Codex" && label !== "Grok") return { kind: "unknown" };
+      if (label !== "Claude" && label !== "Codex" && label !== "Grok" && label !== "Gemini") return { kind: "unknown" };
       const input = text.trim().normalize("NFC");
       const eligible = Object.keys(state.accounts).filter((id) => LABELS[state.accounts[id].engine] === label);
       const result = (ids: string[]): Resolution => ids.length > 1 ? { kind: "ambiguous" } : ids.length ? { kind: "account", id: ids[0] } : { kind: "unknown" };
       const selectors = eligible.filter((id) => selectorOf(id) === input);
       if (selectors.length) return result(selectors);
-      const number = /^(claude|codex|grok) +([0-9]+)$/i.exec(input);
+      const number = /^(claude|codex|grok|gemini) +([0-9]+)$/i.exec(input);
       if (number) return result(eligible.filter((id) => number[1].toLowerCase() === state.accounts[id].engine && Number(number[2]) === state.accounts[id].number));
       return result(eligible.filter((id) => state.accounts[id].nickname?.toLowerCase() === input.toLowerCase()));
     },

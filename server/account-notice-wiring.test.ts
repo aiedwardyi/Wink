@@ -48,7 +48,7 @@ async function changedMain() {
 function turnScope(accountNotices: ReturnType<typeof createAccountNotices>, dispatch: (text: string) => Promise<{ turnId: string }>, summaryRebuild = false) {
   const store = { markPaneNotesDelivered: vi.fn(), activePath: () => [] };
   return {
-    accountNotices, dispatch, summaryRebuild, store, bot: { id: "atlas" }, instance: { driverKind: "claudeAgent" }, model: "opus", threadId: "t1", threadSyncV2: null,
+    webhook: false, accountNotices, dispatch, summaryRebuild, store, bot: { id: "atlas" }, instance: { driverKind: "claudeAgent" }, model: "opus", threadId: "t1", threadSyncV2: null,
     paneNotes: ["Pane note: ATLAS-1 finished."], paneNoteIds: [], paneTokens: 0, modelContextWindow: 200_000, newestPaneNoteId: "n1",
     mailForTurn: () => [], routineCards: [], recallNotes: [], currentPrompt: "hello", messages: [], skipTranscript: new Set(), task: {},
     routineCardsSinceLastUserTurn: () => [], quickAnswers: [], callLines: [], stoppedNotes: [], closedAsk: [], quickAnswersSinceLastUserTurn: () => [], roomEchoes: [], roomEchoesSinceLastUserTurn: () => [], turnOpts: {}, replaysTranscript: false, recycleDeferred: false, seed: {}, systemSeed: null,
@@ -78,7 +78,7 @@ it("delivers a pending note on a room-member turn", async () => {
   const sent: string[] = [];
   let epoch = 2;
   const scope = {
-    accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
+    webhook: false, session: undefined, accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
     roomThreadId: "room-1", slot: "room-1", member: undefined, chainAsk: undefined, workers: { delivered: () => false }, deliverWake: undefined, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(), keepRoomTurnInstruction: false, roomPauseNotice: () => "",
     cardContinuation: undefined, dispatchedInstructionId: "question-1",
     roomMail: [], selection: { instanceId: "claude" }, isCancelled: () => false, epoch: 1, currentTurnEpoch: () => epoch,

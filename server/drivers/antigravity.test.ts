@@ -3259,6 +3259,44 @@ require(${JSON.stringify(fake)});
       expect(spawns()).toHaveLength(3);
     });
 
+    it("waits for the owner before a webhook computer turn and resumes the same conversation", async () => {
+      const instance = await make("separate");
+      const owner = botIntegrations("python");
+      const hook = botIntegrations("python");
+      hook.agents.env.OMB_COMMS_TOKEN = hook.terminal.env.OMB_COMMS_TOKEN = "separate-token";
+      const threadId = owner.agents.env.OMB_THREAD_ID;
+      const cwd = testHome();
+      const first = await turn(instance, { threadId, cwd, text: "owner", integrations: owner });
+      const standby = await standbyAfter(2);
+      expect(standby.argv[standby.argv.indexOf("--conversation") + 1]).toBe(first.cursor);
+      expect(alive(standby.pid)).toBe(true);
+      rmSync(join(dir, "go"));
+      const active = turn(instance, { threadId, cwd, text: "working", resumeCursor: first.cursor, integrations: owner });
+      await expect.poll(() => JSON.parse(readFileSync(dump, "utf8")).prompt).toBe("working");
+      const pending = turn(instance, {
+        threadId: "webhook-separate", cwd, text: "webhook", hosted: true, webhook: true, attended: false,
+        integrations: { ...hook, ...boxIntegrations },
+      });
+      try {
+        expect(instance.adapter.hasSession("webhook-separate")).toBe(true);
+        expect(instance.adapter.hasSession(threadId)).toBe(true);
+        expect(alive(standby.pid)).toBe(true);
+        expect(spawns()).toHaveLength(2);
+      } finally {
+        writeFileSync(join(dir, "go"), "");
+      }
+      const working = await active;
+      expect(working.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
+      expect(working.pid).toBe(standby.pid);
+      const fresh = await pending;
+      expect(fresh.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
+      expect(fresh.pid).not.toBe(standby.pid);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.OMB_COMMS_TOKEN).toBe("separate-token");
+      const next = await turn(instance, { threadId, cwd, text: "next", resumeCursor: first.cursor, integrations: owner });
+      expect(next.cursor).toBe(first.cursor);
+      expect(next.pid).not.toBe(standby.pid);
+    });
+
     it("retires an idle standby before a computer turn mounts its own config", async () => {
       const instance = await make("ordinary");
       await turn(instance, { ...chat, text: "one" });

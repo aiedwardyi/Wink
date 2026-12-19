@@ -32,6 +32,7 @@ import {
   publishableSyncChanges,
   profileImportDue,
   syncedDeleteChoice,
+  syncedModelPatch,
   forgetSynced,
   unsyncedChanges,
   parseSyncOperationText,
@@ -839,6 +840,18 @@ describe("automatic bot sync", () => {
     expect(b.bots.get("tutor")!.changes.description).toBe("new unsaved");
     expect(publish(b)).toMatchObject([{ entityId: "g-a-tutor", changes: { description: "new unsaved" } }]);
     expect(importInto(a).bots[0]!.apply).toEqual({ description: "new unsaved" });
+  });
+
+  it("merges a partial pick against the shared model and accepts older PCs' model changes", () => {
+    const shared = { instanceId: "first", model: "one" };
+    const bot = { modelSelection: { instanceId: "second", model: "two" }, usageMove: { shared } };
+    const apply = (changes: Parameters<typeof syncedModelPatch>[1]) =>
+      syncedModelPatch(bot, changes, (_, model) => model !== "missing", () => undefined);
+    expect(apply({ title: "Updated" })).toEqual({});
+    expect(apply({ model: "missing" })).toEqual({});
+    expect(apply({ effort: "high" })).toStrictEqual({ modelSelection: { ...shared, effort: "high" }, usageMove: undefined });
+    const older = { instanceId: "third", model: "three" };
+    expect(apply(older)).toStrictEqual({ modelSelection: older, usageMove: undefined });
   });
 
   it("applies a remote effort change without reverting a pending local model edit", () => {

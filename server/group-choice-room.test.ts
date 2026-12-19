@@ -371,6 +371,23 @@ function paired() {
   };
 }
 
+it.each([false, true])("keeps the host's paste marks on the local row only (steering: %s)", async (steering) => {
+  const f = paired();
+  f.rule(0);
+  if (steering) {
+    f.store.patchBot(f.members[0]!.id, { busy: true });
+    f.store.patchGroup(f.group.id, { busyBotId: f.members[0]!.id });
+  }
+  const text = "review this paragraph";
+  const send = { sendId: "room-send-paste-0001", pasted: [[7, text.length]] };
+  expect(await f.post(text, send)).toBe(202);
+  expect(await f.post(text, send)).toBe(202);
+  expect(f.rows().filter((row) => row.sendId === send.sendId)).toMatchObject([{ text, ...send }]);
+  expect(f.latest().text).toBe(text);
+  expect(f.latest()).not.toHaveProperty("pasted");
+  if (steering) expect(f.steer.mock.calls[0]).toContain(text);
+});
+
 it.each([false, true])("routes a hosted choice to its asker (steering: %s)", async (steering) => {
   const f = paired();
   const asker = f.members[0]!;

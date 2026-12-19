@@ -2,7 +2,7 @@
 // and its local state. Drafts live in localStorage, so coming back to a task — in this
 // session or after a restart — finds what you were typing still there.
 import { useCallback, useEffect, useRef, useState, type SetStateAction } from "react";
-import { isAttachment, restoredAttachment, type Attachment } from "./composer-attachments.js";
+import { isAttachment, notePaste, pasteMarks, restoredAttachment, type Attachment, type PasteSpan } from "./composer-attachments.js";
 
 const KEY = "omb-drafts";
 const ATTACHMENTS_KEY = "omb-draft-attachments";
@@ -28,6 +28,7 @@ export interface FailedComposerSend {
   sendId: string;
   text: string;
   requestText: string;
+  pasted?: PasteSpan[];
   replyToId?: string;
   threadId: string;
   after?: boolean;
@@ -145,14 +146,23 @@ export function getDraft(store: Store, id: string): string {
   if ("mentionIds" in draft && isIdList(draft.mentionIds) && mentionPickIds.get(id)?.text !== draft.text) {
     setMentionPicks(id, draft.mentionIds, draft.text);
   }
+  if ("pasted" in draft) restorePastes(id, draft.text, draft.pasted);
   return draft.text;
+}
+
+function restorePastes(id: string, text: string, pasted: unknown): void {
+  if (!Array.isArray(pasted)) return;
+  for (const span of pasted) {
+    if (Array.isArray(span) && span.length === 2 && span.every(Number.isInteger)) notePaste(id, text.slice(span[0], span[1]));
+  }
 }
 
 export function setDraft(store: Store, id: string, text: string): void {
   const drafts = read(store, KEY);
   const mentionIds = mentionPicks(id);
   // an emptied composer drops its entry rather than storing "" forever
-  if (text) drafts[id] = mentionIds ? { text, mentionIds } : text;
+  const pasted = pasteMarks(id, text);
+  if (text) drafts[id] = mentionIds || pasted ? { text, mentionIds, pasted } : text;
   else delete drafts[id];
   try {
     store?.setItem(KEY, JSON.stringify(drafts));
@@ -192,6 +202,7 @@ export function updateDraftAttachment(id: string, chipId: string, update: (attac
 export interface PersistedRoomHold {
   text: string;
   requestText: string;
+  pasted?: PasteSpan[];
   sendId: string;
   threadId: string;
   revision: number;
@@ -227,6 +238,7 @@ export function getRoomHolds(store: Store, id: string): PersistedRoomHold[] {
       text: item.text,
       requestText: item.requestText,
       sendId: item.sendId,
+      pasted: item.pasted,
       threadId: item.threadId,
       revision: item.revision,
       ...(item.replyToId !== undefined ? { replyToId: item.replyToId } : {}),
@@ -453,7 +465,7 @@ export function botDraftId(botId: string, threadId: string): string {
   return `bot:${botId}:${threadId}`;
 }
 
-type QueuedDraft = DraftRestore & { replyToId?: string };
+type QueuedDraft = DraftRestore & { pasted?: PasteSpan[]; replyToId?: string };
 const queuedDrafts = new Map<string, QueuedDraft>();
 
 /** Keeps a mid-turn send's chips and quote so a Stop can hand them back. */
@@ -468,7 +480,7 @@ export function takeQueuedDraft(sendId: string | undefined): QueuedDraft | undef
   return draft;
 }
 
-export type ReturnedSend = DraftRestore & { requestText: string; replyToId?: string; mentionIds?: string[] };
+export type ReturnedSend = DraftRestore & { pasted?: PasteSpan[]; requestText: string; replyToId?: string; mentionIds?: string[] };
 
 /** Puts the first stopped send back in the composer, with its quote, ahead of what is already typed. The rest stay separate Not sent rows, so two sends never go out as one. */
 export function returnSendsToComposer(id: string, threadId: string, sends: readonly ReturnedSend[]): void {
@@ -480,6 +492,7 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   // a returned sendId is cancelled server-side, so the next Send needs a fresh one
   markDraftEdited(id);
   const text = [first, typed].filter((draft) => draft.text.trim()).map((draft) => draft.text).join("\n\n");
+  restorePastes(id, first.requestText, first.pasted);
   setMentionPicks(id, [...(first.mentionIds ?? []), ...(mentionPicks(id) ?? [])], text);
   restoreComposerDraft(id, {
     text,
@@ -490,7 +503,7 @@ export function returnSendsToComposer(id: string, threadId: string, sends: reado
   });
   if (first.replyToId) restoreReplyDraft(threadId, first.replyToId);
   for (const send of rest) {
-    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds });
+    rememberFailedComposerSend(id, { sendId: crypto.randomUUID(), text: send.text, requestText: send.requestText, pasted: send.pasted, replyToId: send.replyToId, threadId, mentionIds: send.mentionIds });
   }
 }
 
@@ -622,6 +635,7 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
   if (sent.after || draftRevision(sent.draftId) !== sent.revision) {
     rememberFailedComposerSend(sent.draftId, {
       sendId: sent.sendId,
+      pasted: sent.pasted,
       text: sent.text,
       requestText: sent.requestText,
       replyToId: sent.replyToId,
@@ -631,6 +645,7 @@ export function recoverFailedComposerSend(sent: ComposerSendSnapshot): "restored
     });
     return "outbox";
   }
+  restorePastes(sent.draftId, sent.requestText, sent.pasted);
   setMentionPicks(sent.draftId, sent.mentionIds, sent.text);
   markDraftEdited(sent.draftId);
   restoreComposerDraft(sent.draftId, {

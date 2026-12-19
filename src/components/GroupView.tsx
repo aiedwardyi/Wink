@@ -215,6 +215,7 @@ export function RoomToolChip({
       bound={Boolean(accountId)}
       usageLimit={tool.usageLimit}
       usageWait={tool.usageWait}
+      otherPc={tool.otherPc}
       driverKind={driverKind}
       signIn={tool.signIn}
       accountRefused={tool.accountRefused}
@@ -357,6 +358,10 @@ export const Transcript = memo(function Transcript({
   const focus = state.focusMessage;
   const focusedId = focus && !focus.consumed && focus.threadId === group.threadId ? focus.messageId : null;
   const findCurrent = useFindCurrentId();
+  const pinnedQuestionId = useMemo(
+    () => pinnedQuestion({ messages: withAcceptedMessages(group.messages, state.acceptedSends?.[group.threadId]), pageHead: group.pageHead, hasMore: group.hasMore })?.id,
+    [group.messages, group.threadId, group.pageHead, group.hasMore, state.acceptedSends],
+  );
   const lastBotTextId = useMemo(
     () => transcript.findLast((entry) => entry.role === "bot" && entry.kind === "text" && !isVoiceLine(entry) && isShownMessage(entry))?.id,
     [transcript],
@@ -509,7 +514,7 @@ export const Transcript = memo(function Transcript({
                 message={m}
                 transcript={questionTranscript}
                 askerName={memberOf(m.from?.botId)?.name ?? m.from?.name}
-                pinned={pinnedQuestion(group)?.id === m.id}
+                pinned={pinnedQuestionId === m.id}
                 onPick={readOnly ? undefined : (answer) => dispatch({
                   type: "answerGroupCard", groupId: group.id, messageId: m.id, answer,
                   view: { threadId: group.threadId, messages: questionTranscript },

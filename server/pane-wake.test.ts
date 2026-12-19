@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { webhookWake } from "./webhook-work.ts";
 import { paneNotesForTurn, paneNotesSinceLastUserTurn } from "./context-compaction.ts";
 import { endsNoteWindow, hasLocalUndeliveredPaneNote, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, paneWakeChats, PaneWakeScheduler, paneWakeEnabled, type WakeAdmission } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
@@ -42,7 +43,7 @@ describe("PaneWakeScheduler", () => {
     const startTurn = vi.fn().mockResolvedValue({});
     if (failure === "rejected start") startTurn.mockRejectedValueOnce(new Error("offline"));
     const { scheduler, wake } = harness();
-    const scope = { startTurn, paneWake: scheduler, store: { groupByThread: () => null, activePath: () => [] },
+    const scope = { startTurn, webhookWake, paneWake: scheduler, store: { groupByThread: () => null, activePath: () => [], taskByThread: () => undefined },
       joinedRoomThreads: new Set(), paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false,
       console: { warn: vi.fn() }, teamSnags: undefined };
     wake.mockImplementation(new Function("scope", `with (scope) { return ({ ${handler} }).wake; }`)(scope));
@@ -182,8 +183,8 @@ describe("PaneWakeScheduler", () => {
     const handler = source.slice(first, source.indexOf("  readOnlyTurns:", first));
     const { scheduler, wake } = harness();
     const startTurn = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
-    const scope = { startTurn, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
-      store: { activePath: () => [] }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
+    const scope = { startTurn, webhookWake, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
+      store: { activePath: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
     const joined = new Function("scope", `with (scope) { return ({ ${handler} }).startTurn; }`)(scope);
     // The joined room catches rejected starts itself and the scheduler only sees the enqueue.
     wake.mockImplementation((bot, thread) => {

@@ -5,7 +5,7 @@
 // A PC with no other PC never opens a connection or starts a timer here.
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import type { DeviceListItem } from "../device-sync.ts";
+import { stillListed, type DeviceListItem } from "../device-sync.ts";
 import type { LiveIngestResult, LivePacketBatch, LiveThreadProgress, LocalCommitNotice } from "../thread-sync-v2-store.ts";
 import { seatKey } from "../rooms/seat-key.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, refuseLiveSync } from "./auth.ts";
@@ -43,6 +43,7 @@ export interface LiveSyncWireHost {
   workspaceId(): string | null;
   /** This PC's synced device list, current PC included. */
   devices(): DeviceListItem[];
+  relay?(listed: boolean, owner: string | null): void;
   /** The running chat sync store, or null while chat sync is off. */
   sync(): LiveSyncStore | null;
   isThreadEligible(threadId: string): boolean;
@@ -84,7 +85,8 @@ export function isLiveSyncPath(target: string | undefined): boolean {
 
 /** Same tailnet goes direct, then the relay when the direct host stops answering; otherwise the relay when the PC has one. */
 export function defaultPeerUrls(device: DeviceListItem, self: DeviceListItem | undefined): string[] {
-  const relay = device.relayHost;
+  const relay = device.relayHost ?? device.syncRelayHost;
+  if (!device.host && !relay) return [];
   if (relay && device.host === relay) return [`https://${relay}`];
   const net = TAILNET_HOST.exec(device.host)?.[1];
   const ownNet = self ? TAILNET_HOST.exec(self.host)?.[1] : undefined;
@@ -145,7 +147,9 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     const live = livePeers(devices, { writerId: host.sync()?.writerId ?? null, key: ownKey() }, Date.now());
     peerKeys = new Map([...live].map(([deviceId, peer]) => [deviceId, peer.key]));
     keysReadAt = Date.now();
-    return { self: devices.find((device) => device.current), live };
+    const self = devices.find((device) => device.current);
+    host.relay?.(devices.length > 1 && stillListed(devices, self) && !!host.sync() && !!host.workspaceId(), host.ownerSub());
+    return { self, live };
   }
 
   function ensureFeed(): LiveSyncFeed | null {
@@ -260,6 +264,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
       reconcilePeers(listed);
     } catch (error) {
       // Drive sync carries every change either way; the next pass tries again.
+      host.relay?.(false, null);
       if (!recheckFailed) console.warn("live chat sync: recheck failed", error);
       recheckFailed = true;
     }
@@ -300,6 +305,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     previews: () => previewSnapshot.frames(),
     async close() {
       closed = true;
+      host.relay?.(false, null);
       context = null;
       if (recheckSoon) clearImmediate(recheckSoon);
       feed?.close();

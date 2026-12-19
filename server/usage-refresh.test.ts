@@ -813,6 +813,26 @@ describe("antigravity /usage as agy 1.5 prints it", () => {
     ]);
   });
 
+  it("reads the selected Gemini home and retains both model groups", async () => {
+    const read = vi.fn(async (_cli: string, _env: NodeJS.ProcessEnv) => quotaOf(live));
+    const refresh = createUsageRefresh({ antigravity: read });
+    for (const id of ["first", "second"]) {
+      const account = { id, of: "antigravity", home: join(tmpdir(), id), generation: 1 };
+      const result = await refresh("antigravityAgent", { instanceId: id, account });
+      expect(read).toHaveBeenLastCalledWith("agy", expect.objectContaining({ HOME: account.home, USERPROFILE: account.home, AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" }));
+      expect(result.report?.poolWindows?.map((w) => [w.id, w.usedPercent])).toEqual([
+        ["gemini:five_hour", 30], ["gemini:seven_day", 8.7], ["3p:five_hour", 0], ["3p:seven_day", 0],
+      ]);
+    }
+  });
+
+  it("never falls through to a different Gemini home's quota server", async () => {
+    const rpc = vi.fn(async () => fixtures.antigravityAgent);
+    await expect(readAntigravityQuota("agy", { HOME: "isolated", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" },
+      { usage: async () => { throw new Error("refresh"); }, rpc })).rejects.toThrow("refresh");
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
   it("shows both bars through refresh", async () => {
     const refresh = createUsageRefresh({ platform: "linux", antigravity: async () => quotaOf(live) });
     const result = await refresh("antigravityAgent", { instanceId: "agy" });

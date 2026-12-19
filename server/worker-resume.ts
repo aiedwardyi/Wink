@@ -20,7 +20,7 @@ function movedNudge(label: string, card?: string) {
 }
 
 export interface WorkerResume {
-  engine: "claude" | "codex";
+  engine: "claude" | "codex" | "grok";
   nativeId: string;
   accountId: string;
   accountGeneration: number;
@@ -42,6 +42,10 @@ export interface WorkerResume {
 }
 
 export function baseAccount(id: string, driver: string, environment: NodeJS.ProcessEnv): AccountContext {
+  if (driver === "antigravityAgent") {
+    const home = process.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+    return Object.freeze({ id, of: id, generation: 0, home: home || homedir() });
+  }
   const [selector, folder] = driver === "codex" ? ["CODEX_HOME", ".codex"] : driver === "grokAgent" ? ["GROK_HOME", ".grok"] : ["CLAUDE_CONFIG_DIR", ".claude"];
   const home = Object.entries(environment).find(([key]) => key.toUpperCase() === selector)?.[1]
     || join(driver === "codex" || driver === "grokAgent" ? environment.HOME || environment.USERPROFILE || homedir() : homedir(), folder);
@@ -72,7 +76,7 @@ export const VALUES = new Set(["--model", "-m", "--effort", "--settings", "--set
   "--betas", "--fallback-model", "--max-budget-usd", "--output-format", "--input-format", "--config", "--sandbox", "-s", "--ask-for-approval", "-a",
   "--enable", "--disable", "--image", "-i", "--cd", "-C"]);
 const SWITCHES = new Set(["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--strict-mcp-config", "--verbose", "--debug",
-  "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--no-alt-screen", "--no-daemon", "--search", "--disable-slash-commands"]);
+  "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--no-alt-screen", "--no-daemon", "--search", "--disable-slash-commands", "--always-approve", "--trust"]);
 
 export function resumeArgs(resume: WorkerResume) {
   if ((!resume.fresh && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(resume.nativeId))

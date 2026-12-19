@@ -3,7 +3,7 @@ import type { RateLimitWindow } from "./contracts.ts";
 import type { RateLimitsMap, RateLimitsReport } from "./rate-limits-store.ts";
 
 type Engine = { name: string; instanceId: string };
-type SpawnUsage = { line?: string };
+type SpawnUsage = { line?: string; spent?: "five_hour" | "seven_day" };
 export type SpawnAccount = { readonly id: string; readonly generation: number; readonly name: string };
 
 // First words of the terminal_spawn templates, each with its engine's default instance.
@@ -53,16 +53,30 @@ type Deps = {
   now?: () => number;
 };
 
+const refresher = (deps: Pick<Deps, "rateLimits" | "save" | "refresh">) => async (instanceId: string) => {
+  const result = await deps.refresh(instanceId, deps.rateLimits.get(instanceId));
+  const current = deps.rateLimits.get(instanceId);
+  if (result.report && (!current || Date.parse(result.report.observedAt) >= Date.parse(current.observedAt))) {
+    deps.rateLimits.set(instanceId, result.report);
+    deps.save(instanceId, result.report);
+  }
+};
+
+/** Refreshes each reading older than STALE_MS, all at once and each within the cap; one still out keeps its old reading. */
+export function createStaleRefresh(deps: Pick<Deps, "rateLimits" | "save" | "refresh" | "now">) {
+  const now = deps.now ?? Date.now;
+  const refreshed = refresher(deps);
+  return async (ids: string[]) => {
+    await Promise.all(ids.map((id) => {
+      const report = deps.rateLimits.get(id);
+      return report && now() - Date.parse(report.observedAt) > STALE_MS ? settleWithin(refreshed(id), REFRESH_CAP_MS) : undefined;
+    }));
+  };
+}
+
 export function createSpawnUsage(deps: Deps) {
   const now = deps.now ?? Date.now;
-  const refreshed = async (instanceId: string) => {
-    const result = await deps.refresh(instanceId, deps.rateLimits.get(instanceId));
-    const current = deps.rateLimits.get(instanceId);
-    if (result.report && (!current || Date.parse(result.report.observedAt) >= Date.parse(current.observedAt))) {
-      deps.rateLimits.set(instanceId, result.report);
-      deps.save(instanceId, result.report);
-    }
-  };
+  const refreshed = refresher(deps);
   return async (command: string, account?: SpawnAccount): Promise<SpawnUsage> => {
     const engine = account ? { name: account.name, instanceId: account.id } : spawnEngine(command);
     // Legacy panes do not inherit the instance's account environment.
@@ -70,8 +84,9 @@ export function createSpawnUsage(deps: Deps) {
     const report = deps.rateLimits.get(engine.instanceId);
     if (!report || !(now() - Date.parse(report.observedAt) <= STALE_MS)) await settleWithin(refreshed(engine.instanceId), REFRESH_CAP_MS);
     const at = now();
+    const current = deps.rateLimits.get(engine.instanceId);
     // A passed reset makes the last fill history, so that window drops out.
-    const live = (deps.rateLimits.get(engine.instanceId)?.windows ?? []).filter((window) => window.resetsAt === null || window.resetsAt > at);
+    const live = (current?.windows ?? []).filter((window) => window.resetsAt === null || window.resetsAt > at);
     const session = live.find((window) => window.id === "five_hour");
     const weekly = live.find((window) => window.id === "seven_day");
     if (!session && !weekly) return {};
@@ -80,6 +95,8 @@ export function createSpawnUsage(deps: Deps) {
       weekly && `weekly ${left(weekly)}%`,
     ].filter(Boolean).join(", ");
     const name = deps.nameOf?.(engine.instanceId, engine.name) ?? engine.name;
-    return { line: `${name} usage left: ${text}.` };
+    const fresh = current !== undefined && at - Date.parse(current.observedAt) <= STALE_MS;
+    const spent: SpawnUsage["spent"] = !fresh ? undefined : weekly && left(weekly) === 0 ? "seven_day" : session && left(session) === 0 ? "five_hour" : undefined;
+    return { line: `${name} usage left: ${text}.`, spent };
   };
 }

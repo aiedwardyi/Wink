@@ -40,7 +40,7 @@ async function stop() {
 afterEach(async () => { await stop(); removeTestData(home); });
 
 interface ChatOptions {
-  resetReply?: boolean;
+  resetReply?: boolean; nickname?: string;
   refusal?: "limit" | "sign-in"; weekOnly?: boolean; five?: boolean; gate?: boolean; astra?: boolean;
   room?: boolean; group?: boolean; full?: boolean; weekly?: boolean; tools?: boolean; pinned?: boolean; spent?: boolean; addedMain?: boolean;
   alternatives?: number; failAll?: boolean; noReply?: boolean; codexLimit?: boolean; reserved?: string;
@@ -204,6 +204,7 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
     await refresh();
   };
   await boot();
+  if (options.nickname) await api("accounts/deskCodex/name", "POST", { nickname: options.nickname });
   if (options.weekOnly) await api("usage/refresh/deskClaude?fresh=1", "POST");
   if (spent) await api("usage/refresh/deskCodex?fresh=1", "POST");
   const { bot } = z.object({ bot: botSchema }).parse(await api("bots", "POST", { name: "Fixture" }));
@@ -344,7 +345,7 @@ it.each([
     expect(prompt.split(marker)).toHaveLength(2);
     expect(prompt).toContain("Work saved so far.");
   }
-  expect(messages.find(row => row.tool?.usageWait)?.tool?.usageWait?.account).toMatch(calls ? /^Codex / : /^Claude /);
+  expect(messages.find(row => row.tool?.usageWait)?.tool?.usageWait?.account).toBe(calls ? "fixture@example.test" : "slot1@example.test");
 }, 60_000);
 
 it("resumes private work at reset with a group still queued", async () => {
@@ -457,7 +458,7 @@ it("keeps a manual pick during the scan", async () => {
 }, 60_000);
 
 it("restores the first handoff and attachment after reload", async () => {
-  const h = await chat("claude", { pinned: true, noReply: true, effort: "high" });
+  const h = await chat("claude", { pinned: true, noReply: true, effort: "high", nickname: "Studio" });
   await until(async () => expect(["finished", "waiting", "manual"]).toContain(await h.wait()));
   await stop();
   await h.boot();
@@ -467,6 +468,10 @@ it("restores the first handoff and attachment after reload", async () => {
   expect(rows.find(row => row.tool?.usageWait)?.turnModel?.instanceId).toBe("deskCodex");
   expect(h.turns()).toHaveLength(1);
   expect(h.turns()[0].split("fixture-ref.txt")).toHaveLength(2);
+  expect(rows.find(row => row.tool?.usageWait)?.tool?.usageWait?.account).toBe("Studio");
+  await h.say("Check the outline");
+  await until(async () => expect(h.turns()).toHaveLength(2));
+  expect(h.turns()[1]).toContain("Check the outline");
 }, 60_000);
 
 it("skips a spent Main and checks the next sign-in before changing engines", async () => {
@@ -655,7 +660,7 @@ it.each([
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toHaveLength(1);
   expect(rows.filter(row => row.text === "hello from fake claude")).toHaveLength(1);
-  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Claude /) } }]);
+  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: "slot1@example.test" } }]);
   expect([h.claude, ...h.profiles.map(slot => slot.home)].map(asked)).toEqual([1, 1, 0]);
   expect(h.turns()).toHaveLength(0);
   expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskClaude).toBe(h.profiles[0].id);
@@ -671,7 +676,7 @@ it("goes to Codex once every Claude is unpaid or spent", async () => {
   expect(h.turns()[0].split(marker)).toHaveLength(2);
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toHaveLength(1);
-  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Codex /) } }]);
+  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: "fixture@example.test" } }]);
 }, 60_000);
 
 it("goes on with the next Codex when its ChatGPT plan has ended", async () => {
@@ -680,7 +685,7 @@ it("goes on with the next Codex when its ChatGPT plan has ended", async () => {
   await until(async () => expect(await h.wait()).toBe("finished"));
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toHaveLength(1);
-  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Codex /) } }]);
+  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: "other@example.test" } }]);
   expect(h.turns()).toHaveLength(1);
   expect(read(join(h.codexSlot.home, "plan.json.turns")).split(marker)).toHaveLength(2);
   expect((await h.signIns()).find(account => account.id === "deskCodex")?.signIn).toBe("payment-due");
@@ -769,7 +774,7 @@ it.each(["deskGrok", "deskGemini", "deskMuse"])("goes on with the next AI once t
   expect(asked(h.claude)).toBe(0);
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toHaveLength(1);
-  expect(rows.flatMap(row => row.tool?.ok === false ? row.tool : [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Codex /) } }]);
+  expect(rows.flatMap(row => row.tool?.ok === false ? row.tool : [])).toMatchObject([{ usageWait: { account: "fixture@example.test" } }]);
 }, 60_000);
 
 it("goes once around from a used-up Muse, then waits for Claude", async () => {
@@ -785,7 +790,7 @@ it("goes on from a used-up Muse it was moved to", async () => {
   await until(async () => expect(await h.wait()).toBe("finished"));
   expect((await h.current()).modelSelection).toMatchObject({ instanceId: "deskCodex", mode: "automatic" });
   expect(h.turns()).toHaveLength(1);
-  expect((await h.rows()).flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Codex /) } }]);
+  expect((await h.rows()).flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: "fixture@example.test" } }]);
 }, 60_000);
 
 it("keeps Grok's notice when nobody can take over its used-up plan", async () => {

@@ -4,6 +4,7 @@ import { isVoiceLine, type CallTag } from "./live-call.ts";
 
 interface Row {
   id?: string;
+  parentId?: string | null;
   role: string;
   kind: string;
   text?: string;
@@ -70,7 +71,7 @@ const sameAsker = (left: Row, right: Row) => left.from?.botId === right.from?.bo
  * an older card closes as the person types past it or a newer card arrives. */
 /** `end` and `then` read `messages.slice(0, end)` followed by `then` without copying a long chat's path.
  * `cut`: rows above `messages` were not loaded, so a quote naming none of these cards answers one of those. */
-export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false): Map<T, AskState<T>> {
+export function askStates<T extends Row>(messages: readonly T[], end = messages.length, then?: T, cut = false, order?: Map<T, number>): Map<T, AskState<T>> {
   const states = new Map<T, AskState<T>>();
   const asked: T[] = [];
   let open: T[] = [];
@@ -107,19 +108,21 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
       }
       continue;
     }
-    const quoted = text.startsWith("Re: “") ? asked.findLast((card) => text.startsWith(answerPrefix(card))) : undefined;
+    // A parent inserted by sync after this reply wasn't there when the person typed it.
+    const seen = (card: T) => !order || order.get(card)! < order.get(message)!;
+    const quoted = text.startsWith("Re: “") ? asked.findLast((card) => seen(card) && text.startsWith(answerPrefix(card))) : undefined;
     if (quoted) {
       if (open.includes(quoted)) answer(quoted, text.slice(answerPrefix(quoted).length), message);
       continue;
     }
     // an answer to a card above these rows answers nothing here
     if (cut && QUOTED.test(text)) continue;
-    const latest = asked.at(-1);
+    const latest = order ? asked.findLast(seen) : asked.at(-1);
     if (latest?.card!.options?.includes(text.trim())) {
       if (open.includes(latest)) answer(latest, text, message);
       continue;
     }
-    const top = open.at(-1);
+    const top = order ? open.findLast(seen) : open.at(-1);
     if (top && (!top.card!.staysOpen || !top.card!.options?.length)) answer(top, text, message);
   }
   // replayed as if open, an answered card keeps the lines it held, so its patch settles no other question
@@ -130,6 +133,45 @@ export function askStates<T extends Row>(messages: readonly T[], end = messages.
     // Keep the exact linked row for clients reconciling a stale choice.
     if (state?.state === "answered" && state.by?.answersCard && state.reply === reply) continue;
     states.set(card, { state: "answered", reply });
+  }
+  return states;
+}
+
+/** Replay each branch on its own. A linked answer can land anywhere in the thread. */
+export function threadAskStates<T extends Row>(messages: readonly T[], cut = false): Map<T, AskState<T>> {
+  if (!messages.some(isAskUserCard)) return new Map();
+  const branched = messages.some((row, i) => i > 0 && row.parentId !== undefined && row.parentId !== messages[i - 1]!.id);
+  const states = branched ? new Map<T, AskState<T>>() : askStates(messages, messages.length, undefined, cut);
+  if (branched) {
+    const order = new Map(messages.map((row, i) => [row, i]));
+    const byId = new Map(messages.map((row) => [row.id, row]));
+    const parent = new Map<T, T>();
+    const tips = new Set(messages);
+    for (const [row, i] of order) {
+      const previous = row.parentId === undefined ? messages[i - 1] : row.parentId && byId.get(row.parentId);
+      if (previous) {
+        parent.set(row, previous);
+        tips.delete(previous);
+      }
+    }
+    for (const tip of tips) {
+      const path = new Set<T>();
+      for (let row: T | undefined = tip; row && !path.has(row); row = parent.get(row)) path.add(row);
+      for (const [card, state] of askStates([...path].reverse(), path.size, undefined, cut, order)) {
+        const prior = states.get(card);
+        if (!prior || prior.state === "waiting" || state.state === "answered") states.set(card, state);
+      }
+    }
+  }
+  const linked = new Map<string, T>();
+  for (const row of messages) {
+    if (row.answersCard && answersQuestion(row) && !linked.has(row.answersCard)) linked.set(row.answersCard, row);
+  }
+  if (linked.size) for (const card of states.keys()) {
+    const by = card.id && linked.get(card.id);
+    if (!by || card.card?.dismissed) continue;
+    const reply = firstLine(shownAnswer(by));
+    if (!card.card?.answered || firstLine(card.card.answered) === reply) states.set(card, { state: "answered", reply, by });
   }
   return states;
 }

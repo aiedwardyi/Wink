@@ -627,7 +627,9 @@ describe("ProviderRegistry", () => {
     await registry.startSignIn("engine", false, "pc:");
     await registry.startSignIn("engine", true, "pc:");
     const [desktop, phone] = start.mock.calls;
-    expect([desktop[2], desktop[3]?.[key] === value, desktop[5]?.paste]).toEqual([args, false, desktopPaste]);
+    const windowsGemini = kind === "antigravityAgent" && process.platform === "win32";
+    expect([desktop[2], desktop[3]?.[key] === value, desktop[5]?.paste]).toEqual(windowsGemini ? [deviceArgs, true, true] : [args, false, desktopPaste]);
+    if (windowsGemini) expect(desktop[5]).toMatchObject({ mode: "code", openLink: true });
     expect([phone[2], phone[3]?.[key], phone[5]?.paste]).toEqual([deviceArgs, value, true]);
     await registry.disposeAll();
   });

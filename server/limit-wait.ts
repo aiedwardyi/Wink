@@ -83,7 +83,7 @@ export class LimitWaits {
     const destination = this.continuation(id);
     const row = this.store.get(id);
     if (row && destination && !destination.started && sameModelSelection(destination.selection, selection) && this.deps.rotation) {
-      destination.started = this.deps.rotation.label(destination.slot);
+      destination.started = this.deps.rotation.label(destination.slot, row);
       this.show(row);
     }
   }

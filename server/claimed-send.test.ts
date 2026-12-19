@@ -16,6 +16,7 @@ import type { ModelSelection } from "./contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { closeMessageDb } from "./message-db.ts";
+import { holdOtherNotes, webhookWork } from "./webhook-work.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { applyPendingModel } from "./pending-model.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
@@ -114,6 +115,7 @@ async function fixture(selection: ModelSelection) {
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
     roomTaskThreads: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
+    holdOtherNotes, webhookWork,
     isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
     summaryInstance, goalsOf: () => [], logSummaryCall: noop, memoryLookup: { ready: recall },
   });

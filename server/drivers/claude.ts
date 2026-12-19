@@ -1604,7 +1604,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         });
       }
       lastSpawn.set(threadId, { cli: config.cli, args: [...args], mcpServers: structuredClone(mcpServers), cwd, env, policy: turn.leanStartup === true ? launchPolicy : turnPolicy, cursor: sessionId ?? newSessionId! });
-      if (!prepare) {
+      if (!prepare && !webhook) {
         plans.delete(threadId);
         plans.set(threadId, { ...turn, text: "", trace: undefined, transcript: undefined, resumeFallback: undefined, systemUpdate: undefined, resumeCursor: sessionId ?? newSessionId! });
         if (plans.size > 64) plans.delete(plans.keys().next().value!);
@@ -1747,7 +1747,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...(t.promptAccepted ? { promptAccepted: true } : {}),
         });
         session.wakeDeadline = null;
-        if (session.child.exitCode === null && !session.closing) armIdle(threadId);
+        if (session.webhook && !hasLiveBackgroundWork(session)) closeSession(threadId, "webhook finished");
+        else if (session.child.exitCode === null && !session.closing) armIdle(threadId);
       };
       session.settleTurn = settle;
       // the attempt failed but the TURN continues: keep the thread busy, emit
@@ -2357,6 +2358,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (sessions.get(threadId) === session) {
           sessions.delete(threadId);
           lastSpawn.delete(threadId);
+          if (session.webhook) {
+            brokerGeneration.delete(threadId);
+            emit({ ...base(threadId, currentTurnId()), type: "session.exited" });
+          }
           const plan = plans.get(threadId);
           if (plan && session.sessionId) plan.resumeCursor = session.sessionId;
         }

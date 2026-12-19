@@ -25,7 +25,6 @@ export function OptionCard({
   const dispatch = useStoreDispatch();
   const { t } = useI18n();
   const [custom, setCustom] = useState("");
-  const [pending, setPending] = useState(false);
   const card = message.card;
   if (!card || shouldHideOnboardingCard(message)) return null;
   const { title, subtitle, options } = card;
@@ -35,8 +34,7 @@ export function OptionCard({
 
   const answer = (text: string) => {
     const trimmed = text.trim();
-    if (!trimmed || pending || card.answered) return;
-    setPending(true);
+    if (!trimmed || card.answered) return;
     dispatch({ type: "answerCard", botId, messageId: message.id, answer: trimmed });
   };
 
@@ -46,7 +44,6 @@ export function OptionCard({
         question={title}
         subtitle={subtitle || null}
         options={options}
-        pending={pending}
         selectedOption={selectedOption}
         customAnswered={customAnswered}
         onPick={answer}

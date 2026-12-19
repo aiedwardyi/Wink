@@ -5,7 +5,7 @@ import { isInstanceId } from "./accounts.ts";
 import { terminalPaneCountsGrant } from "./terminal-grant.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
-const savedWorker = { engine: z.enum(["claude", "codex"]), accountId: z.string().refine(isInstanceId), accountGeneration: z.number().int().nonnegative(),
+const savedWorker = { engine: z.enum(["claude", "codex", "grok"]), accountId: z.string().refine(isInstanceId), accountGeneration: z.number().int().nonnegative(),
   template: z.object({ executable: z.string().max(32), args: z.array(z.string().max(64 * 1024)).max(1024) }), forkOf: z.string().uuid().optional() };
 const paneSchema = z.object({
   mode: z.literal("pane"), botId: z.string(), paneId: z.string().uuid(), caller: z.string().optional(),
@@ -25,7 +25,7 @@ const inputSchema = z.object({
 const countSchema = z.object({ count: z.number().int().nonnegative(), unknown: z.number().int().nonnegative(), generations: z.record(z.string(), z.number().int().nonnegative()) });
 const runsSchema = z.object({ runs: z.array(z.object({
   botId: z.string().regex(/^[\w-]{1,128}$/), paneId: z.string().min(1).max(128), label: z.string().max(40).nullable(),
-  engine: z.enum(["claude", "codex"]), accountId: z.string().refine(isInstanceId),
+  engine: z.enum(["claude", "codex", "gemini"]), accountId: z.string().refine(isInstanceId),
   accountGeneration: z.number().int().nonnegative(), state: z.enum(["busy", "idle", "limit", "starting"]),
 })) });
 
@@ -33,7 +33,7 @@ export type WorkerMove = NonNullable<z.infer<typeof inputSchema>["move"]>;
 export type WorkerRun = z.infer<typeof runsSchema>["runs"][number];
 export type WorkerRuns = { known: true; runs: WorkerRun[] } | { known: false; reason: "no-host" | "old-host" | "error" | "timeout" };
 
-export async function liveWorkerRuns(access: TerminalBridgeAccess | null, filter: { botId?: string; engine?: "claude" | "codex" } = {}, timeoutMs = 5_000, fetchImpl: typeof fetch = fetch): Promise<WorkerRuns> {
+export async function liveWorkerRuns(access: TerminalBridgeAccess | null, filter: { botId?: string; engine?: "claude" | "codex" | "gemini" } = {}, timeoutMs = 5_000, fetchImpl: typeof fetch = fetch): Promise<WorkerRuns> {
   if (!access) return { known: false, reason: "no-host" };
   const query = new URLSearchParams();
   if (filter.botId !== undefined) query.set("botId", filter.botId);

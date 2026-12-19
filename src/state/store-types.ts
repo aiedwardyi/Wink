@@ -114,8 +114,9 @@ export interface Message {
     accountId?: string;
     updateInstanceId?: string;
     folder?: string;
-    usageLimit?: { resetsAt: number | null; model?: boolean };
+    usageLimit?: { resetsAt: number | null; model?: boolean; ownerDeviceId?: string };
     usageWait?: import("../../server/limit-wait-store").UsageWaitView;
+    otherPc?: { name?: string };
   };
   /** user messages sent into a running turn - the model saw it mid-turn */
   steered?: boolean;
@@ -126,6 +127,7 @@ export interface Message {
   takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
+  replyTurnId?: string;
   /** The turn ended before this reply finished. */
   stopped?: true;
   /** The new-bot offer reply that carries the Import Memory prompt. */
@@ -676,6 +678,7 @@ type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
+  pasted?: Array<[number, number]>;
   draftId: string;
   onStorageFailure?: () => void;
   text: string;
@@ -735,6 +738,8 @@ export type Action =
       type: "patchGroup";
       groupId: string;
       patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section" | "pinned">>;
+      /** sent instead of patch, so the server drops this one bot from its own roster */
+      removeMemberId?: string;
     }
   | { type: "removeGroupBot"; groupId: string; botId: string }
   | { type: "deleteGroup"; groupId: string }
@@ -773,7 +778,8 @@ export type Action =
   | { type: "editMessage"; botId: string; messageId: string; text: string; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
   | { type: "switchBranch"; botId: string; messageId: string }
   | { type: "threadActive"; threadId: string; activeLeafId: string; workerPermissions?: Message[] }
-  | { type: "answerCard"; botId: string; messageId: string; answer: string }
+  | { type: "answerCard"; botId: string; messageId: string; answer: string; view?: { threadId: string; messages: readonly Message[] } }
+  | { type: "reopenCard"; botId: string; threadId: string; messageId: string; answer: string }
   | { type: "dismissCard"; botId: string; messageId: string }
   /** rooms: a member's ask_user question, answered by a room message */
   | { type: "answerGroupCard"; groupId: string; messageId: string; answer: string; view?: { threadId: string; messages: readonly Message[] } }
@@ -823,7 +829,7 @@ export type Action =
   | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string }[]> }
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
   | { type: "botPatched"; bot: BotAnnouncement }
-  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[] }
+  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean }
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }

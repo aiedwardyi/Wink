@@ -309,16 +309,19 @@ describe("harness playbook", () => {
   it("has a Clean up section with the junction warning and per-card scratch folder", () => {
     const prompt = loadHarnessPlaybook();
     expect(prompt).toContain("## Clean up");
-    expect(prompt).toContain("follows every junction inside it");
+    expect(prompt).toContain("Windows junctions can put shared files at risk");
     expect(prompt).toContain("-Attributes ReparsePoint | % { [System.IO.Directory]::Delete(");
-    expect(prompt).toContain("wipes their targets");
+    expect(prompt).toContain("Results vary by Git version");
     expect(prompt).toContain("wink-<NICKNAME>");
     expect(prompt).toContain("Delete the big files in it that nobody needs before the report.");
     expect(prompt).toContain("delete the ones nobody needs before your final report.");
     expect(prompt).toContain("Wink removes it when the pane closes; close with `keep` to hand it to the next card.");
-    expect(prompt).toContain("Wink removes clean worktrees a day after pane close if all commits are on a remote.");
-    expect(prompt).toContain("Squash-landed, unpushed worktrees: use the manual rules above.");
-    expect(prompt).toContain("For manual removals, remove a path only if all hold");
+    expect(prompt).toContain("saved on a branch, even without a push.");
+    expect(prompt).toContain("Never delete or reuse a worker's branch.");
+    expect(prompt).toContain("git -C <repo> worktree add <free-path> <branch>");
+    expect(prompt).toContain("Keep worker branches even after a squash.");
+    expect(prompt).toContain("Leave and report any remnants.");
+    expect(prompt).toContain("Remove only your recorded paths");
     expect(prompt).toContain("Never delete by wildcard, age or folder size");
     expect(prompt).not.toContain("Remove it once the branch has landed");
   });

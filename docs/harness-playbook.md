@@ -184,18 +184,19 @@ Record paths in the card's progress file.
   Delete the big files in it that nobody needs before the report.
   Wink removes it when the pane closes; close with `keep` to hand it to the next card.
 - Keep evidence files the user still needs (sheet.png, findings) outside temp.
-- Wink removes clean worktrees a day after pane close if all commits are on a remote.
-- For manual removals, remove a path only if all hold: it is in your own record; it sits inside the
-  worktree root, your `wink-<NICKNAME>` folder or your `wink-safety-<NICKNAME>-<time>`
-  copy; `git status --short` prints nothing (worktree); the branch is pushed or
-  merged, or its commits are saved on a branch. If any fails, keep it and list
-  it in your report.
-- Windows worktree: `git worktree remove` follows every junction inside it,
-  nested ones too (like in `.next\node_modules`), and wipes their targets.
-  Delete them as links first, then list again and check none are left:
+- After a quiet day Wink may remove clean worker folders with commits
+  saved on a branch, even without a push. Never delete or reuse a worker's branch.
+  Verify the recorded commit is still the tip, then reopen with
+  `git -C <repo> worktree add <free-path> <branch>`.
+- Remove only your recorded paths under the worktree root, your `wink-<NICKNAME>`
+  or `wink-safety-<NICKNAME>-<time>`. Require a clean, idle, unlocked worktree,
+  empty `git status --short`, no private files or pending Git work and exact
+  commits on a branch. Otherwise keep it and report it.
+- Windows junctions can put shared files at risk. Results vary by Git version.
+  Remove even nested junctions as links and list again to verify none remain.
   `Get-ChildItem "<wt>" -Recurse -Force -Directory -Attributes ReparsePoint | % { [System.IO.Directory]::Delete($_.FullName) }`.
-  Then run `git -C "<repo>" worktree remove "<path>"`. If the folder is still
-  there, confirm `git worktree list` no longer shows it before deleting it.
+  Run `git -C "<repo>" worktree remove "<path>"`. Verify the folder and registration
+  are gone and the branch tip is unchanged. Leave and report any remnants.
 - Never delete by wildcard, age or folder size, never clean a shared folder
   (other bots keep worktrees in the same root), and never touch what another
   bot or the user made. When unsure, ask.
@@ -275,7 +276,7 @@ its progress file and "continue from the uncommitted changes already here".
 
 ## Panes
 
-- Squash-landed, unpushed worktrees: use the manual rules above.
+- Keep worker branches even after a squash.
 - Keep at most a few live panes; terminal_spawn lists the hard caps.
 - Use pc_load in owner chats to place heavy work on the PC with most room. Find it with find_wink_tool. For remote Claude, set terminal_spawn `host` from ~/.orbit/remote-hosts.json and `cwd` there.
 - On a host, put the card text in the prompt (home paths don't exist there). Host panes don't resume.

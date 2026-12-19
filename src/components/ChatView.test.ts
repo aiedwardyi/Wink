@@ -507,7 +507,7 @@ describe("ChatView worker rows", () => {
     const current = { ...botA, messages: [userMsg("ua", "go"), launch("p1", LABEL), launch("p2", "B"), launch("p3", "C | script")] } as Bot;
     const { host, unmount } = await mountChat(current);
     try {
-      expect(rows(host).map((b) => b.textContent)).toEqual(["THEME-CYCLESonnet 5.5 · MediumMedStarting", "BWorking", "CscriptWorking"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["THEME-CYCLESonnet 5.5 · MediumMedWorking", "BWorking", "CscriptWorking"]);
       await act(async () => { rows(host)[0]!.click(); });
       expect(host.querySelector("[data-orbit-worker]")?.textContent).toBe("Folder: C:\\repo");
       expect(host.textContent).not.toContain("Launched");
@@ -683,11 +683,11 @@ describe("ChatView worker rows", () => {
     ] } as Bot;
     const { host, unmount } = await mountChat(current);
     try {
-      expect(states(host)).toEqual(["starting", "waiting", "done", "failed"]);
+      expect(states(host)).toEqual(["working", "waiting", "done", "failed"]);
       expect(host.querySelector("[data-worker-strip]")).toBeNull();
       const button = host.querySelector<HTMLButtonElement>("[data-show-pane-button]")!;
       expect(button.closest("[class*='@container/chathead']")).not.toBeNull();
-      expect(button.getAttribute("aria-label")).toBe("1 Waiting, 1 Starting. Show workers");
+      expect(button.getAttribute("aria-label")).toBe("1 working, 1 waiting, 0 failed, 0 done. Show workers");
       const badge = button.querySelector("[data-worker-badge]")!;
       expect(badge.textContent).toBe("2");
       expect(badge.classList.contains("bg-warning")).toBe(true);
@@ -695,7 +695,7 @@ describe("ChatView worker rows", () => {
       const list = await paneList();
       expect(list.querySelector("h2")?.textContent).toBe("A's workers");
       expect(Array.from(list.querySelectorAll("li")).map((li) => li.textContent)).toEqual([
-        "GUIDEOpus 5.5 · HighWaiting", "BUILDGPT-6 Astra · HighStarting",
+        "GUIDEOpus 5.5 · HighWaiting", "BUILDGPT-6 Astra · HighWorking",
       ]);
       await act(async () => { document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
       expect(workerList()).toBeNull();
@@ -704,7 +704,7 @@ describe("ChatView worker rows", () => {
     }
   });
 
-  it("counts all starting workers on the pane button", async () => {
+  it("counts all working helpers on the pane button", async () => {
     stubDom();
     // SAFETY: botA is a full Bot fixture; only messages is replaced, with valid Messages.
     const current = { ...botA, messages: [userMsg("ua", "go"), ...Array.from({ length: 7 }, (_, i) => launch(`${i}0000000-1`, `W${i} | Opus 5.5 | high`, i + 1))] } as Bot;
@@ -712,8 +712,8 @@ describe("ChatView worker rows", () => {
     try {
       const badge = host.querySelector("[data-show-pane-button] [data-worker-badge]")!;
       expect(badge.textContent).toBe("7");
-      expect(badge.classList.contains("bg-ink-secondary")).toBe(true);
-      expect(paneLabel(host)).toBe("7 Starting. Show workers");
+      expect(badge.classList.contains("bg-accent")).toBe(true);
+      expect(paneLabel(host)).toBe("7 working, 0 waiting, 0 failed, 0 done. Show workers");
     } finally {
       await unmount();
     }
@@ -1040,13 +1040,13 @@ describe("ChatView worker rows", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(StoreProvider, null, createElement(GroupView, { group }), createElement(WorkersPane))));
-      expect(rows(host).map((b) => b.textContent)).toEqual(["REVIEWGPT-6.1 Sol · HighStarting", "CHECKOpus 5.5 · HighDone"]);
+      expect(rows(host).map((b) => b.textContent)).toEqual(["REVIEWGPT-6.1 Sol · HighWorking", "CHECKOpus 5.5 · HighDone"]);
       expect(host.textContent).not.toContain("Green.");
       expect(host.querySelector("[data-worker-strip]")).toBeNull();
       const button = host.querySelector("[data-show-pane-button]")!;
       expect(button.closest("[class*='@container/chathead']")).not.toBeNull();
       expect(button.querySelector("[data-worker-badge]")?.textContent).toBe("1");
-      expect(button.getAttribute("aria-label")).toBe("1 Starting. Show workers");
+      expect(button.getAttribute("aria-label")).toBe("1 working, 0 waiting, 0 failed, 0 done. Show workers");
       await act(async () => button.dispatchEvent(new MouseEvent("click", { bubbles: true })));
       const list = await vi.waitFor(() => {
         const people = document.querySelector<HTMLElement>('[data-side-panel][data-tab="people"] [data-people-list]');

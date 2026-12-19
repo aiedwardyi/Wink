@@ -19,11 +19,14 @@ const CARD = "Read the card and do it.";
 const COMMAND = {
   claude: `claude --model opus --effort high --dangerously-skip-permissions '${CARD}'`,
   codex: `codex --model gpt-6.2-sol -c model_reasoning_effort='high' '${CARD}'`,
+  grok: `grok -m grok-4.7 --effort high --always-approve --trust '${CARD}'`,
 };
-const NAME = { claude: "Claude", codex: "Codex" };
+const NAME = { claude: "Claude", codex: "Codex", grok: "Grok" };
 const LIMIT = {
   claude: "  ⎿  You've hit your session limit · resets 3am (Asia/Seoul)\r\n\r\n  What do you want to do?\r\n  ❯ 1. Stop and wait for limit to reset\r\n    2. Upgrade your plan\r\n",
   codex: "■ You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/\r\ncodex/settings/usage to purchase more credits or try again at 10:14 PM.\r\n\r\n\r\n  Approaching rate limits\r\n  Switch to gpt-6-luna for lower credit usage?\r\n\r\n\r\n› 1. Switch to gpt-6-luna                   Fast and affordable model for easier tasks.\r\n  2. Keep current model\r\n",
+  // A real Grok pane at its weekly limit, 120 columns wide.
+  grok: "  Help improve Grok                                                                                 [Opt out] [Opt in]\r\n  Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,\r\n  for training and debugging purposes. Change anytime via settings.\r\n  Read Terms and Privacy Policy.\r\n  │\r\n  │  You hit your weekly limit.\r\n  │\r\n  │\r\n  │  1 (○) Upgrade tier      Upgrade to a higher tier for more usage\r\n  │  2 (○) Buy more credits  Purchase credits to keep using Grok Build\r\n  │  3 (○) Try Again         Resubmit the last prompt once you have usage again\r\n  │\r\n  │  ↑/↓ navigate · y copy                                                                            Enter:submit\r\n  │\r\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking\r\n",
 };
 const CONTINUE = "Your last step may not have finished. Check the real state first (git status, git log, remote branch, test output) and skip anything already done. Never redo a push, merge or release unless you confirm it did not happen; if unsure, report BLOCKED with what you found. Then continue the card.";
 const sha = (text, as = "hex") => createHash("sha256").update(text).digest(as);
@@ -59,12 +62,13 @@ async function fixture(engine = "claude", { added = 2, auto = true, processes = 
   const bases = {
     claude: { driver: "claudeAgent", environment: { CLAUDE_CONFIG_DIR: path.join(root, "claude") } },
     codex: { driver: "codex", environment: { CODEX_HOME: path.join(root, "codex") } },
+    grok: { driver: "grokAgent", environment: { GROK_HOME: path.join(root, "grok") } },
   };
   const accounts = new AccountService(root, () => bases);
-  const logins = { claude: ["claude"], codex: ["codex"] };
-  for (const base of ["claude", "codex"]) for (let i = 0; i < added; i++) logins[base].push((await accounts.identify((await accounts.add(base)).id, `${base}${i}`)).id);
+  const logins = { claude: ["claude"], codex: ["codex"], grok: ["grok"] };
+  for (const base of ["claude", "codex", "grok"]) for (let i = 0; i < added; i++) logins[base].push((await accounts.identify((await accounts.add(base)).id, `${base}${i}`)).id);
   const number = (base, id) => logins[base].indexOf(id) + 1;
-  const slots = ["claude", "codex"].flatMap((base) => logins[base].map((id) => ({ id, base, engine: base, generation: accounts.get(id)?.generation ?? 0,
+  const slots = ["claude", "codex", "grok"].flatMap((base) => logins[base].map((id) => ({ id, base, engine: base, generation: accounts.get(id)?.generation ?? 0,
     identity: sha(`${base}${number(base, id)}@example.test`), loginKey: id })));
   const f = { root, logins, auto, clock: Date.UTC(2026, 9, 4), used: {}, taken: [], shells: [], programs: [], log: [], notes: [], events: [], quiet: false, held: null };
   open.push(f);
@@ -86,15 +90,17 @@ async function fixture(engine = "claude", { added = 2, auto = true, processes = 
   f.ledger = () => JSON.parse(fs.readFileSync(ledger, "utf8"));
 
   const run = (child, line) => setImmediate(() => {
-    const { ORBIT_PANE: pane, ORBIT_SESSION_AUTH: auth, ORBIT_SESSION_GENERATION: launchGeneration, CLAUDE_CONFIG_DIR, CODEX_HOME } = child.options.env;
+    const { ORBIT_PANE: pane, ORBIT_SESSION_AUTH: auth, ORBIT_SESSION_GENERATION: launchGeneration, CLAUDE_CONFIG_DIR, CODEX_HOME, GROK_HOME } = child.options.env;
     const [program, ...args] = [...line.replace(/^& /, "").matchAll(/'((?:[^']|'')*)'|(\S+)/g)].map(([, quoted, bare]) => bare ?? quoted.replaceAll("''", "'"));
-    const home = (program === "claude" ? CLAUDE_CONFIG_DIR : CODEX_HOME) ?? path.join(root, program);
+    const home = (program === "claude" ? CLAUDE_CONFIG_DIR : program === "grok" ? GROK_HOME : CODEX_HOME) ?? path.join(root, program);
     const prompt = args.find((arg) => arg.includes("the card"));
     const entry = { engine: program, args, home, pane, child, cwd: child.options.cwd, prompt };
     f.log.push(`run ${f.programs.push(entry) - 1}`);
     child.entry = f.programs.length - 1;
     child.data(`\x1b]133;D;${pane};0\x07\x1b]133;C;${pane};${sha(line, "base64")}\x07${line}\r\n`);
     if (!NAME[program]) return;
+    // Grok keeps no conversation another sign-in could open.
+    if (program === "grok") return void Object.assign(entry, { said: [prompt] });
     const talk = conversation(program, home, args);
     if (talk.refused) return child.data(`${talk.refused}\r\n\x1b]133;D;${pane};1\x07`);
     Object.assign(entry, { id: talk.id, from: talk.from, file: talk.file, said: [...talk.said, prompt] });
@@ -107,7 +113,7 @@ async function fixture(engine = "claude", { added = 2, auto = true, processes = 
     let gone;
     const child = { pid: 1000 + f.log.length, options, writes: [], entry: "shell", exited: new Promise((resolve) => { gone = resolve; }), released: () => f.lost === true,
       onData(fn) { child.data = fn; }, onExit(fn) { child.exit = fn; }, resize() {},
-      write(text) { child.writes.push(text); if (/^(?:&|claude|codex) /.test(text)) run(child, text.trim()); },
+      write(text) { child.writes.push(text); if (/^(?:&|claude|codex|grok) /.test(text)) run(child, text.trim()); },
       kill() {
         if (child.stopping) return;
         child.stopping = true;
@@ -207,6 +213,44 @@ describe.each(["claude", "codex"])("a %s helper at its usage limit", (engine) =>
     expect(next.said[0]).toBe(`${CARD} Continuing with the ${NAME[engine]} 2 account. The earlier conversation did not carry over, so read the card's progress file first. ${CONTINUE}`);
     expect(f.alive()).toEqual([next]);
     expect(f.notes).toEqual([]);
+  });
+});
+
+describe("a grok helper at its usage limit", () => {
+  const FREE = "    ♦ Create TASK.progress.md +5/-3\r\n    ♦ Thought for 1.1s\r\n    ♦ Ran fetch Langfuse, Phoenix, Opik, MLflow, Weave, TruLens\r\n [Click here to Upgrade] or use Ctrl+O\r\n │\r\n │  You hit your free usage limit.\r\n │\r\n │\r\n │  1 (○) Upgrade to SuperGrok        For everyday coding and productivity tasks\r\n │  2 (○) Upgrade to SuperGrok Plus   Significantly higher usage and rate limits\r\n │  3 (○) Upgrade to SuperGrok Heavy  Get the most out of Grok Build. Highest usage limits.\r\n │\r\n │  ↑/↓ navigate · y copy                                                                              Enter:submit\r\n │\r\n Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking\r\n";
+  const WIDE = { cols: 120, rows: 30 };
+  it.each([["weekly", LIMIT.grok], ["free usage", FREE]])("ends the program at its %s limit, then starts its task again on the next sign-in in the same pane", async (_name, screen) => {
+    const f = await fixture("grok");
+    const pane = await f.open("ONE", undefined, WIDE);
+    await f.show(pane, screen);
+    f.clock += 121_000;
+    const next = await f.starts(2);
+    expect(next).toMatchObject({ engine: "grok", pane: pane.sessionId, home: f.home("grok", 2), cwd: f.root });
+    expect(next.said).toEqual([`${CARD} Continuing with the Grok 2 account. The earlier conversation did not carry over, so read the card's progress file first. ${CONTINUE}`]);
+    expect(next.args.join(" ")).toContain("-m grok-4.7 --effort high --always-approve --trust");
+    expect(f.log.slice(-3)).toEqual(["stop 0", "ended 0", "run 1"]);
+    expect(f.alive()).toEqual([next]);
+    expect(f.listed().map((row) => row.label)).toEqual(["ONE"]);
+    await until(() => expect(f.notes).toEqual([{ pane: pane.sessionId,
+      text: `LIMIT: Grok hit its usage limit and started again on Grok 2 in the same pane. Its conversation did not carry over, so it reads its task again and goes on from the work in ${f.root}.` }]));
+  });
+
+  it("with no Grok sign-in left gets a LIMIT note and stays as it is", async () => {
+    const f = await fixture("grok");
+    for (const id of f.logins.grok) f.used[id] = 100;
+    await f.limit(await f.open("ONE", undefined, WIDE));
+    await until(() => expect(f.notes).toHaveLength(1));
+    expect(f.notes[0].text).toMatch(/^LIMIT: Grok hit its usage limit\. Its work so far stays in .+\. Send "continue" after the reset, or move the job to another engine\./);
+    expect(f.programs).toHaveLength(1);
+    expect(f.log.filter((line) => line.startsWith("stop"))).toEqual([]);
+  });
+
+  it("without a saved run gets a LIMIT note and stays as it is", async () => {
+    const f = await fixture("grok", { added: 0 });
+    await f.limit(await f.open("ONE", undefined, WIDE));
+    await until(() => expect(f.notes).toHaveLength(1));
+    expect(f.notes[0].text).toMatch(/^LIMIT: Grok hit its usage limit\. Its work so far stays in .+\. Send "continue" after the reset, or move the job to another engine\.$/);
+    expect(f.programs).toHaveLength(1);
   });
 });
 

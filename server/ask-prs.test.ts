@@ -192,7 +192,7 @@ describe("ask PRs outside a git folder", () => {
   it("tells the bot about a check it could not run on a turn with no ask due a verdict", async () => {
     const prs = desktop([]);
     const asks = [ask(914, { ref: "PR 2098 merged; PASSWORD-FILTER-2" })];
-    expect(asksNudge(asks, Date.now(), "ok go")).toBe("");
+    expect(asksNudge(asks, 1_000, "ok go")).toBe("");
     prs.take("bot", "thread", asks);
     await prs.settled();
     const failedNote = (prs as { failedNote?: (botId: string, threadId: string, asks: readonly TaskAsk[]) => string }).failedNote;

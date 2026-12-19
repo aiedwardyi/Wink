@@ -79,7 +79,7 @@ export interface Rotation {
   current(row: LimitWait, mainId?: string): boolean;
   control(row: LimitWait, target: Login): string;
   commit(id: string, guard: () => boolean): Promise<void>;
-  label(slot: Login): string;
+  label(slot: Login, row?: LimitWait): string;
 }
 
 export type Chain = {

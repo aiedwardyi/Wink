@@ -35,7 +35,7 @@ it("shows the leftover size per bot and the skip rules on hover", async () => {
     expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
     expect(host.querySelector("[data-storage-bots]")?.textContent).toBe("Wink 2.0 GB · Other 1.0 GB");
     const info = host.querySelector('[aria-label="What Clean up never deletes"]')!;
-    expect(info.getAttribute("title")).toBe("Never deletes a bot's work folder that:\n- a bot is still using\n- has uncommitted changes\n- has commits not pushed to GitHub\n- you pinned or locked\nA bot's scratch folder goes once no bot has used it for a day, even with uncommitted changes.");
+    expect(info.getAttribute("title")).toBe("Never deletes a bot's work folder that:\n- a bot is still using\n- has uncommitted changes\n- has commits not saved on a branch or GitHub\n- you pinned or locked\nA bot's scratch folder goes once no bot has used it for a day, even with uncommitted changes.\nBranches are never deleted.");
   } finally { await unmount(); }
 });
 
@@ -50,6 +50,26 @@ it("stays quiet while measuring and asks again until the size is ready", async (
   } finally { await unmount(); }
 });
 
+const confirmClean = () => act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button:last-child')!.click());
+
+it("asks before cleaning on the phone and leaves the folders alone on Cancel", async () => {
+  phone.on = true;
+  const { host, unmount } = await mount();
+  try {
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
+    expect(request).not.toHaveBeenCalledWith("/api/storage/clean", { method: "POST" });
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector("h2")?.textContent).toBe("Clean up old bot work?");
+    expect(dialog.textContent).toContain("Old bot work is using 3.0 GB.");
+    expect(dialog.textContent).toContain("Clean up removes the folders your bots are done with. Anything still in use or not saved stays. This can't be undone.");
+    const cancel = dialog.querySelector("button")!;
+    expect(cancel.textContent).toBe("Cancel");
+    await act(async () => cancel.click());
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally { await unmount(); }
+});
+
 it("Clean up stays pressable while the first measure runs", async () => {
   request.mockResolvedValueOnce({ ...idle, measuring: true, at: null, total: 0, bots: [] }).mockResolvedValueOnce({ ...idle, cleaning: true });
   const { host, unmount } = await mount();
@@ -57,6 +77,8 @@ it("Clean up stays pressable while the first measure runs", async () => {
     const button = host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!;
     expect([button.textContent, button.disabled]).toEqual(["Clean up", false]);
     await act(async () => button.click());
+    expect(document.querySelector('[role="dialog"] p')?.textContent).toMatch(/^Clean up removes/);
+    await confirmClean();
     expect(request).toHaveBeenCalledWith("/api/storage/clean", { method: "POST" });
   } finally { await unmount(); }
 });
@@ -84,7 +106,9 @@ it("Clean up runs the shared clean and lists what stayed with its reason", async
     const button = host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!;
     expect(button.textContent).toBe("Clean up");
     await act(async () => button.click());
-    expect(request).toHaveBeenCalledWith("/api/storage/clean", { method: "POST" });
+    expect(request).toHaveBeenCalledTimes(1);
+    await confirmClean();
+    expect(request.mock.calls.filter(([url]) => url === "/api/storage/clean")).toEqual([["/api/storage/clean", { method: "POST" }]]);
     expect(button.textContent).toBe("Cleaning up…");
     await act(async () => vi.advanceTimersByTimeAsync(1500));
     const status = host.querySelector('[role="status"]')!;
@@ -92,7 +116,7 @@ it("Clean up runs the shared clean and lists what stayed with its reason", async
     expect([...status.querySelectorAll("[data-storage-reason]")].map((line) => line.textContent)).toEqual([
       "In use (1): live",
       "Uncommitted changes (1): edits",
-      "Not pushed to GitHub (5): a, b, c and 2 more",
+      "Not saved on a branch (5): a, b, c and 2 more",
       "Pinned or locked (1): mine",
     ]);
   } finally { await unmount(); }
@@ -107,7 +131,13 @@ it("a tap on the phone opens the skip rules in Korean", async () => {
     expect(info.hasAttribute("title")).toBe(false);
     await act(async () => info.click());
     expect(host.querySelector("[data-storage-rules]")?.textContent).toContain("이런 봇 작업 폴더는 지우지 않아요:");
+    expect(host.textContent).toContain("브랜치나 GitHub에 저장 안 된 커밋이 있는 폴더");
+    expect(host.textContent).toContain("브랜치는 지우지 않아요.");
     expect(host.querySelector("[data-storage-row] > button")?.textContent).toBe("정리");
+    request.mockResolvedValue(cleaned);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
+    await confirmClean();
+    expect(host.textContent).toContain("브랜치에 저장 안 됨");
   } finally { await unmount(); }
 });
 
@@ -116,6 +146,7 @@ it("a failed Clean up keeps the row and reads the size again", async () => {
   try {
     request.mockRejectedValueOnce(new Error("network"));
     await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
+    await confirmClean();
     expect(request).toHaveBeenCalledTimes(3);
     expect(host.textContent).toContain("Leftover bot folders: 3.0 GB");
     expect(host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.disabled).toBe(false);

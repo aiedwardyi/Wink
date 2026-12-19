@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { I18nProvider, translate, type LocaleId } from "@/lib/i18n";
 import { localizeServerLine } from "@/lib/activity-runs";
+import { arrivalChatForFrame } from "@/lib/arrival-glow";
 import { StoreProvider, useStoreDispatch, type Bot, type InstanceInfo, type Message } from "@/state/store";
 import { chatUsageLimit } from "../../server/drivers/rate-limits";
 import type { UsageWaitView } from "../../server/limit-wait-store";
@@ -28,7 +29,7 @@ async function mount(
     model?: boolean; message?: string; reset?: number | null; usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
   } = {},
   limited = true,
-  extra?: { driverKind?: string; setupInstance?: InstanceInfo },
+  extra?: { driverKind?: string; setupInstance?: InstanceInfo; otherPc?: { name?: string } },
 ) {
   localStorage.setItem("omb-locale", locale);
   const host = document.createElement("div"); document.body.append(host);
@@ -350,4 +351,61 @@ it.each(["en", "ko"] as const)("renders a Gemini free-tier daily quota limit wit
     await act(async () => root.unmount());
     host.remove();
   }
+});
+
+const otherPcRows: Array<[string, UsageWaitView | undefined]> = [
+  ["account move", { ...base, state: "finished", resumesAt: null, account: "Claude 2" }],
+  ["nickname", { ...base, state: "finished", resumesAt: null, account: "작업실" }],
+  ["sign-in email", { ...base, state: "finished", resumesAt: null, account: "person@example.com" }],
+  ["plan used up", undefined],
+  ["waiting", base],
+  ["used up until Continue", { ...base, state: "manual" }],
+];
+
+it.each(["en", "ko"] as const)("names the other PC in front of today's words on every usage row (%s)", async (locale) => {
+  vi.setSystemTime(new Date("2026-10-30T01:00:00Z"));
+  const [named, unnamed] = locale === "en" ? ["On Desk PC: ", "On your other PC: "] : ["Desk PC에서: ", "다른 PC에서: "];
+  for (const [, view] of otherPcRows) {
+    const here = await mount(locale, view, undefined, {}, true, { driverKind: "claudeAgent" });
+    const today = here.host.textContent;
+    if (view?.account) expect(here.host.querySelector("strong")?.textContent).toBe(view.account);
+    const buttons = actions(here.host).length;
+    await here.close();
+    for (const [prefix, otherPc] of [[named, { name: "Desk PC" }], [unnamed, {}]] as const) {
+      const there = await mount(locale, view, undefined, {}, true, { driverKind: "claudeAgent", otherPc });
+      try {
+        expect(there.host.textContent).toBe(prefix + today);
+        expect(actions(there.host)).toHaveLength(buttons);
+      } finally { await there.close(); }
+    }
+  }
+});
+
+it("names the other PC in a 1:1 chat and in a group", async () => {
+  vi.stubGlobal("EventSource", class { close() {} });
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const row = (id: string): Message => ({ id, at: resumesAt, role: "bot", kind: "activity",
+    tool: { name: "error: Plan spent", ok: false, usageLimit: { resetsAt: null }, usageWait: { ...base, state: "finished", account: "Claude 2" }, otherPc: { name: "Desk PC" } } });
+  const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Wink", title: "", description: "", color: "blue", notifications: false, unread: false, busy: false, cwd: "/repo",
+    modelSelection: { instanceId: "claude", model: "opus" }, messages: [row("m-chat")] };
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null,
+      createElement("div", { "data-case": "chat" }, createElement(ChatView, { bot })),
+      createElement("div", { "data-case": "group" }, createElement(RoomToolChip, { message: row("m-group") }))))));
+    for (const chat of ["chat", "group"]) {
+      expect(host.querySelector(`[data-case="${chat}"] [data-usage-wait]`)?.textContent).toBe("On Desk PC: Continuing with the Claude 2 account.");
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+it("keeps another PC's usage row quiet in the chat list, live or synced", () => {
+  const row: Message = { id: "m", at: 1, role: "bot", kind: "activity", tool: { name: "error: Plan spent", ok: false, usageLimit: { resetsAt: null, ownerDeviceId: "pc-a" }, usageWait: { ...base, state: "finished", account: "Claude 2" }, otherPc: { name: "Desk PC" } } };
+  const chats = { hydrated: true, selectedId: "other", bots: [{ id: "bot", threadId: "thread" }], groups: [] };
+  expect(arrivalChatForFrame({ threadId: "thread", message: row }, chats)).toBeNull();
+  expect(arrivalChatForFrame({ threadId: "thread", imported: true, message: row }, chats)).toBeNull();
 });

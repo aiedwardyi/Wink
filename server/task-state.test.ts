@@ -38,7 +38,7 @@ import {
   type TaskResumePacket,
 } from "./task-state.ts";
 import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } from "./task-state-fold.ts";
-import { fileLeftovers, mergeTaskAsks, taskAskSchema, type TaskAsk } from "./task-asks.ts";
+import { asksNudge, fileLeftovers, mergeTaskAsks, taskAskSchema, type TaskAsk } from "./task-asks.ts";
 
 const packet = (overrides: Partial<TaskResumePacket> = {}): TaskResumePacket => ({
   v: 1,
@@ -172,6 +172,33 @@ describe("task resume packets", () => {
     const kept = [{ id: "A1", ask: "Renew the domain", status: "open" as const, until: 1_800_000_000_000, shown: 1_700_000_000_000, at: 100, changedAt: 100 }];
     expect(writeTaskResumePacket(packet({ asks: kept }), { dir }).asks).toEqual(kept);
     expect(readTaskResumePacket("thread-1", { dir })?.asks).toEqual(kept);
+  });
+
+  it("keeps daily checks beside asks readable by 1.0.347, including through a staged save", () => {
+    const linked: TaskAsk = { id: "A1", ask: "Ship drafts", status: "building", ref: "PR #21", at: 100, changedAt: 120 };
+    const promise: TaskAsk = { ...linked, id: "A2", status: "open", kind: "promise", key: "a".repeat(64), shown: 140 };
+    const original = packet({ asks: [linked, promise], lastAskId: 2 });
+    writeTaskResumePacket(original, { dir });
+    const path = join(dir, "thread-1.json");
+    const before = readFileSync(path, "utf8");
+    const now = Date.now();
+    const checkedAt = { "A1:100": now, "A2:100": now };
+    writeTaskResumePacket({ ...original, checkedAt }, { dir });
+    const raw = readFileSync(path, "utf8");
+    expect(raw).toBe(before);
+    expect(z.array(taskAskSchema).parse(JSON.parse(raw).asks)).toEqual([linked, { ...linked, id: "A2", status: "open", shown: 140 }]);
+    expect(readdirSync(dir).sort()).toEqual(["thread-1.json", "thread-1.promises.json"]);
+    expect(readTaskResumePacket("thread-1", { dir })).toMatchObject({ checkedAt, asks: [linked, promise] });
+    const other = join(dir, "other");
+    fs.mkdirSync(other);
+    for (const file of ["thread-1.json", "thread-1.promises.json"]) fs.copyFileSync(join(dir, file), join(other, file));
+    const received = readTaskResumePacket("thread-1", { dir: other })!;
+    expect(asksNudge(received.asks, now, "ok", [], false, received.checkedAt)).toBe("");
+    expect(asksNudge(received.asks, now + 86_400_000, "ok", [], false, received.checkedAt)).toContain("[Wink quiet check");
+    stageTaskResumePacket({ ...original, nextAction: "Next" }, { dir });
+    expect(settleTaskResumePacket("thread-1", { dir })?.checkedAt).toEqual(checkedAt);
+    writeTaskResumePacket(packet({ asks: [], lastAskId: 2 }), { dir });
+    expect(readTaskResumePacket("thread-1", { dir })?.checkedAt).toEqual(checkedAt);
   });
 
   it("keeps a promise's kind beside the record, so an older build still reads its goal and asks", () => {

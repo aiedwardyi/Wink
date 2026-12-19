@@ -1256,6 +1256,7 @@ function build(scope) {
       const integrations = {};
       const importOpen = false;
       const verifyDoc = { fixTurn: () => undefined };
+      const webhook = false;
       const isUnattended = () => false;
       const turnStartedByUser = () => commsDepth === 0;
       ${prepareLine}
@@ -1314,7 +1315,6 @@ return build;
       peerTurnSource.set(_threadId, watched.sourceThreadId);
     },
     peerReplies: { start: () => ({ release() {} }) },
-    webhookTurn: () => false,
     finalizeDelegationWatch: () => true,
     failUnwatchedDelegation: () => false,
     commsBus: { store: opts.store, broadcast: () => {} },

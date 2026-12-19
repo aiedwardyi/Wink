@@ -373,6 +373,7 @@ describe("a teammate's line in a shared bot group", () => {
     const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
+      const webhook = false;
       const isCancelled = () => false;
       return (async () => { ${chain} })();
     `));
@@ -458,6 +459,7 @@ describe("a teammate's line in a shared bot group", () => {
     const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
+      const webhook = false;
       const isCancelled = () => false;
       return (async () => { ${chain} })();
     `));
@@ -595,13 +597,14 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const runner = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "runClaimedGroupMemberTurn")!;
     let spread = false;
     const walk = (node: ts.Node) => {
-      const sent = ts.isCallExpression(node) && node.expression.getText(index).endsWith(".sendTurn") ? node.arguments[0] : undefined;
+      const sent = ts.isVariableDeclaration(node) && node.name.getText(index) === "input" ? node.initializer : undefined;
       const input = sent && ts.isCallExpression(sent) && sent.expression.getText(index) === "guestTurnInput" ? sent.arguments[0] : sent;
       if (input && ts.isObjectLiteralExpression(input)) spread = input.properties.some((prop) => prop.getText(index) === "...access");
       ts.forEachChild(node, walk);
     };
     walk(runner);
     expect(spread).toBe(true);
+    expect(runner.getText(index)).toContain("providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input)");
     const deps = { authority, chainAsk, bot, lane, works, askById, askFromHost, askRiders };
     const variables = ["riders", "requestId", "lead", "guestAsked", "guestReadOnly", "access"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
     return new Function(...Object.keys(deps), `${js(variables)}\nreturn access;`)(...Object.values(deps));
@@ -628,7 +631,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
       event: { type: "request.opened", requestType: "permission", requestId: "r1", threadId: group.threadId, tool: "Bash", summary: "npm run build", ...event },
       member: undefined, roomThreadId: event.threadId ?? group.threadId,
       bot: undefined, group: store.group(group.id), speaker: { botId: wink }, store, teammateAskTurn, readOnlyAskTurn, readOnlyTurnThreads, failTeammateAskTurn, autoVerdict, ASK_DENY_NOTE, pushMessage,
-      isUnattended: () => false, turnCwdByThread: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, appendDecision: vi.fn(), DATA_DIR,
+      origin: undefined, isUnattended: () => false, turnCwdByThread: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, appendDecision: vi.fn(), DATA_DIR,
     };
     new Function(...Object.keys(scope), js(`switch (event.type) { ${fold!.getText(index)} }`))(...Object.values(scope));
     return { respondToRequest, pushMessage };

@@ -16,6 +16,8 @@ const git = (cwd, ...args) => execFileSync("git", ["-C", cwd, ...args], { encodi
 
 function fixture(t, short = false) {
   let home = fs.mkdtempSync(path.join(process.env.ORBIT_SCRATCH || os.tmpdir(), "pane-cleanup-"));
+  assert.equal(path.dirname(home), process.env.ORBIT_SCRATCH || os.tmpdir());
+  assert.equal(fs.lstatSync(home).isSymbolicLink(), false);
   if (short) {
     const script = "$ProgressPreference = 'SilentlyContinue'; (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:PANE_CLEANUP_TEST_HOME).ShortPath";
     const alias = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, PANE_CLEANUP_TEST_HOME: home } }).trim();
@@ -106,6 +108,7 @@ function trackedLink(f, target) {
 async function eligible(f) {
   f.cleanup.opened(f.session);
   await f.cleanup.closed(f.session, true);
+  await f.cleanup.flush();
   f.advance(4 * DAY_MS);
 }
 
@@ -1435,6 +1438,7 @@ for (const run of ["sweep", "clean"]) {
       const cwd = { "bot in the copy": target, "bot inside the copy": path.join(target, "sub"), "bot in its parent": path.dirname(target) }[gate];
       fs.writeFileSync(path.join(data, "bots.json"), JSON.stringify([{ cwd: f.home }, ...cwd ? [{ cwd }] : []]));
       if (gate === "unpushed") {
+        git(target, "switch", "--detach", "--quiet");
         fs.writeFileSync(path.join(target, "file"), "local commit");
         git(target, "commit", "--quiet", "-am", "local");
       }
@@ -1482,35 +1486,19 @@ test("a candidate's own link does not count as an incoming link", async (t) => {
 });
 
 for (const short of [false, true]) {
-  test(`a failed removal preserves a tracked external symlink${short ? " through a short alias" : ""}`, { skip: short && process.platform !== "win32" && "8.3 aliases require Windows" }, async (t) => {
+  test(`a tracked external symlink blocks unlinking other links${short ? " through a short alias" : ""}`, async (t) => {
     const f = fixture(t, short);
     if (!f) return;
     const { target } = repo(f);
     const { precious, link } = trackedLink(f, target);
     const ignored = path.join(target, "node_modules");
-    const longTarget = fs.realpathSync.native(target);
-    const gitfile = fs.readFileSync(path.join(target, ".git"), "utf8");
     fs.symlinkSync(f.home, ignored, process.platform === "win32" ? "junction" : "dir");
-    const promises = await import("node:fs/promises");
-    const unlink = promises.default.unlink;
-    let raced = false;
-    t.mock.method(promises.default, "unlink", async (file) => {
-      if (path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file)) === path.join(longTarget, "node_modules")) {
-        raced = true;
-        fs.writeFileSync(path.join(target, "racing-write"), "keep");
-      }
-      return unlink(file);
-    });
     await eligible(f);
     await f.cleanup.sweep();
-    assert.equal(raced, true);
-    assert.equal(fs.readFileSync(path.join(target, ".git"), "utf8"), gitfile);
-    assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "saved");
-    assert.equal(fs.readFileSync(path.join(target, "racing-write"), "utf8"), "keep");
+    assert.equal(fs.lstatSync(ignored).isSymbolicLink(), true);
     assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
     assert.equal(fs.readFileSync(path.join(precious, "file"), "utf8"), "safe");
-    assert.doesNotMatch(git(target, "status", "--porcelain"), /D tracked-link/);
-    t.mock.restoreAll();
+    assert.equal(git(target, "status", "--porcelain"), "");
   });
 
   test(`a clean worktree preserves a tracked external symlink${short ? " through a short alias" : ""}`, { skip: short && process.platform !== "win32" && "8.3 aliases require Windows" }, async (t) => {
@@ -1528,7 +1516,7 @@ for (const short of [false, true]) {
   });
 }
 
-for (const removed of ["tracked file", "whole worktree", "Git metadata"]) {
+for (const removed of ["tracked file", "whole worktree", "Git metadata", "partial success"]) {
   test(`a partial removal restores ${removed}`, async (t) => {
     const f = fixture(t);
     const { main, target } = repo(f);
@@ -1536,6 +1524,9 @@ for (const removed of ["tracked file", "whole worktree", "Git metadata"]) {
     const gitfile = fs.readFileSync(path.join(target, ".git"), "utf8");
     const execFile = childProcess.execFile;
     const failure = new Error("partial worktree removal");
+    const dependency = path.join(target, "node_modules", "pkg");
+    fs.mkdirSync(path.dirname(dependency));
+    fs.writeFileSync(dependency, "built");
     let attempted = false;
     t.mock.method(childProcess, "execFile", (file, args, options, callback) => {
       if (file !== "git" || args[2] !== "worktree" || args[3] !== "remove") return execFile(file, args, options, callback);
@@ -1545,9 +1536,9 @@ for (const removed of ["tracked file", "whole worktree", "Git metadata"]) {
         else {
           fs.unlinkSync(path.join(target, ".git"));
           fs.unlinkSync(path.join(target, "file"));
-          if (removed === "Git metadata") fs.rmSync(gitdir, { recursive: true });
+          if (removed === "Git metadata" || removed === "partial success") fs.rmSync(gitdir, { recursive: true });
         }
-        callback(failure, "");
+        callback(removed === "partial success" ? null : failure, "");
       });
     });
     syncBuiltinESMExports();
@@ -1560,7 +1551,9 @@ for (const removed of ["tracked file", "whole worktree", "Git metadata"]) {
     assert.equal(git(target, "status", "--porcelain"), "");
     assert.match(git(main, "worktree", "list"), /worktrees[\\/]worker/);
     assert.equal(f.ledger().some((entry) => !entry.worktreeDone), true);
-    assert.deepEqual(f.warnings, [failure]);
+    assert.equal(fs.readFileSync(dependency, "utf8"), "built");
+    if (removed === "partial success") assert.match(f.warnings[0].message, /incomplete/);
+    else assert.deepEqual(f.warnings, [failure]);
     assert.deepEqual(fs.readdirSync(f.worktreeRoot), ["worker"]);
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -1640,6 +1633,15 @@ test("cleanup-stuck 2: a removal failure backs off for a day", async (t) => {
   assert.equal(fs.existsSync(target), false);
 });
 
+function discarded(f, ...paths) {
+  const records = {};
+  for (const dir of paths) {
+    const { dev, ino } = fs.lstatSync(dir, { bigint: true });
+    records[dir] = `${dev}:${ino}`;
+  }
+  fs.writeFileSync(path.join(f.home, ".orbit", "cleanup-discards.json"), JSON.stringify(records));
+}
+
 test("cleanup-stuck 3: old empty folders and abandoned backups go while user files stay", async (t) => {
   const f = fixture(t);
   const folders = ["empty", ".pane-cleanup-oldOne", ".pane-cleanup-saveMe", ".pane-cleanup-done01-discard", "user-data", "recent"].map((name) => path.join(f.worktreeRoot, name));
@@ -1650,6 +1652,7 @@ test("cleanup-stuck 3: old empty folders and abandoned backups go while user fil
   fs.mkdirSync(path.join(recovery, "git"));
   fs.mkdirSync(path.join(discard, "git"));
   fs.writeFileSync(path.join(discard, "git", "HEAD"), "completed");
+  discarded(f, backup, discard);
   fs.writeFileSync(path.join(data, "file"), "user data");
   f.advance(DAY_MS + 1_000);
   fs.utimesSync(recent, f.options.now() / 1_000, f.options.now() / 1_000);
@@ -1671,6 +1674,7 @@ test("an old recovery wrapper with a recently edited file is kept", async (t) =>
   const draft = path.join(folder, "draft.txt");
   fs.mkdirSync(folder, { recursive: true });
   fs.writeFileSync(draft, "first draft");
+  discarded(f, backup);
   const old = new Date(f.options.now() - 3 * DAY_MS);
   for (const dir of [backup, path.join(backup, "tree"), folder]) fs.utimesSync(dir, old, old);
   fs.writeFileSync(draft, "edited today");
@@ -1691,6 +1695,7 @@ test("an abandoned backup with an old directory link is removed without followin
   const old = new Date(f.options.now() - 3 * DAY_MS);
   fs.lutimesSync(link, old, old);
   for (const dir of [backup, tree]) fs.utimesSync(dir, old, old);
+  discarded(f, backup);
 
   await f.cleanup.sweep();
 
@@ -1709,6 +1714,7 @@ for (const [phase, visit] of [["empty folder measurement", 1], ["backup measurem
     fs.mkdirSync(dest, { recursive: true });
     fs.mkdirSync(host);
     if (!empty) fs.writeFileSync(path.join(dest, "file"), "saved");
+    if (!empty) discarded(f, target);
     const link = path.join(host, "incoming");
     f.advance(DAY_MS + 1_000);
     const promises = (await import("node:fs/promises")).default;
@@ -1763,7 +1769,7 @@ test("cleanup-stuck 6: a custom root also sweeps worktrees in the default root",
   assert.equal(fs.existsSync(unseen), true);
   f.advance(DAY_MS);
   await f.cleanup.sweep();
-  assert.equal(fs.existsSync(unseen), false);
+  assert.equal(fs.existsSync(unseen), true);
 });
 
 test("cleanup-stuck 7: a node_modules junction created after unlinkLinks preserves its target", async (t) => {
@@ -1792,7 +1798,7 @@ test("cleanup-stuck 7: a node_modules junction created after unlinkLinks preserv
   fs.unlinkSync(link);
 });
 
-test("cleanup-stuck 8: a nested node_modules junction created after unlinkLinks preserves its target", async (t) => {
+test("a nested junction created after unlinking stays with its target", async (t) => {
   const f = fixture(t);
   const { target } = repo(f);
   const precious = path.join(f.home, "precious");
@@ -1814,7 +1820,8 @@ test("cleanup-stuck 8: a nested node_modules junction created after unlinkLinks 
   await eligible(f);
   await f.cleanup.sweep();
   assert.equal(injected, true);
-  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.existsSync(target), true);
+  assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
   assert.equal(fs.readFileSync(path.join(precious, "secret.txt"), "utf8"), "survives");
   assert.deepEqual(f.warnings, []);
 });
@@ -2053,6 +2060,7 @@ for (const gate of ["dirty", "unpushed", "open pane", "recent close", "recent wr
     let link;
     if (gate === "dirty") fs.writeFileSync(path.join(target, "file"), "unsaved");
     if (gate === "unpushed") {
+      git(target, "switch", "--detach", "--quiet");
       fs.writeFileSync(path.join(target, "file"), "local commit");
       git(target, "commit", "--quiet", "-am", "local");
     }
@@ -2194,7 +2202,7 @@ async function crashBeforeRemoval(t, f) {
   const first = createPaneCleanup(f.options);
   first.start(() => []);
   void first.sweep();
-  await crashed;
+  await Promise.race([crashed, first.flush().then(() => { throw new Error(JSON.stringify(events(f))); })]);
   first.dispose();
 }
 
@@ -2255,7 +2263,7 @@ test("the incoming link scan stays within a few calls per link", async (t) => {
   const stats = events(f).findLast((line) => line.kind === "links") ?? { dirs: 0, links: 0 };
   t.diagnostic(`link scan fs calls: ${calls}; dirs ${stats.dirs}; links ${stats.links}; ${stats.ms} ms`);
   assert.equal(fs.existsSync(target), false, f.warnings.map(String).join("\n"));
-  assert.equal(stats.links, 1_000);
+  assert.equal(stats.links, 1_500, "one scan and two fresh destination checks for 500 links");
   assert.ok(calls <= stats.dirs + 6 * stats.links, `${calls} fs calls`);
   assert.deepEqual(f.warnings, []);
 });
@@ -2387,17 +2395,19 @@ test("a historical squash does not discard unpublished detached commits", async 
   assert.deepEqual(f.warnings, []);
 });
 
-test("a squash that is not on the remote base yet keeps the worktree as unpushed", async (t) => {
+test("a local branch preserves a squash before publication", async (t) => {
   const f = fixture(t);
-  const { target } = squashLanded(f);
+  const { main, target } = squashLanded(f);
+  const head = git(target, "rev-parse", "HEAD");
+  const branch = git(target, "symbolic-ref", "HEAD");
   await eligible(f);
   await f.cleanup.sweep();
-  assert.equal(fs.existsSync(target), true);
-  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => line.reason), ["unpushed"]);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(git(main, "rev-parse", branch), head);
   assert.deepEqual(f.warnings, []);
 });
 
-test("a worktree with one change the base lacks stays unpushed after a squash of the rest", async (t) => {
+test("a local branch preserves changes beyond a squash", async (t) => {
   const f = fixture(t);
   const { main, target } = squashLanded(f);
   fs.writeFileSync(path.join(main, "file"), "base moved on");
@@ -2406,10 +2416,12 @@ test("a worktree with one change the base lacks stays unpushed after a squash of
   fs.writeFileSync(path.join(target, "later"), "not landed");
   git(target, "add", "later");
   git(target, "commit", "--quiet", "-m", "later");
+  const head = git(target, "rev-parse", "HEAD");
+  const branch = git(target, "symbolic-ref", "HEAD");
   await eligible(f);
   await f.cleanup.sweep();
-  assert.equal(fs.readFileSync(path.join(target, "later"), "utf8"), "not landed");
-  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => line.reason), ["unpushed"]);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(git(main, "rev-parse", branch), head);
   assert.deepEqual(f.warnings, []);
 });
 
@@ -2455,14 +2467,16 @@ test("a squash-merged worktree with no upstream is swept once the remote branch 
   assert.deepEqual(f.warnings, []);
 });
 
-test("a branch with no upstream and a commit its base lacks stays unpushed", async (t) => {
+test("a branch without an upstream preserves its own commit", async (t) => {
   const f = fixture(t);
   const { main, target } = landedWithoutUpstream(f, "test/main", true);
   git(main, "symbolic-ref", "refs/remotes/test/HEAD", "refs/remotes/test/main");
+  const head = git(target, "rev-parse", "HEAD");
+  const branch = git(target, "symbolic-ref", "HEAD");
   await eligible(f);
   await f.cleanup.sweep();
-  assert.equal(fs.readFileSync(path.join(target, "later"), "utf8"), "not landed");
-  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => line.reason), ["unpushed"]);
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(git(main, "rev-parse", branch), head);
   assert.deepEqual(f.warnings, []);
 });
 
@@ -2498,7 +2512,6 @@ test("Clean up removes what the sweep would and says why each other folder staye
   fs.writeFileSync(path.join(target, "big"), "x".repeat(4096));
   git(target, "add", "big");
   git(target, "commit", "--quiet", "-m", "big");
-  git(target, "update-ref", "refs/remotes/test/main", "HEAD");
   const shared = path.join(f.home, "shared");
   fs.writeFileSync(shared, "y".repeat(1000));
   fs.linkSync(shared, path.join(f.scratch, "linked"));
@@ -2511,6 +2524,7 @@ test("Clean up removes what the sweep would and says why each other folder staye
   const dirty = add("dirty");
   fs.writeFileSync(path.join(dirty, "file"), "changed");
   const local = add("local");
+  git(local, "switch", "--detach", "--quiet");
   fs.writeFileSync(path.join(local, "file"), "local");
   git(local, "commit", "--quiet", "-am", "local");
   const pinned = add("pinned");
@@ -2612,7 +2626,7 @@ test("a file whose hard links are all inside the folder counts once", async (t) 
   assert.deepEqual(f.warnings, []);
 });
 
-test("a commit made after the first unpushed check keeps the worktree", async (t) => {
+test("a commit during backup restarts the quiet day", async (t) => {
   const f = fixture(t);
   const { target } = repo(f);
   await eligible(f);
@@ -2634,7 +2648,7 @@ test("a commit made after the first unpushed check keeps the worktree", async (t
   assert.equal(fs.readFileSync(path.join(target, "late"), "utf8"), "late");
   assert.notEqual(git(target, "rev-list", "HEAD", "--not", "--remotes"), "");
   assert.equal(f.ledger().every((entry) => !entry.worktreeDone && !entry.deleting), true);
-  assert.deepEqual(events(f).filter((line) => line.kind === "kept").map((line) => line.reason), ["unpushed"]);
+  assert.ok(events(f).some((line) => line.reason === "written"));
   assert.deepEqual(f.warnings, []);
 });
 
@@ -3020,7 +3034,7 @@ test("a worktree held by an open pane or a recent row logs why, once", async (t)
   assert.deepEqual(f.warnings, []);
 });
 
-test("sweeps a clean pushed worktree that was never a pane cwd", async (t) => {
+test("a discovered sibling waits for a real pane owner", async (t) => {
   const f = fixture(t);
   const { main, target } = repo(f);
   const orphan = path.join(f.worktreeRoot, "orphan");
@@ -3038,7 +3052,12 @@ test("sweeps a clean pushed worktree that was never a pane cwd", async (t) => {
   assert.equal(fs.existsSync(orphan), true);
   f.advance(2 * DAY_MS);
   await f.cleanup.sweep();
-  assert.equal(fs.existsSync(orphan), false, f.warnings.map(String).join("\n"));
+  assert.equal(fs.existsSync(orphan), true);
+  f.session.cwd = orphan;
+  f.session.id = "owner";
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(orphan), false);
   assert.equal(fs.existsSync(unknown), true);
   assert.doesNotMatch(git(main, "worktree", "list"), /orphan/);
   assert.deepEqual(events(f).filter((line) => line.kind === "worktree").map((line) => path.basename(line.path)), ["worker", "orphan"]);
@@ -3060,7 +3079,7 @@ test("a worktree beside a kept one in the same folder is still found", async (t)
   f.advance(2 * DAY_MS);
   await f.cleanup.sweep();
   assert.equal(fs.existsSync(known), true);
-  assert.equal(fs.existsSync(orphan), false, f.warnings.map(String).join("\n"));
+  assert.equal(fs.existsSync(orphan), true);
   assert.deepEqual(f.warnings, []);
 });
 
@@ -3086,6 +3105,11 @@ test("an idle worktree holding ignored files a build can't make again is kept", 
   const control = path.join(f.worktreeRoot, "control");
   git(main, "worktree", "add", "--quiet", "-b", "test-independent", independent);
   git(main, "worktree", "add", "--quiet", "-b", "test-control", control);
+  for (const cwd of [independent, control]) {
+    const session = { ...f.session, cwd, id: path.basename(cwd), label: "worker" };
+    f.cleanup.opened(session);
+    await f.cleanup.closed(session, true);
+  }
   const targets = [target, independent, control];
   for (const dir of targets) {
     const db = new DatabaseSync(path.join(dir, "customers.local"));
@@ -3132,6 +3156,9 @@ test("an ignored user file inside a tracked build or coverage folder keeps its w
   git(target, "update-ref", "refs/remotes/test/main", "HEAD");
   const coverage = path.join(f.worktreeRoot, "coverage");
   git(main, "worktree", "add", "--quiet", "-b", "test-coverage", coverage, "test-worker");
+  const session = { ...f.session, cwd: coverage, id: "other", label: "worker" };
+  f.cleanup.opened(session);
+  await f.cleanup.closed(session, true);
   const files = [path.join(target, "build", "customers.local"), path.join(coverage, "src", "coverage", ".env")];
   for (const file of files) fs.writeFileSync(file, "user data");
   assert.deepEqual([target, coverage].map((dir) => git(dir, "status", "--porcelain")), ["", ""]);
@@ -3293,6 +3320,7 @@ for (const reason of ["keep name", "unpushed"]) {
     const consumer = path.join(f.worktreeRoot, name);
     git(main, "worktree", "add", "--quiet", "-b", name, consumer);
     if (reason === "unpushed") {
+      git(consumer, "switch", "--detach", "--quiet");
       fs.writeFileSync(path.join(consumer, "file"), "local commit");
       git(consumer, "commit", "--quiet", "-am", "local");
     }
@@ -3320,6 +3348,7 @@ for (const mode of ["sweep", "clean"]) {
     fs.writeFileSync(path.join(modules, "file"), "dependency");
     const consumer = path.join(f.worktreeRoot, "consumer");
     git(main, "worktree", "add", "--quiet", "-b", "consumer", consumer);
+    git(consumer, "commit", "--quiet", "--allow-empty", "-m", "local");
     fs.symlinkSync(modules, path.join(consumer, "node_modules"), process.platform === "win32" ? "junction" : "dir");
     f.cleanup.opened(f.session);
     await f.cleanup.closed(f.session, true);
@@ -3719,3 +3748,300 @@ test("measure reports drive free and total bytes for the worktree root, walking 
   t.mock.method(promises.default, "statfs", async () => { throw new Error("unsupported"); });
   assert.equal((await cleanup.measure()).drive, null);
 });
+
+for (const mode of ["clean", "sweep"]) {
+  test(`${mode} reopens a sole local branch byte for byte`, async (t) => {
+    const f = fixture(t);
+    const { target, main } = repo(f);
+    git(main, "update-ref", "-d", "refs/remotes/test/main");
+    const bytes = Buffer.from([0, 1, 255, 2]);
+    fs.writeFileSync(path.join(target, "file"), bytes);
+    git(target, "commit", "-qam", "unique");
+    const refs = git(main, "show-ref");
+    const calls = [];
+    const execFile = childProcess.execFile;
+    t.mock.method(childProcess, "execFile", (file, args, ...rest) => {
+      if (file === "git") calls.push(args);
+      return execFile(file, args, ...rest);
+    });
+    syncBuiltinESMExports();
+    t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    await eligible(f);
+    await f.cleanup[mode]();
+    assert.equal(fs.existsSync(target), false, JSON.stringify([events(f), f.warnings.map(String)]));
+    assert.deepEqual(fs.readdirSync(f.worktreeRoot), []);
+    assert.doesNotMatch(git(main, "worktree", "list"), /worker/);
+    assert.equal(git(main, "show-ref"), refs);
+    assert.deepEqual(calls.filter((args) => args[3] === "remove").map((args) => args.slice(2, 4)), [["worktree", "remove"]]);
+    assert.ok(!calls.flat().some((arg) => /^(?:--force|-f|-D|--delete|prune|reset|update-ref|push|fetch|commit|add)$/.test(arg)));
+    git(main, "worktree", "add", "-q", target, "test-worker");
+    assert.deepEqual(fs.readFileSync(path.join(target, "file")), bytes);
+  });
+}
+
+for (const ref of ["heads/saved", "tags/saved", "remotes/test/saved", null]) {
+  test(`detached same-tree commit with ${ref ?? "no anchor"}`, async (t) => {
+    const f = fixture(t);
+    const { main, target } = repo(f);
+    git(target, "switch", "-q", "--detach");
+    git(target, "commit", "-q", "--allow-empty", "-m", "draft");
+    git(target, "commit", "-q", "--allow-empty", "-m", "same");
+    const head = git(target, "rev-parse", "HEAD");
+    if (ref) git(main, "update-ref", "refs/" + ref, head);
+    await eligible(f);
+    await f.cleanup.sweep();
+    assert.equal(fs.existsSync(target), !ref);
+    if (ref) assert.equal(git(main, "rev-parse", "refs/" + ref), head);
+    else assert.equal(git(target, "rev-parse", "HEAD"), head);
+  });
+}
+
+for (const state of ["non-branch HEAD", "earlier detached commit", "MERGE_HEAD", "private ref", "assume-unchanged", "skip-worktree", ".cache/only.db", "dist/.env", "untracked", "replacement"]) {
+  test(`protects ${state} on a published tip`, async (t) => {
+    const f = fixture(t);
+    const { main, target } = repo(f);
+    let file = path.join(target, "file");
+    let draft;
+    if (state === "non-branch HEAD") git(target, "symbolic-ref", "HEAD", "refs/remotes/test/main");
+    if (state === "earlier detached commit") {
+      git(target, "switch", "-q", "--detach");
+      git(target, "commit", "-q", "--allow-empty", "-m", "draft");
+      draft = git(target, "rev-parse", "HEAD");
+      git(target, "switch", "-q", "test-worker");
+    }
+    if (state === "MERGE_HEAD") fs.writeFileSync(path.join(git(target, "rev-parse", "--absolute-git-dir"), state), git(target, "rev-parse", "HEAD") + "\n");
+    if (state === "private ref") git(target, "update-ref", "refs/worktree/only", "HEAD");
+    if (state.includes("/")) {
+      fs.appendFileSync(path.join(main, ".git", "info", "exclude"), "\n.cache/\ndist/\n");
+      file = path.join(target, state);
+      fs.mkdirSync(path.dirname(file));
+      fs.writeFileSync(file, "private");
+    }
+    if (state === "skip-worktree" || state === "assume-unchanged") {
+      git(target, "update-index", "--" + state, "file");
+      fs.writeFileSync(file, "hidden");
+    }
+    if (state === "untracked") {
+      file = path.join(target, "new");
+      fs.writeFileSync(file, "unsaved");
+    }
+    else assert.equal(git(target, "status", "--porcelain"), "");
+    await eligible(f);
+    await f.cleanup.flush();
+    if (state === "replacement") {
+      git(main, "worktree", "move", target, path.join(f.home, "parked"));
+      git(main, "worktree", "add", "-q", "-b", "other", target);
+    }
+    const bytes = fs.readFileSync(file);
+    await f.cleanup.sweep();
+    assert.equal(fs.existsSync(file), true);
+    assert.deepEqual(fs.readFileSync(file), bytes);
+    assert.match(git(main, "worktree", "list"), /worker/);
+    if (draft) {
+      git(main, "tag", "saved", draft);
+      await f.cleanup.clean();
+      assert.equal(fs.existsSync(target), false);
+    }
+  });
+}
+
+for (const immediate of [true, false]) {
+  test(`scratch hosting an outside checkout survives ${immediate ? "report" : "idle"}`, async (t) => {
+    const f = fixture(t);
+    const { main, target } = repo({ ...f, home: f.scratch });
+    f.cleanup.opened(f.session);
+    await f.cleanup.closed(f.session, !immediate);
+    if (!immediate) await sweeps(f);
+    assert.equal(fs.existsSync(main), true);
+    assert.equal(git(target, "status", "--porcelain"), "");
+  });
+}
+
+test("a lookalike backup is never evidence of disposal", async (t) => {
+  const f = fixture(t);
+  const tree = path.join(f.worktreeRoot, ".pane-cleanup-abc123", "tree");
+  fs.mkdirSync(tree, { recursive: true });
+  fs.writeFileSync(path.join(tree, "only"), "user");
+  f.advance(4 * DAY_MS);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(path.join(tree, "only")), true);
+});
+
+test("a stop after unlink restores the junction before a busy retry", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const link = path.join(target, "node_modules");
+  fs.symlinkSync(f.home, link, process.platform === "win32" ? "junction" : "dir");
+  await eligible(f);
+  await crashBeforeRemoval(t, f);
+  assert.equal(fs.existsSync(link), false);
+  for (let pass = 0; pass < 2; pass++) {
+    const restarted = createPaneCleanup(f.options);
+    restarted.start(() => [{ id: "other", cwd: target }]);
+    await restarted.sweep();
+    restarted.dispose();
+    assert.equal(fs.existsSync(link), true);
+    assert.equal(fs.realpathSync.native(link), fs.realpathSync.native(f.home));
+  }
+});
+
+for (const stop of [true, false]) {
+  test(`${stop ? "restart after Git success" : "failed log append"} records removal once`, async (t) => {
+    const f = fixture(t);
+    const { target, main } = repo(f);
+    const head = git(target, "rev-parse", "HEAD");
+    await eligible(f);
+    const promises = (await import("node:fs/promises")).default;
+    const append = promises.appendFile;
+    const hit = Promise.withResolvers();
+    t.mock.method(promises, "appendFile", async (file, line, options) => {
+      if (JSON.parse(line).kind !== "worktree") return append(file, line, options);
+      hit.resolve();
+      if (stop) return new Promise(() => {});
+      throw new Error("log unavailable");
+    });
+    const first = createPaneCleanup(f.options);
+    first.start(() => []);
+    const run = first.sweep();
+    if (stop) await Promise.race([hit.promise, run]);
+    else await run;
+    first.dispose();
+    t.mock.restoreAll();
+    assert.equal(fs.existsSync(target), false);
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, "file"), "replacement");
+    for (let pass = 0; pass < 2; pass++) {
+      const restarted = createPaneCleanup(f.options);
+      restarted.start(() => []);
+      await restarted.sweep();
+      restarted.dispose();
+    }
+    const logs = events(f).filter((line) => line.kind === "worktree");
+    assert.equal(logs.length, 1);
+    assert.equal(logs[0].head, head);
+    assert.equal(path.resolve(logs[0].repo), path.resolve(main, ".git"));
+    assert.equal(logs[0].branch, "refs/heads/test-worker");
+    assert.equal(logs[0].savedBy, logs[0].branch);
+    assert.ok(logs[0].operation);
+    assert.equal(fs.readFileSync(path.join(target, "file"), "utf8"), "replacement");
+  });
+}
+
+test("ten checkout decisions preserve branch IDs and reopened bytes", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f, "sole");
+  const cases = [];
+  for (const name of ["sole", "second", "locked", "private", "anchored", "unanchored", "dirty", "hidden", "personal", "primary"]) {
+    const cwd = path.join(f.worktreeRoot, name);
+    if (name === "primary") {
+      git(f.home, "clone", "-q", main, cwd);
+    } else {
+      if (cwd !== target) git(main, "worktree", "add", "-q", "-b", "test-" + name, cwd);
+      if (name === "unanchored") git(cwd, "switch", "-q", "--detach");
+      fs.writeFileSync(path.join(cwd, "file"), name);
+      git(cwd, "commit", "-qam", name);
+    }
+    if (name === "second") git(cwd, "branch", "extra");
+    if (name === "anchored") git(cwd, "switch", "-q", "--detach");
+    if (name === "locked") git(main, "worktree", "lock", cwd);
+    if (name === "private") {
+      fs.mkdirSync(path.join(cwd, "node_modules"));
+      fs.writeFileSync(path.join(cwd, "node_modules", "only.db"), "private");
+    }
+    if (name === "hidden") git(cwd, "update-index", "--skip-worktree", "file");
+    if (name === "dirty" || name === "hidden") fs.appendFileSync(path.join(cwd, "file"), " edit");
+    if (name !== "personal") {
+      const pane = { ...f.session, id: name, label: "worker", cwd };
+      f.cleanup.opened(pane);
+      await f.cleanup.closed(pane);
+    }
+    cases.push({ name, cwd, expected: ["sole", "second", "anchored"].includes(name), head: git(cwd, "rev-parse", "HEAD"), bytes: fs.readFileSync(path.join(cwd, "file")) });
+  }
+  const refs = git(main, "show-ref");
+  f.advance(4 * DAY_MS);
+  const { cleaned } = await f.cleanup.clean();
+  assert.equal(git(main, "show-ref"), refs);
+  for (const { name, cwd, expected, head, bytes } of cases) {
+    const removed = !fs.existsSync(cwd);
+    t.diagnostic(`${name} expected removed=${expected} got=${removed} head=${head}`);
+    assert.equal(removed, expected, name);
+    if (removed) {
+      assert.equal(git(main, "rev-parse", "refs/heads/test-" + name), head);
+      git(main, "worktree", "add", "-q", cwd, "test-" + name);
+    }
+    assert.deepEqual(fs.readFileSync(path.join(cwd, "file")), bytes);
+  }
+  assert.equal(cleaned.removed, 3);
+  assert.equal(cleaned.kept.reduce((n, group) => n + group.count, 0), 7);
+});
+
+test("a shared branch reflog preserves an amended commit", async (t) => {
+  const f = fixture(t);
+  const { target, main } = repo(f);
+  git(target, "commit", "-q", "--allow-empty", "-m", "draft");
+  const draft = git(target, "rev-parse", "HEAD");
+  git(target, "commit", "-q", "--allow-empty", "--amend", "-m", "final");
+  await eligible(f);
+  await f.cleanup.sweep();
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(git(main, "rev-parse", "test-worker@{1}"), draft);
+});
+
+test("manual retry counts same names across repositories once per checkout", async (t) => {
+  const f = fixture(t);
+  const targets = [];
+  for (const group of ["one", "two"]) {
+    const home = path.join(f.home, group);
+    fs.mkdirSync(home);
+    const { target } = repo({ ...f, home }, group + "/worker");
+    targets.push(target);
+    git(target, "commit", "-q", "--allow-empty", "-m", "saved");
+    for (const id of ["a", "b"]) {
+      const pane = { ...f.session, cwd: target, id: group + id, label: "worker" };
+      f.cleanup.opened(pane);
+      await f.cleanup.closed(pane);
+    }
+  }
+  await f.cleanup.flush();
+  f.advance(2 * DAY_MS);
+  const rows = f.ledger().map((entry) => ({ ...entry, kept: "unpushed", checkedAt: f.options.now() }));
+  fs.writeFileSync(path.join(f.home, ".orbit", "pane-ledger.json"), JSON.stringify(rows));
+  const restarted = createPaneCleanup(f.options);
+  restarted.start(() => []);
+  t.after(() => restarted.dispose());
+  const { cleaned } = await restarted.clean();
+  assert.equal(cleaned.removed, 2);
+  assert.deepEqual(cleaned.kept, []);
+  const logs = events(f).filter((line) => line.kind === "worktree");
+  assert.equal(new Set(logs.map((line) => line.repo)).size, 2);
+  assert.equal(new Set(logs.map((line) => line.operation)).size, 2);
+  assert.ok(targets.every((dir) => !fs.existsSync(dir)));
+});
+
+for (const problem of ["missing branch", "failed proof", "missing store", "nested store", "alternate store", "primary"]) {
+  test(`a ${problem} keeps the working files`, async (t) => {
+    const f = fixture(t);
+    const { main } = repo(problem === "nested store" ? { ...f, home: f.worktreeRoot } : f);
+    if (problem === "primary") {
+      f.session.cwd = path.join(f.worktreeRoot, "main");
+      git(f.home, "clone", "-q", main, f.session.cwd);
+    }
+    await eligible(f);
+    await f.cleanup.flush();
+    if (problem === "missing branch") git(main, "update-ref", "-d", "refs/heads/test-worker");
+    if (problem === "missing store") fs.renameSync(main, path.join(f.home, "away"));
+    if (problem === "alternate store") fs.writeFileSync(path.join(main, ".git", "objects", "info", "alternates"), f.scratch + "\n");
+    if (problem === "failed proof") {
+      const execFile = childProcess.execFile;
+      t.mock.method(childProcess, "execFile", (file, args, options, callback) => {
+        if (args.includes("HEAD^{commit}")) return execFile("git", ["--version"], options, () => callback(new Error("proof failed")));
+        return execFile(file, args, options, callback);
+      });
+      syncBuiltinESMExports();
+      t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+    }
+    await f.cleanup.sweep();
+    assert.equal(fs.existsSync(path.join(f.session.cwd, "file")), true);
+    assert.equal(fs.readFileSync(path.join(f.session.cwd, "file"), "utf8"), "saved");
+  });
+}

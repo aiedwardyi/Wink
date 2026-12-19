@@ -593,12 +593,15 @@ export function instanceConfigs(cfg: AppConfig, accounts?: readonly import("./ac
     const environment = { ...entry.environment };
     for (const [key, value] of injectedEnvironment(cfg, entry.driver)) environment[key] = value;
     entry.environment = environment;
-    if (entry.driver === "antigravityAgent") Object.assign(entry, geminiKeyInstance(cfg, entry));
   }
   if (accounts?.length) for (const account of accounts) {
     if (!Object.hasOwn(map, account.of) || Object.hasOwn(map, account.id)) throw new Error("Invalid account instance");
     const base = map[account.of];
     map[account.id] = { ...base, environment: { ...base.environment }, account };
+  }
+  for (const entry of Object.values(map)) {
+    // The saved Gemini API key belongs to the default row only, never added Google rows.
+    if (entry.driver === "antigravityAgent" && !entry.account) Object.assign(entry, geminiKeyInstance(cfg, entry));
   }
   return map;
 }

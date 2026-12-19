@@ -22,12 +22,14 @@ type Hooks = {
   onMainChanged?(change: MainChange): void;
   /** The account's number in Usage and Connections (Claude 2), when it has one. */
   number?(id: string): number | undefined;
+  /** Switch Gemini chat off API key mode in the same step when an added Google row takes Main. */
+  leaveGeminiKeyMode?(baseId: string): Promise<void>;
 };
 
 type Main = { id: string; generation: number };
 /** The session asking (signInOwner) and the sign-in generation it saw when its request arrived. */
 export type SignInRequest = { owner?: string; generation?: number };
-export type MainChange = { base: string; engine: "claude" | "codex" | "grok"; from: Main; to: Main; seq: number };
+export type MainChange = { base: string; engine: "claude" | "codex" | "grok" | "gemini"; from: Main; to: Main; seq: number };
 
 let mainSeq = 0;
 
@@ -102,6 +104,7 @@ export class AccountLifecycle {
   }
 
   async restore() {
+    if (this.accounts.hasPendingCleanup) await this.accounts.cleanupRetiredHomes();
     for (const [id, drain] of Object.entries(this.accounts.drains)) {
       if (drain.phase === "logout") await this.accounts.drain(id, drain.destinationId, "failed");
     }
@@ -159,9 +162,34 @@ export class AccountLifecycle {
   useForBots(id: string, guard?: () => boolean) {
     return this.exclusive(async () => {
       if (!this.bots) throw new AccountError("Account routing is unavailable", 503);
+      const account = this.accounts.get(id);
+      const previous = account ? (this.accounts.defaultFor(account.of) ?? account.of) : undefined;
       await this.bots.useForBots(id, guard);
+      if (account && this.registry.get(id)?.driverKind === "antigravityAgent") {
+        try {
+          if (this.hooks.leaveGeminiKeyMode) await this.hooks.leaveGeminiKeyMode(account.of);
+          else await this.registry.leaveGeminiKeyMode?.(account.of);
+        } catch (error) {
+          if (previous) await this.accounts.setDefault(account.of, previous).catch(() => {});
+          throw error;
+        }
+      }
       return {};
     });
+  }
+
+  /** Put Gemini Main back on the default row when chat switches onto the saved API key. */
+  resetGeminiMainForKeyMode() {
+    return this.exclusive(async () => {
+      if (this.accounts.error) return;
+      for (const row of this.accounts.list()) {
+        if (!row.existing || row.driverKind !== "antigravityAgent" || this.accounts.drains[row.of]) continue;
+        if (this.accounts.defaultFor(row.of)) await this.accounts.setDefault(row.of, row.of);
+        if (this.registry.get(row.of)?.adapter.capabilities.rateLimits === false && this.registry.accountBlocked(row.of)) {
+          this.registry.blockAccount(row.of, false);
+        }
+      }
+    }, false);
   }
 
   add(of: string, device: boolean, owner: string) {

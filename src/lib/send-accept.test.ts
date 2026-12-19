@@ -7,6 +7,7 @@ import type { Message } from "@/state/store";
 import { nextTurnSignals, type TurnSignals } from "./turn-stage";
 import {
   acceptedSendPaint,
+  chatSendOrder,
   composerIsBusy,
   dropIdleAcceptedThinking,
   forgetAcceptedSend,
@@ -15,6 +16,7 @@ import {
   receiptRejectsAcceptedSend,
   rememberAcceptedSend,
   sendClock,
+  sendAnchor,
   settleAcceptedSend,
   shouldDropQueueChip,
   splitQueuedSends,
@@ -117,6 +119,30 @@ describe("inSendOrder", () => {
   const row = (id: string, at: number, extra: Partial<Message> = {}): Message => ({ id, role: "bot", kind: "text", text: id, at, ...extra });
   const line = (id: string, sent: number, at: number, extra: Partial<Message> = {}) => row(id, at, { role: "user", sendId: `send-${id}`, actedAt: sent, sendSeq: 1, ...extra });
   const ids = (messages: Message[]) => messages.map((message) => message.id);
+
+  it("keeps two sends after the reply already typing, before the next block in the same turn", () => {
+    const root = row("start", 1);
+    const stream = { streaming: { t: "Checking" }, reasoning: {}, signal: {}, turn: { t: "0:start" }, replyTurnId: { t: "turn" } };
+    const sentAfterId = sendAnchor([root], stream, "t");
+    const first = line("first", 2, 6, { sentAfterId });
+    const second = line("second", 3, 4, { sentAfterId, sendSeq: 2 });
+    const reply = row("reply", 5, { replyTurnId: "turn" });
+    const next = row("next", 7, { replyTurnId: "turn" });
+    expect(chatSendOrder([root, second, first], undefined, "turn").streamBefore).toBe(first);
+    const stored = [root, second, reply, first];
+    expect(chatSendOrder(stored, undefined, "turn").streamBefore).toBeUndefined();
+    expect(ids(chatSendOrder([...stored, next]).messages)).toEqual(["start", "reply", "first", "second", "next"]);
+    expect(ids(stored)).toEqual(["start", "second", "reply", "first"]);
+  });
+
+  it("leaves the send in place when typing stops and a different turn replies", () => {
+    const root = row("start", 1);
+    const stream = { streaming: { t: "Checking" }, reasoning: {}, signal: {}, turn: { t: "0:start" }, replyTurnId: { t: "old" } };
+    const send = line("follow", 2, 3, { sentAfterId: sendAnchor([root], stream, "t") });
+    expect(sendAnchor([root], stream, "t", true)).toBe(root.id);
+    expect(chatSendOrder([root, send], undefined, "new").streamBefore).toBeUndefined();
+    expect(ids(chatSendOrder([root, send, row("reply", 4, { replyTurnId: "new" })]).messages)).toEqual(["start", "follow", "reply"]);
+  });
 
   it("draws a landed line where it was sent, above what landed after it", () => {
     // recorded timings: the line sent at 26.694 was appended at 28.366, after the reply (28.023) and a quick answer (28.339)

@@ -3,9 +3,9 @@ import type { Message } from "@/state/store";
 import { listedRuns, rosterChip, workerRuns } from "./worker-runs";
 import { activeWorker, type WorkerActivity } from "./worker-state";
 
-test("an open pane with no matched run has unknown status", () => {
+test("an open pane with no matched run is working", () => {
   const [pane] = listedRuns([], new Set(["aaaaaaaa-main"]));
-  expect(pane).toMatchObject({ state: "unknown", run: { state: "unknown" } });
+  expect(pane).toMatchObject({ state: "working", run: { state: "working" } });
 });
 
 const sessionId = "aaaaaaaa-main";
@@ -14,11 +14,11 @@ const open: Message = { id: "open", role: "bot", kind: "note", at: 3, workerSess
 const close: Message = { ...open, id: "close", at: 4, workerPermission: "closed" };
 const view = (messages: Message[], state: WorkerActivity["state"], at = 2) => {
   const chip = rosterChip(workerRuns(messages), [{ sessionId, workerActivity: { state, at } }]);
-  return listedRuns(chip.runs, chip.livePanes)[0]!.state;
+  return listedRuns(chip.runs, chip.livePanes, chip.paneLabels, chip.endedPanes, chip.activities)[0]!.state;
 };
 
-test("a launch starts before the engine begins work", () => {
-  expect(workerRuns([launch])[0]?.state).toBe("starting");
+test("a launch is working before the first engine event", () => {
+  expect(workerRuns([launch])[0]?.state).toBe("working");
   expect(view([launch], "working")).toBe("working");
 });
 
@@ -50,9 +50,18 @@ test.each([["DONE", "done"], ["FAIL", "failed"], ["BLOCKED", "blocked"]])("%s st
   expect(view([launch, report, { ...launch, id: "next", text: launch.text!.replace("Launched", "Resumed"), at: 8 }], "working", 9)).toBe("working");
 });
 
-test("engine activity cannot create a missing run", () => {
-  expect(view([], "working")).toBe("unknown");
-  expect(activeWorker("unknown")).toBe(false);
+test("a live pane without a launch counts as active", () => {
+  expect(view([], "working")).toBe("working");
+  expect(activeWorker("working")).toBe(true);
+  expect(view([], "helpers")).toBe("helpers");
+  expect(view([], "ended")).toBe("ended");
+});
+
+test("a finished command stays ended while its shell is open", () => {
+  const note: Message = { id: "end", at: 3, role: "bot", kind: "note", text: "[pane aaaaaaaa] FINISHED: command ended without a report." };
+  expect(view([launch], "ended")).toBe("ended");
+  expect(view([launch, note], "working")).toBe("ended");
+  expect(view([launch, note, { ...launch, id: "again", at: 4, text: launch.text!.replace("Launched", "Resumed") }], "ended", 3)).toBe("working");
 });
 
 test("a resumed job ignores the previous turn's unresolved helper call", () => {

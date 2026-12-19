@@ -3,7 +3,8 @@ import { act, createElement, Fragment } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-import { checkAiUpdate, resetAiUpdates } from "@/lib/ai-updates";
+import { AI_DONE_CARD_MS, checkAiUpdate, resetAiUpdates } from "@/lib/ai-updates";
+import { HEADS_UP_GAP_MS } from "@/lib/heads-up-gap";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import type { UpdaterState } from "@/lib/updater";
 import { StoreProvider, useStore, type InstanceInfo } from "@/state/store";
@@ -88,6 +89,7 @@ let winkState: UpdaterState = { status: "idle" };
 let pushUpdater: (state: UpdaterState) => void = () => {};
 let onStorageGet: () => Promise<Response> | Response = () => Response.json(okReport);
 let onStorageClean: () => Promise<Response> | Response = () => Response.json(cleanedEmpty);
+let aiPostStatus = "failed";
 const fetchCalls: { url: string; method: string }[] = [];
 
 function stubDesktop(withUpdater = true) {
@@ -145,6 +147,7 @@ beforeEach(() => {
   pushUpdater = () => {};
   onStorageGet = () => Response.json(okReport);
   onStorageClean = () => Response.json(cleanedEmpty);
+  aiPostStatus = "failed";
   fetchCalls.length = 0;
   resetAiUpdates();
   localStorage.clear();
@@ -163,7 +166,7 @@ beforeEach(() => {
     fetchCalls.push({ url, method });
     if (url === "/api/storage" && method === "GET") return onStorageGet();
     if (url === "/api/storage/clean" && method === "POST") return onStorageClean();
-    if (url === "/api/instances/claudeAgent-main/update") return Response.json({ update: method === "POST" ? { ...aiOffer, status: "failed" } : aiOffer });
+    if (url === "/api/instances/claudeAgent-main/update") return Response.json({ update: method === "POST" ? { ...aiOffer, status: aiPostStatus } : aiOffer });
     return Response.json({ error: `no route ${url}` }, { status: 404 });
   });
   host = document.body.appendChild(document.createElement("div"));
@@ -282,7 +285,8 @@ it("stays quiet on phones and non-desktop browsers", async () => {
 const updateCard = () => host.querySelector("[data-ai-update], img[data-update-logo]");
 const laterOnUpdateCard = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Later" && !b.closest("[data-storage-card]"))!;
 
-it("shows one card at a time with an update card: update first, then storage after Later", async () => {
+it("shows one card at a time with an update card: update first, then storage an hour after Later", async () => {
+  vi.useFakeTimers();
   winkState = { status: "available", version: "1.0.347" };
   onStorageGet = () => Response.json(bigReport);
   await mount();
@@ -291,7 +295,40 @@ it("shows one card at a time with an update card: update first, then storage aft
 
   await act(async () => laterOnUpdateCard().click());
   expect(host.textContent).not.toContain("1.0.347");
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(HEADS_UP_GAP_MS - 1));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Old bot work is using 42 GB");
+});
+
+it("the storage card waiting behind an update round stays hidden for the hour after the done card closes itself", async () => {
+  vi.useFakeTimers();
+  aiPostStatus = "updated";
+  await checkAiUpdate(claude);
+  onStorageGet = () => Response.json(bigReport);
+  await mount();
+  const update = [...host.querySelectorAll<HTMLButtonElement>("[data-ai-update] button")].find((b) => b.textContent?.trim() === "Update")!;
+  await act(async () => update.click());
+  await act(async () => { for (let i = 0; i < 5; i += 1) await Promise.resolve(); });
+  expect(host.querySelector("[data-ai-update]")?.getAttribute("data-ai-update")).toBe("done");
+  await act(async () => vi.advanceTimersByTimeAsync(AI_DONE_CARD_MS));
+  expect(updateCard()).toBeNull();
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(HEADS_UP_GAP_MS));
+  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("big");
+});
+
+it("closing the storage card keeps an AI update found right after it quiet for the hour", async () => {
+  vi.useFakeTimers();
+  onStorageGet = () => Response.json(bigReport);
+  await mount();
+  const later = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Later")!;
+  await act(async () => later.click());
+  await act(async () => { await checkAiUpdate(claude); });
+  expect(updateCard()).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(HEADS_UP_GAP_MS));
+  expect(host.querySelector("[data-ai-update]")?.getAttribute("data-ai-update")).toBe("available");
 });
 
 it("does not replace an active Wink download or restart card", async () => {
@@ -318,7 +355,7 @@ for (const [kind, report] of [["big", bigReport], ["full", fullReport]] as const
 
       await act(async () => laterOnUpdateCard().click());
       expect(updateCard()).toBeNull();
-      expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe(kind);
+      expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe(kind === "full" ? kind : undefined);
     });
   }
 }
@@ -335,9 +372,9 @@ it("an AI update offer shows before the storage card; the storage card follows i
   expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("full");
 });
 
-it("an AI update that didn't finish keeps the spot until its Later, then the storage card shows", async () => {
+it("an AI update that didn't finish keeps the spot until its Later, then the almost-full storage card shows", async () => {
   await checkAiUpdate(claude);
-  onStorageGet = () => Response.json(bigReport);
+  onStorageGet = () => Response.json(fullReport);
   await mount();
   const update = [...host.querySelectorAll<HTMLButtonElement>("[data-ai-update] button")].find((b) => b.textContent?.trim() === "Update")!;
   await act(async () => update.click());
@@ -347,7 +384,7 @@ it("an AI update that didn't finish keeps the spot until its Later, then the sto
 
   await act(async () => laterOnUpdateCard().click());
   expect(updateCard()).toBeNull();
-  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("big");
+  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("full");
 });
 
 it("an update error shows before the storage card, and the storage card shows once nothing is left to show", async () => {
@@ -371,8 +408,7 @@ for (const state of ["cleaning", "done"]) {
       return Response.json(report);
     };
     await mount();
-    const cleanButton = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!;
-    await act(async () => cleanButton.click());
+    await cleanUp();
     const storage = () => host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card");
     expect(storage()).toBe(state);
 
@@ -396,6 +432,35 @@ it("phones show neither card", async () => {
   expect(updateCard()).toBeNull();
 });
 
+const askToClean = () => act(async () =>
+  [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!.click());
+
+async function cleanUp() {
+  await askToClean();
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const confirm = [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Clean up")!;
+  await act(async () => confirm.click());
+}
+
+it("asks before cleaning and shows old work, not free space, on an almost-full drive", async () => {
+  onStorageGet = () => Response.json(fullReport);
+  await mount();
+  for (const dismiss of ["Escape", "backdrop"]) {
+    await askToClean();
+    expect(storageCalls()).toEqual([{ url: "/api/storage", method: "GET" }]);
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.querySelector("h2")?.textContent).toBe("Clean up old bot work?");
+    expect(dialog.textContent).toContain("Old bot work is using 2.0 GB.");
+    await act(async () => {
+      if (dismiss === "Escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      else dialog.parentElement!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(storageCalls()).toHaveLength(1);
+    expect(host.querySelector("[data-storage-card]")).not.toBeNull();
+  }
+});
+
 it("Clean up shows the progress bar with no buttons or X, then Freed with X", async () => {
   vi.useFakeTimers();
   let state: StubReport = bigReport;
@@ -405,9 +470,8 @@ it("Clean up shows the progress bar with no buttons or X, then Freed with X", as
     return Response.json(state);
   };
   await mount();
-  const cleanButton = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!;
-  await act(async () => cleanButton.click());
-  expect(storageCalls().some((call) => call.url === "/api/storage/clean" && call.method === "POST")).toBe(true);
+  await cleanUp();
+  expect(storageCalls().filter((call) => call.method === "POST")).toEqual([{ url: "/api/storage/clean", method: "POST" }]);
   const cleaning = host.querySelector("[data-storage-card]")!;
   expect(cleaning.getAttribute("data-storage-card")).toBe("cleaning");
   expect(cleaning.textContent).toContain("Cleaning up…");
@@ -426,12 +490,41 @@ it("Clean up shows the progress bar with no buttons or X, then Freed with X", as
   expect(host.querySelector("[data-storage-card]")).toBeNull();
 });
 
+it("comes back once when the drive gets almost full after Close, and a second Close holds until Wink restarts", async () => {
+  vi.useFakeTimers();
+  let state: StubReport = bigReport;
+  onStorageGet = () => Response.json(state);
+  const card = () => host.querySelector("[data-storage-card]");
+  const press = (label: string) => act(async () =>
+    [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === label || b.title === label)!.click());
+  await mount();
+  await cleanUp();
+  expect(card()?.getAttribute("data-storage-card")).toBe("done");
+  await press("Close");
+  expect(card()).toBeNull();
+
+  state = { ...okReport, drive: { free: 60 * GB, total: 500 * GB } };
+  await act(async () => vi.advanceTimersByTimeAsync(30 * 60_000));
+  expect(card()).toBeNull();
+
+  state = fullReport;
+  await act(async () => vi.advanceTimersByTimeAsync(30 * 60_000));
+  expect(card()?.textContent).toContain("Only 18 GB left on this PC");
+  await cleanUp();
+  await press("Close");
+  await act(async () => vi.advanceTimersByTimeAsync(60 * 60_000));
+  expect(card()).toBeNull();
+  await unmount();
+
+  await mount();
+  expect(card()?.getAttribute("data-storage-card")).toBe("full");
+});
+
 it("shows kept folders and See why opens Settings at the Storage row", async () => {
   onStorageGet = () => Response.json(bigReport);
   onStorageClean = () => Response.json(cleanedKept);
   await mount(true);
-  const cleanButton = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!;
-  await act(async () => cleanButton.click());
+  await cleanUp();
 
   const stayed = host.querySelector("[data-storage-card]")!;
   expect(stayed.getAttribute("data-storage-card")).toBe("stayed");
@@ -452,16 +545,14 @@ it("uses singular folder wording for 1 kept folder and recovers if Clean up POST
   onStorageGet = () => Response.json(bigReport);
   onStorageClean = () => Response.json({ error: "boom" }, { status: 500 });
   await mount();
-  const cleanButton = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!;
-  await act(async () => cleanButton.click());
+  await cleanUp();
   expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("big");
 
   onStorageClean = () => Response.json({
     ...cleanedKept,
     cleaned: { at: 3, freed: 38 * GB, removed: 5, kept: [{ reason: "dirty", count: 1, names: ["edits"] }] },
   });
-  const retry = [...host.querySelectorAll<HTMLButtonElement>("[data-storage-card] button")].find((b) => b.textContent?.trim() === "Clean up")!;
-  await act(async () => retry.click());
+  await cleanUp();
   expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Kept 1 folder a bot may still need.");
 });
 

@@ -124,6 +124,15 @@ export function quickAnswersSinceLastUserTurn(messages: Message[], excludeIds: R
     const message = messages[index]!;
     if (message.id === boundId) break;
     if (excludeIds.has(message.id)) continue;
+    if ("webhook" in message && message.webhook) {
+      if (message.role === "bot" && message.kind === "text" && message.text?.trim()) {
+        const reply = "Bot reply: " + message.text.trim();
+        tokens += estimateContextTokens([{ text: reply }]);
+        if (tokens > BLOCK_TOKENS) break;
+        pairs.unshift(reply);
+      }
+      continue;
+    }
     if (endsNoteWindow(message)) break;
     const quick = message.quick;
     if (quick?.state !== "answer" || quick.noted || !message.text?.trim()) continue;

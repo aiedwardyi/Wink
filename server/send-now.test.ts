@@ -3,9 +3,10 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { acceptedSendMatch, KeyedTurns, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
+import { acceptedSendMatch, KeyedTurns, parsePasted, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
 import { steersSend } from "./send-deliver.ts";
-import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
+import { isAskUserCard, shownAnswer } from "../shared/open-question.ts";
+import { askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, switchHeld } from "./pending-model.ts";
@@ -59,8 +60,8 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const interruptTurn = vi.fn(async () => {});
   const busyResumeThreads = new Set<string>();
   const scope = {
-    ...queue, askUserCardPatchSchema, settledAsk, acceptedSendMatch, parseSendId, sendFingerprint, steersSend, switchHeld, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
-    store, startTurn, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: new KeyedTurns(), m: ["", bot.id], req: {}, res: {},
+    ...queue, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
+    store, startTurn, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: new KeyedTurns(), preflights: new WeakSet(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
@@ -83,6 +84,20 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
 }
 
 describe("queued send through the message POST", () => {
+  it("delivers identical bytes for typed, pasted and mixed text across a retry", async () => {
+    const text = "see 🗺️\n지도 한 장\r\nnext";
+    for (const pasted of [undefined, [[0, text.length]], [[text.indexOf("지도"), text.indexOf("\r")]]]) {
+      const h = harness();
+      const body = { text, pasted, sendId: "send-paste-retry-0001" };
+      await h.post(body);
+      await h.post(body);
+      expect(h.steer).toHaveBeenCalledTimes(1);
+      expect(h.steer.mock.calls[0]).toContain(text);
+      expect(h.messages[0]!.pasted).toEqual(pasted);
+      expect(Buffer.from(h.messages[0]!.text!)).toEqual(Buffer.from(text));
+    }
+  });
+
   it("keeps the model at send time when a pick arrives during preparation", async () => {
     let release!: () => void;
     const wait = new Promise<void>(resolve => { release = resolve; });
@@ -100,14 +115,14 @@ describe("queued send through the message POST", () => {
     const h = harness(vi.fn(async () => false));
     const sendId = "send-now-anchor-00000";
     h.messages.push({ id: "peer", role: "bot", kind: "text", at: Date.now() + 300 });
-    const receipt = await h.post({ text: "one", sendId, sendSeq: 1, sentAfterId: "peer", actedAt: sendClock(h.messages) });
+    const receipt = await h.post({ text: "one", sendId, pasted: [[0, 3]], sendSeq: 1, sentAfterId: "peer", actedAt: sendClock(h.messages) });
     expect(receipt.body).toMatchObject({ queued: true, sentAfterId: "peer" });
     queue._resetSteerQueue();
     queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
     expect(queue.waitingSends()[h.bot.threadId]?.[0]).toMatchObject({ sentAfterId: "peer" });
     h.bot.busy = false;
     h.drain();
-    expect(h.messages.at(-1)).toMatchObject({ sendId, sentAfterId: "peer" });
+    expect(h.messages.at(-1)).toMatchObject({ sendId, sentAfterId: "peer", pasted: [[0, 3]] });
   });
   it.each(["claude", "untold", "dropped"])("does not replay plain answers from a seven-message handoff (%s)", async mode => {
     const callbacks: Array<(taken: boolean) => void> = [];

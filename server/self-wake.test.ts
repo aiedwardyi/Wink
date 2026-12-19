@@ -57,13 +57,15 @@ function wakeRoute(h: ReturnType<typeof harness>, webhookTurn?: (threadId: strin
   const callers = new CommsCallers();
   const deps: Partial<Parameters<typeof createInternalRoutes>[0]> = {
     readOnlyTurn: () => false,
-    webhookTurn,
     // SAFETY: routes.wake only calls store.bot(id) and reads bot.id.
     store: { bot: (id: string) => ({ id }) } as Parameters<typeof createInternalRoutes>[0]["store"],
     // SAFETY: routes.wake only checks whether connectorThread returns a truthy owner.
     connectorThread: () => ({}) as ReturnType<Parameters<typeof createInternalRoutes>[0]["connectorThread"]>,
     routines: h.manager,
-    resolveCommsCaller: (header: string | string[] | undefined) => callers.resolve(header),
+    resolveCommsCaller: (header: string | string[] | undefined) => {
+      const source = callers.resolve(header);
+      return source && { ...source, webhook: webhookTurn?.(source.threadId) || undefined };
+    },
   };
   // SAFETY: routes.wake only reads the dependencies populated above.
   const routes = createInternalRoutes(deps as Parameters<typeof createInternalRoutes>[0]);

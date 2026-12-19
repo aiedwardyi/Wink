@@ -44,6 +44,7 @@ export const SKIN_IDS = [
   "terminal",
   "terminal-dracula",
   "terminal-ice",
+  "terminal-gray",
   "paper-tape",
   "logfile",
   "multiplexer",
@@ -90,6 +91,7 @@ export const SKIN_IDS = [
   "circuit",
   "glass-waves",
   "astra-dark",
+  "event-horizon",
 ] as const;
 export type SkinId = (typeof SKIN_IDS)[number];
 
@@ -136,6 +138,7 @@ export const SKINS: readonly Skin[] = [
   { id: "terminal", name: "Terminal" },
   { id: "terminal-dracula", name: "Terminal Dracula" },
   { id: "terminal-ice", name: "Terminal Ice" },
+  { id: "terminal-gray", name: "Terminal Gray" },
   { id: "paper-tape", name: "Paper Tape" },
   { id: "logfile", name: "Logfile" },
   { id: "multiplexer", name: "Multiplexer" },
@@ -182,6 +185,7 @@ export const SKINS: readonly Skin[] = [
   { id: "circuit", name: "Circuit", nameKey: "settings.skin.circuit", animated: true },
   { id: "glass-waves", name: "Glass Waves", nameKey: "settings.skin.glassWaves", animated: true },
   { id: "astra-dark", name: "Astra Dark", animated: true },
+  { id: "event-horizon", name: "Event Horizon", nameKey: "settings.skin.eventHorizon", animated: true },
 ];
 
 /** Must match electron/skin-overlay.cjs; skins.test.ts pins it. */
@@ -202,7 +206,8 @@ export const LIGHT_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>([
   "snow",
 ]);
 
-const TERMINAL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal"]);
+const TERMINAL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal"]);
+const READABLE_MESSAGE_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["terminal-gray"]);
 
 export const isTerminalSkin = (id: SkinId): boolean => TERMINAL_SKIN_IDS.has(id);
 
@@ -246,7 +251,7 @@ function getStore(): Storage | undefined {
 }
 
 // Keep old IDs renderable for existing profiles, but never offer them for a new selection.
-const RETIRED_SKINS = new Set<SkinId>(["dim-sand", "wink-violet"]);
+const RETIRED_SKINS = new Set<SkinId>(["dim-sand", "wink-violet", "wink", "wink-cyber"]);
 export const OFFERED_SKINS = SKINS.filter((skin) => !RETIRED_SKINS.has(skin.id));
 
 export function nextSkin(current: SkinId): SkinId {
@@ -297,7 +302,10 @@ export function readTriedSkins(): SkinId[] {
  * attribute rather than a class so it can never collide with Tailwind.
  */
 export function stampSkin(id: SkinId): void {
-  document.documentElement.dataset.skin = id;
+  const { dataset } = document.documentElement;
+  dataset.skin = id;
+  if (READABLE_MESSAGE_SKIN_IDS.has(id)) dataset.readableMessages = "";
+  else delete dataset.readableMessages;
   const kind = TOOL_SKIN_IDS.has(id) ? "tool" : HUD_SKIN_IDS.has(id) ? "mono-hud" : "";
   const extra = document.head.querySelector<HTMLElement>("style[data-skin-extra]");
   if (extra && extra.dataset.skinExtra !== kind) extra.remove();

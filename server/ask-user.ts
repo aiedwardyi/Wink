@@ -6,7 +6,7 @@
 // activity is never set to waiting-on-you.
 import { z } from "zod";
 
-import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isSentByPerson, scanQuestion, type AskState } from "../shared/open-question.ts";
+import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isAskUserCard, isSentByPerson, scanQuestion, threadAskStates, type AskState } from "../shared/open-question.ts";
 import { cardAnswer, QUOTED, spoken } from "./pick-sources.ts";
 import { replyExcerpt } from "./replies.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
@@ -41,6 +41,8 @@ export const askUserCardPatchSchema = z
     dismissed: z.literal(true).optional().catch(undefined),
   })
   .catch({});
+
+export const cardIdSchema = z.string().min(1);
 
 type AskChoice = AskUserRequest["choices"][number];
 
@@ -209,12 +211,25 @@ export function askTurnTexts() {
   };
 }
 
-const isAskUserCard = (message: Message) => message.kind === "options" && Boolean(message.card?.askUser) && !message.card?.requestId;
-
-/** The stored row of a question already answered, dismissed or closed: it takes no second answer, such as a tap from a screen that missed the close. */
-export function settledAsk(messages: readonly Message[], messageId: string): Message | null {
-  for (const [message, state] of askStates(messages)) if (message.id === messageId) return state.state === "waiting" ? null : message;
+/** A settled question's row (projecting its chat answer when not stored on the card) and any linked answer row, for 409 conflicts. */
+export function settledAsk(messages: readonly Message[], messageId: string): { message: Message; answer?: Message } | null {
+  for (const [asked, state] of threadAskStates(messages)) {
+    if (asked.id !== messageId) continue;
+    if (state.state === "waiting") return null;
+    const answer = state.state === "answered" ? state.by : undefined;
+    // Older windows can only apply a card patch. Project the answer without changing storage.
+    const message = state.state === "answered" && !asked.card!.answered
+      ? { ...asked, card: { ...asked.card!, answered: state.reply } }
+      : asked;
+    return { message, answer };
+  }
   return null;
+}
+
+export function cardPrompt(path: readonly Message[], asked: Message | undefined, text: string): string {
+  if (!asked || path.some((row) => row.id === asked.id)) return text;
+  const prefix = answerPrefix(asked);
+  return text.startsWith(prefix) ? text : prefix + text;
 }
 
 /** The bot's notes on the person's message: an older ask_user card it closed unanswered, or every card still open. No `closerId`: a steer not yet in `messages`. */

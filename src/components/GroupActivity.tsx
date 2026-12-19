@@ -9,6 +9,7 @@ import { firstSentence, groupTasks, type TaskRow } from "@/lib/group-tasks";
 import "./MemoryMap.css";
 import { InitialsAvatar, RoomBotAvatar } from "./Avatar";
 import { dayLabel } from "./DaySeparator";
+import { Segmented } from "./Segmented";
 
 const PAGE = 60;
 
@@ -90,8 +91,8 @@ export function GroupActivity(props: Props) {
   const input = useMemo(() => source.read(), [source.read]);
   const tasks = useMemo(() => groupTasks(input, t), [input, t]);
   const [selected, select] = useState("");
-  if (!tasks) return <Replies {...props} input={input} />;
-  const { goal, total, done } = tasks;
+  const [choice, setChoice] = useState<"plan" | "replies">();
+  const view = choice ?? (tasks ? "plan" : "replies");
   const now = Date.now();
   function renderRow(row: TaskRow, live: boolean) {
     const { owner, waiting, target } = row;
@@ -129,27 +130,35 @@ export function GroupActivity(props: Props) {
     );
   }
   return (
-    <div className="verify-watch-frame show-workers" data-maximized={maximized || undefined}>
-      <div className="group-activity" role="tabpanel" aria-label={t("show.activity")} data-activity-list onKeyDown={walk}>
-        <div className="px-4 pt-4 pb-1">
-          <div className="flex items-baseline justify-between gap-2">
-            <h2 title={goal} className="truncate text-[16px] leading-6 font-semibold tracking-[-0.01em]">{goal}</h2>
-            <span className="shrink-0 text-[13px] font-medium text-accent-text">{t("groupJobs.progress", { done: done.length, total })}</span>
-          </div>
-          <div className="mm-steps" aria-hidden>{Array.from({ length: total }, (_, i) => <i key={i} data-done={i < done.length || undefined} />)}</div>
-        </div>
-        {(["current", "next", "done"] as const).map(key => tasks[key].length ? (
-          <section key={key} aria-label={t(`groupJobs.${key}`)}>
-            <h3>{t(`groupJobs.${key}`)}</h3>
-            <ul>{tasks[key].map(row => renderRow(row, key === "current"))}</ul>
-          </section>
-        ) : null)}
+    <div className="verify-watch-frame show-workers" data-maximized={maximized || undefined} role="tabpanel" aria-label={t("show.activity")}>
+      <div className="shrink-0 px-4 pt-3">
+        <Segmented label={t("show.activity")} value={view} onChange={setChoice}
+          options={[{ id: "plan", label: t("groupJobs.plan") }, { id: "replies", label: t("groupJobs.replies") }]} />
       </div>
+      {view === "replies" ? <Replies {...props} input={input} /> : !tasks ? (
+        <div className="activity-empty">{t("groupJobs.noPlan")}</div>
+      ) : (
+        <div className="group-activity" data-activity-list onKeyDown={walk}>
+          <div className="px-4 pt-4 pb-1">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 title={tasks.goal} className="truncate text-[16px] leading-6 font-semibold tracking-[-0.01em]">{tasks.goal}</h2>
+              <span className="shrink-0 text-[13px] font-medium text-accent-text">{t("groupJobs.progress", { done: tasks.done.length, total: tasks.total })}</span>
+            </div>
+            <div className="mm-steps" aria-hidden>{Array.from({ length: tasks.total }, (_, i) => <i key={i} data-done={i < tasks.done.length || undefined} />)}</div>
+          </div>
+          {(["current", "next", "done"] as const).map(key => tasks[key].length ? (
+            <section key={key} aria-label={t(`groupJobs.${key}`)}>
+              <h3>{t(`groupJobs.${key}`)}</h3>
+              <ul>{tasks[key].map(row => renderRow(row, key === "current"))}</ul>
+            </section>
+          ) : null)}
+        </div>
+      )}
     </div>
   );
 }
 
-function Replies({ input, source, maximized, onClose }: Props & { input: GroupJobsInput }) {
+function Replies({ input, source, onClose }: Props & { input: GroupJobsInput }) {
   const { t, locale } = useI18n();
   const [held, setHeld] = useState<{ input: GroupJobsInput; page: JobPage; limit: number; failed?: boolean }>({ input, page: input, limit: PAGE });
   const { page, limit, failed } = held;
@@ -245,24 +254,22 @@ function Replies({ input, source, maximized, onClose }: Props & { input: GroupJo
   }
 
   return (
-    <div className="verify-watch-frame show-workers" data-maximized={maximized || undefined}>
-      <div ref={list} role="tabpanel" aria-label={t("show.activity")} aria-busy={loading} data-activity-list className="group-activity" onKeyDown={walk}
-        onScroll={({ currentTarget: el }) => {
-          const row = el.scrollTop > 0 && [...el.querySelectorAll<HTMLElement>("[data-activity-row]")].find(item => item.offsetTop >= el.scrollTop);
-          anchor.current = row ? { id: row.dataset.activityRow!, y: row.offsetTop - el.scrollTop } : null;
-          if (el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight <= 1 && !failed) void older();
-        }}>
-        {!rows.length && !more && <div className="activity-empty"><MessagesSquare size={26} aria-hidden />{t("groupJobs.empty")}</div>}
-        {[...sections].map(([heading, items]) => (
-          <section key={heading} aria-label={heading}>
-            <h3>{heading}</h3>
-            <ul>
-              {items.map(row => <ActivityItem key={row.id} {...row} selected={selectedId === row.id} time={row.live ? time : 0} onPick={pick} />)}
-            </ul>
-          </section>
-        ))}
-        {more && <button type="button" className="w-full py-3 text-[13px] text-accent-text hover:bg-raised/50" disabled={loading} onClick={() => void older()}>{t(failed ? "groupJobs.retry" : "groupJobs.older")}</button>}
-      </div>
+    <div ref={list} aria-busy={loading} data-activity-list className="group-activity" onKeyDown={walk}
+      onScroll={({ currentTarget: el }) => {
+        const row = el.scrollTop > 0 && [...el.querySelectorAll<HTMLElement>("[data-activity-row]")].find(item => item.offsetTop >= el.scrollTop);
+        anchor.current = row ? { id: row.dataset.activityRow!, y: row.offsetTop - el.scrollTop } : null;
+        if (el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight <= 1 && !failed) void older();
+      }}>
+      {!rows.length && !more && <div className="activity-empty"><MessagesSquare size={26} aria-hidden />{t("groupJobs.empty")}</div>}
+      {[...sections].map(([heading, items]) => (
+        <section key={heading} aria-label={heading}>
+          <h3>{heading}</h3>
+          <ul>
+            {items.map(row => <ActivityItem key={row.id} {...row} selected={selectedId === row.id} time={row.live ? time : 0} onPick={pick} />)}
+          </ul>
+        </section>
+      ))}
+      {more && <button type="button" className="w-full py-3 text-[13px] text-accent-text hover:bg-raised/50" disabled={loading} onClick={() => void older()}>{t(failed ? "groupJobs.retry" : "groupJobs.older")}</button>}
     </div>
   );
 }

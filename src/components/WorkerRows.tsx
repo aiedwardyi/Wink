@@ -19,7 +19,7 @@ import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import { sameModelSelection } from "../../shared/model-selection";
 import { roomBotPc, roomBotReachable, type GroupJob, type GroupJobState, type GroupJobsInput, type GroupJobsSource, type JobBot } from "@/lib/group-jobs";
 import { listedRuns, listedSessionId, workerAnchors, type WorkerRun, type WorkerShownState } from "@/lib/worker-runs";
-import { finishedWorker } from "@/lib/worker-state";
+import { finishedWorker, type WorkerActivity } from "@/lib/worker-state";
 import { openWorkerCount } from "@/lib/worker-status";
 import { BotAvatar, InitialsAvatar, profileInitials, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { compactSidebarModelLabel } from "./BotModelLine";
@@ -40,8 +40,6 @@ import { shortcutLabel } from "@/lib/shortcuts";
 
 // `ink` is the number on a count badge filled with `dot`. "" only where a .bg-x rule in styles.css already sets the color (it beats a text-x utility): bg-accent and bg-danger.
 export const WORKER_STATUS = {
-  starting: { key: "workers.starting", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
-  unknown: { key: "workers.unknown", text: "text-ink-secondary", dot: "bg-ink-secondary", ink: "text-app" },
   helpers: { key: "workers.helpers", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   blocked: { key: "workers.blocked", text: "text-warning", dot: "bg-warning", ink: "text-app" },
   working: { key: "workers.working", text: "text-accent", dot: "bg-accent", ink: "" },
@@ -80,7 +78,7 @@ function WorkerStatusMark({ state }: { state: WorkerShownState }) {
   return (
     <span aria-hidden data-worker-mark className="flex size-3 shrink-0 items-center justify-center">
       {state === "working" ? <span className={cn("size-2 rounded-full", WORKER_STATUS.working.dot)} />
-        : state === "ended" || state === "unknown" || state === "starting" ? <span className="size-2 rounded-full border border-current" />
+        : state === "ended" ? <span className="size-2 rounded-full border border-current" />
         : state === "waiting" || state === "helpers" || state === "blocked" ? <span className="flex gap-0.5"><span className="h-2.5 w-0.5 bg-current" /><span className="h-2.5 w-0.5 bg-current" /></span>
         : state === "failed" ? <AlertTriangle size={12} />
         : <Check size={12} />}
@@ -152,7 +150,7 @@ export function WorkerRow({ run, state, live, onOpenTerminalPane, open: expanded
   const [localOpen, setLocalOpen] = useState(false);
   const open = expanded ?? localOpen;
   const jump = live && run.sessionId && onOpenTerminalPane ? run.sessionId : null;
-  const finished = finishedWorker(state) || state === "ended";
+  const finished = finishedWorker(state);
   const where = finished ? "chat.launchRanIn" : live ? "chat.launchRunningIn" : "chat.launchFolder";
   return (
     <div data-worker-run={run.id} className="flex w-full flex-col">
@@ -343,14 +341,14 @@ export type PeopleTarget = { kind: "host"; groupId: string } | { kind: "joined";
 export type MentionPeer = { id: string; name: string };
 
 /** A chat's worker list as its header hands it to the side pane. A group adds its bot jobs and People roster. */
-export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; helpers?: readonly GroupJob[]; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined; rosterIdentity?: PeopleRosterIdentity; peopleTarget?: PeopleTarget; onMention?: (peer: MentionPeer) => void };
+export type WorkerSource = { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; activities?: ReadonlyMap<string, WorkerActivity>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; jobs?: GroupJobsSource; helpers?: readonly GroupJob[]; face?: WorkerFace; readRoster?: () => PeopleRoster | undefined; rosterIdentity?: PeopleRosterIdentity; peopleTarget?: PeopleTarget; onMention?: (peer: MentionPeer) => void };
 
-export const listedFor = ({ runs, livePanes = null, paneLabels, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels);
+export const listedFor = ({ runs, livePanes = null, paneLabels, activities, waitForLive = false }: WorkerSource): ShownRun[] => livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels, undefined, activities);
 
 export function workerStripLabel(listed: readonly ShownRun[], t: Translate) {
   const counts = new Map<WorkerShownState, number>();
   for (const { state } of listed) counts.set(state, (counts.get(state) ?? 0) + 1);
-  if (counts.has("starting") || counts.has("helpers") || counts.has("blocked") || counts.has("unknown")) {
+  if (counts.has("helpers") || counts.has("blocked")) {
     const summary = [...counts].map(([state, count]) => t("workers.stateCount", { count, state: t(WORKER_STATUS[state].key) })).join(", ");
     return t("workers.stateSummary", { summary });
   }
@@ -370,7 +368,7 @@ const emitSources = () => { for (const listener of sourceListeners) listener(); 
 /** The pane renders in App, away from the chat that owns the runs and terminal callbacks, so the chat shares them by thread. */
 export function useShareWorkers(threadId: string, source: WorkerSource | undefined) {
   const on = source !== undefined;
-  const { name = "", runs = [], livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster, rosterIdentity, peopleTarget, onMention } = source ?? {};
+  const { name = "", runs = [], livePanes, paneLabels, activities, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster, rosterIdentity, peopleTarget, onMention } = source ?? {};
   const hasRoster = Boolean(readRoster);
   const latestRoster = useRef({ threadId, readRoster, rosterIdentity });
   const [rosterVersion, setRosterVersion] = useState(() => Symbol());
@@ -384,7 +382,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
     const readSharedRoster = () => {
       if (latestRoster.current.threadId === threadId) return latestRoster.current.readRoster?.();
     };
-    const shared = { name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster: hasRoster ? readSharedRoster : undefined, rosterVersion, peopleTarget, onMention };
+    const shared = { name, runs, livePanes, paneLabels, activities, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, readRoster: hasRoster ? readSharedRoster : undefined, rosterVersion, peopleTarget, onMention };
     sources.set(threadId, shared);
     emitSources();
     return () => {
@@ -392,7 +390,7 @@ export function useShareWorkers(threadId: string, source: WorkerSource | undefin
       sources.delete(threadId);
       emitSources();
     };
-  }, [threadId, on, name, runs, livePanes, paneLabels, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, hasRoster, rosterVersion, peopleTarget, onMention]);
+  }, [threadId, on, name, runs, livePanes, paneLabels, activities, waitForLive, onOpenTerminalPane, onOpenTerminal, jobs, helpers, face, hasRoster, rosterVersion, peopleTarget, onMention]);
 }
 
 export function useSharedWorkers(threadId: string | undefined): SharedWorkerSource | undefined {
@@ -1077,7 +1075,7 @@ function HelperJobEntries({ jobs }: { jobs: readonly GroupJob[] }) {
   );
 }
 /** A terminal header's chip for its listed panes. Opens the worker list. */
-export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPanes, waitForLive = false, onOpenTerminalPane, onOpenTerminal, hotkeyOf, className }: { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; endedPanes?: ReadonlySet<string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; hotkeyOf?: (sessionId: string | null) => number | undefined; className?: string }) {
+export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPanes, activities, waitForLive = false, onOpenTerminalPane, onOpenTerminal, hotkeyOf, className }: { name: string; runs: ShownRun[]; livePanes?: Set<string> | null; paneLabels?: ReadonlyMap<string, string>; activities?: ReadonlyMap<string, WorkerActivity>; endedPanes?: ReadonlySet<string>; waitForLive?: boolean; onOpenTerminalPane?: (sessionId: string) => void; onOpenTerminal?: () => void; hotkeyOf?: (sessionId: string | null) => number | undefined; className?: string }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   useEffect(() => { if (open) trackScreen("workers"); }, [open]);
@@ -1086,7 +1084,7 @@ export function WorkerChip({ name, runs, livePanes = null, paneLabels, endedPane
   const rootRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
   const titleId = useId();
-  const listed = livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels, endedPanes);
+  const listed = livePanes === null && waitForLive ? [] : listedRuns(runs, livePanes, paneLabels, endedPanes, activities);
   const shown = listed.length > 0 || Boolean(onOpenTerminal);
   const [phone, setPhone] = useState(isPhone);
   useEffect(() => {

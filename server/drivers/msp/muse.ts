@@ -114,12 +114,12 @@ function releaseVersion(content: string, channel: string): string | null {
 }
 
 /** Mirrors `.muse-launcher.ps1` for a host start: the active `muse-bin-<version>.exe`
- * and the env the launcher would hand it. Null whenever the launcher would do
- * anything but run that exe (update due, channel switch, missing binary), so it runs instead. */
+ * and the env the launcher would hand it. Ignores `.muse-update-checked-at` so Wink
+ * drives Muse updates itself; null whenever the launcher must still run (sync update,
+ * channel switch, missing binary). */
 export function museDirectHost(
   cli: string,
   env: Record<string, string | undefined>,
-  now = Date.now(),
 ): { command: string; env: Record<string, string | undefined> } | null {
   if (process.platform !== "win32") return null;
   const launch = resolveCliSpawn(cli, []);
@@ -141,12 +141,7 @@ export function museDirectHost(
   } catch {
     return null;
   }
-  if (env.MUSE_NO_AUTO_UPDATE !== "1") {
-    if (env.MUSE_SYNC_UPDATE === "1") return null;
-    const interval = /^[0-9]+$/.test(env.MUSE_UPDATE_INTERVAL_SECONDS ?? "") ? Number(env.MUSE_UPDATE_INTERVAL_SECONDS) : 3600;
-    const checked = readText(join(dir, ".muse-update-checked-at"))?.trim();
-    if (!checked || !/^[0-9]+$/.test(checked) || Math.floor(now / 1000) - Number(checked) >= interval) return null;
-  }
+  if (env.MUSE_NO_AUTO_UPDATE !== "1" && env.MUSE_SYNC_UPDATE === "1") return null;
   // powershell.exe -ExecutionPolicy Bypass exports this to every child; shell tools inherit it.
   const out: Record<string, string | undefined> = { ...env, PSExecutionPolicyPreference: "Bypass" };
   const info = readText(join(dir, ".muse-release-info.json"));
@@ -182,6 +177,7 @@ export const MspMuseAgentDriver = createMspDriver({
     timeoutMs: MUSE_TEXT_TIMEOUT_MS,
     command: async (promptFile) => {
       const command = await cli();
+      const baseEnv = env();
       return {
         cli: command,
         args: [
@@ -190,7 +186,7 @@ export const MspMuseAgentDriver = createMspDriver({
           "--disable-web-tools", "--disable-shell", "--disable-write", "--disable-request-user-input",
           "--disable-reminders", "--no-foreign-personal-context", "--approval-judge", "off",
         ],
-        env: env(),
+        env: museDirectHost(command, baseEnv) ? { ...baseEnv, MUSE_NO_AUTO_UPDATE: "1" } : baseEnv,
       };
     },
     parse: parseMuseText,

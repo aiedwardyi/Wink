@@ -7,6 +7,7 @@ import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "../store.ts";
+import { listDevices } from "../device-sync.ts";
 import { FakeDrive } from "../testing/fake-drive.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import type { RawSyncPacket } from "../thread-sync-v2-engine.ts";
@@ -440,7 +441,7 @@ describe("live-sync two-loopback-PC integration", () => {
 });
 
 describe("live chat sync through the app's wired entry points", () => {
-  async function wiredPair() {
+  async function wiredPair(relay = false) {
     const { drive, url: driveBaseUrl } = await startFakeDriveBridge();
     const deviceFolder = tempDir("live-wired-devices-");
     const rootA = tempDir("live-wired-a-");
@@ -453,7 +454,7 @@ describe("live chat sync through the app's wired entry points", () => {
       workspaceId: "ws-1",
       driveBaseUrl,
       writerId,
-      wired: { deviceFolder },
+      wired: { deviceFolder, relay },
     });
     const a = await peer(rootA, "pc-a", "1a000000-0000-4000-8000-000000000000");
     const b = await peer(rootB, "pc-b", "fc000000-0000-4000-8000-000000000000");
@@ -464,15 +465,23 @@ describe("live chat sync through the app's wired entry points", () => {
     await a.call("driveSync");
     await b.call("driveSync");
     await b.call("pull");
-    return { drive, a, b };
+    return { drive, a, b, deviceFolder };
   }
 
-  it("types A's answer on B within a second, lands every row within a second, and the next Drive pass adds nothing", async () => {
-    const { drive, a, b } = await wiredPair();
+  it.each([false, true])("types A's answer on B within a second, lands every row within a second, and the next Drive pass adds nothing (relay only: %s)", async (relay) => {
+    const { drive, a, b, deviceFolder } = await wiredPair(relay);
     await a.call("publishRecord");
     await b.call("publishRecord");
     await a.call("recheck");
     await b.call("recheck");
+    if (relay) {
+      await vi.waitFor(() => {
+        const devices = listDevices(deviceFolder, "pc-a", Date.now());
+        expect(devices.filter((pc) => pc.syncRelayHost && !pc.host && !pc.relayHost)).toHaveLength(2);
+      }, { timeout: 5_000 });
+      await a.call("recheck");
+      await b.call("recheck");
+    }
     await vi.waitFor(async () => expect((await b.snapshot()).wirePeers).toEqual([{ deviceId: "pc-a", state: "connected" }]));
     await b.call("clearRecorded");
 
@@ -538,7 +547,7 @@ describe("live chat sync through the app's wired entry points", () => {
     expect(BigInt(firstClear.receivedNs)).toBeGreaterThanOrEqual(finalAt);
     expect(previewDeltas.filter((entry) => BigInt(entry.receivedNs) > finalAt)).toEqual([]);
 
-    const report = `[live-sync wired] preview_ms=${previewMs.toFixed(2)} commit_ms max=${Math.max(...commitMs).toFixed(2)} median=${[...commitMs].sort((x, y) => x - y)[Math.floor(commitMs.length / 2)]!.toFixed(2)} rows=${commitMs.length} preview_frames=${previewDeltas.length}`;
+    const report = `[live-sync ${relay ? "relay" : "wired"}] preview_ms=${previewMs.toFixed(2)} commit_ms max=${Math.max(...commitMs).toFixed(2)} median=${[...commitMs].sort((x, y) => x - y)[Math.floor(commitMs.length / 2)]!.toFixed(2)} rows=${commitMs.length} preview_frames=${previewDeltas.length}`;
     if (process.env.LIVE_SYNC_REPORT) appendFileSync(process.env.LIVE_SYNC_REPORT, `${report}\n`);
     expect(previewMs).toBeLessThan(1_000);
     expect(Math.max(...commitMs)).toBeLessThan(1_000);
@@ -599,13 +608,15 @@ describe("live chat sync through the app's wired entry points", () => {
     expect((await b.snapshot()).quarantineCount).toBe(0);
   });
 
-  it("opens nothing toward a PC on an older version, and Drive sync carries its rows", async () => {
-    const { a, b } = await wiredPair();
+  it.each([false, true])("Drive carries rows when live sync has no route (relay refused: %s)", async (refused) => {
+    const { a, b } = await wiredPair(refused);
+    if (refused) await b.call("refuseRelay");
     await a.call("publishRecord", { publishWriter: false });
     await b.call("publishRecord");
     await b.call("recheck");
+    if (refused) await vi.waitFor(async () => expect(await b.call("joins")).toBe(1));
     expect((await b.snapshot()).wirePeers).toEqual([]);
-    const { message } = await a.call<{ message: Message }>("append", { role: "user", text: "From the older PC", at: 3000 });
+    const { message } = await a.call<{ message: Message }>("append", { role: "user", text: "From the other PC", at: 3000 });
     await a.call("flush");
     await a.call("driveSync");
     await b.call("driveSync");

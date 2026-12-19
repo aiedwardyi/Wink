@@ -6,7 +6,7 @@ export const PANE_WAKE_PROMPT = "A pane note arrived. Act on it.";
 export const PANE_WAKE_DEBOUNCE_MS = 3_000;
 const RETRY_MINUTES = [1, 2, 5, 10, 30];
 
-export interface WakeAdmission { rootId: string | null; reservation: Reservation | null }
+export interface WakeAdmission { webhook?: boolean; rootId: string | null; reservation: Reservation | null }
 
 export interface PaneWakeDeps {
   enabled(botId: string, threadId: string): boolean;

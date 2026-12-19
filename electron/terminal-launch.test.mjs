@@ -107,7 +107,7 @@ describe("install window language", () => {
 });
 
 describe("sign-in right after an install", () => {
-  const engines = ["claudeAgent", "codex", "antigravityAgent", "grokAgent"];
+  const engines = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
   const signedIn = async (driverKind, platform) => {
     const fake = launcher(["spawn"]);
     expect(await openSignInTerminal({ driverKind, command: "engine login" }, platform, fake.run)).toBe(true);
@@ -227,6 +227,22 @@ describe("blank terminal launcher", () => {
     const fake = launcher(["spawn"]);
     expect(await openSignInTerminal({ driverKind: "antigravityAgent", command: "agy" }, "darwin", fake.run)).toBe(true);
     expect(fake.calls[0].args.join(" ")).toContain('&& AGY_CLI_DISABLE_AUTO_UPDATE=true agy"');
+  });
+
+  it("disables Muse auto-updates in Windows sign-in terminals only", async () => {
+    const win = launcher(["spawn"]);
+    expect(await openSignInTerminal({ driverKind: "museAgent", command: "muse login" }, "win32", win.run)).toBe(true);
+    expect(Buffer.from(win.calls[0].args.at(-1), "base64").toString("utf16le")).toMatch(/\n\$env:MUSE_NO_AUTO_UPDATE='1'; muse login$/);
+    const mac = launcher(["spawn"]);
+    expect(await openSignInTerminal({ driverKind: "museAgent", command: "muse login" }, "darwin", mac.run)).toBe(true);
+    expect(mac.calls[0].args.join(" ")).toContain('&& muse login"');
+    expect(mac.calls[0].args.join(" ")).not.toContain("MUSE_NO_AUTO_UPDATE");
+    const linux = launcher([]);
+    expect(await openSignInTerminal({ driverKind: "museAgent", command: "muse login" }, "linux", linux.run)).toBe(false);
+    const installLines = buildInstallScript({ driverKind: "museAgent", command: "install", signInCommand: "muse login" }, "win32").split("\n");
+    const encoded = installLines.filter((line) => line.includes("-EncodedCommand")).map((line) => Buffer.from(line.split(" ").at(-1), "base64").toString("utf16le"));
+    expect(encoded[0]).not.toContain("MUSE_NO_AUTO_UPDATE");
+    expect(encoded[1]).toBe("$env:MUSE_NO_AUTO_UPDATE='1'; muse login");
   });
 
   it.each([

@@ -12,7 +12,8 @@
     "snow": "6e7aaed106767d92",
     "snow-night": "409b4b39d74b0b79",
     "astra": "ba60f3c081eb1ba4",
-    "astra-dark": "659c69ebb6b666a6"
+    "astra-dark": "659c69ebb6b666a6",
+    "event-horizon": "71345699d71e4b8e"
   },
   "widths": {
     "360": {
@@ -27,7 +28,8 @@
       "snow": 0.003,
       "snow-night": 0.007,
       "astra": 0.003,
-      "astra-dark": 0.0036
+      "astra-dark": 0.0036,
+      "event-horizon": 0.002
     },
     "375": {
       "glass-waves": 0.003,
@@ -41,7 +43,8 @@
       "snow": 0.005,
       "snow-night": 0.007,
       "astra": 0.0031,
-      "astra-dark": 0.0039
+      "astra-dark": 0.0039,
+      "event-horizon": 0.002
     },
     "390": {
       "glass-waves": 0.003,
@@ -55,7 +58,8 @@
       "snow": 0.005,
       "snow-night": 0.015,
       "astra": 0.0031,
-      "astra-dark": 0.0042
+      "astra-dark": 0.0042,
+      "event-horizon": 0.002
     },
     "393": {
       "glass-waves": 0.003,
@@ -69,7 +73,8 @@
       "snow": 0.004,
       "snow-night": 0.015,
       "astra": 0.0033,
-      "astra-dark": 0.0043
+      "astra-dark": 0.0043,
+      "event-horizon": 0.002
     },
     "412": {
       "glass-waves": 0.003,
@@ -83,7 +88,8 @@
       "snow": 0.003,
       "snow-night": 0.007,
       "astra": 0.0036,
-      "astra-dark": 0.0048
+      "astra-dark": 0.0048,
+      "event-horizon": 0.002
     },
     "430": {
       "glass-waves": 0.003,
@@ -97,7 +103,8 @@
       "snow": 0.006,
       "snow-night": 0.017,
       "astra": 0.0038,
-      "astra-dark": 0.0052
+      "astra-dark": 0.0052,
+      "event-horizon": 0.002
     },
     "900x1000": {
       "glass-waves": 0.031,
@@ -111,7 +118,8 @@
       "snow": 0.006,
       "snow-night": 0.023,
       "astra": 0.009,
-      "astra-dark": 0.0107
+      "astra-dark": 0.0107,
+      "event-horizon": 0.009
     }
   }
 }

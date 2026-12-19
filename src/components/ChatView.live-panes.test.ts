@@ -60,12 +60,12 @@ afterEach(() => {
 });
 
 describe("useLivePanes", () => {
-  it("stops polling a starting worker once the roster confirms capture is unavailable", async () => {
+  it("stops polling a worker once the roster confirms capture is unavailable", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const sessionId = "beefbeef-0000-4000-8000-000000000002";
     const runs = workerRuns([{ id: "l", at: 1, role: "bot", kind: "launch", text: "Launched A | Sonnet 5.5 | low\nSession: " + sessionId }]);
-    expect(runs[0]?.state).toBe("starting");
-    const workerActivity = { state: "unknown", at: 1, unavailable: true };
+    expect(runs[0]?.state).toBe("working");
+    const workerActivity = { state: "working", at: 1, unavailable: true };
     const readBot = vi.fn(async () => ({ panes: [{ sessionId, main: false, exited: false, workerActivity }] }));
     vi.stubGlobal("ogb", { platform: "win32", terminal: { readBot } });
     const seen: (string[] | null)[] = [];

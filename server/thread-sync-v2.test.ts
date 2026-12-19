@@ -719,6 +719,26 @@ describe("thread sync v2", () => {
     expect(await topHead(d)).toBe("k3");
   });
 
+  it("keeps the original answer when the shared parents form a cycle", async () => {
+    const folder = temp();
+    const a = pc(folder, "a").client;
+    const b = pc(folder, "b").client;
+    const question = (subtitle: string): Partial<Message> => ({
+      role: "bot", kind: "options", card: { title: "Pick", subtitle, options: ["Yes", "No"], askUser: true },
+    });
+    await put(a, "first", "First?", { ...question("First?"), parentId: "fork" });
+    await put(a, "fork", "Shared", { role: "bot", parentId: "first" });
+    await a.commit(scope, [{ kind: "head", value: "fork" }]);
+    await converge(a, b);
+    await put(a, "next", "Next?", { ...question("Next?"), parentId: "fork", at: 2 });
+    await a.commit(scope, [{ kind: "head", value: "next" }]);
+    await put(b, "reply", "Yes", { parentId: "fork", at: 3 });
+    await b.commit(scope, [{ kind: "head", value: "reply" }]);
+    await converge(a, b);
+    const merge = await a.merge(scope, "next", ["reply"], "next");
+    expect(merge?.rows.map((row) => row.message)).toMatchObject([{ id: "reply", parentId: "next", answersCard: "first" }]);
+  });
+
   it("ranks a missing leaf above a null head", async () => {
     const folder = temp();
     const a = pc(folder, "a").client;

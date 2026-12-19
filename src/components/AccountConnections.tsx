@@ -138,7 +138,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
   const name = named && saved && saved.revision >= revision ? saved : named;
   const fromEmail = name?.nickname === null && emailName ? emailName : undefined;
   const ready = accountReady(account);
-  const canName = Boolean(named) && ["claudeAgent", "codex", "grokAgent"].includes(account.driverKind);
+  const canName = Boolean(named) && ["claudeAgent", "codex", "grokAgent", "antigravityAgent"].includes(account.driverKind);
   useEffect(() => {
     if (!menu) return;
     actions.current?.querySelector<HTMLButtonElement>("button")?.focus();

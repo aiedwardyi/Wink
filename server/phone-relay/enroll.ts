@@ -66,5 +66,5 @@ export async function enrollWith(options: PhoneRelayEnrollOptions, deps: EnrollD
   if (!parsed.success) throw new Error("relay sent an unreadable enrollment answer");
   const problem = ticketProblem(parsed.data.ticket, identity, (deps.now ?? Date.now)());
   if (problem) throw new Error(`relay sent an unusable ticket: ${problem}`);
-  writeTicket(options.dataDir, parsed.data.ticket);
+  writeTicket(options.ticketDir ?? options.dataDir, parsed.data.ticket);
 }

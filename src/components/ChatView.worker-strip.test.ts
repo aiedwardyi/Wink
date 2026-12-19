@@ -66,7 +66,7 @@ describe("chat header worker badge", () => {
       const button = header.querySelector("[data-show-pane-button]")!;
       expect(button.querySelector("[data-worker-badge]")?.textContent).toBe("7");
       expect(button.querySelector("[data-worker-badge]")?.classList.contains("bg-warning")).toBe(true);
-      expect(button.getAttribute("aria-label")).toBe("1 Waiting, 6 Starting. Show workers");
+      expect(button.getAttribute("aria-label")).toBe("6 working, 1 waiting, 0 failed, 0 done. Show workers");
     } finally { await unmount(); }
   });
 
@@ -92,7 +92,7 @@ describe("chat header worker badge", () => {
     applyLocale("ko");
     const { header, unmount } = await mount(7, false);
     try {
-      expect(header.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("대기 중 1개, 시작 중 6개. 작업자 보기");
+      expect(header.querySelector("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("작업 중 6개, 대기 중 1개, 실패 0개, 완료 0개. 작업자 보기");
     } finally { await unmount(); }
   });
 });

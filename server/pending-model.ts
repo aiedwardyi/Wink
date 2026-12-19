@@ -6,16 +6,28 @@ import { sameModelSelection } from "../shared/model-selection.ts";
 export interface PendingModelBot {
   modelSelection: ModelSelection;
   pendingModelSelection?: ModelSelection;
+  usageMove?: { shared: ModelSelection; pickPending?: boolean };
   busy?: boolean;
+}
+
+export function sharedModelSelection(bot: PendingModelBot) {
+  return bot.usageMove?.shared ?? bot.modelSelection;
+}
+
+export function usageMovePatch(bot: PendingModelBot, modelSelection: ModelSelection) {
+  return { modelSelection, usageMove: { shared: sharedModelSelection(bot) } };
 }
 
 /** Bot fields a model pick writes: busy holds it, idle applies it. */
 export function modelPickPatch(
   bot: PendingModelBot,
   selection: ModelSelection,
-): Partial<Pick<PendingModelBot, "modelSelection" | "pendingModelSelection">> {
-  if (!bot.busy) return { modelSelection: selection, pendingModelSelection: undefined };
-  return { pendingModelSelection: sameModelSelection(bot.modelSelection, selection) ? undefined : selection };
+  busy = bot.busy,
+): Partial<PendingModelBot> {
+  if (!busy) return { modelSelection: selection, pendingModelSelection: undefined, usageMove: undefined };
+  const pendingModelSelection = sameModelSelection(bot.modelSelection, selection) ? undefined : selection;
+  if (!bot.usageMove) return { pendingModelSelection };
+  return { pendingModelSelection, usageMove: pendingModelSelection && { ...bot.usageMove, pickPending: true } };
 }
 
 /** Moves a held pick onto an idle bot; true when it did. */
@@ -23,6 +35,8 @@ export function applyPendingModel(bot: PendingModelBot): boolean {
   if (bot.busy || !bot.pendingModelSelection) return false;
   bot.modelSelection = bot.pendingModelSelection;
   delete bot.pendingModelSelection;
+  // A queued send also holds a selection, just to restore it after that turn.
+  if (bot.usageMove?.pickPending) delete bot.usageMove;
   return true;
 }
 

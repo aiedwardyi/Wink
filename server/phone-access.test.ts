@@ -1702,8 +1702,9 @@ describe("Google join", () => {
       enroll: (enrollOptions) => enrollWith(enrollOptions, { https: { ca: r.relay.ca.certPem, port: r.relay.port, lookup: loopbackLookup }, env: {} }),
       googleEnroll: (joinOptions) => enrollWithGoogle(joinOptions, { https: { ca: r.relay.ca.certPem, port: options.port ?? r.relay.port, lookup: loopbackLookup } }),
       google: { webClientId: WEB_CLIENT, sub: () => sub, idToken: () => google.held, freshIdToken: fresh, name: () => "Desk PC", keys: issuer.keys },
+      liveSync: async (_req, res) => { res.writeHead(204).end(); },
     });
-    await access.start(() => {});
+    await access.start((req, res) => access.gate(req, res));
     worlds.push(async () => {
       await access.stop();
       await r.close();
@@ -1724,6 +1725,29 @@ describe("Google join", () => {
     const status = async () => (await call("GET", "/api/phone-relay/status")).body;
     return { r, access, config, saves, statuses, issuer, google, fresh, call, join, status };
   }
+
+  it("keeps one PC label when phone access takes over from live sync and hands it back", async () => {
+    const pc = await joiner();
+    pc.access.syncRelay.recheck(true, OWNER);
+    await vi.waitFor(() => expect(pc.access.syncRelay.host()).toBeTruthy(), { timeout: 5_000 });
+    const host = pc.access.syncRelay.host()!;
+    expect(await pc.status()).toMatchObject({ state: "off", configured: false, enabled: false, host: null, joinable: true });
+    expect(pc.saves).toEqual([]);
+    expect(readTicket(pc.r.dataDir).kind).toBe("missing");
+    expect((await viaRelay(pc.r, "/api/health", { host })).status).toBe(503);
+    expect((await pc.join()).status).toBe(200);
+    await pc.statuses.until((s) => s.state === "connected");
+    expect(pc.access.syncRelay.host()).toBeNull();
+    expect(pc.access.presenceHost()).toBe(host);
+    expect((await viaRelay(pc.r, "/api/health", { host })).status).toBe(200);
+    expect((await viaRelay(pc.r, "/api/live-sync/feed", { host })).status).toBe(204);
+    expect((await pc.call("PUT", "/api/phone-relay", { enabled: false })).status).toBe(200);
+    await vi.waitFor(() => expect(pc.access.syncRelay.host()).toBe(host), { timeout: 5_000 });
+    expect(await pc.status()).toMatchObject({ state: "off", enabled: false, host: null });
+    expect((await viaRelay(pc.r, "/api/health", { host })).status).toBe(503);
+    expect((await viaRelay(pc.r, "/api/live-sync/feed", { host })).status).toBe(204);
+    expect(pc.r.relay.googleEnrollBodies).toHaveLength(2);
+  });
 
   it("joins the team relay with one click, then connects and lists this PC for its Google account", async () => {
     const pc = await joiner();

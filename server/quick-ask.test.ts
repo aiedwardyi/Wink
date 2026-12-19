@@ -1256,6 +1256,19 @@ describe("Gate 0", () => {
   });
 });
 
+it("carries only a webhook bot's answer into the next owner turn", () => {
+  const rows = [
+    row("u1", "user", "start"),
+    { ...row("u2", "user", "outside event data"), webhook: true },
+    { ...row("b3", "bot", "Deployment finished"), webhook: true },
+    row("u4", "user", "what changed?"),
+  ];
+  const [note] = quickAnswersSinceLastUserTurn(rows, new Set(["u4"]));
+  expect(note).toContain("Deployment finished");
+  expect(note).not.toContain("outside event data");
+  expect(quickAnswersSinceLastUserTurn(rows, new Set())).toEqual([]);
+});
+
 const row = (id: string, role: Message["role"], text: string, extra: Partial<Message> = {}): Message => ({ id, at: Number(id.slice(1)), role, kind: "text", text, ...extra });
 const pair = (n: number, extra: Partial<NonNullable<Message["quick"]>> = {}) => [
   row(`q${n}`, "user", `question ${n}?`, { quick: { state: "asked" } }),

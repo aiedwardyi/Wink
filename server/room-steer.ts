@@ -30,6 +30,7 @@ export async function steerRoomSend(
   sentAfterId?: string | null,
   mentionIds?: string[],
   choiceAskerId?: string,
+  pasted?: Message["pasted"],
 ): Promise<Message | null> {
   const busy = group.busyBotId ? store.bot(group.busyBotId) : null;
   if (!busy) return null;
@@ -52,7 +53,7 @@ export async function steerRoomSend(
   if (current?.threadId !== threadId || current.busyBotId !== busy.id) {
     throw Object.assign(new Error("the running turn ended before the steered message could be recorded"), { status: 409 });
   }
-  const marks = { steered: true, answersCard, actedAt, waited, sendSeq, sentAfterId, mentionIds, askedBy: choiceAskerId } as const;
+  const marks = { steered: true, pasted, answersCard, actedAt, waited, sendSeq, sentAfterId, mentionIds, askedBy: choiceAskerId } as const;
   if (!current.hosted) return store.appendMessage(threadId, { role: "user", kind: "text", text, replyToId: replyTo?.id, sendId, ...marks });
   return hostSend(current as HostedGroup, text, replyTo, sendId, roomFileIds, marks).message;
 }

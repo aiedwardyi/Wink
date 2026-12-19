@@ -52,6 +52,53 @@ async function fixture() {
   return { accounts, bases, third, turns, rateLimits, refresh, available, prepare, input };
 }
 
+it.each([undefined, "send"] as const)("runs sign-in commands without picking a worker account in %s mode", async mode => {
+  const unused = vi.fn();
+  const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: unused, bases: unused, available: unused, usage: unused });
+  for (const command of [
+    "claude auth login", "claude auth login --claudeai", "claude auth status", "claude auth status --json", "claude auth logout",
+    "codex login", "codex login --device-auth", "codex login status", "codex logout",
+    "agy login", "agy login --no-browser", "agy login --paste", "agy acp --login", "agy login --status", "agy logout",
+    "agy.exe login --no-browser\r\n", "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy login --no-browser",
+    "$env:MUSE_NO_AUTO_UPDATE='1'; muse login",
+    "grok login", "grok login --device-auth", "grok status", "grok logout", "muse login", "muse status", "muse logout",
+  ]) {
+    expect(await prepare({ botId: "bot", command, mode, environment: {} }), command).toEqual({ kind: "shell" });
+  }
+  expect(unused).not.toHaveBeenCalled();
+});
+
+it("keeps worker checks on prompts and extra commands that mention sign-in", async () => {
+  const f = await fixture();
+  f.available.mockReturnValue(false);
+  for (const command of ["agy -i login", "codex 'login status'", "claude auth login extra", "agy login\ncodex", "agy login; codex", "agy login --no-browser -i task"]) {
+    await expect(f.prepare({ ...f.input, command })).rejects.toThrow();
+  }
+});
+
+it("launches agy on Gemini Main or the explicitly selected login", async () => {
+  const f = await fixture();
+  const pending = await f.accounts.add("antigravity");
+  const added = await f.accounts.identify(pending.id, "second");
+  await f.accounts.setDefault("antigravity", added.id);
+  const prepare = workers!.createWorkerLaunch({ enabled: () => true, bases: () => f.bases, resolveWorkerTurn: f.turns.resolveWorkerTurn,
+    accounts: () => f.accounts.snapshot, mainAccount: (of) => f.accounts.get(f.accounts.defaultFor(of) ?? ""),
+    nameOf: (id) => id === added.id ? "Studio" : "First", available: f.available, usage: vi.fn(async () => ({})) });
+  for (const command of ["agy -i task", "$env:AGY_HOME='Studio'; $env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; agy -i task"]) {
+    expect(await prepare({ ...f.input, command })).toMatchObject({ account: { id: added.id },
+      args: ["--gemini_dir", join(added.home, ".gemini"), "-i", "task"],
+      environment: { HOME: testHome(), USERPROFILE: testHome(), AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true" } });
+  }
+  await expect(prepare({ ...f.input, command: "$env:AGY_HOME='Studio'; agy --gemini_dir C:/other -i task" })).rejects.toThrow("Conflicting");
+  await expect(prepare({ ...f.input, command: "$env:AGY_HOME='Studio'; agy --app_data_dir other -i task" })).rejects.toThrow("Conflicting");
+  await expect(prepare({ ...f.input, command: "$env:AGY_HOME='Studio'; agy -i '--gemini_dir'" })).resolves.toMatchObject({
+    account: { id: added.id }, args: ["--gemini_dir", join(added.home, ".gemini"), "-i", "--gemini_dir"],
+  });
+  const original = await prepare({ ...f.input, command: "$env:AGY_HOME='First'; agy -i task" });
+  expect(original).toMatchObject({ account: { id: "antigravity" }, args: ["-i", "task"], environment: { USERPROFILE: testHome() } });
+  expect(original?.kind === "managed" && original.environment.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined();
+});
+
 it("holds a new engine command sent to a reused shell while its installer runs", async () => {
   let updating = true;
   const prepare = workers!.createWorkerLaunch({
@@ -935,6 +982,15 @@ describe("trusted worker accounts", () => {
     await expect(f.prepare({ ...f.input, command: "$env:CI='1'; codex task" })).rejects.toThrow(/Conflicting worker environment override/);
   });
 
+  it("allows the Muse auto-update hold prefix and still refuses other overrides", async () => {
+    const f = await fixture();
+    const command = "$env:MUSE_NO_AUTO_UPDATE='1'; muse --model muse-ember-1.1 --reasoning-effort high --yolo 'task'";
+    expect(workers!.workerCommand(command)).toMatchObject({ kind: "managed", driver: "museAgent", environment: { MUSE_NO_AUTO_UPDATE: "1" } });
+    expect(await f.prepare({ ...f.input, command })).toMatchObject({ kind: "managed", environment: expect.objectContaining({ MUSE_NO_AUTO_UPDATE: "1" }) });
+    await expect(f.prepare({ ...f.input, command: "$env:CI='1'; muse --model muse-ember-1.1 'task'" })).rejects.toThrow(/Conflicting worker environment override/);
+    await expect(f.prepare({ ...f.input, command: "$env:MUSE_SYNC_UPDATE='1'; muse --model muse-ember-1.1 'task'" })).rejects.toThrow(/Conflicting worker environment override/);
+  });
+
   describe.each([undefined, "send"] as const)("shell wrappers in %s mode", (mode) => {
     it.each([
       String.raw`pwsh -NoProfile -File .\ci-954.ps1`, "powershell -File x.ps1", "cmd /c dir", "bash ./run.sh",
@@ -1631,4 +1687,56 @@ it("puts the launcher the server verified first on a managed pane's PATH", async
     resetPathCacheForTests();
     vi.unstubAllEnvs();
   }
+});
+
+describe("a helper launched while its Main has no usage left", () => {
+  const GROK = "grok -m grok-4.7 --effort high --always-approve --trust 'task'";
+  const DAY = 24 * 60 * 60_000;
+  async function launch({ used = { seven_day: 100 }, age = 60_000, spare = true, named = false }: { used?: { five_hour?: number; seven_day?: number } | null; age?: number; spare?: boolean; named?: boolean } = {}) {
+    const f = await fixture();
+    const other = await f.accounts.identify((await f.accounts.add("grok")).id, "grok-other");
+    const main = Object.freeze({ id: "grok", of: "grok", generation: 0, home: f.bases.grok.environment!.GROK_HOME! });
+    const now = Date.now();
+    if (used) f.rateLimits.set("grok", { observedAt: new Date(now - age).toISOString(),
+      windows: Object.entries(used).map(([id, usedPercent]) => ({ id, usedPercent, resetsAt: now + DAY, windowMinutes: id === "five_hour" ? 300 : 10_080 })) });
+    const next = vi.fn(async () => spare ? other : undefined);
+    const names = new Map([["grok", "Grok 2"], [other.id, "Grok 1"]]);
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases, available: f.available,
+      usage: createSpawnUsage({ rateLimits: f.rateLimits, refresh: f.refresh, save() {}, environment: () => ({}) }), mainAccount: () => main,
+      nameOf: (id) => names.get(id) ?? id, accounts: () => f.accounts.snapshot });
+    const command = named ? `$env:GROK_HOME='${other.home}'; ${GROK}` : GROK;
+    return { other, next, launched: await prepare({ ...f.input, command }, next) };
+  }
+
+  it.each([
+    [{ seven_day: 100 }, "Grok 2 has no usage left this week, so this helper uses Grok 1."],
+    [{ five_hour: 100, seven_day: 40 }, "Grok 2 has no usage left in its 5-hour window, so this helper uses Grok 1."],
+  ])("starts on the next sign-in with room and says why: %o", async (used, line) => {
+    const { other, next, launched } = await launch({ used });
+    expect(launched).toMatchObject({ kind: "managed", account: { id: other.id, generation: other.generation, name: "Grok" }, line });
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["Main has room", { used: { five_hour: 30, seven_day: 40 } }],
+    ["the reading is missing", { used: null }],
+    ["the reading is old", { age: 10 * 60_000 }],
+  ])("stays on Main when %s", async (_name, options) => {
+    const { next, launched } = await launch(options);
+    expect(launched).toMatchObject({ kind: "managed", account: { id: "grok", generation: 0 } });
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it("stays on Main when no other sign-in has room", async () => {
+    const { next, launched } = await launch({ spare: false });
+    expect(launched).toMatchObject({ kind: "managed", account: { id: "grok", generation: 0 } });
+    expect(launched && "line" in launched ? launched.line : "").not.toContain("so this helper uses");
+    expect(next).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the account the command names", async () => {
+    const { other, next, launched } = await launch({ named: true });
+    expect(launched).toMatchObject({ kind: "managed", account: { id: other.id } });
+    expect(next).not.toHaveBeenCalled();
+  });
 });

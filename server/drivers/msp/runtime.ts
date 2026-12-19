@@ -289,7 +289,9 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       const probe = (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> =>
         new Promise((resolve) => {
           if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
-          execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
+          // Hold Muse's launcher auto-update only when the active exe exists so missing binaries still repair.
+          const env = support.directHost?.(target, probeEnv) ? { ...probeEnv, MUSE_NO_AUTO_UPDATE: "1" } : probeEnv;
+          execCli(target, ["--version"], { timeout: 8000, env }, (err, stdout) => {
             if (!err) cliVersion = stdout.trim();
             resolve(err ? null : stdout.trim());
           });
@@ -876,7 +878,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           // event must see a free thread (adapter contract), and the kept
           // host must already be ready for the turn it sends.
           active.delete(threadId);
-          const kept = ok && stopReason === null && retain();
+          const kept = !turn.webhook && ok && stopReason === null && retain();
           flushText();
           for (const itemId of [...openTools.keys()]) completeTool(itemId, false, "interrupted");
           turnTimer.mark("turnDone");

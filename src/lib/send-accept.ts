@@ -2,6 +2,7 @@
 // must not wait for POST or the SSE busy patch: startTurn still runs
 // prepareModelContext on the request path before the server flips busy.
 import { showWorkingDots } from "./turn-tail";
+import { buffersForTurn, type TurnStreamState } from "./turn-stage";
 import type { Message } from "@/state/store";
 
 export { noteServerTime, sendClock } from "../../shared/send-clock";
@@ -63,18 +64,58 @@ export function withAcceptedMessages(
   return added.length ? [...messages, ...added] : messages;
 }
 
+// A typing reply has a turn id but no saved row id yet. Keep the saved tail too, in case it stops.
+export function sendAnchor(messages: Message[], stream: TurnStreamState, threadId: string, after?: boolean) {
+  const tail = messages.at(-1)?.id;
+  const turn = stream.replyTurnId?.[threadId];
+  return !after && turn && buffersForTurn(stream, threadId, tail).streaming ? `stream:${turn}:${tail ?? ""}` : tail ?? null;
+}
+
+function streamAnchor(id: Message["sentAfterId"]) {
+  if (!id?.startsWith("stream:")) return;
+  const end = id.indexOf(":", "stream:".length);
+  if (end > "stream:".length) return { turn: id.slice("stream:".length, end), tail: id.slice(end + 1) || null };
+}
+
+export function chatSendOrder(rows: Message[], queued?: ReadonlySet<string>, liveTurn?: string) {
+  let messages = inSendOrder(rows, queued);
+  let turn: string | undefined;
+  let start = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const row = messages[i]!;
+    const anchor = streamAnchor(row.sentAfterId);
+    if (anchor && isOrderedSend(row) && !queued?.has(row.id)) {
+      if (turn !== anchor.turn) {
+        start = i;
+        turn = anchor.turn;
+      }
+    } else if (turn && row.replyTurnId) {
+      if (row.replyTurnId === turn) {
+        if (messages === rows) messages = rows.slice();
+        messages.copyWithin(start + 1, start, i);
+        messages[start] = row;
+      }
+      turn = undefined;
+    }
+  }
+  return { messages, streamBefore: turn && turn === liveTurn ? messages[start] : undefined };
+}
+
 /** A person's line keeps the place it was sent from: rows that landed after it draw below it, live and on reload. */
 export function inSendOrder(messages: Message[], queued?: ReadonlySet<string>): Message[] {
   if (!messages.some((row) => row.sentAfterId !== undefined)) return bySentTime(messages, queued);
 
   const positions = new Map<string, number | undefined>();
   for (const row of messages) {
-    if (typeof row.sentAfterId === "string") positions.set(row.sentAfterId, undefined);
+    const id = streamAnchor(row.sentAfterId)?.tail ?? row.sentAfterId;
+    if (id != null) positions.set(id, undefined);
   }
   const anchors = new Map<Message, number>();
   for (let index = 0; index < messages.length; index++) {
     const row = messages[index]!;
-    const anchor = row.sentAfterId === null ? -1 : row.sentAfterId === undefined ? undefined : positions.get(row.sentAfterId);
+    const stream = streamAnchor(row.sentAfterId);
+    const id = stream ? stream.tail : row.sentAfterId;
+    const anchor = id === null ? -1 : id === undefined ? undefined : positions.get(id);
     if (anchor !== undefined && !queued?.has(row.id) && isOrderedSend(row)) anchors.set(row, anchor);
     if (!row.placeholder && positions.has(row.id)) positions.set(row.id, index);
   }

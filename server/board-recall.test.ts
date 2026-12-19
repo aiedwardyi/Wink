@@ -39,6 +39,68 @@ const setup = (on = true) => {
 };
 
 describe("forum recall", () => {
+  const rename = "Windows blocks a rename in node_modules with EPERM";
+  const failure = "npm ci: npm error code EPERM npm error syscall rename npm error path C:\\demo\\node_modules\\widget";
+
+  it("finds a plain Windows fix on retry from npm output or just the driver's code", () => {
+    const { recall, solved } = setup();
+    const post = solved("Close the process holding the package folder.", { title: rename, body: rename });
+    for (const error of [failure, "EPERM"]) {
+      recall.rememberUnresolvedError("ada", "t1", error);
+      expect(recall.take("ada", "t1", "try again")).toEqual([expect.stringContaining(post.id)]);
+    }
+  });
+
+  it("keeps a matching failure out of a group", () => {
+    const { recall, solved } = setup();
+    solved("Close the process holding the package folder.", { title: rename, body: rename });
+    expect(recall.take("ada", "room", failure)).toEqual([]);
+    expect(recall.takeForError("ada", "room", failure)).toBeNull();
+  });
+
+  it.each(["exit code 1", "Command failed", "Process exited with code 1", "npm ci: exit code 1"])("ignores a generic %s", (error) => {
+    const { recall, solved } = setup();
+    solved("Check the package lock when npm ci reports exit code 1.");
+    expect(recall.takeForError("ada", "t1", error)).toBeNull();
+  });
+
+  it("needs the package name when different packages share an error", () => {
+    const { recall, solved } = setup();
+    for (const name of ["widget", "gadget"]) {
+      const title = `ERR_MODULE_NOT_FOUND during build for ${name}`;
+      solved("Link the package.", { title, body: title, source_ref: name });
+    }
+    expect(recall.takeForError("ada", "t1", "ERR_MODULE_NOT_FOUND")).toBeNull();
+    expect(recall.takeForError("ada", "t1", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'unknown'")).toBeNull();
+    const hint = recall.takeForError("ada", "t1", "Error [ERR_MODULE_NOT_FOUND]: Cannot find package 'widget'")?.text;
+    expect(hint).toContain("widget");
+    expect(hint).not.toContain("gadget");
+  });
+
+  it("finds a short exception with its missing key inside a longer failure", () => {
+    const { recall, solved } = setup();
+    const title = "KeyError while importing a missing palette";
+    const post = solved("Supply a default color.", { title, body: title });
+    expect(recall.takeForError("ada", "t1", "KeyError")).toBeNull();
+    expect(recall.takeForError("ada", "t1", "python render.py: KeyError: 'palette'")?.postIds).toEqual([post.id]);
+  });
+
+  it.each([["HTTP 401", "HTTP 503"], ["EPERM", "ENOENT"], ["WinError 3", "WinError 5"]])(
+    "keeps %s separate from %s even with identical surrounding words",
+    (first, second) => {
+      const { recall, solved } = setup();
+      for (const code of [first, second]) {
+        const title = code + " fetching the package manifest";
+        solved("Check the package source.", { title, body: title, source_ref: code });
+      }
+      for (const code of [first, second]) {
+        const hint = recall.take("ada", "t1", code + " fetching the package manifest").join("");
+        expect(hint).toContain(code);
+        expect(hint).not.toContain(code === first ? second : first);
+      }
+    },
+  );
+
   it("gives a same-project match one line of 120 tokens or less", () => {
     const { recall, solved } = setup();
     const post = solved(`Error: ${"pnpm install keeps failing on the shared folder. ".repeat(8)}\nFix: ${FIX} ${"Then check the lock file and the store folder. ".repeat(20)}`);

@@ -28,5 +28,5 @@ export function sidebarWorkerStatus(messages: Parameters<typeof workerRuns>[0], 
       if (nick && !names.has(nick)) names.set(nick, state);
     }
   }
-  return workerStatusText(labels.map(label => ({ state: names.get(parseWorkerLabel(label).nick ?? "") ?? "unknown" })), t);
+  return workerStatusText(labels.map(label => ({ state: names.get(parseWorkerLabel(label).nick ?? "") ?? "working" })), t);
 }

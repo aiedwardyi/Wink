@@ -38,7 +38,7 @@ function limitReason(details: string, reported: ReturnType<typeof providerReset>
   return reset ? `${reason} · ${reset}` : reason;
 }
 
-export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWait, driverKind, onRetry, retryDisabled, identities = [] }: {
+export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWait, driverKind, otherPc, onRetry, retryDisabled, identities = [] }: {
   message: string;
   receivedAt?: number;
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
@@ -47,6 +47,8 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   usageLimit: { resetsAt: number | null; model?: boolean };
   usageWait?: UsageWaitView;
   driverKind?: string;
+  /** Another of the owner's PCs this row is about. */
+  otherPc?: { name?: string };
   onRetry?: () => void;
   retryDisabled?: boolean;
 }) {
@@ -58,6 +60,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   const reset = !usageWait ? usageLimitReset(reported ? reported.at : usageLimit.resetsAt, now) : null;
   const waiting = usageWait?.state === "waiting" || usageWait?.scanning === true;
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
+  const where = otherPc && `${otherPc.name ? t("chat.usageOnPc", { pc: otherPc.name }) : t("chat.usageOnOtherPc")} `;
   if (usageWait?.account) {
     const parts = t("chat.usageContinuing").split("{account}");
     return (
@@ -70,6 +73,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
             </span>
           )}
           <span className="min-w-0 text-center [overflow-wrap:anywhere]">
+            {where}
             {parts.map((part, index) => (
               <Fragment key={index}>
                 {index > 0 && <strong className="font-medium text-ink">{usageWait.account}</strong>}
@@ -90,6 +94,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
         <div className="flex items-start gap-2">
           <Gauge size={15} className="mt-0.5 shrink-0 text-warning" />
           <span className="min-w-0 break-words">
+            {where}
             {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{usageLimit.model ? <>{t("chat.usageLimitModelBody")}{reset && <> {t(reset.key, reset.vars)}</>}</> : <>{plan.text}{plan.back && <> {t("limitNotice.switchUntil")}</>}</>}</>
               : waiting ? <span>{t(!time ? "chat.usageWaitUnknown" : usageWait.weekly ? "chat.usageWaitWeekly" : "chat.usageWaitAt", { time })}</span>
                 : usageWait.state === "manual" ? <span>{t("chat.usageWaitManual")}</span> : null}

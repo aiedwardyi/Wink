@@ -23,7 +23,7 @@ import {
 import { sameModelSelection } from "../../shared/model-selection";
 import { SAME_BOT_SEND_PREFIX, isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
-import { canAnswerCard, updateOpenRequests } from "@/lib/open-question";
+import { createCardAnswerGate, updateOpenRequests } from "@/lib/open-question";
 import { usePeerPreviews } from "./peer-preview";
 import { usageInstances, usageReport } from "./usage-instances";
 import { routineChatOnScreen, unseenRunsInChat, unseenWakeChat, wakeReplyId } from "@/lib/routine-ring";
@@ -78,6 +78,7 @@ import {
   receiptRejectsAcceptedSend,
   rememberAcceptedSend,
   sendClock,
+  sendAnchor,
   settleAcceptedSend,
   shouldDropQueueChip,
   type AcceptedSend,
@@ -104,7 +105,7 @@ import {
 } from "@/lib/turn-stage";
 import { WORKER_STATUS_LIMIT, workerProjection } from "@/lib/worker-runs";
 import { needsPointFlush } from "@/lib/point-stream";
-import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail } from "./store-transforms";
+import { shownModelSelection, terminalAttentionKey, walkVisible, messageIsAncestor, configStatusFromFrame, holdStopping, rememberConsumedQueueId, reconcileSnapshotQueues, visibleNotificationThread, autoSpeaks, shouldClearSelectedUnread, notificationOwner, notificationGroup, updateBot, withMascotMotion, patchCard, patchGroupCard, patchGroupMessage, openOnboardingCard, dismissOnboardingCard, holdOlderPatch, keepNewestScreenFrames, cachedTail, applyAnswerCard, applyReopenCard, claimCardAnswer } from "./store-transforms";
 import type { OptionCardData, Message, Group, Bot, InstanceInfo, ModelSelection, AppState, StopHold, BotAnnouncement, Action, NotificationRoutingState, PeripheralSnapshotLoad, PendingDeltas } from "./store-types";
 
 export type { MausColor } from "@/lib/mascot";
@@ -231,7 +232,7 @@ function reserveSend(stamps: SendStamps, threadId: string, at: number, knownSeq:
   return { actedAt: at, sendSeq };
 }
 
-function stampSend(state: AppState, send: Extract<Action, { type: "send" }>, stamps: SendStamps): typeof send {
+function stampSend(state: AppState, send: Extract<Action, { type: "send" }>, stamps: SendStamps, stream: TurnStreamState): typeof send {
   const bot = state.bots.find((candidate) => candidate.id === send.botId);
   const threadId = send.threadId ?? bot?.threadId ?? "";
   const messages = bot && bot.threadId === threadId ? visibleMessages(bot) : undefined;
@@ -239,7 +240,7 @@ function stampSend(state: AppState, send: Extract<Action, { type: "send" }>, sta
   const at = send.actedAt ?? held?.at ?? Math.max(threadSendClock(state, threadId, messages), stamps.times.get(threadId) ?? 0);
   const knownSeq = nextSendSeq(bot?.threadId === threadId ? bot.messages : undefined, state.acceptedSends[threadId], state.pendingQueued[threadId]);
   // null means "first line of the chat", so an unloaded transcript sends no anchor and falls back to time order
-  const anchor = !messages || (bot?.hasMore && !messages.length) ? undefined : messages.at(-1)?.id ?? null;
+  const anchor = !messages || (bot?.hasMore && !messages.length) ? undefined : sendAnchor(messages, stream, threadId, send.after);
   return {
     ...send,
     ...reserveSend(stamps, threadId, at, knownSeq, send.sendSeq ?? held?.sendSeq, send.after || held?.waited || held?.reason === "sync"),
@@ -500,16 +501,10 @@ export function reducer(state: AppState, action: Action): AppState {
         unseenWakeChat(state.routineRuns, b) ? b : { ...b, unread: false });
     }
     // optimistic card settle; the server's message.patch confirms it later
-    case "answerCard": {
-      const bot = state.bots.find((candidate) => candidate.id === action.botId);
-      const card = bot?.messages.find((message) => message.id === action.messageId)?.card;
-      if (bot && !canAnswerCard(visibleMessages(bot), action.messageId)) return state;
-      const patch: Partial<OptionCardData> = { answered: action.answer };
-      // talking past the first-run quiz hides it; live asks stay until
-      // resolved, and an ask_user question reads as answered, not dismissed
-      if (!card?.requestId && !card?.askUser) patch.dismissed = true;
-      return withMascotMotion(patchCard(state, action.botId, action.messageId, patch), action.botId, "working");
-    }
+    case "answerCard":
+      return applyAnswerCard(state, action);
+    case "reopenCard":
+      return applyReopenCard(state, action);
     case "dismissCard":
       return patchCard(state, action.botId, action.messageId, { dismissed: true });
     case "answerGroupCard":
@@ -688,7 +683,7 @@ export function reducer(state: AppState, action: Action): AppState {
         const parentId = action.message.parentId ?? null;
         const currentLeafId = b.activeLeafId ?? null;
         const isLateArtifact = action.message.kind === "screen" && parentId !== currentLeafId;
-        const keepCurrentLeaf = Boolean(
+        const keepCurrentLeaf = action.keepLeaf || Boolean(
           currentLeaf && (
             isLateArtifact ||
             messageIsAncestor(messages, currentLeaf.id, action.message.id) ||
@@ -1331,6 +1326,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   stateRef.current = state;
   useMascotMotionExpiry(state.mascotMotion?.nonce, rawDispatch);
   const cancelledSendsRef = useRef(new Set<string>());
+  const cardAnswerGate = useRef(createCardAnswerGate());
   const seenPostsRef = useRef(new Set<string>());
   const postingBotSends = useRef(new Map<string, { stop?: Promise<{ removed: boolean; returned: boolean }> }>());
   const reorderGeneration = useRef(0);
@@ -1400,6 +1396,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return {
           ...next,
           streaming: { ...next.streaming, [threadId]: prev.streaming[threadId] },
+          replyTurnId: prev.replyTurnId,
           turn: { ...next.turn, [threadId]: prev.turn?.[threadId] ?? "" },
           reveal: { ...next.reveal, [threadId]: { whole: prev.streaming[threadId].length, ended: true } },
         };
@@ -1479,7 +1476,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     for (const [threadId, d] of buf) {
       const step = paragraphs || now === undefined || !d.streaming || !d.ramps ? null : revealStream(d.streaming, d.ramps, now);
       if (step?.rest) {
-        buf.set(threadId, { tail: d.tail, streaming: step.rest, ramps: step.ramps });
+        buf.set(threadId, { tail: d.tail, streaming: step.rest, ramps: step.ramps, replyTurnId: d.replyTurnId });
         if (step.shown || d.reasoning !== undefined) entries.push([threadId, { ...d, streaming: step.shown }]);
       } else {
         buf.delete(threadId);
@@ -1561,7 +1558,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const closed = message?.id === cardId && Boolean(message.card?.dismissed || message.card?.answered);
       const linked = answer?.answersCard === cardId;
       if (closed) rawDispatch({ type: "messagePatched", threadId, message });
-      if (linked) rawDispatch({ type: "messageAdded", threadId, message: answer });
+      if (linked) rawDispatch({ type: "messageAdded", threadId, message: answer, keepLeaf: true });
       return closed || linked;
     };
     // 409: the question settled elsewhere (a screen that missed the close), so show its row and send nothing
@@ -1569,7 +1566,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (res.status !== 409) return true;
       const { message, answer } = await res.json().catch(() => ({}));
       if (message && threadId) rawDispatch({ type: "messagePatched", threadId, message });
-      if (threadId && message && answer?.answersCard === message.id) rawDispatch({ type: "messageAdded", threadId, message: answer });
+      if (threadId && message && answer?.answersCard === message.id) rawDispatch({ type: "messageAdded", threadId, message: answer, keepLeaf: true });
       return false;
     };
 
@@ -1608,9 +1605,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const { groupId, botId } = dispatched;
         const group = stateRef.current.groups.find((g) => g.id === groupId);
         if (!group?.memberIds.includes(botId)) return;
-        return wrapped({ type: "patchGroup", groupId, patch: { memberIds: group.memberIds.filter((id) => id !== botId) } });
+        return wrapped({ type: "patchGroup", groupId, patch: { memberIds: group.memberIds.filter((id) => id !== botId) }, removeMemberId: botId });
       }
-      const rawAction: Action = dispatched.type === "send" ? stampSend(stateRef.current, dispatched, sendStamps.current) : dispatched.type === "sendGroup" ? stampGroupSend(stateRef.current, dispatched, sendStamps.current) : dispatched;
+      const rawAction: Action = dispatched.type === "send" ? stampSend(stateRef.current, dispatched, sendStamps.current, shownRef.current) : dispatched.type === "sendGroup" ? stampGroupSend(stateRef.current, dispatched, sendStamps.current) : dispatched;
       const action =
         (rawAction.type === "send" || rawAction.type === "sendGroup") && !rawAction.sendId
           ? { ...rawAction, sendId: crypto.randomUUID() }
@@ -1641,6 +1638,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         action.onFailure?.();
         return;
       }
+      if (!claimCardAnswer(stateRef.current, action, cardAnswerGate.current)) return;
       if (action.type === "interruptGroup") {
         const group = stateRef.current.groups.find((candidate) => candidate.id === action.groupId);
         for (const entry of group ? (stateRef.current.acceptedSends[group.threadId] ?? []) : []) {
@@ -1685,6 +1683,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           void api(`/api/bots/${action.botId}/queue/${action.queueId}`, { method: "DELETE" })
             .then((body) => {
               if (!shouldDropQueueChip(body)) return;
+              if (body.send) cardAnswerGate.current.cancel(body.send);
               rawDispatch({
                 type: "sendRejected",
                 botId: action.botId,
@@ -1709,7 +1708,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const keep = typeof threadId === "string" ? action.keep : undefined;
           if (keep) {
             keepUnconfirmedSend(keep.draftId, {
-              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, after: action.after,
+              sendId, text: keep.text, requestText: action.text, pasted: keep.pasted, replyToId: action.replyToId, threadId: threadId!, after: action.after,
               sending: { botId: action.botId, actedAt: action.actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId },
             });
           }
@@ -1722,7 +1721,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             if (stopped?.returned) return true;
             if (!stopped?.removed && !cancelled) return false;
             returnSendsToComposer(botDraftId(action.botId, threadId), threadId, [
-              { ...(takeQueuedDraft(sendId) ?? { text: keep?.text ?? action.text, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
+              { ...(takeQueuedDraft(sendId) ?? { text: keep?.text ?? action.text, pasted: keep?.pasted, attachments: [] }), requestText: action.text, replyToId: action.replyToId },
             ]);
             return true;
           };
@@ -1734,6 +1733,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 replyToId: action.replyToId,
                 threadId,
                 sendId,
+                pasted: keep?.pasted,
                 deliver: action.after ? "after" : undefined,
                 queueId: action.queueId,
                 actedAt,
@@ -1885,9 +1885,18 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         }
         case "answerCard": {
-          const bot = stateRef.current.bots.find((b) => b.id === action.botId);
-          const card = bot?.messages.find((m) => m.id === action.messageId)?.card;
-          if (card?.requestId) {
+          const bot = stateRef.current.bots.find((b) => b.id === action.botId)!;
+          const { threadId } = bot;
+          const loaded = bot.messages.find((m) => m.id === action.messageId);
+          const asked = loaded ?? action.view?.messages.find((m) => m.id === action.messageId);
+          if (!asked?.card) break;
+          const card = asked.card;
+          const { botId, messageId, answer: choice } = action;
+          const reopen = (answer = choice) => {
+            cardAnswerGate.current.release(threadId, messageId);
+            rawDispatch({ type: "reopenCard", botId, threadId, messageId, answer });
+          };
+          if (card.requestId) {
             const behavior =
               action.answer === "Allow" ? "allow" : action.answer === "Deny" ? "deny" : "answer";
             api(`/api/bots/${action.botId}/respond`, {
@@ -1897,22 +1906,24 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 behavior,
                 message: behavior === "answer" ? action.answer : undefined,
               }),
-            }).catch(showError);
-          } else if (!bot || canAnswerCard(visibleMessages(bot), action.messageId)) {
-            const asked = bot?.messages.find((m) => m.id === action.messageId);
-            const body = JSON.stringify({ text: card?.askUser && asked ? answerText(bot!.messages, asked, action.answer) : action.answer, threadId: bot?.threadId, cardId: card?.askUser ? action.messageId : undefined, answered: card?.askUser ? action.answer : undefined, actedAt: Date.now() });
-            if (card?.askUser) {
-              // the server records the choice only with the answer it accepts, so a lost send leaves the question open here too
-              const reopen = () => {
-                const now = stateRef.current.bots.find((b) => b.id === action.botId);
-                const row = now?.messages.find((m) => m.id === action.messageId);
-                if (now && row?.card?.answered === action.answer) rawDispatch({ type: "messagePatched", threadId: now.threadId, message: { ...row, card: { ...row.card, answered: undefined } } });
-              };
+            }).catch((error) => {
+              reopen();
+              showError(error);
+            });
+          } else {
+            const source = loaded ? bot.messages : action.view!.messages;
+            const body = JSON.stringify({ text: card.askUser ? answerText(source, asked, action.answer) : action.answer, threadId, cardId: card.askUser ? action.messageId : undefined, answered: card.askUser ? action.answer : undefined, actedAt: Date.now() });
+            if (card.askUser) {
               void holdReload(fetchResponse(`/api/bots/${action.botId}/messages`, { method: "POST", body })
                 .then(async (res) => {
                   const receipt = await responseBody(res);
-                  // only a 409 with the question's row means it settled elsewhere; other refusals lost the answer
-                  if (res.status === 409 && receipt?.message) return bot && rawDispatch({ type: "messagePatched", threadId: bot.threadId, message: receipt.message });
+                  // only a 409 carrying the settled question or its linked answer means it settled elsewhere; other refusals lost the answer
+                  const settled = res.status === 409 && applySettlement(threadId, action.messageId, receipt?.message, receipt?.answer);
+                  if (receipt?.queueId && (settled || receipt.queued)) {
+                    const answer = receipt.message?.card?.answered;
+                    cardAnswerGate.current.queued(threadId, messageId, receipt.queueId, () => reopen(answer));
+                  }
+                  if (settled) return;
                   if (!res.ok) throw new Error(receipt?.error ?? `${res.status} ${res.statusText}`);
                   if (receipt?.cancelled) reopen();
                 })
@@ -1922,7 +1933,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 }));
             } else {
               void holdReload(persistCard(action.botId, action.messageId, { answered: action.answer, dismissed: true })
-                .then((open) => open && api(`/api/bots/${action.botId}/messages`, { method: "POST", body }).catch(showError)));
+                .then((open) => open && api(`/api/bots/${action.botId}/messages`, { method: "POST", body }).catch((error) => {
+                  cardAnswerGate.current.release(threadId, action.messageId);
+                  showError(error);
+                })));
             }
           }
           break;
@@ -1942,14 +1956,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         case "answerGroupCard": {
           const room = stateRef.current.groups.find((group) => group.id === action.groupId);
-          if (!room || (action.view && action.view.threadId !== room.threadId)) break;
-          const messages = action.view?.messages ?? room.messages;
-          const asked = messages.find((message) => message.id === action.messageId);
-          if (!asked || !canAnswerCard(messages, asked.id) || !canAnswerCard(room.messages, asked.id)) break;
-          if (stateRef.current.acceptedSends[room.threadId]?.some((send) => send.posting && send.answersCard === asked.id)) break;
+          const messages = action.view?.messages ?? room?.messages;
+          const asked = messages?.find((message) => message.id === action.messageId);
+          if (!room || !asked) break;
           wrapped({
             type: "sendGroup", groupId: room.id, threadId: room.threadId,
-            text: answerText(messages, asked, action.answer), cardId: asked.id, answered: action.answer,
+            text: answerText(messages!, asked, action.answer), cardId: asked.id, answered: action.answer,
           });
           break;
         }
@@ -2109,13 +2121,17 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const sendId = action.sendId;
           if (!sendId) break;
           const actedAt = action.actedAt ?? sendClock(stateRef.current.groups.find((group) => group.id === action.groupId)?.messages);
+          const releaseCard = () => {
+            if (threadId && action.cardId) cardAnswerGate.current.release(threadId, action.cardId);
+          };
           const keep = typeof threadId === "string" ? action.keep : undefined;
           if (keep) {
             const saved = keepUnconfirmedSend(keep.draftId, {
-              sendId, text: keep.text, requestText: action.text, replyToId: action.replyToId, threadId: threadId!, mentionIds: action.mentionIds,
+              sendId, text: keep.text, requestText: action.text, pasted: keep.pasted, replyToId: action.replyToId, threadId: threadId!, mentionIds: action.mentionIds,
               sending: { groupId: action.groupId, actedAt, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId, waited: action.waited },
             });
             if (!saved && keep.onStorageFailure) {
+              releaseCard();
               rawDispatch({ type: "sendRejected", threadId: threadId!, sendId });
               keep.onStorageFailure();
               break;
@@ -2124,11 +2140,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // Rooms hold follow-ups in the composer; this POST never returns queued.
           const sending = api(`/api/groups/${action.groupId}/messages`, {
             method: "POST",
-            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, mentionIds: action.mentionIds, cardId: action.cardId, answered: action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
+            body: JSON.stringify({ text: action.text, replyToId: action.replyToId, threadId, sendId, pasted: keep?.pasted, mentionIds: action.mentionIds, cardId: action.cardId, answered: action.answered, actedAt, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }),
           })
             .then((body) => {
               if (receiptRejectsAcceptedSend(body)) {
                 cancelledSendsRef.current.delete(sendId);
+                releaseCard();
                 if (typeof threadId === "string") {
                   rawDispatch({ type: "sendRejected", threadId, sendId });
                 }
@@ -2140,6 +2157,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               }
               if (cancelledSendsRef.current.has(sendId)) {
                 cancelledSendsRef.current.delete(sendId);
+                releaseCard();
                 if (typeof threadId === "string") {
                   rawDispatch({ type: "sendRejected", threadId, sendId });
                 }
@@ -2175,6 +2193,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                   if (applySettlement(threadId, action.cardId, message, answer)) return;
                 }
               }
+              releaseCard();
               showError(roomFileRefusal(error) ?? error);
               action.onError?.();
             })
@@ -2204,7 +2223,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const lastBulletin = () => bulletin && generation === groupBulletinGeneration.current.get(action.groupId);
             api(`/api/groups/${action.groupId}`, {
               method: "PATCH",
-              body: JSON.stringify(action.patch),
+              body: JSON.stringify(action.removeMemberId ? { removeMemberId: action.removeMemberId } : action.patch),
             })
               .then((body: { group?: Group }) => {
                 if (action.patch.bulletin !== undefined) bulletinSaved(action.groupId, action.patch.bulletin);
@@ -2275,7 +2294,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           window.setTimeout(release, STOP_HOLD_MS);
           const interrupting = api(`/api/bots/${action.botId}/interrupt`, { method: "POST", ...(action.switchThreadId ? { body: JSON.stringify({ threadId: action.switchThreadId, requireSettled: true }) } : {}) })
             .then((body) => {
-              const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string }> =
+              const returned: Array<{ threadId: string; queueId: string; sendId?: string; text: string; pasted?: Array<[number, number]> }> =
                 Array.isArray(body?.returned) ? body.returned : [];
               for (const threadId of new Set(returned.map((send) => send.threadId))) {
                 const sends = returned.filter((send) => send.threadId === threadId);
@@ -2283,10 +2302,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 // a queue.cancelled frame can empty pendingQueued first, so the quote comes from the send's own draft
                 const restored = sends.map((send) => ({
                   replyToId: held.find((entry) => entry.queueId === send.queueId)?.replyToId,
-                  ...(takeQueuedDraft(send.sendId) ?? { text: send.text, attachments: [] }),
+                  ...(takeQueuedDraft(send.sendId) ?? { text: send.text, pasted: send.pasted, attachments: [] }),
                   requestText: send.text,
                 }));
                 for (const send of sends) {
+                  cardAnswerGate.current.cancel(send);
                   rawDispatch({ type: "cancelQueued", botId: action.botId, threadId, queueId: send.queueId });
                 }
                 returnSendsToComposer(botDraftId(action.botId, threadId), threadId, restored);
@@ -2408,8 +2428,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         mentionIds,
         actedAt: at,
         waited: true,
-        keep: { draftId, text, onStorageFailure: () => returnSendsToComposer(draftId, threadId, [hold]) },
-        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, mentionIds, attachments }),
+        keep: { draftId, text, pasted: hold.pasted, onStorageFailure: () => returnSendsToComposer(draftId, threadId, [hold]) },
+        onError: () => void recoverFailedComposerSend({ draftId, revision, sendId, text, requestText, replyToId, threadId, mentionIds, attachments, pasted: hold.pasted }),
       });
     }
   }, [dispatch, state.hydrated, state.groups, state.acceptedSends]);
@@ -2437,13 +2457,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         confirmUnconfirmedSend(draftId, sendId);
         continue;
       }
-      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after, mentionIds });
+      const putBack = () => void rememberFailedComposerSend(draftId, { sendId, text, requestText, replyToId, threadId, after, mentionIds, pasted: send.pasted });
       if (!owner) {
         confirmUnconfirmedSend(draftId, sendId);
         putBack();
         continue;
       }
-      const keep = { draftId, text };
+      const keep = { draftId, text, pasted: send.pasted };
       const stamps = { actedAt: sending.actedAt, sendSeq: sending.sendSeq, sentAfterId: sending.sentAfterId };
       if (sending.groupId) {
         dispatch({ type: "sendGroup", groupId: sending.groupId, text: requestText, sendId, replyToId, threadId, mentionIds, waited: sending.waited, ...stamps, keep, onError: putBack });
@@ -2850,6 +2870,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               // Only a live turn's reply types out; text after the turn ended lands whole.
               if (event.streamKind === "assistant_text") {
                 trackReplyText(event.threadId);
+                next.replyTurnId = event.turnId;
                 next.ramps = loadReplyStyle() === "live" && event.threadId in liveTurns.current
                   ? rampStream(base.ramps ?? [], event.delta.length, next.streaming?.length ?? 0, streamRef.current.streaming[event.threadId]?.length ?? 0, performance.now())
                   : undefined;
@@ -2898,6 +2919,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "queue.cancelled":
           for (const send of frame.sends ?? []) {
+            cardAnswerGate.current.cancel(send);
             rawDispatch({ type: "cancelQueued", botId: frame.botId, threadId: send.threadId, queueId: send.queueId });
           }
           queueCancelled((frame.sends ?? []).flatMap((send: { sendId?: string }) => send.sendId ? [send.sendId] : []));

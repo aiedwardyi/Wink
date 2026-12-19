@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { BrushCleaning, HardDrive, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { startHeadsUpGap, useHeadsUpGap } from "@/lib/heads-up-gap";
 import { useI18n } from "@/lib/i18n";
 import {
   formatCardSize,
@@ -15,9 +16,11 @@ import {
 } from "@/lib/storage-headsup";
 import { storageReportSchema, type StorageReport } from "@/lib/storage-report";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { Presence } from "@/lib/use-presence";
 import { api, useOptionalStoreDispatch, useStore } from "@/state/store";
 
 import { BotAvatar } from "./Avatar";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { UPDATE_CARD, UpdateBanner, useUpdateCard } from "./UpdateBanner";
 
 const POLL_MS = 1_500;
@@ -63,12 +66,17 @@ export function StorageHeadsUp() {
   const { t } = useI18n();
   const dispatch = useOptionalStoreDispatch();
   const { s: updater, due: updateDue } = useUpdateCard();
+  const gap = useHeadsUpGap();
   const phone = useIsPhone();
   const desktop = Boolean(window.ogb);
   const [report, setReport] = useState<StorageReport | null>(null);
   const [snoozedUntil, setSnoozedUntil] = useState<number | null>(() => readStorageSnooze());
-  const [dismissed, setDismissed] = useState(false);
+  // a first close still watches the drive: the card comes back once when it is almost full, and a second close holds for the session
+  const [closed, setClosed] = useState<"once" | "back" | "twice" | null>(null);
+  const dismissed = closed === "once" || closed === "twice";
+  const done = closed === "twice";
   const [cleaning, setCleaning] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [result, setResult] = useState<StorageReport["cleaned"]>(null);
   const [pollTrigger, setPollTrigger] = useState(0);
 
@@ -81,6 +89,7 @@ export function StorageHeadsUp() {
     last.current = next;
     setReport(next);
     if (notify) publishStorageReport(next);
+    if (storageWarning(next)?.kind === "full") setClosed((was) => (was === "once" ? "back" : was));
     if (cleaningRef.current && !next.cleaning) {
       cleaningRef.current = false;
       setCleaning(false);
@@ -95,7 +104,7 @@ export function StorageHeadsUp() {
   }), []);
 
   useEffect(() => {
-    if (!desktop || phone || dismissed) return;
+    if (!desktop || phone || done) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -128,14 +137,15 @@ export function StorageHeadsUp() {
       alive = false;
       clearTimeout(timer);
     };
-  }, [desktop, phone, dismissed, snoozedUntil, pollTrigger]);
+  }, [desktop, phone, done, snoozedUntil, pollTrigger]);
 
   const updaterBusy = updater?.status === "downloading" || updater?.status === "installing";
   const warning = desktop && !phone && !dismissed && (snoozedUntil === null || Date.now() >= snoozedUntil)
     ? storageWarning(report)
     : null;
   const active = desktop && !phone && !dismissed && (cleaning || result !== null);
-  const showing = !updateDue && (active || (!updaterBusy && warning !== null));
+  // The almost-full card skips the quiet hour after a close.
+  const showing = !updateDue && (active || (!updaterBusy && warning !== null && (!gap || warning.kind === "full")));
 
   const kept = result ? keptFolderCount(result) : 0;
   const state = cleaning
@@ -161,11 +171,13 @@ export function StorageHeadsUp() {
 
   const later = () => {
     setSnoozedUntil(snoozeStorageHeadsUp());
+    startHeadsUpGap();
   };
 
   const close = () => {
     setResult(null);
-    setDismissed(true);
+    setClosed((was) => (was === null ? "once" : "twice"));
+    startHeadsUpGap();
   };
 
   const seeWhy = () => {
@@ -238,7 +250,7 @@ export function StorageHeadsUp() {
           {ask && dispatch && report && <BiggestBots bots={report.bots} />}
           {ask && (
             <div className="mt-3 flex gap-2">
-              <button type="button" onClick={() => void clean()} className={GOLD}>
+              <button type="button" onClick={() => setAsking(true)} className={GOLD}>
                 <BrushCleaning size={13} aria-hidden="true" /> {t("settings.storage.clean")}
               </button>
               <button type="button" onClick={later} className={LATER}>
@@ -255,6 +267,15 @@ export function StorageHeadsUp() {
           )}
         </div>
       )}
+      <Presence open={asking}>
+        {(leaving) => <ConfirmDialog closing={leaving} title={t("settings.storage.confirmTitle")}
+          body={<>
+            {report && report.at !== null && !report.failed && <>{t("settings.storage.confirmSize", { size: formatCardSize(report.total) })}<br /></>}
+            {t("settings.storage.confirmBody")}
+          </>}
+          confirmLabel={t("settings.storage.clean")} confirmDisabled={cleaning || leaving}
+          onConfirm={() => { setAsking(false); void clean(); }} onCancel={() => setAsking(false)} />}
+      </Presence>
       <UpdateBanner hidden={showing} />
     </>
   );

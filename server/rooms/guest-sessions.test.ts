@@ -21,9 +21,9 @@ it("recycles the session in startClaimedTurn for a joined room guest's read-only
   const source = readFileSync(new URL("../index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
   const start = source.slice(source.indexOf("async function startClaimedTurn("));
   const block = start.slice(start.indexOf("const recycleWanted = "), start.indexOf("const recycleReason = "));
-  expect(block).toContain("const guestRecycle = (opts?.readOnly === true ? guestSessions.guestTurn(threadId, instanceId, task.resumeCursors[instanceId]) : (guestSessions.ownerTurn(threadId), false))");
+  expect(block).toContain("const guestRecycle = !webhook && (opts?.readOnly === true ? guestSessions.guestTurn(threadId, instanceId, task.resumeCursors[instanceId]) : (guestSessions.ownerTurn(threadId), false))");
   expect(block).toContain("&& !rewound && !fresh && task.resumeCursors[instanceId] !== undefined;");
   expect(block).toContain("let recycleDeferred = recycleWanted && !fresh && !guestRecycle && ");
-  expect(block).toContain("const recycled = (recycleWanted && !recycleDeferred) || guestRecycle;");
+  expect(block).toContain("const recycled = !webhook && ((recycleWanted && !recycleDeferred) || guestRecycle);");
   expect(block, "a guest's turn keeps the owner's cursor until its own session replaces it").toContain("if (!guestRecycle) store.clearResumeCursors(bot.id, threadId);");
 });

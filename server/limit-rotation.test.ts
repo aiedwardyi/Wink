@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { writeFileAtomic } from "./atomic.ts";
+import { subscriptionLabel } from "./limit-handoff.ts";
 import { alias, orderedLogins, permitted, successors, type Login, type Rotation } from "./limit-rotation.ts";
 import { hasCapacity, LimitWaits } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
@@ -19,6 +20,21 @@ const makeSlot = (id: string, email = id + "@example.test"): Login => ({
   id, base: "base", engine: "claude", generation: id === "base" ? 0 : 1,
   identity: createHash("sha256").update(email).digest("hex"), loginKey: "key-" + id,
 });
+
+it("names a private continuation without putting either sign-in name into a room", () => {
+  const login = makeSlot("next");
+  const named = { number: 2, nickname: "Studio" };
+  const unnamed = { number: 2, nickname: null };
+  const email = "person@example.com";
+  const room = { origin: { roomLimitId: "room" } };
+  expect(subscriptionLabel(login, { origin: {} }, named, email)).toBe("Studio");
+  expect(subscriptionLabel(login, { origin: {} }, unnamed, email)).toBe(email);
+  expect(subscriptionLabel(login, { origin: {} }, unnamed, "Organization")).toBe("Claude 2");
+  expect(subscriptionLabel(login, room, named, email)).toBe("Claude 2");
+  expect(subscriptionLabel(login, room, unnamed, email)).toBe("Claude 2");
+  expect(subscriptionLabel(login, undefined, named, email)).toBe("Claude 2");
+});
+
 const capacity = (at: number) => ({
   observedAt: new Date(at).toISOString(),
   windows: ["five_hour", "seven_day"].map(id => ({ id, usedPercent: 10, resetsAt: null })),

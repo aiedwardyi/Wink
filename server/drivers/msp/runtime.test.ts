@@ -1307,8 +1307,8 @@ describe.runIf(process.platform === "win32")("MSP Muse host start (fake install)
       MUSE_RELEASE_INFO: readFileSync(join(dir, ".muse-release-info.json"), "utf8"),
       PSExecutionPolicyPreference: "Bypass",
     });
-    // The version probe still runs the launcher, and with it Muse's update check.
-    expect(exec.mock.calls.some(([cli, args]) => cli === install.cli && args.includes("--version"))).toBe(true);
+    // The version probe still runs the launcher, with background updates held while the active exe is present.
+    expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === "1")).toBe(true);
   });
 
   it("lowers a direct-started handshake host and leaves the launcher at Normal", async () => {
@@ -1341,15 +1341,27 @@ describe.runIf(process.platform === "win32")("MSP Muse host start (fake install)
     expect(serveCalls().map(([command]) => command)).toEqual([install.exe, next]);
   });
 
+  it("runs the active exe directly even when Muse's update stamp is stale", async () => {
+    writeFileSync(join(dir, ".muse-update-checked-at"), "0\n");
+    expect(await runTurn("t-stale-stamp")).toMatchObject({ ok: true });
+    expect(serveCalls().at(-1)![0]).toBe(install.exe);
+    expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === "1")).toBe(true);
+  });
+
   it.each<[string, () => void]>([
     ["the version file is missing", () => rmSync(join(dir, ".muse-version"))],
     ["the exe it names is gone", () => rmSync(install.exe)],
-    ["Muse's update check is due", () => writeFileSync(join(dir, ".muse-update-checked-at"), "0\n")],
+    ["the channel switched", () => writeFileSync(join(dir, ".muse-channel"), "muse-canary\n")],
     ["the exe fails to start", () => mapped.clear()],
-  ])("falls back to the launcher when %s", async (_, breakInstall) => {
+  ])("falls back to the launcher without holding repairs when %s", async (reason, breakInstall) => {
     breakInstall();
     expect(await runTurn("t-fallback")).toMatchObject({ ok: true });
-    expect(serveCalls().at(-1)![0]).toBe(install.cli);
+    const [command, , opts] = serveCalls().at(-1)!;
+    expect(command).toBe(install.cli);
+    expect(opts.env?.MUSE_NO_AUTO_UPDATE).toBeUndefined();
+    if (reason !== "the exe fails to start") {
+      expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === undefined)).toBe(true);
+    }
   });
 });
 

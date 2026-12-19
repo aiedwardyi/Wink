@@ -172,6 +172,10 @@ describe("SettingsModal friends chrome", () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('data-skin="catppuccin-frappe"');
     expect(html).not.toContain('data-skin="servo-gray"');
+    expect(OFFERED_SKINS).toContainEqual(expect.objectContaining({ id: "event-horizon", animated: true, nameKey: "settings.skin.eventHorizon" }));
+    expect(html).not.toContain('data-skin="event-horizon"');
+    expect(OFFERED_SKINS.some((skin) => skin.id === "terminal-gray" && !skin.animated)).toBe(true);
+    expect(html).not.toContain('data-skin="terminal-gray"');
   });
 
   it("orders Usage, then Devices, after Connections", () => {

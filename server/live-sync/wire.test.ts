@@ -5,12 +5,16 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { DeviceListItem } from "../device-sync.ts";
+import { buildSetupCode, PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
+import { pickerDevices, type DeviceListItem } from "../device-sync.ts";
+import { PhoneAccess, type PhoneAccessOptions } from "../phone-access.ts";
 import { relayVerdict } from "../phone-auth.ts";
 import { FakeClock } from "../phone-relay/testing/fake-clock.ts";
+import { phoneRequest } from "../phone-relay/testing/harness.ts";
 import { seatKey } from "../rooms/seat-key.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import { LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH } from "./auth.ts";
+import { relayPc } from "./testing/relay.ts";
 import { createLiveSyncWire, defaultPeerUrls, isLiveSyncPath, type LiveSyncStore, type LiveSyncWire, type LiveSyncWireHost } from "./wire.ts";
 
 const roots: string[] = [];
@@ -89,6 +93,149 @@ describe("live chat sync on a PC with no other PC", () => {
     expect(resources().filter((kind) => kind !== "Immediate")).toEqual(before.filter((kind) => kind !== "Immediate"));
     expect(resources().filter((kind) => kind === "Immediate").length).toBeLessThanOrEqual(before.filter((kind) => kind === "Immediate").length + 1);
     for (const log of logs) expect(log).not.toHaveBeenCalled();
+  });
+});
+
+describe("the relay for live chat sync", () => {
+  const host = "abcdefghijklmnop.wink.test";
+  const self = device("pc-b", { current: true });
+  const peer = device("pc-a");
+
+  async function pc(extra: Partial<PhoneAccessOptions> = {}, signedIn: string | null = "owner-1") {
+    const clock = new FakeClock();
+    const stop = vi.fn(async () => {});
+    const start = vi.fn(() => ({ status: () => ({ ...PHONE_RELAY_OFF, state: "connected" as const, host }), stop }));
+    const googleEnroll = vi.fn(async () => ({ ok: true as const }));
+    const enroll = vi.fn(async () => {});
+    const saveEnabled = vi.fn();
+    const onSyncHost = vi.fn();
+    let owner = signedIn;
+    let devices = [self, peer];
+    const access = new PhoneAccess({
+      dataDir: tempDir("sync-relay-"), env: {}, staticDir: null, config: () => undefined, teamBase: "wink.test",
+      google: { webClientId: null, sub: () => owner, idToken: () => null, freshIdToken: async () => null, name: () => "PC" },
+      liveSync: async () => {}, clock, start, googleEnroll, enroll, saveEnabled, onSyncHost, ...extra,
+    });
+    const { wire } = wireFor(() => devices, {
+      ownerSub: () => owner,
+      relay: (listed, sub) => access.syncRelay.recheck(listed, sub),
+    });
+    await access.start(() => {});
+    return {
+      access, clock, start, stop, googleEnroll, enroll, saveEnabled, onSyncHost,
+      check(list = devices, sub = owner) {
+        owner = sub;
+        devices = list;
+        wire.recheck();
+      },
+    };
+  }
+
+  it("leaves one PC idle, joins when a second appears, and stops if either leaves", async () => {
+    const p = await pc();
+    p.check([self]);
+    expect(p.clock.pending).toBe(0);
+    expect(p.googleEnroll).not.toHaveBeenCalled();
+    expect(p.start).not.toHaveBeenCalled();
+    p.check([self, peer]);
+    await vi.waitFor(() => expect(p.onSyncHost).toHaveBeenCalledWith(host));
+    p.check([self]);
+    expect(p.stop).toHaveBeenCalledOnce();
+    p.check([self, peer]);
+    await vi.waitFor(() => expect(p.start).toHaveBeenCalledTimes(2));
+    p.check([peer, device("pc-c")]);
+    expect(p.stop).toHaveBeenCalledTimes(2);
+    p.check([self, { ...peer, removed: { "pc-b": self.lastSeen } }]);
+    expect(p.start).toHaveBeenCalledTimes(2);
+    expect(p.clock.pending).toBe(0);
+  });
+
+  it("joins after sign-in and closes on sign-out even during enrollment", async () => {
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const join = vi.fn(async () => { await pending; return { ok: true as const }; });
+    const p = await pc({ googleEnroll: join }, null);
+    p.check();
+    expect(join).not.toHaveBeenCalled();
+    p.check(undefined, "owner-1");
+    await vi.waitFor(() => expect(join).toHaveBeenCalledOnce());
+    p.check(undefined, null);
+    finish();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(p.start).not.toHaveBeenCalled();
+    p.check(undefined, "owner-1");
+    await vi.waitFor(() => expect(p.start).toHaveBeenCalledOnce());
+    p.check(undefined, null);
+    expect(p.stop).toHaveBeenCalledOnce();
+    expect(p.onSyncHost).toHaveBeenLastCalledWith(null);
+  });
+
+  it("trades a team code without phone setup or a Google token", async () => {
+    const invite = "wki1.fake.signature";
+    const p = await pc({ setupCode: buildSetupCode("wink.test", invite) }, null);
+    p.check();
+    await vi.waitFor(() => expect(p.enroll).toHaveBeenCalledWith(expect.objectContaining({ invite })));
+    expect(p.googleEnroll).not.toHaveBeenCalled();
+    expect(p.saveEnabled).not.toHaveBeenCalled();
+    await p.access.stop();
+  });
+
+  it("backs off quietly on refusal and transport failure, then cancels the retry", async () => {
+    const logs = quiet();
+    const join = vi.fn(async () => ({ ok: false as const, error: "relay-full" as const, reason: "full" }));
+    join.mockRejectedValueOnce(new Error("offline"));
+    const p = await pc({ googleEnroll: join });
+    p.check();
+    await vi.waitFor(() => expect(p.clock.pending).toBe(1));
+    for (let i = 0; i < 20; i++) p.check();
+    expect(join).toHaveBeenCalledOnce();
+    const delay = p.clock.nextAt! - p.clock.now();
+    expect(delay).toBeGreaterThanOrEqual(60_000);
+    p.clock.advance(delay);
+    await vi.waitFor(() => expect(p.clock.pending).toBe(1));
+    expect(join).toHaveBeenCalledTimes(2);
+    expect(p.clock.nextAt! - p.clock.now()).toBeGreaterThanOrEqual(delay);
+    p.check([self]);
+    expect(p.clock.pending).toBe(0);
+    expect(p.onSyncHost).not.toHaveBeenCalled();
+    for (const log of logs) expect(log).not.toHaveBeenCalled();
+  });
+
+  it("keeps phone access off and admits only challenge and feed over the enrolled tunnel", async () => {
+    const liveSync = vi.fn(async (_req: IncomingMessage, res: ServerResponse) => { res.writeHead(204).end(); });
+    const onSyncHost = vi.fn();
+    const p = await relayPc({ liveSync, onSyncHost });
+    try {
+      const { wire } = wireFor(() => [self, peer], { relay: (listed, owner) => p.access.syncRelay.recheck(listed, owner) });
+      wire.recheck();
+      await vi.waitFor(() => expect(onSyncHost).toHaveBeenCalledOnce(), { timeout: 5_000 });
+      const address = p.access.syncRelay.host()!;
+      expect(p.relay.googleEnrollBodies).toHaveLength(1);
+      expect(p.relay.auths[0]?.account).toBeUndefined();
+      expect(p.access.status()).toMatchObject({ state: "off", host: null });
+      expect(p.access.keepAwake()).toBe(false);
+      expect(p.access.presenceHost()).toBeNull();
+      for (const path of ["/", "/pair", "/health", "/api/health", "/room", "/api/bots", "/api/phone/google/start", "/api/phone-relay/status", "/api/live-sync/feed/x", "/x/../api/live-sync/feed"]) {
+        expect(await phoneRequest(p.relay, address, path, { headers: { cookie: "__Host-wink_phone=fake" } }), path)
+          .toMatchObject({ status: 503, body: '{"error":"phone access is off"}' });
+      }
+      expect((await phoneRequest(p.relay, address, LIVE_SYNC_FEED_PATH, { headers: { origin: "https://" + address } })).status).toBe(403);
+      expect((await phoneRequest(p.relay, address, LIVE_SYNC_FEED_PATH, { headers: { host: "other.test" } })).status).toBe(403);
+      expect(liveSync).not.toHaveBeenCalled();
+      expect((await phoneRequest(p.relay, address, LIVE_SYNC_CHALLENGE_PATH, { method: "POST" })).status).toBe(204);
+      expect((await phoneRequest(p.relay, address, LIVE_SYNC_FEED_PATH + "?since=x")).status).toBe(204);
+      expect(liveSync).toHaveBeenCalledTimes(2);
+    } finally {
+      await p.close();
+    }
+  });
+
+  it("keeps sync addresses out of both device pickers and prefers the same tailnet", () => {
+    const sync = { ...peer, host: "", syncRelayHost: host };
+    expect(pickerDevices([sync], null, "wink.test", Date.now(), true)).toEqual([]);
+    expect(pickerDevices([sync], "wink.test")).toEqual([]);
+    expect(defaultPeerUrls(sync, self)).toEqual(["https://" + host]);
+    expect(defaultPeerUrls({ ...peer, syncRelayHost: host }, self)).toEqual(["https://" + peer.host, "https://" + host]);
   });
 });
 

@@ -3,6 +3,7 @@ import { postRefusalNotice, type NoticeStore } from "./comms-notice.ts";
 import { reserve, type ReserveResult } from "./comms-root.ts";
 import type { Message, Store } from "./store.ts";
 import type { MailRead } from "./mail-types.ts";
+import { webhookWork } from "./webhook-work.ts";
 import { paneNoteWaiting, type WakeAdmission } from "./pane-wake.ts";
 import { findDelegationReceipt, receiptSnapshot } from "./delegation-ledger.ts";
 import { delegationGist } from "./delegation-context.ts";
@@ -51,12 +52,12 @@ const frame = (store: MailStore, row: Message, text: string) => peerMessagePromp
 );
 const tokens = (text: string) => Math.max(1, Math.ceil(Buffer.byteLength(text, "utf8") / 3)) + 6;
 
-export function mailForTurn(store: MailStore, threadId: string, paneIds: readonly string[] = [], contextWindow = 128_000, usedTokens = 0, snapshot?: Message[]): MailPart[] {
+export function mailForTurn(store: MailStore, threadId: string, paneIds: readonly string[] = [], contextWindow = 128_000, usedTokens = 0, snapshot?: Message[], webhook = false): MailPart[] {
   const budget = Math.floor(contextWindow * 0.5);
   let left = Math.max(0, budget - Math.floor(budget * 0.35) - usedTokens);
   const parts: MailPart[] = [];
   for (const row of unreadMail(store, threadId, snapshot)) {
-    if (paneIds.includes(row.id)) continue;
+    if (paneIds.includes(row.id) || (row.comm?.wake && webhookWork(row) !== webhook)) continue;
     const offset = row.comm?.read?.upto ?? 0;
     const part = (row.comm?.read?.part ?? 0) + 1;
     const remainder = row.text!.slice(offset);
@@ -175,7 +176,7 @@ function pickReplyWake(store: MailStore, threadId: string): WakeAdmission | Refu
     if (rootId && tried.has(rootId)) continue;
     if (rootId) tried.add(rootId);
     const credit = reserve(rootId, "wake");
-    if (credit.ok) return { rootId: credit.reservation.rootId, reservation: credit.reservation };
+    if (credit.ok) return { rootId: credit.reservation.rootId, reservation: credit.reservation, ...(webhookWork(row) && { webhook: true }) };
     refused.push({ row, rootId, reason: credit.reason });
   }
   return refused;

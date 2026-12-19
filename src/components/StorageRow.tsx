@@ -7,8 +7,10 @@ import { reducedMotion } from "@/lib/phone-swipe";
 import { formatCardSize, publishStorageReport, storageWarning } from "@/lib/storage-headsup";
 import { storageReportSchema, type StorageReport } from "@/lib/storage-report";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { Presence } from "@/lib/use-presence";
 import { api, useStore } from "@/state/store";
 
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 
 type Reason = NonNullable<StorageReport["cleaned"]>["kept"][number]["reason"];
@@ -31,6 +33,7 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
   const [missing, setMissing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [rules, setRules] = useState(false);
+  const [asking, setAsking] = useState(false);
   const [asked, setAsked] = useState(0);
   const last = useRef<StorageReport | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -111,10 +114,19 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
             {warning.kind === "big" ? t("settings.storage.gettingBig") : t("storageCard.full", { size: formatCardSize(warning.free) })}
           </span>
         )}
-        <button type="button" disabled={busy} onClick={() => void clean()} className={ROW_BUTTON}>
+        <button type="button" disabled={busy} onClick={() => setAsking(true)} className={ROW_BUTTON}>
           {t(cleaning ? "settings.storage.cleaning" : "settings.storage.clean")}
         </button>
       </div>
+      <Presence open={asking}>
+        {(leaving) => <ConfirmDialog closing={leaving} title={t("settings.storage.confirmTitle")}
+          body={<>
+            {!broken && !waiting && report.at !== null && <>{t("settings.storage.confirmSize", { size: formatSize(report.total) })}<br /></>}
+            {t("settings.storage.confirmBody")}
+          </>}
+          confirmLabel={t("settings.storage.clean")} confirmDisabled={busy || leaving}
+          onConfirm={() => { setAsking(false); void clean(); }} onCancel={() => setAsking(false)} />}
+      </Presence>
       {phone && rules && <p data-storage-rules className="mt-2 whitespace-pre-line text-[12px] leading-relaxed text-ink-secondary">{t("settings.storage.info")}</p>}
       {report?.cleaned && !report.cleaning && (
         <div role="status" data-storage-cleaned className="mt-2 text-[12px] leading-relaxed text-ink-secondary">

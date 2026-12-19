@@ -498,13 +498,13 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     expect(onOpenTerminalPane).toHaveBeenCalledWith("bbbbbbbb-1");
 
     // Spoken label on the pane toggle matches the 3 visible terminal worker rows.
-    expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 Starting, 1 Done. Show workers");
+    expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 working, 0 waiting, 0 failed, 1 done. Show workers");
 
     // Closing OLD's terminal removes it from Members and from the button's spoken label.
     await act(async () => root!.render(createElement(Harness, { livePanes: new Set(["aaaaaaaa-1", "bbbbbbbb-1"]) })));
     expect(list.querySelector('[data-member-worker="dddddddd-1"]')).toBeNull();
     expect(list.textContent).not.toContain("OLD");
-    expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 Starting. Show workers");
+    expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 working, 0 waiting, 0 failed, 0 done. Show workers");
   });
 
   it("keeps failed and blocked terminal workers under their bot while their terminal is open, drops them on close, and matches the header button's spoken label", async () => {
@@ -817,7 +817,7 @@ describe("Acceptance 4: Every Remove path asks first (Cancel, Escape, backdrop r
     expect(dialog.textContent).toContain("Remove Scout?");
     await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-own", memberIds: ["scout", "juno", "muse"] } }));
     await click([...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Remove"));
-    expect(mutations()).toEqual([{ method: "PATCH", path: "/api/groups/g-own", body: { memberIds: ["juno", "muse"] } }]);
+    expect(mutations()).toEqual([{ method: "PATCH", path: "/api/groups/g-own", body: { removeMemberId: "scout" } }]);
     expect(store.groups[0].memberIds).toEqual(["juno", "muse"]);
   });
 

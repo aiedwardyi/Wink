@@ -7,7 +7,9 @@ import { currentModelEffort } from "../shared/model-effort.ts";
 import { currentModel, offeredModel, savedModel } from "../shared/replaced-models.ts";
 import { OFFICIAL_CODEX_PROVIDER, readCodexModelProvider } from "./drivers/codex-catalog.ts";
 import { accountLaunch, canonicalAccountHome, type AccountContext } from "./account-policy.ts";
+import { displayNameFor } from "./account-names.ts";
 import { ACCOUNT_DRIVERS, type AccountRecord } from "./accounts.ts";
+import { assertSafeAntigravityHome, noteAntigravityWorker } from "./drivers/antigravity-home.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
 import { CODEX_CREDIT_ENV, CODEX_CREDIT_NAME, isCodexCredit, withCodexCredit, type CodexCredit } from "./codex-credit.ts";
 import { CODEX_PANE_ENV, codexConfigArg } from "../electron/codex-pane-env.mjs";
@@ -20,6 +22,7 @@ import { CODEX_EFFORT_CONFIG, workerSession } from "./worker-session.ts";
 import { baseAccount, resumeArgs, VALUES, type WorkerResume } from "./worker-resume.ts";
 import { requireCodexPromoAccount } from "../electron/codex-promo.mjs";
 import { isWindowsQuote } from "../electron/worker-session.mjs";
+import { ACCOUNT_SELECTOR, HOME_SELECTOR, UNMANAGED_HOME_SELECTOR, assignedEnvNames, hasAccountSelectorAssignment, isEngineSignIn, parseWorkerEnvPrefixes } from "../electron/worker-selector.mjs";
 
 const ENGINES = new Map([
   ["claude", { driver: "claudeAgent", base: "claude", name: "Claude" }],
@@ -28,8 +31,6 @@ const ENGINES = new Map([
   ["muse", { driver: "museAgent", base: "muse", name: "Muse" }],
   ["agy", { driver: "antigravityAgent", base: "antigravity", name: "Gemini" }],
 ]);
-const HOME_SELECTOR = /^(?:CODEX_HOME|CODEX_SQLITE_HOME|CLAUDE_CONFIG_DIR|CLAUDE_CODE_OAUTH_TOKEN|GROK_HOME|MUSE_AUTH_PATH|XDG_CONFIG_HOME|XDG_DATA_HOME|HOME|USERPROFILE)$/i;
-const ENV_PREFIX = /^\s*\$env:(\w+)\s*=\s*('(?:[^']|'')*'|"[^"$`]*"|[^\s;]+)\s*;/i;
 const WRAPPER = /^(?:&|\.|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|bash|sh|env|iex|invoke-expression|start-process)$/i;
 
 function tokens(command: string) {
@@ -152,27 +153,38 @@ type ConfirmedModel = (instanceId: string, model: string) => boolean;
 
 export function workerCommand(command: string, unmanaged = false, plain?: { environment: NodeJS.ProcessEnv; geminiModels?: GeminiModels; confirmedModel?: ConfirmedModel }) {
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(command)) throw new Error("Ambiguous worker launch control input");
-  let rest = command.trim();
+  if (isEngineSignIn(command)) return { kind: "shell" as const };
+  const { prefixes, rest } = parseWorkerEnvPrefixes(command);
+  const assigned = assignedEnvNames(command);
   const environment: Record<string, string> = {};
+  const homePrefixes: Array<{ name: string; value: string }> = [];
+  for (const prefix of prefixes) {
+    if (HOME_SELECTOR.test(prefix.name)) homePrefixes.push(prefix);
+    else environment[prefix.name] = prefix.value;
+  }
+  const hasStrictSelector = assigned.has("AGY_HOME") || assigned.has("CODEX_HOME") || assigned.has("GROK_HOME");
+  const allHomeAssigned = [...assigned].filter((name) => HOME_SELECTOR.test(name));
+  if (unmanaged && homePrefixes.length > 0 && !hasStrictSelector && !/\bcodex\b/i.test(rest)
+    && (!assigned.has("CLAUDE_CONFIG_DIR") || (homePrefixes.length === 1 && homePrefixes[0].name === "CLAUDE_CONFIG_DIR" && allHomeAssigned.length === 1))) {
+    return { kind: "unmanaged" as const };
+  }
   let home: { selector: string; value: string } | undefined;
-  for (let match = ENV_PREFIX.exec(rest); match; match = ENV_PREFIX.exec(rest)) {
-    if (HOME_SELECTOR.test(match[1])) {
-      if (unmanaged && !/\bcodex\b/i.test(rest.slice(match[0].length))) return { kind: "unmanaged" as const };
-      if (home || !/^(?:CODEX_HOME|CLAUDE_CONFIG_DIR|GROK_HOME)$/i.test(match[1])) throw new Error("Conflicting worker home override");
-      home = { selector: match[1].toUpperCase(), value: match[2].startsWith("'") ? match[2].slice(1, -1).replace(/''/g, "'") : match[2].replace(/^"|"$/g, "") };
-    } else environment[match[1].toUpperCase()] = match[2].replace(/^['"]|['"]$/g, "");
-    rest = rest.slice(match[0].length);
+  for (const prefix of homePrefixes) {
+    if (home || !ACCOUNT_SELECTOR.test(prefix.name)) throw new Error("Conflicting worker home override");
+    home = { selector: prefix.name, value: prefix.value };
   }
   const first = /^\s*([^\s]+)/.exec(rest)?.[1] ?? "";
   const engine = ENGINES.get(first.toLowerCase());
   if (!engine) {
-    if (home) throw new Error("Worker account prefix requires a direct engine command");
+    if (!home && hasAccountSelectorAssignment(command) && !/^\s*\$env:\w+\s*=/i.test(rest)) throw new Error("Conflicting worker home override");
+    if (home || hasAccountSelectorAssignment(command)) throw new Error("Worker account prefix requires a direct engine command");
     if ((WRAPPER.test(first) && [/["'`^]/g, /["'`^\\]/g].some((escapes) => rest.replace(escapes, "").split(/[\s;&|(){}<>=]+/).some((token) => [token, token.replace(/^-+\w/, "")].some((name) => ENGINES.has(engineToken(name)))))) || /(?:^|[;&|(){}\r\n])\s*&?\s*["']?(?:[^\s"']*[\\/])?(?:claude|codex|grok|muse|agy)(?:\.(?:exe|cmd|ps1))?(?=[\s"';&|(){}<>]|$)/i.test(rest)
       || /^(?:pnpm|npm|npx|bunx)\s+(?:exec\s+)?(?:claude|codex|grok|muse|agy)\b/i.test(rest)) throw new Error("Ambiguous worker launch; use a direct engine command");
     return { kind: "shell" as const };
   }
-  if (home && home.selector !== (engine.driver === "codex" ? "CODEX_HOME" : engine.driver === "claudeAgent" ? "CLAUDE_CONFIG_DIR" : engine.driver === "grokAgent" ? "GROK_HOME" : "")) throw new Error("Worker account prefix must match the engine");
-  if (Object.keys(environment).some((name) => name !== "AGY_CLI_DISABLE_AUTO_UPDATE")) throw new Error("Conflicting worker environment override");
+  for (const name of assigned) if (ACCOUNT_SELECTOR.test(name) && home?.selector !== name) throw new Error("Conflicting worker home override");
+  if (home && home.selector !== (engine.driver === "codex" ? "CODEX_HOME" : engine.driver === "claudeAgent" ? "CLAUDE_CONFIG_DIR" : engine.driver === "grokAgent" ? "GROK_HOME" : engine.driver === "antigravityAgent" ? "AGY_HOME" : "")) throw new Error("Worker account prefix must match the engine");
+  if (Object.keys(environment).some((name) => name !== "AGY_CLI_DISABLE_AUTO_UPDATE" && name !== "MUSE_NO_AUTO_UPDATE")) throw new Error("Conflicting worker environment override");
   const [{ value: executable }, ...argTokens] = tokens(rest);
   if (engineToken(executable) !== first.toLowerCase()) throw new Error("Ambiguous worker executable");
   const original = argTokens.map(({ value }) => value);
@@ -206,7 +218,8 @@ function withoutWorkerSettings(args: string[]) {
 }
 
 function captureUnrouted(command: Extract<ReturnType<typeof workerCommand>, { kind: "managed" }>) {
-  if (command.home || command.args.some((arg) => arg === "--" || arg === "--%")) return null;
+  // A Grok run is kept only to move it to another sign-in, which needs account routing.
+  if (command.home || command.driver === "grokAgent" || command.args.some((arg) => arg === "--" || arg === "--%")) return null;
   const { args, workerSettings } = command.driver === "claudeAgent" ? withoutWorkerSettings(command.args) : { args: [...command.args], workerSettings: false };
   if (command.driver === "claudeAgent" && !workerSettings && args.some((arg) => /^--settings(?:=|$)/.test(arg))) return null;
   const typed = args.length;
@@ -337,6 +350,7 @@ export function createWorkerLaunch(options: {
   resumeAccount?(id: string, generation: number): AccountContext | undefined | Promise<AccountContext | undefined>;
   mainAccount?(of: string): AccountContext | undefined | null;
   nameOf?(id: string, engine: string): string;
+  displayNameOf?(id: string): string | undefined;
   accounts?(): readonly WorkerAccount[];
   credit?(): CodexCredit | undefined;
   geminiModels?: GeminiModels;
@@ -352,7 +366,8 @@ export function createWorkerLaunch(options: {
     if (named) throw new Error("OpenAI credit needs a saved OpenAI key. (OpenAI 크레딧을 쓰려면 저장된 OpenAI 키가 필요합니다.)");
     return false;
   };
-  return async (input: { botId: string; threadId?: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true; wait?: true }) => {
+  return async (input: { botId: string; threadId?: string; label?: string; command: string; environment: NodeJS.ProcessEnv; mode?: "send"; resume?: WorkerResume; unrouted?: true; wait?: true },
+    spare?: (main: AccountContext) => Promise<AccountContext | undefined>) => {
     const enabled = deps.enabled();
     // Restored and newly opened panes can have no live turn. Use the saved bot
     // setting, keeping the account and any read-only restriction of a live turn.
@@ -370,7 +385,7 @@ export function createWorkerLaunch(options: {
     const plain = enabled || input.resume || input.mode === "send" ? undefined : { environment: input.environment, geminiModels: deps.geminiModels, confirmedModel: deps.confirmedModel };
     let requested: ReturnType<typeof workerCommand> | undefined;
     try { requested = workerCommand(input.command, input.mode === "send", plain); } catch (error) {
-      if (!input.resume && /\bcodex\b/i.test(input.command)) throw error;
+      if (!input.resume && (/\bcodex\b/i.test(input.command) || hasAccountSelectorAssignment(input.command))) throw error;
     }
     const driver = input.resume ? ENGINES.get(input.resume.engine)?.driver : requested?.kind === "managed" && requested.driver;
     // An update outlasts the desktop's launch request: a spawn is asked for again, a resume asks again with wait.
@@ -388,6 +403,11 @@ export function createWorkerLaunch(options: {
         if (input.unrouted || !onCredit(requested.home?.value)) return unroutedLaunch(requested, codexAccess(deps.resolveWorkerTurn(input.botId, input.threadId)), home);
       }
     } else if (!input.resume) {
+      if (requested?.kind === "managed" && (requested.home?.selector === "AGY_HOME" || requested.home?.selector === "GROK_HOME")) {
+        if (input.mode === "send") throw new Error("Managed worker launches require a new terminal_spawn pane");
+        if (!enabled) throw new Error("Unknown or unavailable worker account; choose a signed-in account in Usage");
+        if (input.unrouted) throw new Error("Worker account changed before launch");
+      }
       if (input.unrouted) return enabled ? null : unroutedLaunch(requested);
       if (!enabled) return deps.credit && process.platform === "win32" && input.mode !== "send" ? unroutedLaunch(requested) : null;
     }
@@ -414,8 +434,10 @@ export function createWorkerLaunch(options: {
       const selector = value.trim().normalize("NFC").toLowerCase();
       const home = canonicalAccountHome(value);
       const accounts = candidates();
+      const displayOf = (id: string) => (deps.displayNameOf?.(id) ?? displayNameFor(deps.nameOf, id))?.normalize("NFC").toLowerCase();
       const exact = accounts.filter((account) => canonicalAccountHome(account.home) === home
-        || deps.nameOf?.(account.id, command.name).normalize("NFC").toLowerCase() === selector);
+        || deps.nameOf?.(account.id, command.name).normalize("NFC").toLowerCase() === selector
+        || (selector !== "" && displayOf(account.id) === selector));
       const matches = exact.length || !selector ? exact : accounts.filter((account) =>
         account.id.toLowerCase().startsWith(selector) || basename(account.home).normalize("NFC").toLowerCase().startsWith(selector));
       const isAvailable = (account: WorkerAccount) => (account.state === undefined || account.state === "ready")
@@ -433,7 +455,11 @@ export function createWorkerLaunch(options: {
     const baseEnvironment = { ...process.env, ...base.environment };
     const main = sameEngine || selected ? undefined : deps.mainAccount?.(baseId);
     const mainDown = main === null || (main !== undefined && !deps.available(main.id, main.generation));
-    const account = selected ?? (sameEngine && turn.account ? turn.account : main && !mainDown ? main : baseAccount(baseId, command.driver, baseEnvironment));
+    let account = selected ?? (sameEngine && turn.account ? turn.account : main && !mainDown ? main : baseAccount(baseId, command.driver, baseEnvironment));
+    // A Main with no usage left gives way to the next sign-in of that AI with room.
+    const checked = account === main && spare ? await deps.usage(input.command, { id: account.id, generation: account.generation, name: command.name }) : undefined;
+    const spared = checked?.spent ? await spare!(account) : undefined;
+    if (spared) account = spared;
     if (!deps.available(account.id, account.generation)) throw new Error("Worker account is unavailable");
     if (command.driver === "codex") requireCodexPromoAccount(account.home, account.generation);
     const geminiModels = command.driver === "antigravityAgent" ? deps.geminiModels?.(account.id) : undefined;
@@ -460,16 +486,22 @@ export function createWorkerLaunch(options: {
       return { kind: "unrouted" as const, account: { id: account.id, generation: account.generation }, executable: command.executable, args, workerSettings, session, line: usage.line };
     }
     const managedEngine = ACCOUNT_DRIVERS.includes(command.driver);
+    const managedPolicy = managedEngine && !(command.driver === "antigravityAgent" && account.generation === 0);
     const creditKey = isCodexCredit(account) ? deps.credit?.()?.key : undefined;
-    const policy = accountLaunch(managedEngine ? account : undefined, command.driver, args, source, account.generation > 0, creditKey);
+    const policy = accountLaunch(managedPolicy ? account : undefined, command.driver, args, source, account.generation > 0, creditKey);
     if (command.driver === "claudeAgent" && account.generation === 0
       && !Object.entries(baseEnvironment).some(([key, value]) => key.toUpperCase() === "CLAUDE_CONFIG_DIR" && value)) {
       // Setting the default directory moves Claude's config from ~/.claude.json to ~/.claude/.claude.json.
       delete policy.env.CLAUDE_CONFIG_DIR;
     }
-    if (!managedEngine) {
+    if (command.driver === "antigravityAgent" && account.generation > 0) {
+      policy.env.HOME = base.environment?.HOME ?? policy.env.HOME ?? homedir();
+      policy.env.USERPROFILE = base.environment?.USERPROFILE ?? policy.env.USERPROFILE ?? homedir();
+    }
+    if (!managedPolicy) {
+      policy.env = { ...policy.env };
       applyCredentialAllowlist(policy.env, []);
-      for (const key of Object.keys(policy.env)) if (HOME_SELECTOR.test(key)) delete policy.env[key];
+      for (const key of Object.keys(policy.env)) if (UNMANAGED_HOME_SELECTOR.test(key)) delete policy.env[key];
       policy.env.HOME = base.environment?.HOME ?? homedir();
       policy.env.USERPROFILE = base.environment?.USERPROFILE ?? homedir();
       for (const name of ["MUSE_AUTH_PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME"]) if (base.environment?.[name]) policy.env[name] = base.environment[name];
@@ -479,7 +511,7 @@ export function createWorkerLaunch(options: {
     const pathKey = Object.keys(policy.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
     policy.env[pathKey] = [...new Set([launcher ? dirname(launcher) : "", ...(policy.env[pathKey] ?? "").split(delimiter), ...augmentedPath().split(delimiter)].filter(Boolean))].join(delimiter);
     const captured = Object.freeze({ id: account.id, generation: account.generation, name: selected ? deps.nameOf?.(account.id, command.name) ?? command.name : command.name });
-    const usage = await deps.usage(input.command, captured);
+    const usage = checked && !spared ? checked : await deps.usage(input.command, captured);
     const current = resume ? await deps.resumeAccount?.(resume.accountId, resume.accountGeneration) : undefined;
     if (command.driver === "codex") requireCodexPromoAccount(account.home, account.generation);
     const nowMain = sameEngine || selected ? undefined : deps.mainAccount?.(baseId);
@@ -488,9 +520,15 @@ export function createWorkerLaunch(options: {
       || (resume ? !current || current.id !== account.id || current.generation !== account.generation : deps.resolveWorkerTurn(input.botId, input.threadId) !== capturedTurn)) throw new Error("Worker account changed before launch");
     if (command.driver === "codex" && turn.ownerAuto && !turn.ownerAuto()) throw new Error("Worker permissions changed before launch");
     if (creditKey) mkdirSync(join(account.home, "state"), { recursive: true });
+    if (command.driver === "antigravityAgent" && account.generation > 0) {
+      assertSafeAntigravityHome(account.home);
+      noteAntigravityWorker(account.home);
+    }
     if (managedEngine && account.generation > 0) shareUserSetup(command.driver, account, baseAccount(baseId, command.driver, baseEnvironment).home);
     return { kind: "managed" as const, account: captured, executable: command.executable, args: policy.args,
       environment: policy.env, workerSettings, session, ...(creditKey ? { clearEnv: [CODEX_CREDIT_ENV] } : {}),
-      line: mainDown ? [`${command.name} Main is signed out, so this worker uses ${deps.nameOf?.(captured.id, command.name) ?? "your default account"}.`, usage.line].filter(Boolean).join(" ") : usage.line ?? (selected ? `Worker account: ${captured.name}.` : undefined) };
+      line: mainDown ? [`${command.name} Main is signed out, so this worker uses ${deps.nameOf?.(captured.id, command.name) ?? "your default account"}.`, usage.line].filter(Boolean).join(" ")
+        : spared ? [`${deps.nameOf?.(main!.id, command.name) ?? `${command.name} Main`} has no usage left ${checked?.spent === "seven_day" ? "this week" : "in its 5-hour window"}, so this helper uses ${deps.nameOf?.(captured.id, command.name) ?? command.name}.`, usage.line].filter(Boolean).join(" ")
+        : usage.line ?? (selected ? `Worker account: ${captured.name}.` : undefined) };
   };
 }

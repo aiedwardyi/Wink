@@ -73,7 +73,7 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
       const conversation = !kept ? { nativeId: "", fresh: true as const } : worker.engine === "claude" ? { nativeId: randomUUID(), forkOf: kept } : { nativeId: kept };
       const started = await launch({ ...input, resume: { engine: worker.engine, template: worker.template, movable: true, auto: worker.auto, left,
         accountId: slot.id, accountGeneration: slot.generation, moved: rotation.label(slot), ...conversation } });
-      if (started?.kind === "managed" && started.session?.model === worker.model) return started;
+      if (started?.kind === "managed" && started.session?.model === worker.model) return { ...started, moved: rotation.label(slot) };
     };
     if (worker.fresh) return start(source, worker.left);
 
@@ -100,6 +100,16 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
     return { kind: "none" as const };
   }
 
+  /** The next sign-in of that AI with room, for a launch whose Main has none. */
+  const spare = async (main: AccountContext) => {
+    const slots = rotation.snapshot();
+    const from = slots.find((slot) => slot.id === main.id && slot.generation === main.generation);
+    if (!from) return;
+    for (const slot of successors(slots, from, new Set([alias(from)]))) {
+      if (await room(slot, models(slot.id)?.default ?? "")) return account(slot.id, slot.generation);
+    }
+  };
+
   let last: Promise<unknown> = Promise.resolve();
   return async ({ move: worker, ...input }: Input & { move?: WorkerMove }) => {
     if (worker) {
@@ -111,6 +121,6 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
     const { resume } = input;
     const copied = resume?.forkOf && await account(resume.accountId, resume.accountGeneration);
     // Once Claude has written the copy it opens by itself; until then it is made again.
-    return launch(copied && await claudeFile(copied.home, resume.nativeId) ? { ...input, resume: { ...resume, forkOf: undefined } } : input);
+    return launch(copied && await claudeFile(copied.home, resume.nativeId) ? { ...input, resume: { ...resume, forkOf: undefined } } : input, spare);
   };
 }

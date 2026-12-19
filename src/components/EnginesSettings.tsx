@@ -227,7 +227,9 @@ export function EnginesSettings() {
       {installed.map((instance) => {
         const accounts = groups.find((group) => group[0] === instance)!;
         const update = <ProviderUpdateAction instance={instance} reload={() => refreshInstances(true)} />;
-        return ["claudeAgent", "codex", "grokAgent"].includes(instance.driverKind) && !engineChecking(instance) ? <AccountConnections key={instance.instanceId} accounts={accounts} reload={reload} update={update} />
+        const google = instance.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth !== "key"
+          && (accounts.length > 1 || isEngineConnected(instance));
+        return (google || ["claudeAgent", "codex", "grokAgent"].includes(instance.driverKind)) && !engineChecking(instance) ? <AccountConnections key={instance.instanceId} accounts={accounts} reload={reload} update={update} />
           : <EngineRow key={instance.instanceId} instance={instance} update={update} keyMode={instance.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key"}
             savedKey={instance.driverKind === "antigravityAgent" && state.config?.gemini?.configured} />;
       })}

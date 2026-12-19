@@ -97,8 +97,9 @@ describe("captured worker account projections", () => {
     t.after(() => f.host.dispose());
     for (const command of ["grok", "muse", "agy", "Claude", "CODEX"]) await f.host.openForBot("bot-1", { label: command, command });
     assert.deepEqual(f.host.activeWorkerEngines(), ["grok", "muse", "agy", "claude", "codex"]);
-    assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["claude", "codex"]);
+    assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["gemini", "claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "claude" }).map((run) => run.label), ["Claude"]);
+    assert.deepEqual(f.host.liveAccountRuns({ engine: "gemini" }).map((run) => run.label), ["agy"]);
   });
 
   test("never opens or types a worker the server holds for an engine update", async (t) => {
@@ -4884,6 +4885,11 @@ test("a stuck Codex pane with a background terminal footer and no limit sends ST
   assert.match(f.notes[0].text, /^STALLED: .*1 background terminal running/s);
 });
 
+// Real panes at 120 columns: Grok's weekly and free usage limits, and Muse Code 1.4.25's limit. The rest are each CLI's own strings.
+const GROK_LIMIT = "  Help improve Grok                                                                                 [Opt out] [Opt in]\r\n  Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,\r\n  for training and debugging purposes. Change anytime via settings.\r\n  Read Terms and Privacy Policy.\r\n  │\r\n  │  You hit your weekly limit.\r\n  │\r\n  │\r\n  │  1 (○) Upgrade tier      Upgrade to a higher tier for more usage\r\n  │  2 (○) Buy more credits  Purchase credits to keep using Grok Build\r\n  │  3 (○) Try Again         Resubmit the last prompt once you have usage again\r\n  │\r\n  │  ↑/↓ navigate · y copy                                                                            Enter:submit\r\n  │\r\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking\r\n";
+const GROK_FREE_LIMIT = "    ♦ Create TASK.progress.md +5/-3\r\n    ♦ Thought for 1.1s\r\n    ♦ Ran fetch Langfuse, Phoenix, Opik, MLflow, Weave, TruLens\r\n [Click here to Upgrade] or use Ctrl+O\r\n │\r\n │  You hit your free usage limit.\r\n │\r\n │\r\n │  1 (○) Upgrade to SuperGrok        For everyday coding and productivity tasks\r\n │  2 (○) Upgrade to SuperGrok Plus   Significantly higher usage and rate limits\r\n │  3 (○) Upgrade to SuperGrok Heavy  Get the most out of Grok Build. Highest usage limits.\r\n │\r\n │  ↑/↓ navigate · y copy                                                                              Enter:submit\r\n │\r\n Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking\r\n";
+const MUSE_LIMIT = "  Muse Code 1.4.25\r\n> Read C:\\work\\cards\\TASK.md and do it.\r\n♦ Usage limit reached · /upgrade (https://accountscenter.meta.com/muse_code/?ep=xgrade) for increased limits, or wait\r\n  for usage to reset at 4:15 PM\r\n  This turn stopped because your usage limit was reached.\r\n  Check /usage for details.\r\n  Send a message to continue when usage is available.\r\n! Usage exhausted (last reported) · 5h: 0% left · resets 4:15 PM · as of 3:10 PM · /usage\r\nThis task may stop before it finishes.\r\n── Voice input (Alt+V to start) ────────────────────────────────────────────────────────────────────────────────────────\r\n>\r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n  muse-spark-1.3 · high · ~/work/cards · YOLO\r\n";
+
 for (const [name, command, screen] of [
   ["a diff line quoting the Claude sentence", "claude go", "+// Claude example: You've hit your session limit · resets 3pm (Asia/Seoul)\r\n"],
   ["a grep hit quoting the Codex sentence", "claude go", "tests/limits.ts:12: ■ You've hit your usage limit. Upgrade your plan or try again at 5:49 AM.\r\n"],
@@ -4891,15 +4897,52 @@ for (const [name, command, screen] of [
   ["the Codex limit screen on a Claude pane", "claude go", CODEX_LIMIT],
   ["the Claude limit screen on a Codex pane", "codex go", CLAUDE_LIMIT],
   ["the Claude limit screen on another engine's pane", "gemini go", CLAUDE_LIMIT],
+  ["a diff line quoting Grok's sentence", "grok go", "+You hit your weekly limit.\r\n"],
+  ["a grep hit quoting Grok's sentence", "grok go", "src/limits.ts:12:You hit your weekly limit.\r\n"],
+  ["a log line quoting Grok's sentence", "grok go", "2026-12-18 23:38:02 WARN You hit your free usage limit.\r\n"],
+  ["a chat line quoting Grok's sentence", "grok go", "User: the CLI said You hit your weekly limit.\r\n"],
+  ["Grok's sentence with output after it", "grok go", "You hit your weekly limit.\r\nRunning the tests again.\r\n"],
+  ["Grok's box quoting its sentence with output under it", "grok go", "  │\r\n  │  You hit your weekly limit.\r\n  │  Running the tests again.\r\n"],
+  ["Grok at capacity", "grok go", " │  Retry failed: resource-exhausted: The model is currently at capacity due to high demand. Please try again in a\r\n"],
+  ["Gemini's old try again later", "agy go", "⚠ Resource exhausted. Please try again later.\r\nPlease refer to https://cloud.google.com/vertex-\r\nai/generative-ai/docs/error-code-429 for more\r\ndetails.\r\n"],
+  ["Muse's sentence with output after it", "muse go", "♦ Usage limit reached · /upgrade (https://example.com) for increased limits, or wait\r\n  for usage to reset at 4:15 PM\r\nRunning the tests again.\r\n"],
+  ["Grok's rate limit", "grok go", "You’ve hit the rate limit for your plan. Upgrade your account or try again later.\r\n"],
+  ["a diff line quoting Gemini's sentence", "agy go", "-You've reached your quota limit. Resets 3:00 PM.\r\n"],
+  ["a grep hit quoting Muse's sentence", "muse go", "src/errors.rs:40:Usage limit reached\r\n"],
+  ["the Grok limit screen on a Claude pane", "claude go", GROK_LIMIT],
 ]) {
   test(`${name} sends a STALLED note, not LIMIT`, async () => {
     const f = stallFixture();
-    await f.host.openForBot("bot-1", { label: "W", command });
+    await f.host.openForBot("bot-1", { label: "W", command, cols: 120, rows: 30 });
     f.children[0].data(screen);
     await f.settle();
     await f.advance(121_000);
     assert.equal(f.notes.length, 1);
     assert.match(f.notes[0].text, /^STALLED: /);
+  });
+}
+
+const plainLimitNote = (engine) => new RegExp(`^LIMIT: ${engine} hit its usage limit\\. Its work so far stays in .+\\. Send "continue" after the reset, or move the job to another engine\\.$`);
+for (const [name, command, screen, note] of [
+  ["Grok's weekly limit", "grok go", GROK_LIMIT, plainLimitNote("Grok")],
+  ["Grok's free usage limit", "grok go", GROK_FREE_LIMIT, plainLimitNote("Grok")],
+  ["Grok's free Grok Build limit", "grok go", "You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later: https://grok.com/supergrok?referrer=grok-build\r\n", plainLimitNote("Grok")],
+  ["Grok's credit limit", "grok go", "You've hit the credit limit for your plan.\r\n", plainLimitNote("Grok")],
+  ["Gemini's quota with its reset", "agy go", "You've reached your quota limit. Resets 3:00 PM.\r\n", limitNote("Gemini", "3:00 PM")],
+  ["Gemini's quota on a model", "agy go", "You have exhausted your quota on this model.\r\n  Select another model\r\n", plainLimitNote("Gemini")],
+  ["Gemini's 5-hour limit", "agy go", "5-hour usage limit reached\r\n", plainLimitNote("Gemini")],
+  ["Muse's usage limit", "muse go", MUSE_LIMIT, limitNote("Muse", "4:15 PM")],
+]) {
+  test(`${name} sends one LIMIT note, not STALLED`, async () => {
+    const f = stallFixture();
+    await f.host.openForBot("bot-1", { label: "W", command, cols: 120, rows: 30 });
+    f.children[0].data(screen);
+    await f.settle();
+    await f.advance(121_000);
+    assert.equal(f.notes.length, 1);
+    assert.match(f.notes[0].text, note);
+    await f.advance(240 * 60_000);
+    assert.equal(f.notes.length, 1);
   });
 }
 

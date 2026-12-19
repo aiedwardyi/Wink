@@ -374,7 +374,7 @@ describe("chat usage meter, quick view and wait card", () => {
     const instances = instancesFor(board).map((each) => ({ ...each, driverKind: each.accountOf === "muse" ? "museAgent" : each.driverKind, displayName: each.accountOf === "muse" ? "Muse" : each.displayName,
       snapshot: { ...each.snapshot, authenticated: emails[each.instanceId] !== undefined, account: emails[each.instanceId] } }));
     const expected: Record<string, string[]> = {
-      claude: ["dad 1", "dad 2", "Studio"], codex: ["kai", "Codex 2"], grok: ["rock"], gemini: ["Gemini"], muse: ["Muse"],
+      claude: ["dad 1", "dad 2", "Studio"], codex: ["kai", "Codex 2"], grok: ["rock"], gemini: ["gem"], muse: ["Muse"],
     };
     for (const locale of ["en", "ko"] as const) {
       for (const [base, names] of Object.entries(expected)) {

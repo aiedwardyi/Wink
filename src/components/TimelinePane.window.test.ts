@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -340,6 +341,51 @@ describe("TimelinePane viewport windowing", () => {
       canvas().dispatchEvent(event);
     });
   };
+
+  it("keeps the newest tries inside the canvas when an earlier pick has a wide note", async () => {
+    boxW = 870;
+    boxH = 1330;
+    entriesData = makePicks(320, 16);
+    entriesData.at(-1)!.said = "Include the date and title for each photo. ".repeat(8);
+    problemsData = triesByProblem(Array.from({ length: 35 }, (_, i) => makeTry(i, 20, i)));
+    const style = document.createElement("style");
+    style.textContent = readFileSync("src/components/TimelineTries.css", "utf8");
+    host.before(style);
+    try {
+      await renderPane({ botId: "bot-wide-note" });
+      await drainFrames();
+      expect(sheet().querySelector("[data-timeline-pick]")).not.toBeNull();
+      expect(sheet().querySelectorAll("[data-try-card]")).toHaveLength(35);
+      expect(getComputedStyle(sheet()).maxWidth).toBe("calc((100% - 4px) / 0.86)");
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("keeps rows on screen when scrolling a wide pick out of a panned window at 62%", async () => {
+    boxW = 870;
+    boxH = 1330;
+    entriesData = makePicks(320, 16);
+    problemsData = triesByProblem([makeTry(0, 19, 90)]);
+    await renderPane({ botId: "bot-wide" });
+    await drainFrames();
+
+    Object.defineProperty(sheet(), "offsetWidth", { get: () => sheet().querySelector('[data-day-slot="19"]') ? 2400 : 690 });
+    await fireResize();
+    await wheel(Math.log(0.86 / 0.62) / 0.0025, { ctrlKey: true });
+    await pointer("pointerdown", 800, 400);
+    await pointer("pointermove", 50, 400);
+    await pointer("pointerup", 50, 400);
+    await wheel(-15000);
+    await drainFrames();
+
+    const { x, y, scale } = parseTransform(sheet().style.transform);
+    expect(scale).toBeCloseTo(0.62);
+    expect([...sheet().querySelectorAll<HTMLElement>("[data-timeline-pick]")].some((pick) => {
+      const top = y + pick.offsetTop * scale;
+      return top > 44 && top < boxH && x + sheet().offsetWidth * scale > 0;
+    })).toBe(true);
+  });
 
   it("mounts earlier tries on phone Both tab when picks sit above more than 12 tries", async () => {
     isPhone = true;

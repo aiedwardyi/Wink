@@ -408,17 +408,17 @@ describe("turn completion disposition after stop", () => {
   });
 
   it("drops the task's cursors and seed when a rewound turn dispatches, not only the bot mirror", () => {
-    expect(indexSource).toContain("if (rewound) store.clearResumeCursors(bot.id, threadId);");
-    expect(indexSource).toContain("if (rewound) store.patchBot(bot.id, { rewound: false });");
+    expect(indexSource).toContain("if (!webhook && rewound) store.clearResumeCursors(bot.id, threadId);");
+    expect(indexSource).toContain("if (!webhook && rewound) store.patchBot(bot.id, { rewound: false });");
     expect(indexSource).not.toContain("{ rewound: false, resumeCursors: {} }");
   });
 
   it("clears a rewound turn's cursors before the send, so a session announced during dispatch survives", () => {
     const claimed = indexSource.indexOf("async function startClaimedTurn(");
     const dispatch = indexSource.indexOf("const started = await dispatchAdapterTurn(", claimed);
-    const send = indexSource.indexOf("return live.adapter.sendTurn(input);", dispatch);
-    const clear = indexSource.indexOf("if (rewound) store.clearResumeCursors(bot.id, threadId);", claimed);
-    const spent = indexSource.indexOf("if (rewound) store.patchBot(bot.id, { rewound: false });", claimed);
+    const send = indexSource.indexOf("return session ? providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input);", dispatch);
+    const clear = indexSource.indexOf("if (!webhook && rewound) store.clearResumeCursors(bot.id, threadId);", claimed);
+    const spent = indexSource.indexOf("if (!webhook && rewound) store.patchBot(bot.id, { rewound: false });", claimed);
     expect(dispatch).toBeGreaterThan(claimed);
     expect(send).toBeGreaterThan(dispatch);
     expect(clear).toBeGreaterThan(claimed);
@@ -449,7 +449,7 @@ describe("turn completion disposition after stop", () => {
     const settle = indexSource.lastIndexOf("store.settleTaskPacket(threadId, stagedPacket);");
     expect(staged).toBeGreaterThan(claimed);
     expect(staged).toBeLessThan(dispatch);
-    const send = indexSource.indexOf("return live.adapter.sendTurn(input);", dispatch);
+    const send = indexSource.indexOf("return session ? providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input);", dispatch);
     expect(send).toBeGreaterThan(dispatch);
     expect(settle).toBeGreaterThan(send);
     expect(indexSource.split("{ staged: true")).toHaveLength(2);

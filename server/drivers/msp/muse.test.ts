@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -55,7 +55,6 @@ describe("museServeArgs", () => {
 });
 
 describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)", () => {
-  const now = Date.now();
   const setup = () => {
     const dir = mkdtempSync(join(tmpdir(), "omb-muse-launcher-"));
     return { dir, ...fakeMuseInstall(dir, "unused.js") };
@@ -64,7 +63,7 @@ describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)",
 
   it("names the active exe and hands it the launcher's env", () => {
     const { dir, cli, exe } = setup();
-    expect(museDirectHost(cli, { PATH: "p" }, now)).toEqual({
+    expect(museDirectHost(cli, { PATH: "p" })).toEqual({
       command: exe,
       env: { PATH: "p", PSExecutionPolicyPreference: "Bypass", MUSE_RELEASE_INFO: readFileSync(join(dir, ".muse-release-info.json"), "utf8") },
     });
@@ -73,12 +72,11 @@ describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)",
   it("drops release info that names another build, like the launcher", () => {
     const { dir, cli } = setup();
     writeFileSync(join(dir, ".muse-release-info.json"), museReleaseInfo("1.4.17-R1.1"));
-    expect(museDirectHost(cli, { MUSE_RELEASE_INFO: "stale" }, now)?.env).not.toHaveProperty("MUSE_RELEASE_INFO");
+    expect(museDirectHost(cli, { MUSE_RELEASE_INFO: "stale" })?.env).not.toHaveProperty("MUSE_RELEASE_INFO");
   });
 
-  it.each<[string, Record<string, string>, (dir: string) => void]>([
-    ["an update check is due", {}, (dir) => checkedAt(dir, 0)],
-    ["the check time is unreadable", {}, (dir) => writeFileSync(join(dir, ".muse-update-checked-at"), "soon\n")],
+  it.each<[string, Record<string, string>, (dir: string, exe: string) => void]>([
+    ["the exe it names is missing", {}, (_dir, exe) => rmSync(exe)],
     ["a sync update is asked for", { MUSE_SYNC_UPDATE: "1" }, () => {}],
     ["the channel switches", { MUSE_CHANNEL: "muse-canary" }, () => {}],
     ["the channel is unsupported", { MUSE_CHANNEL: "nightly" }, () => {}],
@@ -86,27 +84,28 @@ describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)",
     ["an install is running", { MUSE_LAUNCHER_INSTALL: "1" }, () => {}],
     ["an internal update is running", { MUSE_INTERNAL_UPDATE: "1" }, () => {}],
   ])("keeps the launcher when %s", (_, env, edit) => {
-    const { dir, cli } = setup();
-    edit(dir);
-    expect(museDirectHost(cli, env, now)).toBeNull();
+    const { dir, cli, exe } = setup();
+    edit(dir, exe);
+    expect(museDirectHost(cli, env)).toBeNull();
   });
 
-  it("follows the update interval and the auto-update switch", () => {
+  it("runs the active exe directly even when the update stamp is stale or unreadable", () => {
     const { dir, cli, exe } = setup();
-    checkedAt(dir, Math.floor(now / 1000) - 10);
-    expect(museDirectHost(cli, {}, now)?.command).toBe(exe);
-    expect(museDirectHost(cli, { MUSE_UPDATE_INTERVAL_SECONDS: "5" }, now)).toBeNull();
     checkedAt(dir, 0);
-    expect(museDirectHost(cli, { MUSE_NO_AUTO_UPDATE: "1" }, now)?.command).toBe(exe);
+    expect(museDirectHost(cli, {})?.command).toBe(exe);
+    expect(museDirectHost(cli, { MUSE_UPDATE_INTERVAL_SECONDS: "5" })?.command).toBe(exe);
+    writeFileSync(join(dir, ".muse-update-checked-at"), "soon\n");
+    expect(museDirectHost(cli, {})?.command).toBe(exe);
+    expect(museDirectHost(cli, { MUSE_SYNC_UPDATE: "1", MUSE_NO_AUTO_UPDATE: "1" })?.command).toBe(exe);
   });
 
   it("leaves a CLI that is not the Muse launcher alone", () => {
-    expect(museDirectHost(process.execPath, {}, now)).toBeNull();
+    expect(museDirectHost(process.execPath, {})).toBeNull();
   });
 
   it("keeps the launcher for a configured CLI with fixed args", () => {
     const { cli } = setup();
-    expect(museDirectHost(`"${cli}" --profile work`, {}, now)).toBeNull();
+    expect(museDirectHost(`"${cli}" --profile work`, {})).toBeNull();
   });
 });
 

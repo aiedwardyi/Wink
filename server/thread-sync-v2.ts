@@ -112,6 +112,17 @@ export interface SyncSplit {
   noticed: boolean;
 }
 
+export interface SyncMergeRow {
+  message: Message;
+  oldParent: string | null;
+  origin?: string;
+}
+
+export interface SyncMerge {
+  rows: SyncMergeRow[];
+  tip: string;
+}
+
 export interface SyncNotices {
   conflicted: boolean;
   notices: string[];
@@ -129,11 +140,12 @@ export type SyncRequest =
   | { method: "onPath"; args: [string, string[]] }
   | { method: "notices"; args: [SyncScope] }
   | { method: "split"; args: [SyncScope, string, string, string | null] }
+  | { method: "merge"; args: [SyncScope, string, string[], string | null] }
   | { method: "legacyThreads"; args: [string] }
   | { method: "migrate"; args: [SyncScope, MigrationCrash?, boolean?, Record<string, string>?] }
   | { method: "close"; args: [] };
 
-type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | MigrationProgress | SyncSplit | SyncNotices | string[] | boolean | undefined;
+type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | MigrationProgress | SyncSplit | SyncMerge | SyncNotices | string[] | boolean | undefined;
 
 export class ThreadSyncV2 {
   private worker: Worker;
@@ -235,6 +247,11 @@ export class ThreadSyncV2 {
   /** The branch `own` ends once `main` hid it; `leaf` is the head this PC will show. */
   split(scope: SyncScope, main: string, own: string, leaf: string | null): Promise<SyncSplit | undefined> {
     return this.request({ method: "split", args: [scope, main, own, leaf] });
+  }
+
+  /** Time-ordered merge for concurrent multi-PC bot/routine branches under `main` and `others`. */
+  merge(scope: SyncScope, main: string, others: string[], own: string | null): Promise<SyncMerge | undefined> {
+    return this.request({ method: "merge", args: [scope, main, others, own] });
   }
 
   legacyThreads(botSyncId: string): Promise<string[]> {

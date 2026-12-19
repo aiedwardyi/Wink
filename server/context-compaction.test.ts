@@ -68,6 +68,14 @@ const day = (at: number) => {
   return `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 };
 
+const partStamp = (at: number) => {
+  const date = new Date(at);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const offset = -date.getTimezoneOffset();
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}` +
+    `${offset < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+};
+
 describe("provider-neutral context compaction", () => {
   it("keeps the task record and recent work after more than 200 messages", async () => {
     const summarize = vi.fn(async (_prompt: string) =>
@@ -498,7 +506,7 @@ describe("provider-neutral context compaction", () => {
     expect(prompts.join("\n")).not.toContain("the next action");
     expect(prompts[0]).toContain("current status lives in the task record");
     const coveredAt = Number(result.compaction!.coveredThroughId.slice(1));
-    expect(prompts.at(-1)).toContain(new Date(coveredAt).toISOString());
+    expect(prompts.at(-1)).toContain(` to ${partStamp(coveredAt)}; everything after that is replayed verbatim.`);
   });
 
   it("dates the summary header at the covered-through boundary", async () => {
@@ -683,7 +691,9 @@ describe("provider-neutral context compaction", () => {
     if (second.status !== "ready") return;
     expect(summarize.mock.calls.some(([prompt]) => prompt.includes("summary one"))).toBe(true);
     expect(second.compaction?.previousCompactionId).toBe("c1");
-    expect(second.compaction?.summary).toBe("summary two");
+    const summary = second.compaction?.summary ?? "";
+    expect(summary.split("\n")[0]).toMatch(/^\[Summary part, .+, cut to fit; the messages are still saved in this chat\]$/);
+    expect(summary.endsWith("]\nsummary two")).toBe(true);
   });
 
   it("keeps continuity for an engine A to B to A sequence without re-summarizing", async () => {
@@ -1072,7 +1082,7 @@ describe("provider-neutral context compaction", () => {
     expect(requests).toMatch(/^first request: (alpha beta )*alpha( beta)?\n\[shortened for model context; full transcript remains available\]/);
   });
 
-  it("trims the previous summary in a fallback at a line start", async () => {
+  it("keeps an oversized previous summary's first lines in a fallback, cut at a line end", async () => {
     const previous: ContextCompactionV1 = {
       v: 1,
       summary: Array.from({ length: 400 }, (_, index) => `fact ${index + 1}: alpha beta gamma delta`).join("\n"),
@@ -1090,8 +1100,8 @@ describe("provider-neutral context compaction", () => {
 
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
-    expect(result.compaction!.summary).toMatch(/\[earlier summary trimmed\]\nfact \d+: alpha beta gamma delta\n/);
-    expect(result.compaction!.summary).toContain("fact 400: alpha beta gamma delta");
+    expect(result.compaction!.summary).toMatch(/\n\[Summary part, up to [^\]\n]+, shortened to fit\]\nfact 1: alpha beta gamma delta\n(fact \d+: alpha beta gamma delta\n)*\n\[Summary part, /);
+    expect(result.compaction!.summary).not.toContain("fact 400: alpha beta gamma delta");
   });
 
   it("keeps the previous summary when the summarizer answers the chat instead", async () => {
@@ -2473,9 +2483,11 @@ describe("summary repair", () => {
 
     expect(result.status).toBe("ready");
     if (result.status !== "ready") return;
-    expect(result.compaction.summary).toMatch(/^repaired line 0\n[\s\S]*\nrepaired line \d+\n\[summary trimmed to fit\]$/);
+    expect(result.compaction.summary).toMatch(/^\[Summary part, up to [^\]\n]+\]\ngood summary G\n\n\[Summary part, [^\]\n]+\]\nrepaired line 0\n[\s\S]*\nrepaired line \d+\n\[summary trimmed to fit\]$/);
     expect(records.map((record) => record.result)).toEqual(["trimmed"]);
-    expect(estimateContextTokens([{ text: result.compaction.summary }])).toBeLessThan(records[0]!.outBudget);
+    const reply = result.compaction.summary.slice(result.compaction.summary.indexOf("repaired line 0"));
+    expect(estimateContextTokens([{ text: reply }])).toBeLessThan(records[0]!.outBudget);
+    expect(estimateContextTokens([{ text: result.compaction.summary }])).toBeLessThan(1_433);
   });
 
   it("starts a fallback on a fallback from the last model summary, with one notice and no nesting", async () => {
@@ -2495,8 +2507,9 @@ describe("summary repair", () => {
       const summary = result.compaction!.summary;
       expect(isFallbackSummary(summary)).toBe(true);
       expect(summary.split(NOTICE)).toHaveLength(2);
-      expect(summary.split("[Previous durable summary]")).toHaveLength(2);
-      expect(summary).toContain("[Previous durable summary]\ngood summary G\n");
+      expect(summary.split("good summary G")).toHaveLength(2);
+      expect(summary.startsWith(`${NOTICE}\n[Summary part, up to `)).toBe(true);
+      expect(summary).toMatch(/\]\ngood summary G\n\n\[Summary part, [^\]\n]+\]\n\[Durable task record\]\n/);
       expect(summary).not.toContain("fallback digest");
       expect(summary).toContain("work item 6:");
     } finally {
@@ -2517,7 +2530,7 @@ describe("summary repair", () => {
       status: "ready",
       compaction: {
         v: 1,
-        summary: "repaired summary text",
+        summary: expect.stringMatching(/^\[Summary part, up to [^\]\n]+\]\ngood summary G\n\n\[Summary part, [^\]\n]+\]\nrepaired summary text$/),
         coveredThroughId: "m14",
         firstKeptId: "m15",
         contextWindow: 8_192,
@@ -2683,7 +2696,7 @@ describe("summary repair", () => {
       onSummaryCall: (record) => repairRecords.push(record),
     });
     expect(repairRecords).toEqual([
-      expect.objectContaining({ batch: 1, batches: 1, attempt: 1, outTokens: 0, outBudget: 1_433, result: "timeout" }),
+      expect.objectContaining({ batch: 1, batches: 1, attempt: 1, outTokens: 0, outBudget: 716, result: "timeout" }),
     ]);
   });
 
@@ -2997,7 +3010,9 @@ describe("typed values block", () => {
     expect(prompt).toContain("<previous_summary>\nmodel text one\n</previous_summary>");
     expect(prompt).not.toContain(TYPED_VALUES_HEADER);
     expect(prompt).not.toContain("Busan");
-    expect(result.status === "ready" && result.compaction?.summary).toBe(`model text two\n\n${BLOCK}`);
+    const summary = result.status === "ready" ? result.compaction?.summary ?? "" : "";
+    expect(summary).toMatch(/^\[Summary part, up to [^\]\n]+\]\nmodel text one\n\n\[Summary part, [^\]\n]+\]\nmodel text two\n\n/);
+    expect(summary.endsWith(`]\nmodel text two\n\n${BLOCK}`)).toBe(true);
   });
 
   it("replays a stored block as is, the same bytes on every turn until the next summary", async () => {
@@ -3013,7 +3028,7 @@ describe("typed values block", () => {
   });
 
   it("does not resummarize or raise the floor for a stored block", async () => {
-    const lines = Array.from({ length: 400 }, (_, index) => `- 01-01 plant number ${10_000 + index} sits in the long list`).join("\n");
+    const lines = Array.from({ length: 150 }, (_, index) => `- 01-01 plant number ${10_000 + index} sits in the long list`).join("\n");
     const full = "full text line that fills the summary budget\n".repeat(540).trim();
     const records: SummaryCallRecord[] = [];
     await prepareModelContext({
@@ -3023,7 +3038,7 @@ describe("typed values block", () => {
       summarize: async () => `SUMMARY\n${full}`,
       onSummaryCall: (record) => records.push(record),
     });
-    expect(records).toMatchObject([{ batch: 1, batches: 1, result: "ok" }]);
+    expect(records).toMatchObject([{ batch: 1, batches: 1, outBudget: 4_096, result: "trimmed" }]);
 
     const text = "known good summary with evidence. ".repeat(60).trim();
     const reply = "new summary. ".repeat(80).trim();
@@ -3035,7 +3050,9 @@ describe("typed values block", () => {
       summarize,
     });
     expect(summarize).toHaveBeenCalledOnce();
-    expect(result.status === "ready" && result.compaction?.summary).toBe(`${reply}\n\n${BLOCK}`);
+    const summary = result.status === "ready" ? result.compaction?.summary ?? "" : "";
+    expect(summary).toContain(`]\n${text}\n\n[Summary part, `);
+    expect(summary.endsWith(`]\n${reply}\n\n${BLOCK}`)).toBe(true);
   });
 
   it("logs one stand-in line with no message text when no summarizer is set", async () => {
@@ -3095,7 +3112,8 @@ describe("typed values block", () => {
       if (result.status !== "ready" || !result.compaction) throw new Error("expected a summary");
       const summary = result.compaction.summary;
       expect(summary.startsWith(NOTICE)).toBe(true);
-      expect(summary).toContain("[Previous durable summary]\nmodel text one\n[");
+      expect(summary.startsWith(`${NOTICE}\n[Summary part, up to `)).toBe(true);
+      expect(summary).toMatch(/\]\nmodel text one\n\n\[Summary part, [^\]\n]+\]\n\[Durable task record\]\n/);
       expect(summary.split(TYPED_VALUES_HEADER)).toHaveLength(2);
       expect(summary.endsWith(`\n\n${BLOCK}`)).toBe(true);
       expect(standInLines(info).map((line) => JSON.parse(line.slice("[summary-stand-in] ".length)).reason)).toEqual(["timeout"]);
@@ -3199,7 +3217,7 @@ describe("typed values block", () => {
   it("repairs a stand-in from the last summary's own text and appends the block", async () => {
     const path = [
       ...planted(10),
-      compactionMessage("cg", "m19", row({ summary: `good summary G\n\n${BLOCK}`, contextWindow: 8_192 })),
+      compactionMessage("cg", "m19", row({ summary: `good summary G\n\nOpen goals the user set, kept word for word by Wink:\n- Desk: finished goal\n\n${BLOCK}`, contextWindow: 8_192 })),
       ...longHistory(10, 20),
       compactionMessage("cf", "m29", row({ summary: `${NOTICE}\nfallback digest\n\n${BLOCK}`, coveredThroughId: "m24", firstKeptId: "m25", contextWindow: 8_192, previousCompactionId: "cg" })),
       ...longHistory(4, 30),
@@ -3209,7 +3227,9 @@ describe("typed values block", () => {
 
     expect(summarize.mock.calls[0]![0]).toContain("<previous_summary>\ngood summary G\n</previous_summary>");
     expect(summarize.mock.calls[0]![0]).not.toContain(TYPED_VALUES_HEADER);
-    expect(result.status === "ready" && result.compaction.summary).toBe(`repaired text\n\n${BLOCK}`);
+    const summary = result.status === "ready" ? result.compaction.summary : "";
+    expect(summary).toMatch(/^\[Summary part, up to [^\]\n]+\]\ngood summary G\n\n\[Summary part, [^\]\n]+\]\nrepaired text\n\n/);
+    expect(summary.endsWith(`]\nrepaired text\n\n${BLOCK}`)).toBe(true);
   });
 });
 

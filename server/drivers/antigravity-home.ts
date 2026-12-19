@@ -1,22 +1,210 @@
+import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 import { writeFileAtomic } from "../atomic.ts";
 import { DATA_DIR } from "../config.ts";
-import { antigravityCredentialStore, hasAntigravityToken } from "./antigravity-auth.ts";
+import { antigravityCredentialStore, hasAntigravityToken, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt } from "./antigravity-auth.ts";
+import { execCli } from "../procs.ts";
 import { removeWorkspaceDir } from "../workspace.ts";
 
 const MCP_CONFIG = `${JSON.stringify({ mcpServers: {} }, null, 2)}\n`;
+const SIGNED_IN_FILE = "gemini-signed-in";
+const FALLBACK_FILE = "gemini-signed-in.fallback";
 
 const helperHome = (env: Record<string, string | undefined>, dataDir: string) =>
   join(dataDir, "agy-home", createHash("sha256").update(join(env.HOME || env.USERPROFILE || homedir(), ".gemini")).digest("hex").slice(0, 16));
 
+const running = new Map<ReadonlySet<ChildProcess>, { home: string; isolated: boolean }>();
+const isolatedWorkers = new Set<string>();
+
+export function noteAntigravityWorker(home: string): void {
+  isolatedWorkers.add(canonical(home));
+}
+
+export function trackAntigravityHome(env: NodeJS.ProcessEnv, children: ReadonlySet<ChildProcess>) {
+  const home = env.HOME || env.USERPROFILE || homedir();
+  running.set(children, { home, isolated: Boolean(env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE) });
+  return () => {
+    running.delete(children);
+    const key = canonical(home);
+    if (![...running.values()].some((entry) => canonical(entry.home) === key)) isolatedWorkers.delete(key);
+  };
+}
+
+const isLiveChild = (child: ChildProcess) => Boolean(child.pid && child.exitCode === null && !child.signalCode);
+
+function hasIsolatedWorker(): boolean {
+  for (const home of isolatedWorkers) {
+    if (existsSync(home)) return true;
+    isolatedWorkers.delete(home);
+  }
+  return false;
+}
+
+function ownedAntigravityPids(env: NodeJS.ProcessEnv): Set<string> {
+  const home = env.HOME || env.USERPROFILE || homedir();
+  const pids = new Set<string>();
+  for (const [children, entry] of running) {
+    if (entry.home !== home) continue;
+    for (const child of children) if (isLiveChild(child)) pids.add(String(child.pid));
+  }
+  return pids;
+}
+
+// Machine-wide port discovery cannot tell two live signed-in homes apart.
+export function antigravityQuotaPids(env: NodeJS.ProcessEnv): Set<string> | undefined {
+  if (!env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE && ![...running.entries()].some(([children, entry]) => entry.isolated && [...children].some(isLiveChild))) return undefined;
+  return ownedAntigravityPids(env);
+}
+
+// Legacy RPC discovery only accepts verified PIDs whenever another Gemini home or worker exists.
+export function antigravityRpcPids(env: NodeJS.ProcessEnv): Set<string> | undefined {
+  if (!env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE && !hasIsolatedWorker() && ![...running.values()].some((entry) => entry.isolated)) return undefined;
+  return ownedAntigravityPids(env);
+}
+
+export function firstAntigravityDriver(env: NodeJS.ProcessEnv) {
+  if (env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || hasIsolatedWorker() || antigravityQuotaPids(env)) return;
+  const home = env.HOME || env.USERPROFILE || homedir();
+  for (const entry of running.values()) if (!entry.isolated && entry.home === home) return entry;
+}
+
+const canonical = (value: string) => process.platform === "win32" ? resolve(value).toLowerCase() : resolve(value);
+
+function assertPlainPath(path: string, kind: "dir" | "file"): void {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return;
+  const ok = kind === "dir" ? stat.isDirectory() : stat.isFile() && stat.nlink <= 1;
+  if (!ok || stat.isSymbolicLink() || canonical(realpathSync(path)) !== canonical(join(realpathSync(dirname(path)), basename(path)))) {
+    throw new Error("Account home must not use a link or alias");
+  }
+}
+
+/** Rejects junctions, symlinks, hard links or aliases at every directory and token/config file level. */
+export function assertSafeAntigravityHome(home: string, opts: { config?: boolean } = {}): void {
+  const store = antigravityCredentialStore({ HOME: home });
+  const gemini = dirname(store.marker);
+  for (const dir of [dirname(home), home, gemini, dirname(store.paths[0]), ...(opts.config ? [join(gemini, "config")] : [])]) {
+    assertPlainPath(dir, "dir");
+  }
+  for (const file of [...store.paths, store.marker, join(home, SIGNED_IN_FILE), join(home, FALLBACK_FILE), ...(opts.config ? [join(gemini, "config", "mcp_config.json")] : [])]) {
+    assertPlainPath(file, "file");
+  }
+}
+
+function clearFiles(home: string) {
+  try {
+    assertSafeAntigravityHome(home);
+  } catch {
+    return false;
+  }
+  const store = antigravityCredentialStore({ HOME: home });
+  for (const path of [...store.paths, store.marker]) {
+    try { assertSafeAntigravityHome(home); } catch { return false; }
+    rmSync(path, { force: true });
+  }
+  return !store.hasFile();
+}
+
+function readSignedInBoundary(path: string): number | undefined {
+  try {
+    const text = readFileSync(path, "utf8").trim();
+    const at = Date.parse(text);
+    if (Number.isFinite(at) && new Date(at).toISOString() === text) return at;
+    return Number.POSITIVE_INFINITY;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+export function antigravityIdentity(email: string) {
+  return createHash("sha256").update(email.trim().toLowerCase()).digest("hex");
+}
+
+export function antigravityFileStore(home: string, confirmed?: string) {
+  const store = antigravityCredentialStore({ HOME: home });
+  const boundaryFile = join(home, SIGNED_IN_FILE);
+  const fallback = join(home, FALLBACK_FILE);
+  let statusAccount: string | undefined;
+  const diskBoundary = () => Math.max(readSignedInBoundary(boundaryFile) ?? -Infinity, readSignedInBoundary(fallback) ?? -Infinity);
+  let signedInAfter = diskBoundary();
+  const persistBoundary = (at: number) => {
+    const existing = readAntigravitySignedInAt({ HOME: home });
+    const boundary = existing !== undefined && existing >= at ? existing + 1 : at;
+    signedInAfter = Math.max(signedInAfter, boundary);
+    try {
+      assertSafeAntigravityHome(home);
+      const text = `${new Date(signedInAfter).toISOString()}\n`;
+      try {
+        writeFileAtomic(boundaryFile, text, { mode: 0o600 });
+      } catch (error) {
+        console.warn("[antigravity] could not replace the sign-in cutoff", error);
+        writeFileAtomic(fallback, text, { mode: 0o600 });
+      }
+    } catch (error) {
+      console.warn("[antigravity] could not save the sign-in cutoff", error);
+    }
+  };
+  const logAccount = () => {
+    const cutoff = Math.max(signedInAfter, diskBoundary());
+    const email = readAntigravityAccount({ HOME: home }, cutoff === -Infinity ? undefined : cutoff);
+    return email && confirmed && antigravityIdentity(email) !== confirmed ? undefined : email;
+  };
+  const status = (cli: string, env: NodeJS.ProcessEnv) =>
+    new Promise<string | undefined>(done => {
+      execCli(cli, ["login", "--status"], { env, timeout: 5000 }, (error, stdout, stderr) => {
+        done(error ? undefined : /\bSigned in as:?\s+([^\s()@]+@[^\s()@]+?)(?=\.?(?:\s|$))/i.exec(stdout + "\n" + stderr)?.[1]);
+      });
+    });
+  return {
+    account: logAccount,
+    has: async () => store.hasFile(),
+    status,
+    markSignedIn(at = Date.now()) {
+      persistBoundary(at);
+      statusAccount = undefined;
+    },
+    clearStatus() { statusAccount = undefined; },
+    cachedAccount: () => statusAccount ?? logAccount(),
+    // Current CLI login status wins over an older session's log on the same home.
+    async currentAccount(cli: string, env: NodeJS.ProcessEnv, refresh: boolean) {
+      if (refresh || statusAccount === undefined) {
+        const live = await status(cli, env);
+        if (live) {
+          statusAccount = live;
+          confirmed = antigravityIdentity(live);
+          const logged = store.account();
+          if (logged && logged.trim().toLowerCase() !== live.trim().toLowerCase()) persistBoundary(Date.now());
+          return live;
+        }
+        if (refresh) statusAccount = undefined;
+      }
+      return statusAccount ?? logAccount();
+    },
+    clear: async () => { statusAccount = undefined; return clearFiles(home); },
+  };
+}
+
+export async function antigravityMainSignedIn(home?: string): Promise<boolean | undefined> {
+  if (home) return antigravityFileStore(home).has();
+  return (await antigravityCredentialStore().has()) ?? readAntigravityLogSignIn();
+}
+
+export function removeAntigravityHome(home: string, dataDir: string) {
+  isolatedWorkers.delete(canonical(home));
+  removeWorkspaceDir(home);
+  const helper = helperHome({ HOME: home }, dataDir);
+  assertPlainPath(dirname(helper), "dir");
+  removeWorkspaceDir(helper);
+}
+
 /** Sign-out removes the helper's token files and session marker. */
 export function dropAntigravityHelperToken(env: Record<string, string | undefined>, dataDir = DATA_DIR): void {
-  const copy = antigravityCredentialStore({ HOME: helperHome(env, dataDir) });
-  for (const path of [...copy.paths, copy.marker]) rmSync(path, { force: true });
+  clearFiles(helperHome(env, dataDir));
 }
 
 /** agy home for note helpers, all Wink's own: only agy's sign-in files are copied in. */
@@ -24,6 +212,7 @@ export function antigravityHelperHome(env: Record<string, string | undefined>, d
   // Older helper homes junctioned the real ~/.gemini; a recursive rm under Electron would empty it.
   removeWorkspaceDir(join(dataDir, "agy-helper"));
   const home = helperHome(env, dataDir);
+  assertSafeAntigravityHome(home, { config: true });
   const config = join(home, ".gemini", "config", "mcp_config.json");
   let current: string | undefined;
   try {
@@ -31,6 +220,7 @@ export function antigravityHelperHome(env: Record<string, string | undefined>, d
   } catch {}
   if (current !== MCP_CONFIG) {
     mkdirSync(dirname(config), { recursive: true, mode: 0o700 });
+    assertSafeAntigravityHome(home, { config: true });
     writeFileAtomic(config, MCP_CONFIG, { mode: 0o600 });
   }
   const source = antigravityCredentialStore(env);
@@ -38,11 +228,19 @@ export function antigravityHelperHome(env: Record<string, string | undefined>, d
   source.paths.forEach((path, i) => {
     if (hasAntigravityToken(path)) {
       mkdirSync(dirname(copy.paths[i]), { recursive: true, mode: 0o700 });
-      copyFileSync(path, copy.paths[i]);
-    } else rmSync(copy.paths[i], { force: true });
+      assertSafeAntigravityHome(home, { config: true });
+      writeFileAtomic(copy.paths[i], readFileSync(path), { mode: 0o600 });
+    } else {
+      assertSafeAntigravityHome(home, { config: true });
+      rmSync(copy.paths[i], { force: true });
+    }
   });
   // The empty marker selects the unified sign-in even when the token lives in the keyring.
-  if (existsSync(source.marker)) copyFileSync(source.marker, copy.marker);
-  else rmSync(copy.marker, { force: true });
+  assertSafeAntigravityHome(home, { config: true });
+  if (existsSync(source.marker)) {
+    mkdirSync(dirname(copy.marker), { recursive: true, mode: 0o700 });
+    assertSafeAntigravityHome(home, { config: true });
+    writeFileAtomic(copy.marker, readFileSync(source.marker), { mode: 0o600 });
+  } else rmSync(copy.marker, { force: true });
   return home;
 }

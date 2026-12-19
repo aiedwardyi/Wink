@@ -23,7 +23,7 @@ function section(from: string, to: string) {
   return source.slice(start, end);
 }
 const ownership = section("  const latencySendId = opts?.sendId", "  await startupTiming.waitFor(");
-const earlyFold = section("  const folded = ownsSend()", "  if (folded.length)");
+const earlyFold = section("  const folded = !webhook && ownsSend()", "  if (folded.length)");
 const lateFold = section("          const queued = foldPeerQueuedSends(", "          if (!queued.length)");
 const runFold = new Function("scope", "batch", `with (scope) {
   if (batch === "late") { ${lateFold} return queued; }
@@ -81,7 +81,7 @@ function fixture(routed = false) {
     overhead: 0, system: "", systemUpdate: "", providerTranscript: [], replaysNatively: false, integrations: {},
     approval: "auto", readOnly: false,
     opts: { cardContinuation: true, paneNoteWake: true }, folded: Array<string>(), late: Array<string>(),
-    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, isUnattended: () => false, webhookTurn: () => false, isSendCancelled, notOwnerChats: () => new Set<string>(),
+    currentTurnEpoch: () => 1, epoch: 1, lane: false, turnKey: id, isUnattended: () => false, webhook: false, session: undefined, isSendCancelled, notOwnerChats: () => new Set<string>(),
     pauseTarget: null, turnMessageOrder: undefined, deliveredPauseSeq: 0,
     crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
     runningTurnIdByThread: new Map<string, string>(), interruptedTurnIds: new Set(), disownedTurnIds: new Set(),

@@ -19,15 +19,18 @@ export class BotAccounts {
   private readonly accounts: AccountService;
   private readonly registry: ProviderRegistry;
   private readonly store: Store;
+  private readonly geminiKeyMode?: () => boolean;
   private readonly captured: (threadId: string) => ProviderInstance | null;
 
   constructor(accounts: AccountService, registry: ProviderRegistry, store: Store, hooks: {
+    geminiKeyMode?(): boolean;
     captured(threadId: string): ProviderInstance | null;
   }) {
     this.accounts = accounts;
     this.registry = registry;
     this.store = store;
     this.captured = hooks.captured;
+    this.geminiKeyMode = hooks.geminiKeyMode;
   }
 
   resolve(bot: Pick<BotRecord, "modelSelection">, required: readonly AutomaticCapability[] = []): ModelSelection {
@@ -239,6 +242,8 @@ export class BotAccounts {
   }
 
   routedAccount(of: string) {
+    const base = this.registry.get?.(of);
+    if (base?.driverKind === "antigravityAgent" && !base.account && (this.geminiKeyMode?.() ?? base.adapter?.capabilities?.rateLimits === false)) return undefined;
     const id = this.accounts.defaultFor(of) ?? of;
     const drain = this.accounts.drains[id];
     return drain && drain.phase !== "failed" ? drain.destinationId : id !== of ? id : undefined;

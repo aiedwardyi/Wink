@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
+import { sharedModelSelection, type PendingModelBot } from "./pending-model.ts";
 import { currentModelEffort } from "../shared/model-effort.ts";
 import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
@@ -814,6 +815,25 @@ export function portableSyncModel(kind: string | undefined, model: string): stri
   const decoded = decodeCodexSelection(model);
   return decoded.modelProvider === OFFICIAL_CODEX_PROVIDER && decoded.model === CODEX_ASTRA.id
     ? PREVIOUS_CODEX_ASTRA.id : model;
+}
+
+export function syncedModelFields(bot: PendingModelBot, driverKind: (id: string) => string | undefined) {
+  const selection = sharedModelSelection(bot);
+  const kind = driverKind(selection.instanceId);
+  return {
+    instanceId: selection.instanceId,
+    model: portableSyncModel(kind, selection.model),
+    effort: currentModelEffort(kind, selection.effort) ?? null,
+    modelMode: selection.mode ?? null,
+  };
+}
+
+export function syncedModelPatch(bot: PendingModelBot, apply: SyncEntityValues["changes"],
+  offers: (id: string, model: string) => boolean, driverKind: (id: string) => string | undefined) {
+  if (!["instanceId", "model", "effort", "modelMode"].some(field => field in apply)) return {};
+  const shared = sharedModelSelection(bot);
+  const modelSelection = mergeSyncedModelSelection(shared, apply, offers, driverKind);
+  return modelSelection === shared ? {} : { modelSelection, usageMove: undefined };
 }
 
 /** Only the model fields the import plan allows move; the merged selection must still be one the instance offers. */

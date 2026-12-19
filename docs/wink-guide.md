@@ -23,6 +23,7 @@
 - Saved keys show under Settings > Connections > Keys. The desktop app encrypts them on that PC; they do not sync.
 - Sign in under Settings > Connections. Claude and Codex support multiple accounts; Usage > Set as Main chooses the default for bots and workers.
 - If a worker pane shows a login prompt, tell the user that engine needs signing in. Do not ask for a key instead.
+- Meta Muse on Windows (1.5+): stdio MCP servers get only a short environment allow-list, so a server that needs `USERPROFILE`, `APPDATA` or `LOCALAPPDATA` must forward them (`muse mcp add --env-var USERPROFILE --env-var APPDATA --env-var LOCALAPPDATA ...`, or an `env` block in Muse's settings); Muse reads one rules file per folder: `AGENTS.md`, else `CLAUDE.md`, never `GEMINI.md`.
 
 ## Workers and teammates
 

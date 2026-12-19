@@ -54,7 +54,7 @@ import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { showChatHeaderFind } from "@/lib/friends-chrome";
 import { stateForBot } from "@/lib/mascot";
 import { transcriptIdleAfterOnboarding } from "@/lib/conversation-preview";
-import { composerIsBusy, inSendOrder, queuedSendIds, splitQueuedSends, turnPresenceWaiting, withAcceptedMessages } from "@/lib/send-accept";
+import { chatSendOrder, composerIsBusy, queuedSendIds, splitQueuedSends, turnPresenceWaiting, withAcceptedMessages } from "@/lib/send-accept";
 import { paneLeadsToMedia, picturedReplies } from "@/lib/show-pane";
 import { liveActivityLabel } from "@/lib/live-activity";
 import { warmMedia } from "@/lib/media-index";
@@ -79,7 +79,7 @@ import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { paneWorkers, ShowPaneButton } from "./ShowPaneButton";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
-import { NoteReport, WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
+import { listedFor, NoteReport, WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
 import { KeepGoingMark, keepGoingMarkState, useKeepGoingIgnite } from "./KeepGoingMark";
 import { useBotModel } from "./BotModelLine";
 import { ShownImage } from "./AttachmentPreview";
@@ -144,8 +144,8 @@ import { callRows } from "@/lib/live-call/call-card";
 import { CallWidgetSlot } from "./CallSlots";
 import { parsePaneNote } from "../../shared/pane-note";
 import { noteTitle } from "@/lib/pane-note";
-import { activeWorker, finishedWorker, paneActivities, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
-import { listedRuns, shownWorkers, workerRuns, type WorkerRun } from "@/lib/worker-runs";
+import { activeWorker, paneActivities, watchWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
+import { shownWorkers, workerRuns, type WorkerRun } from "@/lib/worker-runs";
 import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { ContextCompactionDivider, TaskRecoveryCard } from "./TaskRecoveryCard";
 import { useWhatsNewAnchor, WhatsNewSlot } from "./WhatsNew";
@@ -225,6 +225,7 @@ export function ErrorRow({
   setupInstance,
   usageLimit,
   usageWait,
+  otherPc,
   driverKind,
   signIn,
   accountRefused,
@@ -241,6 +242,7 @@ export function ErrorRow({
   setupInstance?: InstanceInfo;
   usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
+  otherPc?: NonNullable<Message["tool"]>["otherPc"];
   driverKind?: string;
   signIn?: boolean;
   /** message is the provider's own line about the account: shown as written. */
@@ -264,7 +266,7 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit || usageWait?.account) return <UsageWaitCard message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit ?? { resetsAt: null }} usageWait={usageWait} driverKind={driverKind ?? setupInstance?.driverKind} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
+  if (usageLimit || usageWait?.account) return <UsageWaitCard message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit ?? { resetsAt: null }} usageWait={usageWait} otherPc={otherPc} driverKind={driverKind ?? setupInstance?.driverKind} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   if (!setupInstance && shown?.card === "line") return (
@@ -456,11 +458,9 @@ export function useLivePanes(botId: string, enabled: boolean, paneKey: string, s
   if (paneKey !== keyed.current && paneKey !== wrote.current) keyed.current = paneKey;
   const readKey = keyed.current;
   const livePanes = live?.botId === botId ? live.ids : lastLive.get(botId) ?? null;
-  const watch = runs.some(run => {
-    if (!run.sessionId || !livePanes?.has(run.sessionId) || finishedWorker(run.state)) return false;
-    const activity = lastActivities.get(botId)?.get(run.sessionId);
-    return activity ? !activity.unavailable : run.state === "starting";
-  });
+  const activities = lastActivities.get(botId);
+  const watch = runs.some(run => run.sessionId && livePanes?.has(run.sessionId) && watchWorker(run, activities?.get(run.sessionId)))
+    || Array.from(activities ?? []).some(([id, activity]) => livePanes?.has(id) && !activity.unavailable && !runs.some(run => run.sessionId === id));
   useEffect(() => {
     const bridge = window.ogb?.terminal;
     if (!bridge || !enabled) return;
@@ -621,6 +621,7 @@ const MessagesList = memo(function MessagesList({
   lastBotTextId,
   canonicalLastMessageId,
   streamingMessage: streamingRow,
+  streamBefore,
   dock,
   canRetryLast,
   engine,
@@ -647,6 +648,7 @@ const MessagesList = memo(function MessagesList({
   lastBotTextId: string | undefined;
   canonicalLastMessageId: string | undefined;
   streamingMessage: Message | null;
+  streamBefore?: Message;
   dock: ReplyDock | null;
   canRetryLast: boolean;
   /** This bot's engine, for rendering setup help on a `setup` error. */
@@ -690,8 +692,10 @@ const MessagesList = memo(function MessagesList({
       const worker = workerAt.get(m.id);
       return worker === undefined ? m.kind === "note" : Boolean(worker);
     };
-    return groupActivityRuns(streamingMessage ? [...messages, streamingMessage] : messages, terminal, shown);
-  }, [messages, streamingMessage, terminal, showToolCalls, showActivities, transcript, workerAt]);
+    const at = streamBefore ? messages.indexOf(streamBefore) : -1;
+    const rows = streamingMessage ? messages.toSpliced(at < 0 ? messages.length : at, 0, streamingMessage) : messages;
+    return groupActivityRuns(rows, terminal, shown);
+  }, [messages, streamingMessage, streamBefore, terminal, showToolCalls, showActivities, transcript, workerAt]);
   const listedRows = useMemo(
     () => chatTranscriptRows(listedItems, { showToolCalls, showActivities, transcript }),
     [listedItems, showToolCalls, showActivities, transcript],
@@ -839,10 +843,10 @@ const MessagesList = memo(function MessagesList({
                 return (
                   <AskUserRecord
                     message={m}
-                    transcript={transcript}
+                    transcript={bot.messages.some((row) => row.id === m.id) ? bot.messages : transcript}
                     askerName={bot.name}
                     pinned={pinned}
-                    onPick={(answer) => dispatch({ type: "answerCard", botId: bot.id, messageId: m.id, answer })}
+                    onPick={(answer) => dispatch({ type: "answerCard", botId: bot.id, messageId: m.id, answer, view: { threadId: bot.threadId, messages: transcript } })}
                   />
                 );
               }
@@ -892,6 +896,7 @@ const MessagesList = memo(function MessagesList({
                     bound={Boolean(accountId)}
                     usageLimit={m.tool.usageLimit}
                     usageWait={m.tool.usageWait}
+                    otherPc={m.tool.otherPc}
                     driverKind={driverKind}
                     signIn={m.tool.signIn}
                     accountRefused={m.tool.accountRefused}
@@ -1108,12 +1113,15 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const accepted = state.acceptedSends[bot.threadId];
   const pending = state.pendingQueued[bot.threadId];
   const canonicalMessages = visibleMessages(bot);
+  // Stream buffers belong to the canonical tail, never an optimistic send.
+  const lastMessage = canonicalMessages.at(-1);
+  const turn = useThreadTurn(bot.threadId, lastMessage?.id);
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
   const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
-  const messages = useMemo(
-    () => inSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer)),
-    [canonicalMessages, accepted, pending, canSteer],
+  const { messages, streamBefore } = useMemo(
+    () => chatSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer), turn.replyTurnId),
+    [canonicalMessages, accepted, pending, canSteer, turn.replyTurnId],
   );
 
   // Windowed transcript: only a tail of the thread mounts (screenshots make
@@ -1124,17 +1132,18 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const transcriptKey = `${bot.id}:${bot.threadId}`;
   // an old jump shows its own window; the live pages below keep taking arrivals
   const jump = useJumpWindow(dispatch, transcriptKey, bot.threadId, bot.messages, bot.activeLeafId, state.olderPatches[bot.threadId], state.snapshots, state.focusMessage);
-  const shown = useMemo(() => (jump.messages ? inSendOrder(jump.messages) : messages), [jump.messages, messages]);
+  const shown = useMemo(() => (jump.messages ? chatSendOrder(jump.messages).messages : messages), [jump.messages, messages]);
   const runs = useMemo(() => heldWorkerRuns(messages, bot.workerPermissions), [messages, bot.workerPermissions]);
   const sessionKey = runs.map((run) => run.sessionId).filter(Boolean).sort().join("\n");
   const panes = state.terminalThreads?.[bot.threadId];
   const labels = state.terminalThreads ? panes?.map(pane => pane.label) : state.terminalPanes[bot.id];
   const observed = useLivePanes(bot.id, !preview && (runs.length > 0 || !!labels?.length), paneLabelsKey(labels), sessionKey, state.terminalThreads ? undefined : dispatch, runs);
   const livePanes = useMemo(() => state.terminalThreads ? new Set(panes?.map(pane => pane.sessionId)) : observed, [state.terminalThreads, panes, observed]);
-  const workers = useMemo(() => shownWorkers(runs, livePanes, lastActivities.get(bot.id)), [runs, livePanes, bot.id]);
-  const paneMap = listedRuns(workers, livePanes).some(({ state }) => activeWorker(state)) ? "live" : "idle";
+  const activities = lastActivities.get(bot.id);
+  const workers = useMemo(() => shownWorkers(runs, livePanes, activities), [runs, livePanes, activities]);
   const paneFace = useMemo(() => ({ bot: { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, avatarUrl: bot.avatarUrl, avatarCrop: bot.avatarCrop } }), [bot.name, bot.color, bot.mascotStyle, bot.avatarUrl, bot.avatarCrop]);
-  const paneSource = { name: bot.name, runs: workers, livePanes, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal, face: paneFace };
+  const paneSource = { name: bot.name, runs: workers, livePanes, activities, paneLabels: lastLabels.get(bot.id), waitForLive: livePanes === null && window.ogb?.terminal != null, onOpenTerminalPane, onOpenTerminal, face: paneFace };
+  const paneMap = listedFor(paneSource).some(({ state }) => activeWorker(state)) ? "live" : "idle";
   const paneWorkerTab = paneWorkers(paneSource);
   // The side pane opens on Media, which waits for the whole chat's list: ask once the page is idle, with no turn live and nothing typed, only when the button would open Media.
   useEffect(() => {
@@ -1365,13 +1374,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     loadOlder();
   }, [leafPaging, joinPaging, joinRetry, promptPaging, loadOlder, cursor, transcriptKey, preview]);
 
-  // Stream buffers belong to the canonical tail, never an optimistic send.
-  const lastMessage = canonicalMessages.at(-1);
   // the refused line is saved with the chat, so the key form still docks on it after a restart
   const keyRefusedRow = geminiKeyMode && lastMessage?.tool?.signIn ? lastMessage.id : undefined;
   useEffect(() => { if (keyRefusedRow) void refreshInstances("passive"); }, [keyRefusedRow, refreshInstances]);
   const whatsNewAnchor = useWhatsNewAnchor();
-  const turn = useThreadTurn(bot.threadId, lastMessage?.id);
   // Stage transitions (Preparing -> Waiting -> Reconnecting) swap presence
   // content while messages, buffers and busy stay put, so the pin watches it.
   const turnSignal = turn.signal;
@@ -1978,6 +1984,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             lastBotTextId={lastBotTextId}
             canonicalLastMessageId={lastMessage?.id}
             streamingMessage={listedStreaming}
+            streamBefore={streamBefore}
             dock={dock}
             canRetryLast={!bot.busy && Boolean(lastUserMessage)}
             engine={engine}

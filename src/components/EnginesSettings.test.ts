@@ -718,7 +718,8 @@ describe("EnginesSettings friends Connections list", () => {
   });
 
   it.each(["en", "ko"] as const)("shows a connected single-account engine's sign-in email under its name (%s)", async (locale) => {
-    applyLocale(locale);
+    const previous = window.ogb;
+    Object.assign(window, { ogb: { getLocalePreference: () => locale } });
     const restores = [
       stage("grok", { snapshot: { state: "available", authenticated: true, account: "grok.user@example.com" }, install: { logout: ["logout"] } }),
       stage("muse", { snapshot: { state: "available", authenticated: true, account: "muse.user@example.com" } }),
@@ -732,13 +733,14 @@ describe("EnginesSettings friends Connections list", () => {
         expect(line.classList.contains("usage-email")).toBe(true);
         expect(row(id).textContent).toContain(email);
       }
-      expect(row("antigravity").querySelector("[data-account-email]")).toBeNull();
+      expect(row("antigravity").querySelector("[data-connection-account] [data-account-email]")?.textContent).toBe(locale === "ko" ? "연결됨" : "Connected");
       expect(row("antigravity").textContent).not.toMatch(/@/);
       const attributes = [...host.querySelectorAll("*")].flatMap((node) => [...node.attributes].filter((attribute) => attribute.name !== "class").map((attribute) => attribute.value));
       expect(attributes.filter((value) => value.includes("@"))).toEqual([]);
     } finally {
       await act(async () => root.unmount());
       restores.forEach((restore) => restore());
+      window.ogb = previous;
       applyLocale("en");
     }
   });
@@ -965,7 +967,7 @@ describe("EnginesSettings friends Connections list", () => {
     for (const name of ["Claude", "Codex", "Grok", "Gemini (Antigravity)", "Meta Muse"]) {
       expect(html).toContain(name);
     }
-    expect(html.match(/>Add Account</g)).toHaveLength(3);
+    expect(html.match(/>Add Account</g)).toHaveLength(4);
     expect(html.match(/>Connected</g)).toHaveLength(5);
     expect(html).not.toContain("Details");
     expect(html).not.toContain("Advanced");

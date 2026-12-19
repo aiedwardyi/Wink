@@ -63,7 +63,7 @@ it("hands the connected apps and computer tools the bot's own token, which canno
   const index = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
   const tools = index.slice(index.indexOf("function connectedAppsIntegration"), index.indexOf("\n}", index.indexOf("function controlIntegration")));
   const handed = [...tools.matchAll(/^\s+(?:commsToken|token): (.+),$/gm)].map((m) => m[1]).filter((value) => /comms/i.test(value!));
-  expect(handed).toEqual(Array(2).fill("commsCallers.token(botId, threadId)"));
+  expect(handed).toEqual(Array(2).fill("token ?? commsCallers.token(botId, threadId)"));
   const connector = readFileSync(new URL("./connector-proxy.ts", import.meta.url), "utf8");
   for (const [path] of connector.matchAll(/\/api\/internal\/[\w/-]+/g)) expect(botRoute(path, "b1"), path).toBe(true);
   for (const path of ["/api/internal/connectors/mcp", "/api/internal/computer-control"]) expect(botRoute(path, "b1"), path).toBe(true);

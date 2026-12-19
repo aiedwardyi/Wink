@@ -6,12 +6,13 @@
 import { useEffect, useState } from "react";
 import { ArrowDownToLine, Loader2, RefreshCw, X } from "lucide-react";
 import { updaterActions, useUpdaterState } from "@/lib/updater";
-import { aiUpdateKey, hideUpdates, runAiUpdates, useAiUpdates, winkUpdateKey } from "@/lib/ai-updates";
+import { aiUpdateKey, closeRound, hideUpdates, runAiUpdates, useAiUpdates, winkUpdateKey } from "@/lib/ai-updates";
 import { cn } from "@/lib/cn";
+import { useHeadsUpGap } from "@/lib/heads-up-gap";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { isTransientUpdateError } from "../../shared/update-error.mjs";
 import { trackUpdate } from "@/lib/usage-stats";
-import { AiUpdateCard, UPDATE_CARD, UpdateListCard } from "./AiUpdates";
+import { AiUpdateCard, UPDATE_CARD, UpdateListCard, UpdatesEndCard } from "./AiUpdates";
 import { ErrorDetails } from "./ErrorDetails";
 
 export { UPDATE_CARD };
@@ -35,25 +36,31 @@ function friendlyError(t: Translate, message?: string): string {
 /** What the update card shows; `due` is false when it has nothing to show. */
 export function useUpdateCard() {
   const s = useUpdaterState();
-  const { updates, hidden } = useAiUpdates();
+  const { updates, hidden, round } = useAiUpdates();
+  const gap = useHeadsUpGap();
   // Later is per status+version, so the popup returns for the next update
   // (and when an available one finishes downloading)
   const quiet = s?.background && (s.status === "available" || s.status === "downloading");
   const wink = s && s.status !== "idle" && s.status !== "checking" && !quiet && !hidden.has(winkUpdateKey(s)) ? s : null;
   const winkRow = wink && (wink.status === "available" || wink.status === "downloaded") ? wink : null;
   const shown = updates.filter((each) => !hidden.has(aiUpdateKey(each)));
-  const waiting = shown.filter((each) => each.phase === "available");
-  const updating = shown.filter((each) => each.phase === "updating");
-  const failed = shown.filter((each) => each.phase === "failed");
-  // With Wink's update waiting, an AI's result shows only when it failed, and only once every AI update has ended.
-  const finished = winkRow ? failed : [...failed, ...shown.filter((each) => each.phase === "done")];
-  const due = wink !== null || waiting.length + updating.length + finished.length > 0;
-  return { s, wink, winkRow, waiting, updating, finished, due };
+  // An offer a check found waits out the quiet hour after a close.
+  const waiting = gap ? [] : shown.filter((each) => each.phase === "available");
+  const inRound = round ? updates.filter((each) => round.kinds.includes(each.kind)) : [];
+  const running = inRound.some((each) => each.phase === "updating");
+  // With Wink's update waiting, a round's result shows only when it failed, and only once the round has ended.
+  const allDone = !winkRow && inRound.length > 0 && inRound.every((each) => each.phase === "done");
+  const roundCard = round && !round.closed && (running || allDone) ? inRound : [];
+  const failed = shown.filter((each) => each.phase === "failed" && !(running && round?.kinds.includes(each.kind)));
+  // Wink's own card waits while AIs update, even once their card is closed, unless it is downloading or restarting.
+  const winkDue = wink !== null && (!running || wink.status === "downloading" || wink.status === "installing");
+  const due = winkDue || roundCard.length + waiting.length + failed.length > 0;
+  return { s, wink, winkRow, waiting, roundCard, running, failed, due };
 }
 
 export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean }) {
   const { t } = useI18n();
-  const { s, wink, winkRow, waiting, updating, finished } = useUpdateCard();
+  const { s, wink, winkRow, waiting, roundCard, running, failed } = useUpdateCard();
   // A click has to go renderer → main → broadcast before the real status
   // arrives. Latch the pressed button as busy on the same frame so it greys
   // out immediately; the incoming status clears the latch.
@@ -64,6 +71,11 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
   if (suppressed) return null;
   // Wink's download or restart owns the card; otherwise AI updates come before Wink's error or lone row.
   if (wink?.status !== "downloading" && wink?.status !== "installing") {
+    // A round's card stays put until the round ends, ahead of offers found meanwhile.
+    if (roundCard.length > 1) return running ? <UpdateListCard updates={roundCard} busy onUpdateAll={() => {}} onLater={closeRound} /> : <UpdatesEndCard updates={roundCard} />;
+    if (roundCard.length) return <AiUpdateCard update={roundCard[0]} />;
+    if (failed.length > 1) return <UpdatesEndCard updates={failed} />;
+    if (failed.length) return <AiUpdateCard update={failed[0]} />;
     if (waiting.length + (winkRow ? 1 : 0) > 1) {
       return (
         <UpdateListCard
@@ -82,9 +94,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
       );
     }
     if (waiting.length) return <AiUpdateCard update={waiting[0]} />;
-    if (updating.length > 1) return <UpdateListCard updates={updating} busy onUpdateAll={() => {}} onLater={() => {}} />;
-    if (updating.length) return <AiUpdateCard update={updating[0]} />;
-    if (finished.length) return <AiUpdateCard update={finished[0]} />;
+    if (running) return null;
   }
   if (!wink || !s) return null;
   const setDismissed = (key: string) => hideUpdates([key]);

@@ -6,6 +6,7 @@ import { afterEach, expect, it } from "vitest";
 
 import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { contextWindowFor } from "./context-compaction.ts";
+import { holdOtherNotes, webhookWork } from "./webhook-work.ts";
 import { finalPaneDelivery, PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
 import { bootPaneWakes, paneNoteWaiting, paneWakeChats } from "./pane-wake.ts";
 import { createRoomLanes, laneKey } from "./room-lane.ts";
@@ -68,6 +69,7 @@ function openChat(id: string, threadId: string) {
   const noop = () => {};
   const identity = (row: unknown) => row;
   const turn = create({
+    webhook: false, holdOtherNotes, webhookWork,
     store, task, threadId, bot: store.bot(id), turnEpochByBot: new Map(),
     startedTurn, isSendCancelled, roomTaskThreads: () => new Set(), laneKey, roomLanes: createRoomLanes(),
     instance: { models: { options: [] } }, instanceId: "codex", model: "test", effort: undefined, contextWindowFor, modelContextWindow: 8192,

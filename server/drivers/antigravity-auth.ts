@@ -354,8 +354,9 @@ function latestLogEvent(env: Record<string, string | undefined>, written = false
 }
 
 /** agy keeps no account file; its own logs name the email on every sign-in, subscription or Cloud project. */
-export function readAntigravityAccount(env: Record<string, string | undefined> = process.env): string | undefined {
-  return latestLogEvent(env)?.account ?? undefined;
+export function readAntigravityAccount(env: Record<string, string | undefined> = process.env, cutoff?: number): string | undefined {
+  const event = latestLogEvent(env, cutoff !== undefined);
+  return event && (cutoff === undefined || event.at >= cutoff) ? event.account ?? undefined : undefined;
 }
 
 export function antigravitySubscription(env: Record<string, string | undefined>) {

@@ -29,6 +29,7 @@ export function replyDestinations(bus: CommsBus, receipt: DelegationReceipt, sta
   const row: NonNullable<MailDestination["row"]> = hasReply
     ? {
         role: "bot", kind: room ? "text" : "activity", text: reply, engine,
+        ...(receipt.webhook && { webhook: true }),
         ...(room ? { from: { botId: receipt.toBotId, name: receipt.toBotName, color: comm.withColor } } : { tool: { name: `Reply from @${receipt.toBotName}` } }),
         comm: { ...comm, peer: "reply", ...(receipt.kind === "delegation" && !room && sender && asksSender(reply, sender.name) ? { wake: true as const } : {}) },
       }

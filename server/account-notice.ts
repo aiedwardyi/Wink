@@ -6,8 +6,8 @@ type Engine = MainChange["engine"];
 type Main = { id: string; generation: number; name: string; seq: number };
 type Run = WorkerRun & { name: string; number: number };
 
-const ENGINES: Engine[] = ["claude", "codex", "grok"];
-const LABELS: Record<Engine, string> = { claude: "Claude", codex: "Codex", grok: "Grok" };
+const ENGINES: Engine[] = ["claude", "codex", "grok", "gemini"];
+const LABELS = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini" } satisfies Record<Engine, string>;
 const MAX_LABELS = 3;
 const REFRESH_MS = 300;
 const byText = (a: string, b: string) => a.localeCompare(b, "en", { numeric: true });

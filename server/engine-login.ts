@@ -6,6 +6,7 @@ import { shouldGuardTestData } from "../companion/src/test-profile.ts";
 import { augmentedPath, findCliCandidates, resolveCliSpawn } from "./env-path.ts";
 import { cliVersion, killCliTree } from "./procs.ts";
 import { accountLaunch, type AccountContext } from "./account-policy.ts";
+import { assertSafeAntigravityHome } from "./drivers/antigravity-home.ts";
 
 export interface LoginCapture {
   url?: string;
@@ -67,7 +68,7 @@ export function replaceBrowserOpener(opener: BrowserOpener | undefined): void {
 const browserOpener: BrowserOpener = (url) => (replacedOpener ?? (shouldGuardTestData() ? () => {} : openSystemBrowser))(url);
 
 const VERSION_PROBE_MS = 10_000;
-const PASTE_PROMPT = /^(?:Paste code here if prompted\s*>|Then paste the authorization code\b.*:)\s*$/;
+const PASTE_PROMPT = /^(?:Paste code here if prompted\s*>|(?:Then paste|Paste) the authorization code\b.*:)\s*$/;
 
 type LoginState = "pending" | "complete" | "failed" | "cancelled";
 export type SignInMode = "browser" | "code";
@@ -210,6 +211,7 @@ export class EngineLogin {
           if (job.state !== "pending") return { ...job.capture };
         }
         const resolved = resolveCliSpawn(cli, args);
+        if (scope === "antigravityAgent" && options.account) assertSafeAntigravityHome(options.account.home);
         const launch = accountLaunch(options.account, scope, resolved.args, { PATH: augmentedPath(), ...env });
         const child = spawn(resolved.command, launch.args, {
           stdio: "pipe", windowsHide: true,

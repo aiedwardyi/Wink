@@ -125,7 +125,7 @@ export function codexSessionArgs(dir, platform, permissions = true) {
 
 export function createWorkerSession(worker, pane, cwd, bridgeUrl) {
   const launch = worker?.session;
-  if (!launch || !["claude", "codex"].includes(launch.engine)) return null;
+  if (!launch || !["claude", "codex", "grok"].includes(launch.engine)) return null;
   if (launch.engine === "claude" && !worker.workerSettings && !claudeSettings(worker.args)) return null;
   const auth = randomBytes(24).toString("hex");
   const run = { pane, launchGeneration: launch.launchGeneration, engine: launch.engine, nativeId: launch.nativeId,

@@ -14,6 +14,8 @@ import { applyCredentialAllowlist } from "../config.ts";
 import { findCliCandidates, refreshPathCache, splitCliString } from "../env-path.ts";
 import { clearVersionCache, cliRevision } from "../procs.ts";
 import { accountLaunch, type AccountContext } from "../account-policy.ts";
+import { assertSafeAntigravityHome } from "../drivers/antigravity-home.ts";
+import { GEMINI_KEY_ENV } from "../gemini-key-mode.ts";
 import { MISSING_HOME, missingAccountHome } from "../accounts.ts";
 import { EngineLogin, type LoginCapture, type SignInMode } from "../engine-login.ts";
 import { withWslProbeSnapshot } from "../wsl-gate.ts";
@@ -127,6 +129,7 @@ export class ProviderRegistry {
   private accountIdentity?: (id: string, snapshot: ProviderSnapshot) => Promise<void>;
   private userSignedOut?: (id: string) => boolean;
   private environmentByInstance = new Map<InstanceId, Record<string, string>>();
+  private loadedConfigs = new Map<InstanceId, InstanceConfigMap[string]>();
   private byId = new Map<InstanceId, RegistryEntry>();
   /** decoded per-instance `cli` overrides, for describe() — drivers spawn
    * from their own config; this map only reports what was configured */
@@ -166,6 +169,9 @@ export class ProviderRegistry {
       try { saved = JSON.parse(readFileSync(join(this.cacheDir, "provider-probes.json"), "utf8")); } catch {}
     }
     const loaded = await Promise.all(Object.entries(configs).map(async ([instanceId, entry]) => {
+      const savedEntry: InstanceConfigMap[string] = { ...entry };
+      if (entry.environment) savedEntry.environment = { ...entry.environment };
+      this.loadedConfigs.set(instanceId, savedEntry);
       this.environmentByInstance.set(instanceId, entry.environment ?? {});
       if (entry.account) this.accounts.set(instanceId, entry.account);
       else this.accounts.delete(instanceId);
@@ -275,6 +281,26 @@ export class ProviderRegistry {
 
   get(instanceId: InstanceId): ProviderInstance | null {
     return this.byId.get(instanceId)?.live ?? null;
+  }
+
+  /** Reload a key-mode default Gemini instance onto Google login when an added row takes Main without a server hook. */
+  async leaveGeminiKeyMode(instanceId: InstanceId): Promise<boolean> {
+    const live = this.get(instanceId);
+    if (!live || live.driverKind !== "antigravityAgent" || live.account || live.adapter.capabilities.rateLimits !== false) return false;
+    const saved = this.loadedConfigs.get(instanceId);
+    if (!saved) return false;
+    const environment = { ...saved.environment };
+    delete environment[GEMINI_KEY_ENV];
+    const parsed = z.looseObject({ auth: z.string().optional() }).safeParse(saved.config);
+    let config = saved.config;
+    if (parsed.success) {
+      const next = { ...parsed.data };
+      delete next.auth;
+      config = next;
+    }
+    await this.load({ [instanceId]: { ...saved, config, environment } });
+    await live.dispose().catch(() => {});
+    return true;
   }
 
   private trackWork(instance: ProviderInstance) {
@@ -459,6 +485,7 @@ export class ProviderRegistry {
     const entry = this.byId.get(instanceId);
     const kind = entry?.live?.driverKind ?? entry?.shadow?.driverKind;
     const login = kind ? this.driversByKind.get(kind)?.install?.login : undefined;
+    if (kind === "antigravityAgent" && (process.platform === "win32" || this.accounts.has(instanceId))) return "code";
     return device || Boolean(login?.deviceArgs && login.deviceArgs.join("\0") === login.args.join("\0")) ? "code" : "browser";
   }
 
@@ -467,14 +494,18 @@ export class ProviderRegistry {
     if (!config || this.signingOut.has(instanceId)) return null;
     this.holdIdentity(instanceId, "sign-in");
     const login = config.install?.login;
-    const args = device ? login?.deviceArgs : login?.args;
+    const google = config.engine === "antigravityAgent" ? config.account : undefined;
+    if (google) assertSafeAntigravityHome(google.home);
+    const mode = this.signInMode(instanceId, device);
+    const useDevice = device || (!google && config.engine === "antigravityAgent" && mode === "code");
+    const args = google ? ["login", "--no-browser"] : useDevice ? login?.deviceArgs : login?.args;
     if (!args) return null;
-    const env = device ? { ...config.env, ...login?.deviceEnv } : config.env;
-    const paste = device || config.engine === "claudeAgent";
+    const env = useDevice ? { ...config.env, ...login?.deviceEnv } : config.env;
+    const paste = useDevice || Boolean(google) || config.engine === "claudeAgent";
     const signInEnded = await this.get(instanceId)?.signingIn?.();
     let capture: LoginCapture;
     try {
-      const mode = this.signInMode(instanceId, device);
+      if (google) assertSafeAntigravityHome(google.home);
       // A code-only CLI started on this PC opens nothing, so Wink opens its link there as the other engines' CLIs do.
       capture = await this.logins.start(instanceId, config.cli, args, env, login?.authHosts, { scope: config.engine, account: config.account, logExit: true, paste, owner, mode, ...(verify ? { verify } : {}), openLink: !device && mode === "code" });
     } catch (error) {
@@ -541,6 +572,7 @@ export class ProviderRegistry {
       const checked = this.get(instanceId);
       // One logout helper per engine at a time, as the account queue kept them before sign-outs waited on their checks.
       const logOut = () => {
+        if (config.account && config.engine === "antigravityAgent") return checked?.signOutWithoutCli?.(undefined) ?? Promise.resolve(false);
         const run = (this.logouts.get(config.engine) ?? Promise.resolve()).then(async () => {
           await this.logins.start(instanceId, config.cli, logout, config.env, [], { scope: config.engine, account: config.account, mode: "sign-out" });
           await this.logins.wait(instanceId);
@@ -672,6 +704,7 @@ export class ProviderRegistry {
     this.byId.delete(instanceId);
     this.cliByInstance.delete(instanceId);
     this.environmentByInstance.delete(instanceId);
+    this.loadedConfigs.delete(instanceId);
     this.accounts.delete(instanceId);
     this.blockedAccounts.delete(instanceId);
     this.checkingAccounts.delete(instanceId);

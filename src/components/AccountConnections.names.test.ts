@@ -292,7 +292,7 @@ it("clears a nickname with an empty name", async () => {
   expect(row()?.querySelector("[data-edit-name]")?.textContent, "back to the email's name at once").toBe(`${canary.local} 1`);
 });
 
-it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"]])("renames a %s account through its own route", async (id, driverKind, displayName) => {
+it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"], ["gemini", "antigravityAgent", "Gemini"]])("renames a %s account through its own route", async (id, driverKind, displayName) => {
   accounts = [{ ...accounts[0]!, instanceId: id, accountOf: id, driverKind, displayName }];
   reply = async () => Response.json({ id, number: 1, nickname: "Studio", name: "Studio" });
   await mount();
