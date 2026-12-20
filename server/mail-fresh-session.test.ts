@@ -45,6 +45,7 @@ const javascript = ts.transpileModule(`async function run(scope) { with (scope) 
   ${section("    const checkPreparation =", "\n    try {")}
   const started = await (async () => { ${dispatch} })();
   ${delivery}
+  paneDeliveries.complete(threadId, started.turnId, true);
   return { started, recycled, resume };
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText;
 const runDispatch = new Function(`${javascript}\nreturn run;`)();
@@ -122,7 +123,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", tagged: [],
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
-      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(),
+      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, webhook: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(),
       joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(),
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);

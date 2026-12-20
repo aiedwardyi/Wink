@@ -84,7 +84,7 @@ function phoneMedia(matches = true) {
 }
 
 describe("TermStatusLine", () => {
-  it.each(["terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal"])("fits the phone cut for %s in both locales", async (skin) => {
+  it.each(["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal"])("fits the phone cut for %s in both locales", async (skin) => {
     phoneMedia();
     document.documentElement.dataset.skin = skin;
     for (const locale of ["en", "ko"] as const) {
@@ -263,13 +263,26 @@ describe("TermStatusLine", () => {
     expect(status.textContent).not.toContain("Last seen");
   });
 
+  it("omits the bot's own workspace and separator on desktop", async () => {
+    const workspaceDir = "C:\\Users\\test\\.orbit\\workspaces\\a";
+    const current = { ...bot, workspaceDir, cwd: workspaceDir };
+    const host = await render(current);
+    expect(shown(host.querySelector("[data-term-status] > div")!)).toBe("◆ Old model · low");
+  });
+
+  it("keeps a picked folder on desktop", async () => {
+    const current = { ...bot, workspaceDir: "C:\\Users\\test\\.orbit\\workspaces\\a", cwd: "C:\\Projects\\a" };
+    const host = await render(current);
+    expect(shown(host.querySelector("[data-term-status] > div")!)).toBe("◆ Old model │ C:\\Projects\\a · low");
+  });
+
   it.each(["/pinned", null])("uses the task's %s folder instead of the bot default", async (cwd) => {
     const host = await render(bot, engine, cwd);
     expect(host.textContent).not.toContain("/default");
     if (cwd) expect(host.textContent).toContain(cwd);
   });
 
-  it.each(["terminal", "terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal"])("omits summary and turn status in %s for both locales", async (skin) => {
+  it.each(["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal"])("omits summary and turn status in %s for both locales", async (skin) => {
     document.documentElement.dataset.skin = skin;
     for (const locale of ["en", "ko"] as const) {
       for (const messages of [[], [summary("saved", now - 2 * 3600_000)]]) {

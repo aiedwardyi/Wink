@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { StatsStore } from "../relay/src/stats.ts";
 import { EFFORT_LEVELS } from "../server/contracts.ts";
 import { BUILT_IN_DRIVERS } from "../server/drivers/builtIn.ts";
 import { PICKER_MODEL_IDS } from "../src/lib/cross-model-picker.ts";
@@ -48,6 +53,9 @@ const SAMPLES: Record<(typeof EVENT_NAMES)[number], Record<string, unknown>> = {
   error: { e: "error", h, c: "desktop", site: "usageRefresh", code: "UNKNOWN_ERROR", stack: "ab0123456789", status: 503, n: 3 },
   stall: { e: "stall", h, c: "phone", where: "stream", ms: 5000, engine: "grokAgent", surface: "room" },
   update: { e: "update", h, phase: "installed", from: "1.0.255", to: "1.0.256", ms: 61_000 },
+  action: { e: "action", h, c: "phone", t: 9, seq: 2, name: "retry", attempt: 2, outcome: "error" },
+  session: { e: "session", h, c: "desktop", t: 0, seq: 1, source: "update-restart" },
+  exit: { e: "exit", h, c: "browser", t: 51, seq: 3, what: "onboard-exit", reason: "clean", step: "signin" },
 };
 
 const envelope = {
@@ -55,6 +63,45 @@ const envelope = {
   os: "win32", osBuild: "10.0.26100", arch: "x64", lang: "en", osLang: "ko", dropped: 0,
 };
 const batch = (events: unknown[] = Object.values(SAMPLES), patch: Record<string, unknown> = {}) => ({ ...envelope, ...patch, events });
+
+describe("relay journey compatibility", () => {
+  const legacy = Object.values(SAMPLES).slice(0, 18);
+  const added = [SAMPLES.session, SAMPLES.action, SAMPLES.exit];
+  const mixed = [added[0], ...legacy, ...added.slice(1)];
+
+  async function stored(events: unknown[], rejected: number) {
+    const dir = await mkdtemp(join(tmpdir(), "stats-journey-"));
+    try {
+      const store = await StatsStore.open(dir, { keepDays: 90, maxDayBytes: 1_000_000, readKeySha256: "0".repeat(64) }, () => h * 3_600_000);
+      expect(await store.submit(batch(events))).toEqual({ status: 200, body: { ok: true, rejected } });
+      return JSON.parse(await readFile(join(dir, "stats", "2026-11-12.ndjson"), "utf8")).events;
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("keeps all journey rows and drops a row with a stray field", async () => {
+    expect(await stored([...mixed, { ...SAMPLES.action, text: "private" }], 1)).toEqual(mixed);
+  });
+  it("keeps a whole old app batch", async () => {
+    expect(await stored(legacy, 0)).toEqual(legacy);
+  });
+  it("the old relay drops only the three new rows in a mixed batch", async () => {
+    // The original eighteen strict schemas in preview8 order, with no clock fields allowed.
+    const original = statsEventSchema.options.slice(0, 18);
+    for (const schema of original) {
+      expect(schema.keyof().options).not.toContain("seq");
+      expect(schema.keyof().options).not.toContain("t");
+    }
+    const old = z.discriminatedUnion("e", original);
+    const parse = vi.spyOn(statsEventSchema, "safeParse").mockImplementation((value) => old.safeParse(value));
+    try {
+      expect(await stored(mixed, 3)).toEqual(legacy);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+});
 
 const PRIVATE = [
   "please summarize my divorce papers", "C:\\Users\\minsu\\secret.txt", "/home/minsu/.ssh/id_rsa", "minsu@example.com",
@@ -81,9 +128,18 @@ function patched(value: unknown, path: Path, next: unknown): unknown {
 }
 
 describe("events", () => {
-  it("has 18 events and a sample for each", () => {
-    expect(EVENT_NAMES).toHaveLength(18);
+  it("has 21 events and a sample for each", () => {
+    expect(EVENT_NAMES).toHaveLength(21);
     expect(Object.keys(SAMPLES)).toEqual([...EVENT_NAMES]);
+  });
+
+  it("bounds journey counts and only allows a step on setup exits", () => {
+    for (const patch of [{ attempt: 0 }, { attempt: 10 }, { seq: 0 }, { t: -1 }, { t: 604801 }, { t: 0.5 }]) {
+      expect(statsEventSchema.safeParse({ ...SAMPLES.action, ...patch }).success).toBe(false);
+    }
+    expect(statsEventSchema.safeParse({ ...SAMPLES.session, seq: 2 }).success).toBe(false);
+    expect(statsEventSchema.safeParse({ ...SAMPLES.exit, step: undefined }).success).toBe(false);
+    expect(statsEventSchema.safeParse({ ...SAMPLES.exit, what: "app-close" }).success).toBe(false);
   });
 
   it.each(["skin", "pickerLook"])("accepts Astra Dark for %s in state and setting events", (key) => {

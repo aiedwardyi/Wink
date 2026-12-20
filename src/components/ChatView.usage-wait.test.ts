@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { I18nProvider, translate, type LocaleId } from "@/lib/i18n";
 import { localizeServerLine } from "@/lib/activity-runs";
+import { arrivalChatForFrame } from "@/lib/arrival-glow";
 import { StoreProvider, useStoreDispatch, type Bot, type InstanceInfo, type Message } from "@/state/store";
 import { chatUsageLimit } from "../../server/drivers/rate-limits";
 import type { UsageWaitView } from "../../server/limit-wait-store";
@@ -28,7 +29,7 @@ async function mount(
     model?: boolean; message?: string; reset?: number | null; usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
   } = {},
   limited = true,
-  extra?: { driverKind?: string; setupInstance?: InstanceInfo },
+  extra?: { driverKind?: string; setupInstance?: InstanceInfo; otherPc?: { name?: string } },
 ) {
   localStorage.setItem("omb-locale", locale);
   const host = document.createElement("div"); document.body.append(host);
@@ -40,6 +41,56 @@ async function mount(
 }
 
 const actions = (host: HTMLElement) => host.querySelectorAll<HTMLButtonElement>("button:not([data-all-usage])");
+
+const linked = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 10th, 2026 7:12 PM.";
+
+it.each(["manual", "finished"] as const)("an English %s card drops wrapped and bare links before clipping the reset", async state => {
+  const message = linked.replace("/settings/usage", "/settings/usage?next=" + "a".repeat(280)) + " See www.example.com.";
+  const view = await mount("en", { ...base, state }, undefined, { message });
+  try {
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent)
+      .toBe("You’ve hit your usage limit. Upgrade to Pro, visit to purchase more credits or try again at Dec 10th, 2026 7:12 PM. See.");
+    expect(view.host.textContent).not.toMatch(/https?:\/\/|www\./);
+  } finally { await view.close(); }
+});
+
+it.each([undefined, "manual", "finished", "dispatching", "waiting"] as const)("a Korean card keeps the dated reset separate from the weekly check (%s)", async state => {
+  vi.setSystemTime(new Date(2026, 11, 7, 9));
+  const weekly = Date.now() + 4 * 86400_000;
+  const view = await mount("ko", state && { ...base, state, weekly: true, resumesAt: weekly }, undefined,
+    { message: linked, reset: weekly }, true, { driverKind: "codex" });
+  const time = new Intl.DateTimeFormat("ko", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(2026, 11, 10, 19, 12));
+  try {
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toContain(`${time} 초기화`);
+    if (!state) expect(view.host.textContent).toContain(translate("ko", "limitNotice.planBack", { engine: "Codex", time }));
+    if (state === "waiting") {
+      const check = new Intl.DateTimeFormat("ko", { hour: "numeric", minute: "2-digit", weekday: "short" }).format(weekly);
+      expect(view.host.textContent).toContain(translate("ko", "chat.usageWaitWeekly", { time: check }));
+    }
+  } finally { await view.close(); }
+});
+
+it.each([null, -1, 1, 72])("a finished Korean card keeps the dated reset after Cancel with a saved offset of %s hours", async hours => {
+  vi.setSystemTime(new Date(2026, 11, 7, 9));
+  const reset = hours == null ? null : Date.now() + hours * 3600_000;
+  const view = await mount("ko", { ...base, state: "finished", resumesAt: Date.now() + 30_000 }, undefined, { message: linked, reset });
+  try {
+    const time = new Intl.DateTimeFormat("ko", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(2026, 11, 10, 19, 12));
+    expect(view.host.querySelector("[data-engine-details-body]")?.textContent).toBe(`${translate("ko", "chat.usageLimit")} · ${time} 초기화`);
+    expect(view.host.textContent).not.toContain("9:00");
+  } finally { await view.close(); }
+});
+
+it("keeps the model and its own reset in Korean limit details", async () => {
+  vi.setSystemTime(new Date(2026, 11, 7, 9));
+  const message = "You've reached your Fable limit. Manage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.";
+  const view = await mount("ko", base, undefined, { message, reset: new Date(2026, 11, 10, 19, 12).getTime(), model: true });
+  try {
+    expect(view.host.textContent).toContain("Fable");
+    expect(view.host.textContent).toContain("7:12");
+    expect(view.host.textContent).not.toContain("https:");
+  } finally { await view.close(); }
+});
 
 it.each(["ko", "en"] as const)("shows the saved weekly reset in local time on both finished and untracked rows (%s)", async (locale) => {
   vi.setSystemTime(new Date("2026-12-13T08:00:00Z"));
@@ -315,6 +366,9 @@ it("resolves driverKind in ChatView and GroupView with instanceId and setupInsta
       createElement("div", { "data-case": "group-resolved" }, createElement(RoomToolChip, { message: makeMsg("m-g1", "Claude 2", "acct-claude-2") })),
       createElement("div", { "data-case": "group-fallback" }, createElement(RoomToolChip, { message: makeMsg("m-g2", "Codex 1", "codex") })),
       createElement("div", { "data-case": "group-none" }, createElement(RoomToolChip, { message: makeMsg("m-g3", "Other") })),
+      createElement("div", { "data-case": "group-limit" }, createElement(RoomToolChip, { message: {
+        ...makeMsg("m-g4", "Other", "codex"), tool: { name: "error: Plan spent", engineId: "acct-claude-2", usageLimit: { resetsAt: null } },
+      } })),
       createElement("div", { "data-case": "setup-fallback" }, createElement(ErrorRow, {
         botId: "bot-1", message: "Plan spent", setupInstance: missingCliCodex, usageWait: { ...base, state: "finished", account: "Codex 2" },
       })),
@@ -323,6 +377,7 @@ it("resolves driverKind in ChatView and GroupView with instanceId and setupInsta
     expect(host.querySelector('[data-case="group-resolved"] [data-usage-wait] [data-handoff-provider]')?.getAttribute("data-handoff-provider")).toBe("claudeAgent");
     expect(host.querySelector('[data-case="group-fallback"] [data-usage-wait] [data-handoff-provider]')?.getAttribute("data-handoff-provider")).toBe("codex");
     expect(host.querySelector('[data-case="group-none"] [data-usage-wait] [data-handoff-provider]')).toBeNull();
+    expect(host.querySelector('[data-case="group-limit"] [data-usage-wait]')?.textContent).toContain("Claude's plan");
     expect(host.querySelector('[data-case="setup-fallback"] [data-usage-wait] [data-handoff-provider]')?.getAttribute("data-handoff-provider")).toBe("codex");
   } finally {
     await act(async () => root.unmount());
@@ -350,4 +405,61 @@ it.each(["en", "ko"] as const)("renders a Gemini free-tier daily quota limit wit
     await act(async () => root.unmount());
     host.remove();
   }
+});
+
+const otherPcRows: Array<[string, UsageWaitView | undefined]> = [
+  ["account move", { ...base, state: "finished", resumesAt: null, account: "Claude 2" }],
+  ["nickname", { ...base, state: "finished", resumesAt: null, account: "작업실" }],
+  ["sign-in email", { ...base, state: "finished", resumesAt: null, account: "person@example.com" }],
+  ["plan used up", undefined],
+  ["waiting", base],
+  ["used up until Continue", { ...base, state: "manual" }],
+];
+
+it.each(["en", "ko"] as const)("names the other PC in front of today's words on every usage row (%s)", async (locale) => {
+  vi.setSystemTime(new Date("2026-10-30T01:00:00Z"));
+  const [named, unnamed] = locale === "en" ? ["On Desk PC: ", "On your other PC: "] : ["Desk PC에서: ", "다른 PC에서: "];
+  for (const [, view] of otherPcRows) {
+    const here = await mount(locale, view, undefined, {}, true, { driverKind: "claudeAgent" });
+    const today = here.host.textContent;
+    if (view?.account) expect(here.host.querySelector("strong")?.textContent).toBe(view.account);
+    const buttons = actions(here.host).length;
+    await here.close();
+    for (const [prefix, otherPc] of [[named, { name: "Desk PC" }], [unnamed, {}]] as const) {
+      const there = await mount(locale, view, undefined, {}, true, { driverKind: "claudeAgent", otherPc });
+      try {
+        expect(there.host.textContent).toBe(prefix + today);
+        expect(actions(there.host)).toHaveLength(buttons);
+      } finally { await there.close(); }
+    }
+  }
+});
+
+it("names the other PC in a 1:1 chat and in a group", async () => {
+  vi.stubGlobal("EventSource", class { close() {} });
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+  const row = (id: string): Message => ({ id, at: resumesAt, role: "bot", kind: "activity",
+    tool: { name: "error: Plan spent", ok: false, usageLimit: { resetsAt: null }, usageWait: { ...base, state: "finished", account: "Claude 2" }, otherPc: { name: "Desk PC" } } });
+  const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Wink", title: "", description: "", color: "blue", notifications: false, unread: false, busy: false, cwd: "/repo",
+    modelSelection: { instanceId: "claude", model: "opus" }, messages: [row("m-chat")] };
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(createElement(I18nProvider, null, createElement(StoreProvider, null,
+      createElement("div", { "data-case": "chat" }, createElement(ChatView, { bot })),
+      createElement("div", { "data-case": "group" }, createElement(RoomToolChip, { message: row("m-group") }))))));
+    for (const chat of ["chat", "group"]) {
+      expect(host.querySelector(`[data-case="${chat}"] [data-usage-wait]`)?.textContent).toBe("On Desk PC: Continuing with the Claude 2 account.");
+    }
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+it("keeps another PC's usage row quiet in the chat list, live or synced", () => {
+  const row: Message = { id: "m", at: 1, role: "bot", kind: "activity", tool: { name: "error: Plan spent", ok: false, usageLimit: { resetsAt: null, ownerDeviceId: "pc-a" }, usageWait: { ...base, state: "finished", account: "Claude 2" }, otherPc: { name: "Desk PC" } } };
+  const chats = { hydrated: true, selectedId: "other", bots: [{ id: "bot", threadId: "thread" }], groups: [] };
+  expect(arrivalChatForFrame({ threadId: "thread", message: row }, chats)).toBeNull();
+  expect(arrivalChatForFrame({ threadId: "thread", imported: true, message: row }, chats)).toBeNull();
 });

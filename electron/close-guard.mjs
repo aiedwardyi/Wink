@@ -10,7 +10,7 @@ export function closePrompt({ workers, botBusy }) {
 const SESSION_END_WAIT_MS = 30_000;
 
 /** Ask before the main window closes while work is running. macOS keeps the app alive on close, so it never asks. */
-export function createCloseGuard({ platform, workerCount, botBusy, confirm, reveal }) {
+export function createCloseGuard({ platform, workerCount, closingScript, botBusy, confirm, reveal }) {
   let leaving = false;
   let briefly = null;
   let asking = false;
@@ -36,7 +36,7 @@ export function createCloseGuard({ platform, workerCount, botBusy, confirm, reve
         confirmed = false;
         return "close";
       }
-      const prompt = closePrompt({ workers: workerCount(), botBusy: botBusy() });
+      const prompt = closingScript?.() ? { key: "close.both" } : closePrompt({ workers: workerCount(), botBusy: botBusy() });
       if (!prompt) return "close";
       event.preventDefault();
       if (asking) return "ignored";

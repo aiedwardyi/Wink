@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { applyLocale } from "@/lib/i18n";
 import { applySkin } from "@/lib/skins";
+import * as stats from "@/lib/usage-stats";
 import { StoreProvider, useStore, type Bot, type InstanceInfo } from "@/state/store";
 
 import { ChatView } from "./ChatView";
@@ -199,8 +200,11 @@ describe("ChatView Gemini key card", () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "fake-new-key");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    const press = vi.spyOn(stats, "trackButton");
     await act(async () => [...view.host.querySelectorAll<HTMLButtonElement>("[data-gemini-key] button")].find((button) => /Save/.test(button.textContent!))!.click());
     expect(fetch.mock.calls.some(([url, init]) => String(url).endsWith("/api/bots/a/messages/q/edit") && init?.body === JSON.stringify({ text: "Hi" }))).toBe(true);
+    // The key card's Save automatically reruns the question. Nobody clicked Retry.
+    expect(press.mock.calls.map(([name]) => name)).not.toContain("retry");
   });
 
   it("docks the key card once the chat's own card is closed", async () => {

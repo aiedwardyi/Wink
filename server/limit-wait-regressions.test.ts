@@ -285,6 +285,28 @@ it("keeps a waiting Sonnet turn on a full shared week when Opus is full too", as
   expect(h.waits.store.all()[0]).toMatchObject({ state: "waiting", resetsAt: week, attempts: 0 });
 });
 
+it.each([false, true])("checks a new Claude save ahead of receipt against a live weekly limit (spent: %s)", async spent => {
+  const h = harness();
+  const limits = new Map<string, RateLimitsReport>();
+  const claude = async () => {
+    const windows = h.report().windows;
+    const utilization = Object.fromEntries(windows.map(w => [w.id, { utilization: w.usedPercent, resets_at: null }]));
+    writeFileSync(join(h.dir, ".claude.json"), JSON.stringify({ cachedUsageUtilization: { fetchedAtMs: h.state.now + 25, utilization } }));
+    h.state.now += 10;
+    if (spent) wired.live({ type: "account.rate-limits.updated", providerInstanceId: "claude", provider: "claudeAgent",
+      createdAt: new Date(h.state.now).toISOString(), windows: [{ id: "seven_day", usedPercent: 100, resetsAt: null }] });
+    h.state.now += 10;
+    return windows;
+  };
+  const wired = wiring("claudeAgent", limits, createUsageRefresh({ now: () => h.state.now, claude }), h.dir);
+  h.usage.mockImplementation(wired.usage);
+  h.state.now = h.arm().nextCheckAt;
+  await h.waits.tick();
+  expect(h.dispatch).toHaveBeenCalledTimes(spent ? 0 : 1);
+  expect(limits.get("claude")?.windows.find(w => w.id === "seven_day")?.usedPercent).toBe(spent ? 100 : 20);
+  expect(limits.get("claude")?.singleWindow).toBeUndefined();
+});
+
 it("keeps waiting when the wait's own Claude read is the CLI's save from before a live limit hit", async () => {
   const h = harness(); const reset = h.state.now + 60 * MINUTE; const week = reset + 24 * 60 * MINUTE;
   const state = { weekly: 99, saved: undefined as { at: number; weekly: number } | undefined };

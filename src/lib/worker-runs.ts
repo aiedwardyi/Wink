@@ -1,13 +1,17 @@
 import type { Message } from "../../server/store.ts";
 import { parsePaneNote, type PaneNote } from "../../shared/pane-note.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
-import { activeWorker, finishedWorker, paneActivities, workerState, type WorkerActivity, type WorkerShownState, type WorkerState } from "./worker-state.ts";
+import { activeWorker, finishedWorker, paneActivities, type WorkerActivity, type WorkerShownState, type WorkerState } from "./worker-state.ts";
 
 export type { WorkerShownState, WorkerState } from "./worker-state.ts";
 
-type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from" | "workerPermission" | "workerSessionId" | "verify" | "roomEcho" | "parentId" | "queuedReport" | "workerPermissionSettled"> & {
+type WorkerMessage = Pick<Message, "id" | "at" | "role" | "kind" | "text" | "from" | "roomWorker" | "workerScript" | "helperId" | "workerPermission" | "workerSessionId" | "verify" | "roomEcho" | "parentId" | "queuedReport" | "workerPermissionSettled"> & {
   workerSessionMatch?: "inferred" | "ambiguous";
+  remoteWorker?: boolean;
+  workerActivity?: Message["workerActivity"];
 };
+
+const memberId = (message: WorkerMessage) => message.roomWorker?.botId ?? message.from?.botId;
 
 type Submission = { submittedAt: number; afterMessageId?: string };
 
@@ -22,6 +26,11 @@ export type WorkerRun = {
   provider: string | null;
   state: WorkerState;
   activitySince?: number;
+  remote?: boolean;
+  script?: boolean;
+  pc?: string;
+  helperId?: string;
+  activity?: Message["workerActivity"];
   permission?: boolean;
   ambiguous?: boolean;
   at: number;
@@ -67,7 +76,7 @@ export function parseWorkerLabel(label: string | null | undefined) {
   return { nick: nick || null, model: model || null, effort: normalizeEffort(effort, workerProvider(model || null)) };
 }
 
-const URGENCY = { waiting: 0, blocked: 1, failed: 1, helpers: 2, starting: 2, working: 2, done: 3, unknown: 4, ended: 5 } satisfies Record<WorkerShownState, number>;
+const URGENCY = { waiting: 0, blocked: 1, failed: 1, helpers: 2, working: 2, done: 3, ended: 4 } satisfies Record<WorkerShownState, number>;
 
 export function byUrgency<T extends { run: WorkerRun; state: WorkerShownState }>(a: T, b: T): number {
   return URGENCY[a.state] - URGENCY[b.state] || Number(a.run.provider === "script") - Number(b.run.provider === "script") || a.run.at - b.run.at;
@@ -121,8 +130,23 @@ function paneRuns<T extends ShownLike>(runs: readonly T[], livePanes: ReadonlySe
   return panes;
 }
 
-/** Only a matched run can speak for an open pane. */
-export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<string> | null, labels?: ReadonlyMap<string, string>, ended?: ReadonlySet<string>): ShownLike[] {
+export type PaneLabel = { label?: string | null; script?: boolean; botId?: string };
+
+export function scriptPane(info: PaneLabel | undefined, run?: WorkerRun) {
+  return info?.script ?? run?.script ?? (run?.provider === "script" || workerProvider(parseWorkerLabel(info?.label).model) === "script");
+}
+
+export function rosterLabels(panes: readonly RosterPane[] | undefined) {
+  const labels = new Map<string, PaneLabel>();
+  for (const pane of panes ?? []) {
+    const { label, script, botId } = pane;
+    if (label || script !== undefined || botId) labels.set(pane.sessionId, { label, script, botId });
+  }
+  return labels;
+}
+
+/** A pane without a loaded launch still has its host's activity. */
+export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<string> | null, labels?: ReadonlyMap<string, PaneLabel>, ended?: ReadonlySet<string>, activities?: ReadonlyMap<string, WorkerActivity>): ShownLike[] {
   if (!livePanes) {
     // A differently named result may own the pane even before the roster loads.
     const finished = new Map<string, WorkerRun["latest"]>();
@@ -134,13 +158,14 @@ export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<st
     }
     return runs.filter(({ run, state }) => {
       const result = finished.get(key(run));
-      return activeWorker(state) && (run.permission || !result || newestEvent(result, run.latest) === run.latest);
+      return !scriptPane(undefined, run) && activeWorker(state) && (run.permission || !result || newestEvent(result, run.latest) === run.latest);
     }).sort(byUrgency);
   }
   const listed: ShownLike[] = [];
   const panes = paneRuns(runs, livePanes, listed);
   for (const [sessionId, shown] of panes) {
-    const run = shown.run.sessionId ? shown.run : { ...shown.run, sessionId };
+    const owner = labels?.get(sessionId)?.botId;
+    const run = shown.run.sessionId && (!owner || shown.run.botId) ? shown.run : { ...shown.run, sessionId, botId: shown.run.botId ?? owner ?? null };
     const state = ended?.has(sessionId) && !finishedWorker(shown.state) ? "ended" : shown.state;
     listed.push(run === shown.run && state === shown.state ? shown : { run, state });
   }
@@ -148,21 +173,24 @@ export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<st
   for (const sessionId of livePanes) {
     if (claimed.has(sessionId)) continue;
     const pane8 = sessionId.slice(0, 8);
-    const { nick, model, effort } = parseWorkerLabel(labels?.get(sessionId));
+    const info = labels?.get(sessionId);
+    const { nick, model, effort } = parseWorkerLabel(info?.label);
+    const state = ended?.has(sessionId) ? "ended" : activities?.get(sessionId)?.state ?? "working";
     listed.push({
-      state: ended?.has(sessionId) ? "ended" : "unknown",
-      run: { id: `pane:${sessionId}`, nick: nick ?? pane8, model, effort, provider: workerProvider(model), state: "unknown", at: Number.MAX_SAFE_INTEGER, latest: { at: 0, index: 0 }, pane8, sessionId, folder: null, botId: null, messageIds: [], notes: [] },
+      state,
+      run: { id: `pane:${sessionId}`, nick: nick ?? pane8, model, effort, provider: workerProvider(model), state, at: Number.MAX_SAFE_INTEGER, latest: { at: 0, index: 0 }, pane8, sessionId, folder: null, botId: info?.botId ?? null, messageIds: [], notes: [] },
     });
   }
-  return listed.sort(byUrgency);
+  return listed.filter(({ run }) => !scriptPane(run.sessionId ? labels?.get(run.sessionId) : undefined, run)).sort(byUrgency);
 }
 
-type RosterPane = { sessionId: string; label?: string | null; exited?: boolean; changedAt?: number; workerActivity?: WorkerActivity };
+type RosterPane = PaneLabel & { sessionId: string; exited?: boolean; changedAt?: number; workerActivity?: WorkerActivity };
 
 /** A terminal view's chip input from its own pane roster: exited panes stay listed so their last screen can still open. */
 export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPane[]) {
   const live = new Set(panes.filter((pane) => !pane.exited).map((pane) => pane.sessionId));
-  const shown = shownWorkers(runs, live, paneActivities(panes));
+  const activities = paneActivities(panes);
+  const shown = shownWorkers(runs, live, activities);
   const livePanes = new Set(panes.map((pane) => pane.sessionId));
   const listed = panePrefixes(livePanes);
   const permissionPanes = new Set<string>();
@@ -171,9 +199,9 @@ export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPan
     if (id && live.has(id)) permissionPanes.add(id);
   }
   return {
-    runs: shown, livePanes, permissionPanes,
+    runs: shown, livePanes, permissionPanes, activities,
     endedPanes: new Set(panes.filter((pane) => pane.exited).map((pane) => pane.sessionId)),
-    paneLabels: new Map(panes.flatMap((pane) => (pane.label ? [[pane.sessionId, pane.label] as const] : []))),
+    paneLabels: rosterLabels(panes),
   };
 }
 
@@ -207,12 +235,21 @@ export function samePaneRun(before: WorkerRun | undefined, after: WorkerRun | un
 }
 
 export function shownState(run: WorkerRun, livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>, lookup?: ReturnType<typeof panePrefixes>): WorkerShownState {
-  if (!livePanes || finishedWorker(run.state)) return run.state;
+  if (finishedWorker(run.state)) return run.state;
+  if (run.remote && (!run.sessionId || !livePanes?.has(run.sessionId))) {
+    const activity = run.activity;
+    if (!activity || activity.at < (run.activitySince ?? 0)) return run.state;
+    if (finishedWorker(activity.state)) return activity.state;
+    return !run.permission && activeWorker(activity.state) ? activity.state : run.state;
+  }
+  if (!livePanes) return run.state;
   lookup ??= panePrefixes(livePanes);
   const live = run.sessionId ? livePanes.has(run.sessionId) : !run.pane8 || lookup(run.pane8) !== undefined;
   if (!live) return "ended";
-  const activity = run.sessionId ? activities?.get(run.sessionId) : undefined;
-  return workerState(run.state, activity && activity.at >= (run.activitySince ?? 0) ? activity : undefined);
+  if (run.permission) return "waiting";
+  const sessionId = run.sessionId ?? (run.pane8 && lookup(run.pane8));
+  const activity = sessionId ? activities?.get(sessionId) : undefined;
+  return activity && activity.at >= (run.activitySince ?? 0) ? activity.state : run.state;
 }
 
 export function shownWorkers(runs: readonly WorkerRun[], livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>) {
@@ -238,7 +275,8 @@ export function workerAnchors<T extends { run: WorkerRun }>(workers: readonly T[
 export function noteState(note: PaneNote): WorkerState | null {
   if (note.permission === "closed") return null;
   if (note.status) return note.status;
-  if (note.alert && note.alert.kind !== "kept") return "unknown";
+  if (note.alert?.kind === "finished" || note.alert?.kind === "restarted") return "ended";
+  if (note.alert && note.alert.kind !== "kept") return "waiting";
   return null;
 }
 
@@ -254,7 +292,7 @@ export function parseWorkerLaunch(message: Pick<WorkerMessage, "text" | "at">) {
   return { label, sessionId, pane8: sessionId?.slice(0, 8) ?? null, folder: field("Working folder"), resumedAt, submitted: Number.isSafeInteger(parsed) };
 }
 
-type WorkerEvent = { at: number; index: number; state: WorkerState; launch?: boolean; resume?: boolean; permission?: PaneNote["permission"] };
+type WorkerEvent = { at: number; index: number; state: WorkerState; report?: boolean; resume?: boolean };
 const newestEvent = <T extends WorkerRun["latest"]>(a: T, b: T) => b.at > a.at || (b.at === a.at && b.index > a.index) ? b : a;
 
 type Launch = ReturnType<typeof parseWorkerLaunch>;
@@ -266,6 +304,7 @@ function recordUnique(index: Map<string, string | null>, key: string, value: str
 
 type WorkerRow = {
   message: WorkerMessage;
+  member: string;
   index: number;
   at: number;
   pane: string;
@@ -398,6 +437,13 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
   const unique = new Map<string, string | null>();
   const byName = new Map<string, string | null>();
   const latest = new Map<string, Launch>();
+  // Older room launches lack an owner. Only an unambiguous full session can supply it.
+  const owners = new Map<string, string | null>();
+  for (const message of messages) {
+    if (message.roomWorker && message.workerSessionId && !message.workerSessionMatch && message.kind === "note" && message.role === "bot" && !message.verify && !message.roomEcho) {
+      recordUnique(owners, message.workerSessionId, message.roomWorker.botId);
+    }
+  }
   messages.forEach((message, index) => {
     if (index < startIndex && message.kind !== "launch" && !message.workerPermission) return;
     if (message.role !== "bot" || message.verify || message.roomEcho) return;
@@ -412,7 +458,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     }
     const prefix = launch?.pane8 ?? note?.pane8;
     if (!prefix && !launch) return;
-    const member = message.from?.botId ?? "";
+    const member = memberId(message) ?? (launch?.sessionId && owners.get(launch.sessionId)) ?? "";
     const pane = `${member}:${prefix}`;
     const sessionId = launch?.sessionId ?? message.workerSessionId;
     const scoped = note?.status && !message.workerPermission && sessionId && message.workerSessionMatch !== "inferred" && note.pane8 === sessionId.slice(0, 8);
@@ -420,7 +466,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     // An outbox receipt crossing Enter wasn't part of the run the user saw.
     if (pending && sentAt !== undefined && sentAt < pending.submittedAt && message.at >= pending.submittedAt && message.id !== pending.afterMessageId) return;
     const name = parseWorkerLabel(launch?.label ?? note?.label).nick?.toLowerCase();
-    const row: WorkerRow = { message, index, at: launch?.resumedAt ?? sentAt ?? message.at, pane, name, launch, note, sessionId };
+    const row: WorkerRow = { message, member, index, at: launch?.resumedAt ?? sentAt ?? message.at, pane, name, launch, note, sessionId };
     if (message.workerSessionMatch === "ambiguous") row.ambiguous = true;
     if (launch || message.workerPermission) {
       const events = panes.get(pane);
@@ -457,7 +503,7 @@ export function workerTimeline(messages: readonly WorkerMessage[], startIndex = 
     }
     if (!message.workerPermission && row.sessionId === undefined) row.sessionId = unique.get(pane);
     if (row.sessionId) {
-      row.pane = `${message.from?.botId ?? ""}:${row.sessionId}`;
+      row.pane = `${row.member}:${row.sessionId}`;
       row.label = latest.get(row.pane)?.label ?? row.label;
     } else {
       row.pane = row.sessionId === null && message.workerPermission ? `${pane}:?:${message.id}` : `${pane}:?`;
@@ -475,7 +521,7 @@ function projectedTimeline(messages: readonly WorkerMessage[], older?: readonly 
     const visible = messages.map<WorkerMessage>(message => {
       const projected = prior.get(message.id);
       prior.delete(message.id);
-      if (message.workerPermission === "open" && projected?.workerPermission === "open" && projected.from?.botId === message.from?.botId) {
+      if (message.workerPermission === "open" && projected?.workerPermission === "open" && memberId(projected) === memberId(message)) {
         if (message.workerSessionId === undefined && projected.workerSessionId !== undefined) {
           projectedIds.add(message.id);
           return { ...message, workerSessionId: projected.workerSessionId, workerSessionMatch: projected.workerSessionMatch };
@@ -534,7 +580,7 @@ export function workerProjection(messages: readonly WorkerMessage[], older?: rea
   if (reports.length > WORKER_STATUS_LIMIT) reports.sort((a, b) => a.at - b.at || a.index - b.index);
   for (const row of reports.slice(-WORKER_STATUS_LIMIT)) {
     const { id, at, text, from, queuedReport } = row.message;
-    open.push({ id, at, role: "bot", kind: "note", text: text?.split("\n", 1)[0], ...projectedSession(row), from, queuedReport });
+    open.push({ id, at, role: "bot", kind: "note", text: text?.split("\n", 1)[0], ...projectedSession(row), from, roomWorker: row.message.roomWorker, queuedReport });
   }
   return open;
 }
@@ -551,7 +597,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
   const add = (pane: string, key: string, seed: Omit<WorkerRun, "id" | "state" | "latest" | "messageIds" | "notes">, index: number, rank = true): WorkerRun => {
     let run = runs.get(key);
     if (!run) {
-      run = { ...seed, id: key, state: "unknown", latest: { at: 0, index: -1 }, messageIds: [], notes: [] };
+      run = { ...seed, id: key, state: "working", latest: { at: 0, index: -1 }, messageIds: [], notes: [] };
       runs.set(key, run);
       events.set(run, []);
       paneByRun.set(run, pane);
@@ -563,8 +609,8 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     if (seed.pane8 && (paneRun.get(pane)?.latest.at ?? -1) <= seed.at) paneRun.set(pane, run);
     return run;
   };
-  projectedTimeline(messages, older, pending).forEach(({ message, index, at, pane, sessionId, launch, note, label, settled }) => {
-    const botId = message.from?.botId ?? null;
+  projectedTimeline(messages, older, pending).forEach(({ message, member, index, at, pane, sessionId, launch, note, label, settled }) => {
+    const botId = member || null;
     if (launch) {
       const { label, sessionId, pane8, folder, resumedAt } = launch;
       const { nick, model, effort } = parseWorkerLabel(label);
@@ -572,6 +618,12 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       const key = pane8 ? `${pane}:${name.toLowerCase()}` : message.id;
       const run = add(pane, key, { nick: name, model, effort, provider: workerProvider(model), at: resumedAt ?? message.at, pane8, sessionId, folder, botId }, index);
       run.folder ??= folder;
+      run.helperId ??= message.helperId;
+      if (message.workerScript !== undefined) run.script = message.workerScript;
+      if (message.remoteWorker) {
+        run.remote = true;
+        run.activity = message.workerActivity;
+      }
       if (resumedAt !== undefined) {
         run.messageIds.push(message.id);
         events.get(run)!.push({ at: resumedAt, index, state: "working", resume: true });
@@ -581,8 +633,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       if (launched) launched.push(message.id);
       else launches.set(run, [message.id]);
       run.at = Math.min(run.at, message.at);
-      const state = run.provider === "codex" || run.provider === "claudeAgent" ? "starting" : "working";
-      events.get(run)!.push({ at: message.at, index, state, launch: true });
+      events.get(run)!.push({ at: message.at, index, state: "working" });
       return;
     }
     if (!note?.pane8) return;
@@ -598,14 +649,17 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     const key = `${pane}:${nick.toLowerCase()}`;
     const waiting = note.permission === "open" && !settled;
     const run = add(pane, key, { nick, model: labelled.model, effort: labelled.effort, provider: workerProvider(labelled.model), at, pane8: note.pane8, sessionId: sessionId ?? null, folder: null, botId }, index, !note.permission || waiting || settled === "resolved");
+    run.script ??= previous?.script;
+    run.helperId ??= previous?.helperId;
     if (waiting) run.permission = true;
+    if (message.remoteWorker && sessionId) run.remote = true;
     if (note.permission && sessionId === null) run.ambiguous = true;
     run.messageIds.push(message.id);
     run.notes.push({ id: message.id, at, note });
     const state = note.permission ? "working" : noteState(note);
     if (!state) return;
     // Closing a wait defaults to working only when the run has no report.
-    events.get(run)!.push({ at, index, state, permission: note.permission });
+    events.get(run)!.push({ at, index, state, report: !!note.status && !note.permission });
     if (note.permission || !note.status) return;
     const newest = paneNotes.get(pane);
     if (!newest || at > newest.at || (at === newest.at && index > newest.index)) paneNotes.set(pane, { at, index });
@@ -622,11 +676,10 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       continue;
     }
     // A fast pane's final report can land before its launch note.
-    const reported = run.notes.some(({ note }) => note.status && !note.permission);
-    const updates = reported ? current.filter((event) => !event.launch && !event.permission && event.state !== "unknown") : current;
+    const updates = current.some(event => event.report) ? current.filter(event => event.report || event.resume) : current;
     const currentEvent = updates.reduce(newestEvent);
     run.state = currentEvent.state;
-    if (currentEvent.resume) run.activitySince = currentEvent.at;
+    if (currentEvent.resume || currentEvent.state === "waiting") run.activitySince = currentEvent.at;
     if (run.permission) run.state = "waiting";
   }
   return [...runs.values()];

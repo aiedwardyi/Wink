@@ -121,6 +121,7 @@ export interface RoutineRequestReceipt {
 }
 
 export interface RoutineRequestCommit {
+  webhook?: true;
   requestId: string;
   messageId: string;
   botId: string;
@@ -577,6 +578,7 @@ export class RoutineManager {
       // Only a confirmed chat card supplies `request`; the public calendar
       // API cannot choose an arbitrary transcript as a reporting target.
       sourceThreadId: request?.threadId ?? wake?.threadId,
+      ...(request?.webhook && { webhook: true }),
       ...(request?.requestedBy && { requestedBy: request.requestedBy }),
       nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, at) : null,
       createdAt: at,
@@ -622,6 +624,7 @@ export class RoutineManager {
     const cancelledRuns: RoutineRun[] = [];
     this.commitMutation(() => {
       Object.assign(routine, clean, {
+        ...(request?.webhook && request.action === "update" && { webhook: true }),
         nextRunAt: clean.enabled ? this.initialOccurrence(clean.schedule, now) : null,
         // `updatedAt` doubles as the optimistic revision on durable routine
         // confirmation cards. Keep it monotonic even for two writes in one ms.
@@ -740,6 +743,7 @@ export class RoutineManager {
       // A chat-confirmed "run now" reports back to the conversation that
       // invoked this one run. It must not silently rebind future schedules.
       if (request) run.sourceThreadId = request.threadId;
+      if (request?.webhook) run.webhook = true;
       if (request) this.rememberRoutineRequest(request, run.id, this.now());
     });
     this.emitRun(run);
@@ -1087,7 +1091,7 @@ export class RoutineManager {
       createdAt: this.now(),
     };
     if (routine.wake) run.wake = true;
-    if (!manual && routine.webhook) run.webhook = true;
+    if (routine.webhook) run.webhook = true;
     this.runs.push(run);
     if (this.runs.length > MAX_RUNS) this.runs.splice(0, this.runs.length - MAX_RUNS);
     return run;

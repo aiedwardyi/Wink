@@ -36,6 +36,7 @@ import { realClock, type Clock } from "./phone-relay/clock.ts";
 import type { GoogleEnrollOptions, GoogleJoinResult } from "./phone-relay/google-enroll.ts";
 import type { PhoneRelay, PhoneRelayConfig, PhoneRelayEnrollOptions, PhoneRelayOptions } from "./phone-relay/index.ts";
 import { frontDoorHost, relayMode } from "./phone-relay/mode.ts";
+import { createSyncRelay } from "./phone-relay/live-sync.ts";
 import { relayDir } from "./phone-relay/store.ts";
 import { isRelayRequest } from "./phone-relay/via.ts";
 import { parseJson } from "./schema.ts";
@@ -108,6 +109,8 @@ export interface PhoneAccessOptions {
   googleEnroll?(options: GoogleEnrollOptions): Promise<GoogleJoinResult>;
   /** The relay this build joins with Google when none is saved. */
   teamBase?: string | null;
+  setupCode?: string;
+  onSyncHost?(host: string | null): void;
   loadClient?(): Promise<RelayClient>;
   /** Phone sign-in with Google. Without it, or without a Web client id, the Google button stays hidden. */
   google?: PhoneGoogleAccount;
@@ -163,6 +166,10 @@ export interface PhoneAccessStatus extends PhoneRelayStatus {
   joinable: boolean;
 }
 
+function driveFull(cause: unknown) {
+  return cause instanceof Error && "code" in cause && cause.code === "ENOSPC";
+}
+
 type Reply =
   | { error: string }
   | { ok: true; phone?: Pick<PublicPhone, "id" | "name">; app?: AppReturn; token?: string }
@@ -206,6 +213,7 @@ function readBody<T>(req: IncomingMessage, schema: z.ZodType<T>, maxBytes = MAX_
 }
 
 export class PhoneAccess {
+  readonly syncRelay: ReturnType<typeof createSyncRelay>;
   private readonly options: PhoneAccessOptions;
   private readonly clock: Clock;
   private handler: HarnessHandler | null = null;
@@ -227,6 +235,7 @@ export class PhoneAccess {
 
   constructor(options: PhoneAccessOptions) {
     this.options = options;
+    this.syncRelay = createSyncRelay(options, () => this.relayClient());
     this.clock = options.clock ?? realClock;
     const now = () => this.clock.now();
     this.peerLimit = new RateLimiter(10, MINUTE_MS, now);
@@ -252,6 +261,18 @@ export class PhoneAccess {
   private get phones(): PhoneDevices {
     this.registry ??= new PhoneDevices(this.options.dataDir, this.clock);
     return this.registry;
+  }
+
+  private async relayClient() {
+    if (this.client) return this.client;
+    const client = await (this.options.loadClient ?? loadRelayClient)();
+    this.client = {
+      ...client,
+      start: this.options.start ?? client.start,
+      enroll: this.options.enroll ?? client.enroll,
+      googleEnroll: this.options.googleEnroll ?? client.googleEnroll,
+    };
+    return this.client;
   }
 
   /** Starts the relay, once the real request handler exists. */
@@ -283,9 +304,11 @@ export class PhoneAccess {
     }
     const config = this.options.config() ?? {};
     const handler = this.handler;
-    if (!handler || relayMode(config, this.options.env).kind === "off") return;
+    const off = relayMode(config, this.options.env).kind === "off";
+    await this.syncRelay.running(!!handler && off);
+    if (!handler || off) return;
     try {
-      this.client ??= await (this.options.loadClient ?? loadRelayClient)();
+      const client = await this.relayClient();
       const relayOptions: PhoneRelayOptions = {
         dataDir: this.options.dataDir,
         config,
@@ -306,10 +329,10 @@ export class PhoneAccess {
           person: () => google.person?.() ?? "",
         };
       }
-      const relay: PhoneRelay = (this.options.start ?? this.client.start)(relayOptions);
+      const relay: PhoneRelay = client.start(relayOptions);
       this.relay = relay;
     } catch (cause) {
-      this.failure = cause instanceof Error ? cause.message : String(cause);
+      this.failure = driveFull(cause) ? "disk_full" : cause instanceof Error ? cause.message : String(cause);
       console.error(`[phone-relay] start failed: ${this.failure}`);
     }
     this.options.onChange?.();
@@ -707,10 +730,10 @@ export class PhoneAccess {
   /** `base` enrolls at a relay other than the saved one, before anything is saved. */
   private async enroll(invite: string, base?: string): Promise<EnrollError | null> {
     try {
-      this.client ??= await (this.options.loadClient ?? loadRelayClient)();
+      const client = await this.relayClient();
       const saved = this.options.config() ?? {};
       const config = base ? { ...saved, base, enabled: true } : saved;
-      await (this.options.enroll ?? this.client.enroll)({ dataDir: this.options.dataDir, config, invite });
+      await client.enroll({ dataDir: this.options.dataDir, config, invite });
       return null;
     } catch (cause) {
       const reason = safeRelayError(cause instanceof Error ? cause.message : String(cause)) ?? "enrollment failed";
@@ -719,11 +742,12 @@ export class PhoneAccess {
     }
   }
 
-  private async googleEnroll(options: GoogleEnrollOptions): Promise<GoogleJoinResult> {
+  private async googleEnroll(options: GoogleEnrollOptions): Promise<GoogleJoinResult | "disk_full"> {
     try {
-      this.client ??= await (this.options.loadClient ?? loadRelayClient)();
-      return await (this.options.googleEnroll ?? this.client.googleEnroll)(options);
+      const client = await this.relayClient();
+      return await client.googleEnroll(options);
     } catch (cause) {
+      if (driveFull(cause)) return "disk_full";
       return { ok: false, error: "enroll-failed", reason: cause instanceof Error ? cause.message : String(cause) };
     }
   }
@@ -753,7 +777,12 @@ export class PhoneAccess {
       if (!body) return reply(400, { error: "enabled must be a boolean" });
       if (!this.describe().configured) return reply(409, { error: "phone access is not set up on this PC" });
       if (!body.enabled) this.dropOpenCode();
-      this.options.saveEnabled(body.enabled);
+      try {
+        this.options.saveEnabled(body.enabled);
+      } catch (cause) {
+        if (driveFull(cause)) return reply(507, { error: "disk_full" });
+        throw cause;
+      }
       this.options.onChange?.();
       await this.restart();
       return reply(200, this.describe());
@@ -805,11 +834,17 @@ export class PhoneAccess {
         return reply(409, { error: `this PC already uses the relay at ${current}` });
       }
       const joined = await this.googleEnroll({ dataDir: this.options.dataDir, base, sub: () => google.sub(), idToken: () => google.idToken(), freshIdToken: () => google.freshIdToken() });
+      if (joined === "disk_full") return reply(507, { error: joined });
       if (!joined.ok) {
         console.error(`[phone-relay] Google join failed: ${safeRelayError(joined.reason)}`);
         return reply(409, { error: joined.error });
       }
-      this.options.saveSetup(base);
+      try {
+        this.options.saveSetup(base);
+      } catch (cause) {
+        if (driveFull(cause)) return reply(507, { error: "disk_full" });
+        throw cause;
+      }
       await this.restart();
       return reply(200, this.describe());
     }

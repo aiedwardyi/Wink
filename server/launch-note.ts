@@ -1,13 +1,14 @@
 import { z } from "zod";
+import { paneActivity, type HelperActivity } from "../shared/helper-job.ts";
 import { latestPaneRun, noteState, samePaneRun, unchangedSince, workerRuns, type WorkerRun } from "../src/lib/worker-runs.ts";
 import { redactSecretsInText } from "./redact.ts";
-import type { Store } from "./store.ts";
+import type { Message, Store } from "./store.ts";
 import { terminalSnapshotResponse, type TerminalBridgeAccess } from "./terminal-snapshot.ts";
 
 // oxlint-disable-next-line no-control-regex -- pane labels and folders come back from the terminal bridge
 const line = (value: string) => value.replace(/[\x00-\x1f\x7f]+/g, " ").trim();
 
-export type LaunchNote = { text: string; sessionId: string } | { error: "Unknown terminal" | "main terminal" };
+export type LaunchNote = { text: string; sessionId: string; activity?: HelperActivity; script?: boolean } | { error: "Unknown terminal" | "main terminal" };
 
 const paneIdentity = z.object({ sessionId: z.string(), main: z.boolean().optional() });
 const snapshotId = z.string().catch("");
@@ -52,7 +53,15 @@ export async function launchNoteFor(
     `Working folder: ${line(String(snapshot.body.cwd ?? "")) || "unknown"}`,
     `Session: ${resolved}`,
   ].join("\n");
-  return { text: redactSecretsInText(text), sessionId: resolved };
+  const note: LaunchNote = { text: redactSecretsInText(text), sessionId: resolved };
+  if (snapshot.body.exited === true) note.activity = { state: "ended", at: Date.now() };
+  if (Array.isArray(snapshot.body.panes)) {
+    const pane = snapshot.body.panes.find(entry => entry?.sessionId === resolved);
+    if (pane?.script === true || pane?.script === false) note.script = pane.script;
+    const activity = paneActivity.safeParse(pane?.workerActivity);
+    if (!note.activity && activity.success) note.activity = activity.data;
+  }
+  return note;
 }
 
 function submittedResumeText(text: string, submittedAt: number): string {
@@ -67,12 +76,17 @@ function reportedSince(run: WorkerRun | undefined, submittedAt: number): boolean
   return run?.notes.some(({ at, note }) => at > submittedAt && noteState(note) !== null) === true;
 }
 
+const helperId = z.string().regex(/^[\w-]{1,128}$/).optional().catch(undefined);
+type LaunchFields = Pick<Message, "from" | "workerScript" | "helperId">;
+
 type LaunchCommit = {
   access: TerminalBridgeAccess | null;
   botId: string;
   threadId: string;
   activePath: Store["activePath"];
-  appendMessage: (threadId: string, text: string) => { id: string };
+  helperId?: unknown;
+  member?: { id: string; name: string; color: string };
+  appendMessage: (threadId: string, text: string, activity?: HelperActivity, fields?: LaunchFields) => { id: string };
   submittedAgo?: number;
   afterMessageId?: string;
   canResume?: (run: WorkerRun | undefined) => boolean;
@@ -96,7 +110,14 @@ export async function commitLaunchNote(
     if (input.afterMessageId && (!settled || !unchangedSince(settled, input.afterMessageId))) return { skipped: true };
     if (reportedSince(settled, submittedAt) || !samePaneRun(settled, latestPaneRun(read(), note.sessionId))) return { skipped: true };
   }
-  const message = input.appendMessage(input.threadId, resumed ? submittedResumeText(note.text, submittedAt) : note.text);
+  const member = input.member;
+  const fields: LaunchFields = {};
+  if (member) {
+    fields.from = { botId: member.id, name: member.name, color: member.color };
+    fields.helperId = helperId.parse(input.helperId);
+  }
+  if (note.script !== undefined) fields.workerScript = note.script;
+  const message = input.appendMessage(input.threadId, resumed ? submittedResumeText(note.text, submittedAt) : note.text, note.activity, fields);
   return { messageId: message.id };
 }
 

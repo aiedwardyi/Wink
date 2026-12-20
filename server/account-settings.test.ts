@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { AccountService } from "./accounts.ts";
 import { DATA_DIR, instanceConfigs, loadConfig, saveConfig, type AppConfig } from "./config.ts";
+import { recordPhotoChoice } from "./profile-photo-sync.ts";
 
 const settings = await import("./account-settings.ts").catch(() => null);
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -23,9 +24,9 @@ describe("account settings recovery", () => {
     saveConfig(cfg);
     const before = readFileSync(join(DATA_DIR, "config.json"), "utf8");
     const deps = { cfg, accounts, patch: { instances: { claude: { enabled: false } } }, externalSecretStorage,
-      saveConfig, loadConfig, syncCredentialEnv() {}, validateAccountSettings: settings?.validateAccountSettings };
+      saveConfig, loadConfig, recordPhotoChoice, syncCredentialEnv() {}, validateAccountSettings: settings?.validateAccountSettings };
     const run = new Function(...Object.keys(deps), `${save}\nreturn save;`)(...Object.values(deps));
-    await expect(run()).rejects.toThrow("Account base must be an enabled Claude, Codex or Grok instance");
+    await expect(run()).rejects.toThrow("Account base must be an enabled Claude, Codex, Grok or Gemini instance");
     expect(readFileSync(join(DATA_DIR, "config.json"), "utf8")).toBe(before);
     expect(cfg.instances?.claude.enabled).toBeUndefined();
   });

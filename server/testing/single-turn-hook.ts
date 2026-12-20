@@ -19,6 +19,7 @@ EventBus.prototype.attach = function (instances) {
     if (seen.has(adapter)) continue;
     seen.add(adapter);
     const send = adapter.sendTurn.bind(adapter);
+    let helper: { token: string; key: string } | undefined;
     const respond = adapter.respondToRequest.bind(adapter);
     adapter.respondToRequest = async (thread, id, decision) => {
       if (!id.startsWith("origin-")) return respond(thread, id, decision);
@@ -43,7 +44,8 @@ EventBus.prototype.attach = function (instances) {
       });
       // hold:guard-<name> asks to delete outside and inside the turn's folder; ask:<botId>:<name> and delegate:<botId>:<name> pass a probe to a peer,
       // wake:<name> sets a wake with one, after:<gate> holds those until the gate opens, later:<gate> asks for a helper's delete once it opens
-      const guard = input.text.match(/hold:guard-(\w+)/)?.[1];
+      const current = input.text.slice(Math.max(0, input.text.lastIndexOf("hold:guard-")));
+      const guard = current.match(/hold:guard-(\w+)/)?.[1];
       if (guard) return send(input).then(start => {
         const outside = join(dir, "outside");
         mkdirSync(outside, { recursive: true });
@@ -60,20 +62,36 @@ EventBus.prototype.attach = function (instances) {
         this.publish({ ...asked("in"), action: "command\nrm guard-keep.txt" });
         this.publish({ ...asked("clean"), action: "command\ngit clean -fdx" });
         this.publish({ ...asked("helper"), action: out, background: true, unattended: !input.attended, webhook: input.webhook });
-        const late = input.text.match(/\blater:(\w+)/)?.[1];
-        if (late) opened(late, () => this.publish({ ...asked("late"), action: out, background: true, unattended: !input.attended, webhook: input.webhook }));
+        const late = current.match(/\blater:(\w+)/)?.[1];
         const env = (input.integrations?.agents && "env" in input.integrations.agents ? input.integrations.agents.env : undefined) ?? {};
         const call = (route: string, body: Record<string, string | number>) => void fetch(`${env.OMB_HARNESS_URL}/api/internal/${route}`, {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Bearer ${env.OMB_COMMS_TOKEN}` },
           body: JSON.stringify({ fromBotId: env.OMB_BOT_ID, fromThreadId: env.OMB_THREAD_ID, ...body }),
         }).catch(() => {});
-        opened(input.text.match(/\bafter:(\w+)/)?.[1], () => {
-          for (const [, route, botId, name] of input.text.matchAll(/\b(ask|delegate):([\w-]+):(\w+)/g)) {
+        if (guard === "thanks") {
+          appendFileSync(join(dir, "overlap"), JSON.stringify({
+            attended: input.attended,
+            sameToken: helper?.token === env.OMB_COMMS_TOKEN,
+            liveHelper: helper && adapter.hasWebhookBackgroundWork?.(helper.key),
+          }) + "\n");
+        }
+        if (late) {
+          helper = { token: env.OMB_COMMS_TOKEN, key: input.threadId };
+          opened(late, () => {
+            this.publish({ ...asked("late"), action: out, background: true, unattended: !input.attended, webhook: input.webhook });
+            call("wake", { at: new Date(Date.now() + 10 * 60_000).toISOString(), note: "hold:guard-latewake" });
+            for (const [, route, botId] of current.matchAll(/\blate(ask|delegate):([\w-]+)/g)) {
+              call(`${route}-bot`, { toBotId: botId, message: `hold:guard-late${route}`, depth: 0 });
+            }
+          });
+        }
+        opened(current.match(/\bafter:(\w+)/)?.[1], () => {
+          for (const [, route, botId, name] of current.matchAll(/\b(ask|delegate):([\w-]+):(\w+)/g)) {
             call(`${route}-bot`, { toBotId: botId, message: `hold:guard-${name}`, depth: Number(env.OMB_TURN_DEPTH ?? 0) });
           }
-          for (const [, name] of input.text.matchAll(/\bwake:(\w+)/g)) call("wake", { at: new Date(Date.now() + 10 * 60_000).toISOString(), note: `hold:guard-${name}` });
-          for (const [, group, tag] of input.text.matchAll(/\bpost:(\w+):(\w+)/g)) {
+          for (const [, name] of current.matchAll(/\bwake:(\w+)/g)) call("wake", { at: new Date(Date.now() + 10 * 60_000).toISOString(), note: `hold:guard-${name}` });
+          for (const [, group, tag] of current.matchAll(/\bpost:(\w+):(\w+)/g)) {
             void fetch(`${env.OMB_HARNESS_URL}/api/internal/post-to-group`, {
               method: "POST",
               headers: { "content-type": "application/json", authorization: `Bearer ${env.OMB_COMMS_TOKEN}` },

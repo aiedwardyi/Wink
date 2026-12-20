@@ -1,17 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { runInNewContext } from "node:vm";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as atomic from "./atomic.ts";
-import { ensureDirs } from "./config.ts";
+import { readAttachment, saveImage } from "./attachments.ts";
+import { ensureDirs, loadConfig, parseConfigPatch, saveConfig, type AppConfig } from "./config.ts";
 import { createDriveClient } from "./drive-client.ts";
 import { createDriveMirror, decodeDrivePath, DRIVE_READER_REVISION, drivePathHash, drivePathRule, encodeDrivePath } from "./drive-mirror.ts";
 import { GoogleAccount } from "./google-account.ts";
 import { createGoogleSync, GOOGLE_TABLE_FILE, readGoogleBinding, type GoogleSync } from "./google-sync.ts";
-import { applySyncOperations, createSyncOperation, emptyProfileSyncState, loadOrCreateSyncWorkspace, loadProfileSyncSettings, readSyncOperations, remoteFieldsToApply, saveProfileSyncSettings, syncValueHash, writeSyncOperation } from "./profile-sync.ts";
+import { importProfilePhoto, publishProfilePhoto, recordPhotoChoice } from "./profile-photo-sync.ts";
+import { applySyncOperations, createSyncOperation, emptyProfileSyncState, loadOrCreateSyncWorkspace, loadProfileSyncSettings, profileImportDue, readSyncAvatarAsset, readSyncOperations, remoteFieldsToApply, saveProfileSyncSettings, syncOperationsSignature, syncValueHash, writeSyncAvatarAsset, writeSyncOperation } from "./profile-sync.ts";
 import { syncHold } from "./sync-hold.ts";
 import { createStartupTiming } from "./startup-timing.ts";
 import { createDriveMirror as oldMirror } from "./testing/drive-mirror-1.0.213.ts";
@@ -170,12 +172,77 @@ describe("Google reader kind recovery", () => {
     const reader = profile.match(/const isSyncOperationFile = .+/)![0].match(/json\|[a-z|]+/)![0];
     const google = source("./google-sync.ts").match(/const OPERATION_FILE = .+/)![0].match(/json\|[a-z|]+/)![0];
     expect({ revision: DRIVE_READER_REVISION, classifier: createHash("sha256").update(classifier).digest("hex"), own, reader, google }).toEqual({
-      revision: 6, classifier: "7579eddc33ae0e8116cfbb631bae328383f1f9de174f07cf51d19bc518c4dee5", own: ["notes", "paths", "pin", "style", "trash", "archive"], reader: "json|notes|paths|pin|style|trash|archive|room", google: "json|notes|paths|pin|style|trash|archive|room",
+      revision: 9, classifier: "135f81f2ca5d085bdf02a12f5352d415b03c43a8a50910e0cc72e06e408ece60", own: ["notes", "paths", "pin", "style", "trash", "archive"], reader: "json|notes|paths|pin|style|trash|archive|room|photo", google: "json|notes|paths|pin|style|trash|archive|room|photo",
     });
-    for (const ext of ["json", ...own, "room"]) {
+    for (const ext of ["json", ...own, "room", "photo"]) {
       expect(drivePathRule(`changes/1-device-writer-op.${ext}`, IDS)).toBe("once");
       expect(drivePathRule(`changes/1-${IDS.profileDeviceId}-op.${ext}`, IDS)).toBe("own");
     }
+  });
+
+  it("retries a picked photo on a full PC, follows a later removal and never echoes either photo", async () => {
+    const reader = await joined();
+    const writer = join(root, "writer");
+    const from = join(writer, "google-drive");
+    const to = join(reader, "google-drive");
+    const deviceId = "device-writer";
+    const upload = () => mirror(writer, { ownIds: { ...IDS, profileDeviceId: deviceId } }).syncOnce();
+    const latest = () => applySyncOperations(emptyProfileSyncState(), readSyncOperations(to).operations).photo;
+    const bytes = Buffer.from("chosen photo");
+    const assetFor = vi.fn(() => writeSyncAvatarAsset(from, bytes, "png"));
+    let sequence = 0;
+    const publishPhoto = (profile: AppConfig["profile"]) => publishProfilePhoto(from, "workspace-a", profile, assetFor,
+      (input, recordedAt) => createSyncOperation({ ...input, deviceId, recordedAt, operationId: randomUUID(), sequence: ++sequence }));
+    const google = "/api/attachments/google.png";
+    saveConfig({ profile: { avatarUrl: google, googleAvatarUrl: google } });
+    expect(publishPhoto(loadConfig().profile)).toBeUndefined();
+    expect(assetFor).not.toHaveBeenCalled();
+    const choice = parseConfigPatch({ profile: { avatarUrl: "/api/attachments/pick.png" } }).profile!;
+    recordPhotoChoice(choice);
+    const picked = Date.now();
+    vi.setSystemTime(picked + 100);
+    const avatarSync = publishPhoto(choice);
+    expect(publishPhoto({ ...choice, avatarSync })).toBeUndefined();
+    expect((await upload()).uploaded.some(path => path.endsWith(".photo"))).toBe(true);
+    await oldMirror({ owner: OWNER, ownIds: IDS, mirrorPath: to, statePath: join(reader, GOOGLE_TABLE_FILE),
+      client: createDriveClient({ getAccessToken: async () => "fake-access", fetch: drive.fetch }) }).syncOnce();
+    expect(latest()).toBeUndefined();
+    writeFileSync(join(reader, RECEIPT), JSON.stringify({ ...receipt(reader), readerRevision: 6, changeToken: table(reader).changeToken }));
+    expect((await recover(reader)).downloaded).toEqual([expect.stringMatching(/\.photo$/)]);
+    expect(latest()?.recordedAt).toBe(picked);
+    const missingAssets: string[] = [];
+    const signature = syncOperationsSignature(to);
+    const importPhoto = () => importProfilePhoto(to, "workspace-a", loadConfig().profile, latest(), store, missingAssets);
+    const store = vi.fn((folder: string, asset: string): string | null => {
+      const image = readSyncAvatarAsset(folder, asset)!;
+      return "/api/attachments/" + basename(saveImage(image.bytes, "image/png").path);
+    }).mockReturnValueOnce(null);
+    expect(importPhoto()).toBeUndefined();
+    expect(loadConfig().profile?.avatarUrl).toBe(google);
+    expect(profileImportDue({ signature, invalid: false, missingAssets }, signature, to)).toBe(true);
+    saveConfig({ profile: importPhoto() });
+    const received = loadConfig().profile!;
+    expect(readAttachment(basename(received.avatarUrl!))?.bytes).toEqual(bytes);
+    expect(publishPhoto(received)).toBeUndefined();
+    expect(importPhoto()).toBeUndefined();
+    const clear = parseConfigPatch({ profile: { avatarUrl: "" } }).profile!;
+    recordPhotoChoice(clear);
+    publishPhoto(clear);
+    await upload();
+    await recover(reader);
+    saveConfig({ profile: importPhoto() });
+    expect(loadConfig().profile?.avatarUrl).toBeUndefined();
+    expect(loadConfig().profile?.avatarCleared).toBe(true);
+    expect(publishPhoto(loadConfig().profile)).toBeUndefined();
+    expect(store).toHaveBeenCalledTimes(2);
+    expect(readSyncOperations(from).operations).toHaveLength(2);
+    recordPhotoChoice(choice);
+    publishPhoto(choice);
+    await upload();
+    await recover(reader);
+    saveConfig({ profile: importPhoto() });
+    expect(loadConfig().profile?.avatarCleared).toBeUndefined();
+    expect(loadConfig().profile?.avatarUrl).toMatch(/^\/api\/attachments\//);
   });
 
   it("recovers a skipped style after an old reader advances a valid cursor", async () => {
@@ -615,6 +682,36 @@ describe("Google reader kind recovery", () => {
     expect(receipt(dataDir)).toEqual(initial);
     await recover(dataDir);
     expect(value(join(dataDir, "google-drive"))).toBe("icon-36");
+  });
+
+  it("applies a lower-generation Drive copy when the highest generation rewinds stored history", async () => {
+    const dataDir = await joined();
+    const folder = join(dataDir, "google-drive");
+    const scope = { botSyncId: "bot-1", threadId: "drive-head-fallback" };
+    const path = `threads-v2/${scope.botSyncId}/${scope.threadId}/peer/head.json`;
+    const row = (seq: number) => ({ seq, seen: {}, kind: "row", rowId: `row-${seq}`, baseStamp: null, origin: "peer",
+      value: { id: `row-${seq}`, role: "user", kind: "text", text: `message ${seq}`, at: seq, parentId: null } });
+    const head = (generation: number, lastSeq: number) => JSON.stringify({ v: 2, threadId: scope.threadId, writerId: "peer",
+      generation, sealedThrough: 0, firstSeq: 1, lastSeq, seen: {}, versions: Array.from({ length: lastSeq }, (_, index) => row(index + 1)) });
+    const remote = seed(path, head(9, 5));
+    await recover(dataDir);
+    ensureDirs();
+    const engine = createSyncEngine({ dataDir, folder, deviceId: IDS.profileDeviceId });
+    expect(engine.pull(scope).rowsTouched).toBe(5);
+
+    seed(path, head(11, 4));
+    await recover(dataDir);
+    expect(engine.pull(scope)).toMatchObject({ rejected: 1, rowsTouched: 0 });
+    drive.edit(remote.id, Buffer.from(head(10, 6)));
+    const downloaded = vi.fn();
+    await recover(dataDir, { downloaded });
+    expect(engine.pull(scope)).toMatchObject({ rejected: 1, rowsTouched: 1 });
+    expect(downloaded).toHaveBeenCalledWith(path);
+    expect(engine.variants(scope, "row", "row-6")).toHaveLength(1);
+    window();
+    await recover(dataDir);
+    expect(drive.downloads).toEqual([]);
+    expect(engine.pull(scope).rowsTouched).toBe(0);
   });
 
   it("keeps paint and sends free during recovery and holds changed heads until a real v2 pull", async () => {

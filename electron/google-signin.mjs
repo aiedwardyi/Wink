@@ -140,7 +140,7 @@ function page(res, status, locale, title, hint, next) {
 }
 
 /** One sign-in. `onListening` sees the bound address (tests); `signal` cancels. With `hold`, the signed-in tab waits for the returned `finish(url)`. */
-export async function runGoogleSignIn({ client, openExternal, fetch = globalThis.fetch, signal, timeoutMs = SIGN_IN_TIMEOUT_MS, onListening, getLocale = () => "en", hold, persist }) {
+export async function runGoogleSignIn({ client, openExternal, fetch = globalThis.fetch, signal, timeoutMs = SIGN_IN_TIMEOUT_MS, onListening, getLocale = () => "en", hold, persist, activateWindow }) {
   const { verifier, challenge } = pkcePair();
   const state = randomBytes(16).toString("base64url");
   const server = createServer();
@@ -196,6 +196,11 @@ export async function runGoogleSignIn({ client, openExternal, fetch = globalThis
   try {
     const session = await exchangeCode({ client, code, verifier, redirectUri, fetch, signal });
     await persist?.(session);
+    try {
+      if (!signal?.aborted) activateWindow?.();
+    } catch {
+      // A window activation failure must not undo a successful sign-in.
+    }
     let open = true;
     let timer;
     const finish = (url) => {
@@ -256,7 +261,7 @@ async function exchangeCode({ client, code, verifier, redirectUri, fetch, signal
 }
 
 /** The main-process side of the preload actions. Secrets stay in here and in saveSession. */
-export function createGoogleAccountController({ client, openExternal, saveSession, clearSession, fetch, getLocale, relayBase = () => null, log = () => {} }) {
+export function createGoogleAccountController({ client, openExternal, activateWindow, saveSession, clearSession, fetch, getLocale, relayBase = () => null, log = () => {} }) {
   let active = null;
   // The tab of a held sign-in, waiting for the caller to say where it goes.
   let waiting = null;
@@ -284,7 +289,7 @@ export function createGoogleAccountController({ client, openExternal, saveSessio
             if (controller.signal.aborted) throw new GoogleSignInError("cancelled");
             await saveSession(stored, idToken);
           });
-        const { email, finish } = await runGoogleSignIn({ client, openExternal, fetch, getLocale, hold: hold === true, signal: controller.signal, persist });
+        const { email, finish } = await runGoogleSignIn({ client, openExternal, activateWindow, fetch, getLocale, hold: hold === true, signal: controller.signal, persist });
         if (controller.signal.aborted) {
           finish?.();
           return { ok: false, error: "cancelled" };

@@ -742,7 +742,7 @@ describe("message menu on touch", () => {
   const copyButton = () => document.querySelector("[data-select-copy]");
 
   function stubTouchScreen() {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" }));
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} }));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   }
 

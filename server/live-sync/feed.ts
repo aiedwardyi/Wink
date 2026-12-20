@@ -27,7 +27,9 @@ import {
   LIVE_SYNC_MAX_PACKETS_PER_FRAME,
   LIVE_SYNC_MAX_THREADS_PER_PROGRESS,
   LIVE_SYNC_PROTOCOL_VERSION,
+  liveSyncFrameSchema,
   parseLiveSyncCursor,
+  type LiveCardFrame,
   type LiveSyncDeltaFrame,
   type LiveSyncFrame,
   type LiveSyncHelloFrame,
@@ -90,6 +92,7 @@ export interface LiveSyncFeedOptions {
   maxPacketFrameBytes?: number;
   challengeMaxBytes?: number;
   isThreadEligible?(threadId: string): boolean;
+  cardPeerClosed?(deviceId: string): void;
 }
 
 export interface LiveSyncFeed {
@@ -102,6 +105,7 @@ export interface LiveSyncFeed {
   publishCommit(commit: LocalCommitNotice): void;
   clearPreview(input: { threadId: string; turnId?: string; itemId?: string; reason: LiveSyncPreviewClearReason }): void;
   publishProgress(): void;
+  sendCard(deviceId: string, frame: LiveCardFrame): boolean;
   recheckEligibility(): number;
   stats(): LiveSyncFeedStats;
   close(): void;
@@ -253,6 +257,7 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
   const challengeMaxBytes = options.challengeMaxBytes ?? DEFAULT_CHALLENGE_MAX_BYTES;
 
   const clients = new Set<FeedClient>();
+  const cardClients = new Map<string, FeedClient>();
   const maskers = new Map<string, MaskerEntry>();
   const replayBuffer: ReplaySlot[] = [];
   const publishedSeq = new Map<string, number>();
@@ -277,6 +282,11 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     client.queuedBytes = 0;
     client.replay.length = 0;
     clients.delete(client);
+    const peer = client.session.peerDeviceId;
+    if (cardClients.get(peer) === client) {
+      cardClients.delete(peer);
+      options.cardPeerClosed?.(peer);
+    }
     try {
       client.res.destroy();
     } catch {
@@ -675,7 +685,9 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     if (!verified.ok) return refused(res);
     recheckEligibility();
     const session = verified.session;
-    if (clients.size >= maxClients || !auth.isSessionEligible(session)) return refused(res);
+    const cards = req.headers["x-wink-card-claims"] === "1";
+    const previous = cards && cardClients.get(session.peerDeviceId);
+    if ((!previous && clients.size >= maxClients) || !auth.isSessionEligible(session)) return refused(res);
 
     everConnected = true;
     const rawHeaderCursor = firstHeader(req.headers["last-event-id"]);
@@ -723,6 +735,8 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     res.on("close", () => closeClient(client));
     res.on("error", () => closeClient(client));
     clients.add(client);
+    if (cards) cardClients.set(session.peerDeviceId, client);
+    if (previous) closeClient(previous);
 
     const encodedHello = encodeSse(hello);
     enqueue(client, { kind: "hello", sse: encodedHello.sse, bytes: encodedHello.bytes });
@@ -757,6 +771,13 @@ export function createLiveSyncFeed(options: LiveSyncFeedOptions): LiveSyncFeed {
     publishCommit,
     clearPreview,
     publishProgress,
+    sendCard(deviceId, frame) {
+      if (!liveSyncFrameSchema.safeParse(frame).success) return false;
+      const client = cardClients.get(deviceId);
+      if (!client) return false;
+      const { sse, bytes } = encodeSse(frame);
+      return enqueue(client, { kind: frame.kind, sse, bytes });
+    },
     recheckEligibility,
     stats: () => ({
       clients: clients.size,

@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { HelperStatus } from "../shared/helper-job.ts";
+import type { HelperActivity, HelperStatus } from "../shared/helper-job.ts";
 
 /** Derived from the authenticated connection, never the request body. */
 export interface RoomSeat {
@@ -16,9 +16,9 @@ export interface JobAccess {
 type Owner = RoomSeat & { botId: string };
 type Job = HelperStatus & { personId: string; claimed: number };
 const key = /^[a-zA-Z0-9_-]{1,128}$/;
-const fields = "id, personId, botId, pc, state, at, predecessor AS afterId, claimed";
+const fields = "id, personId, botId, pc, state, at, predecessor AS afterId, claimed, pane, nick";
 
-export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) {
+export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now, onExit?: (bot: string, pane: string, activity: HelperActivity) => void) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS helper_jobs (
       roomId TEXT NOT NULL, id TEXT NOT NULL, personId TEXT NOT NULL, botId TEXT NOT NULL,
@@ -28,11 +28,12 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     CREATE INDEX IF NOT EXISTS helper_jobs_recent ON helper_jobs(roomId, at DESC);
     CREATE INDEX IF NOT EXISTS helper_jobs_active ON helper_jobs(roomId, at DESC) WHERE state IN ('queued','working');
   `);
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('helper_jobs') WHERE name='nick'").get()) db.exec("ALTER TABLE helper_jobs ADD COLUMN nick TEXT");
   const find = db.prepare(`SELECT ${fields} FROM helper_jobs WHERE roomId=? AND id=?`);
   const active = db.prepare(`SELECT ${fields} FROM helper_jobs WHERE roomId=? AND state IN ('queued','working') ORDER BY at DESC, id`);
   const recent = db.prepare(`SELECT ${fields} FROM helper_jobs WHERE roomId=? AND state IN ('done','failed') ORDER BY at DESC, id`);
-  const insert = db.prepare(`INSERT INTO helper_jobs(roomId,id,personId,botId,pc,state,at,predecessor)
-    VALUES(?,?,?,?,?,'queued',?,?) ON CONFLICT(roomId,id) DO NOTHING`);
+  const insert = db.prepare(`INSERT INTO helper_jobs(roomId,id,personId,botId,pc,state,at,predecessor,nick)
+    VALUES(?,?,?,?,?,'queued',?,?,?) ON CONFLICT(roomId,id) DO NOTHING`);
   const claim = db.prepare(`UPDATE helper_jobs SET claimed=1, run=? WHERE roomId=? AND id=? AND claimed=0
     AND state='queued' AND (predecessor IS NULL OR EXISTS (
       SELECT 1 FROM helper_jobs p WHERE p.roomId=helper_jobs.roomId AND p.id=helper_jobs.predecessor AND p.state='done'))`);
@@ -56,11 +57,11 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     const row = find.get(seat.roomId, id) as (Job & { afterId: string | null }) | undefined;
     if (row?.personId === seat.personId && row.botId === seat.botId) return row;
   }
-  function reserve(seat: Owner, id: string, pc: string, after?: string) {
+  function reserve(seat: Owner, id: string, pc: string, after?: string, nick?: string) {
     // The PC is a display label. Only the room and job ID identify a reservation.
     if (!allowed(seat) || !seat.botId || !key.test(id) || pc.length > 80 || !pc.trim()) return false;
     if (after !== undefined && (after === id || !owned(seat, after))) return false;
-    insert.run(seat.roomId, id, seat.personId, seat.botId, pc, now(), after ?? null);
+    insert.run(seat.roomId, id, seat.personId, seat.botId, pc, now(), after ?? null, nick ?? null);
     const row = owned(seat, id);
     return row?.pc === pc && row.afterId === (after ?? null);
   }
@@ -85,7 +86,7 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     disconnected(seat, id);
     return changed === 1;
   }
-  function read(seat: RoomSeat, lookup?: string): HelperStatus[] {
+  function read(seat: RoomSeat, lookup?: string, local = false): HelperStatus[] {
     if (!allowed(seat)) return [];
     const quiet = now() - 3_600_000;
     while (stale.run(seat.roomId, quiet, quiet).changes);
@@ -93,13 +94,13 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     const rows: HelperStatus[] = [];
     const owners = new Map<string, boolean>();
     function append(raw: unknown) {
-      const { id, personId, botId, pc, state, at, afterId, claimed } = raw as Job & { afterId: string | null };
+      const { id, personId, botId, pc, state, at, afterId, claimed, nick, pane } = raw as Job & { afterId: string | null; pane: string | null };
       const who = JSON.stringify([personId, botId]);
       if (!owners.has(who)) owners.set(who, access.member(seat.roomId, personId) && access.owns(seat.roomId, personId, botId));
       if (!owners.get(who)) return;
       const last = connected.get(handle(seat.roomId, id));
       const lost = (state === "working" && (last === undefined || now() - last >= 90_000)) || (state === "queued" && claimed === 1);
-      rows.push({ id, botId, pc, state: lost ? "unreachable" : state, at, ...(afterId ? { after: afterId } : {}) });
+      rows.push({ id, botId, pc, ...(nick && { nick }), ...(local && personId === "host" && pane && { sessionId: pane }), state: lost ? "unreachable" : state, at, ...(afterId ? { after: afterId } : {}) });
     }
     if (lookup !== undefined) {
       const found = find.get(seat.roomId, lookup);
@@ -123,7 +124,11 @@ export function helperJobs(db: DatabaseSync, access: JobAccess, now = Date.now) 
     if (!row.pane && (event !== "start" || !bind.run(pane, run).changes)) return;
     if (event === "exit") {
       if (code === undefined || !Number.isSafeInteger(code)) return;
-      if (row.state !== (code === 0 ? "done" : "failed") && !exited(row, row.id, code)) return;
+      const state = code === 0 ? "done" : "failed";
+      if (row.state !== state) {
+        if (!exited(row, row.id, code)) return;
+        if (!origin) onExit?.(botId, pane, { state, at: now() });
+      }
     } else if (row.state === "working") {
       // A runner whose start reply was lost keeps sending start, so a repeat counts as a pulse.
       if (event === "pulse" || event === "start") {

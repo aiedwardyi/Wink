@@ -13,6 +13,7 @@ import { createCliText } from "../cli-text.ts";
 import {
   classifyMuseError,
   MuseAgentDriver,
+  STATIC_MUSE_MODELS,
   museAccount,
   museDefaultCli,
   museIsAuthenticated,
@@ -24,16 +25,7 @@ import {
 import { createMspDriver } from "./runtime.ts";
 
 /** Static catalog keeps model discovery off the boot path. */
-export const MSP_MUSE_MODELS: ModelCatalog = {
-  default: "muse-spark-1.3",
-  options: [
-    { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-    { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
-    { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
-    { id: "muse-spark-1.2", label: "Meta Muse 1.2" },
-    { id: "muse-spark-1.2-contributor", label: "Meta Muse 1.2 Contributor" },
-  ],
-};
+export const MSP_MUSE_MODELS: ModelCatalog = STATIC_MUSE_MODELS;
 
 /** Matches the CLI /effort picker exactly: minimal–max. none/ultra are
  * intentionally not offered — none duplicates unset (no other driver
@@ -69,13 +61,11 @@ function parseMuseText(stdout: string): string {
 /** From 1.4.15 Muse starts no session MCP server, Wink's tools included, in an untrusted workspace.
  * Muse's goal and verify judges re-read the chat after every turn. An unknown -c key refuses the run and `wsl` hands argv to a shell, so only native 1.4.15+ gets the -c switch.
  * Contributor mode from the user's settings is host-wide and asks for `<model>-contributor`, which only Spark has. */
-export function museServeArgs(version: string | null, wsl: boolean, model?: string | null): string[] {
+export function museServeArgs(version: string | null, wsl: boolean, _model?: string | null): string[] {
   const [major = 0, minor = 0, patch = 0] = /(\d+)\.(\d+)\.(\d+)/.exec(version ?? "")?.slice(1).map(Number) ?? [];
   const recent = major > 1 || (major === 1 && (minor > 4 || (minor === 4 && patch >= 15)));
-  if (!recent) return [];
-  const args = wsl ? ["--trust-workspace"] : ["--trust-workspace", "-c", "run.reminder_roster.agents=[]"];
-  const contributor = `${model?.replace(/-contributor$/, "")}-contributor`;
-  return !model || MSP_MUSE_MODELS.options.some((o) => o.id === contributor) ? args : [...args, "--contributor-mode", "off"];
+  const args = !recent ? [] : wsl ? ["--trust-workspace"] : ["--trust-workspace", "-c", "run.reminder_roster.agents=[]"];
+  return [...args, "--contributor-mode", "off"];
 }
 
 const MUSE_VERSION = /^[0-9]+\.[0-9]+\.[0-9]+-R[0-9]+(\.[0-9]+)?$/;
@@ -114,13 +104,13 @@ function releaseVersion(content: string, channel: string): string | null {
 }
 
 /** Mirrors `.muse-launcher.ps1` for a host start: the active `muse-bin-<version>.exe`
- * and the env the launcher would hand it. Null whenever the launcher would do
- * anything but run that exe (update due, channel switch, missing binary), so it runs instead. */
+ * and the env the launcher would hand it. Ignores `.muse-update-checked-at` so Wink
+ * drives Muse updates itself; null whenever the launcher must still run (sync update,
+ * channel switch, missing binary). */
 export function museDirectHost(
   cli: string,
   env: Record<string, string | undefined>,
-  now = Date.now(),
-): { command: string; env: Record<string, string | undefined> } | null {
+): { command: string; version: string; env: Record<string, string | undefined> } | null {
   if (process.platform !== "win32") return null;
   const launch = resolveCliSpawn(cli, []);
   const at = launch.args.indexOf("-File");
@@ -137,22 +127,18 @@ export function museDirectHost(
   if (!version || !MUSE_VERSION.test(version)) return null;
   const exe = join(dir, `muse-bin-${version}.exe`);
   try {
-    if (!statSync(exe).isFile()) return null;
+    const stat = statSync(exe);
+    if (!stat.isFile() || stat.size === 0) return null;
   } catch {
     return null;
   }
-  if (env.MUSE_NO_AUTO_UPDATE !== "1") {
-    if (env.MUSE_SYNC_UPDATE === "1") return null;
-    const interval = /^[0-9]+$/.test(env.MUSE_UPDATE_INTERVAL_SECONDS ?? "") ? Number(env.MUSE_UPDATE_INTERVAL_SECONDS) : 3600;
-    const checked = readText(join(dir, ".muse-update-checked-at"))?.trim();
-    if (!checked || !/^[0-9]+$/.test(checked) || Math.floor(now / 1000) - Number(checked) >= interval) return null;
-  }
+  if (env.MUSE_NO_AUTO_UPDATE !== "1" && env.MUSE_SYNC_UPDATE === "1") return null;
   // powershell.exe -ExecutionPolicy Bypass exports this to every child; shell tools inherit it.
   const out: Record<string, string | undefined> = { ...env, PSExecutionPolicyPreference: "Bypass" };
   const info = readText(join(dir, ".muse-release-info.json"));
   if (info !== null && releaseVersion(info, channel) === version) out.MUSE_RELEASE_INFO = info;
   else delete out.MUSE_RELEASE_INFO;
-  return { command: exe, env: out };
+  return { command: exe, version, env: out };
 }
 
 export const MspMuseAgentDriver = createMspDriver({
@@ -168,29 +154,30 @@ export const MspMuseAgentDriver = createMspDriver({
   transformEnv: (env) => {
     if (process.platform === "win32") withWslKeySharing(env);
   },
-  isAuthenticated: (env, config) => museIsAuthenticated(env, config),
+  isAuthenticated: museIsAuthenticated,
   account: museAccount,
   requireAuthenticationBeforeSpawn: true,
   classifyError: classifyMuseError,
   wslProbeWrapper: museWslFallbackCli,
   wslResolveCli: resolveWslMuseCli,
   serveArgs: museServeArgs,
-  directHost: (cli, env) => museDirectHost(cli, env),
+  directHost: museDirectHost,
   text: ({ cli, env }) => createCliText({
     name: "Muse",
     model: MSP_MUSE_MODELS.default,
     timeoutMs: MUSE_TEXT_TIMEOUT_MS,
     command: async (promptFile) => {
       const command = await cli();
+      const baseEnv = env();
       return {
         cli: command,
         args: [
           "exec", "--json", "--prompt-file", isWslCommand(command) ? toWslPath(promptFile) : promptFile, "--no-session-log",
           "--model", MSP_MUSE_MODELS.default, "--reasoning-effort", "low", "--max-model-steps", "1",
           "--disable-web-tools", "--disable-shell", "--disable-write", "--disable-request-user-input",
-          "--disable-reminders", "--no-foreign-personal-context", "--approval-judge", "off",
+          "--disable-reminders", "--no-foreign-personal-context", "--approval-judge", "off", "--contributor-mode", "off",
         ],
-        env: env(),
+        env: museDirectHost(command, baseEnv) ? { ...baseEnv, MUSE_NO_AUTO_UPDATE: "1" } : baseEnv,
       };
     },
     parse: parseMuseText,

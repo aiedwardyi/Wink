@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { applySkin } from "@/lib/skins";
+import * as stats from "@/lib/usage-stats";
 import * as usage from "@/lib/usage-board-client";
 import { usageBoardFixture } from "@/lib/usage-board.fixture";
 import type { Bot, InstanceInfo, ModelSelection } from "@/state/store";
@@ -531,7 +532,10 @@ describe("ModelPicker cross navigation", () => {
     const trigger = document.querySelector<HTMLButtonElement>('[aria-haspopup="dialog"]')!;
     expect(trigger.textContent).toContain("4.6");
     expect(trigger.textContent).not.toContain("4.7");
+    const press = vi.spyOn(stats, "trackButton");
     await act(async () => trigger.click());
+    expect(press).toHaveBeenCalledExactlyOnceWith("model-picker-open", "bot-1", "ok");
+    press.mockRestore();
     expect(document.querySelector('[data-model-cell="grok-4.6"]')?.getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector('[data-model-cell="grok-4.7"]')?.getAttribute("aria-pressed")).toBe("false");
   });
@@ -704,20 +708,44 @@ describe("ModelPicker cross navigation", () => {
     expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "setModel", botId: "bot-1", selection });
   });
 
-  it("hides a retired Gemini API selection without switching its saved provider", async () => {
+  it.each(["available", "unavailable"] as const)("keeps a saved retired Gemini API selection hidden when %s", async (state) => {
     const selection: ModelSelection = { instanceId: "gemini", model: "auto", mode: "automatic" };
+    const retired = engine("gemini", "geminiAgent", ["auto"]);
+    if (state === "unavailable") retired.snapshot = { state, cliMissing: false };
     mock.instances = [
-      engine("gemini", "geminiAgent", ["auto"]),
+      retired,
       engine("antigravity", "antigravityAgent", ["gemini-3.8-flash-high", "gemini-3.8-flash-low"]),
     ];
-    mock.instances[0]!.models.options[0]!.label = "Auto (recommended)";
+    retired.models.options[0]!.label = "Auto (recommended)";
     await mount(selection);
     const list = document.querySelector('[data-model-picker-content]')!;
     expect(list.querySelector('[data-model-row="gemini"]')).toBeNull();
     expect(list.textContent).not.toContain("Auto (recommended)");
     expect(list.textContent).toContain("Current (not in list)");
     await key("Enter");
-    expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "setModel", botId: "bot-1", selection });
+    if (state === "available") expect(mock.dispatch).toHaveBeenCalledExactlyOnceWith({ type: "setModel", botId: "bot-1", selection });
+    else expect(mock.dispatch).not.toHaveBeenCalled();
+  });
+
+  it("closes and focuses the composer on Enter for an unchanged offline selection outside the list", async () => {
+    const retired = engine("gemini", "geminiAgent", ["auto"]);
+    retired.snapshot = { state: "unavailable", cliMissing: false };
+    mock.instances = [retired, engine("grok", "grokAgent", ["grok-4.7"])];
+    const composer = document.createElement("textarea");
+    composer.setAttribute("data-orbit-composer", "");
+    document.body.append(composer);
+    await mount({ instanceId: "gemini", model: "auto", mode: "automatic" });
+    const changed = vi.fn();
+    window.addEventListener("orbit:model-picker", changed);
+    try {
+      await key("Enter");
+      await nextFrame();
+      expect(mock.dispatch).not.toHaveBeenCalled();
+      expect(changed).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.objectContaining({ open: false }) }));
+      expect(document.activeElement).toBe(composer);
+    } finally {
+      window.removeEventListener("orbit:model-picker", changed);
+    }
   });
 
   it.each(RETIRED_KINDS)("opens a bot pinned to retired %s unchanged and switches it to a kept engine", async (driverKind) => {

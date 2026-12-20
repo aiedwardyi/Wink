@@ -163,7 +163,7 @@ it.each(["streams and fails", "stops before showing work"])("replays the convers
   expect(recorder.events.some((event) => event.type === "content.delta")).toBe(!stop);
   const completion = section("          const seed = turnSeeds.take(", "          let flushNotes = false;");
   new Function("scope", `with (scope) { ${completion} }`)({
-    event: { ...done, providerInstanceId: instance.instanceId }, store, bot, turnSeeds, systemSeeds: new turns.TurnSeeds(),
+    origin: undefined, event: { ...done, providerInstanceId: instance.instanceId }, store, bot, turnSeeds, systemSeeds: new turns.TurnSeeds(),
     interrupted: stop, turnSeedsSession: turns.turnSeedsSession,
   });
   const task = store.taskByThread(bot.id, threadId)!;
@@ -225,6 +225,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
   const send = async (who: "owner" | "guest", typed: string, ended: "ok" | "interrupted" | "failed" | "refused" = "ok") => {
     const prompt = who === "guest" ? `"Mina" asked you: ${inertMentions(typed)}` : `"Peter" asked you: ${typed}`;
     const { opts, userMessage } = joinedRow({
+      webhook: false,
       store, bot, threadId, text: prompt, typed, readOnly: who === "guest", guest: who === "guest", randomUUID,
       instanceId, model, effort: undefined, botAccounts: { messageModel: (choice: unknown) => choice }, turnStartedByUser: turns.turnStartedByUser,
       joinedRoomThreads: new Set(), joinedGuestThreads: new Set(), startTurn: (_botId: string, _text: string, startOpts: unknown) => startOpts,
@@ -232,6 +233,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
     const task = store.taskByThread(bot.id, threadId)!;
     const skipTranscript = new Set([userMessage.id]);
     const rec = taskRecordOf({
+      webhook: false,
       continuation: undefined, registry: { get: () => undefined }, store, opts, text: prompt, userMessage, task, bot, threadId, skipTranscript, commsDepth: 0, modelContextWindow: 200_000,
       taskPacketForWrite: (id: string) => packets.get(id) ?? null, persistTaskPacket: (packet: Parameters<typeof recordTaskCompletion>[0]) => (packets.set(threadId, packet), packet),
       isRecoveringPacket, recordTaskInstruction, seedTaskResumePacket, lastUserInstruction, unsettledRequest, isStatusTurn, taskRecordBlock: turns.taskRecordBlock,
@@ -268,7 +270,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       skillInstructions: "", packagePlaybooks: "", harnessPlaybookPrompt: () => "", tagged: [],
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
-      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(),
+      pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, webhook: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(),
       joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: opts.readOnly === true,
     });
     expect(await recorder.until((e) => e.type === "turn.completed" && e.threadId === threadId)).toMatchObject({ ok: ended !== "refused" });

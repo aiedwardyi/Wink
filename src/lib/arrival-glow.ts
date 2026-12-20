@@ -80,7 +80,7 @@ export interface ArrivalFrame {
     role?: string;
     kind?: string;
     summarized?: boolean;
-    routineRun?: { runId: string; status: string };
+    routineRun?: { runId: string; status: string; wake?: boolean };
   } | null;
 }
 
@@ -113,7 +113,7 @@ export function arrivalChatForRoutinePatch(frame: ArrivalFrame, chats: ArrivalCh
   if (!frame || frame.replayed || frame.imported) return null;
   const message = frame.message;
   const run = message?.kind === "routine.run" ? message.routineRun : undefined;
-  if (!run || !ROUTINE_ARRIVAL_STATUSES.has(run.status) || glowedRuns.has(run.runId)) return null;
+  if (!run || run.wake || !ROUTINE_ARRIVAL_STATUSES.has(run.status) || glowedRuns.has(run.runId)) return null;
   const owner = arrivalOwner(frame.threadId, chats);
   const previous = owner?.messages?.find((row) => row.id === message?.id)?.routineRun;
   if (!owner || !previous || previous.status === run.status) return null;

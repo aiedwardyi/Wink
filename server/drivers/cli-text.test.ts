@@ -98,9 +98,11 @@ describe.each(["grok", "muse"] as const)("%s summaries", (name) => {
     await expect(instance.generateText!(engine.recorded.stamp.prompt)).resolves.toBe("SUMMARY");
     const [spawn] = spawns;
     expect(spawn!.cli).toBe(name);
-    expect(spawn!.args.map((arg) => arg.endsWith("prompt.txt") ? "<prompt-file>" : arg)).toEqual(engine.recorded.stamp.args);
+    const argv = engine.recorded.stamp.args.map((arg: string) => arg === "muse-spark-1.3" ? "muse-ember-1.1" : arg);
+    if (name === "muse") argv.push("--contributor-mode", "off");
+    expect(spawn!.args.map((arg) => arg.endsWith("prompt.txt") ? "<prompt-file>" : arg)).toEqual(argv);
     expect(spawn!.prompt).toBe(engine.recorded.stamp.prompt);
-    expect(instance.textModel).toBe(engine.recorded.stamp.model);
+    expect(instance.textModel).toBe(name === "muse" ? "muse-ember-1.1" : engine.recorded.stamp.model);
     expect(instance.textTimeoutMs).toBeGreaterThan(0);
     expect(existsSync(spawn!.cwd)).toBe(false);
     expect(existsSync(grokSession(spawn!.cwd))).toBe(false);

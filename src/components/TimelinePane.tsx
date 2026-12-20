@@ -654,13 +654,21 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     return list.length ? list : NO_OLDER;
   }, [open]);
 
+  const sideBySide = lanes && !lanes.phone;
+  const laneBounds = useRef<{ top: number; bottom: number; left: number; right: number }[]>([]);
   const readMetrics = useCallback(() => {
     const box = frame.current!;
     const el = sheet.current!;
     const next = { sheetW: el.offsetWidth, sheetH: el.offsetHeight, boxW: box.clientWidth, boxH: box.clientHeight };
+    if (sideBySide) {
+      laneBounds.current = Array.from(el.querySelectorAll<HTMLElement>(".timeline-lane-picks:not(:empty), .timeline-lane-tries:not(:empty)"), (lane) => {
+        const card = lane.querySelector<HTMLElement>(".timeline-left") ?? lane;
+        return { top: lane.offsetTop, bottom: lane.offsetTop + lane.offsetHeight, left: card.offsetLeft, right: card.offsetLeft + card.offsetWidth };
+      });
+    }
     metrics.current = next;
     return next;
-  }, []);
+  }, [sideBySide]);
 
   const syncWindowRef = useRef<(at: View, boxH: number, force?: boolean, keepAnchor?: boolean) => void>(() => {});
   syncWindowRef.current = (at: View, boxH: number, force = false, keepAnchor = true) => {
@@ -718,9 +726,17 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     const m = metrics.current.boxW > 0 && metrics.current.sheetH > 0 ? metrics.current : readMetrics();
     const width = m.sheetW * next.scale;
     const height = m.sheetH * next.scale;
-    const kept = m.boxW && !free
-      ? { scale: next.scale, x: edge(width, m.boxW, next.x, PAD.x), y: edge(height, m.boxH, next.y, top) }
-      : next;
+    const y = free || !m.boxW ? next.y : edge(height, m.boxH, next.y, top);
+    let x = !m.boxW || (free && next.x >= 0) ? next.x : edge(width, m.boxW, next.x, PAD.x);
+    // At high zoom a vertical move can leave only the empty half of a day on screen.
+    if (laneBounds.current.length && width > m.boxW && (free || y !== view.current?.y || next.scale !== view.current?.scale)) {
+      const visible = laneBounds.current.filter((lane) => y + lane.bottom * next.scale > top && y + lane.top * next.scale < m.boxH);
+      if (visible.length && !visible.some((lane) => x + lane.right * next.scale > 0 && x + lane.left * next.scale < m.boxW)) {
+        const lane = visible[0]!;
+        x = edge(width, m.boxW, (m.boxW - (lane.left + lane.right) * next.scale) / 2, PAD.x);
+      }
+    }
+    const kept = { x, y, scale: next.scale };
     view.current = kept;
     pinned.current = kept.y <= m.boxH - height + 1;
     sheet.current!.style.transform = `translate(${kept.x}px, ${kept.y}px) scale(${kept.scale})`;
@@ -962,7 +978,7 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
       redraw(m.sheetW, m.sheetH);
       const at = view.current;
       if (at && pinned.current) show({ ...at, y: pinY(m.boxH, m.sheetH, at.scale, top) }, true);
-      else if (at) syncWindowRef.current(at, m.boxH);
+      else if (at) show(at, true);
     });
     resized?.observe(sheet.current!);
     resized?.observe(box);

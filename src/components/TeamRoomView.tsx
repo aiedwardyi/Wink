@@ -20,7 +20,6 @@ import { roomCallBot, useCallControls } from "./CallControls";
 import { ChatScene, sceneOf } from "./ChatScene";
 import { ReconnectingCue } from "./ReconnectingCue";
 import { ShowPaneButton } from "./ShowPaneButton";
-import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
@@ -119,7 +118,6 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
         <RoomTitle name={group.name} picture={!missing && <RoomPicture key={group.id} src={picture} />} disabled={missing} />
         {!missing && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
-            <RoomAlertsBell chat={group.id} />
             <ShowPaneButton threadId={group.threadId} workers={workers} />
           </div>
         )}

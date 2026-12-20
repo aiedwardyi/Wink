@@ -36,6 +36,7 @@ import { guardInput } from "../../auto-approve.ts";
 import { startTurnTimer } from "../../turn-timing.ts";
 import { exhaustedWindow, grokRateLimitWindows, isConfirmedNonUsage, usageLimitFromError } from "../rate-limits.ts";
 import { billingThrottle } from "./billing-throttle.ts";
+import { grokShell } from "../shell-exit.ts";
 
 const LOCAL_HOST_KEY_ENVS = [
   ...new Set(LOCAL_HOSTS.map((host) => host.apiKeyEnv).filter((key): key is string => Boolean(key))),
@@ -126,7 +127,8 @@ import type {
   PrepareTurn,
   ProviderErrorCode,
 } from "../../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../../contracts.ts";
+import { versionFailure } from "../cli-version.ts";
+import { newEventId, newId } from "../../contracts.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
 import { augmentedPath, toWslPath } from "../../env-path.ts";
 
@@ -388,12 +390,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // A later bare success clears it, so a native install always wins.
       let wslCli: string | null = null;
       const effectiveCli = () => wslCli ?? config.cli;
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> =>
+      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void): Promise<string | null> =>
         new Promise((resolve) => {
           if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
-          execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) =>
-            resolve(err ? null : stdout.trim()),
-          );
+          execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
+            if (err) onMiss?.(err, target);
+            resolve(err ? null : stdout.trim());
+          });
         });
       const childEnv = (extraAllowed: readonly string[] = []) => {
         const source = { ...process.env, ...input.environment, PATH: augmentedPath() };
@@ -417,9 +420,10 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       // probes fresh and refreshes the memo; turns reuse the memo.
       let cliProbe: Promise<{ cli: string; version: string } | null> | null = null;
       let cliProbeSawWsl = true;
-      const resolveCli = (probeEnv: NodeJS.ProcessEnv) => {
-        const allowWsl = support.wslProbeWrapper === undefined || wslProbeAllowed();
-        const started = probeCliVersion(config.cli, probeEnv, process.platform, support.wslProbeWrapper, probe, allowWsl ? support.wslResolveCli : undefined).then(
+      const usesWsl = support.wslProbeWrapper !== undefined || isWslCommand(config.cli);
+      const resolveCli = (probeEnv: NodeJS.ProcessEnv, onMiss?: (err: Error, cli: string) => void) => {
+        const allowWsl = !usesWsl || wslProbeAllowed();
+        const started = probeCliVersion(config.cli, probeEnv, process.platform, support.wslProbeWrapper, (target, env) => probe(target, env, onMiss), allowWsl ? support.wslResolveCli : undefined).then(
           (probed) => {
             // Side-effect, not a pure read: steers effectiveCli() for all
             // later spawns until the next rescan clears or replaces it.
@@ -1069,7 +1073,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             billingStops.delete(stop);
             borrowedHandshakes.delete(threadId);
             const current = capture();
-            const keep = eligibility && ok && stopReason === null && sessionId && alive(entry)
+            const keep = !turn.webhook && eligibility && ok && stopReason === null && sessionId && alive(entry)
               && !disposed && !interruptTimer && !canceledBeforePrompt && !controller.signal.aborted
               && epoch === pool.generation(keyFor(threadId)) && current.generation === captured.generation
               && current.identity === captured.identity;
@@ -1241,6 +1245,7 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
             ok,
           };
           if (detail) event.detail = detail;
+          if (DRIVER_KIND === "grokAgent" && call?.kind === "execute") Object.assign(event, grokShell(call));
           if (!ok) {
             const contentText = (call?.content ?? [])
               .flatMap((block) => block.type === "content" && block.content.type === "text" ? [block.content.text ?? ""] : [])
@@ -1562,10 +1567,13 @@ export function createAcpDriver(support: AcpSupport): ProviderDriver<AcpConfig> 
       const snapshot = async (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
         withWslProbeReason(opts?.rescan ? "rescan" : "passive", async () => {
           const env = childEnv();
-          const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
-          const probed = await resolveCli(env);
-          if (!probed && gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName) };
-          if (!probed) return cliNotFound(effectiveCli());
+          const gated = usesWsl && !wslProbeAllowed();
+          const misses: { err: Error; cli: string }[] = [];
+          const probed = await resolveCli(env, (err, cli) => misses.push({ err, cli }));
+          if (!probed) {
+            const blocked = gated ? lastSnapshot ?? { state: "unavailable" as const, reason: wslBlockedReason(support.displayName) } : undefined;
+            return versionFailure(effectiveCli(), misses, { env }, blocked);
+          }
           const authenticated = await support.isAuthenticated(env, config);
           lastCapture = authenticated ? capture() : null;
           if (input.account) admitted = authenticated === true;

@@ -1,7 +1,8 @@
-// The bell in each room: the rooms this device keeps quiet, by chat id (group id or `joined:<roomId>`).
+// The rooms this device keeps quiet, by chat id (group id or `joined:<roomId>`).
 import { useSyncExternalStore } from "react";
 
 export const ROOM_ALERTS_OFF_KEY = "openmausbot.roomAlertsOff.v1";
+const ALL_NOTIFICATIONS_KEY = "omb-all-notifications";
 
 const watchers = new Set<() => void>();
 let cached: { raw: string | null; list: string[] } | null = null;
@@ -39,6 +40,23 @@ const watch = (watcher: () => void) => {
   watchers.add(watcher);
   return () => void watchers.delete(watcher);
 };
+
+export function allNotificationsOn(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(ALL_NOTIFICATIONS_KEY) !== "off";
+  } catch {
+    return true;
+  }
+}
+
+export function setAllNotifications(on: boolean): void {
+  localStorage.setItem(ALL_NOTIFICATIONS_KEY, on ? "on" : "off");
+  for (const watcher of watchers) watcher();
+}
+
+export function useAllNotificationsOn(): boolean {
+  return useSyncExternalStore(watch, allNotificationsOn, allNotificationsOn);
+}
 
 export function useRoomAlertsOn(chat: string): boolean {
   return !useSyncExternalStore(watch, roomAlertsOff).includes(chat);

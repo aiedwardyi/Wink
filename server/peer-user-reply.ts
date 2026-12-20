@@ -2,6 +2,7 @@ import { UserTagScanner, unwrapUserTags } from "../shared/user-tags.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { startQueuedTurn, writeChatError } from "./chat-error.ts";
 import { hasPeerWatch } from "./peer-takeover.ts";
+import { linkedAnswerText } from "./replies.ts";
 import { foldQueuedSends } from "./steer-queue.ts";
 import type { Message, Store } from "./store.ts";
 import type { TerminalBridgeAccess } from "./terminal-snapshot.ts";
@@ -63,9 +64,15 @@ export function foldPeerQueuedSends(store: Store, botId: string, threadId: strin
   if (hasPeerWatch(threadId) && !steering) return [];
   const rows: Message[] = [];
   const prompts = foldQueuedSends(store, botId, threadId, since, rows, steering);
+  let messages: Message[] | undefined;
   return prompts.map((prompt, index) => {
+    const row = rows[index]!;
+    if (row.answersCard && row.text === prompt) {
+      messages ??= store.activePath(threadId);
+      prompt = linkedAnswerText(messages, messages.length, row.answersCard, prompt);
+    }
     const input = beginPeerUserReply(botId, threadId, prompt, "folded");
-    if (input) input.accept(rows[index]!);
+    if (input) input.accept(row);
     return input?.prompt ?? prompt;
   });
 }

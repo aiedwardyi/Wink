@@ -154,6 +154,5 @@ export function HostAddBot({ group, draft, className }: { group: Group; draft?: 
 
 export function RoomWhoAnswers({ group }: { group: Group }) {
   const { state } = useStore();
-  if (!group.memberIds.length) return null;
   return <WhoAnswersRow group={group} bots={state.bots.filter((b) => group.memberIds.includes(b.id))} />;
 }

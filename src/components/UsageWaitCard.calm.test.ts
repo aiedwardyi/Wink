@@ -51,6 +51,15 @@ describe("the plan limit card", () => {
     expect(outside(card(locale, "Usage limit reached", "claudeAgent", null))).toContain(expected);
   });
 
+  it("shows the Codex reset beyond the text cap and keeps the long link only in Details", () => {
+    const link = `https://chatgpt.com/codex/settings/usage?next=${"a".repeat(180)}`;
+    const message = CODEX.replace(/https:\S+/, link);
+    const html = card("en", message, "codex", null);
+    expect(outside(html)).toContain(clock("en", codexAt));
+    expect(outside(html)).not.toContain("chatgpt.com");
+    expect(inside(html)).toContain(link);
+  });
+
   it("keeps the AI app's own words, links included, inside Details folded shut", () => {
     for (const message of [CODEX, QUOTA]) {
       const html = card("en", message, message === CODEX ? "codex" : "antigravityAgent", message === CODEX ? codexAt : quotaAt);

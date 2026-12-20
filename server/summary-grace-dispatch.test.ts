@@ -33,7 +33,7 @@ function section(from: string, to: string, after = 0) {
   return source.slice(start, end);
 }
 const messaging = section("      const canMessage =", "\n      // @mentions");
-const preparation = section("  const folded = ownsSend()", "\n  const persona = [");
+const preparation = section("  const folded = !webhook && ownsSend()", "\n  const persona = [");
 const guard = section("    const checkPreparation =", "\n    try {");
 const marker = "const started = await dispatchAdapterTurn(threadId, async () => {";
 const dispatch = section(marker, "\n      });\n      bindInterruptedTurn").slice(marker.length);
@@ -214,7 +214,7 @@ describe("summary grace dispatch", () => {
         clearUnattended: () => {}, resumePaneWakes: () => {}, paneNoteTurnThreads: new Set(),
         ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined }, turnMessageOrder: undefined,
         crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
-        mailForTurn: () => event === "mail" || event === "held mail" ? [{ id: "reply", text: "folded peer reply", upto: 17 }] : [], markMailRead: vi.fn(), markPaneMailRead: vi.fn(), holdNotes,
+        mailForTurn: () => event === "mail" || event === "held mail" ? [{ id: "reply", text: "folded peer reply", upto: 17 }] : [], handFoldedMail: vi.fn(), holdNotes,
         opensHostFiles: () => false, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, task: { resumeCursors: { claude: "session" } },
         persona: "system", projectFolderPrompt: () => "", projectNotesPrompt: () => "", cwd: ".",
         computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
@@ -235,7 +235,7 @@ describe("summary grace dispatch", () => {
         onSummaryWait, logSummaryWait, latencySendId: "send", isSendCancelled: () => false,
         systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
         pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
-        leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
+        leanStartup: false, webhook: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
       };
       const dispatched = runDispatch(scope);
       await vi.advanceTimersByTimeAsync(0);
@@ -256,7 +256,7 @@ describe("summary grace dispatch", () => {
       const turn = sendTurn.mock.calls[0]![0];
       if (event === "mail" || event === "held mail") {
         expect(turn.text).toContain("folded peer reply");
-        expect(scope.markMailRead).toHaveBeenCalledWith(store, "thread", [{ id: "reply", text: "folded peer reply", upto: 17 }], "turn");
+        expect(scope.handFoldedMail).toHaveBeenCalledWith(store, "thread", [{ id: "reply", text: "folded peer reply", upto: 17 }], held ? ["reply-a", "reply-b"] : [], "turn");
       }
       expect(turn.resumeCursor).toBe(event === "background" ? "session" : undefined);
       if (event === "wait send" || event === "prepare send") {
@@ -276,7 +276,7 @@ describe("summary grace dispatch", () => {
       if (event === "held mail") {
         expect(turn.text).toContain("Pokkey: the build is green.");
         expect(turn.text).toContain("Pokkey: release notes are up.");
-        expect(scope.markPaneMailRead).toHaveBeenCalledWith(store, "thread", ["reply-a", "reply-b"], "turn", "fold");
+        expect(scope.handFoldedMail).toHaveBeenCalledExactlyOnceWith(store, "thread", [{ id: "reply", text: "folded peer reply", upto: 17 }], ["reply-a", "reply-b"], "turn");
       }
       if (note && !held) {
         expect(store.markPaneNotesDelivered).toHaveBeenCalledWith("bot", "thread", note.id, [note.id]);
@@ -383,7 +383,7 @@ describe("summary grace dispatch", () => {
       clearUnattended: () => {}, resumePaneWakes: () => {}, paneNoteTurnThreads: new Set(),
       ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined }, turnMessageOrder: undefined,
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
-      mailForTurn: () => [], markMailRead: vi.fn(), markPaneMailRead: vi.fn(), holdNotes: undefined,
+      mailForTurn: () => [], handFoldedMail: vi.fn(), markMailRead: vi.fn(), markPaneMailRead: vi.fn(), holdNotes: undefined,
       opensHostFiles: () => false, aboutYouPrompt: () => "", roomTaskThreads: () => new Set(), notOwnerChats: () => new Set(), privateWorkspace: false, task: { resumeCursors: {} },
       persona: "system", projectFolderPrompt: () => "", projectNotesPrompt: () => "", cwd: ".",
       computerKind: undefined, integrations: {}, browserPrompt: () => "", coordinationPrompt: "", credentialPrompt: "", routinePrompt: "",
@@ -404,7 +404,7 @@ describe("summary grace dispatch", () => {
       onSummaryWait: () => {}, logSummaryWait: () => {}, latencySendId: "send", isSendCancelled: (id: string) => id === "send" && cancelled,
       systemSeeds: { set: () => ({}) }, systemSeed: undefined, lastTurnToolRounds: 0, sessionToolRounds: 0,
       pendingInterruptThreads: { started: () => {} }, model, requestedModel: model, astra: false, effort: undefined,
-      leanStartup: false, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
+      leanStartup: false, webhook: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(), joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(), runsOnGeminiKey: () => false,
     };
     return { scope, messages, store, live, sendTurn, payload, summaryBuild, prepareContext, summarize, seed, cancel: () => { cancelled = true; } };
   }

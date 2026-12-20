@@ -27,7 +27,7 @@ const providers = [
 const rows = (): InstanceInfo[] => providers.map(([instanceId, driverKind, displayName]) => ({
   instanceId, driverKind, displayName, installHost: "darwin",
   install: BUILT_IN_DRIVERS.find((driver) => driver.driverKind === driverKind)!.install!,
-  snapshot: { state: "unavailable" }, models: { default: "", options: [] },
+  snapshot: { state: "unavailable", cliMissing: true }, models: { default: "", options: [] },
 }));
 
 function spec(id: string) {

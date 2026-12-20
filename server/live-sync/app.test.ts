@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
 import { listDevices, writeDeviceRecord } from "../device-sync.ts";
+import { FakeGoogle } from "../phone-relay/testing/google-issuer.ts";
 import { seatKey } from "../rooms/seat-key.ts";
 import { waitForExit } from "../testing/cleanup.ts";
 import { spawnTestNode } from "../testing/harness-auth.ts";
@@ -47,7 +48,7 @@ const call = (port: number, method: string, path: string, headers: Record<string
   });
 
 // This PC runs the app with chat sync on; the owner's laptop is a live sync wire in the test, reading the same folder.
-async function homeWithLaptop() {
+async function homeWithLaptop(relay = false) {
   const home = createFixtureHome("live-sync-app-");
   mkdirSync(join(home, "data"));
   mkdirSync(join(home, "ui"));
@@ -59,13 +60,23 @@ async function homeWithLaptop() {
   const laptopDir = join(home, "laptop");
   mkdirSync(laptopDir);
   const laptopRecord = (lastSeen: number) => writeDeviceRecord(sync, {
-    deviceId: "laptop", name: "Laptop", host: "laptop.tail1234.ts.net", chatSync: 2,
+    deviceId: "laptop", name: "Laptop", host: relay ? "" : "laptop.tail1234.ts.net", chatSync: 2,
     syncWriter: "fc000000-0000-4000-8000-000000000000", syncKey: seatKey(laptopDir),
   }, lastSeen);
   laptopRecord(Date.now());
   // Google and every other PC are fakes: tokens always refresh, Drive is empty, no tailnet host answers.
   const setup = join(home, "google.mjs");
   writeFileSync(setup, `
+    import https from "node:https";
+    import { syncBuiltinESMExports } from "node:module";
+    import { appendFileSync } from "node:fs";
+    if (${relay}) {
+      https.request = (options) => {
+        appendFileSync(new URL("requests", import.meta.url), options.hostname + options.path + "\\n");
+        throw new Error("relay down");
+      };
+      syncBuiltinESMExports();
+    }
     const fetch = globalThis.fetch;
     globalThis.fetch = async (input, options) => {
       const url = String(input?.url ?? input);
@@ -81,8 +92,9 @@ async function homeWithLaptop() {
       PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
       HOME: home, USERPROFILE: home, OMB_DATA_DIR: join(home, "data"),
       OMB_STATIC_DIR: join(home, "ui"), OMB_PORT: String(port), OMB_WEBHOOK_PORT: "0",
-      ORBIT_REMOTE_AUTO: "0", ORBIT_RELAY: "0", ORBIT_NO_WSL: "1", OMB_THREAD_SYNC_V2: "1",
-      ORBIT_REMOTE_HOST: "home.tail1234.ts.net", WINK_GOOGLE_CLIENT_ID: "client", WINK_GOOGLE_CLIENT_SECRET: "secret",
+      ORBIT_REMOTE_AUTO: "0", ORBIT_NO_WSL: "1", OMB_THREAD_SYNC_V2: "1",
+      ...(relay ? { WINK_TEAM_RELAY: "wink.test" } : { ORBIT_RELAY: "0", ORBIT_REMOTE_HOST: "home.tail1234.ts.net" }),
+      WINK_GOOGLE_CLIENT_ID: "client", WINK_GOOGLE_CLIENT_SECRET: "secret",
     },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,
@@ -106,7 +118,8 @@ async function homeWithLaptop() {
   const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
   await vi.waitFor(async () => expect((await call(port, "GET", "/api/health")).status).toBe(200), { timeout: 30_000, interval: 100 });
   const session = { sub: "first", email: "owner@example.invalid", refreshToken: "refresh" };
-  expect((await call(port, "PUT", "/api/internal/google-account", headers, session)).status).toBe(200);
+  const account = relay ? { ...session, idToken: new FakeGoogle().token({ sub: session.sub }) } : session;
+  expect((await call(port, "PUT", "/api/internal/google-account", headers, account)).status).toBe(200);
   // The app publishes its chat sync writer once chat sync runs.
   await vi.waitFor(() => expect(JSON.parse(readFileSync(join(sync, "devices/home.json"), "utf8")).syncWriter).toBeTruthy(), { timeout: 30_000, interval: 100 });
 
@@ -131,10 +144,17 @@ async function homeWithLaptop() {
   laptop.recheck();
   const wire = laptop;
   await vi.waitFor(() => expect(wire.peers()).toEqual([{ deviceId: "home", state: "connected" }]), { timeout: 20_000, interval: 50 });
-  return { port, headers, wire, laptopRecord };
+  return { home, port, headers, wire, laptopRecord };
 }
 
 describe("live chat sync in the running app", () => {
+  it("tries the team relay at sign-in with no tailnet and keeps both PCs out of the phone picker", async () => {
+    const { home, port, headers } = await homeWithLaptop(true);
+    await vi.waitFor(() => expect(readFileSync(join(home, "requests"), "utf8")).toContain("relay.wink.test/v1/enroll/google"));
+    expect(JSON.parse((await call(port, "GET", "/api/phone-relay/status", headers)).body)).toMatchObject({ enabled: false, configured: false, state: "off" });
+    expect(JSON.parse((await call(port, "GET", "/api/devices", headers)).body).devices).toEqual([]);
+  }, 120_000);
+
   it("closes a removed PC's live link before the removal answers", async () => {
     const { port, headers, wire, laptopRecord } = await homeWithLaptop();
     // The laptop's presence went quiet long enough for the list to show it offline; no Drive download says so.

@@ -29,7 +29,7 @@ import { LanguagePicker } from "./LanguagePicker";
 import { useI18n } from "@/lib/i18n";
 import { isTransientUpdateError } from "../../shared/update-error.mjs";
 import { mobileDevices, PhoneLinkSettings } from "./PhoneLinkSettings";
-import { PhoneNotificationSettings } from "./PhoneNotificationSettings";
+import { AllNotificationsRow, PhoneNotificationSettings } from "./PhoneNotificationSettings";
 import { loadSidebarSide, saveSidebarSide, type SidebarSide } from "@/lib/sidebar-preferences";
 import { isPhone, PHONE_SHEET_MAX, saveVibration, vibrationEnabled } from "@/lib/phone-swipe";
 import { saveRainbowBox, useRainbowBox, type RainbowBox } from "@/lib/rainbow-box";
@@ -52,7 +52,7 @@ import { ActivityCard } from "./ActivityCard";
 import { AboutYouCard } from "./AboutYouCard";
 import { RoomFilesFolderRow } from "./RoomFilesFolderRow";
 import { StorageRow } from "./StorageRow";
-import { trackScreen, trackSetting } from "@/lib/usage-stats";
+import { trackButton, trackScreen, trackSetting } from "@/lib/usage-stats";
 import { SHORTCUTS, shortcutLabel, type ShortcutId } from "@/lib/shortcuts";
 
 const SECTIONS: Array<{
@@ -157,7 +157,10 @@ export function UpdatesRow() {
         <button
           onClick={() => {
             if (s?.status === "available") return void updater.download().catch(() => {});
-            if (s?.status === "downloaded") return void updater.install().catch(() => {});
+            if (s?.status === "downloaded") {
+              trackButton("update-install", s.version);
+              return void updater.install().catch(() => {});
+            }
             check();
           }}
           disabled={s?.status === "checking" || s?.status === "downloading" || s?.status === "installing"}
@@ -675,6 +678,7 @@ export function SettingsModal({
             {section === "general" && (
               <>
                 <LanguagePicker />
+                <AllNotificationsRow />
                 {!window.ogb && <Card><PhoneNotificationSettings /></Card>}
                 <VibrationRow />
                 <UpdatesRow />

@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { writeFileAtomic } from "./atomic.ts";
+import { subscriptionLabel } from "./limit-handoff.ts";
 import { alias, orderedLogins, permitted, successors, type Login, type Rotation } from "./limit-rotation.ts";
 import { hasCapacity, LimitWaits } from "./limit-wait.ts";
 import { LimitWaitStore, type LimitWait } from "./limit-wait-store.ts";
@@ -19,6 +20,21 @@ const makeSlot = (id: string, email = id + "@example.test"): Login => ({
   id, base: "base", engine: "claude", generation: id === "base" ? 0 : 1,
   identity: createHash("sha256").update(email).digest("hex"), loginKey: "key-" + id,
 });
+
+it("names a private continuation without putting either sign-in name into a room", () => {
+  const login = makeSlot("next");
+  const named = { number: 2, nickname: "Studio" };
+  const unnamed = { number: 2, nickname: null };
+  const email = "person@example.com";
+  const room = { origin: { roomLimitId: "room" } };
+  expect(subscriptionLabel(login, { origin: {} }, named, email)).toBe("Studio");
+  expect(subscriptionLabel(login, { origin: {} }, unnamed, email)).toBe(email);
+  expect(subscriptionLabel(login, { origin: {} }, unnamed, "Organization")).toBe("Claude 2");
+  expect(subscriptionLabel(login, room, named, email)).toBe("Claude 2");
+  expect(subscriptionLabel(login, room, unnamed, email)).toBe("Claude 2");
+  expect(subscriptionLabel(login, undefined, named, email)).toBe("Claude 2");
+});
+
 const capacity = (at: number) => ({
   observedAt: new Date(at).toISOString(),
   windows: ["five_hour", "seven_day"].map(id => ({ id, usedPercent: 10, resetsAt: null })),
@@ -75,11 +91,11 @@ function fixture(ids = ["base", "next", "last"]) {
     waits.settled(thread, "turn", false);
     return waits.store.all().find(row => row.botId === bot)!;
   };
-  const refuse = (previous?: LimitWait) => {
+  const refuse = (previous?: LimitWait, model = "opus") => {
     const slot = login(state.main)!;
     unpaid.add(slot.id);
-    waits.track("bot", "bot-thread", previous?.selection ?? { instanceId: slot.id, mode: "automatic", model: "opus", effort: "high" }, previous?.id, {},
-      { generation: slot.generation, loginKey: slot.loginKey, effectiveModel: "opus" });
+    waits.track("bot", "bot-thread", previous?.selection ?? { instanceId: slot.id, mode: "automatic", model, effort: "high" }, previous?.id, {},
+      { generation: slot.generation, loginKey: slot.loginKey, effectiveModel: model });
     waits.bind("bot-thread", "turn");
     waits.failed("bot-thread", "turn", { resetsAt: null, refused: true }, "message", []);
     waits.settled("bot-thread", "turn", false);
@@ -88,6 +104,96 @@ function fixture(ids = ["base", "next", "last"]) {
   return { rotation, slots, unpaid, state, policy, stored, verify, commit, writes, usage, dispatch, handoff, released, changed, hit, refuse, open,
     waits: () => waits, reboot: () => { waits = open(); waits.reconcile(); } };
 }
+
+describe("continuing on the next sign-in", () => {
+  it("carries the chat through its own Gemini key to login change once", async () => {
+    const h = fixture(["base", "next"]);
+    for (const slot of h.slots) slot.engine = "gemini";
+    Object.assign(h.slots[0], { keyMode: true });
+    let auth = "key";
+    h.waits().deps.current = (_, id) => ({ threadId: "bot-thread", busy: false, controlKey: h.state.main,
+      requestKey: h.state.request + (id === "base" ? auth : id) });
+    h.commit.mockImplementationOnce(async (id, guard) => {
+      if (!guard()) throw new Error("stale");
+      h.state.main = id;
+      auth = "login";
+      h.slots[0].loginKey = "google";
+      h.waits().verifyLogins("base");
+      h.waits().reconcile();
+    });
+    h.refuse(undefined, "gemini-4-neon-medium");
+    await flush();
+    expect(h.state.main).toBe("next");
+    expect(h.dispatch.mock.calls.map(([row]) => [row.selection.instanceId, row.loginKey])).toEqual([["next", "key-next"]]);
+  });
+
+  it.each(["gemini", "grok"] as const)("tries the spare %s login before Codex", async engine => {
+    const h = fixture(["base"]);
+    h.slots.push({ ...makeSlot(engine), base: engine, engine }, { ...makeSlot("spare"), base: engine, engine },
+      { ...makeSlot("codex"), base: "codex", engine: "codex" });
+    const mains = new Map<string, string>();
+    h.rotation.main = base => mains.get(base) ?? base;
+    h.rotation.current = (row, id = row.selection.instanceId) => h.rotation.main(h.rotation.login(row.selection.instanceId)!.base) === id;
+    h.commit.mockImplementation(async (id, guard) => {
+      if (!guard()) throw new Error("stale");
+      mains.set(h.rotation.login(id)!.base, id);
+    });
+    h.rotation.stored = id => {
+      const report = capacity(h.state.now);
+      if (id === engine) report.windows[1].usedPercent = 100;
+      return report;
+    };
+    h.handoff.mockImplementation((row, slots) => {
+      const slot = slots[0];
+      if (slot) return { selection: { ...row.selection, instanceId: slot.id }, loginKey: slot.loginKey, controlKey: slot.id, activate() {} };
+    });
+    h.hit();
+    await flush();
+    expect(h.dispatch.mock.calls.map(([row]) => row.selection.instanceId)).toEqual(["spare"]);
+  });
+
+  it.each(["gemini-4-neon-medium", "claude-sonnet-4", "gpt-5"])("uses the Google quota pool for %s", async model => {
+    const h = fixture();
+    for (const slot of h.slots) slot.engine = "gemini";
+    h.rotation.stored = id => {
+      const report = capacity(h.state.now);
+      report.windows[1].usedPercent = 100;
+      const free = (id === "next") === model.startsWith("gemini") ? "gemini" : "3p";
+      const poolWindows = ["gemini", "3p"].flatMap(pool => report.windows.map(w =>
+        ({ ...w, id: pool + ":" + w.id, usedPercent: pool === free ? 50 : w.usedPercent })));
+      return { ...report, poolWindows };
+    };
+    h.refuse(undefined, model);
+    await flush();
+    expect(h.dispatch.mock.calls.map(([row]) => row.selection.instanceId)).toEqual(["next"]);
+  });
+
+  it.each(["in the queue", "after the write", "before sending"])("passes over a replacement that fills up %s", async stage => {
+    const h = fixture();
+    let spent = false;
+    h.rotation.stored = id => {
+      const report = capacity(h.state.now);
+      if (id === "next" && spent) report.windows[1].usedPercent = 100;
+      return report;
+    };
+    h.commit.mockImplementationOnce(async (id, guard) => {
+      spent = stage === "in the queue";
+      if (!guard()) throw new Error("stale");
+      h.state.main = id;
+      spent = stage === "after the write";
+    });
+    const sent: string[] = [];
+    h.dispatch.mockImplementation(async row => {
+      spent = true;
+      if (h.waits().canDispatch(row.id, row.selection, row)) sent.push(row.selection.instanceId);
+      else h.waits().dispatchFailed(row.id, row);
+    });
+    h.hit();
+    await flush();
+    expect(sent).toEqual(["last"]);
+    expect(h.state.main).toBe("last");
+  });
+});
 
 it("walks from the failed slot, wrapping once and skipping aliases and other bases", () => {
   const source = makeSlot("work");

@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { testHome } from "./testing/test-home.ts";
@@ -7,6 +8,7 @@ import { testHome } from "./testing/test-home.ts";
 import { loadConfig, parseConfigPatch, saveConfig } from "./config.ts";
 import { acpChildEnv } from "./drivers/acp/core.ts";
 import { grokSupport } from "./drivers/acp/grok.ts";
+import { watchGoogleProfile } from "./google-profile.ts";
 import { GOOGLE_ACCOUNT_ENV, GoogleAccount, GoogleAccountError, applyGoogleAccountMessage, googleAccountRoute, googlePhotoOffered, googleProfileFill, googleProfilePhoto, takeGoogleEnv, type GoogleSession } from "./google-account.ts";
 
 const CLIENT = { id: "client-id-test", secret: "client-secret-test" };
@@ -337,6 +339,43 @@ describe("profile fill from Google sign-in", () => {
       return reply;
     }) as unknown as typeof globalThis.fetch & ReturnType<typeof vi.fn>;
   const saved = () => vi.fn((_bytes: Buffer, mime: string) => `/api/attachments/saved.${mime === "image/png" ? "png" : "jpg"}`);
+
+  function start(profile: { avatarUrl?: string; avatarCleared?: boolean }, save: ReturnType<typeof saved>, fresh = false) {
+    const token = idToken({ name: "Ada", picture: PICTURE });
+    const endpoint = tokenEndpoint({ body: { ...ok().body, id_token: token } });
+    const google = account(endpoint, { t: 0 }, null);
+    const fetch = picture();
+    const refresh = vi.spyOn(google, "freshIdToken");
+    watchGoogleProfile(google, () => profile, save, (fill) => Object.assign(profile, fill), fetch);
+    google.setSession(SESSION, fresh ? token : null);
+    return { google, refresh, fetch };
+  }
+
+  it("fills an empty photo when Wink starts from a saved Google session", async () => {
+    const profile = {};
+    const save = saved();
+    const { google, refresh, fetch } = start(profile, save);
+    await setImmediate();
+    expect(save).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(profile).toEqual({ name: "Ada", avatarUrl: "/api/attachments/saved.png", googleAvatarUrl: "/api/attachments/saved.png" });
+    await google.freshIdToken();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(start(profile, save).refresh).not.toHaveBeenCalled();
+    expect(start({ avatarCleared: true }, save).refresh).not.toHaveBeenCalled();
+  });
+
+  it("fills the photo on the next start after the picture save threw ENOSPC", async () => {
+    const profile = {};
+    const save = saved().mockImplementationOnce(() => { throw Object.assign(new Error("disk full"), { code: "ENOSPC" }); });
+    expect(start(profile, save, true).refresh).not.toHaveBeenCalled();
+    await setImmediate();
+    expect(profile).toEqual({ name: "Ada" });
+    start(profile, save);
+    await setImmediate();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(profile).toMatchObject({ avatarUrl: "/api/attachments/saved.png" });
+  });
 
   it("fills an empty name and an unset avatar with the cached picture", async () => {
     const fetch = picture();

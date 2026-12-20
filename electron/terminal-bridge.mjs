@@ -27,7 +27,7 @@ function accountRuns(value) {
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Worker run fields are untyped host output.
     if (typeof botId !== "string" || typeof paneId !== "string" || label !== null && typeof label !== "string" || typeof accountId !== "string") return null;
     if (!BOT_ID_RE.test(botId) || paneId.length < 1 || paneId.length > 128 || label !== null && label.length > 40
-      || !["claude", "codex"].includes(engine) || !/^[\w.-]{1,128}$/.test(accountId)
+      || !["claude", "codex", "gemini"].includes(engine) || !/^[\w.-]{1,128}$/.test(accountId)
       || ["constructor", "prototype", "__proto__", ".", ".."].includes(accountId.toLowerCase())
       || !Number.isSafeInteger(accountGeneration) || accountGeneration < 0 || !["busy", "idle", "limit", "starting"].includes(state)) return null;
     runs.push({ botId, paneId, label, engine, accountId, accountGeneration, state });
@@ -232,7 +232,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
         const botId = parsed.searchParams.get("botId");
         const engine = parsed.searchParams.get("engine");
-        if (botId !== null && !BOT_ID_RE.test(botId) || engine !== null && !["claude", "codex"].includes(engine)) return json(res, 400, { error: "Invalid worker run filter" });
+        if (botId !== null && !BOT_ID_RE.test(botId) || engine !== null && !["claude", "codex", "gemini"].includes(engine)) return json(res, 400, { error: "Invalid worker run filter" });
         try {
           const filter = {};
           if (botId !== null) filter.botId = botId;
@@ -269,8 +269,10 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         if (req.method !== "GET") return json(res, 405, { error: "Method not allowed" });
         try {
           const sessions = {};
-          const labels = host.paneLabels ? host.paneLabels(sessions) : {};
+          const scripts = {};
+          const labels = host.paneLabels ? host.paneLabels(sessions, scripts) : {};
           const body = paneCountBody(labels);
+          if (Object.keys(scripts).length) body.scripts = scripts;
           if (!Object.keys(labels).length || Object.keys(sessions).length) body.sessions = sessions;
           return json(res, 200, body);
         } catch (error) {

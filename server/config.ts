@@ -139,7 +139,11 @@ const appConfigSchema = z.object({
   vertex: z.object({ key: optionalText }).optional(),
   /** Non-secret profile details shown in the sidebar. The cleared markers stop Google sign-in refilling what the user removed; googleAvatarUrl is the photo that came from Google. */
   profile: z
-    .object({ name: optionalText, email: optionalText, avatarUrl: botAvatarUrlSchema.optional(), nameCleared: z.boolean().optional(), avatarCleared: z.boolean().optional(), googleAvatarUrl: botAvatarUrlSchema.optional() })
+    .object({
+      name: optionalText, email: optionalText, avatarUrl: botAvatarUrlSchema.optional(), nameCleared: z.boolean().optional(),
+      avatarCleared: z.boolean().optional(), googleAvatarUrl: botAvatarUrlSchema.optional(),
+      avatarSync: z.object({ recordedAt: z.number().int().positive(), workspaceId: z.string().optional(), stamp: z.string().optional() }).optional(),
+    })
     .optional(),
   rooms: roomConfigSchema.optional(),
   localVm: localVmConfigSchema.optional(),
@@ -191,7 +195,7 @@ export interface AppConfig {
   anthropic?: { key?: string };
   vertex?: { key?: string };
   customKeys?: Record<string, CustomKey | null>;
-  profile?: { name?: string; email?: string; avatarUrl?: string; nameCleared?: boolean; avatarCleared?: boolean; googleAvatarUrl?: string };
+  profile?: z.infer<typeof appConfigSchema>["profile"];
   rooms?: { turnTimeoutMinutes: number };
   /** Shared preserves the historical singleton. Per-bot gives every bot a
    * separate container, durable workspace, viewer and lease. */
@@ -593,12 +597,15 @@ export function instanceConfigs(cfg: AppConfig, accounts?: readonly import("./ac
     const environment = { ...entry.environment };
     for (const [key, value] of injectedEnvironment(cfg, entry.driver)) environment[key] = value;
     entry.environment = environment;
-    if (entry.driver === "antigravityAgent") Object.assign(entry, geminiKeyInstance(cfg, entry));
   }
   if (accounts?.length) for (const account of accounts) {
     if (!Object.hasOwn(map, account.of) || Object.hasOwn(map, account.id)) throw new Error("Invalid account instance");
     const base = map[account.of];
     map[account.id] = { ...base, environment: { ...base.environment }, account };
+  }
+  for (const entry of Object.values(map)) {
+    // The saved Gemini API key belongs to the default row only, never added Google rows.
+    if (entry.driver === "antigravityAgent" && !entry.account) Object.assign(entry, geminiKeyInstance(cfg, entry));
   }
   return map;
 }

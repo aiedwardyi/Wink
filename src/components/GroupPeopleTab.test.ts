@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { retryPortrait } from "@/lib/room-portraits";
+import { roomAlertsOff } from "@/lib/room-alerts";
 import { closeShow } from "@/lib/show-pane";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { useStore } from "@/state/store";
@@ -311,7 +312,7 @@ describe("Acceptance 1 + compact layout: People tab in all three group kinds and
     for (const btn of botMores) {
       expect(btn.className).toContain("opacity-0");
       expect(btn.className).toContain("group-hover/row:opacity-100");
-      expect(btn.className).toContain("group-focus-within/row:opacity-100");
+      expect(btn.className).toContain("focus-visible:opacity-100");
     }
     expect(list.querySelector("[data-group-invite]")).not.toBeNull();
     const addBtn = list.querySelector<HTMLButtonElement>("[data-room-add-bot]");
@@ -384,7 +385,73 @@ describe("Acceptance 1 + compact layout: People tab in all three group kinds and
   });
 });
 
+describe("Group details and Activity in older groups", () => {
+  it.each(["mixed", "people", "older host", "joined"])("opens the same reply rules and Plan and History for %s", async (kind) => {
+    const joined = kind === "joined" || kind === "older host";
+    const group = kind === "people" ? hostedTeamRoom() : sharedGroup();
+    if (kind === "mixed") Reflect.deleteProperty(group, "defaultResponder");
+    await boot({ reducedMotion: true, groups: joined ? [] : [group], joinedRooms: joined ? [joinedRoomView(kind === "older host")] : [] });
+    await act(async () => store.dispatch!({ type: "select", id: joined ? "joined:r-joined" : group.id }));
+    await click(await found(() => $("main [data-show-pane-button]")));
+    await click(await found(() => $("[data-pane-activity] [role=tab]")));
+    const tabs = [...document.querySelectorAll('[data-tab="activity"] [role=radio]')];
+    expect(tabs.map(tab => tab.textContent)).toEqual(["Plan", "History"]);
+    await click(tabs[0]);
+    expect($('[data-tab="activity"]')?.textContent).toContain("No shared plan yet.");
+    await click(tabs[1]);
+    expect(tabs[1].getAttribute("aria-checked")).toBe("true");
+    await act(async () => { closeShow(); });
+    const details = await openGroupDetails();
+    const picker = details.querySelector("[data-who-answers] button");
+    expect(picker?.textContent).toBe(kind === "older host" ? "Only @mentioned members" : joined ? "Pixel" : "Everyone responds");
+    await click(picker);
+    const options = [...document.querySelectorAll('[role=menuitemradio]')];
+    expect(options.map(item => item.textContent)).toEqual(["Everyone responds", ...joined ? ["Pixel"] : kind === "mixed" ? ["Scout", "Juno"] : [], "Only @mentioned members"]);
+    if (joined) {
+      expect(options.every(item => item.getAttribute("aria-disabled") === "true")).toBe(true);
+      expect(details.querySelector("[data-room-picture-button]")).toBeNull();
+    } else {
+      await click(options.at(-1));
+      expect(calls).toContainEqual({ method: "PATCH", path: "/api/groups/" + group.id, body: { defaultResponder: { kind: "mentions" } } });
+    }
+  });
+});
+
+describe("Group alerts", () => {
+  it.each(["g-shared", "g-team", "joined:r-joined"])("has one alert switch in details for %s", async (id) => {
+    await boot({ groups: [sharedGroup(), hostedTeamRoom()], joinedRooms: [joinedRoomView(true)], reducedMotion: true });
+    await act(async () => store.dispatch!({ type: "select", id }));
+    const details = await openGroupDetails();
+    expect(document.querySelectorAll('[aria-label="Turn off alerts for this group"]')).toHaveLength(1);
+    const alerts = details.querySelector('[role=switch]');
+    await click(alerts);
+    expect(alerts?.getAttribute("aria-checked")).toBe("false");
+    expect(roomAlertsOff()).toEqual([id]);
+    await click(alerts);
+    expect(alerts?.getAttribute("aria-checked")).toBe("true");
+    expect(roomAlertsOff()).toEqual([]);
+  });
+});
+
 describe("Acceptance 2: Group details keeps only group info and drops people/bots lists", () => {
+  it("offers Change photo from a private group's details and updates the header", async () => {
+    const local = sharedGroup({ hosted: undefined, room: undefined, setupSkippedAt: 1 });
+    const picture = "P".repeat(24);
+    await boot({ groups: [local], reducedMotion: true, route: call => {
+      if (call.path.startsWith("/api/rooms/local-g-shared/files?")) return reply({ file: { id: picture } });
+      if (call.method === "PATCH") return reply({ group: { ...local, picture } });
+    } });
+    await act(async () => store.dispatch!({ type: "select", id: local.id }));
+    const details = await openGroupDetails();
+    await click(details.querySelector("[data-room-picture-button]"));
+    expect(details.querySelector("[role=menuitem]")?.textContent).toBe("Change photo");
+    const input = details.querySelector<HTMLInputElement>("[data-room-picture-input]")!;
+    Object.defineProperty(input, "files", { value: [new File(["photo"], "group.png", { type: "image/png" })] });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    expect($("main [data-room-title] img")?.getAttribute("src")).toBe(`/api/rooms/local-g-shared/files/${picture}/preview`);
+    expect(calls.some(call => call.path.endsWith("/share"))).toBe(false);
+  });
+
   it("keeps name, picture and join code in GroupView details without people or bots lists", async () => {
     await boot({ groups: [sharedGroup()] });
     await act(async () => store.dispatch!({ type: "select", id: "g-shared" }));
@@ -421,7 +488,8 @@ describe("Acceptance 2: Group details keeps only group info and drops people/bot
     expect(details.querySelector("[data-room-picture]")).not.toBeNull();
     expect(details.querySelector('[data-room-details-section="people"], [data-room-details-section="bots"]')).toBeNull();
     expect(details.querySelector("[data-add-my-bot]")).toBeNull();
-    expect(details.textContent).not.toContain("Pixel");
+    expect(details.querySelector("[data-who-answers] button")?.textContent).toBe("Pixel");
+    expect(details.querySelector("[data-room-bot]")).toBeNull();
     expect(details.textContent).not.toContain("Mochi");
   });
 });
@@ -600,7 +668,7 @@ describe("People tab person ⋯ menu: Can make bots work and actions", () => {
     expect(more).not.toBeNull();
     expect(more.className).toContain("opacity-0");
     expect(more.className).toContain("group-hover/row:opacity-100");
-    expect(more.className).toContain("group-focus-within/row:opacity-100");
+    expect(more.className).not.toContain("group-focus-within/row:opacity-100");
     expect(more.className).toContain("focus-visible:opacity-100");
 
     // ⋯ click opens Message, Can make bots work (checked), Remove

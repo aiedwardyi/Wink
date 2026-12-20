@@ -97,7 +97,7 @@ const taskResumePacketSchema = z.object({
   lastAskId: z.number().int().nonnegative().optional(),
 }).strict();
 
-export type TaskResumePacket = z.output<typeof taskResumePacketSchema>;
+export type TaskResumePacket = z.output<typeof taskResumePacketSchema> & { checkedAt?: Record<string, number> };
 type TaskArtifact = z.output<typeof artifactItemSchema>;
 
 export interface TaskStateOptions {
@@ -238,8 +238,9 @@ const markOf = (ask: TaskAsk): z.input<typeof marksSchema>[string] => {
 };
 // A staged rename can share the saved ask's id and creation time. Keep both versions until commit.
 const matchSlot = (ask: TaskAsk) => `match:${ask.id}:${ask.changedAt}:${createHash("sha256").update(ask.ask).digest("base64url")}`;
-function marksOf(asks: readonly TaskAsk[] | undefined): z.input<typeof marksSchema> {
+function marksOf(asks: readonly TaskAsk[] | undefined, checkedAt?: TaskResumePacket["checkedAt"]): z.input<typeof marksSchema> {
   const marks: z.input<typeof marksSchema> = {};
+  for (const [id, time] of Object.entries(checkedAt ?? {})) marks[`check:${id}`] = time;
   for (const ask of asks ?? []) {
     if (ask.kind === "promise" || ask.key) marks[ask.id] = markOf(ask);
     if (ask.matchKey) marks[matchSlot(ask)] = { at: ask.at, key: ask.matchKey };
@@ -311,6 +312,9 @@ function readMarks(path: string): PromiseMarks {
 }
 
 function marked(packet: TaskResumePacket, marks: PromiseMarks, parts: PartsFile = {}): TaskResumePacket {
+  // Closed asks can fall off immediately, but their check still counts for the day.
+  const checks = Object.entries(marks).filter(([slot]) => slot.startsWith("check:"));
+  if (checks.length) packet = { ...packet, checkedAt: Object.fromEntries(checks.map(([slot, mark]) => [slot.slice(6), mark.at])) };
   if (!packet.asks || (!Object.keys(marks).length && !Object.keys(parts).length)) return packet;
   return { ...packet, asks: packet.asks.map((ask) => {
     const mark = (slot: string) => marks[slot]?.at === ask.at ? marks[slot] : undefined;
@@ -353,12 +357,12 @@ function prepareMarks(path: string, raw: string, saved: TaskResumePacket, stagin
   // An exact replay of the saved text restores that version, not a different stage's marks.
   const superseded = stage && raw === committed && stage.raw !== raw;
   const active = superseded ? prior : pending ?? prior;
-  const packet = active?.asks ? marked(saved, marksSchema.parse({ ...marksOf(active.asks), ...marksOf(saved.asks) }), { ...partsFileOf(active.asks), ...partsFileOf(saved.asks) }) : saved;
-  const next = marksOf(packet.asks);
+  const packet = active ? marked(saved, marksSchema.parse({ ...marksOf(active.asks), ...marksOf(saved.asks, saved.checkedAt ?? active.checkedAt) }), { ...partsFileOf(active.asks), ...partsFileOf(saved.asks) }) : saved;
+  const next = marksOf(packet.asks, packet.checkedAt);
   const nextParts = partsFileOf(packet.asks);
   // Identical committed bytes cannot signal a rename. The atomic sidecar replacement commits it.
   if (staging || text !== committed) {
-    const kept = marksOf(prior?.asks);
+    const kept = marksOf(prior?.asks, prior?.checkedAt);
     const keptParts = partsFileOf(prior?.asks);
     const occupied = new Set(prior?.asks?.map((ask) => ask.id));
     const keep = <T>(into: Record<string, T>, slots: Record<string, T>, id: string, prefix: string) => {
@@ -368,16 +372,19 @@ function prepareMarks(path: string, raw: string, saved: TaskResumePacket, stagin
         else if (JSON.stringify(into[slot]) !== JSON.stringify(mark)) into[prefix + slot] = mark;
       }
     };
-    const add = (version: string, asks: readonly TaskAsk[] | undefined) => {
+    const add = (version: string, record: TaskResumePacket) => {
       const prefix = versionOf(version);
-      for (const ask of asks ?? []) {
+      for (const [slot, time] of Object.entries(marksOf(undefined, record.checkedAt))) {
+        if (kept[slot] !== time) kept[prefix + slot] = time;
+      }
+      for (const ask of record.asks ?? []) {
         keep(kept, marksOf([ask]), ask.id, prefix);
         keep(keptParts, partsFileOf([ask]), ask.id, prefix);
         occupied.add(ask.id);
       }
     };
-    if (stage && stage.text !== text) add(stage.text, pending?.asks);
-    add(text, packet.asks);
+    if (stage && pending && stage.text !== text) add(stage.text, pending);
+    add(text, packet);
     setMarks(path, kept);
     setParts(path, keptParts);
   }
@@ -394,7 +401,7 @@ function sealed(packet: TaskResumePacket, dir: string): { path: string; serializ
   const normalized = normalize(packet);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = taskStatePath(normalized.threadId, dir);
-  const marks = marksOf(normalized.asks);
+  const marks = marksOf(normalized.asks, packet.checkedAt);
   const asks = normalized.asks?.map((ask) => {
     if (ask.kind !== "promise" && !ask.key && !ask.matchKey && !ask.parts) return ask;
     const plain = { ...ask };

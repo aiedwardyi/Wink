@@ -59,7 +59,7 @@ export function TermStatusLine({ bot, engine, cwd = bot.cwd, hidden }: { bot: Bo
     <div data-term-status data-term-window={bot.name} role="group" aria-label={t("term.status.aria")} className="term-status">
       <div>
         <span aria-hidden="true" className="text-accent">◆</span> {model}
-        {cwd && (
+        {cwd && cwd !== bot.workspaceDir && (
           <>
             <span aria-hidden="true" className="text-ink-secondary"> │ </span>
             {shortPath(cwd, capabilities.host.homeDir)}

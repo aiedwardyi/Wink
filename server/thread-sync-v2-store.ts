@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { isVoiceLine } from "../shared/live-call.ts";
 import type { BootRows } from "./boot-reads.ts";
-import { lastMessageAt, messageDatabase, threadVersion, withMessageTransaction } from "./message-db.ts";
+import { lastMessageAt, messageDatabase, readMessage, threadVersion, withMessageTransaction } from "./message-db.ts";
 import { soonAfterWake, wakeClock } from "./pc-wake.ts";
 import { dropPendingThreadPictures, hasThreadPictures, publishThreadPictures, publishUnsyncedPictures } from "./picture-sync.ts";
 import { isRoomScope, type RoomThreads } from "./room-thread-sync.ts";
@@ -16,11 +16,21 @@ import { CONFLICT_NOTICE_V2, isConflictNotice, shared, THREAD_SYNC_POLL_MS } fro
 import { noticesOnPath, onActivePath, pathHolds, storedLeaf } from "./thread-sync-path.ts";
 import { createSyncEngine, type LivePacketIngestResult, type RawSyncPacket } from "./thread-sync-v2-engine.ts";
 import { initializeMigration, registerMigration, type MigrationProgress } from "./thread-sync-v2-migration.ts";
-import { findSplit } from "./thread-sync-v2-split.ts";
-import { ThreadSyncV2, type SyncChange, type SyncMutation, type SyncNotices, type SyncOptions, type SyncScope, type SyncSeen, type SyncSplit } from "./thread-sync-v2.ts";
+import { findConcurrentMerge, findReparentConflictResolutions, findSplit } from "./thread-sync-v2-split.ts";
+import { ThreadSyncV2, type SyncChange, type SyncMerge, type SyncMutation, type SyncNotices, type SyncOptions, type SyncScope, type SyncSeen, type SyncSplit } from "./thread-sync-v2.ts";
 
 const FLUSH_DELAY_MS = 3_000;
 const JOIN_WINDOW_MS = 10 * 60_000;
+const MERGE_PAGE = 24;
+
+interface MergePlan {
+  batch: string;
+  at: number;
+  beforeSeq: number;
+  oldLeaf: string | null;
+  tip: string;
+  rows: Array<Pick<Message, "id" | "parentId" | "answersCard" | "compaction"> & { origin?: string; oldParent: string | null }>;
+}
 
 interface Target {
   botId: string;
@@ -64,6 +74,7 @@ interface PathReader {
   onPath(threadId: string, ids: string[]): Promise<boolean>;
   notices(scope: SyncScope): Promise<SyncNotices>;
   split(scope: SyncScope, main: string, own: string, leaf: string | null): Promise<SyncSplit | undefined>;
+  merge(scope: SyncScope, main: string, others: string[], own: string | null): Promise<SyncMerge | undefined>;
 }
 
 export interface SyncStoreHost {
@@ -135,6 +146,12 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     CREATE TABLE IF NOT EXISTS sync_v2_notices (thread TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sync_v2_cleaned (thread TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS sync_v2_joins (thread TEXT PRIMARY KEY, missed INTEGER NOT NULL, tip TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sync_v2_merges (
+      id INTEGER PRIMARY KEY, batch TEXT NOT NULL, thread TEXT NOT NULL, row_id TEXT NOT NULL,
+      old_parent TEXT, new_parent TEXT, old_leaf TEXT, new_leaf TEXT, at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sync_v2_merges_thread ON sync_v2_merges(thread, id);
+    CREATE TABLE IF NOT EXISTS sync_v2_merge_plans (thread TEXT PRIMARY KEY, plan TEXT NOT NULL, done INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS sync_v2_conflict_changes ON sync_v2_changes(thread, cursor) WHERE conflict = 1;
     INSERT OR IGNORE INTO sync_v2_migration_log VALUES (1, 0);
   `));
@@ -392,9 +409,10 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     return serial(() => flush(threadId));
   };
 
-  function project(threadId: string, target: Target, mutations: SyncMutation[]): SyncMutation[] {
+  function project(threadId: string, target: Target, mutations: SyncMutation[], lifted = false): SyncMutation[] {
     if (!mutations.some((mutation) => mutation.kind === "row" || mutation.kind === "head")) return mutations;
     const lift = (id: string | null) => {
+      if (lifted) return id;
       const visited = new Set<string>();
       while (id && !visited.has(id)) {
         visited.add(id);
@@ -410,7 +428,11 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       if (mutation.kind !== "row") return [mutation];
       const projected = room(target)?.outgoing(host.project(mutation.value)) ?? host.project(mutation.value);
       const { messages: rows } = shared({ title: "", createdAt: 0, messages: [projected], activeLeafId: null });
-      return rows.map((row) => ({ kind: "row", value: { ...row, parentId: lift(row.parentId ?? null) } }));
+      return rows.map((row): SyncMutation => {
+        const out: Extract<SyncMutation, { kind: "row" }> = { kind: "row", value: { ...row, parentId: lift(row.parentId ?? null) } };
+        if (mutation.origin) out.origin = mutation.origin;
+        return out;
+      });
     });
   }
 
@@ -519,6 +541,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     if (host.running(threadId) || cleaning.has(threadId)) return "running";
     const task = stored(threadId);
     if (!task?.eligible) return "skipped";
+    if (await resumeMerge(task)) return "running";
     if (deferredLive.has(threadId)) {
       const deferred = await projectLive(task);
       if (deferred || host.running(threadId)) return "running";
@@ -579,6 +602,7 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     if (!task?.eligible) return;
     const transport = await client();
     if (!transport || host.running(threadId)) return;
+    if (await resumeMerge(task)) return;
     const pulled = await transport.pull(task);
     if (!host.enabled() || host.folder() !== workerFolder || host.running(threadId)) return;
     const cursor = task.cursor;
@@ -591,9 +615,118 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     if (host.enabled() && host.folder() === workerFolder) syncHold.pulled(workerFolder!, task, pulled.heads);
   }
 
+  function resolveReparentConflicts(task: StoredTask): void {
+    const resolved = withMessageTransaction((db) => {
+      if (newConflict(task, db) === undefined) return [];
+      const checked = Number(db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(task.threadId)?.cursor ?? 0);
+      const ids = new Set<string>();
+      const stmt = db.prepare(`SELECT cursor, kind, row_id AS id FROM sync_v2_changes
+        WHERE thread = ? AND conflict = 1 AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT 128`);
+      for (let after = checked; ;) {
+        // SAFETY: Selects integer cursor, sync kind, and row id from sync_v2_changes.
+        const page = stmt.all(task.threadId, after, task.cursor) as Array<{ cursor: number; kind: string; id: string }>;
+        for (const entry of page) {
+          if (entry.kind === "row" && entry.id) ids.add(entry.id);
+        }
+        if (page.length < 128) break;
+        after = page.at(-1)!.cursor;
+      }
+      return ids.size ? findReparentConflictResolutions(db, engine, task, [...ids]) : [];
+    });
+    if (!resolved.length) return;
+    const beforeSeq = engine.seen(task.threadId)[writer] ?? 0;
+    for (let i = 0; i < resolved.length; i += 120) {
+      const chunk = resolved.slice(i, i + 120);
+      const mutations: SyncMutation[] = chunk.map((entry) => {
+        const out: Extract<SyncMutation, { kind: "row" }> = { kind: "row", value: entry.message };
+        if (entry.origin) out.origin = entry.origin;
+        return out;
+      });
+      const changes: SyncChange[] = chunk.map((entry) => ({
+        cursor: 0, kind: "row", rowId: entry.message.id, value: entry.message, conflict: false,
+      }));
+      // Frontier rows already carry outgoing sync ids, so commit as-is and map incoming on apply.
+      engine.commit(task, mutations, undefined, () => applyTo(task, task.threadId, changes, false));
+    }
+    const afterSeq = engine.seen(task.threadId)[writer] ?? 0;
+    schedule(task.threadId);
+    if (task.eligible && afterSeq > beforeSeq) {
+      notifyLocalCommit({ botSyncId: task.botSyncId, threadId: task.threadId, writerId: writer, firstSeq: beforeSeq + 1, lastSeq: afterSeq });
+    }
+  }
+
+  async function resumeMerge(task: StoredTask): Promise<boolean> {
+    const saved = messageDatabase().prepare("SELECT plan, done FROM sync_v2_merge_plans WHERE thread = ?").get(task.threadId);
+    if (!saved) return false;
+    await writeMerge(task, JSON.parse(String(saved.plan)), Number(saved.done));
+    return closed || host.running(task.threadId);
+  }
+
+  async function applyConcurrentMerge(task: StoredTask, merge: SyncMerge): Promise<void> {
+    const plan: MergePlan = {
+      batch: randomUUID(), at: Date.now(), beforeSeq: engine.seen(task.threadId)[writer] ?? 0,
+      oldLeaf: storedLeaf(messageDatabase(), task.threadId), tip: merge.tip,
+      rows: merge.rows.map(({ message: { id, parentId, answersCard, compaction }, oldParent, origin }) => ({ id, parentId, answersCard, compaction, oldParent, origin })),
+    };
+    await writeMerge(task, plan, 0);
+  }
+
+  async function writeMerge(task: StoredTask, plan: MergePlan, start: number): Promise<void> {
+    const { batch, at, beforeSeq, oldLeaf, tip, rows } = plan;
+    const { threadId } = task;
+    for (let offset = start; ; offset += MERGE_PAGE) {
+      if (offset > start) await new Promise<void>((resolve) => setImmediate(resolve));
+      if (closed || host.running(threadId)) return;
+      if (stored(threadId)?.deleted) {
+        messageDatabase().prepare("DELETE FROM sync_v2_merge_plans WHERE thread = ?").run(threadId);
+        return;
+      }
+      // A local patch or branch selection can land between pages.
+      const chunk = rows.slice(offset, offset + MERGE_PAGE).flatMap((entry) => {
+        const current = readMessage(threadId, entry.id);
+        if (!current || (current.parentId ?? null) !== entry.oldParent) return [];
+        const message = { ...current, parentId: entry.parentId };
+        if (entry.answersCard !== undefined && message.answersCard === undefined) message.answersCard = entry.answersCard;
+        if (entry.compaction !== undefined) message.compaction = entry.compaction;
+        return [{ ...entry, message }];
+      });
+      const final = offset + MERGE_PAGE >= rows.length;
+      const mutations: SyncMutation[] = chunk.map((entry) => {
+        const out: Extract<SyncMutation, { kind: "row" }> = { kind: "row", value: entry.message };
+        if (entry.origin) out.origin = entry.origin;
+        return out;
+      });
+      const changes: SyncChange[] = chunk.map((entry) => ({
+        cursor: 0, kind: "row", rowId: entry.message.id, value: entry.message, conflict: false,
+      }));
+      if (final && storedLeaf(messageDatabase(), threadId) === oldLeaf) {
+        mutations.push({ kind: "head", value: tip });
+        changes.push({ cursor: 0, kind: "head", rowId: "", value: tip, conflict: false });
+      }
+      engine.commit(task, project(threadId, task, mutations, true), undefined, (db) => {
+        if (!final && !offset) db.prepare("INSERT INTO sync_v2_merge_plans VALUES (?, ?, ?)").run(threadId, JSON.stringify(plan), MERGE_PAGE);
+        else if (!final) db.prepare("UPDATE sync_v2_merge_plans SET done = ? WHERE thread = ?").run(offset + MERGE_PAGE, threadId);
+        else if (offset) db.prepare("DELETE FROM sync_v2_merge_plans WHERE thread = ?").run(threadId);
+        const record = db.prepare("INSERT INTO sync_v2_merges(batch, thread, row_id, old_parent, new_parent, old_leaf, new_leaf, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
+        for (const entry of chunk) {
+          record.run(batch, threadId, entry.id, entry.oldParent, entry.parentId ?? null, oldLeaf, tip, at);
+        }
+        applyTo(task, threadId, changes, true);
+      });
+      if (final) break;
+    }
+    if (tip !== noticeHeads.get(threadId)?.leaf) noticeHeads.delete(threadId);
+    const afterSeq = engine.seen(task.threadId)[writer] ?? 0;
+    schedule(task.threadId);
+    if (task.eligible && afterSeq > beforeSeq) {
+      notifyLocalCommit({ botSyncId: task.botSyncId, threadId: task.threadId, writerId: writer, firstSeq: beforeSeq + 1, lastSeq: afterSeq });
+    }
+  }
+
   async function resolveHeads(task: StoredTask, transport: PathReader, changed: boolean, own: string | null | undefined): Promise<void> {
     for (;;) {
       if (host.running(task.threadId) || task.deleted || engine.variants(task, "delete").some((item) => !item.version.legacy) || engine.changes(task, task.cursor, 1).length) return;
+      resolveReparentConflicts(task);
       const heads = engine.variants(task, "head").filter((item) => !item.version.legacy);
       if (!heads.length) return;
       let resolve = heads.length > 1;
@@ -604,6 +737,23 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       }
       if (!resolve && !changed) return;
       const value = z.string().nullable().parse(heads[0].version.value);
+      if (value) {
+        const distinct = new Set<string>();
+        // An older peer can publish a fork and its automatic resolution in the same pull.
+        const choices = changed && heads.some((item) => engine.automatic(task, item)) ? engine.choiceHeads(task, heads) : [];
+        for (const item of [...heads, ...choices]) {
+          const head = z.string().nullable().parse(item.version.value);
+          if (head && head !== value) distinct.add(head);
+        }
+        if (own && own !== value) distinct.add(own);
+        const otherHeads = [...distinct].filter((head) => !withMessageTransaction((db) => pathHolds(db, task.threadId, value, new Set([head]))));
+        if (otherHeads.length) {
+          const stamp = chatStamp(task.threadId);
+          const merged = await transport.merge(task, value, otherHeads, own ?? null);
+          if (host.running(task.threadId) || chatStamp(task.threadId) !== stamp) continue;
+          if (merged) return applyConcurrentMerge(task, merged);
+        }
+      }
       let split: SyncSplit | undefined;
       if (own && value && own !== value && !withMessageTransaction((db) => pathHolds(db, task.threadId, value, new Set([own])))) {
         const stamp = chatStamp(task.threadId);
@@ -694,6 +844,10 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       const transport = await client();
       return transport ? transport.split(scope, main, own, leaf) : findSplit(messageDatabase(), engine, { writer, deviceId: host.deviceId }, scope, main, own, leaf);
     },
+    async merge(scope, main, others, own) {
+      const transport = await client();
+      return transport ? transport.merge(scope, main, others, own) : findConcurrentMerge(messageDatabase(), engine, { writer }, scope, main, others, own);
+    },
   };
 
   async function projectLive(task: StoredTask, counts?: Pick<LiveIngestResult, "applied" | "conflicts" | "quarantined" | "rejected">): Promise<boolean> {
@@ -704,6 +858,10 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
     }
     const cursor = task.cursor;
     const own = ownHead(task.threadId);
+    if (await resumeMerge(task)) {
+      deferredLive.add(task.threadId);
+      return true;
+    }
     await adopt(task, liveReader, () => !closed && host.enabled() && !host.running(task.threadId), counts);
     if (host.running(task.threadId)) {
       deferredLive.add(task.threadId);

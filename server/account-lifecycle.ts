@@ -1,6 +1,6 @@
 import type { ProviderSnapshot } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
-import { AccountError, AccountService, MISSING_HOME, missingAccountHome, type AccountRecord } from "./accounts.ts";
+import { AccountError, AccountService, loginHash, MISSING_HOME, missingAccountHome, type AccountRecord } from "./accounts.ts";
 import { LoginBusyError, SIGNED_IN_ELSEWHERE, type LoginCapture } from "./engine-login.ts";
 import { ENGINE_OF } from "./account-names.ts";
 import type { BotAccounts } from "./bot-accounts.ts";
@@ -22,12 +22,14 @@ type Hooks = {
   onMainChanged?(change: MainChange): void;
   /** The account's number in Usage and Connections (Claude 2), when it has one. */
   number?(id: string): number | undefined;
+  /** Switch Gemini chat off API key mode in the same step when an added Google row takes Main. */
+  leaveGeminiKeyMode?(baseId: string): Promise<void>;
 };
 
 type Main = { id: string; generation: number };
 /** The session asking (signInOwner) and the sign-in generation it saw when its request arrived. */
 export type SignInRequest = { owner?: string; generation?: number };
-export type MainChange = { base: string; engine: "claude" | "codex" | "grok"; from: Main; to: Main; seq: number };
+export type MainChange = { base: string; engine: "claude" | "codex" | "grok" | "gemini"; from: Main; to: Main; seq: number };
 
 let mainSeq = 0;
 
@@ -57,8 +59,6 @@ export class AccountLifecycle {
   private retries = new Map<string, { delay: number; timer?: ReturnType<typeof setTimeout> }>();
   private disposed = false;
   private stopProbed: () => void;
-  // The login a Main row's press showed, for its drain's logout.
-  private drainLogins = new Map<string, string | null>();
   // Sign-outs waiting on the login's check, for presses that join them.
   private endings = new Map<string, Promise<unknown>>();
   // Presses waiting on a short job already running. A second press joins the first.
@@ -102,6 +102,7 @@ export class AccountLifecycle {
   }
 
   async restore() {
+    if (this.accounts.hasPendingCleanup) await this.accounts.cleanupRetiredHomes();
     for (const [id, drain] of Object.entries(this.accounts.drains)) {
       if (drain.phase === "logout") await this.accounts.drain(id, drain.destinationId, "failed");
     }
@@ -159,9 +160,34 @@ export class AccountLifecycle {
   useForBots(id: string, guard?: () => boolean) {
     return this.exclusive(async () => {
       if (!this.bots) throw new AccountError("Account routing is unavailable", 503);
+      const account = this.accounts.get(id);
+      const previous = account ? (this.accounts.defaultFor(account.of) ?? account.of) : undefined;
       await this.bots.useForBots(id, guard);
+      if (account && this.registry.get(id)?.driverKind === "antigravityAgent") {
+        try {
+          if (this.hooks.leaveGeminiKeyMode) await this.hooks.leaveGeminiKeyMode(account.of);
+          else await this.registry.leaveGeminiKeyMode?.(account.of);
+        } catch (error) {
+          if (previous) await this.accounts.setDefault(account.of, previous).catch(() => {});
+          throw error;
+        }
+      }
       return {};
     });
+  }
+
+  /** Put Gemini Main back on the default row when chat switches onto the saved API key. */
+  resetGeminiMainForKeyMode() {
+    return this.exclusive(async () => {
+      if (this.accounts.error) return;
+      for (const row of this.accounts.list()) {
+        if (!row.existing || row.driverKind !== "antigravityAgent" || this.accounts.drains[row.of]) continue;
+        if (this.accounts.defaultFor(row.of)) await this.accounts.setDefault(row.of, row.of);
+        if (this.registry.get(row.of)?.adapter.capabilities.rateLimits === false && this.registry.accountBlocked(row.of)) {
+          this.registry.blockAccount(row.of, false);
+        }
+      }
+    }, false);
   }
 
   add(of: string, device: boolean, owner: string) {
@@ -351,15 +377,17 @@ export class AccountLifecycle {
         }
         const blocked = this.registry.accountBlocked(id);
         this.registry.blockAccount(id, true);
-        try { await this.accounts.drain(id, destinationId); }
+        try { await this.accounts.drain(id, destinationId, "draining", login); }
         catch (error) { this.registry.blockAccount(id, blocked); throw error; }
-        if (login !== undefined) this.drainLogins.set(id, login);
         return this.handoff(id, async () => {
           try { return await this.advanceDrain(id); } finally { this.scheduleDrains(); }
         }, true);
       }
       const account = this.accounts.get(id);
-      const lastExisting = !account && this.accounts.isBase(id) && !this.accounts.snapshot.some((row) => row.of === id);
+      const lastExisting = account
+        ? this.accounts.isDefault(id) && this.accounts.list().some((row) => row.id === account.of && row.userSignedOut)
+          && !this.registry.accountAvailable(account.of, true) && !this.accounts.snapshot.some((row) => row.of === account.of && row.id !== id)
+        : this.accounts.isBase(id) && !this.accounts.snapshot.some((row) => row.of === id);
       if (this.bots?.hasReferences(id) && !lastExisting) throw new AccountError("This account is still used by a bot or pending choice; a confirmed destination account id is required", 400);
       if (!account) {
         if (!this.accounts.isBase(id)) throw new AccountError("Unknown account", 404);
@@ -383,7 +411,7 @@ export class AccountLifecycle {
             this.registry.blockAccount(id, blocked);
             throw error;
           }
-          return this.signOutThen(id, login, async (success) => {
+          return this.signOutThen(id, loginHash(login), async (success) => {
           // With no added accounts a signed-out base stays unblocked, as before.
           if (!guarded || success === "changed") this.registry.blockAccount(id, blocked);
           // Refused: a signed-out base that holds a login now is unblocked by reading it again. A line's check waits outside the account queue.
@@ -407,7 +435,7 @@ export class AccountLifecycle {
       this.registry.blockAccount(id, true);
       return this.handoff(id, async () => {
         try {
-          const held = await this.activeHold(id, false);
+          const held = await this.activeHold(id, lastExisting) || (lastExisting && await this.hooks.panesBusy?.(id) && "live panes");
           if (held) throw signOutRefused(id, held === true ? true : held, "This account is still used by a bot, pending choice, turn or pane");
         } catch (error) {
           this.registry.blockAccount(id, blocked);
@@ -415,7 +443,7 @@ export class AccountLifecycle {
         }
         this.jobs.delete(id);
         await this.registry.cancelSignIn(id);
-        return this.signOutThen(id, login, async (success) => {
+        return this.signOutThen(id, loginHash(login), async (success) => {
         if (success === "changed") {
           this.registry.blockAccount(id, blocked);
           // Its own check redraws the row and verifies the login there now.
@@ -438,10 +466,10 @@ export class AccountLifecycle {
   /** The logout, then `tail` with its outcome. Where the login's checks and logout share one line (Claude) the logout may wait as long
    * as a check runs: the row shows "Signing out…", `tail` runs in the account queue when it ends, and the press gets its answer then
    * (a drain's press is answered at once with `pending`). */
-  private async signOutThen<T>(id: string, login: string | null | undefined, tail: (success: boolean | "changed" | null) => Promise<T>, pending?: object): Promise<T | object> {
-    if (!this.registry.queuesSignOut(id)) return tail(await this.registry.signOut(id, login));
+  private async signOutThen<T>(id: string, expectedHash: string | undefined, tail: (success: boolean | "changed" | null) => Promise<T>, pending?: object): Promise<T | object> {
+    if (!this.registry.queuesSignOut(id)) return tail(await this.registry.signOut(id, expectedHash));
     this.accounts.signingOut.add(id);
-    const ended = this.registry.signOut(id, login).catch(() => false as const);
+    const ended = this.registry.signOut(id, expectedHash).catch(() => false as const);
     const outcome = ended.then((success) => this.exclusive(() => { this.accounts.signingOut.delete(id); return tail(success); }, false));
     void outcome.catch((error: unknown) => {
       console.warn(`accounts: sign-out of ${id} ended without signing out: ${error instanceof Error ? error.message : String(error)}`);
@@ -507,9 +535,7 @@ export class AccountLifecycle {
       if ((held && !shortJob(held)) || this.jobs.has(id) || await this.hooks.panesBusy?.(id)) return { state: "draining", destinationId: drain.destinationId };
       await this.registry.cancelSignIn(id);
       await this.accounts.drain(id, drain.destinationId, "logout");
-      const login = this.drainLogins.get(id);
-      this.drainLogins.delete(id);
-      return this.signOutThen(id, login, async (success) => {
+      return this.signOutThen(id, drain.loginHash, async (success) => {
         if (success === "changed") {
           // Not the login the row showed: the removal is dropped and the account is as before the press.
           await this.accounts.clearDrain(id);

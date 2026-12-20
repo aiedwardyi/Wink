@@ -17,6 +17,7 @@ import {
   loadPushSubscriptions,
   pushPayload,
   pushServiceEndpoint,
+  pushSubscriptionSchema,
   removePhonePushSubscriptions,
   removePushSubscription,
   sendWebPush,
@@ -198,6 +199,29 @@ describe("subscription store", () => {
     const init = fetchImpl.mock.calls[0]![1]!;
     expect(init.headers).toMatchObject({ "content-encoding": "aes128gcm", ttl: "86400", urgency: "high" });
     expect(init.body).toBeInstanceOf(Uint8Array);
+  });
+
+  it("mutes bot replies and rooms for one phone and restores its room choices", async () => {
+    const bot = { id: "bot-1", name: "Scout", threadId: "thread-1" };
+    const reply = pushPayload(pingForNotification(buildNotification("done", bot, bot.threadId, "all set")!, 60_000)!, { botId: bot.id, threadId: bot.threadId });
+    const phone = sub("a");
+    const other = sub("b");
+    const send = async (chat: string) => {
+      const fetchImpl = vi.fn(async (_url: string | URL | Request) => new Response(null, { status: 201 }));
+      await sendWebPushToDevices(dir, { ...reply, chat }, "https://pc.tail.ts.net", signedIn, undefined, fetchImpl);
+      return fetchImpl.mock.calls.map(([url]) => url);
+    };
+    addPushSubscription(dir, phone, "phone-a");
+    addPushSubscription(dir, other, "phone-b");
+    expect(await send(bot.id)).toEqual([phone.endpoint, other.endpoint]);
+    const settings = { ...phone, off: ["group-1"] };
+    addPushSubscription(dir, pushSubscriptionSchema.parse({ ...settings, muted: true }), "phone-a");
+    expect(await send(bot.id)).toEqual([other.endpoint]);
+    expect(await send("joined:r")).toEqual([other.endpoint]);
+    addPushSubscription(dir, pushSubscriptionSchema.parse({ ...settings, muted: false }), "phone-a");
+    expect(await send(bot.id)).toEqual([other.endpoint, phone.endpoint]);
+    expect(await send("group-1")).toEqual([other.endpoint]);
+    expect(await send("group-2")).toEqual([other.endpoint, phone.endpoint]);
   });
 
   it("skips a device that turned this room's alerts off", async () => {

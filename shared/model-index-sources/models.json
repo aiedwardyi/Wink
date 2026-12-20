@@ -226,9 +226,6 @@
       "lmarena": [
         "Muse Spark 1.3"
       ],
-      "list-prices": [
-        "muse-spark-1.3"
-      ],
       "aa": [
         "muse-spark-1-3"
       ]
@@ -381,15 +378,6 @@
       ],
       "aa": [
         "grok-4-7"
-      ]
-    }
-  },
-  "muse-spark-1.3-contributor": {
-    "provider": "meta",
-    "label": "Muse Spark 1.3 Contributor",
-    "sources": {
-      "list-prices": [
-        "muse-spark-1.3-contributor"
       ]
     }
   },

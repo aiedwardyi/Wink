@@ -5,7 +5,7 @@ import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
 import { isImportPrompt } from "@/lib/import-links";
 import { useI18n } from "@/lib/i18n";
-import { trackFeature } from "@/lib/usage-stats";
+import { trackButton, trackFeature } from "@/lib/usage-stats";
 import { api, useStoreDispatch } from "@/state/store";
 import { ImportPromptBox, SkippedLines } from "./AboutYouCard";
 import { DETAILS_INPUT, FitTextarea } from "./BotDetailsRows";
@@ -101,11 +101,16 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
 
   const add = async () => {
     if (busy || !text.trim()) return;
-    if (isImportPrompt(text.trim())) return setNote(t("importCard.pasteReply"));
+    const result = trackButton("import-memory-add", scope === "all" ? "all" : botId);
+    if (isImportPrompt(text.trim())) {
+      result("error");
+      return setNote(t("importCard.pasteReply"));
+    }
     setBusy(true);
     setNote("");
     try {
       const body: Added = await api(route(scope), { method: "POST", body: JSON.stringify({ text }) });
+      result(body.added ? "ok" : "error");
       trackFeature("memory.import");
       // lines held back for Keep still open the saved box, where the user can bring them in
       if (!body.added && !body.flagged?.length) setNote(aboutYouNote(body, t));
@@ -120,6 +125,7 @@ export function ImportMemoryCard({ botId, onClose }: { botId: string; onClose: (
         setPrompt(false);
       }
     } catch (error) {
+      result("error");
       setNote((error as { status?: number }).status === 413 ? t("aboutYou.tooLarge") : t("aboutYou.failed"));
     } finally {
       setBusy(false);

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, type CompressCallback, type InputType } from "node:zlib";
@@ -8,6 +8,12 @@ import { EVENT_NAMES, statsBatchSchema, statsEventSchema, type StatsBatch } from
 import { saveAnalyticsConsent } from "./analytics-consent.ts";
 import type { RuntimeEvent } from "./contracts.ts";
 import { createUsageStats, type StatsInput, type StatsState, type TurnFacts, type UsageStatsOptions } from "./usage-stats.ts";
+
+// oxlint-disable-next-line anti-slop/no-module-mocking -- observe synchronous queue writes while keeping the real filesystem.
+vi.mock("node:fs", async (load) => {
+  const real = await load<typeof import("node:fs")>();
+  return { ...real, appendFileSync: vi.fn(real.appendFileSync) };
+});
 
 // A test can hold compression until it lets go.
 type Squeeze = { hold?: Promise<void>; arrived?: () => void };
@@ -44,6 +50,9 @@ const SAMPLES: StatsInput[] = [
   { e: "stall", c: "phone", where: "ui", ms: 2600 },
   { e: "update", phase: "installed", from: "1.0.255", to: "1.0.256", ms: 60_000 },
   { e: "active", c: "desktop", min: 42 },
+  { e: "session", c: "phone", source: "user", t: 0, seq: 1 },
+  { e: "action", c: "phone", name: "send", outcome: "none", attempt: 1, t: 1, seq: 2 },
+  { e: "exit", c: "phone", what: "window-close", t: 2, seq: 3 },
 ];
 // What must never leave: a path, an email, a name, an address, a code, a typed sentence.
 const POISON = ["C:\\Users\\dana\\secret plan.docx", "/home/dana/notes.md", "dana@example.com", "Dana Kim", "192.168.1.20", "fd7a:115c:a1e0::1", "ROOM-7Q2K", "please fix my resume", "sk-live-abcdef0123456789"];
@@ -84,6 +93,171 @@ afterEach(() => {
   for (const one of made.splice(0)) one.setEnabled(false);
   vi.useRealTimers();
   rmSync(root, { recursive: true, force: true });
+});
+
+describe("desktop exits", () => {
+  it("keeps a single session if the first screen batch reaches the utility just after window close", async () => {
+    consent(true);
+    const on = stats({ desktop: true });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    on.start();
+    vi.setSystemTime(Date.now() + 5000);
+    // The host uses the utility port. The screen's pagehide keepalive goes through HTTP.
+    on.desktopExit({ source: "user", what: "window-close", reason: "clean" });
+    expect(on.ingest({ period: on.period(), desktopSeconds: 5, events: [
+      { e: "session", c: "desktop", t: 0, seq: 1, source: "user" },
+      { e: "action", c: "desktop", t: 4, seq: 2, name: "stop", attempt: 1, outcome: "none" },
+    ] })).toBe(true);
+    await on.flush();
+    expect(queued().map(({ e, seq }) => [e, seq])).toEqual([["session", 1], ["action", 2], ["exit", 3]]);
+  });
+
+  it.each([false, true])("preserves the existing last-minute rows near the quit limit (native exit %s)", async (native) => {
+    consent(true);
+    const on = stats({ desktop: true });
+    on.start();
+    on.ingest({ desktopSeconds: 60, events: [{ e: "session", c: "desktop", t: 0, seq: 1, source: "user" }] });
+    await on.flush();
+    // 65,492 bytes, just under the existing 64 KiB quit limit.
+    const turn = SAMPLES.find(({ e }) => e === "turn")!;
+    for (let i = 0; i < 322; i++) on.capture(turn);
+    on.capture(SAMPLES.find(({ e }) => e === "open")!);
+    if (native) on.desktopExit({ source: "user", what: "app-close", reason: "quit" });
+    on.stop();
+    const rows = queued();
+    expect(rows.filter(({ e }) => e === "turn")).toHaveLength(322);
+    expect(rows.filter(({ e }) => e === "open")).toHaveLength(1);
+  });
+
+  it("does not introduce a synchronous queue append on an otherwise idle desktop quit", async () => {
+    consent(true);
+    const on = stats({ desktop: true });
+    on.start();
+    on.ingest({ desktopSeconds: 60, events: [{ e: "session", c: "desktop", t: 0, seq: 1, source: "user" }] });
+    await on.flush();
+    expect(queued()).toHaveLength(1);
+    vi.mocked(appendFileSync).mockClear();
+    // In order on the utility port, both after before-quit. Nothing else is pending.
+    on.desktopExit({ source: "user", what: "app-close", reason: "quit" });
+    on.stop();
+    expect(vi.mocked(appendFileSync).mock.calls.filter(([path]) => path === file("stats-queue.ndjson"))).toEqual([]);
+  });
+
+  it("restores the idle exit once on the next enabled start", async () => {
+    consent(true);
+    const first = stats({ desktop: true });
+    first.start();
+    first.ingest({ desktopSeconds: 12, events: [{ e: "session", c: "desktop", t: 0, seq: 1, source: "user" }] });
+    await first.flush();
+    first.desktopExit({ source: "user", what: "app-close", reason: "quit" });
+    first.stop();
+    expect(queued()).toHaveLength(1);
+    const next = stats({ desktop: true });
+    next.start();
+    await next.flush();
+    next.stop();
+    const third = stats({ desktop: true });
+    third.start();
+    await third.flush();
+    expect(queued()).toMatchObject([{ e: "session" }, { e: "exit", what: "app-close", reason: "quit", seq: 2 }]);
+  });
+
+  it("uses just the marker when a pending screen start is the only activity", async () => {
+    consent(true);
+    const on = stats({ desktop: true });
+    on.start();
+    on.capture(SAMPLES.find(({ e }) => e === "open")!);
+    await on.flush();
+    on.ingest({ desktopSeconds: 3, events: [{ e: "session", c: "desktop", t: 0, seq: 1, source: "user" }] });
+    on.desktopExit({ source: "user", what: "app-close", reason: "quit" });
+    vi.mocked(appendFileSync).mockClear();
+    on.stop();
+    expect(vi.mocked(appendFileSync)).not.toHaveBeenCalled();
+    const next = stats({ desktop: true });
+    next.start();
+    await next.flush();
+    expect(queued()).toMatchObject([{ e: "open" }, { e: "session", seq: 1 }, { e: "exit", seq: 2 }]);
+  });
+
+  it("orders a late first screen post across a flush and a following window", async () => {
+    consent(true);
+    const on = stats({ desktop: true });
+    on.start();
+    on.desktopExit({ source: "user", what: "window-close", reason: "clean" });
+    await on.flush();
+    const start = { e: "session", c: "desktop", t: 0, seq: 1, source: "user" };
+    on.ingest({ desktopSeconds: 5, events: [start, { e: "action", c: "desktop", t: 4, seq: 2, name: "stop", attempt: 1, outcome: "none" }] });
+    on.ingest({ desktopSeconds: 1, events: [start] });
+    await on.flush();
+    expect(queued()).toMatchObject([{ e: "session" }, { e: "action" }, { e: "exit", seq: 3, t: 5 }, { e: "session", seq: 1 }]);
+  });
+
+  it("discards a pending native close and its clock on Off", async () => {
+    consent(true);
+    const on = stats({ desktop: true });
+    on.start();
+    on.desktopExit({ source: "user", what: "window-close", reason: "clean" });
+    on.setEnabled(false);
+    on.setEnabled(true);
+    on.desktopExit({ source: "autostart", what: "app-close", reason: "update" });
+    await on.flush();
+    expect(queued()).toMatchObject([{ source: "autostart", seq: 1 }, { what: "app-close", seq: 2 }]);
+  });
+
+  it("keeps the old quit batch even when a screen's new rows put it over the limit", async () => {
+    consent(true);
+    const on = stats({ desktop: true });
+    on.start();
+    on.capture(SAMPLES.find(({ e }) => e === "open")!);
+    await on.flush();
+    const turn = SAMPLES.find(({ e }) => e === "turn")!;
+    for (let i = 0; i < 322; i++) on.capture(turn);
+    on.ingest({ events: [{ e: "session", c: "desktop", t: 0, seq: 1, source: "user" }] });
+    on.capture(SAMPLES.find(({ e }) => e === "open")!);
+    on.stop();
+    expect(queued().filter(({ e }) => e === "turn")).toHaveLength(322);
+    expect(queued().filter(({ e }) => e === "open")).toHaveLength(2);
+  });
+
+  it("continues the last desktop clock on window close and quit without uploading", async () => {
+    consent(true);
+    const on = stats({ desktop: true });
+    on.start();
+    const time = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+    try {
+      on.ingest({ desktopSeconds: 30, events: [
+        { e: "session", c: "desktop", t: 0, seq: 1, source: "user" },
+        { e: "action", c: "desktop", t: 12, seq: 2, name: "stop", attempt: 1, outcome: "none" },
+      ] });
+      await on.flush();
+      time.mockReturnValue(Date.now() + 5000);
+      on.desktopExit({ source: "user", what: "window-close", reason: "clean" });
+      on.desktopExit({ source: "user", what: "app-close", reason: "quit" });
+      on.stop();
+      expect(queued().slice(-2)).toMatchObject([
+        { e: "exit", c: "desktop", what: "window-close", reason: "clean", t: 35, seq: 3 },
+        { e: "exit", c: "desktop", what: "app-close", reason: "quit", t: 35, seq: 4 },
+      ]);
+      expect(sent).not.toHaveBeenCalled();
+    } finally { time.mockRestore(); }
+  });
+
+  it("handles an update before the first screen batch and ignores closes after Off", async () => {
+    consent(true);
+    const on = stats({ desktop: true });
+    on.start();
+    const update = { source: "autostart", what: "app-close", reason: "update" } as const;
+    on.desktopExit(update);
+    await on.flush();
+    expect(queued()).toMatchObject([
+      { e: "session", source: "autostart", seq: 1 },
+      { e: "exit", reason: "update", seq: 2 },
+    ]);
+    on.setEnabled(false);
+    on.desktopExit(update);
+    on.stop();
+    expect(queued()).toEqual([]);
+  });
 });
 
 describe("off", () => {

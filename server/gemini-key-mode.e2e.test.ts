@@ -309,7 +309,7 @@ describe("Gemini key-mode free-tier quota handling", () => {
     expect(current.modelSelection.instanceId).toBe("deskCodex");
     const rows = await s.messagesOf(bot.threadId);
     expect(rows.filter((m) => m.role === "user")).toHaveLength(1);
-    expect(rows.find((m) => m.tool?.ok === false)?.tool?.usageWait?.account).toMatch(/^Codex /);
+    expect(rows.find((m) => m.tool?.ok === false)?.tool?.usageWait?.account).toBe("fixture@example.test");
     expect(existsSync(s.codexTurns)).toBe(true);
     expect(readFileSync(s.codexTurns, "utf8")).toContain("continue on codex please");
   });

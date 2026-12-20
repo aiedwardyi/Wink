@@ -27,7 +27,7 @@ import { BACKGROUND_DENY_NOTE, guardInput } from "../auto-approve.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../config.ts";
 import { augmentedPath } from "../env-path.ts";
 import { isAllowedOrigin } from "../http-helpers.ts";
-import { brokerSocketPath, cliVersion, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
+import { brokerSocketPath, describeSpawnFailure, execCli, killCliTree, spawnCli } from "../procs.ts";
 import { inputDigest } from "../repeat-detector.ts";
 import { REPLY_MARKER } from "../turn-context.ts";
 import { startTurnTimer, startTurnTrace, traceHelperCall, traceRuntimeEvent, type TurnTrace, type UsageObserver } from "../turn-timing.ts";
@@ -50,7 +50,8 @@ import type {
   SendTurnInput,
 } from "../contracts.ts";
 import { computerProxyEnv } from "../container-computer.ts";
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { checkCliVersion } from "./cli-version.ts";
+import { newEventId, newId } from "../contracts.ts";
 import {
   classifyError,
   computeBackoff,
@@ -1604,7 +1605,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         });
       }
       lastSpawn.set(threadId, { cli: config.cli, args: [...args], mcpServers: structuredClone(mcpServers), cwd, env, policy: turn.leanStartup === true ? launchPolicy : turnPolicy, cursor: sessionId ?? newSessionId! });
-      if (!prepare) {
+      if (!prepare && !webhook) {
         plans.delete(threadId);
         plans.set(threadId, { ...turn, text: "", trace: undefined, transcript: undefined, resumeFallback: undefined, systemUpdate: undefined, resumeCursor: sessionId ?? newSessionId! });
         if (plans.size > 64) plans.delete(plans.keys().next().value!);
@@ -1747,7 +1748,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
           ...(t.promptAccepted ? { promptAccepted: true } : {}),
         });
         session.wakeDeadline = null;
-        if (session.child.exitCode === null && !session.closing) armIdle(threadId);
+        if (session.webhook && !hasLiveBackgroundWork(session)) closeSession(threadId, "webhook finished");
+        else if (session.child.exitCode === null && !session.closing) armIdle(threadId);
       };
       session.settleTurn = settle;
       // the attempt failed but the TURN continues: keep the thread busy, emit
@@ -2357,6 +2359,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         if (sessions.get(threadId) === session) {
           sessions.delete(threadId);
           lastSpawn.delete(threadId);
+          if (session.webhook) {
+            brokerGeneration.delete(threadId);
+            emit({ ...base(threadId, currentTurnId()), type: "session.exited", reason: code === 0 ? undefined : "exit_before_result" });
+          }
           const plan = plans.get(threadId);
           if (plan && session.sessionId) plan.resumeCursor = session.sessionId;
         }
@@ -2476,8 +2482,8 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       }, opts);
     const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
       const env = claudeEnvironment(undefined, { ...process.env, ...input.environment }, input.account);
-      const version = await new Promise<string | null>((resolve) => cliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, resolve));
-      if (!version) return cliNotFound(config.cli);
+      const { version, failure } = await checkCliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, opts?.rescan, "all");
+      if (failure) return failure;
       const { signedIn: authenticated, account, identity, engineSignedIn } = await authStatus(opts?.rescan || opts?.refresh);
       if (input.account) admitted = authenticated === true;
       // claudeEnvironment strips ANTHROPIC_API_KEY, so turns run on the

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  cancelQueuedRoomParticipations,
   cancelQueuedSends,
   drainSteeredMessages,
   isSendCancelled,
@@ -69,6 +70,34 @@ describe("user stop on queued sends", () => {
     expect(run).not.toHaveBeenCalled();
     expect(store.messages).toEqual([]);
     expect(cancelQueuedSends(bot.id)).toEqual([]);
+  });
+
+  it("preserves each distinct posted handoff and its attendance while the target is busy", () => {
+    const bot = fakeBot("one", "main");
+    const store = fakeStore([bot]);
+    const attendance = [false, true, true];
+    for (const attended of attendance) {
+      queueRoomParticipation(bot.id, "room", { groupId: "crew", hop: 1, post: { attended } });
+    }
+    bot.busy = false;
+    const run = vi.fn();
+    for (let i = 0; i < attendance.length; i++) drainSteeredMessages(store, run);
+    expect(run.mock.calls.map(call => call[5].post.attended)).toEqual(attendance);
+  });
+
+  it("stops all queued handoffs even if one notice fails", () => {
+    const notice = vi.fn();
+    queueRoomParticipation("one", "room", { groupId: "crew", hop: 1, onDispatchError: () => { throw new Error("write failed"); } });
+    queueRoomParticipation("two", "room", { groupId: "crew", hop: 1, onDispatchError: notice });
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(cancelQueuedRoomParticipations("crew", "room")).toBe(2);
+      expect(warning).toHaveBeenCalledTimes(1);
+    } finally {
+      warning.mockRestore();
+    }
+    expect(notice).toHaveBeenCalledExactlyOnceWith("the group was stopped");
+    expect(cancelQueuedRoomParticipations("crew", "room")).toBe(0);
   });
 
   it("keeps a late retry of a returned send from queueing again", () => {

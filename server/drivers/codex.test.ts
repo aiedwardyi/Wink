@@ -33,6 +33,7 @@ vi.mock("./warm-pool.ts", async (importOriginal) => {
   return { ...actual, warmPool: actual.createWarmPool({ totalmem: () => 32 * 1024 ** 3, freemem: () => 16 * 1024 ** 3, cpus: () => 16 }) };
 });
 
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "slow-version-cli.ts");
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-codex-app-server.ts");
 const ASTRA_REJECTION_MESSAGE = "The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.";
 
@@ -1750,7 +1751,25 @@ describe("CodexDriver turns (fake app-server)", () => {
     await instance.adapter.sendTurn({ threadId: "t-missing", text: "go" });
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: false });
-    expect(await instance.snapshot()).toMatchObject({ state: "unavailable" });
+    expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+  });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    try {
+      instance = await CodexDriver.create({
+        instanceId: "codex-slow",
+        displayName: undefined,
+        environment: { SLOW_VERSION_DELAY_MS: "20000" },
+        enabled: true,
+        config: { cli: SLOW_CLI, fullAuto: false },
+      });
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+    }
   });
 
   it("reports whether the installed Codex CLI is signed in", async () => {

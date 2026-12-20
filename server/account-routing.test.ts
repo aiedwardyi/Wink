@@ -135,15 +135,15 @@ describe("engine default account routing", () => {
     expect(f.registry.signInCapture("claude", "pc:")).toEqual({ url: capture.url });
   });
 
-  it("submits a code only to a known engine's pending login", async () => {
+  it("trims only surrounding whitespace before submitting a code to a known engine's pending login", async () => {
     const f = await fixture();
     const submit = vi.fn(() => true);
     Object.assign(f.registry.logins, { submit });
     const path = `/api/accounts/${f.added[0].id}/sign-in/code`;
-    expect((await f.request("POST", path, { generation: 7, code: "returned-code#state" })).status).toBe(200);
+    expect((await f.request("POST", path, { generation: 7, code: " \treturned-code#state \r\n" })).status).toBe(200);
     expect(submit).toHaveBeenCalledExactlyOnceWith(f.added[0].id, 7, "returned-code#state");
     submit.mockClear();
-    for (const value of [{ generation: 7, code: "a\nb" }, { generation: 7, code: "code\n" }, { generation: 7, code: "" }, { generation: 0, code: "code" }, { code: "code" }]) {
+    for (const value of [{ generation: 7, code: "a\nb" }, { generation: 7, code: "a b" }, { generation: 7, code: " \t\n" }, { generation: 7, code: "" }, { generation: 0, code: "code" }, { code: "code" }]) {
       expect((await f.request("POST", path, value)).status).toBe(400);
     }
     expect((await f.request("POST", "/api/accounts/missing/sign-in/code", { generation: 7, code: "code" })).status).toBe(404);
@@ -981,6 +981,11 @@ describe("account removal drain", () => {
     expect(describe().find((row) => row.instanceId === main.instanceId)).toBe(main);
     f.registry.blockAccount(main.instanceId, true);
     expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot?.state).toBe("unavailable");
+    base.snapshot = { state: "unavailable", cliMissing: true };
+    for (const cliMissing of [true, false]) {
+      main.snapshot = { state: "unavailable", cliMissing };
+      expect(describe().find((row) => row.instanceId === "claude")?.pickerSnapshot).toEqual({ state: "unavailable", cliMissing });
+    }
   });
 
   it("projects Checking to the model picker while a saved Main account is blocked for restore", async () => {

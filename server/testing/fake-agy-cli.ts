@@ -43,10 +43,12 @@ if (process.env.FAKE_AGY_IGNORE_SIGTERM === "1") {
 if (process.env.FAKE_AGY_READY_FILE) {
   writeFileSync(process.env.FAKE_AGY_READY_FILE, "ready");
 }
-if (argv.includes("--version")) {
+if (argv.includes("--version") || argv.includes("/usage")) {
   if (process.env.FAKE_AGY_DUMP) {
     writeFileSync(process.env.FAKE_AGY_DUMP, JSON.stringify({ argv, env: process.env }, null, 2));
   }
+}
+if (argv.includes("--version")) {
   console.log("1.1.12");
   process.exit(0);
 }

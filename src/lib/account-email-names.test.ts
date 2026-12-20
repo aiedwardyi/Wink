@@ -59,7 +59,7 @@ describe("emailNames", () => {
   });
 
   it("names only engines that take nicknames", () => {
-    expect(emailNames(engine([account("a")], { engine: "gemini" }), signedIn({ a: "a@x.test" })).size).toBe(0);
+    expect(emailNames(engine([account("a")], { engine: "gemini" }), signedIn({ a: "a@x.test" })).get("a")).toBe("a");
     expect(emailNames(engine([account("a")], { engine: "grok" }), signedIn({ a: "a@x.test" })).get("a")).toBe("a");
   });
 });

@@ -2,10 +2,11 @@
 // Connections Update button for Settings > Usage.
 import type { ReactNode } from "react";
 import { ArrowDownToLine, Loader2, X } from "lucide-react";
-import { aiUpdateKey, clearAiUpdate, hideUpdates, reloadAfterUpdate, runAiUpdates, useAiUpdates, type AiUpdate } from "@/lib/ai-updates";
+import { aiUpdateKey, closeRound, hideUpdates, reloadAfterUpdate, runAiUpdates, useAiUpdates, type AiUpdate } from "@/lib/ai-updates";
+import { trackButton } from "@/lib/usage-stats";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
-import { useI18n } from "@/lib/i18n";
+import { localeTag, useI18n } from "@/lib/i18n";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ProviderUpdateAction } from "./ProviderUpdateAction";
 
@@ -50,7 +51,7 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
         icon={<span data-update-logo="" className="mt-0.5 flex size-7 shrink-0 items-center justify-center"><ProviderBrandMark driverKind={update.kind} size={24} /></span>}
         title={title}
         subtitle={subtitle}
-        onClose={phase === "updating" ? undefined : phase === "done" ? () => clearAiUpdate(update.kind) : later}
+        onClose={phase === "updating" || phase === "done" ? closeRound : later}
       />
       {phase === "updating" && (
         <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-control">
@@ -73,7 +74,7 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
   );
 }
 
-/** Every waiting update in one card: Wink first, then each AI; busy while several AIs update. */
+/** Every waiting update in one card: Wink first, then each AI; busy while a round of several AIs updates. */
 export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
   updates: AiUpdate[]; wink?: string; busy?: boolean; onUpdateAll: () => void; onLater: () => void;
 }) {
@@ -84,7 +85,7 @@ export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
   ];
   return (
     <div data-ai-update="list" className={UPDATE_CARD}>
-      <Head title={t("update.many", { count: rows.length })} subtitle={t("update.manyNote")} onClose={busy ? undefined : onLater} />
+      <Head title={t("update.many", { count: rows.length })} subtitle={t(busy ? "update.ai.updatingNote" : "update.manyNote")} onClose={onLater} />
       <ul className="mt-2.5 flex flex-col gap-1">
         {rows.map((row) => (
           <li key={row.key} data-update-row={row.key} className="flex h-8 items-center gap-2.5 rounded-lg bg-raised/50 px-2.5 text-[13px]">
@@ -98,20 +99,44 @@ export function UpdateListCard({ updates, wink, busy, onUpdateAll, onLater }: {
         <button type="button" onClick={onUpdateAll} disabled={busy} className={PRIMARY}>
           {busy ? <><Loader2 size={13} className="animate-spin" /> {t("engines.updating")}</> : <><ArrowDownToLine size={13} /> {t("update.updateAll")}</>}
         </button>
-        {!busy && <button type="button" onClick={onLater} className={LATER}>{t("update.later")}</button>}
+        {!busy && <button type="button" onClick={() => { if (wink !== undefined) trackButton("update-later", wink, "ok"); onLater(); }} className={LATER}>{t("update.later")}</button>}
       </div>
     </div>
   );
 }
 
-/** Settings > Usage: the Connections Update button after the AI's name, only while it has an update. */
+/** A round of several AIs at its end: one line when all updated, else one card naming the ones that didn't. */
+export function UpdatesEndCard({ updates }: { updates: AiUpdate[] }) {
+  const { t, locale } = useI18n();
+  const failed = updates.filter((each) => each.phase === "failed");
+  if (!failed.length) {
+    return (
+      <div data-ai-update="done" className={UPDATE_CARD}>
+        <Head title={t("update.allDone")} subtitle={t("update.allDoneNote")} onClose={closeRound} />
+      </div>
+    );
+  }
+  const later = () => hideUpdates(failed.map(aiUpdateKey));
+  const names = new Intl.ListFormat(localeTag(locale), { type: "conjunction" }).format(failed.map((each) => each.name));
+  return (
+    <div data-ai-update="failed" className={UPDATE_CARD}>
+      <Head title={t("update.ai.failed", { name: names })} subtitle={t("update.manyFailedNote")} onClose={later} />
+      <div className="mt-2.5 flex gap-2">
+        <button type="button" onClick={() => void runAiUpdates(failed)} className={NEUTRAL}>{t("onboarding.tryAgain")}</button>
+        <button type="button" onClick={later} className={LATER}>{t("update.later")}</button>
+      </div>
+    </div>
+  );
+}
+
+/** Usage keeps a Settings result until the next check clears it. */
 export function UsageUpdateAction({ kind }: { kind: string }) {
-  const { updates } = useAiUpdates();
-  const update = updates.find((each) => each.kind === kind && each.phase !== "done");
-  if (!window.ogb || !update) return null;
+  const { updates, round } = useAiUpdates();
+  const update = updates.find((each) => each.kind === kind);
+  if (!window.ogb || !update || (update.phase === "done" && round?.kinds.includes(kind))) return null;
   return (
     <span data-usage-update="" className="-my-1 flex shrink-0 items-center text-[12px] text-ink-secondary">
-      <ProviderUpdateAction instance={update.instance} reload={reloadAfterUpdate} />
+      {update.phase === "done" ? <span role="status">v{update.to}</span> : <ProviderUpdateAction instance={update.instance} reload={reloadAfterUpdate} />}
     </span>
   );
 }

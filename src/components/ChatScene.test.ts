@@ -106,6 +106,15 @@ describe("chat scene on a theme pick", () => {
     expect(names()).toEqual(["reply", "busy", "reply"]);
   });
 
+  it("mounts Event Horizon on selection and releases its canvas on a still theme", async () => {
+    expect(sceneOf("event-horizon")).toBe("event-horizon");
+    await pick("event-horizon");
+    await act(async () => vi.dynamicImportSettled());
+    expect(host.querySelector("[data-chat-scene] canvas")).not.toBeNull();
+    await pick("precision");
+    expect(host.querySelector("canvas")).toBeNull();
+  });
+
   it("plays the reply burst once from the last reply", async () => {
     await pick("lagoon");
     expect(names()).toEqual(["reply"]);

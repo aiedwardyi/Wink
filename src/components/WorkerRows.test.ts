@@ -876,7 +876,7 @@ describe("WorkerChip", () => {
     }
   });
 
-  it("uses the bot glyph for a waiting script and keeps provider marks in the list", async () => {
+  it("hides a waiting script and keeps the working provider mark", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false }));
     const { host, chip, unmount } = await mount([
       { run: run("A | Grok 4.7 | high"), state: "working" },
@@ -886,17 +886,17 @@ describe("WorkerChip", () => {
       const desktop = [...host.querySelectorAll("[data-worker-chip-desktop] svg")];
       expect(desktop).toHaveLength(1);
       expect(desktop[0]!.classList.contains("lucide-bot")).toBe(true);
-      expect(host.querySelector("[data-worker-chip-desktop] .bg-warning")).not.toBeNull();
+      expect(host.querySelector("[data-worker-chip-desktop] .bg-warning")).toBeNull();
       const phone = host.querySelector("[data-worker-chip-phone] svg")!;
       expect(phone.classList.contains("lucide-bot")).toBe(true);
       await act(async () => chip()!.click());
       const list = host.querySelector("[data-worker-list]")!;
       expect([...list.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
-        "REL-CHAIN-166scriptWaiting", "AGrok 4.7 · HighWorking",
+        "AGrok 4.7 · HighWorking",
       ]);
       const marks = [...list.querySelectorAll("svg")];
-      expect(marks.map((svg) => svg.classList.contains("lucide-scroll-text"))).toEqual([true, false]);
-      expect(marks[1]!.getAttribute("class") ?? "").not.toContain("lucide");
+      expect(marks.map((svg) => svg.classList.contains("lucide-scroll-text"))).toEqual([false]);
+      expect(marks[0]!.getAttribute("class") ?? "").not.toContain("lucide");
     } finally {
       await unmount();
     }

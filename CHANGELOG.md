@@ -2,6 +2,52 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.348] - 2026-12-20
+
+### Added
+- Two new themes: Event Horizon and Terminal Gray.
+- Gemini can hold several Google accounts, each with its own limits in Usage.
+- One Settings switch mutes every chat notification on this PC.
+- Side pane tabs get Close others, Close all and middle-click close.
+- Group Activity switches between Plan and History.
+- Each bot rechecks its three quietest open asks once a day.
+- Anonymous usage stats, when on, also count which buttons are pressed and when Wink opens and closes. They never include message text.
+
+### Changed
+- Model picker scores come from the Model Index. An effort it has not measured shows the nearest measured score with a small note.
+- Terminal, Terminal Dracula and Terminal Ice get the same easy-to-read replies as Terminal Gray.
+- The Workers list shows each AI helper once with its current status, without scripts.
+- Older groups get the same reply rules, Activity, Alerts switch and photo editing as new ones.
+- A profile photo you pick follows you to every PC.
+- Usage and model-switch notices name the PC they are about, and only the PC that ran out moves a bot to another AI.
+- Live chat sync connects through the relay without phone access, and a dropped PC link tries the relay.
+- Update cards can close while updating and show once per round, and the AI update done card closes by itself.
+- Clean up asks first, shows the space it frees, and removes finished helper copies only once their work is saved on a branch. With nothing to remove it says Nothing to clean.
+- Wink comes back to the front after a Google sign-in, and a newly installed AI moves to Sign In as soon as its installer closes.
+- An AI that is slow to answer or still being checked no longer offers Install.
+- A full drive gets a plain message in every installer.
+- Removing a PC in Settings > Devices says it comes back until you sign out of Wink on it.
+- The Connecting screen for another PC matches the sign-in look.
+- Muse shows its blue logo, and chats on the retired Muse Spark move to Ember.
+- Bots find an already solved Forum fix by its error code.
+
+### Fixed
+- A question card answer reaches the bot once, with its question, across PCs, restarts and task switches, and the card shows answered on every device right away.
+- Chats and helpers go on with the next sign-in at a usage limit, with room for the model, and sign-out finishes safely with your other PCs following.
+- Usage readings stay with their own sign-in and PC.
+- Chat history recovers without duplicate messages, and a reply being typed stays above messages you send meanwhile.
+- Long chats keep earlier summaries as dated parts.
+- A bot mentioned in a group post from another bot's chat answers once.
+- Running helpers show Working again, and runs that end without a report show Ended.
+- Plan limit cards keep the original AI, its reset time and its links after a switch.
+- Sign-in works from terminal panes, and Gemini on Windows signs in with a code. A pasted code with spaces around it still works, and arrow keys stay in the code box.
+- A fresh Muse install on Windows shows in the model picker without a restart.
+- The model picker opens in its saved style at launch.
+- The Timeline keeps the newest tries in view and records Grok runs.
+- Failed call notices close.
+- Webhook runs use their own session, and deletes they wrap stay inside the project.
+- Bot mail stays pending until it is delivered, and an ask to a bot that cannot start ends.
+
 ## [1.0.347] - 2026-12-19
 
 ### Added

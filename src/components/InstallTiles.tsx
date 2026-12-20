@@ -23,7 +23,7 @@ import { useI18n, type LocaleId, type MessageKey } from "@/lib/i18n";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { shortcutKeys } from "@/lib/shortcuts";
 import { LIGHT_SKIN_IDS, useSkin } from "@/lib/skins";
-import { trackFeature } from "@/lib/usage-stats";
+import { trackButton, trackFeature } from "@/lib/usage-stats";
 import { Still, useSeen } from "./WhatsNewCard";
 import "./WhatsNewCard.css";
 
@@ -91,7 +91,7 @@ export default function InstallTiles() {
         </div>
         <div className="install-tiles-dots">
           {INSTALL_TILES.map((tile, index) => (
-            <button key={index} type="button" aria-label={t(tile.title)} aria-current={index === shown} onClick={() => setShown(index)} />
+            <button key={index} type="button" aria-label={t(tile.title)} aria-current={index === shown} onClick={() => { trackButton("install-tile", String(index), "ok"); setShown(index); }} />
           ))}
         </div>
       </div>

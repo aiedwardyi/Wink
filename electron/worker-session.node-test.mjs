@@ -632,9 +632,9 @@ for (const engine of ["claude", "codex"]) {
       ? { type: "response_item", payload: { type: "function_call", call_id: "w", name: "wait_agent" } }
       : { type: "assistant", sessionId: hook.session_id, message: { content: [{ type: "tool_use", id: "w", name: "Agent" }] } };
     fs.writeFileSync(hook.transcript_path, JSON.stringify({ timestamp, ...event }) + "\n");
-    assert.equal(read().state, "starting");
+    assert.equal(read().state, "working");
     assert.equal((await f.post(0, { ...hook, launchGeneration: randomUUID() })).status, 409);
-    assert.equal(read().state, "starting");
+    assert.equal(read().state, "working");
     assert.equal((await f.post(0, hook)).status, 200);
     await t.waitFor(() => assert.deepEqual(read(), { state: "helpers", at: Date.parse(timestamp) }));
   });
@@ -731,7 +731,7 @@ test("a Claude permission prompt waits until the worker receives its tool result
   const read = () => f.host.readBot("bot", { panesOnly: true }).panes[0].workerActivity.state;
   const prompt = { ...hook, source: "permission_prompt", started: Date.now() };
   assert.equal((await f.post(0, { ...prompt, session_id: randomUUID() })).status, 409);
-  assert.equal(read(), "starting");
+  assert.equal(read(), "working");
   assert.equal((await f.post(0, prompt)).status, 200);
   assert.equal(read(), "waiting");
   const result = { type: "user", sessionId: hook.session_id, timestamp: new Date().toISOString(), message: { content: [{ type: "tool_result", tool_use_id: "build" }] } };
@@ -897,7 +897,10 @@ test("old-format runs remain readable and old builds tolerate new fields", async
 });
 
 test("other engines and unmanaged commands do not record native sessions", async (t) => {
-  for (const engine of ["grok", "muse", "agy"]) {
+  const grok = await fixture(t, "grok");
+  await grok.open();
+  assert.deepEqual([grok.read()[0].session.engine, grok.read()[0].session.nativeId], ["grok", null]);
+  for (const engine of ["muse", "agy"]) {
     const f = await fixture(t, engine);
     await f.open();
     assert.equal(f.read()[0].session, undefined);

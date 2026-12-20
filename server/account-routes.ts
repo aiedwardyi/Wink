@@ -13,7 +13,7 @@ const signInSchema = z.object({ device: z.boolean().optional() }).strict();
 const addSchema = signInSchema.extend({ of: z.string().refine(isInstanceId) });
 // `login` is the sign-in the client's row showed (shownLogin): a different one there now is not the client's to end.
 const removalSchema = z.object({ destinationId: z.string().refine(isInstanceId).optional(), login: z.string().nullable().optional() }).strict();
-const codeSchema = z.object({ generation: z.number().int().positive(), code: z.string().min(1).max(4096).refine((code) => !/[^!-~]/.test(code)) }).strict();
+const codeSchema = z.object({ generation: z.number().int().positive(), code: z.string().trim().min(1).max(4096).refine((code) => !/[^!-~]/.test(code)) }).strict();
 const nameSchema = z.object({ nickname: z.string().nullable() }).strict();
 
 export function createAccountRoutes(lifecycle: AccountLifecycle, registry: ProviderRegistry, deps: {

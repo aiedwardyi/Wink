@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { usageBoardFixture, usageBoardNow } from "@/lib/usage-board.fixture";
 import type { UsageBoard } from "@/lib/usage-board";
+import * as stats from "@/lib/usage-stats";
 import { setUsageMode } from "@/lib/usage-preferences";
 import { usageOrderHost } from "@/lib/usage-order.test-host";
 
@@ -399,7 +400,10 @@ it.each(["en", "ko"] as const)("toggles the chat card on click and preserves bot
   await mount(createElement(ChatPlanMeters, { instanceId: "claude", windows: [], now: usageBoardNow, onOpenUsage: open }));
   expect(q("[data-usage-meter]")!.getAttribute("aria-label")).toBe(locale === "en" ? "Usage for Claude. Open quick view" : "Claude 사용량. 빠른 보기 열기");
   expect(q("[data-usage-meter]")!.getAttribute("aria-expanded")).toBe("false");
+  const press = vi.spyOn(stats, "trackButton");
   await click("[data-usage-meter]");
+  expect(press).toHaveBeenCalledExactlyOnceWith("usage-open", "quick", "ok");
+  press.mockRestore();
   expect(open).not.toHaveBeenCalled();
   expect(document.querySelector("[data-usage-quick]")).not.toBeNull();
   expect(q("[data-usage-meter]")!.getAttribute("aria-expanded")).toBe("true");

@@ -24,7 +24,9 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../../contracts.ts";
+import { currentModel } from "../../../shared/replaced-models.ts";
+import { versionFailure } from "../cli-version.ts";
+import { newEventId, newId } from "../../contracts.ts";
 import { safeToolErrorCode } from "../../forum-use.ts";
 import { applyCredentialAllowlist, DATA_DIR } from "../../config.ts";
 import { computerProxyEnv } from "../../container-computer.ts";
@@ -78,7 +80,7 @@ export interface MspSupport {
   install?: EngineInstall;
   credentialEnv?: readonly string[];
   transformEnv?(env: Record<string, string | undefined>, config: MspMuseConfig): void;
-  isAuthenticated(env: Record<string, string | undefined>, config: MspMuseConfig): boolean | undefined | Promise<boolean | undefined>;
+  isAuthenticated(env: Record<string, string | undefined>, config: MspMuseConfig, options: { nativeOnly: boolean }): boolean | undefined | Promise<boolean | undefined>;
   account?(env: Record<string, string | undefined>): string | undefined;
   requireAuthenticationBeforeSpawn?: boolean;
   /** Map an MSP turn error to a provider code (auth shapes). */
@@ -91,7 +93,7 @@ export interface MspSupport {
   /** Extra `serve` argv for this CLI's `--version` line. */
   serveArgs?(version: string | null, wsl: boolean, model?: string | null): string[];
   /** The engine exe and env to start a host with, skipping the CLI's launcher; null keeps the launcher. */
-  directHost?(cli: string, env: Record<string, string | undefined>): { command: string; env: Record<string, string | undefined> } | null;
+  directHost?(cli: string, env: Record<string, string | undefined>): { command: string; version: string; env: Record<string, string | undefined> } | null;
   /** One-shot text for summaries, outside any MSP session. */
   text?(ctx: CliTextContext): CliText;
 }
@@ -285,20 +287,30 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       let lastSnapshot: ProviderSnapshot | null = null;
       const effectiveCli = () => wslCli ?? baseCli;
       let cliVersion: string | null = null;
-      const isWslCli = () => /^\s*wsl(\.exe)?(\s|$)/i.test(effectiveCli());
-      const probe = (target: string, probeEnv: NodeJS.ProcessEnv): Promise<string | null> =>
+      const isWslCli = () => isWslCommand(effectiveCli());
+      const isAuthenticated = (env: NodeJS.ProcessEnv) => support.isAuthenticated(env, config, { nativeOnly: !!cliVersion && !isWslCli() });
+      const probe = (target: string, probeEnv: NodeJS.ProcessEnv, snapshotMisses?: { err: Error; cli: string }[]): Promise<string | null> =>
         new Promise((resolve) => {
           if (isWslCommand(target) && !wslProbeAllowed()) return resolve(null);
-          execCli(target, ["--version"], { timeout: 8000, env: probeEnv }, (err, stdout) => {
-            if (!err) cliVersion = stdout.trim();
-            resolve(err ? null : stdout.trim());
+          // The launcher's version file and matching exe already identify the installed build.
+          // A cold PowerShell start can outlast --version, so never wait for it in the picker.
+          const direct = support.directHost?.(target, probeEnv);
+          if (snapshotMisses && direct) {
+            cliVersion = direct.version;
+            return resolve(cliVersion);
+          }
+          const env = direct ? { ...probeEnv, MUSE_NO_AUTO_UPDATE: "1" } : probeEnv;
+          execCli(target, ["--version"], { timeout: 8000, env }, (err, stdout) => {
+            if (err) snapshotMisses?.push({ err, cli: target });
+            cliVersion = err ? direct?.version ?? null : stdout.trim();
+            resolve(cliVersion);
           });
         });
       // Same 3-step fallback as the ACP core: bare, wrapped, resolved — one
       // resolution steers snapshot probes and every turn alike.
-      const resolveCli = async (probeEnv: NodeJS.ProcessEnv) => {
+      const resolveCli = async (probeEnv: NodeJS.ProcessEnv, snapshotMisses?: { err: Error; cli: string }[]) => {
         const tried = new Set([baseCli]);
-        if (await probe(baseCli, probeEnv)) {
+        if (await probe(baseCli, probeEnv, snapshotMisses)) {
           wslCli = null;
           return true;
         }
@@ -306,14 +318,14 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           const wrapped = support.wslProbeWrapper?.(baseCli) ?? null;
           if (wrapped && !tried.has(wrapped)) {
             tried.add(wrapped);
-            if (await probe(wrapped, probeEnv)) {
+            if (await probe(wrapped, probeEnv, snapshotMisses)) {
               wslCli = wrapped;
               return true;
             }
           }
           if (!wslProbeAllowed()) return false;
           const resolved = await support.wslResolveCli?.(baseCli, probeEnv);
-          if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv))) {
+          if (resolved && !tried.has(resolved) && (await probe(resolved, probeEnv, snapshotMisses))) {
             wslCli = resolved;
             return true;
           }
@@ -514,7 +526,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         sessionRoot: string,
         sessionConfig: object,
       ) => {
-        const model = shape.model;
+        let { model } = shape;
+        if (model) model = currentModel(DRIVER_KIND, model);
         const opened = (result: any) => {
           host.sessionId = typeof result?.session?.sessionId === "string" ? result.session.sessionId : null;
           host.model = typeof result?.session?.modelId === "string" ? result.session.modelId : null;
@@ -551,6 +564,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           // the fallback text carries the history the skipped resume would have
           if (typeof shape.resumeCursor === "string") host.fellBack = true;
         }
+        if (!model && host.model) model = currentModel(DRIVER_KIND, host.model);
         if (model && model !== host.model) {
           // Mid-session switch (cursor.ts configureSession is the ACP
           // twin): unlike cursor there is no argv pin to fall back on,
@@ -679,7 +693,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         };
         active.set(threadId, { turnId, interrupt: earlyInterrupt, asks });
         try {
-          if (support.requireAuthenticationBeforeSpawn && await withWslProbeReason("turn", () => support.isAuthenticated(env, config)) === false && !interrupted) {
+          if (support.requireAuthenticationBeforeSpawn && await withWslProbeReason("turn", () => isAuthenticated(env)) === false && !interrupted) {
             emit({ ...base(threadId, turnId), type: "turn.started" });
             emit({ ...base(threadId, turnId), type: "runtime.error", message: support.loginNote, signIn: true });
             active.delete(threadId);
@@ -694,7 +708,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
             emit({
               ...base(threadId, turnId),
               type: "runtime.error",
-              message: wslProbeAllowed("turn") ? `\`${effectiveCli()}\` CLI not found` : wslBlockedReason(support.displayName),
+              message: isWslCli() && !wslProbeAllowed("turn") ? wslBlockedReason(support.displayName) : `\`${effectiveCli()}\` CLI not found`,
               setup: true,
             });
             active.delete(threadId);
@@ -876,7 +890,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           // event must see a free thread (adapter contract), and the kept
           // host must already be ready for the turn it sends.
           active.delete(threadId);
-          const kept = ok && stopReason === null && retain();
+          const kept = !turn.webhook && ok && stopReason === null && retain();
           flushText();
           for (const itemId of [...openTools.keys()]) completeTool(itemId, false, "interrupted");
           turnTimer.mark("turnDone");
@@ -966,7 +980,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                 commandId: uuidv7(),
                 workspaceRoot: sessionRoot,
                 ...sessionConfig,
-                ...(turn.model ? { modelId: turn.model } : {}),
+                ...(turn.model ? { modelId: currentModel(DRIVER_KIND, turn.model) } : {}),
               },
               SESSION_TIMEOUT,
             );
@@ -1545,19 +1559,19 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         snapshot: (opts?: { rescan?: boolean }): Promise<ProviderSnapshot> =>
           withWslProbeReason(opts?.rescan ? "rescan" : "passive", async (): Promise<ProviderSnapshot> => {
             const env = childEnv();
-            const gated = support.wslProbeWrapper !== undefined && !wslProbeAllowed();
-            const resolved = await resolveCli(env);
+            const misses: { err: Error; cli: string }[] = [];
+            const resolved = await resolveCli(env, misses);
             cliResolved = resolved ? Promise.resolve(true) : null;
             if (!resolved) {
-              if (gated) return lastSnapshot ?? { state: "unavailable", reason: wslBlockedReason(support.displayName) };
-              return cliNotFound(effectiveCli());
+              const blocked = isWslCli() && !wslProbeAllowed() ? lastSnapshot ?? { state: "unavailable" as const, reason: wslBlockedReason(support.displayName) } : undefined;
+              return versionFailure(effectiveCli(), misses, { env }, blocked);
             }
-            const version = await probe(effectiveCli(), env);
-            const authenticated = await support.isAuthenticated(env, config);
+            const version = cliVersion;
+            const authenticated = await isAuthenticated(env);
             const label = authenticated ? support.account?.(env) : undefined;
             remember(hashOf(label));
             const ready: ProviderSnapshot = { state: "available", version, authenticated, account: label };
-            if (!gated) lastSnapshot = ready;
+            lastSnapshot = isWslCli() ? ready : null;
             return ready;
           }),
         generateText: text?.generateText,
@@ -1569,7 +1583,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           const round = ++prepares;
           const env = childEnv();
           try {
-            if (support.requireAuthenticationBeforeSpawn && await support.isAuthenticated(env, config) === false) {
+            if (support.requireAuthenticationBeforeSpawn && await isAuthenticated(env) === false) {
               lastCapture = null;
               pool.invalidate({ instanceId, incarnation }, "signed out");
               return;

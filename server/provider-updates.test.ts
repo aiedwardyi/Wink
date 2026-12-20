@@ -1,6 +1,6 @@
 import { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, delimiter, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { runInNewContext } from "node:vm";
@@ -405,6 +405,22 @@ it("puts back the launcher an interrupted install left under its aside name, so 
   expect(f.install).toHaveBeenCalledTimes(2);
 });
 
+it("puts back the launcher an installer overwrote in place and failed, so the old version still answers", async () => {
+  const d = launcherDirs("launcher-inplace");
+  const f = fixture();
+  f.probe.mockImplementation(async () => d.read(d.launcher));
+  const service = new ProviderUpdates({ ...f, keep: (cli: string, kind: string) => keepLauncher(d.launcher, { dir: d.data, kind, cli }) });
+  // Overwritten in place, then failed: no renamed sibling holds the old launcher.
+  f.install.mockImplementation(async () => {
+    writeFileSync(d.launcher, "");
+    throw new Error("Provider installation failed");
+  });
+  expect(await service.check(row, true)).toMatchObject({ status: "failed", installed: "0.9.0" });
+  expect(d.read(d.launcher)).toBe("0.9.0");
+  expect(d.records()).toEqual([]);
+  resetPathCacheForTests();
+});
+
 function launcherDirs(name: string) {
   const root = join(testHome(), `${name}-${Date.now()}`);
   const [bin, data] = [join(root, "bin"), join(root, "data")];
@@ -417,6 +433,78 @@ function launcherDirs(name: string) {
   const records = () => existsSync(join(data, "engine-restore")) ? readdirSync(join(data, "engine-restore")) : [];
   return { bin, data, launcher, read, records };
 }
+
+it("keeps the only good copy after an interrupted overwrite outside the new search path", () => {
+  const d = launcherDirs("launcher-extra-path");
+  keepLauncher(d.launcher, { dir: d.data, kind: "grokAgent", cli: "grok" });
+  writeFileSync(d.launcher, "");
+  vi.stubEnv("OMB_EXTRA_PATH", "");
+  resetPathCacheForTests();
+  expect(keptLaunchers(d.data)).toEqual([]);
+  vi.stubEnv("OMB_EXTRA_PATH", d.bin);
+  resetPathCacheForTests();
+  expect(readdirSync(d.bin).map((name) => d.read(join(d.bin, name)))).toContain("0.9.0");
+});
+
+it("never restores or removes a stale read-only grok.exe.wink-kept after an in-place failure", async () => {
+  const d = launcherDirs("launcher-stale");
+  const stale = d.launcher + ".wink-kept";
+  writeFileSync(stale, "0.7.0", { mode: 0o444 });
+  const f = fixture();
+  f.probe.mockImplementation(async () => d.read(d.launcher));
+  f.install.mockImplementation(async () => {
+    writeFileSync(d.launcher, "");
+    throw new Error("interrupted");
+  });
+  const service = new ProviderUpdates({ ...f, keep: (cli, kind) => keepLauncher(d.launcher, { dir: d.data, kind, cli }) });
+  expect(await service.check(row, true)).toMatchObject({ status: "failed", installed: "0.9.0" });
+  expect(d.read(d.launcher)).toBe("0.9.0");
+  expect(d.read(stale)).toBe("0.7.0");
+  expect(readdirSync(d.bin).sort()).toEqual(["grok.exe", "grok.exe.wink-kept"]);
+});
+
+it("does not restore or settle a replaced backup after restart", () => {
+  const d = launcherDirs("launcher-replaced");
+  keepLauncher(d.launcher, { dir: d.data, kind: "grokAgent", cli: "grok" });
+  const backup = join(d.bin, readdirSync(d.bin).find((name) => name !== "grok.exe")!);
+  writeFileSync(d.launcher, "");
+  writeFileSync(backup, "foreign");
+  const [{ kept }] = keptLaunchers(d.data);
+  expect(kept.restore()).toBe(false);
+  kept.settle();
+  expect(d.read(backup)).toBe("foreign");
+  expect(d.read(d.launcher)).toBeNull();
+});
+
+it("restores a repointed launcher link without writing into the new version", async (ctx) => {
+  const d = launcherDirs("launcher-link");
+  const next = join(d.bin, "next");
+  renameSync(d.launcher, join(d.bin, "previous"));
+  writeFileSync(next, "");
+  try {
+    symlinkSync("previous", d.launcher, "file");
+  } catch (error) {
+    if (process.platform === "win32" && error instanceof Error && "code" in error && error.code === "EPERM") {
+      return ctx.skip("Windows refused to create a file symlink (EPERM)");
+    }
+    throw error;
+  }
+  const f = fixture();
+  f.probe.mockImplementation(async () => d.read(d.launcher));
+  let files: string[] = [];
+  f.install.mockImplementation(async () => {
+    files = readdirSync(d.bin);
+    unlinkSync(d.launcher);
+    symlinkSync("next", d.launcher, "file");
+    throw new Error("interrupted");
+  });
+  const service = new ProviderUpdates({ ...f, keep: (cli, kind) => keepLauncher(d.launcher, { dir: d.data, kind, cli }) });
+  const result = await service.check(row, true);
+  expect(readFileSync(next, "utf8")).toBe("");
+  expect(files.sort()).toEqual(["grok.exe", "next", "previous"]);
+  expect(readlinkSync(d.launcher)).toBe("previous");
+  expect(result).toMatchObject({ status: "failed", installed: "0.9.0" });
+});
 
 it.each(["missing", "a different file", "in a folder Wink no longer searches", "answering"])("settles a launcher an update noted before Wink stopped during it (launcher %s)", async (state) => {
   const d = launcherDirs("launcher-restart");

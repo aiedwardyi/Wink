@@ -38,6 +38,7 @@ const temps = createTempDirs();
 afterAll(() => temps.remove());
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-acp-cli.ts");
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "slow-version-cli.ts");
 
 const acceleratedWarmPool = (ttlMs: number) => {
   let now = 0;
@@ -2773,7 +2774,7 @@ describe("ACP turns (fake CLI)", () => {
     expect(JSON.parse(readFileSync(without, "utf8")).argv).not.toContain("--reasoning-effort");
   });
 
-  it("declares Max for Muse and keeps serve argv flag-free", async () => {
+  it("declares Max for Muse and disables implicit Contributor", async () => {
     process.env.META_API_KEY = "meta-key";
     await create(MuseAgentDriver);
     expect(instance.adapter.capabilities.effortLevels).toEqual(["low", "medium", "high", "xhigh", "max"]);
@@ -2784,14 +2785,14 @@ describe("ACP turns (fake CLI)", () => {
       process.env.FAKE_ACP_DUMP = dump;
       await instance.adapter.sendTurn({ threadId: "t-muse-max", text: "hi", model, effort: "max" });
       await recorder.until((e) => e.type === "turn.completed");
-      expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual(["serve"]);
+      expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual(["serve", "--contributor-mode", "off"]);
     }
     const keptDump = join(scratch, "muse-xhigh.json");
     await create(MuseAgentDriver);
     process.env.FAKE_ACP_DUMP = keptDump;
     await instance.adapter.sendTurn({ threadId: "t-muse-xhigh", text: "hi", model: "muse-spark-1.3", effort: "xhigh" });
     await recorder.until((e) => e.type === "turn.completed");
-    expect(JSON.parse(readFileSync(keptDump, "utf8")).argv).toEqual(["serve"]);
+    expect(JSON.parse(readFileSync(keptDump, "utf8")).argv).toEqual(["serve", "--contributor-mode", "off"]);
   });
 
   it("puts Grok -m after agent so ACP stdio binds the local slug", async () => {
@@ -3404,8 +3405,27 @@ describe("ACP snapshot", () => {
       config: { cli: "definitely-not-a-real-grok-binary", fullAuto: false },
     });
     const snap = await instance.snapshot();
-    expect(snap.state).toBe("unavailable");
+    expect(snap).toMatchObject({ state: "unavailable", cliMissing: true });
     await instance.dispose();
+  });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    const instance = await GrokAgentDriver.create({
+      instanceId: "grok-slow",
+      displayName: undefined,
+      environment: { SLOW_VERSION_DELAY_MS: "20000" },
+      enabled: true,
+      config: { cli: SLOW_CLI, fullAuto: false },
+    });
+    try {
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+      await instance.dispose();
+    }
   });
 
   it("grok reports the account of its own GROK_HOME, only while signed in", async () => {

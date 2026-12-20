@@ -10,6 +10,7 @@ const fs = require("node:fs");
 const http = require("node:http");
 const { finished } = require("node:stream/promises");
 const { desktopViewerUrl, sameDesktopViewerOrigin } = require("./desktop-viewer.cjs");
+const { handOffPage, tabMain, tabLayout, tabHeadingFont, tabBodyFont } = require("./tab-page.cjs");
 
 const DEVICE_WINDOW_PARTITION = "persist:orbit-devices";
 // Tailscale Serve names only: a synced record must never point a PC window at the public web.
@@ -225,17 +226,6 @@ async function relayHandOff(origin, { request = fetch, openExternal, setCookie, 
   }
 }
 
-/** The browser tab's last page after a hand-off: the logo, then a checked heading when it worked, else one line. No script. */
-function handOffPage({ lang = "en", heading = "", help = "" }) {
-  const escape = (value) => String(value).replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
-  const logo = '<svg width="64" height="64" viewBox="0 0 256 256" role="img" aria-label="Wink" style="display:block;margin:0 auto 20px"><defs><linearGradient id="tile" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f2747"/><stop offset="1" stop-color="#0a0e19"/></linearGradient></defs><rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#323b5c" stroke-width="3"/><path d="M72 86 L122 128 L72 170" fill="none" stroke="#ff4d9d" stroke-width="28" stroke-linecap="round" stroke-linejoin="round"/><rect x="146" y="156" width="52" height="28" rx="14" fill="#ffd447"/></svg>';
-  const check = '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" style="flex:none"><circle cx="12" cy="12" r="11" fill="#16a34a"/><path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  return `<!doctype html><html lang="${escape(lang)}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="dark"><title>Wink</title>
-<body style="margin:0;display:grid;place-items:center;height:100vh;background:#070707;color:#f5f5f5;font:14px system-ui,sans-serif">
-<div style="max-width:440px;padding:32px;text-align:center">${logo}${heading ? `<h2 style="margin:0 0 10px;font-size:18px;display:flex;align-items:center;justify-content:center;gap:8px">${check}${escape(heading)}</h2>` : ""}<p style="margin:0;color:#a1a1aa;line-height:1.5;word-break:keep-all">${escape(help)}</p></div>
-</body></html>`;
-}
-
 function deviceWindowName(rawName) {
   return Object.prototype.toString.call(rawName) === "[object String]" ? rawName.trim().slice(0, 64) : "";
 }
@@ -289,29 +279,44 @@ location.assign("https://"+host+"/remote?key="+key);});`;
   );
 }
 
-/** Shown when the PC can't be reached; Retry reloads its own origin only. */
-function deviceUnreachablePage({ host, title, heading, help, retry, look }) {
+function deviceStatusPage({ title, heading, look }, { mark = "", style = "", host, help, retry }) {
   const escape = (value) =>
     String(value)
       .replaceAll("&", "&amp;")
       .replaceAll('"', "&quot;")
       .replaceAll("<", "&lt;")
       .replaceAll(">", "&gt;");
+  const ink = escape(look.symbolColor);
+  const ground = escape(look.color);
+  const text = escape(heading);
+  // Allow breaks inside the text but keep the spinner with its first word.
+  const label = mark ? `<span style="white-space:nowrap">${mark}<span style="white-space:normal">${text}</span></span>` : text;
+  const row = `<h2 style="margin:${help ? "0 0 10px" : "0"};font:${tabHeadingFont};letter-spacing:normal;word-break:keep-all;${tabLayout.row}">${label}</h2>`;
+  const hint = help ? `<p style="margin:0;color:${ink};font:${tabBodyFont};${tabLayout.help}">${escape(help)}</p>` : "";
+  const button = retry ? `<button style="margin-top:20px;border:0;border-radius:9px;background:${ink};color:${ground};padding:9px 14px;font:inherit;font-weight:600;cursor:pointer">${escape(retry)}</button>` : "";
   const script = `const host=${JSON.stringify(host)};
 document.querySelector("button").addEventListener("click",()=>location.assign("https://"+host+"/"));`;
   return (
     "data:text/html;charset=utf-8," +
-    encodeURIComponent(`<!doctype html><html><meta name="color-scheme" content="${escape(look.scheme)}"><title>${escape(title)}</title>${look.style}
-      <body style="margin:0;display:grid;place-items:center;height:100vh;background:${escape(look.color)};color:${escape(look.symbolColor)};font-size:14px">
-        <div style="max-width:440px;padding:32px;text-align:center"><h2 style="margin:0 0 ${help ? 10 : 20}px">${escape(heading)}</h2>${help ? `<p style="margin:0 0 20px;color:${escape(look.symbolColor)};line-height:1.5;word-break:keep-all">${escape(help)}</p>` : ""}
-        ${retry ? `<button style="border:0;border-radius:9px;background:${escape(look.symbolColor)};color:${escape(look.color)};padding:9px 14px;font:inherit;font-weight:600;cursor:pointer">${escape(retry)}</button>` : ""}</div>
+    encodeURIComponent(`<!doctype html><html><meta name="color-scheme" content="${escape(look.scheme)}"><title>${escape(title)}</title>${look.style}${style}
+      <body style="${tabLayout.body};background:${ground};color:${ink};font-size:14px">
+        ${tabMain(row + hint + button)}
         ${retry ? `<script>${script}</script>` : ""}
       </body></html>`)
   );
 }
 
-function deviceConnectingPage({ title, heading, look }) {
-  return deviceUnreachablePage({ host: "", title, heading, look });
+/** Shown when the PC can't be reached; Retry reloads its own origin only. */
+function deviceUnreachablePage({ host, help, retry, ...page }) {
+  return deviceStatusPage(page, { host, help, retry });
+}
+
+function deviceConnectingPage(page) {
+  const mark = '<span class="spinner" aria-hidden="true"></span>';
+  const style = `<style>.spinner{display:inline-block;vertical-align:-2px;margin-inline-end:8px;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%}
+    @media(prefers-reduced-motion:no-preference){.spinner{animation:spin 800ms linear infinite}}
+    @keyframes spin{to{transform:rotate(360deg)}}</style>`;
+  return deviceStatusPage(page, { mark, style });
 }
 
 async function startDeviceWindow(win, loadingPage, url) {

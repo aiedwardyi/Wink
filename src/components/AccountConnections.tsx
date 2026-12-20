@@ -138,7 +138,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
   const name = named && saved && saved.revision >= revision ? saved : named;
   const fromEmail = name?.nickname === null && emailName ? emailName : undefined;
   const ready = accountReady(account);
-  const canName = Boolean(named) && ["claudeAgent", "codex", "grokAgent"].includes(account.driverKind);
+  const canName = Boolean(named) && ["claudeAgent", "codex", "grokAgent", "antigravityAgent"].includes(account.driverKind);
   useEffect(() => {
     if (!menu) return;
     actions.current?.querySelector<HTMLButtonElement>("button")?.focus();
@@ -305,8 +305,8 @@ export function AccountConnections({ accounts, reload, update }: { accounts: Usa
       <AccountGroup label={accounts[0]!.displayName} terminal={terminal}>
         {ordered(shown, drag.orders[base], (account) => account.instanceId).map((account) => {
           const drain = account.drain;
-          const main = accounts.length > 1 && (account.accountMain ?? account.instanceId === base);
           const hasDestination = accounts.some((other) => other !== account && accountReady(other));
+          const main = (shown.length > 1 || hasDestination) && (account.accountMain ?? account.instanceId === base);
           return (
             <ConnectionAccount key={account.instanceId} reorder={shown.length > 1} account={account} label={account.snapshot.account || (account.displayName === accounts[0]!.displayName ? t("connections.connected") : account.displayName)} busy={busy} disabled={Boolean(main && !hasDestination && !drain)}
               removable={account.instanceId !== base || shown.some((other) => other !== account && !other.drain)}

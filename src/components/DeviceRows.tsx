@@ -4,6 +4,7 @@ import { leaveFor } from "@/lib/back-navigation";
 import { cn } from "@/lib/cn";
 import { onThisPc } from "@/lib/devices-setup";
 import { useI18n } from "@/lib/i18n";
+import { ServerError } from "@/lib/server-error-text";
 import { isTerminalSkin, useSkin } from "@/lib/skins";
 import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
@@ -80,7 +81,7 @@ export function PcList({ roster, mobile = false, alone = false, header }: Comput
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState<{ name: string; code?: string } | null>(null);
+  const [notice, setNotice] = useState<{ deviceId: string; name: string; index: number; onlyIfListed?: boolean; result: "removePcOnline" | "removePcNoHost" | "removePcError" | "removedPc" } | null>(null);
   const here = devices.find((device) => device.current);
   const others = devices.filter((device) => !device.current);
   if (!mobile) others.sort((a, b) => pcOrder(a) - pcOrder(b));
@@ -93,34 +94,46 @@ export function PcList({ roster, mobile = false, alone = false, header }: Comput
       if (!opened) void reload();
     }, () => void reload()).finally(() => setOpening(null));
   };
-  const remove = (target: { deviceId: string; name: string }) => {
+  const remove = async (deviceId: string, name: string) => {
     setBusy(true);
-    setFailed(null);
-    void api(`/api/devices/${encodeURIComponent(target.deviceId)}`, { method: "DELETE" })
-      .then(() => undefined, (error: { code?: string } | null) => {
-        if (error?.code !== "pc-gone") setFailed({ name: target.name, code: error?.code });
-      })
-      .then(() => reload())
-      .finally(() => {
-        setBusy(false);
-        setAsking(false);
-      });
+    setNotice(null);
+    const position = { deviceId, name, index: others.findIndex((device) => device.deviceId === deviceId) };
+    let code: string | undefined;
+    try {
+      await api(`/api/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
+      setNotice({ ...position, result: "removedPc" });
+    } catch (error) {
+      code = error instanceof ServerError && error.status === 409 ? error.code : undefined;
+      if (code === "pc-gone") await reload();
+      const result = code === "pc-gone" || code === "pc-online" ? "removePcOnline"
+        : code === "no-own-host" ? "removePcNoHost" : "removePcError";
+      setNotice({ ...position, result, onlyIfListed: code === "pc-gone" });
+    } finally {
+      setBusy(false);
+      setAsking(false);
+      if (code !== "pc-gone") void reload();
+    }
   };
-  const failure = failed
-    ? <p role="alert" className="mt-2 text-[12.5px] text-danger">{t(failed.code === "pc-online" ? "settings.devices.removePcOnline" : failed.code === "no-own-record" ? "settings.devices.removePcNoHost" : "settings.devices.removePcError", { name: failed.name })}</p>
-    : null;
-  if (mobile && !others.length) return failure;
+  const removed = notice?.result === "removedPc";
+  const listed = notice && others.some((device) => device.deviceId === notice.deviceId);
+  const message = notice && <p key="notice" role={removed ? "status" : "alert"} className={cn(
+    listed ? "mt-2" : [ROW, "px-3 py-2"],
+    removed ? "text-[12px] leading-[18px] text-ink-secondary" : "text-[12.5px] text-danger",
+  )}>{t(`settings.devices.${notice.result}`, { name: notice.name })}</p>;
+  const rows: (DeviceItem | null)[] = [...others];
+  if (notice && !listed && !notice.onlyIfListed) rows.splice(notice.index, 0, null);
+  if (mobile && !rows.length) return null;
   const list = (
-    <DevicesSection title={title} data-your-pcs="" after={<>
-      {failure}
+    <DevicesSection title={title} data-your-pcs="" after={
       <Presence open={asking}>
         {(leaving) => <ConfirmDialog closing={leaving} title={t("settings.devices.removePcTitle", { name: removing?.name ?? "" })} body={t("settings.devices.removePcBody")}
           confirmLabel={t("settings.phoneAccess.remove")} cancelLabel={t("settings.phoneAccess.cancel")} confirmDisabled={busy}
-          onConfirm={() => removing && remove(removing)} onCancel={() => setAsking(false)} />}
+          onConfirm={() => removing && remove(removing.deviceId, removing.name)} onCancel={() => setAsking(false)} />}
       </Presence>
-    </>}>
+    }>
       {mobile ? null : known ? <DeviceRow icon={<DeviceIcon device={here} className={ROW_ICON} />} name={here?.name ?? thisPc} sub={here && thisPc} /> : <PendingRow sub />}
-      {others.map((device) => {
+      {rows.map((device) => {
+        if (!device) return message;
         const load = loads.get(device.deviceId)?.value;
         const online = !device.offline && !device.checking;
         const sub = device.checking ? t("chrome.deviceChecking") : device.offline ? t("chrome.deviceOffline") : mobile ? undefined : <span className="text-success">{t("settings.devices.online")}</span>;
@@ -131,6 +144,7 @@ export function PcList({ roster, mobile = false, alone = false, header }: Comput
               setAsking(true);
             }} aria-label={t("settings.phoneAccess.removeAria", { name: device.name })} className={ROW_BUTTON}>{t("settings.phoneAccess.remove")}</button> : null}>
           <Fold open={!device.offline && Boolean(load || (online && device.measured))} instant={mobile} className="max-sm:col-span-full!">{load ? <PcLoadBars load={load} /> : <div data-load-room="" className="h-11" />}</Fold>
+          {notice?.deviceId === device.deviceId && message}
         </DeviceRow>;
       })}
       <Fold open={alone && known && !others.length}><div data-account-row="" data-only-this="" className="border-t border-hairline/70 text-[12px] leading-[18px] text-ink-secondary">{t("settings.devices.onlyThis")}</div></Fold>

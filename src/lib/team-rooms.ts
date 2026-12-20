@@ -8,6 +8,7 @@ import type { ToolStep } from "../../shared/tool-step";
 import { cleanRoomText, roomTextTooLong } from "../../shared/room-routing";
 
 import { fetchResponse, request, responseBody } from "./api-request";
+import { groupPictureRoom } from "../../shared/group-picture";
 import { hostRoomBase, isRoomPicture, roomFileUrl } from "./chat-media";
 import { askEndWhy, type roomByName } from "./group-jobs";
 import { activeLocale, t, type LocaleId, type MessageKey, type Translate } from "./i18n";
@@ -229,6 +230,7 @@ export function joinErrorKey(status: number, error: string, short = false): Mess
 }
 
 export { hostRoomBase, isRoomPicture, roomFileUrl };
+export const groupPictureBase = (group: Group) => hostRoomBase(groupPictureRoom(group));
 export const joinedRoomBase = (roomId: string) => `/api/joined/rooms/${roomId}`;
 /** Where this PC's windows load someone's Settings photo in a room; `photo` is its version. */
 export const roomPhotoBase = (roomId: string) => `/api/room-photos/${roomId}`;

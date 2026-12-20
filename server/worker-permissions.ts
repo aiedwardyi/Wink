@@ -63,7 +63,7 @@ function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "r
   );
   const report = db.prepare(
     "SELECT rowid AS position, id, json, json_extract(json, '$.workerSessionId') AS session, " +
-    "json_extract(json, '$.from.botId') AS owner, at FROM messages INDEXED BY messages_worker_reports " +
+    "coalesce(json_extract(json, '$.roomWorker.botId'), json_extract(json, '$.from.botId')) AS owner, at FROM messages INDEXED BY messages_worker_reports " +
     `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 64`,
   );
   const position = db.prepare("SELECT rowid AS cursor FROM messages WHERE thread_id = ? AND id = ?");
@@ -132,6 +132,13 @@ function reportTime(message: Message) {
   if (message.kind !== "note" || !message.workerSessionId || message.workerPermission || message.queuedReport?.historical || !message.text) return;
   const note = parsePaneNote(message.text);
   if ((note.status || message.queuedReport?.turnEnded) && note.pane8 === message.workerSessionId.slice(0, 8)) return message.queuedReport?.sentAt ?? message.at;
+}
+
+export function paneLaunch(threadId: string, leaf: string | null, sessionId: string) {
+  if (!leaf) return;
+  for (const message of workerHistory(threadId, leaf, "queued", sessionId)) {
+    if (message.kind === "launch" && parseWorkerLaunch(message).sessionId === sessionId) return message;
+  }
 }
 
 /** A queued report can arrive after the pane has already accepted a follow-up. */

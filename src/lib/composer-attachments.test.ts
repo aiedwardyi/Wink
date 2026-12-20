@@ -15,7 +15,10 @@ import {
   isAttachment,
   isImageFile,
   movePasteAnchors,
+  notePaste,
   pasteAttachment,
+  pasteMarks,
+  pasteSpans,
   pasteImageAttachment,
   sentAttachments,
   shrunkImagePath,
@@ -185,6 +188,26 @@ describe("splitAttachedImages", () => {
     const { display, images } = splitAttachedImages(composeMessage("", [pasteAttachment(inner)]));
     expect(display).toBe(inner);
     expect(images).toEqual([]);
+  });
+});
+
+describe("paste marks", () => {
+  it("finds each paste where it still sits word for word in the sent text", () => {
+    expect(pasteSpans("ok\n\nhi there\n\nhi there", [" hi there\n", "gone"])).toEqual([[4, 12], [14, 22]]);
+    expect(pasteSpans("edited the paste", ["the pasted"])).toEqual([]);
+  });
+
+  it("finds a paste with line breaks as a Windows clipboard hands it over, \\r\\n against the box's \\n", () => {
+    const box = "what do you think?\n\nHey friend, quick heads up.\nI prefer async updates in Notion over calls.";
+    expect(pasteSpans(box, ["Hey friend, quick heads up.\r\nI prefer async updates in Notion over calls.\r\n"])).toEqual([[20, 92]]);
+    expect(pasteSpans("a.b\r\nc and a.b\nc", ["a.b\nc"])).toEqual([[0, 6], [11, 16]]);
+  });
+
+  it("keeps the marks for a retry when the draft clears", () => {
+    notePaste("draft-a", "Mina's note");
+    const sent = pasteMarks("draft-a", "this okay?\n\nMina's note");
+    pasteMarks("draft-a", "");
+    expect([sent, pasteMarks("draft-a", "this okay?\n\nMina's note")]).toEqual([[[12, 23]], undefined]);
   });
 });
 

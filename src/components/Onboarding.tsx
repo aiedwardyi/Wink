@@ -9,7 +9,7 @@ import { engineReady } from "./EngineSetup";
 import { OnboardingFinish } from "./OnboardingFinish";
 import { PcLinkSignIn } from "./PcLinkSignIn";
 import { useI18n } from "@/lib/i18n";
-import { trackOnboard } from "@/lib/usage-stats";
+import { trackButton, trackOnboard } from "@/lib/usage-stats";
 
 export function Onboarding({ onDone }: { onDone: () => void }) {
   const { locale, setPreference, t } = useI18n();
@@ -138,6 +138,15 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
         ? { ...row, pickerSnapshot: verified.snapshot, pickerModels: verified.models } : row) ?? null);
   };
 
+  const back = () => {
+    trackButton("setup-back", "engine", "ok");
+    setConnectSession(false);
+    setStep(0);
+  };
+  const skip = () => {
+    trackButton("setup-skip", "engine", "ok");
+    onDone();
+  };
   const finish = () => {
     if (!hasReadyEngine) return onDone();
     trackOnboard("ready");
@@ -196,6 +205,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               disabled={!instances && !instancesError}
               onClick={() => {
                 if (instancesError) return retryInstances();
+                trackButton("setup-continue", "welcome", "ok");
                 if (hasReadyEngine) return finish();
                 setConnectSession(emptyConnect);
                 trackOnboard("engine");
@@ -220,7 +230,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               {instances ? (
                 <>
                   <EngineConnect instances={instances} onRefresh={retryInstances} onVerified={updateVerified} recheckOnFocus={false} tiles
-                    footer={{ back: () => { setConnectSession(false); setStep(0); }, open: finish, label: "onboarding.continue", skip: hasReadyEngine ? undefined : onDone }} />
+                    footer={{ back, open: () => { trackButton("setup-continue", "engine", "ok"); finish(); }, label: "onboarding.continue", skip: hasReadyEngine ? undefined : skip }} />
                   {!emptyConnect && <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>}
                 </>
               ) : !instancesError && (
@@ -230,7 +240,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               )}
             </div>
             {(!instances || instancesError) && <div className="mt-3 flex shrink-0 justify-end gap-2.5">
-              {!instances && <button type="button" onClick={() => setStep(0)} className="rounded-xl px-4 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.back")}</button>}
+              {!instances && <button type="button" onClick={back} className="rounded-xl px-4 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.back")}</button>}
               {instancesError && <button type="button" onClick={retryInstances} className="rounded-xl px-4 py-2.5 text-[13px] text-ink-secondary hover:bg-control hover:text-ink">{t("onboarding.tryAgain")}</button>}
             </div>}
           </div>

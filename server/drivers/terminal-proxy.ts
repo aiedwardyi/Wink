@@ -6,7 +6,9 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { engineStatusLine, quoteWindows } from "../../electron/worker-session.mjs";
+import { isEngineSignIn } from "../../electron/worker-selector.mjs";
 import { CODEX_PANE_ENV } from "../../electron/codex-pane-env.mjs";
+import { parseWorkerLabel } from "../../src/lib/worker-runs.ts";
 import { CARD_RULES_TEXT } from "../card-rules.ts";
 import type { ModelCatalog } from "../contracts.ts";
 import { RETIRED_PICKER_MODEL_IDS } from "../../shared/model-selection.ts";
@@ -61,6 +63,7 @@ export function workerReportText(platform: NodeJS.Platform, claudeSettings = exi
     ? {
         claude: claudeSettings ? `--settings ${quoteWindows(CLAUDE_WORKER_SETTINGS)} ` : "",
         agy: "$env:AGY_CLI_DISABLE_AUTO_UPDATE='true'; ",
+        muse: "$env:MUSE_NO_AUTO_UPDATE='1'; ",
         // A shared daemon would start shells with its own environment.
         env: `--no-daemon ${CODEX_PANE_ENV.map((setting) => `-c "${setting}" `).join("")}`,
         // Windows PowerShell 5.1 strips double quotes from native arguments, so the TOML uses only single quotes.
@@ -71,6 +74,7 @@ export function workerReportText(platform: NodeJS.Platform, claudeSettings = exi
     : {
         claude: "",
         agy: "",
+        muse: "",
         env: "",
         notify: "",
         read: "orbit-msg is not installed on this platform, so a worker's final report does not arrive on its own; read its pane for it.",
@@ -121,12 +125,12 @@ export const WORKER_LAUNCH_TEXT =
   "To run a worker: cwd is a git worktree, never the live checkout, except one editing worker in place for a plain folder or a checkout with uncommitted changes, after a safety copy (a read-only review of a plain folder runs in a scratch copy of it, never in place); label is \"NICKNAME | MODEL | EFFORT\". Wrap the prompt in single quotes, fill every <...> slot, never use \\\" escapes. " +
   `Claude: claude --model <model-id> --effort <effort> --dangerously-skip-permissions ${REPORT_TEXT.claude}'Read <card path> and do it.' Never send /effort in a pane: it changes the user's own default. Wink answers the folder-trust menu itself. ` +
   `Codex: codex --model <model-id> -c model_reasoning_effort=<effort> -c "projects={'<cwd>'={trust_level='trusted'}}" ${REPORT_TEXT.env}${REPORT_TEXT.notify}'<prompt>'. Use the pane's absolute native cwd in the trust table. Leave sandbox and approval settings to Wink and Codex. ` +
-  "Muse: muse --model <model-id> --reasoning-effort <effort> --yolo '<prompt>'. " +
+  `Muse: ${REPORT_TEXT.muse}muse --model <model-id> --reasoning-effort <effort> --yolo '<prompt>'. ` +
   "Grok: grok -m <model-id> --effort <effort> --always-approve --trust '<prompt>' (it may ask a y/n trust question first; send y). " +
   `Gemini: ${REPORT_TEXT.agy}agy --model <model-id> --dangerously-skip-permissions -i '<prompt>'. ` +
   `${workerModelsText()} ` +
   "Engine CLIs run in the PowerShell pane; check them there, not from another shell. " +
-  "Only when the user requests an account, prefix with $env:CODEX_HOME='Usage name or known home'; or $env:CLAUDE_CONFIG_DIR='Usage name or known home'; otherwise workers use Main. Accounts marked unavailable in Usage cannot run Codex workers. " +
+  "Only when the user requests an account, prefix with $env:CODEX_HOME='Usage name or known home'; or $env:CLAUDE_CONFIG_DIR='Usage name or known home'; or $env:AGY_HOME='Usage name or known home'; otherwise workers use Main. Accounts marked unavailable in Usage cannot run Codex workers. " +
   REPORT_TEXT.spawn;
 
 export const TOOLS = [
@@ -335,7 +339,7 @@ function spawnInput(args: Record<string, unknown>): SpawnInput {
   return { label, cwd, command, host };
 }
 
-async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, args?: { jobId: string; after?: unknown; host?: unknown } | { jobId: string; release: string } | { lookup: unknown }) {
+async function groupHelpers(fetchImpl: typeof fetch, config: TerminalConfig, args?: { jobId: string; after?: unknown; host?: unknown; nick?: string } | { jobId: string; release: string } | { lookup: unknown }) {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) throw new Error("Shared job status unavailable");
@@ -432,7 +436,7 @@ async function typeIntoPane(key: unknown, keyText: string | undefined, typed: st
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
 function lineSubmitted(args: Record<string, unknown>): boolean {
   // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
-  return args.key === undefined && typeof args.text === "string" && args.text.endsWith("\n");
+  return args.key === undefined && typeof args.text === "string" && args.text.endsWith("\n") && !isEngineSignIn(args.text);
 }
 
 function sentToMain(snapshot: Snapshot): boolean {
@@ -442,12 +446,12 @@ function sentToMain(snapshot: Snapshot): boolean {
 }
 
 // Best effort: a missing chat row must never fail the spawn or the send.
-async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, sessionId: string, resumed = false, submittedAgo = 0): Promise<void> {
+async function postLaunchNote(fetchImpl: typeof fetch, config: TerminalConfig, sessionId: string, resumed = false, submittedAgo = 0, helperId?: string): Promise<void> {
   const harness = config.harness ?? HARNESS;
   const token = config.commsToken ?? COMMS_TOKEN;
   if (!harness || !token) return;
   const fromBotId = config.botId ?? BOT_ID;
-  const payload = resumed ? { fromBotId, sessionId, resumed: true, submittedAgo } : { fromBotId, sessionId };
+  const payload = resumed ? { fromBotId, sessionId, resumed: true, submittedAgo } : { fromBotId, sessionId, helperId };
   await fetchImpl(`${harness}/api/internal/launch-note`, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -507,6 +511,7 @@ const SHELL_PROMPT = /[$#>]$|(?<!\d)%$/;
 
 // An engine in command position, so a launch typed into a bare pane meets terminal_spawn's hold; quoted text and --version do not.
 function launchLine(text: string): boolean {
+  if (isEngineSignIn(text)) return false;
   for (const command of text.match(/(?:'[^']*'|"[^"]*"|[^;&|\r\n'"])+/g) ?? []) {
     const [first, ...rest] = command.match(/'[^']*'|"[^"]*"|\S+/g) ?? [];
     if (first && ENGINE.test(first.replace(/^(['"])(.*)\1$/, "$2")) && !(rest.length && rest.every((arg) => /^(?:-v|-h|--version|--help)$/.test(arg)))) return true;
@@ -535,22 +540,28 @@ export async function callTool(
       return { content: [{ type: "text", text: status.text ?? "Unknown" }] };
     }
     if (name === "terminal_spawn") {
-      let usage = await spawnUsage(fetchImpl, config, args);
+      const spawn = spawnInput(args);
+      const signIn = isEngineSignIn(spawn.command ?? "");
+      let usage = signIn ? {} : await spawnUsage(fetchImpl, config, args);
       // The pane launch has only seconds, so a spawn waits out an update of its AI here.
       if (usage.updating) usage = await spawnUsage(fetchImpl, config, args, true);
       config.signal?.throwIfAborted();
       if (usage.hold) return { content: [{ type: "text", text: usage.hold }] };
-      const spawn = spawnInput(args);
       const automatic = (config.sharedRoom ?? (process.env.OMB_SHARED_ROOM === "1")) && (config.platform ?? process.platform) === "win32"
         && typeof args.command === "string" && /^\s*(?:codex|claude)(?:\.exe)?(?:\s|$)/i.test(args.command);
+      let helperId: string | undefined;
       const jobId = args.jobId ?? (automatic ? roundId(config) : undefined);
-      if (jobId !== undefined || args.after !== undefined) {
+      if (!signIn && (jobId !== undefined || args.after !== undefined)) {
         if (typeof jobId !== "string" || !jobId || typeof args.command !== "string" || !/^\s*(?:codex|claude)(?:\.exe)?(?:\s|$)/i.test(args.command)) throw new Error("Use a direct Claude or Codex command for a shared round");
         // An automatic round only adds shared status: when the room can't reserve it, the worker still launches on this PC.
-        const job = await groupHelpers(fetchImpl, config, { jobId, after: args.after, host: args.host })
+        const nick = args.jobId === undefined ? parseWorkerLabel(spawn.label).nick?.slice(0, 40) : undefined;
+        const job = await groupHelpers(fetchImpl, config, { jobId, after: args.after, host: args.host, nick })
           .catch((error: unknown) => { if (args.jobId === undefined && args.after === undefined) return null; throw error; });
         if (job && !job.run) return { content: [{ type: "text", text: `No new launch. Last confirmation: ${job.text}` }] };
-        if (job) spawn.helperRun = job.run;
+        if (job?.run) {
+          spawn.helperRun = job.run;
+          helperId = jobId;
+        }
       }
       const run = spawn.helperRun;
       const release = async () => {
@@ -568,7 +579,7 @@ export async function callTool(
         await release();
         return { content: [{ type: "text", text: pane.hold }] };
       }
-      void postLaunchNote(fetchImpl, config, pane.sessionId);
+      if (!signIn) void postLaunchNote(fetchImpl, config, pane.sessionId, false, 0, helperId);
       const opened = `Opened pane "${String(args.label).trim()}": sessionId ${pane.sessionId} (generation ${pane.generation}).${run ? ` Shared jobId ${jobId}. Check status for execution evidence.` : ""} Use terminal_read and terminal_send with this sessionId.`;
       const line = pane.line ?? usage.line;
       return { content: [{ type: "text", text: line ? `${opened}\n${line}` : opened }] };

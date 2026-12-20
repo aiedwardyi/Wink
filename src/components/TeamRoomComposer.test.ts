@@ -749,14 +749,14 @@ describe("room box is the 1:1 box", () => {
 describe("room header", () => {
   const labels = () => [...host.querySelector("main")!.firstElementChild!.querySelectorAll("button")].map((each) => each.getAttribute("aria-label"));
 
-  it("keeps only the name, the bell and the side pane, side pane last", async () => {
+  it("keeps only the name and the side pane, side pane last", async () => {
     await render();
-    expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane"]);
+    expect(labels()).toEqual(["Design team, Open group details", "Side pane"]);
   });
 
-  it("gives a joined room its name, bell and side pane", async () => {
+  it("gives a joined room its name and side pane", async () => {
     await render("joined");
-    expect(labels()).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane"]);
+    expect(labels()).toEqual(["Design team, Open group details", "Side pane"]);
   });
 
   it("opens Room details from the name", async () => {

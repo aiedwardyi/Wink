@@ -65,6 +65,7 @@ interface PendingDelegationItem extends DelegationItem {
 type DelegationOutcome = "done" | "failed" | "denied" | "busy_gave_up" | "dropped" | "error" | "queued" | "running";
 
 export interface DelegationReceipt {
+  webhook?: true;
   id: string;
   sourceThreadId: string;
   toBotId: string;
@@ -343,7 +344,7 @@ export function queueDelegation(
   };
   if (queued.reason !== undefined) queued.reason = redactSecretsInText(queued.reason);
   if (options.reservation) reservations.set(queued, options.reservation);
-  acceptPeerTask(from, target, sourceThreadId, queued.kind!, "held", id, queued.root, { turnId: queued.turnId, turnLineId: options.turnLineId });
+  acceptPeerTask(from, target, sourceThreadId, queued.kind!, "held", id, queued.root, { turnId: queued.turnId, turnLineId: options.turnLineId, webhook: queued.webhook });
   if (options.ready) readyItem(queued);
   list.push(queued);
   pendingDelegations.set(sourceThreadId, list);
@@ -387,8 +388,9 @@ export function drainDelegations(
   pumpReady(bus, approvalBus, runTarget);
 }
 
-export function acceptPeerTask(from: BotRecord, target: BotRecord, threadId: string, kind: "ask" | "delegation", state: MailState, id: string = newId(), root?: string, source?: { turnId?: string; turnLineId?: string }): string {
+export function acceptPeerTask(from: BotRecord, target: BotRecord, threadId: string, kind: "ask" | "delegation", state: MailState, id: string = newId(), root?: string, source?: { turnId?: string; turnLineId?: string; webhook?: boolean }): string {
   recordDelegationReceipt({ id, sourceThreadId: threadId, toBotId: target.id, toBotName: target.name, status: "queued", kind, deliver: "queued", state, root,
+    ...(source?.webhook && { webhook: true }),
     source: { botId: from.id, threadId, turnLineId: source?.turnLineId, turnId: source?.turnId ?? turnRegistry.current(threadId)?.turnId ?? "" },
     target: { botId: target.id, ...(state === "dispatching" ? { threadId: target.threadId } : {}) } });
   return id;

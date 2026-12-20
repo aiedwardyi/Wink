@@ -4,6 +4,7 @@ import { rmSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 
+import { groupPictureRoom } from "../../shared/group-picture.ts";
 import { attachmentExists, ATTACHMENTS_DIR } from "../attachments.ts";
 import { json, readBody } from "../http-helpers.ts";
 import { isRelayRequest } from "../phone-relay/via.ts";
@@ -98,6 +99,13 @@ export async function hostFileRoute(
   const group = roomId ? deps.store.groups.find((candidate) => candidate.hosted?.roomId === roomId) : undefined;
   const file = route?.[2] === "send" ? null : FILE_PATH.exec(url.pathname.slice("/api".length));
   const action = file ? fileAction(file) : "send";
+  if (!group && file && roomId && (action === "upload" || action === "preview")) {
+    const local = deps.store.groups.find(candidate => !candidate.hosted && !candidate.dm && groupPictureRoom(candidate) === roomId);
+    if (local && !deps.botCaller && (action === "upload" ? method === "POST" : method === "GET" && local.picture === file[2])) {
+      await fileRoute(file, req, res, url, roomId, "host");
+      return true;
+    }
+  }
   if (file && group && (method === "DELETE" || (method === "GET" && !file[2]))) {
     try {
       if (method === "GET") reply(res, 200, listRoomFiles(roomId!, deps.hostName?.() ?? "The host"));

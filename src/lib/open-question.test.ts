@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { anyChatNeedsYou, askUserStatus, chatMovedOn, chatNeedsYou, needsYou, openQuestion, pinnedQuestion, questionJumpId } from "./open-question";
+import { anyChatNeedsYou, askUserStatus, canAnswerBotCard, chatMovedOn, chatNeedsYou, createCardAnswerGate, needsYou, openQuestion, pinnedQuestion, questionJumpId } from "./open-question";
 import { initialState, reducer, type AppState, type Message } from "@/state/store";
 import { offscreenLimit } from "../../server/chat-tail";
 import { answerText, askStates } from "../../shared/open-question";
@@ -15,7 +15,52 @@ const ask = (id: string, card: Partial<NonNullable<Message["card"]>> = {}): Mess
   card: { title: "Your bot has a question", subtitle: `question ${id}`, options: ["Yes", "No"], askUser: true, ...card },
 });
 const typed = (id: string, text = "Yes please\nand more"): Message => ({ id, role: "user", kind: "text", at: ++at, text });
+
+it("keeps an in-flight, queued or delivered answer locked through a snapshot", () => {
+  const gate = createCardAnswerGate();
+  const question = ask("q");
+  const chat = { threadId: "t", messages: [question] };
+  const tap = () => gate.claim(chat.threadId, question.id);
+  expect(tap()).toBe(true);
+  const stale = gate.beforeSnapshot();
+  stale(chat, []);
+  expect(tap()).toBe(false);
+  gate.queued(chat.threadId, question.id, "held", () => {});
+  stale(chat, []);
+  expect(tap()).toBe(false);
+  gate.beforeSnapshot()(chat, [{ queueId: "held" }]);
+  expect(tap()).toBe(false);
+  gate.beforeSnapshot()(chat, [{ queueId: "other", answersCard: question.id }]);
+  expect(tap()).toBe(false);
+  gate.beforeSnapshot()({ ...chat, messages: [question, { ...typed("reply", "Yes"), answersCard: question.id }] }, []);
+  expect(tap()).toBe(false);
+  gate.beforeSnapshot()(chat, []);
+  expect(tap()).toBe(true);
+});
+
 const botText = (id: string): Message => ({ id, role: "bot", kind: "text", at: ++at, text: "Still working on the rest." });
+
+it("clears the free-text pin and needs-you mark after typing on a revised version", () => {
+  const original = { ...typed("original", "Plan dinner"), parentId: null };
+  const question = { ...ask("q", { staysOpen: true, options: [] }), parentId: original.id };
+  expect(pinnedQuestion({ messages: [original, question] })).toBe(question);
+  const edit = { ...typed("edit", "Plan lunch"), parentId: null };
+  const response = { ...botText("response"), parentId: edit.id };
+  const next = { ...typed("next", "Make it tomorrow"), parentId: response.id };
+  const chat = { messages: [original, question, edit, response, next], activeLeafId: next.id };
+  expect({ pin: pinnedQuestion(chat), needsYou: chatNeedsYou(chat) }).toEqual({ pin: null, needsYou: false });
+});
+
+it("retires only the old free-text prompt on Retry and restores it with its version", () => {
+  const original = { ...typed("original", "Plan dinner"), parentId: null };
+  const choice = { ...ask("choice", { staysOpen: true }), parentId: original.id };
+  const prompt = { ...ask("prompt", { staysOpen: true, options: [] }), parentId: choice.id };
+  const retry = { ...typed("retry", original.text), parentId: null };
+  const messages = [original, choice, prompt, retry];
+  expect(needsYou({ messages, activeLeafId: retry.id }).questions).toEqual([choice]);
+  expect(needsYou({ messages, activeLeafId: prompt.id }).questions).toEqual([choice, prompt]);
+});
+
 const paneNote = (id: string): Message => ({ id, role: "bot", kind: "note", at: ++at, text: "pane output" });
 const peer = (id: string): Message => ({
   id,
@@ -39,6 +84,60 @@ const approval = (card: Partial<NonNullable<Message["card"]>> = {}): Message => 
   kind: "options",
   at: ++at,
   card: { title: "Approval needed", subtitle: "rm -rf build", options: ["Allow", "Deny"], requestId: "r1", tool: "Bash", ...card },
+});
+
+it("only retires a tap lock for its own discarded delivery", () => {
+  const gate = createCardAnswerGate();
+  const question = ask("q", { staysOpen: true });
+  const active = { ...typed("later", "Later"), parentId: question.id };
+  const reply = { ...typed("reply", "Yes"), parentId: question.id, answersCard: question.id };
+  const tap = (sendId: string) => gate.claim("t", question.id, { activeLeafId: active.id, messages: [question, active, { ...reply, sendId }] });
+  expect(tap("older")).toBe(true);
+  expect(tap("mine")).toBe(false);
+  gate.accepted("t", question.id, "mine");
+  expect(tap("older")).toBe(false);
+  expect(tap("mine")).toBe(true);
+  expect(tap("mine")).toBe(false);
+});
+
+it("switches the inline choice, pin, sidebar and tap gate on the same rows", () => {
+  const lunch = { ...ask("lunch", { staysOpen: true, answered: "Yes" }), parentId: null };
+  const dinner = { ...ask("dinner", { staysOpen: true, answered: "No" }), parentId: lunch.id };
+  const yes = { ...typed("original", "Yes"), parentId: dinner.id, answersCard: lunch.id };
+  const edit = { ...typed("edit", "No"), parentId: dinner.id, answersCard: lunch.id };
+  const no = { ...typed("second", "No"), parentId: edit.id, answersCard: dinner.id };
+  const messages = [lunch, dinner, yes, edit, no];
+  for (const activeLeafId of [no.id, yes.id, no.id]) {
+    const chat = { messages, activeLeafId };
+    const restored = activeLeafId === yes.id;
+    expect(askUserStatus(messages, lunch, activeLeafId)).toEqual({ state: "answered", reply: restored ? "Yes" : "No" });
+    expect(askUserStatus(messages, dinner, activeLeafId).state).toBe(restored ? "waiting" : "answered");
+    expect(pinnedQuestion(chat)).toBe(restored ? dinner : null);
+    expect(chatNeedsYou(chat)).toBe(restored);
+    expect(canAnswerBotCard(chat, dinner.id)).toBe(restored);
+  }
+});
+
+it.each(["Decide later", "No"])("reads a typed Yes edited to %s without a card patch", text => {
+  const question = ask("q", { staysOpen: true });
+  const yes = { ...typed("yes", "Yes"), parentId: question.id };
+  const edit = { ...typed("edit", text), parentId: question.id };
+  const messages = [question, yes, edit];
+  const chat = { messages, activeLeafId: edit.id };
+  expect(askUserStatus(messages, question)).toEqual(text === "No" ? { state: "answered", reply: "No" } : { state: "waiting" });
+  expect(canAnswerBotCard(chat, question.id)).toBe(text !== "No");
+  expect(pinnedQuestion(chat)).toBe(text === "No" ? null : question);
+  expect(askUserStatus(messages, question, yes.id)).toEqual({ state: "answered", reply: "Yes" });
+});
+
+it("keeps a patch until its named source is known to be on the inactive version", () => {
+  const question = ask("q", { staysOpen: true, answered: "Answered in chat", answeredBy: "source" });
+  const active = { ...typed("later", "Later"), parentId: question.id };
+  const other = { ...typed("other", "Yes"), parentId: question.id, answersCard: question.id };
+  const chat = { messages: [question, active, other], activeLeafId: active.id, hasMore: true };
+  expect(canAnswerBotCard(chat, question.id)).toBe(false);
+  const source = { ...typed("source", "Booked"), parentId: other.id };
+  expect(canAnswerBotCard({ ...chat, messages: [...chat.messages, source] }, question.id)).toBe(true);
 });
 
 describe("open ask_user question", () => {

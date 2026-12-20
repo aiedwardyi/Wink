@@ -8,6 +8,8 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import { DriveClientError, type DriveChange, type DriveClient, type DriveFile } from "./drive-client.ts";
 import { driveOwnIdsSchema, type DriveOwnIds } from "./drive-own-ids.ts";
+import { decodeThreadHead } from "./thread-sync-v2-engine.ts";
+import { DRIVE_HEAD_COPY, THREAD_SYNC_V2_HEAD_BYTES } from "./thread-sync-v2.ts";
 
 const ownerSchema = z.object({ issuer: z.literal("https://accounts.google.com"), sub: z.string().min(1) }).strict();
 export type DriveOwner = z.infer<typeof ownerSchema>;
@@ -83,7 +85,7 @@ export function decodeDrivePath(name: string): string | null {
 }
 
 // Bump when a sync path kind or payload family becomes readable.
-export const DRIVE_READER_REVISION = 6;
+export const DRIVE_READER_REVISION = 9;
 
 export function drivePathRule(path: string, ids: DriveOwnIds): DrivePathRule {
   if (!validPath(path)) return "unknown";
@@ -91,7 +93,7 @@ export function drivePathRule(path: string, ids: DriveOwnIds): DrivePathRule {
   const parts = path.split("/");
   const [root] = parts;
   if (path === "workspace.json" || ["assets", "pictures", "threads", "memory"].includes(root)) return "once";
-  if (root === "changes" && parts.length === 2 && /^\d+-[A-Za-z0-9._-]+\.(?:json|notes|paths|pin|style|trash|archive|room)$/.test(parts[1])) {
+  if (root === "changes" && parts.length === 2 && /^\d+-[A-Za-z0-9._-]+\.(?:json|notes|paths|pin|style|trash|archive|room|photo)$/.test(parts[1])) {
     return parts[1].replace(/^\d+-/, "").startsWith(`${ids.profileDeviceId}-`) ? "own" : "once";
   }
   if (root === "devices" && parts.length === 2 && parts[1].endsWith(".json")) return parts[1] === `${ids.profileDeviceId}.json` ? "own" : "peer";
@@ -434,14 +436,16 @@ export function createDriveMirror(options: Options) {
     if (kindRescan) summary.kindRescan = true;
     const handled = kindRescan ? { ...table.files } : null;
     const remote = new Map<string, ContentFile[]>();
+    const selectedHeads = new Map<string, ContentFile>();
     function notifyListed(): void {
-      if (!handled) { options.listed?.(remote); return; }
+      if (!handled && !selectedHeads.size) { options.listed?.(remote); return; }
       const projected = new Map(remote);
+      for (const [path, file] of selectedHeads) projected.set(path, [file]);
       for (const [path, copies] of projected) {
         // Only unchanged peer heads: a maintenance rescan must not hold sends for chats it won't download again.
         if (!path.startsWith("threads-v2") || !path.endsWith("/head.json") || drivePathRule(path, ids) !== "peer") continue;
-        const file = [...copies].sort((a, b) => Date.parse(b.modifiedTime) - Date.parse(a.modifiedTime) || Date.parse(b.createdTime) - Date.parse(a.createdTime) || a.id.localeCompare(b.id))[0];
-        if (file && handled[path]?.md5 === file.md5Checksum && handled[path]?.size === file.size) projected.delete(path);
+        const previous = handled?.[path];
+        if (previous && copies.some((file) => same(file, previous))) projected.delete(path);
       }
       options.listed?.(projected);
     }
@@ -460,12 +464,14 @@ export function createDriveMirror(options: Options) {
       if (!hasContent(file)) throw new DriveMirrorError("invalid-remote");
       const copies = remote.get(path) ?? [];
       const index = copies.findIndex((copy) => copy.id === file.id);
+      if (index < 0 || copies[index].md5Checksum !== file.md5Checksum) selectedHeads.delete(path);
       if (index >= 0) copies[index] = file;
       else copies.push(file);
       remote.set(path, copies);
       return path;
     }
     function drop(path: string, id: string): void {
+      selectedHeads.delete(path);
       const copies = (remote.get(path) ?? []).filter((copy) => copy.id !== id);
       if (copies.length) remote.set(path, copies);
       else remote.delete(path);
@@ -603,26 +609,53 @@ export function createDriveMirror(options: Options) {
       return entry.md5 !== local.md5 || entry.size !== local.size;
     }
 
+    async function cacheHeadCopies(path: string, winner: ContentFile, copies: ContentFile[], readable: Map<ContentFile, Buffer>): Promise<boolean> {
+      // These filenames are local to the mirror and are ignored by Drive path classification.
+      const dir = path.slice(0, -"head.json".length);
+      const keep = new Set(copies.filter((copy) => copy.md5Checksum !== winner.md5Checksum).map((copy) => copy.md5Checksum));
+      let written = false;
+      if (parents(path, false)) {
+        for (const name of readdirSync(join(mirrorPath, dir))) {
+          const match = DRIVE_HEAD_COPY.exec(name);
+          if (match && !keep.has(match[1]) && assertSafePath(dir + name)) {
+            check();
+            unlinkSync(join(mirrorPath, dir, name));
+          }
+        }
+      }
+      for (const [copy, bytes] of readable) {
+        if (copy === winner) continue;
+        const target = `${dir}head.drive-${copy.md5Checksum}.json`;
+        const local = localHash(target);
+        if (!local || !same(copy, local)) written = await download(target, bytes, false, check, ownPaths) || written;
+      }
+      return written;
+    }
+
     async function syncPath(path: string): Promise<void> {
       check();
       const rule = drivePathRule(path, ids);
       if (rule === "ignore" || rule === "unknown") { summary.skipped.push(path); return; }
       let copies = remote.get(path) ?? [];
-      if (copies.length === 0) {
-        const known = table!.files[path];
-        const exists = assertSafePath(path);
-        if (known) {
+      const known = table!.files[path];
+      const peerHead = rule === "peer" && chatPart(path)?.head;
+      const refreshHead = !fullList && peerHead;
+      if (copies.length === 0 || refreshHead) {
+        const name = encodeDrivePath(path);
+        if (known && !copies.some((copy) => copy.id === known.driveId)) {
           try {
             const placed = await client.getPlaced(known.driveId);
             check();
-            if (!placed.file.trashed && placed.parents.includes(rootId)) accept(placed.file);
+            if (!placed.file.trashed && placed.parents.includes(rootId) && placed.file.name === name) accept(placed.file);
           } catch (error) {
             check();
             // 404 means that copy is gone. A rate limit still has to stop the pass.
             if (!(error instanceof DriveClientError) || error.status !== 404) throw error;
           }
-        } else if (exists && !fullList) {
-          const found = await client.listNamed(rootId, encodeDrivePath(path));
+        }
+        // A delta can omit sibling heads with the same name.
+        if (refreshHead || (!known && !fullList && assertSafePath(path))) {
+          const found = await client.listNamed(rootId, name);
           check();
           for (const file of found) accept(file);
         }
@@ -631,11 +664,57 @@ export function createDriveMirror(options: Options) {
       copies.sort((a, b) => rule === "once"
         ? Date.parse(a.createdTime) - Date.parse(b.createdTime) || a.id.localeCompare(b.id)
         : Date.parse(b.modifiedTime) - Date.parse(a.modifiedTime) || Date.parse(b.createdTime) - Date.parse(a.createdTime) || a.id.localeCompare(b.id));
-      const file = copies[0];
+      let file = copies[0];
+      let headBytes: Buffer | undefined;
+      const readable = new Map<ContentFile, Buffer>();
+      if (peerHead && copies.length > 1) {
+        const [, botSyncId, threadId, writer] = path.split("/");
+        let generation = 0;
+        let unavailable: DriveClientError | DriveMirrorError | undefined;
+        const checked = new Set<string>();
+        for (const copy of copies) {
+          if (checked.has(copy.md5Checksum) || Number(copy.size) > THREAD_SYNC_V2_HEAD_BYTES) continue;
+          let bytes: Buffer;
+          try {
+            bytes = await client.downloadFile(copy.id, copy.size, THREAD_SYNC_V2_HEAD_BYTES);
+          } catch (error) {
+            check();
+            if (!(error instanceof DriveClientError) || error.rateLimited) throw error;
+            unavailable = error;
+            continue;
+          }
+          check();
+          if (!matches(copy, bytes)) {
+            unavailable = new DriveMirrorError("content-changed");
+            continue;
+          }
+          checked.add(copy.md5Checksum);
+          let candidate: number;
+          try { candidate = decodeThreadHead(bytes, { botSyncId, threadId }, writer).generation; }
+          catch { continue; }
+          readable.set(copy, bytes);
+          if (candidate <= generation) continue;
+          generation = candidate;
+          file = copy;
+          headBytes = bytes;
+        }
+        if (unavailable && !headBytes) throw unavailable;
+        if (unavailable) summary.failed.push(path);
+        if (headBytes) {
+          selectedHeads.set(path, file);
+          const previous = handled?.[path];
+          if (!previous || !same(file, previous)) options.listed?.(new Map([[path, [file]]]));
+        }
+      }
       if (copies.length > 1 && !summary.duplicates.some((item) => item.path === path)) {
         summary.duplicates.push({ path, selectedId: file.id, ids: copies.map((copy) => copy.id) });
         if (rule === "once" && copies.some((copy) => copy.md5Checksum !== file.md5Checksum || copy.size !== file.size) && !summary.conflicts.includes(path)) summary.conflicts.push(path);
       }
+      if (peerHead && file && (Number(file.size) > THREAD_SYNC_V2_HEAD_BYTES || (copies.length > 1 && !headBytes))) {
+        summary.skipped.push(path);
+        return;
+      }
+      const copiesWritten = peerHead && file && await cacheHeadCopies(path, file, copies, readable);
       const local = localHash(path);
       if (!file) {
         if (!local) { summary.skipped.push(path); return; }
@@ -648,8 +727,10 @@ export function createDriveMirror(options: Options) {
         summary.uploaded.push(path);
         track(path, created);
       } else if (local && same(file, local)) {
-        summary.skipped.push(path);
+        if (copiesWritten) summary.downloaded.push(path);
+        else summary.skipped.push(path);
         track(path, file);
+        if (copiesWritten) options.downloaded?.(path);
       } else if (rule === "once" && local) {
         if (!summary.conflicts.includes(path)) summary.conflicts.push(path);
       } else if (rule === "own") {
@@ -663,7 +744,7 @@ export function createDriveMirror(options: Options) {
         summary.uploaded.push(path);
         track(path, updated);
       } else {
-        const downloaded = await client.downloadFile(file.id, file.size).catch((error) => {
+        const downloaded = headBytes ?? await client.downloadFile(file.id, file.size, peerHead ? THREAD_SYNC_V2_HEAD_BYTES : undefined).catch((error) => {
           if (error instanceof DriveClientError && error.driveFull) summary.failed.push(path);
           throw error;
         });

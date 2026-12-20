@@ -23,7 +23,6 @@ import { AppErrorBanner } from "./AppErrorBanner";
 import { RoomBotAvatar } from "./Avatar";
 import { roomCallBot, useCallControls } from "./CallControls";
 import { ChatScene, sceneOf } from "./ChatScene";
-import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomPicture } from "./RoomPicture";
 import { RoomTitle } from "./RoomTitle";
 import { ShowPaneButton } from "./ShowPaneButton";
@@ -200,7 +199,6 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         <RoomTitle name={name} picture={<RoomPicture src={picture} retry={room?.link} />} disabled={!room?.state} />
         {room && joined && (
           <div data-no-swipe className="flex shrink-0 items-center gap-1">
-            <RoomAlertsBell chat={joinedSelection(roomId)} />
             <ShowPaneButton threadId={joinedSelection(roomId)} workers={workers} />
           </div>
         )}

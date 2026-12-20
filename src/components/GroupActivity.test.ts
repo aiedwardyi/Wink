@@ -129,6 +129,26 @@ it("keeps Now and daily replies when no bot saved steps", async () => {
   expect(document.querySelector(".mm-steps")).toBeNull();
 });
 
+it.each([
+  ["en", true], ["en", false], ["ko", true], ["ko", false],
+] as const)("switches between Plan and History in %s with shared steps: %s", async (locale, shared) => {
+  const step = "Review the cut";
+  const plans = shared ? [{ botId: bot.id, updatedAt: now, plan: [{ step, status: "pending" as const }] }] : undefined;
+  const page = { lines: [answer("reply")], plans };
+  await show(page, locale);
+  const choices = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  expect(choices.map(button => button.textContent)).toEqual(locale === "en" ? ["Plan", "History"] : ["계획", "기록"]);
+
+  const empty = locale === "en" ? "No shared plan yet." : "아직 공유된 계획이 없어요.";
+  for (const [index, plan] of [shared, !shared, shared].entries()) {
+    const button = choices[plan ? 0 : 1];
+    if (index) await act(async () => button.click());
+    expect(button.getAttribute("aria-checked")).toBe("true");
+    if (plan) expect(document.body.textContent).toContain(shared ? step : empty);
+    else expect(targets()).toEqual(["reply"]);
+  }
+});
+
 it.each(["en", "ko"] as const)("renders a single-line task with full hover text and no guessed button in %s", async locale => {
   const step = "Make the cut. Review the sound.";
   const page = { name: "Room", lines: [], plans: [{ botId: bot.id, updatedAt: 1, plan: [{ step, status: "pending" as const }] }] };

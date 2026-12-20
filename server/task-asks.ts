@@ -107,7 +107,7 @@ const clip = (text: string, max: number) => {
 };
 
 // a spaced + joins parts that ship apart, "tall state + smooth release", but not inside a key chord (Ctrl + Enter, Cmd/Ctrl + K,
-// ctrl + shift + k, Shift + click, Ctrl + Page Up), between two numbers or letters (15 + 27, A + B), two names outside Title Case (C + C++,
+// ctrl + shift + k, Shift + click, Ctrl + Page Up), between two numbers or letters (15 + 27, A + B), two names (C + C++,
 // Workers + People), or where it names the sign (the + button, + / -)
 const JOIN = /\s+\+\s+/g;
 // a short modifier is one in any case; one that is also a word (shift, option, windows) only capitalized outside Title Case, or inside a chord
@@ -120,6 +120,14 @@ const POINTER = /^(?:(?:right|left|middle|double|triple)-?)?(?:clicks?|drag|scro
 const NUMBER = /^\d+(?:[.,]\d+)*$/;
 const SIGN_BEFORE = /^(?:a|an|the)$/i;
 const SIGN_AFTER = /^(?:and|or|[^\p{L}\p{N}])$/iu;
+const PLACE = /\s(?:to|into|onto|in|on|under)\s+\S/i;
+const PLACEMENT = /^(?:put|place|move|add|pin|show|keep|wire|bind|map|link|connect)\s+\S/;
+// The destination belongs to both labels in "Wire Search + Open results to the panel".
+function sharedPlace(before: string, after: string): boolean {
+  if (!PLACEMENT.test(words(before).replace(LEAD, "")) || PLACE.test(before)) return false;
+  const place = PLACE.exec(after);
+  return !!place && /^(?:actions|buttons|commands|items|options|results|tabs)?$/i.test(after.slice(0, place.index).trim());
+}
 // a word read as a key: quotes, brackets, emphasis, a possessive and closing punctuation off, and only its own side of a dash
 const bare = (word: string, side: "left" | "right") => {
   const piece = side === "left" ? word.split(/[—–]/).pop()! : word.split(/[—–]/)[0]!;
@@ -138,7 +146,7 @@ const isModifier = (word: string, inChord: boolean, title: boolean) =>
 const isKey = (word: string, loose: boolean, pointer: boolean) => keysOf(word).every((key) =>
   [...key].length === 1 ? loose || !/\p{Ll}/u.test(key) : (pointer && POINTER.test(key)) || (KEY_NAME.test(key) && (loose || capital(key))));
 const isAtom = (word: string) => [...word].length === 1 || NUMBER.test(word);
-const isName = (word: string) => /^[\p{Lu}\p{N}]/u.test(word);
+const isName = (word: string) => /^(?:[\p{Lu}\p{N}]|\p{Ll}+\p{Lu})/u.test(word);
 // past the cap the last part keeps the rest of the words, so none fall outside a close; a single ask names none
 function bundleOf(text: string): string[] {
   const joins = [...text.matchAll(JOIN)];
@@ -162,7 +170,9 @@ function bundleOf(text: string): string[] {
     const chorded = isModifier(left, inChord, title) &&
       (isKey(right, loose, pointer) || (isModifier(right, true, title) && /^\s+\+\s/.test(text.slice(end + after.length, end + after.length + 64))));
     chord = chorded ? { end: end + after.length, loose } : undefined;
-    const names = !title && isName(left) && isName(right) && !(capital(right) && isOrder(right) && end + after.length < text.length);
+    const order = capital(right) && end + after.length < text.length && isOrder(right);
+    const names = isName(left) && isName(right) && (!order ||
+      sharedPlace(text.slice(from, at), text.slice(end + after.length).split(JOIN, 1)[0]!));
     if (chorded || (isAtom(left) && isAtom(right)) || names || SIGN_BEFORE.test(left) || SIGN_AFTER.test(right)) continue;
     parts.push(text.slice(from, at).trim());
     from = end;
@@ -549,23 +559,24 @@ export function asksBlock(asks: readonly TaskAsk[] | undefined, now: number, sta
 }
 
 /** The list, or with verdictOnly just the asks needing a verdict; off a status turn only the MAX_LISTED_WAITING least recently shown waiting ones say so. shown holds the rows it carries. */
-function listBlock(asks: readonly TaskAsk[], now: number, statusTurn: boolean, verdictOnly: boolean) {
+function listBlock(asks: readonly TaskAsk[], now: number, statusTurn: boolean, verdictOnly: boolean, quiet: readonly TaskAsk[] = []) {
   const open = asks.filter(isOpenAsk);
   if (!open.length) return { text: "", shown: open };
   const parked = open.filter((ask) => isParked(ask, now)).length;
-  const due = open.filter((ask) => needsVerdict(ask, now));
+  const due = open.filter((ask) => !quiet.includes(ask) && needsVerdict(ask, now));
   if (verdictOnly && !due.length) return { text: "", shown: due };
   const asked = statusTurn ? due : verdictRows(due);
-  const { shown, line } = listed(verdictOnly ? asked : asks, now, new Set(asked));
+  const { shown: listedRows, line } = listed(verdictOnly ? asked : asks, now, statusTurn ? undefined : new Set(asked));
+  const shown = quiet.length ? listedRows.filter(ask => !quiet.includes(ask)) : listedRows;
   const them = due.length === 1 ? "it" : "them";
   const flagged = due.length ? `, ${due.length} need${due.length === 1 ? "s" : ""} a verdict: no ref and no change in 3+ days${due.some((ask) => ask.status === "waiting-for-user") ? ", or waiting on the user that long, so check whether the user already did their part, then" : ", so"} build, park or close ${them} yourself, and ask the user about at most 3 at a time` : "";
-  const waiting = open.length - shown.length;
+  const waiting = open.length - shown.length - quiet.length;
   const rotated = !waiting ? "" : verdictOnly ? ` ${waiting} more show on a status question.` : ` ${waiting} more wait for the next turn, least recently shown first.`;
   const questions = shown.some(isQuestion) ? " A question is your own card still unanswered on the user's screen: never re-ask it; close moot or answered ones." : "";
   const promises = shown.some(isPromise) ? ` A promise is your own "I'll" Wink read from a turn, maybe on another engine.` : "";
   const check = shown.some(unchecked) ? ` An unchecked row may be done or running already: ${CHECK}` : "";
   const text = [
-    `${ASKS_LIST} - ${open.length - parked} open${flagged}.${rotated}${statusTurn ? " Build any summary or status from this list." : ""}${questions}${promises}${check}]`,
+    `${ASKS_LIST} - ${open.length - parked} open${quiet.length ? `, including ${quiet.length} above` : ""}${flagged}.${rotated}${statusTurn ? " Build any summary or status from this list." : ""}${questions}${promises}${check}]`,
     ...rows(shown, line, statusTurn),
   ].join("\n");
   return { text, shown };
@@ -626,12 +637,45 @@ function waitingBlock(asks: readonly TaskAsk[], now: number): string {
   ].join("\n");
 }
 
+const QUIET_CHECK = "[Wink quiet check - a ref alone is not progress. Check first, never start work twice. For each, show proof (merged, released or test output) and close it, do the next step now and record it, or park it with a date and why. For decisions only the user can make, ask the user about at most 3 at a time. Record each outcome by ID through update_task_state.]";
+const checkKey = (ask: TaskAsk) => `${ask.id}:${ask.at}`;
+
+function quietAsks(asks: readonly TaskAsk[], now: number, checkedAt: Readonly<Record<string, number>>) {
+  const midnight = new Date(now).setHours(0, 0, 0, 0);
+  if (Object.values(checkedAt).some(time => time >= midnight && time <= now)) return [];
+  // Checks in one turn share a timestamp. Keep their order when a batch wraps around.
+  const order = new Map(Object.keys(checkedAt).map((key, index) => [key, index]));
+  const last = (ask: TaskAsk) => Math.max(ask.changedAt, checkedAt[checkKey(ask)] ?? 0);
+  return asks.filter(ask => !isQuestion(ask) && !isParked(ask, now) && now - ask.changedAt >= 24 * 60 * 60 * 1000 &&
+    (ask.status === "building" || (ask.status === "open" && (ask.ref || isPromise(ask)))))
+    .sort((a, b) => last(a) - last(b) || (order.get(checkKey(a)) ?? -1) - (order.get(checkKey(b)) ?? -1) || byAge(a, b)).slice(0, 3);
+}
+
+export function shownChecks(asks: readonly TaskAsk[], sent: string, now: number, checkedAt: Readonly<Record<string, number>> = {}) {
+  const start = sent.indexOf(QUIET_CHECK + "\n- ");
+  if (start < 0) return;
+  const block = sent.slice(start + QUIET_CHECK.length + 1).split(/\n(?!- )/, 1)[0]!;
+  const keys = new Map(asks.map(ask => [ask.id, checkKey(ask)]));
+  const live = new Set(keys.values());
+  const next = Object.fromEntries(Object.entries(checkedAt).filter(([key]) => live.has(key)));
+  for (const [, id] of block.matchAll(/^- (A\d+) /gm)) {
+    const key = keys.get(id!);
+    if (!key) continue;
+    delete next[key];
+    next[key] = now;
+  }
+  return next;
+}
+
 /** Without a full record, show all open asks on status turns, verdicts and named asks otherwise.
  * On typed turns also show the newest work in progress and asks waiting on the user. */
-export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, text: string, elsewhere: readonly TaskAsk[] = [], typed = false): string {
+export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, text: string, elsewhere: readonly TaskAsk[] = [], typed = false, checkedAt: Readonly<Record<string, number>> = {}): string {
   const status = isStatusTurn(text);
-  const own = asks ?? [];
-  if (status) return [asksBlock(asks, now, true), elsewhereBlock(elsewhere.filter(isOpenAsk), now)].filter(Boolean).join("\n");
+  const all = asks ?? [];
+  const quiet = quietAsks(all, now, checkedAt);
+  const check = quiet.length ? [QUIET_CHECK, ...quiet.map(ask => shortLine(ask, now))].join("\n") : "";
+  if (status) return [check, listBlock(all, now, true, false, quiet).text, elsewhereBlock(elsewhere.filter(isOpenAsk), now)].filter(Boolean).join("\n");
+  const own = quiet.length ? all.filter(ask => !quiet.includes(ask)) : all;
   const verdict = listBlock(own, now, false, true);
   const left = own.filter((ask) => isOpenAsk(ask) && ask.shown === 0 && !needsVerdict(ask, now));
   // each ask rides one block: what the verdict rows or their budget left out stays nameable, and a named row asks no verdict
@@ -647,7 +691,7 @@ export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, tex
   const render = (picked: readonly TaskAsk[]) => {
     const hits = picked.filter((ask) => mine.has(ask));
     return [
-      hits.length ? [`[Wink asks the user's message names - ${hits.length} of ${own.filter(isOpenAsk).length} open; a status question lists them all.${hits.some(unchecked) ? " An unchecked row may be done already: check first, close it by ID, never start one twice." : ""}]`, ...hits.map((ask) => askLine(ask, now, false, false))].join("\n") : "",
+      hits.length ? [`[Wink asks the user's message names - ${hits.length} of ${all.filter(isOpenAsk).length} open; a status question lists them all.${hits.some(unchecked) ? " An unchecked row may be done already: check first, close it by ID, never start one twice." : ""}]`, ...hits.map((ask) => askLine(ask, now, false, false))].join("\n") : "",
       elsewhereBlock(picked.filter((ask) => !mine.has(ask)), now),
     ].filter(Boolean).join("\n");
   };
@@ -669,5 +713,5 @@ export function asksNudge(asks: readonly TaskAsk[] | undefined, now: number, tex
     ...sprint.map((ask) => shortLine(ask, now)),
     ...(more ? ["- +" + more + " more building. A status question lists them all."] : []),
   ].join("\n") : "";
-  return [verdict.text, leftBlock(left, now), waitingBlock(waiting, now), work, hits].filter(Boolean).join("\n");
+  return [check, verdict.text, leftBlock(left, now), waitingBlock(waiting, now), work, hits].filter(Boolean).join("\n");
 }

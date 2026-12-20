@@ -42,7 +42,7 @@ export function EditableAccountName({ account, revision, editable, emailName }: 
 export function AccountPicker({ accounts, viewedId, select, label, field = false, className, triggerClassName }: {
   accounts: { id: string; name: string; main?: boolean; icon?: ReactNode }[];
   viewedId: string;
-  select: (id: string) => void;
+  select?: (id: string) => void;
   label?: string;
   field?: boolean;
   className?: string;
@@ -132,9 +132,9 @@ export function AccountPicker({ accounts, viewedId, select, label, field = false
     }}>
     {accounts.map((item) => <button key={item.id} type="button" role="menuitemradio" tabIndex={-1}
       aria-label={item.main ? `${item.name} ${t("accounts.main")}` : undefined}
-      aria-checked={item.id === viewed?.id} onClick={() => {
+      aria-disabled={!select || undefined} aria-checked={item.id === viewed?.id} onClick={() => {
         if (field && !open) return;
-        if (!field || item.id !== viewed?.id) select(item.id);
+        if (!field || item.id !== viewed?.id) select?.(item.id);
         // A pick that moves focus (Usage focuses the account it brings into view) keeps it there.
         if (menu.current?.contains(document.activeElement)) close(); else setOpen(false);
       }}

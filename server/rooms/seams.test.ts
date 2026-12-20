@@ -167,7 +167,7 @@ describe("hosted thread seams", () => {
     const state = load("publicGroupState", {
       store, viewTaskState, groupPlans, roomReplies: { snapshot: () => [], active: () => [] }, groupClears: () => ({}), groupIsWorking: () => false, queuedRoomBotIds: () => [], wireGroupTask: (task: unknown) => task, hostedRoomView, liveBotChain: () => 0,
       roomAskDeps: () => ({ hostName: () => "Edward" }),
-      sharedHelpers: () => [],
+      localHelpers: () => [],
     });
     expect(state(hosted).room).toEqual({ missing: true });
     expect("room" in state(plain)).toBe(false);

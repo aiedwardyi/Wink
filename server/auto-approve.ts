@@ -170,7 +170,7 @@ const POP_PROGRAMS = new Set(["popd", "pop-location"]);
 const CD_SWITCHES = new Set(["/d", "-l", "-path", "-literalpath", "-passthru"]);
 const movesDir = (word: string) => CD_PROGRAMS.has(word.toLowerCase()) || /^(?:cd|chdir)[.\\/]/i.test(word);
 // words that run the word after them: builtin cd, time rm, cmd call and @
-const RUNNERS = new Set(["builtin", "command", "time", "exec", "call", "!", "env", "nohup", "nice", "timeout", "xargs", "watch"]);
+const RUNNERS = new Set(["builtin", "command", "time", "exec", "call", "!", "env", "nohup", "nice", "timeout", "xargs", "watch", "busybox"]);
 // the word after these runs on one branch only, so a move there may not happen
 const BRANCHES = new Set(["if", "elif", "then", "else", "while", "until", "do"]);
 const expandHome = (path: string) => path.replace(/^~(?=[\\/]|$)/, homedir());
@@ -242,6 +242,25 @@ const DYNAMIC_PATH = /[$%`(]|^~(?![\\/]|$)/;
 const XARGS_ARG_SWITCH = /^(?:-[IJLnPsEda]|--replace|--max-lines|--max-args|--max-procs|--max-chars|--eof|--delimiter|--arg-file)$/;
 const FIND_EXEC = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
 
+function commandName(word = "") {
+  const name = word.replace(/^@/, "");
+  // Backslashes can quote letters in a shell or separate Windows path components.
+  const literal = programName(name);
+  if (!name.includes("\\") || DELETE_PROGRAMS.has(literal)) return literal;
+  const unescaped = programName(name.replace(/\\(.)/g, "$1"));
+  return DELETE_PROGRAMS.has(unescaped) || LAUNCHERS.has(unescaped) || RUNNERS.has(unescaped) ? unescaped : literal;
+}
+
+function shellCommand(program: string, words: string[], start: number) {
+  const flag = program === "cmd" ? /^\/[ck]$/i
+    : program === "pwsh" || program === "powershell" ? /^-(?:c|command)$/i
+    : /^[+-][a-z]*c[a-z]*$/i;
+  for (let i = start; i < words.length; i++) {
+    if (flag.test(words[i])) return i + 1;
+  }
+  return -1;
+}
+
 function findDeletePaths(
   tail: string[],
   place: (path: string, dir: string | null) => string | null,
@@ -255,8 +274,8 @@ function findDeletePaths(
       deletes = true;
     } else if (FIND_EXEC.has(word)) {
       let k = j + 1;
-      while (k < tail.length && (RUNNERS.has(programName(tail[k])) || ELEVATORS.has(programName(tail[k])))) k += 1;
-      const execProgram = programName(tail[k] ?? "");
+      while (k < tail.length && (RUNNERS.has(commandName(tail[k])) || ELEVATORS.has(commandName(tail[k])))) k += 1;
+      const execProgram = commandName(tail[k]);
       if (DELETE_PROGRAMS.has(execProgram) || LAUNCHERS.has(execProgram)) {
         deletes = true;
         if (DELETE_PROGRAMS.has(execProgram)) {
@@ -355,14 +374,36 @@ function checkDeletes(tool: string, summary: string, workspace?: string) {
     const parts = summary.split(/([;&|\n\r]+)/);
     for (let k = 0; k < parts.length; k += 2) {
       const text = parts[k];
-      const words = argWords(text);
+      let words = argWords(text);
       let i = 0;
       let branch = false;
       let away = false;
       let piped = (parts[k - 1] ?? "") === "|";
       for (;;) {
-        const name = programName((words[i] ?? "").replace(/^@/, ""));
-        if (BRANCHES.has(name)) branch = true;
+        if (/^[({]/.test(words[i] ?? "")) {
+          branch = true;
+          const close = words[i][0] === "(" ? ")" : "}";
+          words[i] = words[i].slice(1);
+          if (words.at(-1)?.endsWith(close)) {
+            const last = words.pop()!.slice(0, -1);
+            if (last) words.push(last);
+          }
+          if (!words[i]) i++;
+          continue;
+        }
+        const name = commandName(words[i]);
+        if (LAUNCHERS.has(name) && !RUNNERS.has(name)) {
+          const command = shellCommand(name, words, i + 1);
+          if (!words[command]) break;
+          branch = true;
+          i = command;
+          if (/\s/.test(words[i])) {
+            words = [...argWords(words[i]), ...words.slice(i + 1)];
+            i = 0;
+          }
+          continue;
+        }
+        if (BRANCHES.has(name) || name === "busybox") branch = true;
         else if (!RUNNERS.has(name) && !ELEVATORS.has(name) && !/^[A-Z_][A-Z0-9_]*=/.test(words[i] ?? "")) break;
         if (name === "xargs") piped = true;
         i += 1;
@@ -372,7 +413,7 @@ function checkDeletes(tool: string, summary: string, workspace?: string) {
           i += /^(?:-C|--chdir)$/.test(words[i]) || (name === "xargs" && XARGS_ARG_SWITCH.test(words[i])) ? 2 : 1;
         }
       }
-      const program = programName((words[i] ?? "").replace(/^@/, ""));
+      const program = commandName(words[i]);
       const tail = words.slice(i + 1);
       // PowerShell -Path:..\x carries its path after the colon
       const args = tail.flatMap((word) => (/^-\w+:./.test(word) ? [word.slice(word.indexOf(":") + 1)] : word.startsWith("-") || CMD_SWITCH.test(word) ? [] : [word]));

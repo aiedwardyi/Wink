@@ -88,7 +88,7 @@ export const uploadDeadline = (length?: string) => UPLOAD_MS + Math.ceil((Number
 const id = z.string().regex(/^[\w-]{1,64}$/);
 const jobId = z.string().regex(/^[\w-]{1,128}$/);
 const helperStatus = z.object({
-  id: jobId, botId: id, pc: z.string().min(1).max(80), at: z.number().int().nonnegative(),
+  id: jobId, botId: id, nick: z.string().max(40).optional(), pc: z.string().min(1).max(80), at: z.number().int().nonnegative(),
   state: z.enum(["queued", "working", "done", "failed", "cancelled", "unreachable"]),
   after: jobId.optional(),
 });
@@ -245,6 +245,7 @@ interface Sync {
   stopped: boolean;
   /** Set per live stream by the host's first reactions frame; an older host never sends one. */
   reacts: boolean;
+  helperNames?: boolean;
   /** Set per live stream when a deleted file's copy stays, so the count holds and the next stream sends it again. */
   undropped: boolean;
   plans?: GroupPlan[];
@@ -904,7 +905,7 @@ export class GuestClient {
       if (room.status !== "joined") continue;
       const own = myRoomBots(room.roomId).find(bot => bot.botId === botId && bot.threadId === threadId);
       if (!own || !room.state?.teamBots?.some(bot => bot.id === own.id && bot.owner === room.me.id)) continue;
-      return { room, own };
+      return { room, own, helperNames: this.syncs.get(room.roomId)?.helperNames };
     }
     return undefined;
   }
@@ -920,7 +921,8 @@ export class GuestClient {
     const roomId = seat.room.roomId;
     const creds = joinedKey(roomId);
     if (!creds) return;
-    const body = JSON.stringify({ helper: { ...update, botId: seat.own.id } });
+    // Older hosts reject the entire reservation if it includes a name.
+    const body = JSON.stringify({ helper: { ...update, ...(!seat.helperNames && { nick: undefined }), botId: seat.own.id } });
     const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, body);
     const current = this.helperSeat(botId, threadId);
     if (!reply.ok || current?.room.roomId !== roomId || current.own.id !== seat.own.id || joinedKey(roomId)?.key !== creds.key) return;
@@ -997,6 +999,7 @@ export class GuestClient {
     // The host clears working bots on stream open. A late POST can overwrite that reset,
     // so a POST with no reply keeps the list unknown until a later POST confirms it.
     if (link !== "live") {
+      sync.helperNames = false;
       this.clearAnswerRetry(sync);
       if (sync.statusConfirmed?.working !== "?") sync.statusConfirmed = undefined;
     }
@@ -1145,6 +1148,7 @@ export class GuestClient {
       }
       if (host !== creds.relayHost) moveJoined(roomId, creds.key, host);
       sync.tries = 0;
+      sync.helperNames = res.headers["x-orbit-helper-names"] === "1";
       this.setLink(roomId, sync, "live");
       if (!sync.stopped) void this.nameChanged(roomId);
       let text = "";

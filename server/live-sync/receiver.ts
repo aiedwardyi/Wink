@@ -24,6 +24,7 @@ import {
   LIVE_SYNC_MAX_FRAME_BYTES,
   parseLiveSyncCursor,
   parseLiveSyncFrame,
+  type LiveCardFrame,
   type LiveSyncDeltaFrame,
   type LiveSyncFrame,
   type LiveSyncHelloFrame,
@@ -53,7 +54,7 @@ const callHintSchema = z.object({
 const packetHintSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("delete") }).passthrough(),
   z.object({ kind: z.literal("metadata") }).passthrough(),
-  z.object({ kind: z.literal("fragment") }).passthrough(),
+  z.object({ kind: z.literal("fragment"), rowId: z.string() }).passthrough(),
   z.object({ kind: z.literal("head"), value: z.string().nullable() }).passthrough(),
   z.object({
     kind: z.literal("row"),
@@ -94,6 +95,7 @@ export interface LiveSyncReceiverOptions {
    */
   hostWriterId(): string | null;
   onDelta?(frame: LiveSyncDeltaFrame): void;
+  onCard?(frame: LiveCardFrame): void;
   onPreviewClear?(frame: LiveSyncPreviewClearFrame): void;
   onHello?(frame: LiveSyncHelloFrame): void;
   onProgress?(frame: LiveSyncProgressFrame): void;
@@ -118,6 +120,7 @@ export interface LiveSyncReceiverOptions {
 
 export interface LiveSyncReceiver {
   start(): void;
+  importedText(threadId: string, id: string): void;
   stop(): Promise<void>;
   cursor(): string | null;
   state(): LiveSyncReceiverState;
@@ -151,7 +154,7 @@ function readErrorCode(body: string, fallback: string): string {
   }
 }
 
-function clearReasonForPackets(packets: readonly LiveSyncPacket[]): LiveSyncPreviewClearReason | null {
+function clearReasonForPackets(packets: readonly LiveSyncPacket[], held?: (id: string) => void): LiveSyncPreviewClearReason | null {
   const addedRowIds = new Set<string>();
   let headValue: string | null | undefined;
   let sawFinalBotText = false;
@@ -165,10 +168,13 @@ function clearReasonForPackets(packets: readonly LiveSyncPacket[]): LiveSyncPrev
         sawBranchOrDelete = true;
       } else if (item.kind === "head") {
         headValue = item.value;
+      } else if (item.kind === "fragment") {
+        held?.(item.rowId);
       } else if (item.kind === "row") {
         if (item.value.id) addedRowIds.add(item.value.id);
         if (item.value.role === "bot" && item.value.kind === "text" && item.value.quick?.state !== "answer" && !isVoiceLine({ call: item.value.call })) {
           sawFinalBotText = true;
+          if (item.value.id) held?.(item.value.id);
         } else if (item.value.role === "user" && item.value.steered !== true && item.value.quick?.state !== "asked") {
           sawBranchOrDelete = true;
         }
@@ -210,7 +216,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
   let applyQueue: Promise<void> = Promise.resolve();
   const activePreviewThreads = new Set<string>();
   // Chats whose last saved rows from the host wait in this PC's store, so a finished answer there can't show yet.
-  const heldThreads = new Set<string>();
+  const heldThreads = new Map<string, string | undefined>();
 
   function setState(next: LiveSyncReceiverState): void {
     if (currentState === next) return;
@@ -227,6 +233,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
 
   function emitPreviewClear(threadId: string, reason: LiveSyncPreviewClearReason): void {
     activePreviewThreads.delete(threadId);
+    heldThreads.delete(threadId);
     options.onPreviewClear?.({
       v: 1,
       kind: "preview.clear",
@@ -238,6 +245,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
 
   function clearAllPreviews(reason: LiveSyncPreviewClearReason): void {
     for (const threadId of activePreviewThreads) emitPreviewClear(threadId, reason);
+    heldThreads.clear();
   }
 
   function closeTransport(): void {
@@ -332,12 +340,10 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       activeRequest = req;
       cancelTimeout = clock.schedule(handshakeTimeoutMs, () => {
         req.destroy();
-        unreachable();
         finish(null);
       });
       req.on("error", (error) => {
-        if (runGen === generation) options.onError?.(error);
-        unreachable();
+        if (!settled && runGen === generation) options.onError?.(error);
         finish(null);
       });
       req.end(body);
@@ -419,6 +425,10 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     }
 
     switch (frame.kind) {
+      case "card.claim":
+      case "card.reply":
+        if (activeWriterId && frame.source === peerClient.hostDeviceId) options.onCard?.(frame);
+        return;
       case "heartbeat":
         return;
       case "hello": {
@@ -463,6 +473,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       }
       case "delta": {
         if (frame.source !== peerClient.hostDeviceId) return;
+        if (heldThreads.has(frame.threadId)) heldThreads.set(frame.threadId, undefined);
         activePreviewThreads.add(frame.threadId);
         options.onDelta?.(frame);
         return;
@@ -492,7 +503,10 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
         }
         const shows = result.applied > 0 && !result.deferred && result.rejected === 0;
         if (shows) heldThreads.delete(frame.threadId);
-        else if (result.deferred || result.staged > 0) heldThreads.add(frame.threadId);
+        else if (result.deferred || result.staged > 0) {
+          if (!heldThreads.has(frame.threadId)) heldThreads.set(frame.threadId, undefined);
+          if (activePreviewThreads.has(frame.threadId)) clearReasonForPackets(frame.packets, (id) => heldThreads.set(frame.threadId, id));
+        }
         if (shows && activePreviewThreads.has(frame.threadId)) {
           const reason = clearReasonForPackets(frame.packets);
           if (reason) emitPreviewClear(frame.threadId, reason);
@@ -526,6 +540,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     if (runGen !== generation) return;
     activeRequest = null;
     if (!challengeReply) {
+      unreachable();
       scheduleReconnect(runGen);
       return;
     }
@@ -558,6 +573,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       "cache-control": "no-cache",
       [LIVE_SYNC_AUTH_HEADER]: completed.header,
     };
+    if (options.onCard) headers["x-wink-card-claims"] = "1";
     if (peerClient.ownerProof) {
       const proof = await peerClient.ownerProof({
         challenge: completed.challenge,
@@ -579,7 +595,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
     };
 
     const req = openHttp("GET", feedPath, headers, (res) => {
-      if (runGen !== generation) {
+      if (runGen !== generation || activeRequest !== req) {
         res.destroy();
         return;
       }
@@ -630,7 +646,16 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       let eventBytes = 0;
       let streamBroken = false;
       let disconnected = false;
-      let inFlight = 0;
+      let queuedBytes = 0;
+
+      const failFrame = (error: Error) => {
+        if (runGen !== generation || disconnected) return;
+        disconnected = true;
+        options.onError?.(error);
+        closeTransport();
+        clearAllPreviews("disconnected");
+        scheduleReconnect(runGen);
+      };
 
       const dispatchEvent = () => {
         if (dataLines.length === 0) {
@@ -639,30 +664,27 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
           return;
         }
         const raw = dataLines.join("\n");
+        const bytes = eventBytes;
         const id = eventId;
         dataLines = [];
         eventId = undefined;
         eventBytes = 0;
         const frame = parseLiveSyncFrame(raw);
         if (!frame) return;
-        inFlight++;
-        res.pause();
+        // Keep reading control frames during a save, with bounded read-ahead for ordered rows.
+        if (frame.kind === "card.claim" || frame.kind === "card.reply" || (frame.kind === "hello" && !activeWriterId)) {
+          void processFrame(frame, id, runGen).catch(failFrame);
+          return;
+        }
+        queuedBytes += bytes;
+        if (queuedBytes >= LIVE_SYNC_MAX_FRAME_BYTES) res.pause();
         applyQueue = applyQueue.then(
           () => processFrame(frame, id, runGen),
           () => {},
         ).then(() => {
-          inFlight--;
-          if (inFlight === 0 && runGen === generation && activeResponse === res && !streamBroken && !disconnected) res.resume();
-        }, (error: Error) => {
-          inFlight--;
-          if (runGen === generation && !disconnected) {
-            disconnected = true;
-            options.onError?.(error);
-            closeTransport();
-            clearAllPreviews("disconnected");
-            scheduleReconnect(runGen);
-          }
-        });
+          queuedBytes -= bytes;
+          if (res.isPaused() && queuedBytes < LIVE_SYNC_MAX_FRAME_BYTES && runGen === generation && activeResponse === res && !streamBroken && !disconnected) res.resume();
+        }, failFrame);
       };
 
       const failOversized = () => {
@@ -731,7 +753,7 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       scheduleReconnect(runGen);
     });
     req.on("error", (error) => {
-      if (runGen !== generation) return;
+      if (runGen !== generation || activeRequest !== req) return;
       options.onError?.(error);
       if (activeResponse === null) unreachable();
       closeTransport();
@@ -758,6 +780,9 @@ export function createLiveSyncReceiver(options: LiveSyncReceiverOptions): LiveSy
       await applyQueue;
     },
     cursor: () => currentCursor,
+    importedText(threadId, id) {
+      if (heldThreads.get(threadId) === id) emitPreviewClear(threadId, "completed");
+    },
     state: () => currentState,
   };
 }

@@ -9,18 +9,14 @@ import { join } from "node:path";
 import { z } from "zod";
 
 import type { ModelCatalog, ProviderErrorCode } from "../../contracts.ts";
-import { augmentedPath, resolveCliSpawn } from "../../env-path.ts";
-import { wslProbeAllowed } from "../../wsl-gate.ts";
+import { augmentedPath, resolveCliSpawn, splitCliString } from "../../env-path.ts";
+import { isWslCommand, wslProbeAllowed } from "../../wsl-gate.ts";
 import { createAcpDriver, type AcpSupport } from "./core.ts";
 import { accountLabel, storedAccount, storedSignIn } from "../auth-status.ts";
 
 export const STATIC_MUSE_MODELS: ModelCatalog = {
-  default: "muse-spark-1.3",
-  options: [
-    { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-    { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
-    { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
-  ],
+  default: "muse-ember-1.1",
+  options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }],
 };
 
 const nonBlank = (value: string | undefined): boolean => Boolean(value?.trim());
@@ -84,7 +80,7 @@ export function museSignInCommand(_platform: NodeJS.Platform = process.platform)
 /** win32 fallback for a bare CLI when the native launcher is unavailable. An
  * already-wrapped CLI yields null (nothing to fall back to). */
 export function museWslFallbackCli(cli: string): string | null {
-  return /^\s*wsl(\.exe)?(\s|$)/i.test(cli) ? null : `wsl ${cli.trim()}`;
+  return isWslCommand(cli) ? null : `wsl ${cli.trim()}`;
 }
 
 /** The WSL-side bare name this resolver understands. Only exactly `muse`,
@@ -92,7 +88,8 @@ export function museWslFallbackCli(cli: string): string | null {
  * user's explicit spelling and is probed as-is, never reinterpreted. */
 function wslMuseName(cli: string): string | null {
   if (/^muse$/i.test(cli.trim())) return "muse";
-  return /^\s*wsl(\.exe)?\s+muse\s*$/i.test(cli) ? "muse" : null;
+  const [, target, ...args] = splitCliString(cli);
+  return isWslCommand(cli) && target?.toLowerCase() === "muse" && args.length === 0 ? "muse" : null;
 }
 
 /** Resolve `muse` inside WSL to an absolute Linux path (`wsl /abs/path`).
@@ -169,7 +166,7 @@ function probeWslMuseAuth(env: NodeJS.ProcessEnv = { ...process.env, PATH: augme
 export function museIsAuthenticated(
   env: Record<string, string | undefined>,
   _config?: unknown,
-  overrides?: { platform?: NodeJS.Platform; probeWslAuth?: (probeEnv: NodeJS.ProcessEnv) => boolean },
+  overrides?: { nativeOnly?: boolean; platform?: NodeJS.Platform; probeWslAuth?: (probeEnv: NodeJS.ProcessEnv) => boolean },
 ): boolean | undefined {
   if (nonBlank(env.META_API_KEY)) return true;
   const signedIn = () => storedSignIn(museAuthPath(env), (text) => {
@@ -179,9 +176,9 @@ export function museIsAuthenticated(
     // macOS Muse keeps the tokens in Keychain and leaves only this descriptor.
     return nonBlank(meta.access_token) || nonBlank(meta.api_key) || meta.storage === "keychain";
   });
-  // Native Windows Muse reads its own auth file. Keep the WSL probe as a
-  // fallback for older installs and explicit WSL configurations.
-  if ((overrides?.platform ?? process.platform) === "win32") {
+  // A resolved native CLI cannot use a WSL login. Keep the fallback for
+  // unresolved and WSL configurations.
+  if (!overrides?.nativeOnly && (overrides?.platform ?? process.platform) === "win32") {
     let native: boolean | undefined = false;
     try {
       native = signedIn();
@@ -272,7 +269,7 @@ const support: AcpSupport = {
   // `muse serve` takes no --model/--reasoning-effort (1.2.1 serve --help:
   // sandbox + --no-session-log only); they exit 2. Model/effort ride MSP
   // session/start + turn/start, unreachable from this ACP core: drop flags.
-  spawnArgs: () => ["serve"],
+  spawnArgs: () => ["serve", "--contributor-mode", "off"],
   credentialEnv: ["META_API_KEY"],
   // The harness advertises no ACP authMethods (verified against live `muse
   // serve` initialize), so there is no method to pick: the META_API_KEY /

@@ -7,7 +7,7 @@ import { teamBot } from "./team-bots.ts";
 
 type MirrorStore = Pick<Store, "appendMessage" | "messagesFor" | "bot">;
 
-export type LocalRow = Pick<Message, "text" | "replyToId" | "answersCard" | "actedAt" | "waited" | "mentionIds" | "askedBy" | "steered" | "sendSeq" | "sentAfterId">;
+export type LocalRow = Pick<Message, "text" | "replyToId" | "answersCard" | "actedAt" | "waited" | "mentionIds" | "askedBy" | "steered" | "pasted" | "sendSeq" | "sentAfterId">;
 
 function mirrorRoomEntry(store: MirrorStore, roomId: string, threadId: string, entry: RoomEntry, sendId?: string, local: LocalRow = {}): Message {
   const { text: _text, replyToId: _replyToId, ...marks } = local;
@@ -40,10 +40,10 @@ export function writeRoomEntry(store: MirrorStore, group: GroupRecord & { hosted
 }
 
 /** Commit a bot row already in a shared group's thread, linked by `roomEntryId`, never copied. */
-export function linkRoomEntry(store: Pick<Store, "patchMessage">, group: GroupRecord, row: Message): void {
+export function linkRoomEntry(store: Pick<Store, "patchMessage">, group: GroupRecord, row: Message, turnRootId?: string): void {
   if (!group.hosted || !roomById(group.hosted.roomId) || row.roomEntryId || row.kind !== "text" || !row.from) return;
   if (!committedRoomText("bot", row.text ?? "")) return;
-  const entry = appendRoomEntry(group.hosted.roomId, { author: { kind: "bot", id: row.from.botId, name: row.from.name }, text: row.text ?? "" });
+  const entry = appendRoomEntry(group.hosted.roomId, { author: { kind: "bot", id: row.from.botId, name: row.from.name }, text: row.text ?? "", turnRootId });
   broadcastDoorEntry(group.hosted.roomId, entry);
   store.patchMessage(group.threadId, row.id, { roomEntryId: entry.id });
 }

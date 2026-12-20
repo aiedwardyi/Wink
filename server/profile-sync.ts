@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { writeFileAtomic } from "./atomic.ts";
 import { isEffortLevel, type ModelSelection } from "./contracts.ts";
+import { sharedModelSelection, type PendingModelBot } from "./pending-model.ts";
 import { currentModelEffort } from "../shared/model-effort.ts";
 import { decodeCodexSelection, encodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { botAvatarChoiceSchema, botAvatarCropSchema, EXTENDED_BOT_AVATAR_IDS, type BotAvatarCrop } from "../shared/bot-avatar.ts";
@@ -26,6 +27,7 @@ const ID = z.string().trim().min(1).max(96).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const COLOR = z.enum([
   "green", "blue", "red", "orange", "purple", "cyan", "pink", "yellow", "teal", "coral", "white", "black", "gray",
 ]);
+const modelPickIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
 const portableBotChanges = z.object({
   name: z.string().trim().min(1).max(100).optional(),
   title: z.string().trim().max(200).optional(),
@@ -42,6 +44,7 @@ const portableBotChanges = z.object({
   model: z.string().trim().max(160).nullable().optional(),
   effort: z.string().trim().max(40).nullable().optional(),
   modelMode: z.enum(["automatic", "pinned"]).nullable().optional(),
+  modelPickId: modelPickIdSchema.optional(),
   approvePeerComms: z.boolean().optional(),
   memoryNotes: z.boolean().nullable().optional(),
   memoryDocument: z.string().trim().max(240).nullable().optional(),
@@ -81,6 +84,12 @@ const roomChanges = z.object({
   ]).optional(),
 }).catchall(z.json());
 
+const SYNC_AVATAR_NAME = /^assets\/[A-Za-z0-9_-]{1,128}\.(png|jpg|jpeg|gif|webp)$/;
+const photoChanges = z.union([
+  z.object({ avatarAsset: z.string().regex(SYNC_AVATAR_NAME), avatarCleared: z.literal(false) }).strict(),
+  z.object({ avatarAsset: z.null(), avatarCleared: z.literal(true) }).strict(),
+]);
+
 const operationSchema = z.object({
   format: z.literal(PROFILE_SYNC_FORMAT),
   version: z.literal(PROFILE_SYNC_VERSION),
@@ -89,13 +98,13 @@ const operationSchema = z.object({
   sequence: z.number().int().positive().max(2_000_000_000),
   recordedAt: z.number().int().positive().max(9_999_999_999_999),
   baseCheckpoint: z.string().trim().max(160).optional(),
-  entity: z.enum(["bot", "section", "order", "room"]),
+  entity: z.enum(["bot", "section", "order", "room", "photo"]),
   entityId: ID,
   changes: z.record(z.string().max(64), z.json()).optional(),
   deleted: z.boolean().optional(),
 }).strict();
 
-export type SyncEntity = "bot" | "section" | "order" | "room";
+export type SyncEntity = z.infer<typeof operationSchema>["entity"];
 
 export interface ProfileSyncOperation {
   format: typeof PROFILE_SYNC_FORMAT;
@@ -154,6 +163,7 @@ export interface ProfileSyncState {
   botFallbacks: Record<string, string>;
   sections: Record<string, SyncedSection>;
   rooms: Record<string, SyncedRoom>;
+  photo?: ProfileSyncOperation & { changes: z.infer<typeof photoChanges> };
   order: SyncOrder;
   tombstones: Record<string, ProfileSyncOperation>;
   conflicts: SyncConflict[];
@@ -222,7 +232,7 @@ function versionStamp(version: Pick<FieldVersion, "recordedAt" | "deviceId" | "s
   return `${String(version.recordedAt).padStart(14, "0")}:${version.deviceId}:${String(version.sequence).padStart(12, "0")}:${version.operationId}`;
 }
 
-function stamp(operation: ProfileSyncOperation): string {
+export function stamp(operation: ProfileSyncOperation): string {
   return versionStamp(operation);
 }
 
@@ -242,7 +252,7 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
-const CHANGE_SCHEMAS = { bot: portableBotChanges, section: sectionChanges, order: orderChanges, room: roomChanges };
+const CHANGE_SCHEMAS = { bot: portableBotChanges, section: sectionChanges, order: orderChanges, room: roomChanges, photo: photoChanges };
 
 function validateChanges(operation: ProfileSyncOperation): Record<string, unknown> | undefined {
   if (!operation.changes) return undefined;
@@ -250,7 +260,8 @@ function validateChanges(operation: ProfileSyncOperation): Record<string, unknow
     ? /\.section-created-(\d+)$/.exec(operation.operationId)?.[1]
     : undefined;
   const changes = createdAt === undefined ? operation.changes : { ...operation.changes, createdAt: Number(createdAt) };
-  const parsed = CHANGE_SCHEMAS[operation.entity].safeParse(changes);
+  const modelPickId = operation.entity === "bot" ? /\.pick-([0-9a-f]{32})$/.exec(operation.operationId)?.[1] : undefined;
+  const parsed = CHANGE_SCHEMAS[operation.entity].safeParse(modelPickId ? { ...changes, modelPickId } : changes);
   if (!parsed.success) throw new Error(`Invalid ${operation.entity} sync changes`);
   return parsed.data as Record<string, unknown>;
 }
@@ -259,12 +270,18 @@ function parseSyncOperation(value: unknown): ProfileSyncOperation {
   const parsed = operationSchema.safeParse(value);
   if (!parsed.success) throw new Error("Invalid profile sync operation");
   const operation = parsed.data as ProfileSyncOperation;
+  if (operation.entity === "photo" && (operation.deleted || operation.entityId !== "profile")) throw new Error("Invalid photo operation");
   if (!operation.deleted && !operation.changes) throw new Error("Sync operation has no changes");
   validateChanges(operation);
   return operation;
 }
 
 export function createSyncOperation(input: Omit<ProfileSyncOperation, "format" | "version">): ProfileSyncOperation {
+  // Like section timestamps, pick IDs travel outside the fields older readers validate.
+  if (input.entity === "bot" && input.changes?.modelPickId !== undefined) {
+    const { modelPickId, ...changes } = portableBotChanges.parse(input.changes);
+    input = { ...input, operationId: `${input.operationId}.pick-${modelPickId}`, changes };
+  }
   if (input.entity === "section" && input.changes?.createdAt !== undefined) {
     const { createdAt, ...changes } = sectionChanges.parse(input.changes);
     // Older readers reject new section fields but treat operation IDs as opaque.
@@ -312,7 +329,7 @@ function setField(
   const key = fieldKey(operation, field);
   const previous = state.fieldVersions[key];
   const sawPrior = previous ? operationSawPrior(operation, previous, appliedOrder) : false;
-  if (previous && !valueEqual(previous.value, value) && previous.deviceId !== operation.deviceId && !sawPrior) {
+  if (field !== "modelPickId" && previous && !valueEqual(previous.value, value) && previous.deviceId !== operation.deviceId && !sawPrior) {
     const conflictId = `${key}:${previous.operationId}:${operation.operationId}`;
     if (!state.conflicts.some((conflict) => conflict.id === conflictId || conflict.id === `${key}:${operation.operationId}:${previous.operationId}`)) {
       const versions = [previous, { value, operationId: operation.operationId, deviceId: operation.deviceId, recordedAt: operation.recordedAt, sequence: operation.sequence }];
@@ -346,7 +363,7 @@ function setField(
     if (operation.entity === "order") {
       if (field === "sectionOrder") state.order.sectionOrder = [...(value as string[])];
       else if (field === "itemOrder") state.order.itemOrder = clone(value as Record<string, string[]>);
-    } else {
+    } else if (operation.entity !== "photo") {
       const records = { bot: state.bots, section: state.sections, room: state.rooms }[operation.entity];
       const target = records[operation.entityId] ?? { id: operation.entityId };
       target[field] = clone(value);
@@ -371,6 +388,13 @@ export function applySyncOperations(
   const fullWrites = new Map<string, ProfileSyncOperation[]>();
   for (const operation of sorted) {
     if (appliedOperationIds.has(operation.operationId)) continue;
+    if (operation.entity === "photo") {
+      if (!state.photo || stamp(operation) > stamp(state.photo)) {
+        state.photo = { ...operation, changes: photoChanges.parse(operation.changes) };
+      }
+      markApplied(operation.operationId);
+      continue;
+    }
     const tombstone = state.tombstones[entityKey(operation)];
     if (operation.deleted) {
       if (!tombstone || stamp(operation) > stamp(tombstone)) {
@@ -440,11 +464,11 @@ export function syncOperationFileName(operation: ProfileSyncOperation): string {
   const safe = (value: string) => value.replace(/[^A-Za-z0-9._-]/g, "_");
   // Keep the extension lists in Drive mirror and Google sync aligned with this reader.
   const own = operation.entity === "bot" ? ownOpFields(operation.changes ?? {})[0] : undefined;
-  const ext = operation.entity === "room" ? "room" : own?.[1] ?? "json";
+  const ext = operation.entity === "room" || operation.entity === "photo" ? operation.entity : own?.[1] ?? "json";
   return `${String(operation.sequence).padStart(12, "0")}-${safe(operation.deviceId)}-${safe(operation.operationId)}.${ext}`;
 }
 
-const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|room)$/.test(name);
+const isSyncOperationFile = (name: string) => /\.(?:json|notes|paths|pin|style|trash|archive|room|photo)$/.test(name);
 
 export function writeSyncOperation(folder: string, operation: ProfileSyncOperation): string {
   const parsed = parseSyncOperation(operation);
@@ -593,7 +617,6 @@ export const PROFILE_SYNC_ASSETS_DIR = "assets";
 const PROFILE_SYNC_MAX_AVATAR_BYTES = 10 * 1024 * 1024;
 
 const SYNC_AVATAR_EXTS = ["png", "jpg", "gif", "webp"] as const;
-const SYNC_AVATAR_NAME = /^assets\/[A-Za-z0-9_-]{1,128}\.(png|jpg|jpeg|gif|webp)$/;
 
 interface SyncBotMatchCandidate {
   id: string;
@@ -814,6 +837,28 @@ export function portableSyncModel(kind: string | undefined, model: string): stri
   const decoded = decodeCodexSelection(model);
   return decoded.modelProvider === OFFICIAL_CODEX_PROVIDER && decoded.model === CODEX_ASTRA.id
     ? PREVIOUS_CODEX_ASTRA.id : model;
+}
+
+export function syncedModelFields(bot: PendingModelBot, driverKind: (id: string) => string | undefined) {
+  const selection = sharedModelSelection(bot);
+  const kind = driverKind(selection.instanceId);
+  return {
+    ...(bot.modelPickId && { modelPickId: bot.modelPickId }),
+    instanceId: selection.instanceId,
+    model: portableSyncModel(kind, selection.model),
+    effort: currentModelEffort(kind, selection.effort) ?? null,
+    modelMode: selection.mode ?? null,
+  };
+}
+
+export function syncedModelPatch(bot: PendingModelBot, apply: SyncEntityValues["changes"],
+  offers: (id: string, model: string) => boolean, driverKind: (id: string) => string | undefined): Partial<PendingModelBot> {
+  if (!["instanceId", "model", "effort", "modelMode", "modelPickId"].some(field => field in apply)) return {};
+  const shared = sharedModelSelection(bot);
+  const modelSelection = mergeSyncedModelSelection(shared, apply, offers, driverKind);
+  const patch: Partial<PendingModelBot> = modelSelection === shared ? {} : { modelSelection, usageMove: undefined };
+  if ("modelPickId" in apply) patch.modelPickId = modelPickIdSchema.parse(apply.modelPickId);
+  return patch;
 }
 
 /** Only the model fields the import plan allows move; the merged selection must still be one the instance offers. */

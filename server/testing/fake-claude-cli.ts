@@ -128,7 +128,7 @@
 //
 // Keep this file dependency-free — it runs as a bare `node` subprocess.
 import { randomUUID } from "node:crypto";
-import { taggedReply } from "./tagged-reply.ts";
+import { taggedReply, teamJob } from "./tagged-reply.ts";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { execSync, spawn } from "node:child_process";
 import { connect, createServer } from "node:net";
@@ -544,8 +544,11 @@ const hookDecision = (tool: string, input: { [key: string]: JsonValue }): string
   return decision;
 };
 
-const playTools = async (tools: Array<[id: string, name: string, input: { [key: string]: JsonValue }, run: () => void]>) => {
-  const mcpConfig = JSON.parse(readFileSync(argAfter("--mcp-config") ?? "", "utf8"));
+// A retained process outlives the temporary launch file.
+const launchConfig = argAfter("--mcp-config");
+const teamConfig = process.env.FAKE_TEAM_HOME && launchConfig ? JSON.parse(readFileSync(launchConfig, "utf8")) : undefined;
+const playTools = async (tools: Array<[id: string, name: string, input: { [key: string]: JsonValue }, run: () => void]>, answer?: () => string | undefined) => {
+  const mcpConfig = teamConfig ?? JSON.parse(readFileSync(launchConfig ?? "", "utf8"));
   const socketPath = String(mcpConfig.mcpServers.ogb.args[1]);
   const denials: string[] = [];
   const useTool = async (id: string, name: string, input: { [key: string]: JsonValue }, run: () => void) => {
@@ -556,6 +559,7 @@ const playTools = async (tools: Array<[id: string, name: string, input: { [key: 
     out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: behavior !== "allow" }] } });
   };
   for (const [id, name, input, run] of tools) await useTool(id, name, input, run);
+  if (answer) out({ type: "assistant", message: { content: [{ type: "text", text: denials.length ? "Denied " + denials.join(", ") : answer() }] } });
   out({ type: "result", is_error: false, stop_reason: "end_turn", ...meteredCost(0.01), usage: { input_tokens: 10, output_tokens: 5 }, permission_denials: denials });
   turnRunning = false;
   finishIfDone();
@@ -757,12 +761,14 @@ const playTurn = (prompt: JsonValue, held = false) => {
     const terminal = JSON.parse(readFileSync(argAfter("--mcp-config")!, "utf8")).mcpServers.terminal;
     Object.assign(process.env, terminal.env);
     void import("../drivers/terminal-proxy.ts").then(async ({ callTool }) => {
-      const result = await callTool("terminal_spawn", fetch, {}, { label: hold, command: "fixture-helper" });
+      await callTool("terminal_playbook", fetch, {});
+      const result = await callTool("terminal_spawn", fetch, {}, { label: hold, command: "claude fixture-helper" });
       writeFileSync(join(process.env.FAKE_CLAUDE_HELPERS!, hold + ".result"), JSON.stringify(result));
     });
   }
   if (hold) {
     out({ type: "system", subtype: "init", session_id: sessionId, model });
+    if (hold === "guard-web2") out({ type: "system", subtype: "task_started", task_id: "held-helper", is_backgrounded: true });
     const heldTool = process.env.FAKE_CLAUDE_HOLD_TOOL === "1";
     if (heldTool) {
       out({ type: "assistant", message: { content: [{ type: "tool_use", id: "held-read", name: "Read", input: { file_path: "notes.txt" } }] } });
@@ -935,6 +941,14 @@ const playTurn = (prompt: JsonValue, held = false) => {
     return;
   }
 
+  if (process.env.FAKE_TEAM_HOME && !argv.includes("--no-chrome") && teamJob(promptText(prompt))) {
+    void playTools([
+      ["tu-write", "Write", { file_path: "notes/team-check.txt", content: "ok" }, () => {}],
+      ["tu-bash", "Bash", { command: 'node -e "console.log(1)"' }, () => {}],
+    ], () => taggedReply(promptText(prompt), { developerInstructions: systemPrompt ?? undefined }));
+    return;
+  }
+
   if (mode === "edit") {
     void playTools([
       ["tu-write", "Write", { file_path: "made.txt", content: "hi" }, () => writeFileSync("made.txt", "hi")],
@@ -1076,7 +1090,7 @@ const playTurn = (prompt: JsonValue, held = false) => {
     type: "assistant",
     message: {
       content: [
-        { type: "text", text: taggedReply(promptText(prompt)) ?? "hello from fake claude" },
+        { type: "text", text: taggedReply(promptText(prompt), { developerInstructions: systemPrompt ?? undefined }) ?? "hello from fake claude" },
         ...(quiet ? [] : [{ type: "tool_use", id: "tu-1", name: "Bash" }]),
       ],
       usage: { input_tokens: 10, cache_read_input_tokens: 2, output_tokens: 5 },

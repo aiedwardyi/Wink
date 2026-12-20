@@ -343,7 +343,7 @@ it("continues a scheduled routine on the next Claude sign-in with one run record
     expect(rows.filter((row) => row.kind === "routine.run" && row.routineRun?.runId === run.id)).toHaveLength(1);
     expect(rows.filter((row) => row.role === "user")).toHaveLength(0);
     expect(rows.filter((row) => row.text === "hello from fake claude")).toHaveLength(1);
-    expect(rows.some((row) => row.tool?.usageWait?.account?.startsWith("Claude "))).toBe(true);
+    expect(rows.some((row) => row.tool?.usageWait?.account === "slot0@example.test")).toBe(true);
 
     const firstPrompts = promptEntries(h.claude);
     const secondPrompts = promptEntries(h.profiles[0]!.home);
@@ -425,7 +425,7 @@ it.each([
   expect(asked(h.claude)).toBe(1);
   expect(asked(h.profiles[0]!.home)).toBe(1);
   expect((await h.signIns()).find((a) => a.id === "deskClaude")?.signIn).toBe("payment-due");
-  expect((await h.messages()).some((row) => row.tool?.usageWait?.account?.startsWith("Claude "))).toBe(true);
+  expect((await h.messages()).some((row) => row.tool?.usageWait?.account === "slot0@example.test")).toBe(true);
 }, 60_000);
 
 it("continues a routine on the next Codex sign-in when its ChatGPT plan ended", async () => {

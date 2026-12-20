@@ -342,6 +342,10 @@ html[data-orbit-caption="win32"] .model-dial { top: var(--orbit-caption-height);
 .dial-stage[data-phone] .dial-stats { left: 16px; right: 16px; top: auto; bottom: calc(60px + env(safe-area-inset-bottom, 0px)); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 0; align-items: start; }
 .dial-stage[data-phone] .dial-stat { flex-direction: column-reverse; align-items: center; gap: 6px; }
 .dial-stage[data-phone] .dial-stat-text { align-items: center; text-align: center; }
+.dial-stage[data-phone] [data-score-at] { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 6px 4px; }
+.dial-stage[data-phone] [data-score-at] .dial-stat-text { display: contents; }
+.dial-stage[data-phone] [data-score-at] .dial-label { grid-area: 1 / 1 / 2 / -1; text-align: center; }
+.dial-stage[data-phone] [data-score-at] .dial-src { display: inline; }
 .dial-stage[data-phone] .dial-cta { grid-column: 1 / -1; grid-row: 2; justify-content: center; height: 52px; }
 .dial-stage[data-phone] :is([data-dial-sign-in], [data-dial-setup]) { grid-column: 1 / -1; grid-row: 2; }
 .dial-stage[data-phone] [data-dial-sign-in] > div { align-items: stretch; }

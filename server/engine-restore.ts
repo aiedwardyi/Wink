@@ -1,6 +1,8 @@
 // A Windows installer renames the running launcher aside and copies the new one in. Stopped mid-copy,
-// it leaves the working launcher under the aside name and a broken file in its place.
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
+// it leaves the working launcher under the aside name and a broken file in its place; a copy kept
+// beside it covers an installer that overwrites the launcher in place instead.
+import { randomUUID } from "node:crypto";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
@@ -13,28 +15,63 @@ export interface KeptLauncher {
   settle(): void;
 }
 
-const noteSchema = z.object({ kind: z.string().optional(), cli: z.string(), file: z.string(), before: z.string() });
+const noteSchema = z.object({
+  kind: z.string().optional(), cli: z.string(), file: z.string(),
+  before: z.string(), target: z.string().optional(),
+  backup: z.object({ path: z.string(), identity: z.string() }).optional(),
+});
+type LauncherNote = z.infer<typeof noteSchema>;
+type Original = Pick<LauncherNote, "before" | "target">;
 const notesDir = (dir: string) => join(dir, "engine-restore");
 
-const identity = (file: string) => {
+const identity = (file: string): Original | null => {
   try {
-    const stat = statSync(file);
-    return stat.isFile() ? `${stat.ino}:${stat.size}:${stat.mtimeMs}` : null;
+    const stat = lstatSync(file);
+    const before = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+    if (stat.isSymbolicLink()) return { before, target: readlinkSync(file) };
+    return stat.isFile() ? { before } : null;
   } catch {
     return null;
   }
 };
 
-function kept(file: string | null, before: string | null, note?: string): KeptLauncher {
+function matches(file: string, before: string) {
+  const current = identity(file);
+  return current?.before === before && !current.target;
+}
+
+function kept(file: string | null, original: Original | null, note?: string, backup?: LauncherNote["backup"]): KeptLauncher {
+  const ownsBackup = () => backup && file && !original?.target && dirname(backup.path) === dirname(file)
+    && backup.path.startsWith(`${file}.wink-kept.`) && matches(backup.path, backup.identity);
   return {
     restore: () => {
-      if (!file || !before || identity(file) === before) return false;
+      if (!file || !original) return false;
+      const { before, target } = original;
+      if (target ? identity(file)?.target === target : matches(file, before)) return false;
       const dir = dirname(file);
       const name = basename(file).toLowerCase();
       try {
+        if (target) {
+          if (!existsSync(resolve(dir, target))) return false;
+          const link = `${file}.${randomUUID()}`;
+          symlinkSync(target, link, "file");
+          try {
+            renameSync(link, file);
+          } catch {
+            rmSync(link, { force: true });
+            return false;
+          }
+          return true;
+        }
         const aside = readdirSync(dir).map((entry) => join(dir, entry))
-          .find((entry) => entry !== file && basename(entry).toLowerCase().startsWith(name) && identity(entry) === before);
-        if (!aside) return false;
+          .find((entry) => entry !== file && basename(entry).toLowerCase().startsWith(name)
+            && !basename(entry).toLowerCase().startsWith(`${name}.wink-kept`) && matches(entry, before));
+        if (!aside) {
+          if (!backup || !ownsBackup()) return false;
+          // Replace the directory entry even if the installer left a link here.
+          renameSync(backup.path, file);
+          return true;
+        }
         if (!existsSync(file)) {
           renameSync(aside, file);
           return true;
@@ -50,21 +87,31 @@ function kept(file: string | null, before: string | null, note?: string): KeptLa
     },
     settle: () => {
       if (note) rmSync(note, { force: true });
+      if (backup && ownsBackup()) rmSync(backup.path, { force: true });
     },
   };
 }
 
 /** Notes the launcher before an install, and saves the note under dir so a restart can still put it back. */
 export function keepLauncher(file: string | null, saved?: { dir: string; kind: string; cli: string }): KeptLauncher {
-  const before = file && identity(file);
+  const original = file ? identity(file) : null;
   const note = saved && join(notesDir(saved.dir), `${saved.kind}.json`);
-  if (note && file && before) {
+  let backup: LauncherNote["backup"];
+  if (file && original && !original.target) {
+    const path = `${file}.wink-kept.${randomUUID()}`;
+    try {
+      copyFileSync(file, path, constants.COPYFILE_EXCL);
+      const copy = identity(path);
+      if (copy && !copy.target) backup = { path, identity: copy.before };
+    } catch { /* the renamed-aside copy still covers this run */ }
+  }
+  if (note && file && original) {
     try {
       mkdirSync(dirname(note), { recursive: true });
-      writeFileAtomic(note, JSON.stringify({ kind: saved.kind, cli: saved.cli, file, before }));
+      writeFileAtomic(note, JSON.stringify({ kind: saved.kind, cli: saved.cli, file, ...original, backup }));
     } catch { /* the in-memory note still covers this run */ }
   }
-  return kept(file, before || null, note);
+  return kept(file, original, note, backup);
 }
 
 /** The notes an update left when Wink stopped during it. A note outside the folders Wink searches for AIs is dropped. */
@@ -82,7 +129,7 @@ export function keptLaunchers(dir: string): { kind: string; cli: string; kept: K
     try {
       const note = noteSchema.parse(JSON.parse(readFileSync(path, "utf8")));
       if (existsSync(dirname(note.file)) && searched.has(folder(dirname(note.file)))) {
-        return [{ kind: note.kind ?? basename(name, ".json"), cli: note.cli, kept: kept(note.file, note.before, path) }];
+        return [{ kind: note.kind ?? basename(name, ".json"), cli: note.cli, kept: kept(note.file, note, path, note.backup) }];
       }
     } catch { /* unreadable: dropped below */ }
     rmSync(path, { force: true });

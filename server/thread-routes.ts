@@ -31,7 +31,7 @@ type ThreadRouteDeps = {
   DEFAULT_PAGE: number;
   pageSize: (raw: string | null) => number | null | undefined;
   clientMessage: (message: Message) => Message;
-  slimMessage: (message: Message) => Message | Record<string, unknown>;
+  slimMessage: (message: Message, threadId: string) => Message | Record<string, unknown>;
   messagePage: (threadId: string, limit: number | undefined, before?: string | null) => { messages: unknown[]; hasMore?: boolean };
   messageWindow: (threadId: string, messageId: string, limit: number) => { messages: unknown[]; hasMore: boolean } | null;
   answerRequest: (threadId: string, instanceId: string, requestId: string, behavior: "allow" | "deny" | "answer", message?: string, decidedFor?: { id: string; name: string }) => Promise<RequestOutcome>;
@@ -94,7 +94,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       }
       // an unloaded chat pages off disk: loading a 234k-row chat for one page held this answer 5-7 s
       const cold = before ? await coldPageBefore(store, threadId, before, (limit ?? DEFAULT_PAGE) * pages) : null;
-      if (cold) return json(res, 200, { messages: cold.messages.map(slimMessage), hasMore: cold.hasMore });
+      if (cold) return json(res, 200, { messages: cold.messages.map(row => slimMessage(row, threadId)), hasMore: cold.hasMore });
       // An unknown cursor must not silently answer with the newest page -
       // the client would paginate in a circle and never reach the top.
       if (before && !store.messagesFor(threadId).some((msg) => msg.id === before)) {

@@ -291,6 +291,6 @@ describe("PC-local accounts", () => {
     expect(new core!.AccountService(dir, () => ({ ...bases, [added.id]: { driver: "codex" } })).list()).toEqual([expect.objectContaining({ state: "stopped", error: expect.stringContaining("accounts.json") })]);
     const other = join(dir, "disabled");
     const disabled = new core!.AccountService(other, () => ({ claude: { driver: "claudeAgent", enabled: false } }));
-    await expect(disabled.add("claude")).rejects.toThrow("enabled Claude, Codex or Grok");
+    await expect(disabled.add("claude")).rejects.toThrow("enabled Claude, Codex, Grok or Gemini");
   });
 });

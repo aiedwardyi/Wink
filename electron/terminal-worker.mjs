@@ -33,6 +33,12 @@ export function managedWorkerCommand(worker, environment, platform, binDir) {
     const values = parts.map((part, index) => index % 2 ? platform === "win32" ? `$env:${part}` : `"$${part}"` : quote(part));
     return platform === "win32" ? `(${values.join(" + ")})` : values.join("");
   });
+  // Windows PowerShell strips JSON quotes when passing a native argument.
+  const settings = args.indexOf("--settings") + 1;
+  if (platform === "win32" && worker.clearEnv?.includes("GEMINI_API_KEY") && settings) {
+    const legacy = quote(args[settings].replaceAll('"', '\\"'));
+    quoted[settings] = `$(if ($PSNativeCommandArgumentPassing -in 'Standard','Windows') { ${quoted[settings]} } else { ${legacy} })`;
+  }
   const command = `${platform === "win32" ? "& " : ""}${[quote(worker.executable), ...quoted].join(" ")}`;
   // The pane shell outlives the worker, so a launch-only secret leaves its environment on any exit.
   const clear = (worker.clearEnv ?? []).filter((name) => /^[A-Z][A-Z0-9_]*$/.test(name));

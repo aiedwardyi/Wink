@@ -30,8 +30,6 @@ const WINK_SOURCES = {
   muse: [
     ["server/drivers/msp/muse.ts", "MSP_MUSE_MODELS"],
     ["server/drivers/acp/muse.ts", "STATIC_MUSE_MODELS"],
-    ["server/usage-refresh.ts", "MUSE_CHECK_MODEL"],
-    ["server/usage-refresh.ts", "MUSE_CHECK_CONTRIBUTOR_MODEL"],
     ["src/lib/cross-model-picker.ts", "MODELS", "museAgent"],
   ],
 };

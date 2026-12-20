@@ -56,6 +56,7 @@ export function waitForPeerReply(peer: {
     }, ASK_BOT_TIMEOUT_MS);
     peer.start((message) => {
       if (taskId) peer.fail(taskId, `Asked turn could not start: ${message.slice(0, 120)}`);
+      else answer.end(`(couldn't start that bot: ${message})`, false);
     }).catch((err) =>
       answer.end(`(couldn't start that bot: ${err instanceof Error ? err.message : String(err)})`, false),
     );

@@ -217,6 +217,41 @@ it("sends a choice from a detached room search result and shows the accepted ans
   expect(store.state.groups[0]!.messages.some(m => m.id === ask.id)).toBe(false);
 });
 
+it("sends a choice from a detached bot search result once with cardId and shows it picked", async () => {
+  const thread = rows(0, 1000);
+  const ask: Message = { id: "m5", parentId: "m4", at: 5, role: "bot", kind: "options",
+    card: { title: "Q", subtitle: "Swap?", options: ["Yes, swap", "No"], askUser: true, staysOpen: true } };
+  thread[5] = ask;
+  const chat = bot(thread.slice(-200), true);
+  pagedServer(chat.threadId, thread, { bots: [chat], groups: [] });
+  const served = fetch;
+  const posts: object[] = [];
+  const pending: Array<(response: Response) => void> = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url !== "/api/bots/a/messages" || init?.method !== "POST") return served(url, init);
+    posts.push(JSON.parse(String(init.body)));
+    return new Promise<Response>((resolve) => { pending.push(resolve); });
+  });
+  try {
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("row 999;"));
+    await act(async () => store.dispatch({ type: "focusMessage", threadId: chat.threadId, messageId: ask.id }));
+    await vi.waitFor(() => expect(button(host, "Yes, swap")).toBeDefined());
+    const yes = button(host, "Yes, swap")!;
+    const no = button(host, "No")!;
+    await act(async () => {
+      yes.click();
+      no.click();
+    });
+    expect(posts).toEqual([expect.objectContaining({ threadId: chat.threadId, cardId: ask.id, text: "Yes, swap", answered: "Yes, swap" })]);
+    expect(host.querySelector('[data-ask-user-record="answered"]')).toBeTruthy();
+    await act(async () => pending.shift()!(Response.json({ error: "server failed" }, { status: 500 })));
+    await vi.waitFor(() => expect(button(host, "Yes, swap")).toBeDefined());
+  } finally {
+    await act(async () => { while (pending.length) pending.shift()!(Response.json({ ok: true })); });
+  }
+});
+
 function editFixture() {
   const answer = (id: string): Message => ({
     id: `${id}-reply`, parentId: id, at: 2, role: "bot", kind: "text", text: "Here is the answer.",
@@ -482,18 +517,19 @@ describe("paged transcripts", () => {
   });
 
   it.each(["chat", "room"] as const)("keeps current %s workers and final evidence during a detached search jump", async (view) => {
-    const history = [row(0), workerLaunch("old-launch", 1), { ...row(2), id: "old-hit" }];
-    const current = [row(100), workerDone("final", 101), workerLaunch("current", 102, "CURRENT", "bbbbbbbb-1")];
+    const engine = (row: Message) => ({ ...row, text: row.text?.replaceAll("| script", "| Grok") });
+    const history = [row(0), engine(workerLaunch("old-launch", 1)), { ...row(2), id: "old-hit" }];
+    const current = [row(100), workerLaunch("script", 100, "CHECK", "cccccccc-1"), workerDone("final", 101), workerLaunch("current", 102, "CURRENT", "bbbbbbbb-1")].map(row => row.id === "script" ? row : engine(row));
     const threadId = view === "chat" ? "thread-a" : "thread-g";
     const chat = view === "chat";
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (url === "/api/bots?messages=200") return Response.json({ bots: [bot(chat ? current : [], chat)], groups: chat ? [] : [{ ...room(current, true), memberIds: ["a"] }], computerControl: {} });
       if (url.includes("around=old-hit")) return Response.json({ messages: history, hasMore: false });
-      if (url.endsWith("/terminal?panes=1")) return Response.json({ panes: ["aaaaaaaa-1", "bbbbbbbb-1"].map((sessionId) => ({ sessionId, main: false })) });
+      if (url.endsWith("/terminal?panes=1")) return Response.json({ panes: ["aaaaaaaa-1", "bbbbbbbb-1", "cccccccc-1"].map((sessionId) => ({ sessionId, main: false })) });
       return new Promise<Response>(() => {});
     }));
     const host = await mount(view);
-    await vi.waitFor(() => expect(host.querySelectorAll("[data-worker-run]")).toHaveLength(2));
+    await vi.waitFor(() => expect(host.querySelectorAll("[data-worker-run]")).toHaveLength(3));
     await act(async () => store.dispatch({ type: "focusMessage", threadId, messageId: "old-hit" }));
     await vi.waitFor(() => expect(host.querySelector('[data-mid="old-hit"]')).not.toBeNull());
     expect(host.querySelector("[data-worker-run] [data-worker-state]")?.getAttribute("data-worker-state")).toBe("done");
@@ -506,12 +542,12 @@ describe("paged transcripts", () => {
     await act(async () => strip.click());
     if (chat) {
       await vi.waitFor(() => expect(document.querySelector("[data-side-panel] [data-worker-list] li")).not.toBeNull());
-      expect(Array.from(document.querySelectorAll("[data-worker-list] li")).map((li) => li.textContent)).toEqual(["CURRENTscriptWorking", "JOBscriptDone"]);
+      expect(Array.from(document.querySelectorAll("[data-worker-list] li")).map((li) => li.textContent)).toEqual(["CURRENTGrokWorking", "JOBGrokDone"]);
     } else {
       await vi.waitFor(() => expect(document.querySelector("[data-side-panel] [data-people-list] [data-member-worker]")).not.toBeNull());
       const memberBot = document.querySelector('[data-side-panel] [data-people-list] li[data-room-bot="a"]')!;
       expect(memberBot.nextElementSibling?.getAttribute("data-member-worker")).toBe("bbbbbbbb-1");
-      expect(Array.from(document.querySelectorAll("[data-side-panel] [data-people-list] [data-member-worker]")).map((li) => li.textContent)).toEqual(["CURRENTscriptWorking"]);
+      expect(Array.from(document.querySelectorAll("[data-side-panel] [data-people-list] [data-member-worker]")).map((li) => li.textContent)).toEqual(["CURRENTGrokWorking"]);
     }
     await act(async () => host.querySelector<HTMLButtonElement>("[data-worker-run] > button")!.click());
     expect(host.textContent).toContain("UNIQUE_REPORT_final");

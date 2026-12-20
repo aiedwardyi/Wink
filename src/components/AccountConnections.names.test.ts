@@ -292,7 +292,7 @@ it("clears a nickname with an empty name", async () => {
   expect(row()?.querySelector("[data-edit-name]")?.textContent, "back to the email's name at once").toBe(`${canary.local} 1`);
 });
 
-it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"]])("renames a %s account through its own route", async (id, driverKind, displayName) => {
+it.each([["codex", "codex", "Codex"], ["grok", "grokAgent", "Grok"], ["gemini", "antigravityAgent", "Gemini"]])("renames a %s account through its own route", async (id, driverKind, displayName) => {
   accounts = [{ ...accounts[0]!, instanceId: id, accountOf: id, driverKind, displayName }];
   reply = async () => Response.json({ id, number: 1, nickname: "Studio", name: "Studio" });
   await mount();
@@ -563,6 +563,20 @@ it("reloads the engine rows once when the board shows one login replaced by anot
   await act(async () => m.client.usageBoardFrame(board.revision));
   await settle();
   expect(reloads()).toBe(before + 1);
+});
+
+it("signs out the last Google Main directly when the signed-out base is hidden", async () => {
+  const group = board.engines[0]!;
+  const main = group.accounts[1]!;
+  Object.assign(group, { engine: "gemini", base: "antigravity", accounts: [{ ...main, main: true }], duplicates: ["antigravity"], mainId: main.id });
+  accounts = accounts.slice(0, 2).map((account, i) => ({ ...account, driverKind: "antigravityAgent", displayName: "Gemini",
+    instanceId: i ? main.id : "antigravity", accountOf: "antigravity", accountMain: Boolean(i),
+    snapshot: i ? account.snapshot : { state: "available", authenticated: false } }));
+  await mount();
+  expect(host.querySelectorAll("[data-connection-account]")).toHaveLength(1);
+  expect(button("Sign Out")?.disabled).toBe(false);
+  await click(button("Sign Out"));
+  expect(calls.find(call => call.path === `/api/accounts/${main.id}/sign-out`)?.init?.body).toBe(JSON.stringify({ login: canary.address }));
 });
 
 it("shows a base signed in as an added account once, as Usage does", async () => {

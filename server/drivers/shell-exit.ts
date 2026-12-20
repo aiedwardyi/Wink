@@ -1,6 +1,8 @@
-// A shell command's exit code, where the engine reports one: Claude's Bash result and Codex's commandExecution. Gemini, Grok and Muse report only done or failed.
+// A shell command's exit code, where the engine reports one: Claude's Bash result, Codex's commandExecution and Grok's Bash output.
 // Only test, build, lint and typecheck runs are reported: for a search or a compare, a failing exit is often the answer the bot wanted.
 import { createHash } from "node:crypto";
+
+import { z } from "zod";
 
 import { redactPreview } from "../tool-detail.ts";
 
@@ -81,4 +83,14 @@ export function claudeShell(name: string, input: unknown, isError: boolean, outp
 
 export function codexShell(item: { type: string; command?: string | null; exitCode?: number | null; status?: string }): ShellExit {
   return item.type === "commandExecution" && item.command?.trim() && typeof item.exitCode === "number" && item.status !== "declined" ? exit(item.command, item.exitCode) : {};
+}
+
+const grokBash = z.object({
+  rawInput: z.object({ command: z.string() }),
+  rawOutput: z.object({ type: z.literal("Bash"), exit_code: z.number() }),
+});
+
+export function grokShell(call: { rawInput?: unknown; rawOutput?: unknown }): ShellExit {
+  const parsed = grokBash.safeParse(call);
+  return parsed.success ? exit(parsed.data.rawInput.command, parsed.data.rawOutput.exit_code) : {};
 }

@@ -8,7 +8,7 @@ import { paneNotesForTurn, prepareModelContext, repairModelContext, repairTarget
 import { _resetPending, discardDelegations, discardOrphanedDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, queueDelegation, recordDelegationReceipt, updateReceipt } from "./delegations.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { recoverHandedMail } from "./mail-index.ts";
-import { mailForTurn, markMailRead, markPaneMailRead, settleMail, toolMailResult, unreadMail } from "./mail.ts";
+import { handFoldedMail, mailForTurn, markMailRead, markPaneMailRead, settleMail, toolMailResult, unreadMail } from "./mail.ts";
 import { cancelPeerApprovalsFor, resolvePeerComms } from "./peer-approval.ts";
 import { Store, type BotRecord, type Message } from "./store.ts";
 import { bootRowsNow } from "./testing/boot-rows.ts";
@@ -98,6 +98,14 @@ it("keeps a long pane reply's omitted tail available for later folds", () => {
   markMailRead(store, from.threadId, parts, "fold");
   markPaneMailRead(store, from.threadId, pane.ids ?? [], "fold", "fold");
   expect(unreadMail(store, from.threadId)[0].comm?.read?.upto).toBe(parts[0].upto);
+  const next = mailForTurn(store, from.threadId, [], 1000);
+  handFoldedMail(store, from.threadId, next, [], "failed")(false);
+  expect(mailForTurn(store, from.threadId, [], 1000)).toEqual(next);
+  const complete = handFoldedMail(store, from.threadId, next, [], "pull");
+  expect(toolMailResult(store, from.threadId, "reply-task", row.text, { turnId: "pull", requestId: "tool" })).toBe(row.text!.slice(next[0].upto));
+  complete(true);
+  settleMail(store, from.threadId, "pull", true);
+  expect(unreadMail(store, from.threadId)).toEqual([]);
 });
 
 it.each(["adopt", "changes"])("indexes unread replies in a %s sync import", (mode) => {

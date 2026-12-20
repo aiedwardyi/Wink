@@ -59,9 +59,8 @@ export function useCallControls(bot: Bot | undefined, hidden: boolean, room?: Ac
   }, [active, bot, on, place]);
   if (!bot || !voiceCalls) return { on: false, bar: null, composer: {} };
   const available = ready && capabilities.dictation.available && Boolean(window.ogb?.speechStart);
-  const statusBar = on
-    ? <Suspense fallback={null}><LiveCallBar bot={bot} /></Suspense>
-    : note?.botId === bot.id && <p role="alert" className="px-6 pb-2 text-xs text-ink-secondary max-md:px-4">{note.text}</p>;
+  const failure = note?.inChat && note.botId === bot.id && !hidden && !preview ? note : undefined;
+  const statusBar = (on || failure) && <Suspense fallback={null}><LiveCallBar bot={bot} failure={failure} /></Suspense>;
   const switchDialog = switchConfirm.value && (
     <ConfirmDialog
       closing={switchConfirm.closing}

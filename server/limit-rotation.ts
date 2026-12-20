@@ -10,7 +10,7 @@ import type { LimitWait } from "./limit-wait-store.ts";
 
 export type Login = {
   id: string; base: string; engine: "claude" | "codex" | "grok" | "gemini" | "muse"; mainId?: string; generation: number;
-  identity: string; loginKey: string;
+  identity: string; loginKey: string; keyMode?: boolean;
 };
 
 export function alias(login: Login) { return login.engine + ":" + login.identity; }
@@ -62,8 +62,20 @@ export function nextEngines(chain: Chain, source: Login) {
     const main = list.findIndex(slot => slot.id === (slot.mainId ?? base));
     const start = Math.max(0, main);
     return [...list.slice(start), ...list.slice(0, start)].filter(slot =>
-      !chain.attempted.has(alias(slot)) && (slot.engine === "claude" || slot.engine === "codex" || slot.id === slot.mainId));
+      !chain.attempted.has(alias(slot)) && (slot.engine !== "muse" || slot.id === slot.mainId));
   });
+}
+
+export function modelWindows(report: RateLimitsReport | undefined, model: string) {
+  const pool = /^gemini-/i.test(model) ? "gemini:" : /^(claude|gpt)-/i.test(model) ? "3p:" : undefined;
+  const windows = pool && report?.poolWindows?.filter(window => window.id.startsWith(pool));
+  return windows?.length ? windows : report?.windows;
+}
+
+export function modelReport(report: RateLimitsReport | undefined, model: string) {
+  const windows = modelWindows(report, model);
+  if (!report || !windows || windows === report.windows) return report;
+  return { ...report, windows: windows.map(w => ({ ...w, id: w.id.slice(w.id.indexOf(":") + 1) })) };
 }
 
 export interface Rotation {
@@ -79,7 +91,7 @@ export interface Rotation {
   current(row: LimitWait, mainId?: string): boolean;
   control(row: LimitWait, target: Login): string;
   commit(id: string, guard: () => boolean): Promise<void>;
-  label(slot: Login): string;
+  label(slot: Login, row?: LimitWait): string;
 }
 
 export type Chain = {
@@ -88,6 +100,6 @@ export type Chain = {
   visited: Set<string>;
   rejected?: { slot: Login; requestKey: string };
   afterRelease?: () => void;
-  destination?: { slot: Login; selection: ModelSelection; sameEngine: boolean; started?: string };
+  destination?: { slot: Login; selection: ModelSelection; sameEngine: boolean; available(): boolean; started?: string };
   earliestReset?: number | null;
 };

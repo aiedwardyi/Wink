@@ -4,7 +4,7 @@ import { cn } from "@/lib/cn";
 import type { GroupJob, GroupJobState } from "@/lib/group-jobs";
 import { chipEffortShortLabel } from "@/lib/model-chip";
 import { listedSessionId } from "@/lib/worker-runs";
-import { JOB_LABEL, JOB_MARK, listedFor, WorkerMark, WorkerStatus, type PeopleRoster, type ShownRun, type WorkerSource } from "./WorkerRows";
+import { JOB_LABEL, JOB_MARK, workerList, WorkerMark, WorkerName, WorkerStatus, type PeopleRoster, type ShownRun, type WorkerSource } from "./WorkerRows";
 
 const ENDED_HELPER: ReadonlySet<GroupJobState> = new Set(["done", "failed", "cancelled"]);
 
@@ -20,8 +20,8 @@ export type MemberWorkerItem = { kind: "helper"; job: GroupJob } | { kind: "run"
 /** Open terminal runs and unfinished shared helpers for a group's Members tab; undefined when none are listed. */
 export function activeMemberWorkers(source: WorkerSource | undefined): MemberWorkersData | undefined {
   if (!source) return undefined;
-  const runs = listedFor(source);
-  const helpers = (source.helpers ?? []).filter((job) => !ENDED_HELPER.has(job.state));
+  const { runs, helpers: receipts } = workerList(source);
+  const helpers = receipts.filter((job) => !ENDED_HELPER.has(job.state));
   if (!runs.length && !helpers.length) return undefined;
   return { runs, livePanes: source.livePanes ?? null, helpers, onOpenTerminalPane: source.onOpenTerminalPane };
 }
@@ -71,7 +71,7 @@ export function MemberWorkerRows({
       {items.map((item) => {
         if (item.kind === "helper") {
           const { job } = item;
-          const label = job.id.startsWith("helper:") ? job.id.slice(7) : job.id;
+          const label = job.nick ?? (job.id.startsWith("helper:") ? job.id.slice(7) : job.id);
           const title = job.since ? `${job.pc ? `${job.pc} · ` : ""}${new Date(job.since).toLocaleString()}` : job.pc ?? undefined;
           return (
             <li key={job.id} data-member-worker={job.id}>
@@ -101,14 +101,13 @@ export function MemberWorkerRows({
         const content = (
           <>
             <WorkerMark provider={run.provider} small />
-            <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
-              <span className="truncate font-medium text-ink">{run.nick}</span>
+            <WorkerName run={run} className="gap-1.5">
               {run.model && (
                 <span className="min-w-0 shrink truncate text-[12px] text-ink-secondary">
                   {run.model}{short && ` · ${short}`}
                 </span>
               )}
-            </span>
+            </WorkerName>
             <WorkerStatus state={state} />
           </>
         );

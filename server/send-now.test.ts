@@ -3,9 +3,11 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { acceptedSendMatch, KeyedTurns, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
+import { acceptedSendMatch, parsePasted, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
+import { createCardAnswers } from "./live-sync/card-claims.ts";
 import { steersSend } from "./send-deliver.ts";
-import { askUserCardPatchSchema, settledAsk } from "./ask-user.ts";
+import { askStates, isAskUserCard, shownAnswer } from "../shared/open-question.ts";
+import { askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
 import { applyPendingModel, switchHeld } from "./pending-model.ts";
@@ -18,6 +20,7 @@ import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { CodexDriver } from "./drivers/codex.ts";
 import { recordEvents } from "./testing/events.ts";
 import * as queue from "./steer-queue.ts";
+import { syncHold } from "./sync-hold.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { sendClock } from "../shared/send-clock.ts";
 import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
@@ -59,8 +62,8 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   const interruptTurn = vi.fn(async () => {});
   const busyResumeThreads = new Set<string>();
   const scope = {
-    ...queue, askUserCardPatchSchema, settledAsk, acceptedSendMatch, parseSendId, sendFingerprint, steersSend, switchHeld, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
-    store, startTurn, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: new KeyedTurns(), m: ["", bot.id], req: {}, res: {},
+    ...queue, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
+    store, startTurn, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
@@ -83,6 +86,20 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
 }
 
 describe("queued send through the message POST", () => {
+  it("delivers identical bytes for typed, pasted and mixed text across a retry", async () => {
+    const text = "see 🗺️\n지도 한 장\r\nnext";
+    for (const pasted of [undefined, [[0, text.length]], [[text.indexOf("지도"), text.indexOf("\r")]]]) {
+      const h = harness();
+      const body = { text, pasted, sendId: "send-paste-retry-0001" };
+      await h.post(body);
+      await h.post(body);
+      expect(h.steer).toHaveBeenCalledTimes(1);
+      expect(h.steer.mock.calls[0]).toContain(text);
+      expect(h.messages[0]!.pasted).toEqual(pasted);
+      expect(Buffer.from(h.messages[0]!.text!)).toEqual(Buffer.from(text));
+    }
+  });
+
   it("keeps the model at send time when a pick arrives during preparation", async () => {
     let release!: () => void;
     const wait = new Promise<void>(resolve => { release = resolve; });
@@ -100,14 +117,14 @@ describe("queued send through the message POST", () => {
     const h = harness(vi.fn(async () => false));
     const sendId = "send-now-anchor-00000";
     h.messages.push({ id: "peer", role: "bot", kind: "text", at: Date.now() + 300 });
-    const receipt = await h.post({ text: "one", sendId, sendSeq: 1, sentAfterId: "peer", actedAt: sendClock(h.messages) });
+    const receipt = await h.post({ text: "one", sendId, pasted: [[0, 3]], sendSeq: 1, sentAfterId: "peer", actedAt: sendClock(h.messages) });
     expect(receipt.body).toMatchObject({ queued: true, sentAfterId: "peer" });
     queue._resetSteerQueue();
     queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
     expect(queue.waitingSends()[h.bot.threadId]?.[0]).toMatchObject({ sentAfterId: "peer" });
     h.bot.busy = false;
     h.drain();
-    expect(h.messages.at(-1)).toMatchObject({ sendId, sentAfterId: "peer" });
+    expect(h.messages.at(-1)).toMatchObject({ sendId, sentAfterId: "peer", pasted: [[0, 3]] });
   });
   it.each(["claude", "untold", "dropped"])("does not replay plain answers from a seven-message handoff (%s)", async mode => {
     const callbacks: Array<(taken: boolean) => void> = [];
@@ -517,6 +534,63 @@ it("keeps overlapping sends in order when the server clock steps back between th
   expect((await first).body.message).toMatchObject({ actedAt: before, sendSeq: 1 });
 });
 
+function question(): Message {
+  return { id: "card", role: "bot", kind: "options", at: 1, card: { title: "Q", subtitle: "Ship?", options: ["Yes", "No"], askUser: true } };
+}
+
+it.each(["askedAgain", "superseded", "dismissed"])("delivers a held pick when its card is %s", (state) => {
+  const h = harness();
+  const card = question();
+  if (state === "askedAgain") card.card!.staysOpen = true;
+  h.messages.push(card);
+  queue.queueSteeredMessage(h.bot.id, h.bot.threadId, "No", { answersCard: card.id });
+  if (state === "dismissed") card.card!.dismissed = true;
+  else h.messages.push({ ...question(), id: "next", parentId: card.id, at: 2 });
+  expect(askStates(h.messages).get(card)?.state).toBe(state);
+  h.bot.busy = false;
+  h.drain();
+  expect(h.drainRun).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, "No", expect.objectContaining({ answersCard: card.id }), expect.any(Array));
+});
+
+it("requeues an unread call order dropped after Stop", async () => {
+  const latestStop = new WeakMap();
+  const h = harness(undefined, true, { latestStop, requeueDroppedCall, callLinesSinceLastUserTurn: () => [] });
+  Object.assign(h.store, {
+    patchMessage: (_thread: string, id: string, patch: Partial<Message>) => Object.assign(h.messages.find(row => row.id === id)!, patch),
+  });
+  const call = { id: "c-0123456789ab", order: true };
+  const { body } = await h.post({ text: "ship it", sendId: "send-now-call-stop", call });
+  expect(body.steered).toBe(true);
+  latestStop.set(h.bot, {});
+  // SAFETY: the adapter's third argument reports consumption.
+  const consumed = h.steer.mock.calls[0]![2] as (read: boolean) => void;
+  consumed(false);
+  h.bot.busy = false;
+  h.drain();
+  expect(h.drainRun).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, "ship it", expect.objectContaining({ id: body.message.id, call }), [body.message.id]);
+});
+
+it.each(["drain", "fold"])("drops a held pick after importing another PC's linked answer before %s", (how) => {
+  const h = harness();
+  h.bot.busy = false;
+  h.messages.push(question());
+  queue.queueSteeredMessage(h.bot.id, h.bot.threadId, "No", { answersCard: "card", syncUntil: Date.now() + 10_000 });
+  h.drain();
+  expect(h.drainRun).not.toHaveBeenCalled();
+  h.messages.push({ id: "remote", parentId: "card", role: "user", kind: "text", at: 2, text: "Yes", answersCard: "card" });
+  syncHold.initialize(() => {}, () => false);
+  try {
+    const prompts = how === "fold" ? queue.foldQueuedSends(h.store, h.bot.id, h.bot.threadId, 0) : [];
+    h.drain();
+    h.drain();
+    expect({ prompts, starts: h.drainRun.mock.calls.length, answers: h.messages.filter(row => row.answersCard).map(row => row.id) })
+      .toEqual({ prompts: [], starts: 0, answers: ["remote"] });
+    expect(queue.waitingSends()).toEqual({});
+  } finally {
+    syncHold.reset();
+  }
+});
+
 describe("the person's line into a working Codex bot (fake app-server)", () => {
   let codex: ProviderInstance | undefined;
   afterEach(async () => { await codex?.dispose(); codex = undefined; });
@@ -544,6 +618,32 @@ describe("the person's line into a working Codex bot (fake app-server)", () => {
     const ended = async () => { await events.until((event) => event.type === "turn.completed"); h.drain(); h.drain(); };
     return { h, reactions, ended };
   }
+
+  it("delivers an accepted but unread card answer once using its linked row", async () => {
+    for (const action of ["stop", "cancel", "read"]) {
+      const latestStop = new WeakMap();
+      const turn = harness(undefined, true, { latestStop, requeueDroppedCall });
+      Object.assign(turn.store, { addReactionsDelivered: vi.fn() });
+      turn.messages.push(question());
+      const sendId = `card-steer-test-${action}`;
+      await turn.post({ text: "Yes", cardId: "card", answered: "Yes", sendId });
+      if (action === "stop") latestStop.set(turn.bot, {});
+      if (action === "cancel") queue.cancelSteeredMessage(turn.bot.id, sendId);
+      // SAFETY: the steer adapter receives its consumption callback third.
+      const consumed = turn.steer.mock.calls[0]![2] as (read: boolean) => void;
+      consumed(action === "read");
+      turn.bot.busy = false;
+      turn.drain();
+      expect(turn.drainRun).not.toHaveBeenCalled();
+    }
+    const { h, ended } = await working(["accept", "done"]);
+    h.messages.push(question());
+    const { body } = await h.post({ text: "Yes", cardId: "card", answered: "Yes" });
+    expect(body.steered).toBe(true);
+    await ended();
+    expect(h.messages.filter(row => row.answersCard)).toEqual([body.message]);
+    expect(h.drainRun).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, "Yes", expect.objectContaining({ id: body.message.id, answersCard: "card" }), [body.message.id]);
+  });
 
   it.each([["read", ["accept", "read:0", "work", "done"]], ["unread", ["accept", "done"]]] as const)("keeps one row in the chat and sends nothing again (%s)", async (how, steps) => {
     const { h, reactions, ended } = await working([...steps]);

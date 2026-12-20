@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRequire } from "node:module";
-import { SKINS, SKIN_IDS, DEFAULT_SKIN, LIGHT_SKIN_IDS, applySkin, isArcadeSkin, isTerminalSkin, isTerminalToolSkin, readSkin, readTriedSkins, type SkinId } from "./skins";
+import { SKINS, SKIN_IDS, DEFAULT_SKIN, LIGHT_SKIN_IDS, applySkin, isArcadeSkin, isTerminalSkin, isTerminalToolSkin, readSkin, readTriedSkins, stampSkin, type SkinId } from "./skins";
 import { terminalTheme } from "./terminal-appearance";
 
 const css = ["../styles.css", "../skins/fresh-dark.css"]
@@ -414,8 +414,9 @@ describe("skins", () => {
   });
 });
 
-const TERMINAL_SCOPE =
-  '@scope (:is([data-skin="terminal"], [data-skin="terminal-dracula"], [data-skin="terminal-ice"], [data-skin="paper-tape"], [data-skin="logfile"], [data-skin="multiplexer"], [data-skin="modal"])) to ([data-skin]) {';
+const terminalSelectors = SKIN_IDS.filter(isTerminalSkin).map((id) => `[data-skin="${id}"]`);
+const readableTerminals = ["terminal", "terminal-dracula", "terminal-ice", "terminal-gray"] as const;
+const TERMINAL_SCOPE = `@scope (:is(${terminalSelectors.join(", ")})) to ([data-skin]) {`;
 
 describe("Terminal composer", () => {
   const terminal = css.split(TERMINAL_SCOPE)[1]?.split("@keyframes term-blink")[0] ?? "";
@@ -489,8 +490,10 @@ describe("Terminal palettes", () => {
   it("follows Terminal in the list and shares its chrome", () => {
     const ids = SKINS.map((s) => s.id);
     const at = ids.indexOf("terminal");
-    expect(ids.slice(at, at + 4)).toEqual(["terminal", "terminal-dracula", "terminal-ice", "paper-tape"]);
-    for (const id of ["terminal", "terminal-dracula", "terminal-ice", "paper-tape"] as const) {
+    const palettes = ["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape"] as const;
+    expect(ids.slice(at, at + palettes.length)).toEqual(palettes);
+    expect(css).toContain(TERMINAL_SCOPE);
+    for (const id of palettes) {
       expect(isTerminalSkin(id)).toBe(true);
       expect(TERMINAL_SCOPE).toContain(`[data-skin="${id}"]`);
     }
@@ -503,6 +506,21 @@ describe("Terminal palettes", () => {
         .map(([, name, value]) => `${name}:${value}`);
     expect(colors(id).length).toBeGreaterThan(15);
     expect(colors(id)).toEqual(colors(source));
+  });
+
+  it.each(readableTerminals)("keeps %s replies and links above the quieter command output", (id) => {
+    const color = (name: string) => skinToken(id, `--color-${name}`);
+    const gray = id === "terminal-gray";
+    if (gray) expect(color("app")).toBe("#22272e");
+    expect(LIGHT_SKIN_IDS.has(id)).toBe(false);
+    expect(color("bubble-user")).not.toBe(color("app"));
+    const steps = contrast(color(gray ? "step" : "ink-secondary"), color("app"));
+    expect(steps).toBeGreaterThanOrEqual(4.5);
+    for (const token of [gray ? "reply" : "ink", id === "terminal-dracula" ? "ink" : "accent-text"]) {
+      const ratio = contrast(color(token), color("app"));
+      expect(ratio).toBeGreaterThanOrEqual(7);
+      expect(ratio).toBeGreaterThan(steps);
+    }
   });
 
   it("makes Paper Tape a light terminal with a $ prompt and unbulleted replies", () => {
@@ -1723,7 +1741,7 @@ describe("skin persistence", () => {
     expect(readSkin()).toBe("ledger");
   });
 
-  it.each(["terminal-dracula", "terminal-ice", "paper-tape", "logfile", "multiplexer", "modal"] as const)("tool detail opts in for %s too", async (id) => {
+  it.each(["terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape", "logfile", "multiplexer", "modal"] as const)("tool detail opts in for %s too", async (id) => {
     const fetch = vi.fn(async () => Response.json({}));
     vi.stubGlobal("fetch", fetch);
     applySkin(id);
@@ -1765,6 +1783,32 @@ describe("skin persistence", () => {
     expect(extras.map((el) => el.dataset.skinExtra)).toEqual(["tool"]);
     applySkin("precision");
     expect(extras).toHaveLength(0);
+  });
+
+  it("enables readable replies only in the four dark Terminal palettes and clears them on switch", () => {
+    const enabled = SKIN_IDS.filter((id) => {
+      stampSkin(id);
+      return "readableMessages" in document.documentElement.dataset;
+    });
+    expect(enabled).toEqual(readableTerminals);
+  });
+
+  it("keeps readable replies indented without a marker, sent prompts distinct and steps compact", () => {
+    const rules = css.split("@scope ([data-readable-messages]) to ([data-skin]) {")[1]?.split("\n}")[0] ?? "";
+    const reply = rules.match(/\[data-orbit-message="bot"\] \[data-orbit-message-content\]\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(reply).toContain("font-size: 16px;");
+    expect(reply).toContain("line-height: 1.65;");
+    expect(reply).toContain("var(--color-reply");
+    expect(reply).toContain("padding-left: 1rem;");
+    expect(rules).toMatch(/:scope \[data-orbit-message="bot"\] \[data-orbit-message-content\]::before\s*\{\s*content: none;\s*\}/);
+    expect(rules).toMatch(/\[data-orbit-message="user"\] \[data-orbit-message-content\]\s*\{[^}]*background: var\(--color-bubble-user\)/);
+    expect(rules).toMatch(/\.term-step,[^{]*\{[^}]*var\(--color-step[^}]*font-size: 13px;/);
+  });
+
+  it("keeps Terminal Dracula links in the reply ink with a purple underline", () => {
+    const links = css.match(/:scope\[data-skin="terminal-dracula"\][^{]*\[data-file-link\][^{]*\{([^}]*)\}/)?.[1] ?? "";
+    expect(links).toContain("color: var(--color-ink);");
+    expect(links).toContain("text-decoration: underline var(--color-accent-text);");
   });
 
   it("stamps data-skin and remembers the choice under omb-skin", () => {
@@ -1950,6 +1994,7 @@ describe("Lagoon and Snow scene themes", () => {
     ["warp", "Warp", { app: "#080a18", card: "#0e1126", ink: "#edf2ff", accent: "#7aa8ff", focus: "#9ad7ff", "bubble-user": "#2b3a8f" }],
     ["circuit", "Circuit", { app: "#08111f", card: "#0b1628", ink: "#eaf4ff", accent: "#2e9bff", focus: "#44e0ff", "bubble-user": "#0f3a73" }],
     ["glass-waves", "Glass Waves", { app: "#070914", card: "#10132a", ink: "#f1f2ff", accent: "#ff4d9d", focus: "#ffd447", "bubble-user": "#2b2754" }],
+    ["event-horizon", "Event Horizon", { app: "#080710", card: "#19182a", ink: "#fff6ea", accent: "#ffb55e", focus: "#ccbbff", "bubble-user": "#63371e" }],
   ] as const)("adds %s as a dark theme with its own palette", (id, name, palette) => {
     expect(SKIN_IDS).toContain(id);
     expect(LIGHT_SKIN_IDS.has(id)).toBe(false);

@@ -1,6 +1,6 @@
 // One room's alerts on this device. Desktop toasts need no push; on a phone the first turn-on asks for push permission.
 import { useEffect, useRef, useState } from "react";
-import { Bell, BellOff } from "lucide-react";
+import { SwitchRow } from "./BotDetailsRows";
 
 import { useI18n } from "@/lib/i18n";
 import { fallbackError } from "@/lib/error-text";
@@ -10,7 +10,7 @@ import { useIsPhone } from "@/lib/use-phone-swipe";
 import { enableWebPush, readWebPushState, syncWebPushRooms, webPushSupported, type WebPushState } from "@/lib/web-push";
 import { useStore } from "@/state/store";
 
-export function useRoomAlerts(chat: string) {
+function useRoomAlerts(chat: string) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
   const wanted = useRoomAlertsOn(chat);
@@ -40,7 +40,7 @@ export function useRoomAlerts(chat: string) {
     setEnabling(next && pushable && push !== "on");
     if (next && pushable && push !== "on") {
       const settle = (state: WebPushState, cause?: unknown) => {
-        // A denied permission can resolve before the optimistic bell has painted.
+        // A denied permission can resolve before the optimistic switch has painted.
         requestAnimationFrame(() => requestAnimationFrame(() => {
           if (version.current !== current) return;
           setPush(state);
@@ -64,28 +64,8 @@ export function useRoomAlerts(chat: string) {
   return { on, toggle };
 }
 
-export function RoomAlertsBell({ chat }: { chat: string }) {
+export function AlertsRow({ chat }: { chat: string }) {
   const { t } = useI18n();
   const { on, toggle } = useRoomAlerts(chat);
-  // Touch browsers can keep :active briefly after release.
-  const [pressed, setPressed] = useState(false);
-  const label = t(on ? "teamRoom.alertsOff" : "teamRoom.alertsOn");
-  return (
-    <button
-      type="button"
-      data-room-bell={on ? "on" : "off"}
-      data-down={pressed || undefined}
-      onClick={toggle}
-      onPointerDown={(event) => { if (event.pointerType !== "mouse") setPressed(true); }}
-      onPointerUp={() => setPressed(false)}
-      onPointerCancel={() => setPressed(false)}
-      onPointerLeave={() => setPressed(false)}
-      aria-pressed={on}
-      aria-label={label}
-      title={label}
-      className="flex shrink-0 items-center rounded-md p-1.5 text-ink-secondary hover:bg-raised hover:text-ink data-[down]:bg-raised data-[down]:text-ink"
-    >
-      {on ? <Bell size={18} /> : <BellOff size={18} />}
-    </button>
-  );
+  return <SwitchRow label={t("room.alerts")} aria={t(on ? "teamRoom.alertsOff" : "teamRoom.alertsOn")} on={on} onToggle={toggle} />;
 }

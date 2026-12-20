@@ -7,6 +7,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AccountContext } from "./account-policy.ts";
 import { writeFileAtomic } from "./atomic.ts";
 import { createClaudeUsageProbe, readClaudeUsage } from "./claude-usage-probe.ts";
+import { hasCapacity } from "./limit-wait.ts";
 import { createUsageRefresh, readUsageRpc } from "./usage-refresh.ts";
 import { DATA_DIR } from "./config.ts";
 import { join } from "node:path";
@@ -216,6 +217,82 @@ it("dates an answer from the CLI's saved reading by its save, so a newer reading
   claude.mockResolvedValue(week(92));
   const live = await refresh("claudeAgent", options, previous);
   expect(live.report).toEqual({ windows: week(92), singleWindow: true, observedAt: new Date(now).toISOString() });
+});
+
+function savedReading(name: string) {
+  const target = { ...account, home: join(DATA_DIR, name) };
+  mkdirSync(target.home, { recursive: true });
+  const save = (fetchedAtMs: number, utilization = payload.rate_limits, accountUuid = "fixture", login = "fixture") =>
+    writeFileSync(join(target.home, ".claude.json"), JSON.stringify({
+      oauthAccount: { accountUuid: login }, cachedUsageUtilization: { fetchedAtMs, utilization, accountUuid },
+    }));
+  return { target, save };
+}
+
+it("keeps a matching save from a CLI a few ms ahead for this chat and the next", async () => {
+  const { target, save } = savedReading("ahead");
+  const start = Date.now();
+  let server = start;
+  let cli = start + 10;
+  save(start - 60_000);
+  const read = vi.fn(async () => {
+    cli += 15;
+    save(cli);
+    server += 20;
+    return windows;
+  });
+  const probe = createClaudeUsageProbe({ read, now: () => server });
+  const first = await probe("fixture", {}, target);
+  const next = await probe("fixture", {}, target);
+  const report = { windows, observedAt: new Date(start).toISOString() };
+  expect([first, next]).toEqual([report, report]);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { reason: "different usage", limits: { ...payload.rate_limits, seven_day: { utilization: 99, resets_at: null } } },
+  { reason: "missing model week in reply", limits: { ...payload.rate_limits, seven_day_opus: { utilization: 100, resets_at: null } } },
+  { reason: "already future", existing: 25 },
+  { reason: "already future but caught up at receipt", existing: 5 },
+  { reason: "wrong login", uuid: "other" },
+  { reason: "changed login", uuid: "other", login: "other" },
+  { reason: "grossly future", ahead: 3_600_000 },
+  { reason: "outside the read", ahead: 21 },
+  { reason: "unreadable before", unreadable: true },
+])("rejects the CLI save ($reason)", async ({ reason, existing, limits, uuid, login, ahead = 5, unreadable }) => {
+  const { target, save } = savedReading(reason);
+  let now = Date.now();
+  if (unreadable) writeFileSync(join(target.home, ".claude.json"), "{");
+  else save(now + (existing ?? -60_000));
+  const read = async () => {
+    now += 20;
+    if (existing === undefined) save(now + ahead, limits, uuid, login);
+    return windows;
+  };
+  const probe = createClaudeUsageProbe({ read, now: () => now });
+  expect(await probe("fixture", {}, target)).toBeUndefined();
+});
+
+it("does not give a stale Claude save a new observation time or use it to switch", async () => {
+  const { target, save } = savedReading("stale");
+  const now = Date.now();
+  save(now - 3_600_001);
+  const probe = createClaudeUsageProbe({ read: async () => windows, now: () => now });
+  const report = await probe("fixture", {}, target);
+  expect(report?.observedAt).toBe(new Date(now - 3_600_001).toISOString());
+  expect(hasCapacity({ report, retryAt: 0 }, "opus", now)).toBe(false);
+});
+
+it("does not hold the next chat for five minutes after rejecting a timestamp", async () => {
+  const { target, save } = savedReading("rejected");
+  let now = Date.now();
+  save(now + 100);
+  const read = vi.fn(async () => windows);
+  const probe = createClaudeUsageProbe({ read, now: () => now });
+  expect(await probe("fixture", {}, target)).toBeUndefined();
+  now += 200;
+  expect((await probe("fixture", {}, target, target.id, { fresh: true }))?.windows).toEqual(windows);
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 it("does not turn a future Claude save into evidence of room now", async () => {

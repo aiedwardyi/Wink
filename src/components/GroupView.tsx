@@ -5,6 +5,7 @@
 import { ActivityChip, ErrorRow, NoteMessage, PinnedBanner, commPeer } from "./ChatView";
 import { CodexAstraUpdateNotice } from "./EngineSetup";
 import { ChatGuide } from "./ChatGuide";
+import { askEndLine } from "../../shared/ask-end";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
 import { CopyButton, FoldToggle, TimestampLabel, USER_FOLD_CLASS, userTextFolds } from "./ChatBubble";
 import { AppErrorBanner } from "./AppErrorBanner";
@@ -67,7 +68,7 @@ import { ConnectorCard } from "./ConnectorCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { hasRoutineExecutionTask, RoutineRunCard } from "./RoutineRunCard";
 import { WorkerRow, useWorkerRows, type ShownRun } from "./WorkerRows";
-import { shownWorkers, workerRuns } from "@/lib/worker-runs";
+import { rosterLabels, shownWorkers, workerRuns } from "@/lib/worker-runs";
 import { heldWorkerRuns } from "@/lib/worker-runs-held";
 import { AttachedImageGallery, ShownImage } from "./AttachmentPreview";
 import { MediaViewerProvider } from "./MediaViewerProvider";
@@ -78,7 +79,6 @@ import { ReactionBar, ReactionChips } from "./Reactions";
 import { MessageMenu, SelectionMenu, contextClickKind, endSelectMode, isTouchPrimary, messageMenuProps, type MessageMenuRequest } from "./MessageMenu";
 import { ApprovalCard } from "./ApprovalCard";
 import { RoomTitle } from "./RoomTitle";
-import { RoomAlertsBell } from "./RoomAlertsBell";
 import { RoomNotice } from "./RoomNotice";
 import { RoomPicture } from "./RoomPicture";
 import { ShowPaneButton } from "./ShowPaneButton";
@@ -86,7 +86,7 @@ import { GroupArchiveBar } from "./GroupArchiveBar";
 import { PersonLabel, RoomJoinLine } from "./GroupPeople";
 import { useGroupArchive } from "@/lib/group-archive";
 import { placeJoins } from "@/lib/room-joins";
-import { hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
+import { groupPictureBase, hostAskEnds, hostLines, hostRoomBase, reactionNames, roomJoins, roomNoticeText, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice } from "@/lib/team-rooms";
 import { groupActivityRuns, itemMatchesFind, shownRunStep, type LinkedApproval } from "@/lib/activity-runs";
 import { messageVisible, roomTranscriptRows } from "@/lib/room-transcript";
 import { isShownMessage } from "@/lib/shown-message";
@@ -96,6 +96,7 @@ import { ActivityRun } from "./ActivityRun";
 import { FolderFix } from "./FolderFix";
 import { CHAT_IMAGE } from "@/lib/chat-image";
 import { cn } from "@/lib/cn";
+import { trackButton } from "@/lib/usage-stats";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { useFindCurrentId } from "@/lib/chat-find";
 import { useFocusMessage } from "@/lib/focus-message";
@@ -106,7 +107,7 @@ import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { TRANSCRIPT_GAP, useComposerDockPad } from "@/lib/composer-dock";
-import { inSendOrder, turnPresenceWaiting, withAcceptedMessages } from "@/lib/send-accept";
+import { chatSendOrder, turnPresenceWaiting, withAcceptedMessages, withStreamingMessage } from "@/lib/send-accept";
 import { picturedReplies, useGroupTab } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
 import { useRoomTurnStage } from "@/lib/room-turn";
@@ -149,6 +150,7 @@ export function RoomToolChip({
   const handleRetry = onRetry
     ? () => {
         if (retried) return;
+        if (!tool.folder) trackButton("retry", message.id);
         setRetried(true);
         onRetry({ onError: () => setRetried(false) });
       }
@@ -196,10 +198,11 @@ export function RoomToolChip({
   if (tool.name === CODEX_ASTRA_UPDATE) return <CodexAstraUpdateNotice instanceId={tool.updateInstanceId} />;
   if (tool.name === CODEX_ASTRA_FALLBACK) return <ChatGuide text={t("chat.codexAstraFallback")} />;
   if (!tool.name.startsWith("error:")) return <ActivityChip message={message} notices={notices} />;
+  if (tool.name === `error: ${askEndLine("cancelled", message.from?.name ?? "")}`) return <ChatGuide notice text={t("askEnd.youStopped")} />;
   const member = message.from?.botId ? state.bots.find((bot) => bot.id === message.from?.botId) : undefined;
   const accountId = tool.accountId;
   const setupId = accountId ?? (tool.setup || tool.signIn ? member?.modelSelection?.instanceId : undefined);
-  const turnInstanceId = message.turnModel?.instanceId;
+  const turnInstanceId = tool.engineId ?? message.turnModel?.instanceId;
   const driverKind = turnInstanceId
     ? state.instances.find((instance) => instance.instanceId === turnInstanceId)?.driverKind ?? turnInstanceId
     : undefined;
@@ -215,6 +218,7 @@ export function RoomToolChip({
       bound={Boolean(accountId)}
       usageLimit={tool.usageLimit}
       usageWait={tool.usageWait}
+      otherPc={tool.otherPc}
       driverKind={driverKind}
       signIn={tool.signIn}
       accountRefused={tool.accountRefused}
@@ -270,6 +274,7 @@ export const Transcript = memo(function Transcript({
   transcript,
   questionTranscript = transcript,
   streamingMessage: streamingRow,
+  streamBefore,
   replying = NO_ROWS,
   drafts = NO_ROWS,
   onLiveText,
@@ -288,6 +293,7 @@ export const Transcript = memo(function Transcript({
   transcript: Message[];
   questionTranscript?: Message[];
   streamingMessage: Message | null;
+  streamBefore?: Message;
   /** One row per bot answering side by side, without its text. */
   replying?: Message[];
   /** Replies that could not be saved. */
@@ -333,11 +339,11 @@ export const Transcript = memo(function Transcript({
   const { workerAt, open, toggle } = useWorkerRows(workers, messages);
   const items = useMemo(
     () => groupActivityRuns(
-      streamingMessage ? [...messages, streamingMessage] : messages,
+      withStreamingMessage(messages, streamingMessage, streamBefore),
       terminal,
       (m) => workerAt.has(m.id) ? Boolean(workerAt.get(m.id)) : messageVisible(m, showToolCalls, showActivities),
     ),
-    [messages, streamingMessage, terminal, showToolCalls, showActivities, workerAt],
+    [messages, streamingMessage, streamBefore, terminal, showToolCalls, showActivities, workerAt],
   );
   const rows = useMemo(
     () => roomTranscriptRows(items, { showToolCalls, showActivities, workers: workerAt }),
@@ -357,6 +363,10 @@ export const Transcript = memo(function Transcript({
   const focus = state.focusMessage;
   const focusedId = focus && !focus.consumed && focus.threadId === group.threadId ? focus.messageId : null;
   const findCurrent = useFindCurrentId();
+  const pinnedQuestionId = useMemo(
+    () => pinnedQuestion({ messages: withAcceptedMessages(group.messages, state.acceptedSends?.[group.threadId]), pageHead: group.pageHead, hasMore: group.hasMore })?.id,
+    [group.messages, group.threadId, group.pageHead, group.hasMore, state.acceptedSends],
+  );
   const lastBotTextId = useMemo(
     () => transcript.findLast((entry) => entry.role === "bot" && entry.kind === "text" && !isVoiceLine(entry) && isShownMessage(entry))?.id,
     [transcript],
@@ -509,7 +519,7 @@ export const Transcript = memo(function Transcript({
                 message={m}
                 transcript={questionTranscript}
                 askerName={memberOf(m.from?.botId)?.name ?? m.from?.name}
-                pinned={pinnedQuestion(group)?.id === m.id}
+                pinned={pinnedQuestionId === m.id}
                 onPick={readOnly ? undefined : (answer) => dispatch({
                   type: "answerGroupCard", groupId: group.id, messageId: m.id, answer,
                   view: { threadId: group.threadId, messages: questionTranscript },
@@ -1153,10 +1163,14 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   // a sent line shows at once, as in a 1:1 chat, while the server still holds it
   // a hosted room draws in room-log order, the order every member sees
   const hosted = Boolean(group.hosted);
-  const messages = useMemo(() => (hosted ? withAcceptedMessages(group.messages, accepted) : inSendOrder(withAcceptedMessages(group.messages, accepted))), [hosted, group.messages, accepted]);
+  const ordered = useMemo(() => {
+    const rows = withAcceptedMessages(group.messages, accepted);
+    return hosted ? { messages: rows, streamBefore: undefined } : chatSendOrder(rows, undefined, turn.replyTurnId);
+  }, [hosted, group.messages, accepted, turn.replyTurnId]);
+  const messages = ordered.messages;
   const presenceSpeaker = speaker ?? groupPresenceResponder(pending, group, members);
   const jump = useJumpWindow(dispatch, transcriptKey, group.threadId, group.messages, null, state.olderPatches[group.threadId], state.snapshots, state.focusMessage);
-  const shown = useMemo(() => (jump.messages && !hosted ? inSendOrder(jump.messages) : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
+  const shown = useMemo(() => (jump.messages && !hosted ? chatSendOrder(jump.messages).messages : (jump.messages ?? messages)), [hosted, jump.messages, messages]);
   // A choice sent from a search result lands in the live tail, outside the displayed page.
   const questionTranscript = useMemo(() => {
     if (!jump.messages) return shown;
@@ -1165,9 +1179,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   }, [jump.messages, shown, messages]);
   const panes = state.terminalThreads?.[group.threadId];
   const livePanes = useMemo(() => state.terminalThreads ? new Set(panes?.map(pane => pane.sessionId)) : null, [state.terminalThreads, panes]);
-  const paneLabels = useMemo(() => new Map(panes?.map(pane => [pane.sessionId, pane.label])), [panes]);
+  const paneLabels = useMemo(() => rosterLabels(panes), [panes]);
   const workers = useMemo(() => shownWorkers(heldWorkerRuns(group.messages, group.workerPermissions), livePanes), [group.messages, group.workerPermissions, livePanes]);
-  const picture = group.hosted && roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture);
+  const picture = roomPictureUrl(groupPictureBase(group), group.picture);
   const face = useMemo(() => picture ? { picture } : undefined, [picture]);
   const rowWorkers = useMemo(() => jump.messages ? shownWorkers(workerRuns(group.messages, [...(group.workerPermissions ?? []), ...jump.messages]), livePanes) : workers, [group.messages, jump.messages, workers, group.workerPermissions, livePanes]);
   const createWindow = useCallback((list: Message[], runs: typeof workers) => createEarlierWindow(list, {
@@ -1534,7 +1548,6 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         </div>
         <div data-no-swipe className="flex min-w-0 items-center gap-1.5 max-md:gap-1">
           {showChannelCallControl() && <GroupCallButton group={group} members={members} />}
-          <RoomAlertsBell chat={group.id} />
           <ShowPaneButton threadId={group.threadId} workers={{ name: group.name, runs: workers, livePanes, paneLabels, jobs: group.dm ? undefined : jobs, helpers: group.dm ? undefined : helperRows, face, readRoster: group.dm ? undefined : readRoster, rosterIdentity: group.dm ? undefined : rosterIdentity, peopleTarget: group.dm ? undefined : peopleTarget, onMention: group.dm || archive || setupPending ? undefined : onMention }} />
         </div>
       </div>
@@ -1690,6 +1703,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             transcript={shown}
             questionTranscript={questionTranscript}
             streamingMessage={listedStreaming}
+            streamBefore={ordered.streamBefore}
             replying={liveTail ? replying : undefined}
             drafts={liveTail ? group.replyDrafts : undefined}
             onLiveText={followTail}

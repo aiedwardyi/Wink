@@ -168,6 +168,45 @@ export function isLongPaste(text: string): boolean {
   return text.length >= PASTE_CHARS || countLines(text) >= PASTE_LINES;
 }
 
+export type PasteSpan = [number, number];
+const draftPastes = new Map<string, Set<string>>();
+
+export function notePaste(id: string, text: string): void {
+  const paste = text.replace(/\r\n?/g, "\n").trim();
+  if (paste) draftPastes.set(id, (draftPastes.get(id) ?? new Set<string>()).add(paste));
+}
+
+// A paste edited in the box reads as typed. Windows clipboard line breaks can differ from the box's.
+export function pasteSpans(sent: string, pastes: Iterable<string>): PasteSpan[] {
+  const spans: PasteSpan[] = [];
+  const flat = sent.replace(/\r\n?/g, "\n");
+  const offsets: number[] = [];
+  if (flat.length !== sent.length) {
+    for (let i = 0; i < sent.length; i++) {
+      offsets.push(i);
+      if (sent[i] === "\r" && sent[i + 1] === "\n") i++;
+    }
+    offsets.push(sent.length);
+  }
+  for (const text of pastes) {
+    const part = text.replace(/\r\n?/g, "\n").trim();
+    if (!part) continue;
+    for (let at = flat.indexOf(part); at >= 0; at = flat.indexOf(part, at + part.length)) {
+      const end = at + part.length;
+      spans.push([offsets[at] ?? at, offsets[end] ?? end]);
+    }
+  }
+  return spans.sort((a, b) => a[0] - b[0]);
+}
+
+export function pasteMarks(id: string, sent: string): PasteSpan[] | undefined {
+  const pastes = draftPastes.get(id);
+  if (!pastes) return undefined;
+  if (!sent) draftPastes.delete(id);
+  const spans = pasteSpans(sent, pastes);
+  return spans.length ? spans : undefined;
+}
+
 function countLines(text: string): number {
   return text.split("\n").length;
 }

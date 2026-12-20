@@ -22,6 +22,7 @@ export const pushSubscriptionSchema = z.object({
   endpoint: z.string().url().startsWith("https://"),
   keys: z.object({ p256dh: b64url, auth: b64url }),
   off: z.array(z.string().max(100)).max(500).optional(),
+  muted: z.boolean().optional(),
 });
 /**
  * Who subscribed, set by the server and never read from the request: `phone` is a relay phone's id,
@@ -186,6 +187,7 @@ export function addPushSubscription(dataDir: string, subscription: PushSubscript
   const rest = loadPushSubscriptions(dataDir).filter((sub) => sub.endpoint !== subscription.endpoint);
   const off = subscription.off?.length ? { off: subscription.off } : {};
   const entry: PushSubscriptionRecord = { endpoint: subscription.endpoint, keys: subscription.keys, ...off };
+  if (subscription.muted) entry.muted = true;
   if (phone) entry.phone = phone;
   else entry.pc = true;
   savePushSubscriptions(dataDir, [...rest, entry]);
@@ -225,7 +227,7 @@ export async function sendWebPushToDevices(
   warn?: (line: string) => void,
 ): Promise<WebPushResult[]> {
   const held = removeSignedOutPushSubscriptions(dataDir, signedIn);
-  const subscriptions = held.filter((sub) => (only === undefined || sub.endpoint === only) && !(payload.chat && sub.off?.includes(payload.chat)));
+  const subscriptions = held.filter((sub) => !sub.muted && (only === undefined || sub.endpoint === only) && !(payload.chat && sub.off?.includes(payload.chat)));
   if (!subscriptions.length) return [];
   const keys = loadOrCreateVapidKeys(dataDir);
   const results = await Promise.all(subscriptions.map((sub) => sendWebPush(sub, payload, keys, subject, fetchImpl, warn)));

@@ -172,6 +172,13 @@ describe("SettingsModal friends chrome", () => {
     expect(html).toContain('aria-expanded="false"');
     expect(html).not.toContain('data-skin="catppuccin-frappe"');
     expect(html).not.toContain('data-skin="servo-gray"');
+    expect(OFFERED_SKINS).toContainEqual(expect.objectContaining({ id: "event-horizon", animated: true, nameKey: "settings.skin.eventHorizon" }));
+    expect(html).not.toContain('data-skin="event-horizon"');
+    expect(html).toContain('data-skin="terminal"');
+    for (const id of ["terminal-dracula", "terminal-ice", "terminal-gray"]) {
+      expect(OFFERED_SKINS.some((skin) => skin.id === id && !skin.animated)).toBe(true);
+      expect(html).not.toContain(`data-skin="${id}"`);
+    }
   });
 
   it("orders Usage, then Devices, after Connections", () => {
@@ -235,7 +242,9 @@ describe("SettingsModal friends chrome", () => {
     expect(html).toContain('aria-label="Crash reports and stats"');
     expect(html).toContain("Anonymous speed, crash and feature stats. Never chats, files or names.");
     expect(html).not.toContain("Send Anonymous Usage Stats");
-    expect((html.match(/role="switch"/g) ?? [])).toHaveLength(1);
+    expect((html.match(/role="switch"/g) ?? [])).toHaveLength(2);
+    expect(html).toContain('role="switch" aria-checked="true" aria-label="All notifications"');
+    expect(html).toContain('role="switch" aria-label="Crash reports and stats"');
     Object.defineProperty(window, "ogb", { value: undefined, configurable: true, writable: true });
   });
 
@@ -376,6 +385,10 @@ describe("SettingsModal friends chrome", () => {
     const list = general.slice(general.indexOf('className="divide-y'), general.indexOf("<StartFreshRow"));
     expect(list.indexOf("<ReadingVoice")).toBeGreaterThan(list.indexOf("<NotificationsRow"));
     expect(list.indexOf("<ReadingVoice")).toBeLessThan(list.lastIndexOf("</div>"));
+  });
+
+  it("starts General's notification controls with All notifications switched on", () => {
+    expect(markup("general")).toContain('role="switch" aria-checked="true" aria-label="All notifications"');
   });
 
   it("puts phone notifications on General outside Advanced", () => {

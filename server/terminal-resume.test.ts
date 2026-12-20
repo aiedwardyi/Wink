@@ -99,7 +99,7 @@ describe("terminal resume route", () => {
     f.fetchImpl.mockResolvedValueOnce(Response.json(null, { status: 503 }));
     expect(await f.post()).toEqual({ status: 404, body: { error: "Unknown terminal" } });
     expect(f.rows()).toEqual([]);
-    expect(f.stateNow()).toBe("unknown");
+    expect(f.stateNow()).toBe("waiting");
   });
 
   it("rejects a bridge reply for another session with the same prefix", async () => {
@@ -107,7 +107,7 @@ describe("terminal resume route", () => {
     f.snapshot.sessionId = PANE.slice(0, 8) + "-other";
     expect((await f.post()).status).toBe(404);
     expect(f.rows()).toEqual([]);
-    expect(f.stateNow()).toBe("unknown");
+    expect(f.stateNow()).toBe("waiting");
   });
 
   it.each(["done", "failed", "blocked", "waiting"] as const)("marks a %s worker working with the existing launch note", async (state) => {

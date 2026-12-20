@@ -37,7 +37,8 @@ import type {
   RuntimeEventListener,
   SendTurnInput,
 } from "../contracts.ts";
-import { cliNotFound, newEventId, newId } from "../contracts.ts";
+import { checkCliVersion } from "./cli-version.ts";
+import { newEventId, newId } from "../contracts.ts";
 import type { JsonValue } from "../schema.ts";
 import {
   awaitDyingAppServers,
@@ -743,7 +744,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         active.delete(threadId);
         dropSteers();
         // kept before turn.completed: the queue drain on it sends the next turn at once
-        const kept = ok && stopReason === null && nativeDone && !stopRequested && !ending && !abandoned && !!nativeThreadId
+        const kept = !turn.webhook && ok && stopReason === null && nativeDone && !stopRequested && !ending && !abandoned && !!nativeThreadId
           && keepWarm(server, threadId, fingerprint, nativeThreadId);
         if (ok && !stopRequested && updateVersion && updateVersion === cliVersion && !astraUpdateShown) {
           astraUpdateShown = true;
@@ -1270,7 +1271,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const expected = usingPreviousAstra ? decodeSavedCodexSelection(turn.exactModel) : decodeCodexSelection(turn.exactModel);
           if ((startedModel && startedModel !== expected.model) || (astra && actualModel !== expected.model)) return settle(false, "interrupted");
         }
-        if (codexThreadId) {
+        if (codexThreadId && !turn.webhook) {
           lastThread.set(threadId, { cwd: turn.cwd ?? homedir(), model, cursor: codexThreadId });
           readOnlyThreads.set(codexThreadId, turn.readOnly === true);
         }
@@ -1402,12 +1403,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
   }));
   const snapshot = async (opts?: { rescan?: boolean; refresh?: boolean }): Promise<ProviderSnapshot> => {
     const env = childEnv();
-    const version = await new Promise<string | null>((resolve) => {
-      execCli(config.cli, ["--version"], { timeout: 8000, env, ...launchPolicy }, (err, stdout) =>
-        resolve(err ? null : stdout.trim()),
-      );
-    });
-    if (!version) return cliNotFound(config.cli);
+    const { version, failure } = await checkCliVersion(config.cli, { timeout: 8000, env, ...launchPolicy }, opts?.rescan);
+    if (failure) return failure;
     observeAstraIdentity();
     observeVersion(version);
     const force = opts?.rescan || opts?.refresh;

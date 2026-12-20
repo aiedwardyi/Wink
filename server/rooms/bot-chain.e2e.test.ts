@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
@@ -41,23 +41,32 @@ const roomEntries = async (roomId: string) => {
     env: { ...process.env, HOME: home, USERPROFILE: home, OMB_DATA_DIR: join(home, ".orbit"), ROOM_ID: roomId },
   });
   expect(read.status, read.stderr).toBe(0);
-  return JSON.parse(read.stdout) as Array<{ author: { kind: string; name: string }; text: string; replyToId?: string; askId?: string }>;
+  return JSON.parse(read.stdout) as Array<{ author: { kind: string; name: string }; text: string; id: string; turnRootId?: string; replyToId?: string; askId?: string }>;
 };
 
 beforeAll(async () => {
   home = createFixtureHome("omb-bot-chain-");
   mkdirSync(join(home, ".orbit"), { recursive: true });
-  const fixture = join(home, "handoff.json");
-  writeFileSync(fixture, JSON.stringify([
-    { type: "assistant", message: { id: "msg-1", content: [{ type: "text", text: "@Beta over to you" }] } },
-    { type: "result", subtype: "success", is_error: false, result: "@Beta over to you", total_cost_usd: 0 },
-  ]));
+  const script = (name: string, text: string) => {
+    const path = join(home, name);
+    writeFileSync(path, JSON.stringify([
+      { type: "assistant", message: { id: "msg-1", content: [{ type: "text", text }] } },
+      { type: "result", subtype: "success", is_error: false, result: text, total_cost_usd: 0 },
+    ]));
+    return path;
+  };
   const instance = (environment: Record<string, string>) => ({
     driver: "claudeAgent",
     environment,
     config: { cli: `"${process.execPath}" "${FAKE_CLAUDE}"`, permissionMode: "bypassPermissions" },
   });
-  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: { handoff: instance({ FAKE_CLAUDE_REPLY_FIXTURE: fixture }), claude: instance({}) } }));
+  writeFileSync(join(home, ".orbit", "config.json"), JSON.stringify({ instances: {
+    handoff: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("handoff.json", "@Beta over to you") }), claude: instance({}),
+    poster: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("post.json", "Posted."), FAKE_CLAUDE_HOLD_DIR: home, FAKE_CLAUDE_SPAWN_LOG: join(home, "poster.log") }),
+    copywriter: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("draft.json", "@Reporter, please check."), FAKE_CLAUDE_HOLD_DIR: home, FAKE_CLAUDE_SPAWN_LOG: join(home, "poster.log") }),
+    reviewer: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("review.json", "Reviewed.") }),
+    reporter: instance({ FAKE_CLAUDE_REPLY_FIXTURE: script("revise.json", "@Copywriter, please revise.") }),
+  } }));
   child = spawn(process.execPath, [join(SERVER_DIR, "index.ts")], {
     cwd: ROOT,
     env: {
@@ -100,4 +109,94 @@ it("publishes one entry with no reply link for a teammate bot an answer @-mentio
   expect(answers).toHaveLength(1);
   expect(answers[0]!.replyToId).toBeUndefined();
   expect(answers[0]!.askId).toBeUndefined();
+}, 90_000);
+
+async function progressPost(tag: string, hosted: boolean, mode: "everyone" | "one" | "revision" | "post-only" | "question" | "stop") {
+  const everyone = mode === "everyone";
+  const revision = mode === "revision";
+  const returnTag = revision || mode === "post-only";
+  const writer = returnTag ? "Copywriter" : "Writer" + tag;
+  const editor = returnTag ? "Reporter" : "Editor" + tag;
+  const poster = await newBot(revision ? "copywriter" : "poster", writer);
+  const reviewer = await newBot(returnTag ? "reporter" : "reviewer", editor);
+  const memberIds = [poster, reviewer];
+  if (mode === "question") memberIds.push(await newBot("claude", "Observer"));
+  const created = await api("POST", "/api/groups", { name: tag, memberIds, ...(hosted && { hosted }) });
+  expect(created.status, JSON.stringify(created.body)).toBe(201);
+  const { id, hosted: team } = created.body.group;
+  const path = "/api/groups/" + id;
+  const room = async () => (await api("GET", "/api/bots?messages=50")).body.groups.find((group: any) => group.id === id);
+  const log = join(home, "poster.log");
+  const spawns = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  const before = spawns().length;
+  if (everyone) expect((await api("PATCH", path, { defaultResponder: { kind: "everyone" } })).status).toBe(200);
+  const release = tag;
+  expect(existsSync(join(home, release)), "each Everyone row needs a fresh release file").toBe(false);
+  const prompt = mode === "question" ? "@" + writer + " @Observer Ready?" : (everyone ? "" : "@" + writer + " ") + "Check in.";
+  const text = prompt + " hold:" + release;
+  expect((await api("POST", path + "/messages", { text })).status).toBe(202);
+  const progress = "Draft ready, @" + editor + ".";
+  try {
+    await waitFor(async () => spawns().length > before, "the writer to start");
+    const { argv } = JSON.parse(spawns().at(-1)!) as { argv: string[] };
+    const config = JSON.parse(readFileSync(argv[argv.indexOf("--mcp-config") + 1]!, "utf8"));
+    const post = async (text: string) => {
+      const response = await fetch(BASE + "/api/internal/post-to-group", {
+        method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + config.mcpServers.agents.env.OMB_COMMS_TOKEN },
+        body: JSON.stringify({ group: tag, text }),
+      });
+      expect(response.status).toBe(200);
+    };
+    await post(progress);
+    if (!revision) await post("@" + writer + " @" + editor + " review this again.");
+    if (mode === "stop") expect((await api("POST", path + "/interrupt", {})).status).toBe(200);
+  } finally {
+    writeFileSync(join(home, release), "");
+  }
+  await waitFor(async () => !(await room()).working, "the group to finish");
+  if (hosted) {
+    const entries = await roomEntries(team.roomId);
+    expect(entries.filter(entry => entry.text === progress).map(entry => entry.turnRootId)).toEqual([entries[0]!.id]);
+  }
+  const rows = (await room()).messages;
+  const answers = (id: string) => rows.filter((row: any) => row.from?.botId === id && row.kind === "text").map((row: any) => row.text);
+  const cancellations = rows.filter((row: any) => row.from?.botId === reviewer && row.tool?.name === "error: Cancelled.");
+  return { writer: answers(poster), editor: answers(reviewer), starts: spawns().length - before, cancellations };
+}
+
+it.each(["local", "hosted"])("Everyone in a %s room holds the writer on its own release file and runs the tagged editor once", async (kind) => {
+  const result = await progressPost(kind + "-everyone", kind === "hosted", "everyone");
+  expect(result.editor).toEqual(["Reviewed."]);
+  expect(result.starts).toBe(1);
+}, 90_000);
+
+it.each(["local", "hosted"])("routes a %s progress post once, ignoring repeat tags and self mentions", async (kind) => {
+  const result = await progressPost(kind + "-one", kind === "hosted", "one");
+  expect(result.editor).toEqual(["Reviewed."]);
+  expect(result.starts).toBe(1);
+}, 90_000);
+
+it("keeps the local revision turn when a progress post and the final reply both tag Reporter", async () => {
+  const result = await progressPost("revision", false, "revision");
+  expect(result.editor).toEqual(["@Copywriter, please revise."]);
+  expect(result.writer).toEqual(["Draft ready, @Reporter.", "@Reporter, please check.", "@Reporter, please check."]);
+  expect(result.starts).toBe(2);
+}, 90_000);
+
+it("keeps a post-only handoff to one hop even when Reporter tags the writer back", async () => {
+  const result = await progressPost("post-only", false, "post-only");
+  expect(result.editor).toEqual(["@Copywriter, please revise."]);
+  expect(result.starts).toBe(1);
+}, 90_000);
+
+it("links a post from a parallel member slot to its hosted question and wakes the editor once", async () => {
+  const result = await progressPost("parallel", true, "question");
+  expect(result.editor).toEqual(["Reviewed."]);
+  expect(result.starts).toBe(1);
+}, 90_000);
+
+it("Stop cancels the queued progress handoff and reports it once", async () => {
+  const result = await progressPost("stop", false, "stop");
+  expect(result.editor).toEqual([]);
+  expect(result.cancellations).toHaveLength(1);
 }, 90_000);

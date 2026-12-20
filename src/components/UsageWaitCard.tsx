@@ -2,6 +2,7 @@
 import { Fragment } from "react";
 import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import type { UsageWaitView } from "../../server/limit-wait-store";
+import { retryAtFromText } from "../../shared/usage-limits";
 import { api, useOptionalStoreDispatch } from "@/state/store";
 import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
 import { safeProviderText } from "@/lib/safe-provider-text";
@@ -22,15 +23,16 @@ export function planLine(t: Translate, locale: LocaleId, driverKind: string | un
   return { text: t(weekly ? "limitNotice.weeklyBack" : "limitNotice.planBack", { engine, time: clockFormat(locale).format(resetsAt) }), back: true };
 }
 
-function limitReason(details: string, reported: ReturnType<typeof providerReset>, wait: UsageWaitView | undefined, locale: LocaleId, t: Translate, resetsAt: number | null) {
+function limitReason(details: string, reported: ReturnType<typeof providerReset>, wait: UsageWaitView | undefined, locale: LocaleId, t: Translate, at: number | null, model?: boolean) {
   if (!details) return "";
   const clock = clockFormat(locale);
-  const at = reported ? reported.at : resetsAt;
   const time = at == null ? "" : clock.format(at);
   if (locale === "en") {
     return time && reported && reported.timeZone !== clock.resolvedOptions().timeZone ? details.replace(reported.text, time) : details;
   }
-  const window = /\bsession limit\b/i.test(details) ? t("usage.limits.session")
+  const name = model && /\byour ([\w.-]+) limit\b/i.exec(details)?.[1];
+  const window = name ? `${name} ${t("usage.limits.window")}`
+    : /\bsession limit\b/i.test(details) ? t("usage.limits.session")
     : /\bweekly limit\b/i.test(details) ? t("usage.limits.weekly") : null;
   const reset = time && t("usage.desk.resetsAt", { time });
   if (!window && (!wait || wait.state === "manual")) return reset || t("usage.limits.resetUnknown");
@@ -38,7 +40,7 @@ function limitReason(details: string, reported: ReturnType<typeof providerReset>
   return reset ? `${reason} · ${reset}` : reason;
 }
 
-export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWait, driverKind, onRetry, retryDisabled, identities = [] }: {
+export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWait, driverKind, otherPc, onRetry, retryDisabled, identities = [] }: {
   message: string;
   receivedAt?: number;
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
@@ -47,17 +49,22 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   usageLimit: { resetsAt: number | null; model?: boolean };
   usageWait?: UsageWaitView;
   driverKind?: string;
+  /** Another of the owner's PCs this row is about. */
+  otherPc?: { name?: string };
   onRetry?: () => void;
   retryDisabled?: boolean;
 }) {
   const { t, locale } = useI18n();
   const dispatch = useOptionalStoreDispatch();
   const now = useNow();
-  const safe = safeProviderText(message, identities);
+  // Strip upgrade links before the text cap can cut off the reset.
+  const safe = safeProviderText(message.replace(/\s*(?:\((?:https?:\/\/|www\.)[^\s)]*\)|(?:https?:\/\/|www\.)[^\s)]*[^\s).,;:!?])/gi, ""), identities);
   const reported = providerReset(safe, receivedAt ?? now);
-  const reset = !usageWait ? usageLimitReset(reported ? reported.at : usageLimit.resetsAt, now) : null;
+  const at = reported ? reported.at : retryAtFromText(safe, receivedAt ?? now) ?? usageLimit.resetsAt;
+  const reset = !usageWait ? usageLimitReset(at, now) : null;
   const waiting = usageWait?.state === "waiting" || usageWait?.scanning === true;
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
+  const where = otherPc && `${otherPc.name ? t("chat.usageOnPc", { pc: otherPc.name }) : t("chat.usageOnOtherPc")} `;
   if (usageWait?.account) {
     const parts = t("chat.usageContinuing").split("{account}");
     return (
@@ -70,6 +77,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
             </span>
           )}
           <span className="min-w-0 text-center [overflow-wrap:anywhere]">
+            {where}
             {parts.map((part, index) => (
               <Fragment key={index}>
                 {index > 0 && <strong className="font-medium text-ink">{usageWait.account}</strong>}
@@ -82,14 +90,16 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
       </div>
     );
   }
-  const details = limitReason(safe, reported, usageWait, locale, t, usageLimit.resetsAt);
-  const plan = planLine(t, locale, driverKind, reported ? reported.at : usageLimit.resetsAt, now, /\bweekly limit\b/i.test(safe));
+  const detailText = !usageWait && locale === "en" ? safeProviderText(message, identities) : safe;
+  const details = limitReason(detailText, reported, usageWait, locale, t, at, usageLimit.model);
+  const plan = planLine(t, locale, driverKind, at, now, /\bweekly limit\b/i.test(safe));
   return (
     <div className="animate-fade-in flex justify-start">
       <div data-usage-wait="" className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink">
         <div className="flex items-start gap-2">
           <Gauge size={15} className="mt-0.5 shrink-0 text-warning" />
           <span className="min-w-0 break-words">
+            {where}
             {!usageWait ? <><span className="font-semibold">{t("chat.usageLimit")}</span>{" "}{usageLimit.model ? <>{t("chat.usageLimitModelBody")}{reset && <> {t(reset.key, reset.vars)}</>}</> : <>{plan.text}{plan.back && <> {t("limitNotice.switchUntil")}</>}</>}</>
               : waiting ? <span>{t(!time ? "chat.usageWaitUnknown" : usageWait.weekly ? "chat.usageWaitWeekly" : "chat.usageWaitAt", { time })}</span>
                 : usageWait.state === "manual" ? <span>{t("chat.usageWaitManual")}</span> : null}

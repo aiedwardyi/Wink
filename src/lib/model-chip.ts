@@ -10,9 +10,10 @@ export function catalogModelLabel(
   model: string,
 ): string {
   const label = instance?.models.options.find((option) => option.id === model)?.label;
-  if (label !== undefined || instance?.driverKind !== "codex") return label ?? model;
-  const current = savedModel("codex", model);
-  return instance.models.options.find((option) => option.id === current)?.label ?? replacedModelLabel("codex", current) ?? model;
+  const kind = instance?.driverKind;
+  if (label !== undefined || !instance || (kind !== "codex" && kind !== "museAgent")) return label ?? model;
+  const current = savedModel(kind, model);
+  return instance.models.options.find((option) => option.id === current)?.label ?? replacedModelLabel(kind, current) ?? model;
 }
 
 /** Antigravity catalog labels carry the throttle tier in parens
@@ -181,10 +182,11 @@ export function modelFamilyAccent(driverKind?: string): string {
 /** Short status for the model-picker engine pill. CLI --version belongs on Set CLI. */
 export function engineBadgeText(
   _snapshot: { version?: string | null },
-  kind: "not-installed" | "sign-in" | "ready" | "checking" | "limit",
+  kind: "not-installed" | "unavailable" | "sign-in" | "ready" | "checking" | "limit",
   t: Translate,
 ): string {
   if (kind === "checking") return t("engines.checking");
+  if (kind === "unavailable") return t("engines.unavailable");
   if (kind === "not-installed") return t("model.notInstalled");
   if (kind === "sign-in") return t("model.signInRequired");
   if (kind === "limit") return t("usage.desk.limitReached");

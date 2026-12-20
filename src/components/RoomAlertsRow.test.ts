@@ -7,7 +7,7 @@ import { I18nProvider, persistPreference } from "@/lib/i18n";
 import * as usageStats from "@/lib/usage-stats";
 import { ROOM_ALERTS_OFF_KEY, roomAlertsOff, setRoomAlerts } from "@/lib/room-alerts";
 import type { WebPushState } from "@/lib/web-push";
-import { RoomAlertsBell } from "./RoomAlertsBell";
+import { AlertsRow } from "./RoomAlertsRow";
 
 const mock = vi.hoisted(() => ({
   phone: true,
@@ -29,10 +29,10 @@ vi.mock("@/state/store", () => ({ useStore: () => ({ state: mock.state, dispatch
 
 let root: Root;
 let frames: FrameRequestCallback[];
-const button = () => document.querySelector<HTMLButtonElement>("[data-room-bell]")!;
-const on = () => button().getAttribute("data-room-bell");
+const button = () => document.querySelector<HTMLButtonElement>('[role="switch"]')!;
+const on = () => button().getAttribute("aria-checked") === "true" ? "on" : "off";
 const tap = () => act(async () => button().click());
-const render = (chat = "room") => act(async () => root.render(createElement(I18nProvider, null, createElement(RoomAlertsBell, { chat }))));
+const render = (chat = "room") => act(async () => root.render(createElement(I18nProvider, null, createElement(AlertsRow, { chat }))));
 const paint = () => act(async () => {
   const callbacks = frames.splice(0);
   for (const callback of callbacks) callback(0);
@@ -77,7 +77,7 @@ it.each(["off", "blocked"] as const)("shows on immediately while push is %s, the
   expect(on()).toBe("off");
   await tap();
   expect(on()).toBe("on");
-  expect(button().getAttribute("aria-pressed")).toBe("true");
+  expect(button().getAttribute("aria-checked")).toBe("true");
   expect(button().getAttribute("aria-label")).toBe("Turn off alerts for this group");
   expect(mock.enable).toHaveBeenCalledOnce();
   await act(async () => request.resolve("on"));
@@ -86,7 +86,7 @@ it.each(["off", "blocked"] as const)("shows on immediately while push is %s, the
   expect(roomAlertsOff()).not.toContain("room");
   await tap();
   expect(on()).toBe("off");
-  expect(button().getAttribute("aria-pressed")).toBe("false");
+  expect(button().getAttribute("aria-checked")).toBe("false");
   expect(roomAlertsOff()).toContain("room");
   expect(mock.enable).toHaveBeenCalledOnce();
 });
@@ -212,7 +212,7 @@ it.each([false, true])("toggles local alerts without push when desktop is %s", a
   expect(mock.sync).not.toHaveBeenCalled();
 });
 
-it.each(["pointerup", "pointercancel", "pointerout"])("clears touch feedback on %s without changing the room", async (type) => {
+it.each(["pointerup", "pointercancel", "pointerout"])("keeps the switch off across touch %s until a click", async (type) => {
   await render();
   const pointer = (name: string) => {
     const event = new Event(name, { bubbles: true });
@@ -220,20 +220,20 @@ it.each(["pointerup", "pointercancel", "pointerout"])("clears touch feedback on 
     button().dispatchEvent(event);
   };
   await act(async () => pointer("pointerdown"));
-  expect(button().hasAttribute("data-down")).toBe(true);
+  expect(button().getAttribute("aria-checked")).toBe("false");
   await act(async () => pointer(type));
-  expect(button().hasAttribute("data-down")).toBe(false);
+  expect(button().getAttribute("aria-label")).toBe("Turn on alerts for this group");
   expect(on()).toBe("off");
   expect(mock.enable).not.toHaveBeenCalled();
 });
 
-it("keeps mouse press feedback in the existing desktop hover style", async () => {
+it("does not toggle the desktop switch on mouse down", async () => {
   mock.phone = false;
   await render();
   const event = new Event("pointerdown", { bubbles: true });
   Object.defineProperty(event, "pointerType", { value: "mouse" });
   await act(async () => button().dispatchEvent(event));
-  expect(button().hasAttribute("data-down")).toBe(false);
+  expect(button().getAttribute("aria-label")).toBe("Turn off alerts for this group");
 });
 
 it.each([false, true])("clears its refusal on retry while preserving an unrelated error: %s", async (unrelated) => {

@@ -1,4 +1,5 @@
-import { paneNotesForTurn } from "./context-compaction.ts";
+import { paneNotesForSteer } from "./context-compaction.ts";
+import { webhookWork } from "./webhook-work.ts";
 import type { ProviderAdapter } from "./contracts.ts";
 import type { Message } from "./store.ts";
 
@@ -28,7 +29,7 @@ export interface NoteSteerDeps {
   messages(threadId: string): Message[];
   pendingIds?(botId: string, threadId: string): string[] | undefined;
   deliveredId(botId: string, threadId: string): string | undefined;
-  markDelivered(botId: string, threadId: string, noteId: string | undefined): void;
+  markDelivered(botId: string, threadId: string, noteId: string, ids: string[], turnId: string): void;
   wake(botId: string, threadId: string, paneId?: string): void;
 }
 
@@ -59,15 +60,18 @@ export class NoteSteerer {
     const turnId = this.deps.liveTurn(botId, threadId);
     if (!turnId) return this.wake(botId, threadId, paneId);
     const deliveredId = this.deps.deliveredId(botId, threadId);
-    const { notes, newestId } = paneNotesForTurn(this.deps.messages(threadId), new Set(this.deps.pendingIds?.(botId, threadId)), deliveredId, false);
+    const messages = this.deps.messages(threadId);
+    const skip = new Set(this.deps.pendingIds?.(botId, threadId));
+    for (const row of messages) if (webhookWork(row)) skip.add(row.id);
+    const notes = paneNotesForSteer(messages, skip, deliveredId);
     if (!notes.length) return;
-    const steered = this.deps.steer(botId, threadId, notes.join("\n\n"));
+    const steered = this.deps.steer(botId, threadId, notes.map(note => note.text).join("\n\n"));
     if (!steered || !(await steered.catch(() => false))) return this.wake(botId, threadId, paneId);
     // A turn claimed since read these notes for its own prefix, and its dispatch moves the watermark.
     // A live one may be the CLI running them itself after a failed turn.
     if (!this.deps.liveTurn(botId, threadId) && this.deps.busy(botId, threadId)) return this.wake(botId, threadId, paneId);
     if (this.deps.deliveredId(botId, threadId) !== deliveredId) return;
-    this.deps.markDelivered(botId, threadId, newestId);
+    this.deps.markDelivered(botId, threadId, notes.at(-1)!.id, notes.map(note => note.id), turnId);
   }
 
   private wake(botId: string, threadId: string, paneId?: string) {

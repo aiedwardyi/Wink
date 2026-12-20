@@ -251,16 +251,16 @@ describe("Room details", () => {
 
   it("renames the room in place from the pencil, and saves on Enter", async () => {
     await open({ group: { ...group, name: "Channel" } });
-    expect(section("room").querySelector("input")).toBeNull();
+    expect(section("room").querySelector("input:not([data-room-picture-input])")).toBeNull();
     await act(async () => button("Rename").click());
-    const name = section("room").querySelector<HTMLInputElement>("input")!;
+    const name = section("room").querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "Studio");
       name.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => name.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
     expect(mock.dispatched).toContainEqual({ type: "patchGroup", groupId: "group-1", patch: { name: "Studio" } });
-    expect(section("room").querySelector("input")).toBeNull();
+    expect(section("room").querySelector("input:not([data-room-picture-input])")).toBeNull();
   });
 
   it.each([
@@ -269,7 +269,7 @@ describe("Room details", () => {
   ])("%s beside the name input decides the rename, not the blur its press causes", async (label, saved) => {
     await open({ group: { ...group, name: "Channel" } });
     await act(async () => button("Rename").click());
-    const name = section("room").querySelector<HTMLInputElement>("input")!;
+    const name = section("room").querySelector<HTMLInputElement>('input[aria-label="Name"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(name, "Studio");
       name.dispatchEvent(new Event("input", { bubbles: true }));
@@ -280,7 +280,7 @@ describe("Room details", () => {
       press.click();
     });
     expect(mock.dispatched.flatMap((action) => action.type === "patchGroup" && "name" in action.patch ? [action.patch.name] : [])).toEqual(saved);
-    expect(section("room").querySelector("input")).toBeNull();
+    expect(section("room").querySelector("input:not([data-room-picture-input])")).toBeNull();
   });
 
   it("closes from one X at the far right of its header, sized like Show's", async () => {
@@ -406,9 +406,10 @@ describe("Room details", () => {
     expect(document.querySelector("[data-room-photo-hint]")).toBeNull();
   });
 
-  it("says a group photo comes once people are invited, and drops the note after", async () => {
+  it("keeps the photo editor before and after inviting people", async () => {
     await open({ group: { ...group, memberIds: ["b1"] } });
-    expect(document.querySelector("[data-room-photo-hint]")!.textContent).toBe("Invite people to add a group photo.");
+    expect(document.querySelector("[data-room-photo-hint]")).toBeNull();
+    expect(document.querySelector("[data-room-picture-button]")).not.toBeNull();
     await act(async () => root.render(createElement(I18nProvider, null, createElement(RoomDetailsPanel, { group: shared([]) }))));
     await settle();
     expect(document.querySelector("[data-room-photo-hint]")).toBeNull();
@@ -793,9 +794,10 @@ describe("room settings", () => {
     expect(row.querySelector("button, input")).toBeNull();
   });
 
-  it("has no folder or who answers before a bot is in", async () => {
+  it("offers reply rules before a bot is in and keeps the folder hidden", async () => {
     await open({ group });
-    expect(host.querySelector("[data-room-folder], [data-who-answers]")).toBeNull();
+    expect(host.querySelector("[data-room-folder]")).toBeNull();
+    expect(host.querySelector("[data-who-answers]")?.textContent).toBe("Everyone responds");
   });
 
   it.each([

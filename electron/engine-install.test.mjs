@@ -1,8 +1,10 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { runInNewContext } from "node:vm";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { BUILT_IN_DRIVERS } from "../server/drivers/builtIn.ts";
 import { createFixtureHome } from "../server/testing/test-home.ts";
@@ -199,13 +201,85 @@ describe("engine install IPC", () => {
     expect(d.blank).not.toHaveBeenCalled();
   });
 
-  it("wires the command-free preload and main handler", () => {
-    expect(readFileSync(new URL("./preload.cjs", import.meta.url), "utf8")).toContain('openEngineInstall: (instanceId, installOnly) => invoke("engine:install", instanceId, installOnly)');
+  it("keeps a launched installer running when Windows denies directory watching", async () => {
+    const d = setup();
+    const window = installWindow();
+    const onDone = vi.fn();
+    const watch = vi.spyOn(fs, "watch").mockImplementation(() => { throw Object.assign(new Error("denied"), { code: "EPERM" }); });
+    syncBuiltinESMExports();
+    d.open.mockImplementation((spec) => terminal.openInstallTerminal(spec, "win32", window.run, { tempDir, onDone }));
+    try {
+      expect(await d.call("codex")).toBe("running");
+      expect(watch).toHaveBeenCalledOnce();
+      expect(d.copy).not.toHaveBeenCalled();
+      expect(d.blank).not.toHaveBeenCalled();
+      expect(onDone).not.toHaveBeenCalled();
+      await window.close();
+      expect(onDone).toHaveBeenCalledOnce();
+    } finally {
+      watch.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("routes a trusted preload install through the default launcher and delivers the window close once", async () => {
+    const window = installWindow();
+    const open = terminal.openInstallTerminal;
+    const launch = vi.spyOn(terminal, "openInstallTerminal").mockImplementation((spec, platform, _run, deps) =>
+      open(spec, platform, window.run, { ...deps, tempDir }));
+    const renderer = new EventEmitter();
+    const url = "http://localhost:5199";
+    const contents = { isDestroyed: () => false, getURL: () => url, mainFrame: { url }, send: (channel) => renderer.emit(channel) };
+    const event = { sender: contents, senderFrame: contents.mainFrame };
+    const handlers = new Map();
+    renderer.invoke = vi.fn((channel, ...args) => handlers.get(channel)(event, ...args));
+    let api;
+    const contextBridge = { exposeInMainWorld: (_name, value) => { api = value; } };
+    runInNewContext(readFileSync(new URL("./preload.cjs", import.meta.url), "utf8"), {
+      require: () => ({ contextBridge, ipcRenderer: renderer }), process: { platform: "win32" },
+    });
     const main = readFileSync(new URL("./main.mjs", import.meta.url), "utf8");
-    expect(main).toContain("registerEngineInstall(ipcMain,");
-    expect(main).toContain("trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin())");
+    const start = main.indexOf("registerEngineInstall(ipcMain,");
+    runInNewContext(main.slice(start, main.indexOf("\n});", start) + 4), {
+      ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
+      registerEngineInstall: (ipc, options) => install.registerEngineInstall(ipc, {
+        ...options, platform: "win32", server: () => ({ port: 1 }), blank: vi.fn(),
+        fetch: async () => ({ ok: true, json: async () => descriptor }),
+      }),
+      trustedTerminalSender, rendererOrigin: () => url, mainWindow: { webContents: contents }, liveMainWindow: (win) => win, uiLocale: () => "en",
+    });
+    try {
+      await expect(handlers.get("engine:install")({}, "codex")).rejects.toThrow("Untrusted");
+      const done = vi.fn();
+      const stop = api.onEngineInstallDone(done);
+      expect(renderer.listenerCount("engine:install-done")).toBe(1);
+      expect(await api.openEngineInstall("codex", true)).toBe("running");
+      expect(renderer.invoke).toHaveBeenCalledExactlyOnceWith("engine:install", "codex", true);
+      expect(done).not.toHaveBeenCalled();
+      await window.close();
+      expect(done).toHaveBeenCalledOnce();
+      stop();
+      expect(renderer.listenerCount("engine:install-done")).toBe(0);
+    } finally {
+      launch.mockRestore();
+    }
   });
 });
+
+function installWindow() {
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });
+  return {
+    run(file) {
+      queueMicrotask(() => {
+        child.emit("spawn");
+        if (file === "cmd.exe") child.emit("exit", 0, null);
+        else child.stdout.emit("data", Buffer.from("1"));
+      });
+      return child;
+    },
+    close() { child.emit("exit", 0, null); child.emit("close", 0, null); },
+  };
+}
 
 // The launcher faked only at spawn: cmd.exe exits with `code` the way `start` does.
 function cmdStart(code = 0) {
@@ -265,6 +339,38 @@ describe("install window launch line", () => {
 });
 
 describe("install terminal script", () => {
+  if (process.platform === "win32") it.each([
+    ["antigravityAgent", "en", "Write-Error 'Check your network or DNS'", 650, "Your drive is full. Free up some space, then try again."],
+    ["museAgent", "ko", "Write-Host 'Check your network or DNS' -ForegroundColor Red; exit 1", 650, "저장 공간이 가득 찼어요. 공간을 비운 뒤 다시 시도해 주세요."],
+    ["codex", "en", "throw 'ENOSPC: write'", 4096, "Your drive is full. Free up some space, then try again."],
+  ])("replaces the %s install wall on a full drive", (driverKind, locale, command, free, line) => {
+    const home = createFixtureHome("install-full");
+    const run = (install, space) => {
+      const script = terminal.buildInstallScript({ driverKind, command: install, locale }, "win32");
+      const harness = `[Console]::OutputEncoding = [Text.Encoding]::UTF8
+function Get-PSDrive { [pscustomobject]@{ Free = ${space}MB } }
+& {
+${script}
+}
+Write-Output 'still-open'`;
+      return spawnSync("powershell.exe", ["-NoProfile", "-OutputFormat", "Text", "-EncodedCommand", encodedSignIn(harness)], {
+        encoding: "utf8", windowsHide: true, env: { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: home, TEMP: home },
+      });
+    };
+    const result = run(command, free);
+    expect(result.stdout, result.stderr).toContain(line);
+    expect(result.stdout).toContain("still-open");
+    expect(result.stdout + result.stderr).not.toMatch(/network|DNS|ENOSPC|didn't finish|설치가 끝나지/);
+    const other = run("throw 'Permission denied'", 650);
+    expect(other.stdout + other.stderr).toContain("Permission denied");
+    expect(other.stdout).not.toContain(line);
+    if (free === 650) {
+      const network = run(command, 4096);
+      expect(network.stdout + network.stderr).toContain("Check your network or DNS");
+      expect(network.stdout).not.toContain(line);
+    }
+  });
+
   it("checks npm and bootstraps Node before installing", () => {
     const script = terminal.buildInstallScript(descriptor, "win32");
     expect(script).toContain("Get-Command npm -ErrorAction SilentlyContinue");
@@ -278,7 +384,7 @@ describe("install terminal script", () => {
     expect(lines[winget]).toContain("try { winget install -e --id OpenJS.NodeJS.LTS --source winget --accept-source-agreements --accept-package-agreements;");
     expect(lines[winget + 1]).toMatch(/^if \(-not \$node\) \{ Write-Host ".*https:\/\/nodejs\.org.*"; return \}$/);
     const failures = lines.filter((line) => line.endsWith("; return }"));
-    expect(failures).toHaveLength(2);
+    expect(failures).toHaveLength(3);
     for (const line of failures) expect(line).toMatch(/Write-Host "[^"]+"; return \}$/);
   });
 
@@ -297,8 +403,10 @@ describe("install terminal script", () => {
     expect(lines.join("\n")).not.toMatch(/winget|nodejs/i);
     expect(lines[0]).toBe("$ErrorActionPreference='Stop'");
     expect(lines[1]).toMatch(/^Write-Host 'Installing /);
-    expect(lines[2]).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn("$ErrorActionPreference='Stop'\n$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; irm https://claude.ai/install.ps1 | iex")}`);
-    expect(lines[3]).toMatch(/^if \(\$LASTEXITCODE -ne 0\) \{ Write-Host "[^"]+"; return \}$/);
+    expect(lines[4]).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -OutputFormat Text -EncodedCommand ${encodedSignIn("$ErrorActionPreference='Stop'\n$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; irm https://claude.ai/install.ps1 | iex")}`);
+    expect(lines[5]).toBe("} *>&1 | ForEach-Object {");
+    expect(lines[8]).toBe("if ($LASTEXITCODE -ne 0) {");
+    expect(lines).toContain(`if ($LASTEXITCODE -ne 0) { Write-Host "Installing didn't finish. You can try again in Wink. The text above shows what happened."; return }`);
     expect(lines.at(-3)).toBe(`powershell.exe -NoProfile -ExecutionPolicy Bypass -EncodedCommand ${encodedSignIn(`$env:Path=(Join-Path $HOME '.local/bin')+';'+$env:Path; ${signIn}`)}`);
   });
 
@@ -392,6 +500,14 @@ const posixInstalls = BUILT_IN_DRIVERS.filter((driver) => driver.install?.comman
   .map((driver) => [driver.driverKind, { ...driver.install, command: driver.install.command.darwin, driverKind: driver.driverKind }]);
 
 describe.each(posixShells.filter((shell) => existsSync(shell)))("fresh Mac install in %s", (shell) => {
+  it("explains ENOSPC in the install window and keeps the failure code", () => {
+    const script = terminal.buildInstallScript({ command: "echo 'ENOSPC: write' >&2; exit 7" }, "darwin");
+    const result = spawnSync(shell, ["-c", `${script}\necho still-open:$?`], { encoding: "utf8", windowsHide: true });
+    expect(result.stdout).toContain("Your drive is full. Free up some space, then try again.");
+    expect(result.stdout + result.stderr).not.toContain("ENOSPC");
+    expect(result.stdout).toContain("still-open:7");
+  });
+
   it("keeps an install-only window open when curl fails before writing any bytes", () => {
     const install = posixInstalls.find(([kind]) => kind === "claudeAgent")[1];
     const script = terminal.buildInstallScript({ ...install, signInCommand: undefined }, "darwin");

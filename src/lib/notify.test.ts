@@ -51,6 +51,35 @@ function installIconRaster(fetchIcon: typeof fetch) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("desktop notifications", () => {
+  it("silences bot and room toasts on this device and restores each room's bell", async () => {
+    const { notices } = installNotification("granted");
+    const native = vi.fn();
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null });
+    vi.stubGlobal("window", { ogb: { showNotification: native } });
+    const reply = { ...frame, icon: "" };
+    showNotification(reply, vi.fn());
+    await Promise.resolve();
+    expect(native).toHaveBeenCalledOnce();
+
+    storage.set("omb-all-notifications", "off");
+    showNotification(reply, vi.fn());
+    showNotification({ ...reply, kind: "room", botId: "joined:r" }, vi.fn());
+    showNotification(reply, vi.fn(), null, "group-1");
+    await Promise.resolve();
+    expect(native).toHaveBeenCalledOnce();
+
+    vi.stubGlobal("window", {});
+    showNotification(reply, vi.fn());
+    expect(notices).toHaveLength(0);
+    storage.set("openmausbot.roomAlertsOff.v1", JSON.stringify(["group-1"]));
+    storage.set("omb-all-notifications", "on");
+    showNotification(reply, vi.fn(), null, "group-1");
+    showNotification(reply, vi.fn(), null, "group-2");
+    showNotification(reply, vi.fn());
+    expect(notices).toHaveLength(2);
+  });
+
   it("does not request permission from a background notification frame", () => {
     const { notices, requestPermission } = installNotification("default");
     showNotification(frame, vi.fn());

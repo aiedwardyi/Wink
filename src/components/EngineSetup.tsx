@@ -11,12 +11,13 @@ import { INSTALL_TIMEOUT_MS, useEngineInstall } from "@/lib/use-engine-install";
 import type { MessageKey } from "@/lib/i18n-catalog";
 import { engineRowName } from "@/lib/sign-out-reason";
 import { accountReady } from "@/lib/accounts";
-import { ConnectionError } from "@/lib/error-text";
-import { trackFeature, trackOnboard } from "@/lib/usage-stats";
+import { ConnectionError, isDriveFull } from "@/lib/error-text";
+import { trackButton, trackFeature, trackOnboard } from "@/lib/usage-stats";
 import { hasEngineAccess } from "../../shared/model-selection.ts";
 import { codexNeedsAstraUpdate } from "../../shared/codex-astra";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
+import { DriveFull } from "./DriveFull";
 
 type Platform = "darwin" | "win32" | "linux";
 
@@ -52,10 +53,22 @@ export function engineChecking(instance: Pick<InstanceInfo, "snapshot"> | undefi
   return instance?.snapshot.state === "checking";
 }
 
-/** The agent CLI itself is absent. Local-model injection needs the CLI but
- * does not need its cloud account to be signed in. */
-export function needsCli(instance: InstanceInfo | undefined): boolean {
+/** Not usable yet: still checking, not answering, or not installed. */
+export function engineOffline(instance: InstanceInfo | undefined): boolean {
   return instance?.snapshot.state !== "available";
+}
+
+export function needsCli(instance: InstanceInfo | undefined): boolean {
+  return instance?.snapshot.state === "unavailable" && instance.snapshot.cliMissing === true;
+}
+
+type EngineBadge = "checking" | "not-installed" | "unavailable" | "sign-in" | "ready";
+
+export function engineBadge(instance: InstanceInfo): EngineBadge {
+  if (engineChecking(instance)) return "checking";
+  if (needsCli(instance)) return "not-installed";
+  if (engineOffline(instance)) return "unavailable";
+  return needsSignIn(instance) ? "sign-in" : "ready";
 }
 
 /** Open a terminal with the install command, falling back to the clipboard.
@@ -138,7 +151,7 @@ async function openEngineInstall(instanceId: string, command: string, installOnl
     } catch (error) {
       // Older desktop builds expose the preload call without its main handler.
       if (!String(error).includes("No handler registered")) {
-        if (window.ogb.platform === "darwin") throw error;
+        if (window.ogb.platform === "darwin" || isDriveFull(error)) throw error;
         console.error("[engine-install] install failed:", error);
       }
     }
@@ -169,21 +182,21 @@ export function CodexAstraUpdateNotice({ instanceId }: { instanceId?: string }) 
     try {
       begin(instance.instanceId);
       setStatus(await openEngineInstallOrCopy(instance.accountOf ?? instance.instanceId, command, true, pasteId));
-    } catch {
-      fail(instance.instanceId);
+    } catch (cause) {
+      fail(instance.instanceId, cause);
     } finally {
       busy.current = false;
     }
   }
 
-  const failed = instance && attempts[instance.instanceId]?.failed;
+  const attempt = instance && attempts[instance.instanceId];
   const mac = window.ogb?.platform === "darwin";
-  const status = failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
+  const status = attempt?.failed || (mac && lastStatus !== "running" && pasteOwner !== pasteId) ? null : lastStatus;
   const pasteHelp = mac && instance && command && (status === "opened" || status === "copied")
     ? macInstallGuide(t, instance.displayName, status, command).help : undefined;
   const button = !ready && command;
   const line = ready && instance && engineReady(instance) ? <><Check size={12} className="shrink-0 text-success" />{t("chat.engineReady", { name: instance.displayName })}</>
-    : failed ? t("engines.didntFinish") : null;
+    : attempt?.driveFull ? <DriveFull /> : attempt?.failed ? t("engines.didntFinish") : null;
   return (
     <ChatGuide text={t("chat.codexAstraUpdate")}>
       {(button || line) && (
@@ -205,7 +218,7 @@ export function setupErrorAction(
   instance: InstanceInfo | undefined,
   signIn?: boolean,
 ): "cli" | "retry" {
-  if (instance && needsCli(instance)) return "cli";
+  if (instance && engineOffline(instance)) return needsCli(instance) ? "cli" : "retry";
   // Gemini's driver publishes each turn's sign-in answer, so a Gemini sign-in error on an engine that reads signed in by now is ready to retry.
   if (instance && (needsSignIn(instance) || (signIn && !(instance.driverKind === "antigravityAgent" && accountReady(instance))))) return "cli";
   return "retry";
@@ -216,7 +229,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
   const pasteId = useId();
   const pasteOwner = useInstallPasteOwner();
   const [status, setStatus] = useState<InstallStatus | "retry" | null>(null);
-  const [copyFailed, setCopyFailed] = useState(false);
+  const [copyFailed, setCopyFailed] = useState<boolean | "driveFull">(false);
   const [busy, setBusy] = useState(false);
   const oneClickInstall = Boolean(installInstanceId && window.ogb?.openEngineInstall);
   const macInstall = oneClickInstall && window.ogb?.platform === "darwin";
@@ -249,7 +262,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
   const openTerminal = async () => {
     if (busy) return;
     setBusy(true);
-    if (macInstall) { setStatus(null); setCopyFailed(false); }
+    if (macInstall || copyFailed === "driveFull") { setStatus(null); setCopyFailed(false); }
     try {
       if (signInInstanceId) {
         try {
@@ -268,8 +281,8 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
           navigator.clipboard.writeText(text),
         ),
       );
-    } catch {
-      if (installInstanceId) setCopyFailed(true);
+    } catch (cause) {
+      if (installInstanceId) setCopyFailed(isDriveFull(cause) ? "driveFull" : true);
       // Clipboard blocked too: the command stays selectable, and no false
       // "copied" is shown.
     } finally {
@@ -281,7 +294,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
     const ownedStatus = status === "running" || status === "retry" || pasteOwner === pasteId ? status : null;
     const phase = busy ? "running" : copyFailed ? "failed" : ownedStatus;
     const guide = macInstallGuide(t, instance.displayName, phase, command);
-    return <EngineGuide driverKind={instance.driverKind} {...guide} help={phase || showMacInstallNote ? guide.help : undefined} command={command}>
+    return <EngineGuide driverKind={instance.driverKind} {...guide} help={copyFailed === "driveFull" ? <DriveFull /> : phase || showMacInstallNote ? guide.help : undefined} command={command}>
       <div className="flex flex-col items-end gap-1.5">
         <button type="button" disabled={busy} onClick={() => void openTerminal()} className={ENGINE_GUIDE_BUTTON}>
           {t(phase === "running" ? "engineConnect.openAgain" : phase ? "engineConnect.tryAgain" : "engines.install")}
@@ -314,7 +327,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
         )}
       </div>
 
-      {copyFailed && installInstanceId && docsUrl ? (
+      {copyFailed === true && installInstanceId && docsUrl ? (
         <a href={docsUrl} target="_blank" rel="noreferrer"
           className={cn("mt-2 flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-[12.5px] font-semibold",
             quiet ? "bg-control text-ink hover:bg-raised-hover" : "whitespace-nowrap bg-accent text-accent-ink hover:brightness-110")}>
@@ -333,7 +346,7 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
             {status === "opened" || status === "running" ? t("engine.terminalOpened") : actionLabel}
           </button>
           <p aria-live="polite" className="mt-1.5 text-center text-[11px] text-ink-secondary/70">
-            {status === "copied" ? t("engine.commandCopied")
+            {copyFailed === "driveFull" ? <DriveFull /> : status === "copied" ? t("engine.commandCopied")
               : status === "opened" ? t("engine.pasteAndEnter")
                 : status === "running" && !signInInstanceId && !signsIn ? t("engine.installRunning")
                   : status === "running" || automaticSignIn ? t("engine.followSignIn") : !oneClickInstall ? t("engine.copiedWhenOpens") : null}
@@ -383,6 +396,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const [busy, setBusy] = useState(false);
   const generation = useRef(0);
   const cancelled = useRef(false);
+  const signInResult = useRef<ReturnType<typeof trackButton> | null>(null);
   const [loginCode, setLoginCode] = useState("");
   const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
   const connected = current.loginState !== "pending" && accountReady(current);
@@ -404,11 +418,12 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     setBusy(false);
     cancelled.current = false;
     if (joinable(instance)) loadCapture();
-    return () => { generation.current += 1; };
+    return () => { generation.current += 1; signInResult.current = null; };
   }, [instance.instanceId]);
   useEffect(() => {
     setCurrent(instance);
     if (joinable(instance) && !cancelled.current && !waiting) {
+      signInResult.current = null;
       setWaiting(true);
       loadCapture();
     }
@@ -432,6 +447,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
 
   const start = async () => {
     if (waiting || busy) return;
+    signInResult.current = trackButton("engine-signin", instance.instanceId);
     trackOnboard("signin", instance.driverKind);
     trackFeature("engine.signin", { kind: instance.driverKind });
     const request = ++generation.current;
@@ -444,10 +460,13 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
       const result = await api(path, { method: "POST", body: JSON.stringify({ device }) });
       started = true;
       if (request !== generation.current) return;
+      signInResult.current?.("ok");
       setCapture(result);
     } catch (error) {
       if (request !== generation.current) return;
       setWaiting(false);
+      signInResult.current?.("error");
+      signInResult.current = null;
       setFailed(started ? DIDNT_FINISH : refusal(error));
       // A refused start never cancels: the sign-in running there may be another surface's.
       if (started || error instanceof ConnectionError) void api(path, { method: "DELETE" }).catch(() => {});
@@ -457,6 +476,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     if (busy) return;
     const request = ++generation.current;
     cancelled.current = true;
+    signInResult.current?.("cancelled");
+    signInResult.current = null;
     setWaiting(false);
     setFailed(false);
     setCapture({});
@@ -479,7 +500,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     setFailed(false);
     try {
       await api(`/api/accounts/${encodeURIComponent(instance.instanceId)}/sign-in/code`, {
-        method: "POST", body: JSON.stringify({ code: loginCode, generation: capture.inputGeneration }),
+        method: "POST", body: JSON.stringify({ code: loginCode.trim(), generation: capture.inputGeneration }),
       });
       if (request === generation.current) setLoginCode("");
     } catch (error) {
@@ -553,7 +574,8 @@ export function EngineSetup({
   const install = instance.install;
   const installCommand = installCommandFor(install, instance.installHost);
   const signInCommand = install?.signInCommand;
-  const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !needsCli(instance)));
+  const signInOnly = intent === "cloud" && (needsSignIn(instance) || (signIn && !engineOffline(instance)));
+  if (!signInOnly && !needsCli(instance)) return null;
   const command = signInOnly ? signInCommand : installCommand;
   const macInstall = Boolean(command && !signInOnly && window.ogb?.platform === "darwin" && window.ogb.openEngineInstall);
   const oneClick = signInOnly && Boolean(install?.login || instance.driverKind === "antigravityAgent");

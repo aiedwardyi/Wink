@@ -3,8 +3,8 @@ import { Check, Lock } from "lucide-react";
 import type { ModelSelection } from "@/state/store";
 import { MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
 import { pickerColumn, pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerCell, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
-import { chipEffortLabel, chipEffortShortLabel, modelFamilyAccent } from "@/lib/model-chip";
-import { dialPrice, dialScore, dialTier } from "@/lib/model-dial";
+import { chipEffortLabel, chipEffortShortLabel, engineBadgeText, modelFamilyAccent } from "@/lib/model-chip";
+import { dialPrice, dialScore, dialScoreNote, dialTier } from "@/lib/model-dial";
 import { effortHeat } from "@/lib/effort-heat";
 import { pickerPrice } from "@/lib/model-index";
 import { isLightPickerLook, pickerLookSkin, type PickerLook } from "@/lib/picker-look";
@@ -20,7 +20,7 @@ import {
   QUICK_MAX_SPARK_STAGGER_MS, QUICK_MAX_SWEEP_MS, QUICK_OPEN_MS, QUICK_OUT_EASE, QUICK_POP_MS,
   QUICK_SPRING, QUICK_THUMB_MS,
 } from "@/lib/motion-character";
-import { EngineSetup, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, engineBadge } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { PickerStyleButton } from "./PickerStyleStrip";
 import { shortcutCode } from "@/lib/shortcuts";
@@ -288,11 +288,15 @@ export function QuickModelPicker({
   const activeAccent = modelFamilyAccent(selectedRow?.instance.driverKind);
   const viewedAccent = modelFamilyAccent(viewedRow?.instance.driverKind);
 
-  const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
+  const locked = (row: PickerRow) => engineBadge(row.instance) !== "ready";
 
   const hovered = hoverIdx !== null ? viewedRow?.cells[hoverIdx] : undefined;
   const preview = viewedRow && hovered ? nextSelectionForCell(viewedRow, hovered, selection, selectedRow) : selection;
-  const previewIntel = dialScore(preview.model, preview.effort, "intelligence");
+  const intelligence = (model: string, effort: string | undefined) => {
+    const reading = dialScore(model, effort, "intelligence");
+    return reading && [reading.score.toFixed(1), dialScoreNote(reading, t)].filter(Boolean).join(" ");
+  };
+  const previewIntel = intelligence(preview.model, preview.effort);
   const previewPrice = pickerPrice(preview.model);
   const previewPriceCompact = previewPrice ? previewPrice.replace(/\s*\/\s*/g, "/") : undefined;
 
@@ -447,7 +451,7 @@ export function QuickModelPicker({
       if (target !== event.currentTarget) target?.click();
       return onClose("composer");
     }
-    if (styleOpen) return;
+    if (styleOpen || event.target instanceof window.HTMLInputElement || event.target instanceof window.HTMLTextAreaElement) return;
     if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       if (efforts.length < 2) return;
       event.preventDefault();
@@ -479,7 +483,8 @@ export function QuickModelPicker({
   const compactEffortLabels = efforts.length >= 6;
   const readoutText = activeEffort ? t("model.effortChip", { level: chipEffortLabel(activeEffort.label, t) }) : "";
   const activeNote = effortNote(activeEffort?.label, isTopNonMax, t);
-  const viewedBlocked = Boolean(viewedRow && locked(viewedRow));
+  const badge = viewedRow && engineBadge(viewedRow.instance);
+  const viewedBlocked = badge !== "ready";
 
 
   return (
@@ -517,9 +522,9 @@ export function QuickModelPicker({
           {(previewIntel != null || previewPriceCompact) && (
             <span
               className="quick-head-stat"
-              title={[previewIntel != null ? `${t("modelIndex.index.intelligence")} ${previewIntel.toFixed(1)}` : "", previewPrice ? `${previewPrice} ${t("model.pricePerMillion")}` : ""].filter(Boolean).join(" · ")}
+              title={[previewIntel != null ? `${t("modelIndex.index.intelligence")} ${previewIntel}` : "", previewPrice ? `${previewPrice} ${t("model.pricePerMillion")}` : ""].filter(Boolean).join(" · ")}
             >
-              {previewIntel != null ? previewIntel.toFixed(1) : ""}
+              {previewIntel}
               {previewIntel != null && previewPriceCompact ? " · " : ""}
               {previewPriceCompact ?? ""}
             </span>
@@ -547,7 +552,7 @@ export function QuickModelPicker({
                 aria-selected={viewed}
                 data-locked={isLocked || undefined}
                 className="quick-lab-btn"
-                title={isLocked ? `${row.label} - ${t("model.signInRequired")}` : row.label}
+                title={isLocked ? `${row.label} - ${engineBadgeText(row.instance.snapshot, engineBadge(row.instance), t)}` : row.label}
                 onClick={() => { setViewedLabId(row.instance.instanceId); setHoverIdx(null); }}
               >
                 <ProviderBrandMark driverKind={row.instance.driverKind} size={13} />
@@ -592,7 +597,7 @@ export function QuickModelPicker({
               const selected = viewedRow.instance.instanceId === selection.instanceId && cell.options.some((opt) => opt.id === selection.model);
               const stats = selected ? selection : nextSelectionForCell(viewedRow, cell, selection, selectedRow);
               const { name, contrib, full } = cellDisplayName(cell);
-              const score = dialScore(stats.model, stats.effort, "intelligence");
+              const score = intelligence(stats.model, stats.effort);
               const price = dialPrice(stats.model);
               return (
                 <button
@@ -614,7 +619,7 @@ export function QuickModelPicker({
                     {cell.offList && <span className="quick-model-badge">{t("model.offList")}</span>}
                   </span>
                   <span className="quick-model-meta">
-                    <span className="quick-model-score">{score != null ? score.toFixed(1) : "-"}</span>
+                    <span className="quick-model-score">{score ?? "-"}</span>
                     <span className="quick-model-tier">{price ? dialTier(price.blend) : "-"}</span>
                   </span>
                   <span className="quick-model-check" aria-hidden="true"><Check size={14} strokeWidth={2.4} /></span>
@@ -623,7 +628,8 @@ export function QuickModelPicker({
             })}
           </div>
         )}
-        {viewedBlocked && viewedRow && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" /></div>}
+        {viewedRow && (badge === "checking" || badge === "unavailable") && <div role="status" className="quick-setup-wrap">{engineBadgeText(viewedRow.instance.snapshot, badge, t)}</div>}
+        {viewedRow && (badge === "not-installed" || badge === "sign-in") && <div className="quick-setup-wrap"><EngineSetup instance={viewedRow.instance} intent="cloud" /></div>}
       </div>
 
       <div

@@ -1,10 +1,11 @@
 import type { SpawnOptions } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 
+import { isPlainAccountFile } from "./account-file.ts";
 import { canonicalAccountHome, type AccountContext } from "./account-policy.ts";
 import { DATA_DIR, scrubbedEnv } from "./config.ts";
 import type { RateLimitWindow } from "./contracts.ts";
@@ -15,21 +16,36 @@ const window = z.object({
   utilization: z.number().finite().min(0).max(100),
   resets_at: z.string().refine((value) => Number.isFinite(Date.parse(value))).nullable(),
 });
-const usage = z.object({
-  rate_limits_available: z.literal(true),
-  rate_limits: z.looseObject({ five_hour: window.nullable(), seven_day: window.nullable() }),
-});
+const rateLimits = z.looseObject({ five_hour: window.nullable(), seven_day: window.nullable() });
+const usage = z.object({ rate_limits_available: z.literal(true), rate_limits: rateLimits });
 const response = z.object({
   type: z.literal("control_response"),
   response: z.object({ subtype: z.literal("success"), request_id: z.string(), response: z.unknown() }),
 });
-const saved = z.object({ cachedUsageUtilization: z.object({ fetchedAtMs: z.number().finite(), utilization: z.record(z.string(), z.unknown()) }) });
+const saved = z.object({
+  oauthAccount: z.object({ accountUuid: z.string().optional() }).nullish(),
+  cachedUsageUtilization: z.object({
+    fetchedAtMs: z.number().finite(), utilization: z.record(z.string(), z.unknown()), accountUuid: z.string().optional(),
+  }).nullish(),
+});
+type Saved = z.infer<typeof saved>;
 type Report = { windows: RateLimitWindow[]; observedAt: string; singleWindow?: boolean };
 type ProbeRead = { generation: number; retryAt: number; settled: boolean; observedAt?: number; pending: Promise<Report | undefined> };
 // Stays empty, as for the driver's lean helpers: the CLI lists its start folder.
 const LEAN_DIR = join(DATA_DIR, "helper");
 // One per config dir and never killed, as claude.ts's auth check: the CLI can be renewing the OAuth token, and a renewal cut short signs the account out.
 const running = new Map<string, ReturnType<typeof spawnCli>>();
+
+// Model weeks gate limit waits on that model. Skip malformed ones.
+function usageWindows(limits: z.infer<typeof rateLimits>) {
+  return Object.entries(limits).flatMap(([id, value]) => {
+    const parsed = id === "five_hour" || id.startsWith("seven_day") ? window.safeParse(value) : undefined;
+    return parsed?.success ? [{
+      id, usedPercent: parsed.data.utilization, resetsAt: parsed.data.resets_at === null ? null : Date.parse(parsed.data.resets_at),
+      windowMinutes: id === "five_hour" ? 300 : 10080,
+    }] : [];
+  });
+}
 
 export function readClaudeUsage(cli: string, env: NodeJS.ProcessEnv, account?: AccountContext, valid?: () => boolean): Promise<RateLimitWindow[]> {
   const folder = canonicalAccountHome((account ?? baseAccount("claude", "claudeAgent", env)).home);
@@ -95,15 +111,7 @@ export function readClaudeUsage(cli: string, env: NodeJS.ProcessEnv, account?: A
           requestId = "usage";
           send({ subtype: "get_usage", skip_behaviors: true });
         } else {
-          const limits = usage.parse(message.response).rate_limits;
-          // Model weeks (seven_day_opus) gate limit waits on that model; a malformed one is skipped, not fatal.
-          finish(Object.entries(limits).flatMap(([id, value]) => {
-            const parsed = id === "five_hour" || id.startsWith("seven_day") ? window.safeParse(value) : undefined;
-            return parsed?.success ? [{
-              id, usedPercent: parsed.data.utilization, resetsAt: parsed.data.resets_at === null ? null : Date.parse(parsed.data.resets_at),
-              windowMinutes: id === "five_hour" ? 300 : 10080,
-            }] : [];
-          }));
+          finish(usageWindows(usage.parse(message.response).rate_limits));
         }
       } catch { finish(); }
     });
@@ -111,17 +119,39 @@ export function readClaudeUsage(cli: string, env: NodeJS.ProcessEnv, account?: A
   });
 }
 
-// The CLI answers from its saved reading (up to 1 h old) when the usage endpoint refuses, so that answer is as old as the save.
-function savedAt(env: NodeJS.ProcessEnv, account: AccountContext | undefined, windows: RateLimitWindow[]) {
-  const dir = account?.home ?? env.CLAUDE_CONFIG_DIR;
+// The account boundary test allows only this read in a Claude account home.
+function readClaudeUsageSave(home: string): Saved | undefined | null {
+  const file = join(home, ".claude.json");
   try {
-    const { fetchedAtMs, utilization } = saved.parse(JSON.parse(readFileSync(dir ? join(dir, ".claude.json") : join(homedir(), ".claude.json"), "utf8"))).cachedUsageUtilization;
-    return windows.every((each) => {
-      const kept = window.safeParse(utilization[each.id]);
-      return kept.success && kept.data.utilization === each.usedPercent
-        && (kept.data.resets_at === null ? null : Date.parse(kept.data.resets_at)) === each.resetsAt;
-    }) ? fetchedAtMs : undefined;
-  } catch { return undefined; }
+    if (lstatSync(home).isSymbolicLink() || !isPlainAccountFile(file)) return null;
+    return saved.parse(JSON.parse(readFileSync(file, "utf8")));
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "ENOENT" ? {} : undefined;
+  }
+}
+
+// The CLI can answer from a save up to an hour old when the usage endpoint refuses.
+function savedAt(before: Saved | undefined, after: Saved | undefined, windows: RateLimitWindow[], startedAt: number, receivedAt: number) {
+  if (!after) return undefined;
+  const reading = after.cachedUsageUtilization;
+  if (!reading) return receivedAt;
+  const { fetchedAtMs, utilization, accountUuid } = reading;
+  const login = after.oauthAccount?.accountUuid ?? accountUuid;
+  const previous = before?.oauthAccount?.accountUuid ?? before?.cachedUsageUtilization?.accountUuid;
+  if ((previous && previous !== login) || (login && accountUuid && login !== accountUuid)) return undefined;
+  const matches = windows.every(each => {
+    const kept = window.safeParse(utilization[each.id]);
+    return kept.success && kept.data.utilization === each.usedPercent
+      && (kept.data.resets_at === null ? null : Date.parse(kept.data.resets_at)) === each.resetsAt;
+  });
+  const prior = before?.cachedUsageUtilization?.fetchedAtMs;
+  if (prior === fetchedAtMs && prior > startedAt) return undefined;
+  if (fetchedAtMs <= receivedAt) return matches ? fetchedAtMs : receivedAt;
+  if (!before || !matches || (prior !== undefined && prior >= fetchedAtMs)) return undefined;
+  const limits = rateLimits.safeParse(utilization);
+  if (!limits.success || usageWindows(limits.data).length !== windows.length) return undefined;
+  // Bound clock disagreement by this read and let a live limit during it win.
+  return fetchedAtMs - receivedAt <= receivedAt - startedAt ? startedAt : undefined;
 }
 
 export function createClaudeUsageProbe(deps: {
@@ -138,7 +168,9 @@ export function createClaudeUsageProbe(deps: {
       const sameGeneration = cached.generation === generation;
       // A tap reads again after any finished read; every other read, fresh included, waits out a failed one, which gives no retry hint.
       const stale = tap || (cached.observedAt !== undefined && (fresh || (sameGeneration && maxAgeMs !== undefined && now() - cached.observedAt >= maxAgeMs)));
-      if (!cached.settled || (!stale && now() < cached.retryAt)) return sameGeneration ? cached.pending : Promise.resolve(undefined);
+      if (!cached.settled || (!stale && now() < cached.retryAt)) {
+        return sameGeneration ? cached.pending : Promise.resolve(undefined);
+      }
     }
     const entry: ProbeRead = { generation, retryAt: Infinity, settled: false, pending: Promise.resolve(undefined) };
     entry.pending = queue.then(async () => {
@@ -146,10 +178,21 @@ export function createClaudeUsageProbe(deps: {
       try {
         if (binding && !binding.valid()) return undefined;
         const read = deps.read ?? readClaudeUsage;
+        const home = account?.home ?? (env.CLAUDE_CONFIG_DIR || homedir());
+        const before = readClaudeUsageSave(home);
+        if (before === null) {
+          if (reads.get(id) === entry) reads.delete(id);
+          return undefined;
+        }
+        const startedAt = now();
         const windows = await (binding ? read(cli, env, account, binding.valid) : read(cli, env, account));
         const receivedAt = now();
-        const observedAt = savedAt(env, account, windows) ?? receivedAt;
-        if (observedAt > receivedAt) return undefined;
+        const after = readClaudeUsageSave(home) ?? undefined;
+        const observedAt = savedAt(before, after, windows, startedAt, receivedAt);
+        if (observedAt === undefined) {
+          if (reads.get(id) === entry) reads.delete(id);
+          return undefined;
+        }
         entry.observedAt = receivedAt;
         // get_usage requires both keys. Only an explicit null can leave just one standard window.
         const singleWindow = windows.filter(w => w.id === "five_hour" || w.id === "seven_day").length === 1;

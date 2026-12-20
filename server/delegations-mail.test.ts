@@ -217,6 +217,25 @@ it("repairs a question reply without arming a restart wake", () => {
   expect(mailForTurn(bus.store, from.threadId)[0].text).toContain("Which branch?");
 });
 
+it("keeps a deleted chat's delegation reply in the receipt and channel only", async () => {
+  const { store, from, target, bus, wakeSender } = setup();
+  const sourceThreadId = from.threadId;
+  const queued = queueDelegation(bus, from, { toBotId: target.id, message: "work", depth: 0 }, 1);
+  const run = vi.fn();
+  drainDelegations(bus, bus, sourceThreadId, run);
+  await new Promise((resolve) => setImmediate(resolve));
+  const channel = store.dmGroup(from.id, target.id)!;
+  const other = store.createTask(from.id, "Other project")!;
+  store.deleteTask(from.id, sourceThreadId);
+  finishDelegatedTurn(bus, { taskId: queued.id, toBotId: target.id, sourceThreadId, sourceBotId: from.id, channelId: channel.id }, true, "Completed work");
+  expect(findDelegationReceipt(queued.id!)).toMatchObject({ state: "done", result: "Completed work" });
+  expect(store.messagesFor(channel.threadId).filter(row => row.text === "Completed work")).toHaveLength(1);
+  expect(store.messagesFor(other.threadId)).toHaveLength(0);
+  expect(wakeSender).not.toHaveBeenCalled();
+  expect(store.taskByThread(from.id, sourceThreadId)).toBeUndefined();
+  expect(store.messagesFor(sourceThreadId)).toHaveLength(0);
+});
+
 it("publishes running work to a surviving channel after its sender is deleted", async () => {
   const { store, from, target, bus, wakeSender } = setup();
   const queued = queueDelegation(bus, from, { toBotId: target.id, message: "work", depth: 0 }, 1);

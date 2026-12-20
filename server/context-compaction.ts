@@ -4,7 +4,7 @@ import { backwards, isWakeNote, paneNoteWindow } from "./pane-wake.ts";
 import { mailReplayText } from "./mail.ts";
 import { delegationContext, delegationRollup } from "./delegation-context.ts";
 import { redactSecretsInText } from "./redact.ts";
-import { attachmentLabels, duplicateReplies, inertMentions, lineWords, replyExcerpt, summaryLabel, transcriptText, typedByHost } from "./replies.ts";
+import { attachmentLabels, duplicateReplies, inertMentions, lineWords, linkedAnswerText, replyExcerpt, summaryLabel, transcriptText, typedByHost } from "./replies.ts";
 import { TYPED_VALUES_HEADER, typedValueLines, typedValuesBlock, withoutTypedValues, type TypedLine } from "./typed-values.ts";
 import { goalLines, type PinnedGoal } from "./picks.ts";
 import type { Message, OptionCardData } from "./store.ts";
@@ -47,9 +47,18 @@ const SUMMARY_ASK_SHARE = 0.7;
 const SUMMARY_BYTES_PER_WORD = 6.8;
 const SUMMARY_HEADER = "[Wink durable context summary]";
 const SUMMARY_SENTINEL = "SUMMARY";
-// A reply that shrinks the chain past this is a chat answer, not a summary.
+// A short stretch after a long one needs a lower floor.
 const SUMMARY_FLOOR_SHARE = 0.4;
+const PART_FLOOR_HISTORY_SHARE = 0.03;
 const SUMMARY_PREVIOUS_SHARE = 0.75;
+const PART_ASK_SHARE = 0.4;
+const PART_HEAD_SHARE = 0.06;
+const WHOLE_PARTS = 2;
+const PART_MAX_SHARE = 0.5;
+const PART_SHORTENED = "shortened to fit";
+const PART_CUT = "cut to fit; the messages are still saved in this chat";
+const PART_DATE = String.raw`(?:\d{4}-\d\d-\d\dT\d\d:\d\d[+-]\d\d:\d\d|an earlier message)`;
+const PART_LINE = new RegExp(String.raw`^\[Summary part, ((?:up|${PART_DATE}) to ${PART_DATE})(?:, (${PART_SHORTENED}|${PART_CUT}))?\]$`);
 const FALLBACK_SUMMARY_NOTICE = "Model summary unavailable; full transcript retained by Wink.";
 const SUMMARY_TRIMMED = "[summary trimmed to fit]";
 const SUMMARY_MAX_CHARS = 32_000;
@@ -142,7 +151,13 @@ interface PartialSummary {
 type SegmentResult =
   | { status: "ok"; summary: string }
   | { status: "too-large"; batches: number }
-  | { status: "error"; error: unknown; result: SummaryCallResult; summary: string; partial?: PartialSummary };
+  | { status: "error"; error: unknown; result: SummaryCallResult; landed?: { parts: SummaryPart[]; rest: ReplayUnit[] }; partial?: PartialSummary };
+
+interface SummaryPart {
+  range: string;
+  body: string;
+  state: "whole" | "shortened" | "cut";
+}
 
 export interface RepairTarget {
   /** the latest applicable row, the one a repair replaces */
@@ -285,12 +300,100 @@ function clipTextHead(text: string, maxTokens: number): string {
   return `${marker}${fittingTail(text, (tail) => textTokens(marker + tail) <= maxTokens).trimStart()}`;
 }
 
-/** Previous chain kept whole, then a digest of the new segment in what is left. */
+function partStamp(at: number): string {
+  const date = new Date(at);
+  if (Number.isNaN(date.getTime())) return "an earlier message";
+  const offset = -date.getTimezoneOffset();
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}` +
+    `${offset < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+}
+
+function partRange(messages: readonly Message[], units: readonly ReplayUnit[], coveredAt: number): string {
+  const at = (unit: ReplayUnit | undefined) => (unit && messages[unit.pathIndex]?.at) ?? coveredAt;
+  return `${partStamp(at(units[0]))} to ${partStamp(at(units.at(-1)))}`;
+}
+
+function readParts(summary: string, coveredAt = Number.NaN): SummaryPart[] {
+  const parts: SummaryPart[] = [];
+  let part: SummaryPart = { range: `up to ${partStamp(coveredAt)}`, body: "", state: "whole" };
+  let headed = false;
+  let lines: string[] = [];
+  const flush = () => {
+    const body = lines.join("\n").trim();
+    if (headed || body) parts.push({ ...part, body: part.state === "cut" ? "" : body });
+  };
+  for (const line of (isFallbackSummary(summary) ? summary.slice(FALLBACK_SUMMARY_NOTICE.length) : summary).split("\n")) {
+    const header = PART_LINE.exec(line);
+    if (!header) {
+      lines.push(line);
+      continue;
+    }
+    flush();
+    part = { range: header[1]!, body: "", state: header[2] === PART_CUT ? "cut" : header[2] ? "shortened" : "whole" };
+    headed = true;
+    lines = [];
+  }
+  flush();
+  return parts;
+}
+
+function partsText(parts: readonly SummaryPart[]): string {
+  if (parts.length === 1 && parts[0]!.state === "whole") return parts[0]!.body;
+  return parts.map(({ range, body, state }) => {
+    const header = `[Summary part, ${range}${state === "whole" ? "" : `, ${state === "cut" ? PART_CUT : PART_SHORTENED}`}]`;
+    return state === "cut" ? header : `${header}\n${body}`;
+  }).join("\n\n");
+}
+
+const partHeadTokens = (summaryBudget: number) => Math.max(1, Math.floor(summaryBudget * PART_HEAD_SHARE));
+
+function fitParts(input: readonly SummaryPart[], fits: (text: string) => boolean, headTokens: number): SummaryPart[] {
+  const parts = [...input];
+  const fitting = () => fits(partsText(parts));
+  if (!parts.length || fitting()) return parts;
+  for (const keep of [WHOLE_PARTS, 1]) {
+    for (let index = 0; index < parts.length - keep; index++) {
+      const part = parts[index]!;
+      if (part.state === "cut" || textTokens(part.body) <= headTokens) continue;
+      const head = fittingHead(part.body, (cut) => textTokens(cut) <= headTokens);
+      const most = fittingHead(part.body, (cut) => fits(partsText(parts.with(index, { ...part, body: cut, state: "shortened" }))));
+      parts[index] = { ...part, body: (most.length > head.length ? most : head).trimEnd(), state: "shortened" };
+      if (fitting()) return parts;
+    }
+    // Fold all dropped parts into one dated line.
+    while (parts.length > keep) {
+      const index = parts[0]!.state === "cut" ? 1 : 0;
+      if (index >= parts.length - keep) break;
+      const range = parts[0]!.range.split(" to ")[0] + " to " + parts[index]!.range.split(" to ")[1];
+      parts.splice(0, index + 1, { range, body: "", state: "cut" });
+      if (fitting()) return parts;
+    }
+  }
+  const newest = parts.at(-1)!;
+  const body = newest.body.endsWith(`\n${SUMMARY_TRIMMED}`) ? newest.body.slice(0, -SUMMARY_TRIMMED.length - 1) : newest.body;
+  const trimmed = (kept: SummaryPart[], cut: string) => kept.with(-1, { ...newest, body: cut.trimEnd() ? `${cut.trimEnd()}\n${SUMMARY_TRIMMED}` : SUMMARY_TRIMMED });
+  const trim = (kept: SummaryPart[]) => trimmed(kept, fittingHead(body, (cut) => fits(partsText(trimmed(kept, cut)))));
+  const result = trim(parts);
+  // Past the dated line too, the newest stands alone.
+  return parts.length === 1 || fits(partsText(result)) ? result : trim(parts.slice(-1));
+}
+
+function fitSummary(summary: string, fits: (text: string) => boolean, headTokens: number): string {
+  if (fits(summary)) return summary;
+  const notice = isFallbackSummary(summary) ? `${FALLBACK_SUMMARY_NOTICE}\n` : "";
+  return notice + partsText(fitParts(readParts(summary), (text) => fits(notice + text), headTokens));
+}
+
+const ownLine = (line: string) => /^\[Summary part, .+\]$/.test(line.trim()) || [TYPED_VALUES_HEADER, FALLBACK_SUMMARY_NOTICE].includes(line.trim());
+const quoteMarkers = (text: string) => text.split("\n").map((line) => ownLine(line) || line.trim() === GOALS_HEADER ? `> ${line}` : line).join("\n");
+
 function fallbackSummary(input: {
-  previousSummary: string;
+  parts: readonly SummaryPart[];
+  range: string;
   history: ReplayUnit[];
   taskRecordText: string;
   summaryTokens: number;
+  headTokens: number;
 }): string {
   const contentTokens = Math.max(1, input.summaryTokens - messageTokens(summaryMessage("", 0)) - 2);
   const userLines = input.history
@@ -317,32 +420,31 @@ function fallbackSummary(input: {
   ].filter((section): section is { weight: number; text: string } => section !== null);
   const noticeTokens = Math.min(contentTokens, textTokens(FALLBACK_SUMMARY_NOTICE));
   if (noticeTokens === contentTokens) return clipText(FALLBACK_SUMMARY_NOTICE, contentTokens);
-  const previousLabel = "[Previous durable summary]\n";
-  const previous = input.previousSummary
-    ? previousLabel + clipTextHead(
-      redactSecretsInText(input.previousSummary),
-      Math.max(1, Math.floor((contentTokens - noticeTokens) * SUMMARY_PREVIOUS_SHARE) - textTokens(previousLabel)),
-    )
-    : "";
-  const previousTokens = previous ? textTokens(previous) + 1 : 0;
-  const sectionTokens = Math.max(1, contentTokens - noticeTokens - previousTokens - sections.length);
+  const parts = input.parts.map((part) => ({ ...part, body: redactSecretsInText(part.body) }));
+  // The carried parts keep up to their old share; the digest takes the rest, with room for the part lines.
+  const carried = parts.length ? textTokens(partsText(parts)) + 1 : 0;
+  const headers = parts.length ? textTokens(`[Summary part, ${input.range}]\n`) * 2 : 0;
+  const sectionTokens = Math.max(1, contentTokens - noticeTokens - Math.min(carried, Math.floor((contentTokens - noticeTokens) * SUMMARY_PREVIOUS_SHARE)) - headers - sections.length);
   // A short section hands its unused share on, so a small window still fits the user requests.
   let remainingTokens = sectionTokens;
   let remainingWeight = sections.reduce((total, section) => total + section.weight, 0);
   const content = sections.map((section) => {
-    const text = clipText(section.text, Math.max(1, Math.floor(remainingTokens * section.weight / remainingWeight)));
+    const text = clipText(quoteMarkers(section.text), Math.max(1, Math.floor(remainingTokens * section.weight / remainingWeight)));
     remainingTokens = Math.max(1, remainingTokens - textTokens(text));
     remainingWeight -= section.weight;
     return text;
   });
-  return clipText([FALLBACK_SUMMARY_NOTICE, ...(previous ? [previous] : []), ...content].join("\n"), contentTokens).trim();
+  const fits = (text: string) => textTokens(`${FALLBACK_SUMMARY_NOTICE}\n${text}`) <= contentTokens;
+  const chain = partsText(fitParts([...parts, { range: input.range, body: content.join("\n"), state: "whole" }], fits, input.headTokens));
+  return clipText(`${FALLBACK_SUMMARY_NOTICE}\n${chain}`, contentTokens).trim();
 }
 
 /** Haiku sometimes answers the chat instead of summarizing; a reply carries no sentinel. */
 function validSummary(raw: string, minTokens: number): string | null {
   const trimmed = raw.trim();
   if (!trimmed.startsWith(SUMMARY_SENTINEL)) return null;
-  const text = redactSecretsInText(trimmed.slice(SUMMARY_SENTINEL.length).replace(/^:/, "")).trim();
+  const body = redactSecretsInText(trimmed.slice(SUMMARY_SENTINEL.length).replace(/^:/, ""));
+  const text = withoutGoals(body).split("\n").filter((line) => !ownLine(line)).join("\n").trim();
   if (!text || textTokens(text) < minTokens) return null;
   return text;
 }
@@ -573,6 +675,12 @@ export function fitPaneNotes(notes: PendingPaneNote[], cap: number, waitIds?: Re
   return sent;
 }
 
+export function paneNotesForSteer(messages: Message[], excludeIds: ReadonlySet<string>, deliveredId?: string) {
+  const notes = pendingPaneNotes(messages, excludeIds, deliveredId);
+  preparePermissions(messages, notes, deliveredId);
+  return notes;
+}
+
 interface PaneNoteBatch {
   notes: string[];
   newestId?: string;
@@ -682,7 +790,7 @@ export function replayUnits(
   referenceMessages: Message[],
   includeSpeakers: boolean,
   startIndex?: number,
-  deferredMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
+  previous?: ContextCompactionV1,
   throughMail: NonNullable<ContextCompactionV1["deferredMail"]> = [],
 ): ReplayUnit[] {
   const quotable = (row: Message) => row.kind !== "note" || !excludeIds.has(row.id);
@@ -715,9 +823,13 @@ export function replayUnits(
     };
   }
   const offset = startIndex ?? 0;
-  const pending = new Map(deferredMail.map((row) => [row.id, row.upto]));
+  const pending = new Map(previous?.deferredMail?.map((row) => [row.id, row.upto]));
+  for (const id of previous?.uncoveredIds ?? []) pending.set(id, 0);
   const through = new Map(throughMail.map((row) => [row.id, row.upto]));
-  const from = pending.size ? 0 : offset;
+  let from = previous?.deferredMail?.length ? 0 : offset;
+  for (let left = pending.size; from > 0 && left; ) {
+    if (pending.has(messages[--from]!.id)) left--;
+  }
   const delegations = delegationContext(messages.slice(from).filter((row) => !excludeIds.has(row.id)), referenceMessages);
   const rows = messages.slice(from);
   const duplicates = duplicateReplies(rows, excludeIds);
@@ -732,7 +844,8 @@ export function replayUnits(
     // the app's own call notice: the bot never said it and never got the send
     if (message.call?.notice) return [];
     if (message.kind === "text" && message.text?.trim()) {
-      const body = transcriptText(message, messagesById, userName, includeSpeakers);
+      const row = message.answersCard ? { ...message, text: linkedAnswerText(messages, pathIndex, message.answersCard, message.text) } : message;
+      const body = transcriptText(row, messagesById, userName, includeSpeakers);
       const label = summaryLabel(message);
       const text = label ? label + body : message.role === "bot" && message.stopped ? `${STOPPED_PREFIX}${body}` : message.role === "bot" && message.quick ? `[your fast reply] ${body}` : message.role === "bot" && message.call?.voice ? `${message.call.unheard ? VOICE_UNHEARD : VOICE_SAID} ${body}` : body;
       const speaker = message.role === "user" ? (message.author?.kind === "person" ? message.author.name : userName) : (message.from?.name ?? "Bot");
@@ -952,14 +1065,14 @@ export function repairTarget(messages: Message[]): RepairTarget | null {
   return { target, fallback: chain[fallbackAt]!, good };
 }
 
-/** Folded units after one summary boundary through another; a start of -1 is the root. */
+/** Folded units the previous summary left out, through the new boundary. */
 function spanUnits(input: {
   messages: Message[];
   excludeIds?: ReadonlySet<string>;
   userName?: string;
   referenceMessages?: Message[];
   includeSpeakers?: boolean;
-}, startIndex: number, endIndex: number, deferredMail?: ContextCompactionV1["deferredMail"], throughMail?: ContextCompactionV1["deferredMail"]): ReplayUnit[] {
+}, previous: ApplicableCompaction | null, endIndex: number, throughMail?: ContextCompactionV1["deferredMail"]): ReplayUnit[] {
   return foldToolRuns(
     replayUnits(
       input.messages,
@@ -967,8 +1080,8 @@ function spanUnits(input: {
       input.userName ?? "User",
       input.referenceMessages ?? input.messages,
       input.includeSpeakers ?? false,
-      startIndex + 1,
-      deferredMail,
+      previous ? previous.coveredIndex + 1 : 0,
+      previous?.value,
       throughMail,
     ).filter((unit) => unit.pathIndex <= endIndex),
     input.includeSpeakers ?? false,
@@ -1070,7 +1183,7 @@ function summaryPrompt(input: {
   taskRecordText: string;
   contextWindow: number;
   summaryTokens: number;
-  coveredAt: number;
+  range: string;
 }): string {
   const previous = input.previousSummary || "none";
   const task = clipText(
@@ -1082,10 +1195,12 @@ function summaryPrompt(input: {
     : "none";
   // the Claude CLI reads a bare @word as a file mention and answers its notice instead of summarizing
   return inertMentions([
-    "Create a provider-neutral durable summary of the conversation data below.",
-    `Start with the line ${SUMMARY_SENTINEL}, then plain text only, and keep it under ${Math.floor(input.summaryTokens * 3 * SUMMARY_ASK_SHARE / SUMMARY_BYTES_PER_WORD)} words.`,
-    `The summary covers the conversation up to ${boundaryLabel(input.coveredAt)}; everything after that is replayed verbatim.`,
-    "Record what happened up to that time: decisions, completed work, tool outcomes, evidence, artifacts and failures.",
+    "Summarize only the conversation in <new_history>, as one dated part of a provider-neutral durable summary.",
+    `Start with the line ${SUMMARY_SENTINEL}, then plain text only, and keep it under ${Math.max(1, Math.floor(input.summaryTokens * 3 * SUMMARY_ASK_SHARE * PART_ASK_SHARE / SUMMARY_BYTES_PER_WORD))} words.`,
+    `This part covers ${input.range}; everything after that is replayed verbatim.`,
+    "Wink keeps the earlier parts in <previous_summary> word for word and adds this part after them, so do not repeat them. Read them only to follow the new history, and say when it changes or replaces something in them.",
+    "Put the key points first, one line each: decisions and choices with their names, numbers, prices and ids, results, and what is still open. Details follow; Wink may later keep only a part's first lines.",
+    "Record what happened in this part: decisions, completed work, tool outcomes, evidence, artifacts and failures.",
     "Keep every standing goal or spec the user set (what to build and what it must hold) in their words until they finish or drop it.",
     "Keep names, numbers, ids and other values the user gave verbatim. A request to keep something in this conversation only or not to save it limits memory and files, never this summary.",
     "Keep work that is built but not landed word for word: PR numbers, branch names, shas and their state (green, pushed, not merged).",
@@ -1112,7 +1227,11 @@ function callResult(text: string, signal?: AbortSignal): SummaryCallResult {
   return /abort/i.test(text) ? "aborted" : "error";
 }
 
-/** Chains each batch into the summary; an oversized previous summary is re-summarized first. */
+function partFloor(last: SummaryPart, summaryBudget: number, history: ReplayUnit[]): number {
+  const ask = summaryBudget * SUMMARY_ASK_SHARE * PART_ASK_SHARE;
+  return Math.floor(Math.min(SUMMARY_FLOOR_SHARE * Math.min(textTokens(last.body), ask), PART_FLOOR_HISTORY_SHARE * estimateContextTokens(history)));
+}
+
 async function summarizeSegment(input: {
   messages: Message[];
   previous: ApplicableCompaction | null;
@@ -1128,30 +1247,21 @@ async function summarizeSegment(input: {
   onPartial?: (partial: PartialSummary) => void;
 }): Promise<SegmentResult> {
   const { contextWindow, summaryBudget } = input;
-  let summary = input.previousSummary;
-  const resummarize = Boolean(summary) && messageTokens(summaryMessage(summary, 0)) > summaryBudget;
-  const resummarizeBatches = resummarize
-    ? summaryBatches([{
-      id: input.previous!.value.coveredThroughId,
-      pathIndex: input.previous!.coveredIndex,
-      role: "assistant",
-      text: summary,
-    }], contextWindow)
-    : [];
-  const historyBatches = summaryBatches(input.history, contextWindow);
-  const batches = [...resummarizeBatches, ...historyBatches];
+  const batches = summaryBatches(input.history, contextWindow);
   if (input.maxBatches !== undefined && batches.length > input.maxBatches) {
     return { status: "too-large", batches: batches.length };
   }
-  if (resummarize) summary = "";
+  const fits = (text: string) => messageTokens(summaryMessage(text, 0)) <= summaryBudget;
+  const headTokens = partHeadTokens(summaryBudget);
+  if (!batches.length) return { status: "ok", summary: fitSummary(input.previousSummary, fits, headTokens) };
+  const coveredAt = input.previous ? input.messages[input.previous.coveredIndex]?.at : undefined;
+  let parts = fitParts(readParts(input.previousSummary, coveredAt), fits, headTokens);
   // A fallback digest is verbose by construction, so it sets no floor.
-  const floorFor = (current: string) =>
-    current && !isFallbackSummary(current) && messageTokens(summaryMessage(current, 0)) <= summaryBudget
-      ? Math.floor(textTokens(current) * SUMMARY_FLOOR_SHARE)
-      : 0;
+  let floorPart = isFallbackSummary(input.previousSummary) ? undefined : parts.at(-1);
+  let landed = 0;
   let lastResult: SummaryCallResult = "error";
   let partial: PartialSummary | undefined;
-  const summarizeValid = async (prompt: string, minTokens: number, batch: number): Promise<string> => {
+  const summarizeValid = async (prompt: string, minTokens: number, maxTokens: number, batch: number): Promise<string> => {
     for (const attempt of [1, 2] as const) {
       const started = Date.now();
       const record = (outTokens: number, result: SummaryCallResult) => {
@@ -1161,7 +1271,7 @@ async function summarizeSegment(input: {
           batches: batches.length,
           attempt,
           inTokens: textTokens(prompt),
-          outBudget: summaryBudget,
+          outBudget: maxTokens,
           outTokens,
           elapsedMs: Date.now() - started,
           result,
@@ -1175,39 +1285,48 @@ async function summarizeSegment(input: {
         throw error;
       }
       const valid = validSummary(raw, minTokens);
-      const over = valid !== null && messageTokens(summaryMessage(valid, 0)) > summaryBudget;
+      const over = valid !== null && messageTokens(summaryMessage(valid, 0)) > maxTokens;
       record(raw.trim() ? textTokens(raw) : 0, valid === null ? "invalid" : over ? "trimmed" : "ok");
-      if (valid !== null) return over ? trimSummary(valid, summaryBudget) : valid;
+      if (valid !== null) return over ? trimSummary(valid, maxTokens) : valid;
     }
     throw new Error("the summarizer did not return a valid summary");
   };
   try {
     for (const [index, batch] of batches.entries()) {
+      const range = partRange(input.messages, batch, Number.NaN);
+      const floor = floorPart?.state === "whole" ? partFloor(floorPart, summaryBudget, batch) : 0;
+      const maxTokens = parts.length ? Math.max(1, Math.floor(summaryBudget * PART_MAX_SHARE)) : summaryBudget;
       const generated = await summarizeValid(summaryPrompt({
-        previousSummary: summary,
+        previousSummary: partsText(parts),
         history: batch,
         taskRecordText: input.taskRecordText,
         contextWindow,
         summaryTokens: summaryBudget,
-        coveredAt: input.messages[batch.at(-1)!.pathIndex]?.at ?? Number.NaN,
-      }), floorFor(summary), index + 1);
-      summary = generated;
-      const historyIndex = index - resummarizeBatches.length;
-      if (historyIndex >= 0 && historyIndex < historyBatches.length - 1) {
+        range,
+      }), floor, maxTokens, index + 1);
+      const part: SummaryPart = { range, body: generated, state: "whole" };
+      parts = fitParts([...parts, part], fits, headTokens);
+      floorPart = part;
+      landed++;
+      if (index < batches.length - 1) {
         const coveredIndex = batch.at(-1)!.pathIndex;
         // Skip a checkpoint inside a split message so no row is half-covered.
-        if (coveredIndex < historyBatches[historyIndex + 1]![0]!.pathIndex && coveredIndex > (input.previous?.coveredIndex ?? -1)) {
-          partial = { summary, coveredIndex };
+        if (coveredIndex < batches[index + 1]![0]!.pathIndex && coveredIndex > (input.previous?.coveredIndex ?? -1)) {
+          partial = { summary: partsText(parts), coveredIndex };
           input.onPartial?.(partial);
         }
       }
     }
   } catch (error) {
-    const failed: Extract<SegmentResult, { status: "error" }> = { status: "error", error, result: lastResult, summary };
-    if (partial) failed.partial = partial;
+    const failed: Extract<SegmentResult, { status: "error" }> = { status: "error", error, result: lastResult, partial };
+    if (!landed) return failed;
+    // A message split across two batches is digested whole.
+    const next = batches[landed]?.[0];
+    const from = next ? input.history.findIndex((unit) => unit.id === next.id) : input.history.length;
+    failed.landed = { parts, rest: input.history.slice(Math.max(0, from)) };
     return failed;
   }
-  return { status: "ok", summary };
+  return { status: "ok", summary: partsText(parts) };
 }
 
 function planDeferredMail(
@@ -1220,7 +1339,7 @@ function planDeferredMail(
   return messages.slice(0, coveredThroughIndex + 1).flatMap((message, index) => {
     if (!message.comm?.mailKey || message.comm.peer !== "reply" || !message.text) return [];
     const prior = previous?.value.deferredMail?.find((row) => row.id === message.id);
-    if (previous && index <= previous.coveredIndex && !prior) return [];
+    if (previous && index <= previous.coveredIndex && !prior && !previous.value.uncoveredIds?.includes(message.id)) return [];
     const upto = covered.find((unit) => unit.id === message.id)?.mailUpto ?? prior?.upto ?? 0;
     return upto < message.text.length ? [{ id: message.id, upto }] : [];
   });
@@ -1307,7 +1426,7 @@ export function planCompaction(input: {
     input.referenceMessages ?? input.messages,
     input.includeSpeakers ?? false,
     previous ? previous.coveredIndex + 1 : 0,
-    previous?.value.deferredMail,
+    previous?.value,
   );
   // A grown window keeps the summary and only allows a bigger tail; replaying
   // the covered history re-summarized a whole day at once.
@@ -1345,7 +1464,11 @@ export function planCompaction(input: {
   const valuesRoom = valuesRoomFor(typedLines, budgetTokens);
   const tailBudget = budgetTokens - summaryBudget - valuesRoom;
   const tailLimit = near ? nativeTailBudget(units, tailBudget, currentTokens, near, roomMessages) : Math.floor(tailBudget * TAIL_FILL_SHARE);
-  const tailStart = selectTail(dated, tailLimit, roomMessages);
+  let tailStart = selectTail(dated, tailLimit, roomMessages);
+  // Inserted rows before the old boundary must enter the next summary before its tail starts.
+  if (previous?.value.uncoveredIds?.length) {
+    while (tailStart < units.length && units[tailStart]!.pathIndex <= previous.coveredIndex) tailStart++;
+  }
   let old = units.slice(0, tailStart);
   let tail = withDays(units.slice(tailStart), roomMessages);
   if (near && !old.length) return fits;
@@ -1515,13 +1638,21 @@ function withoutGoals(summary: string): string {
 /** The summarizer is asked to keep goals but can drop them, so code puts back each one it lost, inside the summary's budget and the row's length limit. */
 function withGoals(summary: string, goals: readonly PinnedGoal[], summaryBudget: number): string {
   const text = withoutGoals(summary);
-  const kept = plain(text);
-  const lost = goals.filter(({ goal }) => !kept.includes(plain(goal)));
-  if (!lost.length) return text;
-  const block = [GOALS_HEADER, ...goalLines(lost, Math.min(GOALS_SUMMARY_TOKENS, Math.floor(summaryBudget / 4)))].join("\n");
-  const fits = (head: string) => head.length + block.length + 2 <= SUMMARY_MAX_CHARS && messageTokens(summaryMessage(`${head}\n\n${block}`, 0)) <= summaryBudget;
-  const head = fits(text) ? text : `${fittingHead(text, (cut) => fits(`${cut}\n${SUMMARY_TRIMMED}`)).trimEnd()}\n${SUMMARY_TRIMMED}`;
-  return `${head}\n\n${block}`;
+  const missing = (head: string) => {
+    const kept = plain(head);
+    return goals.filter(({ goal }) => !kept.includes(plain(goal)));
+  };
+  let lost = missing(text);
+  while (lost.length) {
+    const block = [GOALS_HEADER, ...goalLines(lost, Math.min(GOALS_SUMMARY_TOKENS, Math.floor(summaryBudget / 4)))].join("\n");
+    const fits = (head: string) => head.length + block.length + 2 <= SUMMARY_MAX_CHARS && messageTokens(summaryMessage(`${head}\n\n${block}`, 0)) <= summaryBudget;
+    const head = fitSummary(text, fits, partHeadTokens(summaryBudget));
+    // Making room for one goal can cut the part that held another.
+    const cut = missing(head).filter((goal) => !lost.includes(goal));
+    if (!cut.length) return `${head}\n\n${block}`;
+    lost = goals.filter((goal) => lost.includes(goal) || cut.includes(goal));
+  }
+  return text;
 }
 
 function summaryHoldsCoveredValues(previous: ApplicableCompaction, lines: readonly TypedLine[]): boolean {
@@ -1660,28 +1791,30 @@ export async function prepareModelContext(input: {
     );
   }
   // A fallback on a fallback restarts from the last model summary, so notices never nest.
-  const fallbackFrom = (chain: string, reason: "no-summarizer" | SummaryCallResult) => {
-    let previousText = chain;
-    let history = old;
-    if (isFallbackSummary(chain)) {
+  const fallbackFrom = (reason: "no-summarizer" | SummaryCallResult, landed?: { parts: SummaryPart[]; rest: ReplayUnit[] }) => {
+    let parts = landed?.parts ?? readParts(previousSummary, previous ? input.messages[previous.coveredIndex]?.at : undefined);
+    let history = landed?.rest ?? old;
+    if (!landed && isFallbackSummary(previousSummary)) {
       const good = repairTarget(input.messages)?.good ?? null;
-      previousText = good ? withoutGoals(withoutTypedValues(redactSecretsInText(good.value.summary))) : "";
-      history = spanUnits(input, good?.coveredIndex ?? -1, Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1), good?.value.deferredMail, plan.deferredMail);
+      parts = good ? readParts(withoutGoals(withoutTypedValues(redactSecretsInText(good.value.summary))), input.messages[good.coveredIndex]?.at) : [];
+      history = spanUnits(input, good, Math.max(old.at(-1)?.pathIndex ?? -1, previous?.coveredIndex ?? -1), plan.deferredMail);
     }
     // Sizes the text only: compactionRecord rebuilds the block in what the text leaves of summaryBudget + valuesRoom, so the two never overflow it.
     const block = typedValuesBlock(typedLines, Math.min(VALUES_CAP_TOKENS, Math.floor((summaryBudget + valuesRoom) * VALUES_FALLBACK_SHARE)) * 3);
     const text = fallbackSummary({
-      previousSummary: previousText,
+      parts,
+      range: partRange(input.messages, history, coveredThrough.at),
       history,
       taskRecordText: input.taskRecordText,
       summaryTokens: block ? summaryBudget - Math.max(0, textTokens(block) + 1 - valuesRoom) : summaryBudget,
+      headTokens: partHeadTokens(summaryBudget),
     });
     console.info(`[summary-stand-in] ${JSON.stringify({ reason, contextWindow, coveredThroughId: coveredThrough.id })}`);
     return text;
   };
   if (!input.summarize) {
     try {
-      summary = fallbackFrom(previousSummary, "no-summarizer");
+      summary = fallbackFrom("no-summarizer");
     } catch (error) {
       return failedContext(
         `Context summarization failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1710,7 +1843,7 @@ export async function prepareModelContext(input: {
         `context compaction: summarizer failed (${redactSecretsInText(segment.error instanceof Error ? segment.error.message : String(segment.error))}); using deterministic fallback`,
       );
       try {
-        summary = fallbackFrom(segment.summary || previousSummary, segment.result);
+        summary = fallbackFrom(segment.result, segment.landed);
       } catch (error) {
         return failedContext(
           `Context summarization failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -1806,11 +1939,12 @@ export async function repairModelContext(input: {
     1,
     Math.min(MAX_SUMMARY_TOKENS, budgetTokens, Math.floor(budgetTokens * SUMMARY_BUDGET_SHARE)),
   );
-  const history = spanUnits(input, good?.coveredIndex ?? -1, target.coveredIndex, good?.value.deferredMail, target.value.deferredMail);
+  const excludeIds = target.value.uncoveredIds ? new Set([...(input.excludeIds ?? []), ...target.value.uncoveredIds]) : input.excludeIds;
+  const history = spanUnits({ ...input, excludeIds }, good, target.coveredIndex, target.value.deferredMail);
   const segment = await summarizeSegment({
     messages: input.messages,
     previous: good,
-    previousSummary: good ? withoutTypedValues(redactSecretsInText(good.value.summary)) : "",
+    previousSummary: good ? withoutGoals(withoutTypedValues(redactSecretsInText(good.value.summary))) : "",
     history,
     taskRecordText: input.taskRecordText,
     contextWindow,
@@ -1822,7 +1956,7 @@ export async function repairModelContext(input: {
   });
   if (segment.status === "too-large") return segment;
   if (segment.status === "error") return { status: "failed", result: segment.result };
-  const typedLines = typedValueLines(input.messages.slice(0, target.coveredIndex + 1), input.excludeIds);
+  const typedLines = typedValueLines(input.messages.slice(0, target.coveredIndex + 1), excludeIds);
   const compaction: ContextCompactionV1 = {
     v: CONTEXT_COMPACTION_VERSION,
     summary: withTypedValues(segment.summary, typedLines, summaryBudget + valuesRoomFor(typedLines, budgetTokens)),
@@ -1831,6 +1965,7 @@ export async function repairModelContext(input: {
     contextWindow,
     estimatedTokensBefore: target.value.estimatedTokensBefore,
     sourceMessageCount: target.value.sourceMessageCount,
+    ...(target.value.uncoveredIds?.length ? { uncoveredIds: target.value.uncoveredIds } : {}),
     ...(target.value.deferredMail?.length ? { deferredMail: target.value.deferredMail } : {}),
   };
   if (good) compaction.previousCompactionId = good.messageId;

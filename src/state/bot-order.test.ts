@@ -311,6 +311,21 @@ describe("group patches", () => {
       await store.unmount();
     }
   });
+  it("removes a bot by sending only the removal, so a bot another PC added stays", async () => {
+    const store = await mountGroupPatchStore();
+    try {
+      await store.dispatch({ type: "groupPatched", group: { id: "g1", memberIds: ["w", "y"] } });
+      await store.dispatch({ type: "removeGroupBot", groupId: "g1", botId: "y" });
+      expect(store.current().state.groups[0]!.memberIds).toEqual(["w"]);
+      const sent = vi.mocked(fetch).mock.calls.filter(([path, init]) => path === "/api/groups/g1" && init?.method === "PATCH").map(([, init]) => JSON.parse(String(init!.body)));
+      expect(sent).toEqual([{ removeMemberId: "y" }]);
+      store.answerPatch(0, new Response(JSON.stringify({ group: { id: "g1", memberIds: ["w", "x"] } }), { status: 200 }));
+      await vi.waitFor(() => expect(store.current().state.groups[0]!.memberIds).toEqual(["w", "x"]));
+    } finally {
+      await store.unmount();
+    }
+  });
+
 it("shows instructions Saved when a later setting answers last", async () => {
     const store = await mountGroupPatchStore();
     try {

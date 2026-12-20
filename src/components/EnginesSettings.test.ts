@@ -57,6 +57,17 @@ import { ROW_BUTTON } from "./SettingsPrimitives";
 
 applyLocale("en");
 
+it.each([{ state: "checking" }, { state: "unavailable" }, { state: "unavailable", cliMissing: false }] as const)(
+  "never renders an install command without a confirmed miss %j", (snapshot) => {
+    const props = { instance: instance({ snapshot, install: { command: { win32: "install-cli" } } }) };
+    for (const component of [EngineRow, EngineSetup]) {
+      const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(component, props)));
+      expect(html).not.toContain("Install");
+      expect(html).not.toContain("install-cli");
+    }
+  },
+);
+
 it.each(["settings", "onboarding"])("guards the %s install until the bridge settles, including after copy feedback resets", async (surface) => {
   const previous = window.ogb;
   let finish!: (status: "running") => void;
@@ -66,7 +77,7 @@ it.each(["settings", "onboarding"])("guards the %s install until the bridge sett
   const root = createRoot(host);
   vi.useFakeTimers();
   try {
-    const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" } } }) };
+    const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     const button = [...host.querySelectorAll("button")].find((node) => /Install/.test(node.textContent!))!;
     await act(async () => button.click());
@@ -96,7 +107,7 @@ it.each(["settings", "onboarding"])("keeps %s install retryable after a rejected
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" } } }) };
+    const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     const button = [...host.querySelectorAll("button")].find((node) => /Install/.test(node.textContent!))!;
     await act(async () => button.click());
@@ -123,7 +134,7 @@ it.each([
   const previous = window.ogb;
   Object.assign(window, { ogb: platform === "browser" ? undefined : { platform, ...(oneClick && { openEngineInstall: vi.fn() }), openInstallTerminal: vi.fn() } });
   try {
-    const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { needsNode: true, command: { win32: "npm install -g official", darwin: "npm install -g official", linux: "npm install -g official" } } }) };
+    const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { needsNode: true, command: { win32: "npm install -g official", darwin: "npm install -g official", linux: "npm install -g official" } } }) };
     const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props)));
     expect(html.includes("Requires Node.js and npm.")).toBe(needsNode);
     if (surface === "onboarding") {
@@ -142,7 +153,7 @@ it.each([["settings", false], ["onboarding", false], ["settings", true], ["onboa
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" }, docsUrl: "https://example.com/install" } }) };
+    const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" }, docsUrl: "https://example.com/install" } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install|Copy command/i.test(button.textContent!))!.click());
     const link = [...host.querySelectorAll("a")].find((node) => node.textContent === "Install");
@@ -164,7 +175,7 @@ it.each(["settings", "onboarding"])("starts %s install with only the instance id
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "untrusted renderer command" }, signInCommand: "official login" } }) };
+    const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "untrusted renderer command" }, signInCommand: "official login" } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
     expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
@@ -190,7 +201,7 @@ it.each([
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    const props = { intent, instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "npm install -g official" }, signInCommand } }) };
+    const props = { intent, instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "npm install -g official" }, signInCommand } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
     expect(host.textContent).toContain("Installing in Terminal.");
@@ -208,7 +219,7 @@ it("starts inject setup install without the sign-in step", async () => {
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    const props = { intent: "inject" as const, instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "npm install -g official" } } }) };
+    const props = { intent: "inject" as const, instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "npm install -g official" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
     expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude", true);
@@ -227,7 +238,7 @@ it("keeps onboarding install available when only the copy action fails", async (
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineSetup, {
-      instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" }, docsUrl: "https://example.com/install" } }),
+      instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" }, docsUrl: "https://example.com/install" } }),
     }))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.getAttribute("aria-label")?.toLowerCase() === "copy command")!.click());
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
@@ -250,7 +261,7 @@ it.each([["settings", false], ["onboarding", false], ["settings", true], ["onboa
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    const props = { instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" } } }) };
+    const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     await act(async () => [...host.querySelectorAll("button")].find((button) => /Install/.test(button.textContent!))!.click());
     expect(openEngineInstall).toHaveBeenCalledExactlyOnceWith("claude");
@@ -274,7 +285,7 @@ it.each(["en", "ko"] as const)("says a settings install failed when no docs link
   const root = createRoot(host);
   try {
     await act(async () => root.render(createElement(EngineRow, {
-      instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" } } }),
+      instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" } } }),
     })));
     const install = () => [...host.querySelectorAll("button")].find((button) => button.textContent === (locale === "en" ? "Install" : "설치"));
     await act(async () => install()!.click());
@@ -624,8 +635,20 @@ describe("EnginesSettings friends Connections list", () => {
     };
   }
 
+  it("shows a slow Muse in Connections without an install action", async () => {
+    const restore = stage("muse", { snapshot: { state: "unavailable", cliMissing: false } });
+    const { root, row } = await renderList();
+    try {
+      expect(row("muse")?.textContent).toContain("Unavailable");
+      expect(row("muse").querySelector("button")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+      restore();
+    }
+  });
+
   it("brings its first missing engine into view once More Engines has opened, never while closing", async () => {
-    const restore = stage("muse", { snapshot: { state: "unavailable" } });
+    const restore = stage("muse", { snapshot: { state: "unavailable", cliMissing: true } });
     const { host, root, row } = await renderList();
     const scrolled = spyReveal();
     try {
@@ -649,7 +672,7 @@ describe("EnginesSettings friends Connections list", () => {
   });
 
   it("reads Fewer Engines while the fold is open and More Engines once it closes", async () => {
-    const restore = stage("muse", { snapshot: { state: "unavailable" } });
+    const restore = stage("muse", { snapshot: { state: "unavailable", cliMissing: true } });
     const { host, root } = await renderList();
     try {
       const toggle = () => [...host.querySelectorAll("button[aria-expanded]")].find((node) => /Engines$/.test(node.textContent!))!;
@@ -692,7 +715,7 @@ describe("EnginesSettings friends Connections list", () => {
   });
 
   it("keeps checking after an install window opens, so the row turns installed without a trip back to Wink", async () => {
-    const restore = stage("codex", { snapshot: { state: "unavailable" }, install: { command: { win32: "install-codex" }, signInCommand: "codex login", login: { args: ["login"] } } });
+    const restore = stage("codex", { snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-codex" }, signInCommand: "codex login", login: { args: ["login"] } } });
     const previous = window.ogb;
     Object.assign(window, { ogb: { platform: "win32", openEngineInstall: vi.fn(async () => "running" as const) } });
     refreshInstances.mockClear();
@@ -717,8 +740,33 @@ describe("EnginesSettings friends Connections list", () => {
     }
   });
 
+  it("rechecks at once when the installer reports done, without waiting for the five-second probe", async () => {
+    const restore = stage("codex", { snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-codex" }, signInCommand: "codex login", login: { args: ["login"] } } });
+    const previous = window.ogb;
+    let installerDone: (() => void) | undefined;
+    Object.assign(window, { ogb: { platform: "win32", openEngineInstall: vi.fn(async () => "running" as const),
+      onEngineInstallDone: (cb: () => void) => { installerDone = cb; return () => { installerDone = undefined; }; } } });
+    const { host, root, row } = await renderList();
+    vi.useFakeTimers();
+    try {
+      await act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent === "More Engines")!.click());
+      await act(async () => vi.advanceTimersByTime(10000));
+      await act(async () => [...row("codex").querySelectorAll("button")].find((node) => node.textContent === "Install")!.click());
+      expect(installerDone).toBeDefined();
+      refreshInstances.mockClear();
+      await act(async () => installerDone!());
+      expect(refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
+    } finally {
+      vi.useRealTimers();
+      await act(async () => root.unmount());
+      window.ogb = previous;
+      restore();
+    }
+  });
+
   it.each(["en", "ko"] as const)("shows a connected single-account engine's sign-in email under its name (%s)", async (locale) => {
-    applyLocale(locale);
+    const previous = window.ogb;
+    Object.assign(window, { ogb: { getLocalePreference: () => locale } });
     const restores = [
       stage("grok", { snapshot: { state: "available", authenticated: true, account: "grok.user@example.com" }, install: { logout: ["logout"] } }),
       stage("muse", { snapshot: { state: "available", authenticated: true, account: "muse.user@example.com" } }),
@@ -732,13 +780,14 @@ describe("EnginesSettings friends Connections list", () => {
         expect(line.classList.contains("usage-email")).toBe(true);
         expect(row(id).textContent).toContain(email);
       }
-      expect(row("antigravity").querySelector("[data-account-email]")).toBeNull();
+      expect(row("antigravity").querySelector("[data-connection-account] [data-account-email]")?.textContent).toBe(locale === "ko" ? "연결됨" : "Connected");
       expect(row("antigravity").textContent).not.toMatch(/@/);
       const attributes = [...host.querySelectorAll("*")].flatMap((node) => [...node.attributes].filter((attribute) => attribute.name !== "class").map((attribute) => attribute.value));
       expect(attributes.filter((value) => value.includes("@"))).toEqual([]);
     } finally {
       await act(async () => root.unmount());
       restores.forEach((restore) => restore());
+      window.ogb = previous;
       applyLocale("en");
     }
   });
@@ -780,7 +829,7 @@ describe("EnginesSettings friends Connections list", () => {
     const openInstallTerminal = vi.fn(async () => true);
     Object.assign(window, { ogb: { platform: "win32", openInstallTerminal } });
     const restore = stage("grok", {
-      snapshot: { state: "unavailable" },
+      snapshot: { state: "unavailable", cliMissing: true },
       cli,
       install: { command: { win32: "install-grok", linux: "install-grok", darwin: "install-grok" }, signInCommand: "grok login", docsUrl: "https://x.ai/cli" },
     });
@@ -804,7 +853,7 @@ describe("EnginesSettings friends Connections list", () => {
   it("draws More Engines, Install and an engine's Sign Out as the Settings row button", async () => {
     const previous = window.ogb;
     Object.assign(window, { ogb: { platform: "win32", openInstallTerminal: vi.fn(async () => true) } });
-    const restore = stage("grok", { snapshot: { state: "unavailable" }, install: { command: { win32: "install-grok", linux: "install-grok", darwin: "install-grok" } } });
+    const restore = stage("grok", { snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-grok", linux: "install-grok", darwin: "install-grok" } } });
     const restoreMuse = stage("muse", { install: { logout: ["logout"] } });
     const { host, root, row } = await renderList();
     try {
@@ -822,7 +871,7 @@ describe("EnginesSettings friends Connections list", () => {
   });
 
   it("omits the install link when an engine has no guide", async () => {
-    const restore = stage("grok", { snapshot: { state: "unavailable" } });
+    const restore = stage("grok", { snapshot: { state: "unavailable", cliMissing: true } });
     const { host, root, row } = await renderList();
     try {
       await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "More Engines")!.click());
@@ -839,7 +888,7 @@ describe("EnginesSettings friends Connections list", () => {
     Object.assign(window, { ogb: { platform: "win32" } });
     try {
       const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(EngineRow, {
-        instance: instance({ snapshot: { state: "unavailable" }, install: { command: { linux: "install-cli" }, docsUrl: "https://example.com/install" } }),
+        instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { linux: "install-cli" }, docsUrl: "https://example.com/install" } }),
       })));
       expect(html).toContain('href="https://example.com/install"');
       expect(html).not.toContain("<button");
@@ -861,7 +910,7 @@ describe("EnginesSettings friends Connections list", () => {
     const root = createRoot(host);
     try {
       await act(async () => root.render(createElement(I18nProvider, null, createElement(EngineRow, {
-        instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: "install-cli" } } }),
+        instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-cli" } } }),
       }))));
       await act(async () => host.querySelector("button")!.click());
       expect(copy).toHaveBeenCalledTimes(mode === "copied" ? 0 : 1);
@@ -880,7 +929,7 @@ describe("EnginesSettings friends Connections list", () => {
     Object.assign(window, { ogb: { platform: "win32" } });
     try {
       const html = renderToStaticMarkup(createElement(I18nProvider, null, createElement(EngineRow, {
-        instance: instance({ snapshot: { state: "unavailable" }, install: { command: { win32: command }, needsNode: true } }),
+        instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: command }, needsNode: true } }),
       })));
       expect(html.includes("Requires Node.js and npm.")).toBe(command.startsWith("npm"));
     } finally {
@@ -893,7 +942,7 @@ describe("EnginesSettings friends Connections list", () => {
     const openInstallTerminal = vi.fn(async () => true);
     Object.assign(window, { ogb: { platform: "win32", openInstallTerminal } });
     const restore = stage("codex", {
-      snapshot: { state: "unavailable" },
+      snapshot: { state: "unavailable", cliMissing: true },
       install: { command: { win32: "npm install -g @openai/codex" }, login: { args: ["login"] }, signInCommand: "codex login" },
     });
     vi.useFakeTimers({ toFake: ["Date"] });
@@ -965,7 +1014,7 @@ describe("EnginesSettings friends Connections list", () => {
     for (const name of ["Claude", "Codex", "Grok", "Gemini (Antigravity)", "Meta Muse"]) {
       expect(html).toContain(name);
     }
-    expect(html.match(/>Add Account</g)).toHaveLength(3);
+    expect(html.match(/>Add Account</g)).toHaveLength(4);
     expect(html.match(/>Connected</g)).toHaveLength(5);
     expect(html).not.toContain("Details");
     expect(html).not.toContain("Advanced");
@@ -1059,7 +1108,7 @@ it.each(["settings", "onboarding"])("copies the host's install command from a ph
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
-    const props = { instance: instance({ snapshot: { state: "unavailable" }, installHost: "win32", install: { command: { win32: "irm https://x/install.ps1 | iex", linux: "curl -fsSL https://x/install.sh | bash" } } }) };
+    const props = { instance: instance({ snapshot: { state: "unavailable", cliMissing: true }, installHost: "win32", install: { command: { win32: "irm https://x/install.ps1 | iex", linux: "curl -fsSL https://x/install.sh | bash" } } }) };
     await act(async () => root.render(createElement(I18nProvider, null, createElement(surface === "settings" ? EngineRow : EngineSetup, props))));
     const button = [...host.querySelectorAll("button")].find((node) => /Install|Copy/.test(node.textContent!))!;
     if (surface === "settings") expect(button.textContent).toBe("Copy Windows install command");

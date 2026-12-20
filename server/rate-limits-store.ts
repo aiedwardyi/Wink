@@ -7,8 +7,14 @@ import { z } from "zod";
 import { writeFileAtomic } from "./atomic.ts";
 import type { RateLimitWindow } from "./contracts.ts";
 
-export type RateLimitsReport = { windows: RateLimitWindow[]; observedAt: string; singleWindow?: boolean; noteLimit?: { resetsAt: number | null } };
+export type RateLimitsReport = { windows: RateLimitWindow[]; poolWindows?: RateLimitWindow[]; observedAt: string; singleWindow?: boolean; noteLimit?: { resetsAt: number | null } };
 export type RateLimitsMap = Map<string, RateLimitsReport>;
+
+// A refresh can be timestamped at completion, after a live hit replaced the report it started with.
+export function supersededByHit(initial: RateLimitsReport | undefined, current: RateLimitsReport, report?: RateLimitsReport) {
+  return (initial !== current || (report !== undefined && Date.parse(report.observedAt) === Date.parse(current.observedAt)))
+    && current.windows.some(window => window.usedPercent >= 100);
+}
 
 // Claude live events can omit a window. Only a full reading can establish a one-window plan.
 export function liveRateLimits(event: Pick<RateLimitsReport, "windows" | "singleWindow"> & { provider: string },
@@ -31,6 +37,7 @@ const windowSchema = z.object({
 });
 const reportSchema = z.object({
   windows: z.array(windowSchema),
+  poolWindows: z.array(windowSchema).optional(),
   singleWindow: z.boolean().optional(),
   observedAt: z.string().refine((value) => !Number.isNaN(Date.parse(value))),
   noteLimit: z.object({ resetsAt: z.number().finite().nullable() }).optional(),

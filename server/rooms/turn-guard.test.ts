@@ -91,6 +91,7 @@ describe("every room runner caller on a hosted thread", () => {
       "drainQueuedSends > enqueueDrainedRoomTurn",
       "enqueueDrainedRoomTurn > runGroupMemberTurn",
       "fix > enqueueDrainedRoomTurn",
+      "routeGroupPost > enqueueDrainedRoomTurn",
       "runClaimedGroupMemberTurn > runGroupMemberTurn",
       "runGroupMemberTurn > runClaimedGroupMemberTurn",
       "start > runGroupMemberTurn",

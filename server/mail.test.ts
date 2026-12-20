@@ -1,7 +1,9 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import { _resetCommsRoots, commit, reserve, ROOT_TURNS, rootForStart } from "./comms-root.ts";
 import { recordDelegationReceipt } from "./delegation-ledger.ts";
-import { handMail, hasUnreadReplyWake, mailForTurn, mailReplayText, markMailRead, markPaneMailRead, registerReplyWake, settleMail, toolMailResult, unreadMail, claimReplyWake } from "./mail.ts";
+import { handFoldedMail, handMail, hasUnreadReplyWake, mailForTurn, mailReplayText, markMailRead, markPaneMailRead, registerReplyWake, settleMail, toolMailResult, unreadMail, claimReplyWake } from "./mail.ts";
+import { recoverHandedMail } from "./mail-index.ts";
+import { bootRowsNow } from "./testing/boot-rows.ts";
 import { PaneWakeScheduler } from "./pane-wake.ts";
 import { Store } from "./store.ts";
 
@@ -16,6 +18,18 @@ afterEach(() => vi.useRealTimers());
 function reply(text: string, taskId = "task", threadId = bot.threadId) {
   return store.appendMessage(threadId, { role: "bot", kind: "activity", text, comm: { groupId: "dm", withBotId: "peer", withName: "Peer", withColor: "blue", peer: "reply", taskId, mailKey: `${taskId}:reply:${threadId}`, state: "done" } });
 }
+
+it("releases only the abandoned fold the boot worker found", () => {
+  const { threadId } = bot;
+  const first = reply("first", "first");
+  const second = reply("second", "second");
+  handFoldedMail(store, threadId, mailForTurn(store, threadId), [], "abandoned");
+  const found = bootRowsNow().handed;
+  const comm = store.row(threadId, second.id)!.comm!;
+  store.patchRow(threadId, second.id, { comm: { ...comm, read: { ...comm.read!, turnId: "peer" } } });
+  recoverHandedMail(store, found, Date.now() + 1);
+  expect(mailForTurn(store, threadId).map(part => part.id)).toEqual([first.id]);
+});
 
 it("keeps the furthest room mail acknowledgment when a shorter prompt starts last", () => {
   const row = reply("x".repeat(10500));

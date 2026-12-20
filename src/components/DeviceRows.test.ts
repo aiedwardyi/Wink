@@ -36,6 +36,14 @@ async function renderView(devices = DEVICES, loads: Record<string, PcLoad> = {},
 const all = (host: Element) => [...host.querySelectorAll("[data-account-row]")];
 // Every row after this PC's own.
 const rows = (host: Element) => all(host).slice(1);
+const signedIn = "This PC is still signed in. Sign out of Wink on it first, then remove it.";
+const tryAgain = "Couldn't remove it. Try again in a moment.";
+
+async function removeLaptop(host: Element) {
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Remove Laptop"]')!.click());
+  const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]')!;
+  await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Remove")!.click());
+}
 
 describe("Your computers", () => {
   it("puts this PC first, then the computers you can open, with offline ones last", async () => {
@@ -300,7 +308,48 @@ describe("Your computers", () => {
     await act(async () => root.unmount());
   });
 
-  it("says why a refused remove failed, and stays quiet when another tab removed it", async () => {
+  it.each([
+    ["pc-gone", "link:laptop", 409, signedIn],
+    ["pc-online", "c", 409, signedIn],
+    ["no-own-host", "c", 409, "Could not remove Laptop. Turn on 'Let my devices use this PC' or Tailscale first."],
+    ["no-own-record", "c", 409, tryAgain],
+    ["network", "c", 0, tryAgain],
+    ["server", "link:laptop", 503, tryAgain],
+  ] as const)("explains a %s failure under the PC that stayed", async (code, deviceId, status, message) => {
+    const laptop = { ...DEVICES[2]!, deviceId, directory: deviceId.startsWith("link:") };
+    const { host, root } = await renderView([DEVICES[0]!, laptop, { ...laptop, deviceId: "e", name: "Office" }]);
+    try {
+      const request = vi.mocked(window.fetch);
+      if (status) request.mockResolvedValueOnce(Response.json({ error: "refused", code }, { status }));
+      else request.mockRejectedValueOnce(new TypeError("offline"));
+      await removeLaptop(host);
+      expect(request).toHaveBeenCalledWith(`/api/devices/${encodeURIComponent(deviceId)}`, expect.objectContaining({ method: "DELETE" }));
+      expect(rows(host)[0]?.querySelector("[data-device-name]")?.textContent).toBe("Laptop");
+      expect(rows(host)[0]?.querySelector('[role="alert"]')?.textContent).toBe(message);
+      expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("explains a successful removal where the PC was", async () => {
+    const office = { ...DEVICES[2]!, deviceId: "e", name: "Office" };
+    const { host, root } = await renderView([...DEVICES, office]);
+    try {
+      vi.mocked(window.fetch).mockImplementation(async (_url, init) => Response.json(init?.method === "DELETE"
+        ? { ok: true } : { devices: [...DEVICES.filter((device) => device.deviceId !== "c"), office] }));
+      await removeLaptop(host);
+      expect(host.textContent).not.toContain("Laptop");
+      const note = host.querySelector('[role="status"]');
+      expect(note?.textContent).toBe("Removed. If that PC is still signed in, it comes back until you sign out of Wink on it.");
+      expect(note?.previousElementSibling?.textContent).toContain("Den");
+      expect(note?.nextElementSibling?.textContent).toContain("Office");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("replaces the previous refusal and clears pc-gone when another tab removes the PC", async () => {
     let gone = false;
     let code = "pc-online";
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
@@ -310,27 +359,24 @@ describe("Your computers", () => {
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices))));
-    const removeLaptop = async () => {
-      await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "Remove")!.click());
-      const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]')!;
-      await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Remove")!.click());
-    };
-    await removeLaptop();
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Laptop is online again, so it stays.");
+    await removeLaptop(host);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(signedIn);
     code = "no-own-record";
-    await removeLaptop();
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Could not remove Laptop. Turn on 'Let my devices use this PC' or Tailscale first.");
-    gone = true;
+    await removeLaptop(host);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(tryAgain);
     code = "pc-gone";
-    await removeLaptop();
+    await removeLaptop(host);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(signedIn);
+    gone = true;
+    await removeLaptop(host);
     expect(host.querySelector('[role="alert"]')).toBeNull();
     expect(rows(host).map((row) => row.querySelector("[data-device-name]")?.textContent)).toEqual(["Home", "Den"]);
     await act(async () => root.unmount());
   });
 
   it.each([
-    ["pc-online", "Laptop is online again, so it stays."],
-    ["no-own-record", "Could not remove Laptop. Turn on 'Let my devices use this PC' or Tailscale first."],
+    ["pc-online", signedIn],
+    ["no-own-record", tryAgain],
   ])("shows a %s refusal even if the refresh no longer lists that PC", async (code, message) => {
     let refused = false;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {
@@ -370,6 +416,10 @@ describe("Your computers", () => {
     await act(async () => [...host.querySelectorAll("button")].find((button) => button.textContent === "삭제")!.click());
     expect(document.body.textContent).toContain("Laptop 기기를 삭제할까요?");
     expect(document.body.textContent).toContain("그 PC에서 Wink를 다시 열면 다시 나타나요.");
+    vi.mocked(window.fetch).mockResolvedValueOnce(Response.json({ code: "no-own-host" }, { status: 409 }));
+    const dialog = document.querySelector('[role="dialog"], [role="alertdialog"]')!;
+    await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "삭제")!.click());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Laptop 기기를 삭제하지 못했어요. '내 기기에서 이 PC 사용하기'나 Tailscale을 먼저 켜 주세요.");
     await act(async () => root.unmount());
   });
 

@@ -234,6 +234,22 @@ describe("Google sync journeys", { timeout: 60_000 }, () => {
     expect((await work.sync.read()).join).toEqual({ first: false, pcs: 2 });
   });
 
+  it("counts a PC once when its only changes are manual model picks", async () => {
+    const home = makePC("home", { bots: [bot("Counsel")] });
+    await startOn(home);
+    for (const sequence of [1, 2]) {
+      writeSyncOperation(home.folder!, createSyncOperation({
+        operationId: `${randomUUID()}.pick-${randomUUID().replaceAll("-", "")}`, deviceId: "desk-pc", sequence, recordedAt: Date.now(),
+        entity: "bot", entityId: home.bots[0].syncId, changes: { model: "one" },
+      }));
+    }
+    await settle(home);
+    const laptop = makePC("laptop");
+    keepStart(laptop);
+    laptop.account.setSession(A);
+    expect((await laptop.sync.read()).join).toEqual({ first: false, pcs: 2 });
+  });
+
   it("counts a PC whose only published change is an empty section creation", async () => {
     const home = makePC("home", { bots: [bot("Counsel")] });
     await startOn(home);

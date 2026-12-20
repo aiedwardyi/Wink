@@ -2,6 +2,7 @@
 // One file per post; an id comes from the event that wrote it, so a repeat is the same post.
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { constants } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { z } from "zod";
@@ -104,7 +105,19 @@ function boardWords(text: string): string[] {
   return [...new Set(words)];
 }
 
-const postWords = (post: BoardPost) => new Set(boardWords(`${post.title} ${post.body} ${post.fix}`));
+function statusCodes(text: string): string[] {
+  const codes: string[] = [];
+  const status = /\b(?:(?:http(?:\/\d(?:\.\d)?\s)?|status(?: code)?)[\s:=/]*([1-5]\d{2})|(?:winerror|windows error|os error|createprocess error)[\s:=]*(\d+))\b/gi;
+  for (const match of text.matchAll(status)) {
+    codes.push(match[1] ? "http:" + match[1] : "os:" + match[2]);
+  }
+  return codes;
+}
+
+const postWords = (post: BoardPost) => {
+  const text = [post.title, post.body, post.fix].join("\n");
+  return new Set([...boardWords(text), ...statusCodes(text)]);
+};
 
 const GENERIC_PROJECT_IDS = new Set(["user", "users", "appdata", "desktop", "documents", "downloads", "home", "recent", "tmp", "temp"]);
 const UUID_PROJECT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -201,7 +214,7 @@ export interface BoardSearch {
   withoutRoom?: boolean;
   /** Only posts written on this room thread's turns. */
   roomThread?: string;
-  /** Concrete error text: also matches long logs by strong IDF overlap or exact error_sig with >= 2 shared words. */
+  /** Concrete error text can match by diagnostic code or distinctive words in a long log. */
   errorQuery?: boolean;
 }
 
@@ -448,6 +461,10 @@ export function createBoard(options: BoardOptions) {
       }
       if (changed) options.changed?.();
     },
+    prepareRecall(): void {
+      posts();
+      imported();
+    },
     /** Local posts (including existing ones and local-only auto posts) are trusted; imported posts require an explicit trusted origin. */
     isTrustedForRecall(post: BoardPost, isTrustedOrigin?: (pcId: string) => boolean): boolean {
       if (isAutoPost(post)) return true;
@@ -570,16 +587,22 @@ const ERROR_FLEX_HITS = 4;
 const ERROR_FLEX_MATCH = 0.35;
 const SEARCH_QUERY_MAX_CHARS = 4_000;
 const SEARCH_QUERY_MAX_WORDS = 64;
-/** Unambiguous error categories/codes that may arrive as 1-2 word retry or minimal tool failures. */
-const SPECIFIC_ERROR_WORD =
+const SYSTEM_ERRORS = new Set(Object.keys(constants.errno).map((name) => name.toLowerCase()));
+const PRIORITY_WORD =
   /^(?:err_[a-z0-9_]+|sqlite_[a-z0-9_]+|(?:ts|cs)\d{4,5}|server_error|edge_error|connection_reset|rate_limited|service_unavailable|overloaded|invalid_request|unknown_model|tool_error|command_failed|exit_code_[1-9]\d*|rpc_error|spawn_error|terminal_exit)$/;
+const GENERIC_FAILURE = /^command failed:|\b(?:command[ _]failed|terminal_exit|exit(?:ed)?[ _](?:with )?(?:(?:code|status)[ _])?-?\d+)[.!\s]*$/i;
+const BROAD_ERROR = /^(?:err_module_not_found|modulenotfounderror|typeerror|keyerror|syntaxerror|valueerror|assertionerror|referenceerror|parsererror|runtimeerror|oserror)$/;
+const ERROR_NOISE = new Set("error err failed command code file path name find cannot found between test module package named winerror tool_error bash npm pnpm run install build python node".split(" "));
+const isCode = (word: string) => SYSTEM_ERRORS.has(word) || (PRIORITY_WORD.test(word) && word !== "tool_error" && !GENERIC_FAILURE.test(word));
 
-function queryWords(query: string): string[] {
-  const bounded =
-    query.length > SEARCH_QUERY_MAX_CHARS
-      ? `${query.slice(0, SEARCH_QUERY_MAX_CHARS / 2)} ${query.slice(-(SEARCH_QUERY_MAX_CHARS / 2))}`
-      : query;
-  const words = boardWords(bounded);
+function boundedQuery(query: string): string {
+  if (query.length <= SEARCH_QUERY_MAX_CHARS) return query;
+  const half = SEARCH_QUERY_MAX_CHARS / 2;
+  return query.slice(0, half) + " " + query.slice(-half);
+}
+
+function queryWords(query: string, errorQuery = false): string[] {
+  const words = boardWords(query);
   if (words.length <= SEARCH_QUERY_MAX_WORDS) return words;
   const picked: string[] = [];
   const seen = new Set<string>();
@@ -589,7 +612,7 @@ function queryWords(query: string): string[] {
     picked.push(word);
   };
   for (const word of words) {
-    if (SPECIFIC_ERROR_WORD.test(word) || NUMBER.test(word) || word.endsWith("error")) take(word);
+    if (PRIORITY_WORD.test(word) || NUMBER.test(word) || word.endsWith("error") || (errorQuery && SYSTEM_ERRORS.has(word))) take(word);
   }
   const rest = words.filter((word) => !seen.has(word));
   const half = Math.ceil((SEARCH_QUERY_MAX_WORDS - picked.length) / 2);
@@ -606,7 +629,15 @@ export function searchBoard(
 ): BoardPost[] {
   const minShare = input.minShare ?? 0;
   const minHits = input.minHits ?? 1;
-  const asked = queryWords(input.query);
+  const query = boundedQuery(input.query);
+  const asked = queryWords(query, input.errorQuery);
+  const code = input.errorQuery && (statusCodes(query)[0] ?? asked.find(isCode));
+  const diagnostic = input.errorQuery && (code || asked.find((word) => word !== "tool_error" && /^(?:[a-z_]+(?:error|exception)|stopiteration)$/.test(word)));
+  if (input.errorQuery && !diagnostic) {
+    const failure = query.replace(/(?:^|:\s*)tool_error(?::[\w-]+)?\s*$/i, "").trim();
+    if (!failure || GENERIC_FAILURE.test(failure)) return [];
+  }
+  const missing = input.errorQuery && /\b(?:no module named|cannot find package)\s+['"]?(\w{3,})\b/i.exec(query)?.[1]?.toLowerCase();
   // a time or a date in a held question would sink the share of a true match
   const counted = minShare ? asked.filter((word) => !NUMBER.test(word)) : asked;
   const wantedProject = normalizeProjectId(input.projectId);
@@ -618,36 +649,47 @@ export function searchBoard(
     seen.push({ post, held: wordsOf(post) });
   }
   // a word few posts have says more than one they all have, and a word none has says nothing
+  const frequency: number[] = [];
   const weights: number[] = [];
   let total = 0;
   for (let at = 0; at < asked.length; at++) {
     const word = asked[at]!;
     let holding = 0;
     for (let i = 0; i < seen.length; i++) if (seen[i]!.held.has(word)) holding++;
+    const clue = input.errorQuery && holding <= Math.max(1, seen.length / 8) && !NUMBER.test(word) && !ERROR_NOISE.has(word);
+    frequency.push(clue ? holding : 0);
     const weight = holding ? Math.log(1 + seen.length / (1 + holding)) : 0;
     weights.push(weight);
     total += weight;
   }
   if (!total) total = 1;
+  const specific = diagnostic && !BROAD_ERROR.test(diagnostic) && seen.filter(({ held }) => held.has(diagnostic)).length === 1;
   const scored: Array<{ post: BoardPost; score: number; net: number }> = [];
   for (let i = 0; i < seen.length; i++) {
     const { post, held } = seen[i]!;
+    if ((code && !held.has(code)) || (missing && !held.has(missing))) continue;
     const sig = Boolean(input.errorSig && post.error_sig === input.errorSig);
     let hits = 0;
     for (let j = 0; j < counted.length; j++) if (held.has(counted[j]!)) hits++;
     const share = counted.length ? hits / counted.length : 0;
     let matchWeight = 0;
-    for (let at = 0; at < asked.length; at++) if (held.has(asked[at]!)) matchWeight += weights[at]!;
+    let shared = 0;
+    let distinctive = false;
+    let context = false;
+    for (let at = 0; at < asked.length; at++) {
+      const word = asked[at]!;
+      if (!held.has(word)) continue;
+      matchWeight += weights[at]!;
+      if (!frequency[at]) continue;
+      shared++;
+      if (frequency[at] === 1) distinctive = true;
+      if (word !== diagnostic) context = true;
+    }
     const match = matchWeight / total;
     const basePass = hits >= minHits && share >= minShare;
     const sigPass = sig && (!input.sigRanksOnly || (input.errorQuery === true && hits >= Math.min(2, counted.length)));
-    const flexPass = input.errorQuery === true && hits >= ERROR_FLEX_HITS && match >= ERROR_FLEX_MATCH;
-    const codePass =
-      input.errorQuery === true &&
-      counted.length > 0 &&
-      counted.length < minHits &&
-      hits === counted.length &&
-      counted.some((word) => SPECIFIC_ERROR_WORD.test(word) && held.has(word));
+    const flexPass = shared >= 2 && match >= ERROR_FLEX_MATCH && (distinctive || hits >= ERROR_FLEX_HITS);
+    const codePass = diagnostic && held.has(diagnostic) && (specific || context);
     if (!basePass && !sigPass && !flexPass && !codePass) continue;
     const own = Boolean(wantedProject && normalizeProjectId(post.project_id) === wantedProject);
     const net = useOutcome ? useOutcome(post) : 0;

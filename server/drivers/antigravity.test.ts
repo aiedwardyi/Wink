@@ -62,6 +62,7 @@ vi.mock("./warm-pool.ts", async (importOriginal) => {
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-agy-cli.ts");
 const FORWARD = fileURLToPath(new URL("../../test/fixtures/windows/forward.cjs", import.meta.url));
+const loginCommand = process.platform === "win32" ? "acp --login" : "acp";
 
 /** agy 1.3.0 as recorded: no `acp`, and `agy update` with no network. Turns run the fake CLI with `turnEnv`. */
 function oldOfflineAgy(dir: string, calls: string, turnEnv: Record<string, string> = {}): string {
@@ -1564,6 +1565,7 @@ describe("Antigravity snapshot", () => {
     writeFileSync(fake, `
 const fs = require("node:fs");
 if (process.argv.includes("--version")) { console.log("1.5.12"); process.exit(0); }
+if (process.argv.includes("--login")) { fs.writeFileSync(${JSON.stringify(flag)}, ""); process.exit(0); }
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (method === "logout") fs.rmSync(${JSON.stringify(flag)}, { force: true });
@@ -1606,6 +1608,7 @@ if (process.argv.includes("update")) {
   fs.writeFileSync(${JSON.stringify(updated)}, "");
   process.stdout.write(${JSON.stringify(update.stdout)}, () => process.exit(${update.exitCode}));
 } else if (!updated) process.stderr.write(${JSON.stringify(noAcp.stderr)}, () => process.exit(${noAcp.exitCode}));
+else if (process.argv.includes("--login")) { fs.writeFileSync(${JSON.stringify(flag)}, ""); process.exit(0); }
 else require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (method === "logout") fs.rmSync(${JSON.stringify(flag)}, { force: true });
@@ -1622,7 +1625,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
       await registry.logins.wait("agy-old");
       expect(registry.logins.state("agy-old")).toBe("complete");
       expect((await registry.get("agy-old")!.snapshot({ refresh: true })).authenticated).toBe(true);
-      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(["acp", "update", "acp"]);
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([loginCommand, "update", loginCommand]);
 
       rmSync(updated);
       writeFileSync(calls, "");
@@ -1834,6 +1837,7 @@ if (process.argv[2] === "update") {
   const reply = isOnline ? ${JSON.stringify(update)} : ${JSON.stringify(offline)};
   process.stdout.write(reply.stdout ?? "", () => process.stderr.write(reply.stderr ?? "", () => process.exit(reply.exitCode)));
 } else if (!updated) process.stderr.write(${JSON.stringify(noAcp.stderr)}, () => process.exit(${noAcp.exitCode}));
+else if (process.argv.includes("--login")) { fs.writeFileSync(${JSON.stringify(keyring.entry)}, "new-sign-in"); process.exit(0); }
 else require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (method === "authenticate") fs.writeFileSync(${JSON.stringify(keyring.entry)}, "new-sign-in");
@@ -1893,7 +1897,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
       const row = (await registry.describe()).find((entry) => entry.instanceId === "agy-old")!;
       expect(row.loginState).toBe("failed");
       expect(row.loginError).toBe("update_offline");
-      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual(["acp", "update"]);
+      expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([loginCommand, "update"]);
     } finally {
       await registry.disposeAll();
       rmSync(dir, { recursive: true, force: true });
@@ -3259,6 +3263,44 @@ require(${JSON.stringify(fake)});
       expect(spawns()).toHaveLength(3);
     });
 
+    it("waits for the owner before a webhook computer turn and resumes the same conversation", async () => {
+      const instance = await make("separate");
+      const owner = botIntegrations("python");
+      const hook = botIntegrations("python");
+      hook.agents.env.OMB_COMMS_TOKEN = hook.terminal.env.OMB_COMMS_TOKEN = "separate-token";
+      const threadId = owner.agents.env.OMB_THREAD_ID;
+      const cwd = testHome();
+      const first = await turn(instance, { threadId, cwd, text: "owner", integrations: owner });
+      const standby = await standbyAfter(2);
+      expect(standby.argv[standby.argv.indexOf("--conversation") + 1]).toBe(first.cursor);
+      expect(alive(standby.pid)).toBe(true);
+      rmSync(join(dir, "go"));
+      const active = turn(instance, { threadId, cwd, text: "working", resumeCursor: first.cursor, integrations: owner });
+      await expect.poll(() => JSON.parse(readFileSync(dump, "utf8")).prompt).toBe("working");
+      const pending = turn(instance, {
+        threadId: "webhook-separate", cwd, text: "webhook", hosted: true, webhook: true, attended: false,
+        integrations: { ...hook, ...boxIntegrations },
+      });
+      try {
+        expect(instance.adapter.hasSession("webhook-separate")).toBe(true);
+        expect(instance.adapter.hasSession(threadId)).toBe(true);
+        expect(alive(standby.pid)).toBe(true);
+        expect(spawns()).toHaveLength(2);
+      } finally {
+        writeFileSync(join(dir, "go"), "");
+      }
+      const working = await active;
+      expect(working.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
+      expect(working.pid).toBe(standby.pid);
+      const fresh = await pending;
+      expect(fresh.events.at(-1)).toMatchObject({ type: "turn.completed", ok: true });
+      expect(fresh.pid).not.toBe(standby.pid);
+      expect(JSON.parse(readFileSync(dump, "utf8")).env.OMB_COMMS_TOKEN).toBe("separate-token");
+      const next = await turn(instance, { threadId, cwd, text: "next", resumeCursor: first.cursor, integrations: owner });
+      expect(next.cursor).toBe(first.cursor);
+      expect(next.pid).not.toBe(standby.pid);
+    });
+
     it("retires an idle standby before a computer turn mounts its own config", async () => {
       const instance = await make("ordinary");
       await turn(instance, { ...chat, text: "one" });
@@ -3983,6 +4025,7 @@ require("node:readline").createInterface({ input: process.stdin }).once("line", 
     const fake = join(home, "fake-agy.cjs");
     writeFileSync(fake, `
 if (process.argv.includes("--version")) { console.log("1.5.14"); process.exit(0); }
+if (process.argv.includes("--login")) process.exit(require("node:fs").existsSync(${JSON.stringify(token)}) ? 0 : 1);
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method } = JSON.parse(line);
   if (method === "authenticate" && !require("node:fs").existsSync(${JSON.stringify(token)})) process.exit(1);

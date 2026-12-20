@@ -76,6 +76,7 @@ const en = {
   "install.pathAdded": "Done: Wink added {folder} to your PATH.",
   "install.nodeFailed": "A helper Wink needs (Node.js) didn't install. You can get it from https://nodejs.org, then try again in Wink.",
   "install.failed": "Installing didn't finish. You can try again in Wink. The text above shows what happened.",
+  "install.driveFull": "Your drive is full. Free up some space, then try again. Wink Settings > Storage",
 };
 
 const ko = {
@@ -146,6 +147,7 @@ const ko = {
   "install.pathAdded": "완료: Wink가 {folder} 폴더를 PATH에 추가했어요.",
   "install.nodeFailed": "Wink에 필요한 도우미(Node.js)가 설치되지 않았어요. https://nodejs.org 에서 받은 뒤 Wink에서 다시 해 보세요.",
   "install.failed": "설치가 끝나지 않았어요. Wink에서 다시 해 볼 수 있어요. 무슨 일이 있었는지는 위 내용에 있어요.",
+  "install.driveFull": "저장 공간이 가득 찼어요. 공간을 비운 뒤 다시 시도해 주세요. Wink 설정 > 저장 공간",
 };
 
 const catalogs = { en, ko };

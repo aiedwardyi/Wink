@@ -93,6 +93,8 @@ export interface GroupJob {
   /** null: you asked */
   asker?: string | null;
   pc?: string | null;
+  nick?: string;
+  sessionId?: string;
   state: GroupJobState;
   since: number;
 }
@@ -255,13 +257,13 @@ export function helperJobs(input: Pick<GroupJobsInput, "helpers" | "bots" | "peo
   if (!input.helpers?.length) return [];
   const bots = new Map(input.bots.filter((bot) => !bot.hidden).map((bot) => [bot.id, bot]));
   const helpers = new Map<string, GroupJob>();
-  for (const { id, botId, pc, state, at } of input.helpers) {
+  for (const { id, botId, pc, state, at, nick, sessionId } of input.helpers) {
     const bot = bots.get(botId);
     if (!bot || !id || !pc || !Number.isSafeInteger(at) || at < 0 || at > 8640000000000000) continue;
     const prior = helpers.get(id);
     if (prior && keepsReceipt({ state: prior.state, at: prior.since }, at)) continue;
     const offline = !ENDED.has(state) && !roomBotReachable(bot, input);
-    helpers.set(id, { id: `helper:${id}`, botId, bot: bot.name, pc, state: offline ? "unreachable" : state, since: at });
+    helpers.set(id, { id: `helper:${id}`, botId, bot: bot.name, pc, nick, sessionId, state: offline ? "unreachable" : state, since: at });
   }
   const rows = [...helpers.values()].sort((a, b) => b.since - a.since);
   return [...rows.filter((row) => !ENDED.has(row.state)), ...rows.filter((row) => ENDED.has(row.state)).slice(0, FINISHED_MAX)];

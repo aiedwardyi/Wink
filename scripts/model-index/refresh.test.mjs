@@ -290,6 +290,16 @@ describe("list price parsers", () => {
     expect(() => listPrices.parseGoogle(page, ["gemini-9-probe"])).toThrow(Unverifiable);
   });
 
+  it("does not refresh retired Muse API prices from older pricing pages", () => {
+    const names = Object.keys(lib.sourceIds(lib.readModels(), "list-prices"));
+    for (const id of ["muse-spark-1.3", "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.3-contributor"]) {
+      expect(names).not.toContain(id);
+      expect(lib.readSnapshot("list-prices").rows.some((row) => row.model === id)).toBe(false);
+    }
+    expect(lib.readModels()).not.toHaveProperty(["muse-spark-1.3-contributor"]);
+    expect(names).toContain("muse-ember-1.1");
+  });
+
   it("reads a reordered Meta sentence and a contributor-only line", () => {
     const table = "Usage Standard mode (per 1M tokens) Contributor mode (per 1M tokens) Cached input $0.15 $0.002 Input $1.25 $0.10 Output $4.25 $0.20";
     const reordered = `<p>Models: muse-spark-1.3-contributor in Contributor mode; muse-spark-1.3 in Standard mode.</p><p>${table}</p>`;

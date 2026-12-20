@@ -18,6 +18,7 @@ ipcRenderer.on("package:install", (_event, url) => {
 contextBridge.exposeInMainWorld("ogb", {
   /** Host platform ("darwin" | "win32" | "linux") — for platform-aware UI. */
   platform: process.platform,
+  statsSource: ["update-restart", "autostart", "background"].find((source) => process.argv?.includes(`--wink-stats-source=${source}`)),
   pointTarget: target => ipcRenderer.send("point:target", target),
   pointReply: (session, update) => ipcRenderer.send("point:reply", session, update),
   onPointAsk(listen) {
@@ -154,6 +155,12 @@ contextBridge.exposeInMainWorld("ogb", {
   openInstallTerminal: (command) => ipcRenderer.invoke("engine:open-terminal", command),
   openEngineSignIn: (instanceId) => ipcRenderer.invoke("engine:sign-in", instanceId),
   openEngineInstall: (instanceId, installOnly) => invoke("engine:install", instanceId, installOnly),
+  /** Recheck readiness when the Windows installer finishes or its window closes. */
+  onEngineInstallDone: (cb) => {
+    const handler = () => cb();
+    ipcRenderer.on("engine:install-done", handler);
+    return () => ipcRenderer.removeListener("engine:install-done", handler);
+  },
   /** Open a web link in the default browser. Unlike renderer window.open,
    * this remains reliable after an asynchronous API request. */
   openExternal: (url) => invoke("desktop:open-external", url),

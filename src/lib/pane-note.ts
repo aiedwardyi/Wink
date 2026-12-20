@@ -33,7 +33,7 @@ export function noteText(note: PaneNote, t: Translate, settled = false): string 
   if (note.alert?.kind === "finished") return t("chat.noteFinished");
   if (note.alert?.kind === "restarted") return t("chat.noteRestarted", { panes: note.alert.panes.join(", ") });
   if (note.alert?.kind === "kept") return t("chat.noteKept", { panes: note.alert.panes.join(", ") });
-  if (note.alert?.kind === "limit") return t("chat.noteLimit", { engine: note.alert.engine, reset: note.alert.reset });
+  if (note.alert?.kind === "limit") return note.alert.reset ? t("chat.noteLimit", { engine: note.alert.engine, reset: note.alert.reset }) : t("workers.waiting");
   return note.reportPath ? `${note.body}\nFull report: ${note.reportPath}` : note.body;
 }
 

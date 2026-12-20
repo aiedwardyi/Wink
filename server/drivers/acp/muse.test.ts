@@ -48,11 +48,9 @@ describe("Meta Muse driver catalog", () => {
     expect(museIsAuthenticated(env, undefined, { platform: "darwin" })).toBe(true);
   });
 
-  it("serves exactly the three Meta Muse models with the required labels", () => {
-    expect(STATIC_MUSE_MODELS.default).toBe("muse-spark-1.3");
+  it("serves only Muse Ember with its picker label", () => {
+    expect(STATIC_MUSE_MODELS.default).toBe("muse-ember-1.1");
     expect(STATIC_MUSE_MODELS.options).toEqual([
-      { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-      { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
       { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
     ]);
   });

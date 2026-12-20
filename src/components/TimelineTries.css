@@ -25,7 +25,8 @@
 .timeline-b-day > .timeline-day::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--color-hairline) 60%, transparent); }
 
 /* desktop: Picks | Tries side by side; one grid for the whole sheet, so a wide pick widens its lane on every day alike */
-.timeline-pane[data-tries]:not([data-phone]) .timeline-sheet { display: grid; grid-template-columns: minmax(196px, max-content) 1px 284px; column-gap: 11px; align-content: start; }
+/* Leave room for Tries even when a wide pick enters the window at the largest fitted scale. */
+.timeline-pane[data-tries]:not([data-phone]) .timeline-sheet { display: grid; max-width: calc((100% - 4px) / 0.86); grid-template-columns: minmax(196px, max-content) 1px 284px; column-gap: 11px; align-content: start; }
 .timeline-pane[data-tries]:not([data-phone]) :is(.timeline-lane-head, .timeline-b-day, .timeline-lanes) { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .timeline-pane[data-tries]:not([data-phone]) .timeline-b-day > .timeline-day { grid-column: 1 / -1; }
 .timeline-lane-head { align-items: center; margin-bottom: 10px; padding-bottom: 7px; border-bottom: 1px solid color-mix(in srgb, var(--color-hairline) 80%, transparent); }

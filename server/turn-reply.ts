@@ -2,6 +2,7 @@
 // event, so the persistence guard dropping a stopped turn's late text does
 // not stop it reaching a collector; each collector applies the same rule.
 import type { RuntimeEvent } from "./contracts.ts";
+import { isWakeCard } from "../shared/routine-run.ts";
 import { ENGINE_SUMMARY_PREFIX } from "./replies.ts";
 import type { Message, RowMark } from "./store.ts";
 
@@ -107,7 +108,7 @@ export function turnSummaries(hide?: (threadId: string, ids: string[], restated?
 
 export function turnAddedMessage(messages: readonly Message[], start: number): boolean {
   return messages.slice(start).some((message) => {
-    if (message.role !== "bot" || message.summarized || message.kind === "compaction" || message.quick) return false;
+    if (message.role !== "bot" || message.summarized || message.kind === "compaction" || message.quick || isWakeCard(message)) return false;
     if (message.kind === "launch") return false;
     if (message.kind === "note" && (message.workerSessionId || message.workerPermission || message.text?.startsWith("[pane "))) return false;
     if (message.kind === "activity") {

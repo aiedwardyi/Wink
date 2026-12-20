@@ -23,6 +23,7 @@ export interface OptionCardData {
   /** an ask_user card: each option's one-line detail, "" for none */
   details?: string[];
   answered?: string;
+  answeredBy?: string;
   dismissed?: boolean;
   /** Present when this card is a live provider ask (approval/question). */
   requestId?: string;
@@ -83,6 +84,11 @@ export interface Message {
   pictures?: Record<string, string>;
   noteType?: "team-report";
   workerSessionId?: string | null;
+  workerScript?: boolean;
+  helperId?: string;
+  roomWorker?: { botId: string };
+  remoteWorker?: boolean;
+  workerActivity?: import("../../shared/helper-job").HelperActivity;
   workerPermission?: "open" | "closed";
   workerPermissionSettled?: true;
   queuedReport?: { sentAt: number; historical?: true; turnEnded?: true };
@@ -114,8 +120,10 @@ export interface Message {
     accountId?: string;
     updateInstanceId?: string;
     folder?: string;
-    usageLimit?: { resetsAt: number | null; model?: boolean };
+    usageLimit?: { resetsAt: number | null; model?: boolean; ownerDeviceId?: string };
+    engineId?: string;
     usageWait?: import("../../server/limit-wait-store").UsageWaitView;
+    otherPc?: { name?: string };
   };
   /** user messages sent into a running turn - the model saw it mid-turn */
   steered?: boolean;
@@ -126,6 +134,7 @@ export interface Message {
   takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
+  replyTurnId?: string;
   /** The turn ended before this reply finished. */
   stopped?: true;
   /** The new-bot offer reply that carries the Import Memory prompt. */
@@ -389,6 +398,8 @@ export interface Bot {
   autoStartVps?: boolean;
   /** where new tasks run their shell tools; absent/null = the private bot workspace */
   cwd?: string | null;
+  /** The bot's private workspace when it appears as a bot or task working folder. */
+  workspaceDir?: string | null;
   /** Chat-named folder remembered for the next task; this task's cwd stays. */
   rememberedProjectCwd?: string;
   /** auto mode: the bot approves its own tool permissions */
@@ -522,6 +533,8 @@ export interface InstanceInfo {
     version?: string | null;
     /** a reported cost on a subscription is notional; the UI says so */
     billing?: "metered" | "subscription";
+    /** the CLI was not found; a slow or failing CLI is installed */
+    cliMissing?: boolean;
   };
   models: ModelCatalog;
   capabilities?: {
@@ -656,7 +669,7 @@ export interface AppState {
   terminalAttention: TerminalAttentionMap;
   /** Labels of each bot's open worker panes, from the desktop terminal host. */
   terminalPanes: Record<string, string[]>;
-  terminalThreads?: Record<string, { sessionId: string; label: string }[]>;
+  terminalThreads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]>;
   preSwitchMessageIds: Partial<Record<string, ReadonlySet<string>>>;
   /** Latest task switch request per bot; an older response is dropped. */
   taskSwitches: Record<string, number>;
@@ -676,6 +689,7 @@ type MemoryTarget = { line: string } | { cleanup: true };
 
 /** A composer send: its draft and shown text, kept in the failed-sends store until the PC answers. */
 interface KeptSend {
+  pasted?: Array<[number, number]>;
   draftId: string;
   onStorageFailure?: () => void;
   text: string;
@@ -735,6 +749,8 @@ export type Action =
       type: "patchGroup";
       groupId: string;
       patch: Partial<Pick<Group, "name" | "bulletin" | "memberIds" | "defaultResponder" | "pinnedMessageId" | "section" | "pinned">>;
+      /** sent instead of patch, so the server drops this one bot from its own roster */
+      removeMemberId?: string;
     }
   | { type: "removeGroupBot"; groupId: string; botId: string }
   | { type: "deleteGroup"; groupId: string }
@@ -773,7 +789,8 @@ export type Action =
   | { type: "editMessage"; botId: string; messageId: string; text: string; expectedSelection?: ModelSelection; onSettled?: (error?: unknown) => void }
   | { type: "switchBranch"; botId: string; messageId: string }
   | { type: "threadActive"; threadId: string; activeLeafId: string; workerPermissions?: Message[] }
-  | { type: "answerCard"; botId: string; messageId: string; answer: string }
+  | { type: "answerCard"; statsInput?: "call"; botId: string; messageId: string; answer: string; view?: { threadId: string; messages: readonly Message[] } }
+  | { type: "reopenCard"; botId: string; threadId: string; messageId: string; answer: string }
   | { type: "dismissCard"; botId: string; messageId: string }
   /** rooms: a member's ask_user question, answered by a room message */
   | { type: "answerGroupCard"; groupId: string; messageId: string; answer: string; view?: { threadId: string; messages: readonly Message[] } }
@@ -820,10 +837,10 @@ export type Action =
       receivedAt: number;
     }
   | { type: "ackTerminalAttention"; botId: string; sessionId: string }
-  | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string }[]> }
+  | { type: "setTerminalPanes"; panes: Record<string, string[]>; threads?: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]> }
   | { type: "setBotTerminalPanes"; botId: string; labels: string[] }
   | { type: "botPatched"; bot: BotAnnouncement }
-  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[] }
+  | { type: "messageAdded"; threadId: string; message: Message; workerPermissions?: Message[]; keepLeaf?: boolean }
   | { type: "messagePatched"; threadId: string; message: Message }
   | { type: "screenFrame"; botId: string; png: string; mime: string }
   | { type: "provisioning"; botId: string; on: boolean }

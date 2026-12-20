@@ -134,6 +134,7 @@ const REAL_OUTPUT = {
   claude: "Opening browser to sign in…\nIf the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&client_id=x"
     + "&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&state=x\nPaste code here if prompted > ",
   claudePhone: "Opening browser to sign in…\nIf the browser didn't open, visit:\nhttps://claude.ai/oauth/authorize?z-urKJghPMIEbsa4ZY8DSczY9mVrkak\nPaste code here if prompted > ",
+  agyLogin: JSON.parse(readFileSync(new URL("../test/fixtures/recorded/antigravity/login.json", import.meta.url), "utf8")).reply.stdout,
   agy: "Open this link in a browser to log in with Google:\n  https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=x.apps.googleusercontent.com&code_challenge=x"
     + "&code_challenge_method=S256&prompt=consent&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback&response_type=code&scope=openid&state=x\n"
     + "Then paste the authorization code, or the full URL of the page you land on, and press Enter:\n",
@@ -227,7 +228,8 @@ describe("EngineLogin", () => {
   it.each([
     ["claudeAgent", "claudePhone", [], "https://claude.ai/oauth/authorize?z-urKJghPMIEbsa4ZY8DSczY9mVrkak"],
     ["antigravityAgent", "agy", ["accounts.google.com"], "https://accounts.google.com/o/oauth2/auth?"],
-  ] as const)("takes a phone's pasted code for %s only when asked to", async (scope, output, hosts, url) => {
+    ["antigravityAgent", "agyLogin", ["accounts.google.com"], "https://accounts.google.com/o/oauth2/auth"],
+  ] as const)("takes a pasted code for %s (%s) only when asked to", async (scope, output, hosts, url) => {
     const { manager, dir } = fixture();
     const script = join(dir, "phone.cjs");
     const received = join(dir, "received.txt");

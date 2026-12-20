@@ -3,6 +3,7 @@ import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { isVoiceLine } from "../shared/live-call.ts";
 import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart, type RootStart } from "./comms-root.ts";
+import { webhookWake } from "./webhook-work.ts";
 import { PANE_WAKE_PROMPT, paneWakeStart } from "./pane-wake.ts";
 import { Store } from "./store.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark, queueSteeredMessage } from "./steer-queue.ts";
@@ -105,9 +106,9 @@ it("lists every startTurn caller with its RootStart kind", () => {
 it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
   const starts: Array<{ call: string; kind: RootStart["kind"]; root: string; tail?: string[] }> = [
     { call: "group.id, threadId, botId", kind: "inherit-thread", root: 'rootForStart(threadId, { kind: "inherit-thread" })' },
-    { call: "source.group.id, source.threadId, source.bot.id", kind: "scheduled", root: 'rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id })' },
-    { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.chainAsk"] },
-    { call: "groupId, threadId, next.id", kind: "inherit", root: "rootId", tail: ["undefined", "asked"] },
+    { call: "source.group.id, source.threadId, source.bot.id", kind: "scheduled", root: 'rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id })', tail: ["undefined", "undefined", "undefined", "webhook"] },
+    { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.chainAsk", "undefined", "room.webhook", "room.post"] },
+    { call: "groupId, threadId, next.id", kind: "inherit", root: "rootId", tail: ["undefined", "asked", "undefined", "webhook"] },
     { call: "groupId, threadId, responder.id", kind: "human", root: "rootId", tail: ["undefined", "undefined", "member"] },
     { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
     { call: "current.group.id, entry.threadId, entry.botId", kind: "inherit-thread", root: 'rootForStart(entry.threadId, { kind: "inherit-thread" })' },
@@ -154,7 +155,7 @@ it("lets a credited reply wake inherit the reply's root instead of minting its o
   const wake = nodes(ts.isPropertyAssignment).find((node) => node.name.getText(source) === "wake" && node.initializer.getText(source).includes("PANE_WAKE_PROMPT"))!;
   const script = ts.transpileModule(`return (${wake.initializer.getText(source)});`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   const startTurn = vi.fn(async (..._args: unknown[]) => {});
-  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", "joinedRoomThreads", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [], groupByThread: () => undefined }, new Set());
+  const dispatch = new Function("startTurn", "PANE_WAKE_PROMPT", "paneWakeStart", "store", "joinedRoomThreads", "webhookWake", script)(startTurn, PANE_WAKE_PROMPT, paneWakeStart, { activePath: () => [], taskByThread: () => undefined, groupByThread: () => undefined }, new Set(), webhookWake);
   dispatch("bot", threadId, { rootId, reservation: { id: "credit", rootId, kind: "wake" } });
   dispatch("bot", threadId, { rootId: null, reservation: null });
   const [credited, uncredited] = startTurn.mock.calls.map((call) => call[2]);
@@ -190,7 +191,7 @@ it.each([["folded", "store.activePath(threadId).slice(-folded.length)"], ["queue
 it("keeps the comms depth cap and wires captured roots into every busy room path", () => {
   expect(source.text).toContain("const MAX_COMMS_DEPTH = 1;");
   const busy = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "queueBusyRoomMember");
-  const busyPath = ["rootId", "authority", "chainAsk", "turnRootId"];
+  const busyPath = ["rootId", "authority", "chainAsk", "turnRootId", "webhook", "post"];
   expect(busy.map((call) => call.arguments.slice(8).map((arg) => arg.getText(source)))).toEqual([busyPath, busyPath]);
   const prepares = nodes(ts.isCallExpression).filter((node) => node.expression.getText(source) === "turnRegistry.prepare");
   expect(prepares).toHaveLength(2);

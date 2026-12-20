@@ -32,7 +32,11 @@ describe("wizard engine suggestion", () => {
     const muse = { ...engine("muse", "museAgent"), models: MSP_MUSE_MODELS };
     expect(wizardModelOptions(muse)).toContainEqual({ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" });
     expect(resolveWizardModel(muse, "muse-ember-1.1")).toBe("muse-ember-1.1");
-    expect(resolveWizardModel(muse, null)).toBe("muse-spark-1.3");
+    expect(resolveWizardModel(muse, null)).toBe("muse-ember-1.1");
+    const retired = ["muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.3", "muse-spark-1.3-contributor"];
+    const stale = { ...muse, models: { default: retired[0]!, options: [...retired.map((id) => ({ id, label: id })), ...muse.models.options] } };
+    expect(wizardModelOptions(stale).map((o) => o.id)).toEqual(["muse-ember-1.1"]);
+    for (const id of retired) expect(resolveWizardModel(stale, id)).toBe("muse-ember-1.1");
   });
   it("keeps a Claude gateway model whose id is grok-4.6", () => {
     const gateway = { ...engine("claude", "claudeAgent"), models: { default: "m", options: [{ id: "m", label: "M" }, { id: "grok-4.6", label: "Gateway Grok", custom: true }] } };

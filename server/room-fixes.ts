@@ -37,6 +37,12 @@ type RoomFix = z.infer<typeof fixSchema>;
 export const groupPostSchema = z.object({ group: z.string().trim().min(1), text: z.string().trim().min(1).max(ROOM_TEXT_MAX) }).strict();
 const WEBHOOK_GROUP_POST_DENY_NOTE = "Wink: this run was started from outside Wink, so posting to groups with other people is off.";
 type GroupPost = z.infer<typeof groupPostSchema>;
+type GroupPostContext = {
+  threadId?: string;
+  webhook?: boolean;
+  turnRootId?: string;
+  onPosted?: (group: GroupRecord, text: string, messageId: string) => void;
+};
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 
 type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "activePath" | "tasks"> & { groups: readonly GroupRecord[] };
@@ -120,10 +126,11 @@ function joinedPostError(name: string, result: Extract<GuestResult<unknown>, { o
   return `Couldn't post in "${name}": ${result.error}.`;
 }
 
-function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string): void {
-  const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: bot.id, name: bot.name, color: bot.color } });
-  linkRoomEntry(store, group, row);
+function postRoomText(store: RoomFixStore, group: GroupRecord, bot: BotRecord, text: string, webhook = false, turnRootId?: string) {
+  const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, ...(webhook && { webhook: true }), from: { botId: bot.id, name: bot.name, color: bot.color } });
+  linkRoomEntry(store, group, row, turnRootId);
   store.patchGroup(group.id, { unread: true });
+  return row.id;
 }
 
 /** The branch a pane's newest DONE report names, from its `branch=` header field. */
@@ -189,7 +196,7 @@ export function createRoomFixes(deps: RoomFixDeps) {
     }
   };
   return {
-    async postToGroup(botId: string, input: GroupPost, context?: { threadId?: string; webhook?: boolean }): Promise<{ text: string } | { error: string; skipped?: true }> {
+    async postToGroup(botId: string, input: GroupPost, context?: GroupPostContext): Promise<{ text: string } | { error: string; skipped?: true }> {
       const bot = deps.store.bot(botId);
       if (!bot) return { error: "unknown sender" };
       const text = committedRoomText("bot", input.text);
@@ -209,7 +216,9 @@ export function createRoomFixes(deps: RoomFixDeps) {
         return { error: WEBHOOK_GROUP_POST_DENY_NOTE, skipped: true };
       }
       if (target.kind === "hosted") {
-        postRoomText(deps.store, target.group, bot, text);
+        const root = context?.threadId === target.group.threadId ? context.turnRootId : undefined;
+        const id = postRoomText(deps.store, target.group, bot, text, context?.webhook, root);
+        context?.onPosted?.(target.group, text, id);
         return { text: `Posted in "${target.group.name}".` };
       }
       const sent = await deps.botSend!(target.room.roomId, target.room.roomBotId, text);

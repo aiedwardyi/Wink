@@ -41,6 +41,7 @@ import { REPLY_MARKER } from "../turn-context.ts";
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>() }));
 vi.mock("node:child_process", async (original) => ({ ...await original<typeof import("node:child_process")>() }));
 
+const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "slow-version-cli.ts");
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "testing", "fake-claude-cli.ts");
 
 /** Every credential this process could be holding, plus two nobody has heard
@@ -3731,7 +3732,25 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     const done = await recorder.until((e) => e.type === "turn.completed");
     expect(done).toMatchObject({ ok: false, stopReason: "spawn_error" });
 
-    expect(await instance.snapshot()).toMatchObject({ state: "unavailable" });
+    expect(await instance.snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+  });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    try {
+      instance = await ClaudeDriver.create({
+        instanceId: "claude-slow",
+        displayName: undefined,
+        environment: { SLOW_VERSION_DELAY_MS: "20000" },
+        enabled: true,
+        config: { cli: SLOW_CLI, permissionMode: "acceptEdits" },
+      });
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+    }
   });
 
   it("a missing project folder is named in the spawn error", async () => {
@@ -3844,7 +3863,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       const scope = {
         ...autoApprove,
         event, bot: owner, speaker: undefined, group: undefined, store: {}, readOnlyTurnThreads: new Set(), readOnlyAskTurn: () => false, teammateAskTurn: () => false,
-        isUnattended: () => false, turnCwdByThread: new Map(), registry: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, pushMessage, appendDecision: vi.fn(), DATA_DIR,
+        isUnattended: () => false, origin: undefined, turnCwdByThread: new Map(), registry: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, pushMessage, appendDecision: vi.fn(), DATA_DIR,
       };
       new Function(...Object.keys(scope), js(`switch (event.type) { ${fold!.getText(index)} }`))(...Object.values(scope));
       return { respondToRequest, pushMessage };
@@ -3858,7 +3877,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         ts.forEachChild(node, walk);
       });
       expect(init).toBeDefined();
-      const scope = { ...autoApprove, event, asker: owner, permission: true, readOnly: false, cardless: Boolean((event as { background?: boolean }).background), unattended: false, webhook: false, turnCwdByThread: new Map() };
+      const scope = { ...autoApprove, event, asker: owner, permission: true, readOnly: false, cardless: Boolean("background" in event && event.background), unattended: false, webhook: false, origin: undefined, turnCwdByThread: new Map() };
       return new Function(...Object.keys(scope), js(`return (${init!.getText(index)});`))(...Object.values(scope)) as autoApprove.AutoVerdict | null;
     }
 
@@ -4963,6 +4982,22 @@ CALL :find_dp0
   it("reads Not installed, not signed out, when the placeholder is the only claude", async () => {
     install(false);
     expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", cliMissing: true });
+    expect(cp.execFile).toHaveBeenCalledExactlyOnceWith(placeholder, ["--version"], expect.anything(), expect.any(Function));
+  });
+
+  it("keeps a failing alternate unavailable behind the npm placeholder", async () => {
+    install(false);
+    const alternate = join(root, ".local", "bin", "claude.EXE");
+    mkdirSync(dirname(alternate), { recursive: true });
+    writeFileSync(alternate, "broken");
+    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", cliMissing: false });
+    expect(cp.execFile).toHaveBeenNthCalledWith(2, alternate, ["--version"], expect.anything(), expect.any(Function));
+  });
+
+  it("keeps an unrecognized Claude executable that fails to launch unavailable", async () => {
+    install(false);
+    writeFileSync(placeholder, PLACEHOLDER.replace("exit 1", "exit 2"));
+    expect(await (await create()).snapshot()).toMatchObject({ state: "unavailable", reason: "`claude` did not answer --version", cliMissing: false });
     expect(cp.execFile).toHaveBeenCalledExactlyOnceWith(placeholder, ["--version"], expect.anything(), expect.any(Function));
   });
 });

@@ -10,6 +10,31 @@ import { ProviderReload } from "./provider-reload.ts";
 import { ProviderRegistry } from "./registry.ts";
 
 describe("provider settings reload", () => {
+  it("keeps each Gemini caller on its own sign-in until its last turn ends", async () => {
+    const google = makeFakeDriver({ kind: "antigravityAgent" });
+    const registry = new ProviderRegistry([google.driver]);
+    const login = { gemini: { driver: "antigravityAgent" } };
+    const key = { gemini: { driver: "antigravityAgent", config: { auth: "key" } } };
+    await registry.load(key);
+    const reload = new ProviderReload(registry, new EventBus(() => {}), key);
+    const caller = reload.started("caller", "gemini");
+    reload.started("other", "gemini");
+    await reload.reload(login);
+    const peer = reload.started("peer", "gemini");
+    expect(peer).not.toBe(caller);
+    expect(reload.current("caller")).toBe(caller);
+    reload.settled("caller");
+    await reload.reload(key);
+    expect(registry.get("gemini")).not.toBe(peer);
+    expect(reload.current("peer")).toBe(peer);
+    expect(google.disposed).toEqual([]);
+    reload.settled("other");
+    await reload.reload(key);
+    expect(google.disposed).toEqual(["gemini"]);
+    await registry.disposeAll();
+    expect(google.disposed).toHaveLength(3);
+  });
+
   it("keeps a Claude turn running when Muse settings change", async () => {
     const claude = makeFakeDriver({ kind: "claudeAgent" });
     const muse = makeFakeDriver({ kind: "museAgent" });

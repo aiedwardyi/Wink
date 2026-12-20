@@ -11,6 +11,7 @@ import { ThreadSyncV2 } from "../thread-sync-v2.ts";
 import { createThreadSyncV2Store } from "../thread-sync-v2-store.ts";
 import { createThreadSyncV2Gate } from "../thread-sync-v2-gate.ts";
 import { createSyncEngine } from "../thread-sync-v2-engine.ts";
+import { usagePc } from "../usage-pc.ts";
 import type { ContextCompactionV1 } from "../../shared/context-compaction.ts";
 import { testBootReads } from "./boot-rows.ts";
 
@@ -76,7 +77,10 @@ const host = () => ({
     if (++runningCalls >= startAt) live = true;
     return live;
   },
-  project: (message: Message) => message,
+  project: (message: Message) => {
+    const otherPc = usagePc(message, input.deviceId, () => [], () => true);
+    return otherPc ? { ...message, tool: { ...message.tool!, otherPc } } : message;
+  },
   imported: () => { if (!live) store.followNewestTask(bot.id); },
   maintenance: () => {},
 });

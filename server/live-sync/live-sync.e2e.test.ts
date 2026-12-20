@@ -7,10 +7,12 @@ import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Message } from "../store.ts";
+import { listDevices } from "../device-sync.ts";
 import { FakeDrive } from "../testing/fake-drive.ts";
 import { removeTestData, testHome } from "../testing/test-home.ts";
 import type { RawSyncPacket } from "../thread-sync-v2-engine.ts";
 import type { LocalCommitNotice, LiveIngestResult, LivePacketBatch, LiveThreadProgress } from "../thread-sync-v2-store.ts";
+import type { LiveSyncDeltaFrame } from "./protocol.ts";
 import type { PeerNodeCallArgs, PeerNodeInit, PeerSnapshot } from "./testing/peer-node.ts";
 
 interface PeerHandle {
@@ -181,6 +183,33 @@ afterEach(async () => {
 });
 
 describe("live-sync two-loopback-PC integration", () => {
+  it("keeps a steered pick after another steer linked and closed on a PC loading the chat later", async () => {
+    const { url: driveBaseUrl } = await startFakeDriveBridge();
+    const pc = (deviceId: string) => {
+      const root = tempDir("live-card-");
+      return spawnPeer({ dataDir: join(root, "data"), mirrorDir: join(root, "mirror"), deviceId, ownerSub: "owner-1", workspaceId: "ws-1", driveBaseUrl });
+    };
+    const a = await pc("pc-a");
+    const threadId = "thread-shared";
+    const { message } = await a.call<{ message: Message }>("append", { role: "bot", text: "Ready", at: 1000 });
+    await a.call("prepareCard", { id: "question", parentId: message.id });
+    await a.call("tap", { threadId, text: "Check the build" });
+    await a.call("tap", { threadId, id: "question", text: "Yes" });
+    await a.call("flush");
+    await a.call("driveSync");
+    const b = await pc("pc-b");
+    await b.call("driveSync");
+    await b.call("pull");
+    const rows = await b.call<Message[]>("rows");
+    const { openQuestions } = await vi.importActual<{ openQuestions(chat: { messages: Message[] }): readonly Message[] }>("../../src/lib/open-question.ts");
+    const previous = rows.find(row => row.text === "Check the build");
+    const pick = rows.find(row => row.text === "Yes");
+    expect(previous).toMatchObject({ steered: true, parentId: rows.find(row => row.text === "Still working")!.id });
+    expect(pick).toMatchObject({ steered: true, parentId: previous!.id });
+    expect({ link: pick?.answersCard, saved: rows.find(row => row.id === "question")?.card?.answered,
+      open: openQuestions({ messages: rows }).map(row => row.id) }).toEqual({ link: "question", saved: "Yes", open: [] });
+  });
+
   it("streams masked assistant deltas with low latency and zero DB writes per token, lands committed rows directly, and converges with zero Drive duplicates", async () => {
     // Reference exported store types to keep the public v2 contract covered.
     const _contractCheck: [LocalCommitNotice | null, LiveThreadProgress | null, LivePacketBatch | null] = [null, null, null];
@@ -440,7 +469,28 @@ describe("live-sync two-loopback-PC integration", () => {
 });
 
 describe("live chat sync through the app's wired entry points", () => {
-  async function wiredPair() {
+  it.each([false, true])("dispatches one answer across two PCs before replication (group: %s)", async (group) => {
+    const { a, b } = await wiredPair();
+    const card = { id: "question", threadId: group ? "room-shared" : "thread-shared", group };
+    for (const pc of [a, b]) {
+      await pc.call("publishRecord");
+      await pc.call("setAutoBroadcast", { autoBroadcastCommits: false });
+      await pc.call("prepareCard", card);
+    }
+    for (const pc of [a, b]) await pc.call("recheck");
+    for (const pc of [a, b]) await vi.waitFor(async () => expect((await pc.snapshot()).wirePeers[0]?.state).toBe("connected"));
+    const tap = (pc: PeerHandle, text: string) => pc.call<{ starts: number; status: number; answered: string }>("tap", { ...card, text });
+    const [first, second] = await Promise.all([tap(a, "Yes"), tap(b, "Yes")]);
+    expect(first.starts + second.starts).toBe(1);
+    expect([first.status, second.status].sort()).toEqual([202, 409]);
+    expect([first.answered, second.answered]).toEqual(["Yes", "Yes"]);
+    const other = first.starts ? b : a;
+    const rows = await other.call<Message[]>("rows", card);
+    expect(rows.some(row => row.answersCard === card.id)).toBe(false);
+    expect(await tap(other, "No")).toEqual({ starts: 0, status: 409, answered: "Yes" });
+  });
+
+  async function wiredPair(relay = false) {
     const { drive, url: driveBaseUrl } = await startFakeDriveBridge();
     const deviceFolder = tempDir("live-wired-devices-");
     const rootA = tempDir("live-wired-a-");
@@ -453,7 +503,7 @@ describe("live chat sync through the app's wired entry points", () => {
       workspaceId: "ws-1",
       driveBaseUrl,
       writerId,
-      wired: { deviceFolder },
+      wired: { deviceFolder, relay },
     });
     const a = await peer(rootA, "pc-a", "1a000000-0000-4000-8000-000000000000");
     const b = await peer(rootB, "pc-b", "fc000000-0000-4000-8000-000000000000");
@@ -464,15 +514,212 @@ describe("live chat sync through the app's wired entry points", () => {
     await a.call("driveSync");
     await b.call("driveSync");
     await b.call("pull");
-    return { drive, a, b };
+    return { drive, a, b, deviceFolder, peer };
   }
 
-  it("types A's answer on B within a second, lands every row within a second, and the next Drive pass adds nothing", async () => {
-    const { drive, a, b } = await wiredPair();
+  const question = { id: "question", threadId: "thread-shared" };
+  const pick = (pc: PeerHandle, text: string, holdAfterWrite = false) => pc.call<{ starts: number; status: number; answered: string }>("tap", { ...question, text, holdAfterWrite });
+  const state = (pc: PeerHandle) => pc.call<{ claims: number; pendingClaims: number; blocked: boolean; loaded: boolean; strayReplies: number }>("cardState");
+  async function prepare(pcs: PeerHandle[]) {
+    for (const pc of pcs) {
+      await pc.call("setAutoBroadcast", { autoBroadcastCommits: false });
+      await pc.call("prepareCard", question);
+      await pc.call("publishRecord");
+    }
+  }
+
+  async function connect(pcs: PeerHandle[]) {
+    for (const pc of pcs) await pc.call("recheck");
+    for (const pc of pcs) await vi.waitFor(async () => {
+      expect((await pc.snapshot()).wirePeers.map(peer => peer.state)).toEqual(pcs.slice(1).map(() => "connected"));
+    });
+  }
+
+  it("delivers a pick promptly when a connected PC freezes without closing", async () => {
+    const { a, b } = await wiredPair();
+    await prepare([a, b]);
+    await connect([a, b]);
+    const times = (await a.call<number[]>("claimTimes", question)).sort((x, y) => x - y);
+    expect((await state(b)).claims).toBe(times.length);
+    await b.call("freeze");
+    const start = performance.now();
+    expect((await pick(a, "Yes")).starts).toBe(1);
+    const elapsed = performance.now() - start;
+    if (process.env.LIVE_SYNC_REPORT) appendFileSync(process.env.LIVE_SYNC_REPORT,
+      `[card] claim_rtt_ms=${percentile(times, 50).toFixed(3)}/${percentile(times, 95).toFixed(3)} frozen_peer_pick_ms=${elapsed.toFixed(2)}\n`);
+    expect(elapsed).toBeLessThan(150);
+  }, 60_000);
+
+  it("answers a claim while an earlier row is still saving", async () => {
+    const { a, b } = await wiredPair();
+    await prepare([a, b]);
+    await connect([a, b]);
+    await pick(b, "No");
+    await b.call("hold");
+    await a.call("setAutoBroadcast", { autoBroadcastCommits: true });
+    await a.call("append", { role: "bot", text: "Still working" });
+    await a.call("flush");
+    await vi.waitFor(async () => expect((await state(b)).blocked).toBe(true));
+    const pending = pick(a, "Yes");
+    try {
+      await vi.waitFor(async () => expect((await state(b)).claims).toBe(1));
+      expect(await pending).toMatchObject({ status: 409, answered: "No" });
+    } finally {
+      await b.call("release");
+      await pending;
+    }
+  });
+
+  it("answers a claim without loading a cold transcript", async () => {
+    const { a, b } = await wiredPair();
+    await prepare([a, b]);
+    await connect([a, b]);
+    await b.call("evict");
+    expect((await state(b)).loaded).toBe(false);
+    expect((await pick(a, "Yes")).starts).toBe(1);
+    expect(await state(b)).toMatchObject({ claims: 1, loaded: false });
+  });
+
+  it.each(["offline", "closed"])("a fresh counter cannot beat an answer already sending (%s)", async (start) => {
+    const { a, b } = await wiredPair();
+    await prepare([a, b]);
+    await b.call("claimTimes", question);
+    if (start === "closed") {
+      await connect([a, b]);
+      await a.call("freeze");
+    }
+    await b.call("hold");
+    const first = pick(b, "No");
+    try {
+      if (start === "closed") {
+        await vi.waitFor(async () => expect((await state(a)).claims).toBe(1));
+        await a.call("setPeerPort", { peerDeviceId: "pc-b", port: 0 });
+        await a.call("recheck");
+        await a.call("freeze", { running: false });
+        await a.call("setPeerPort", { peerDeviceId: "pc-b", port: b.info.port });
+      }
+      await vi.waitFor(async () => expect((await state(b)).blocked).toBe(true));
+      await connect([a, b]);
+      const later = pick(a, "Yes");
+      await vi.waitFor(async () => expect((await state(a)).pendingClaims).toBe(1));
+      for (const pc of [a, b]) {
+        const rows = await pc.call<Message[]>("rows", question);
+        expect(rows.some(row => row.answersCard === question.id)).toBe(false);
+      }
+      await b.call("release");
+      const other = await later;
+      expect((await first).starts + other.starts).toBe(1);
+      expect(other).toMatchObject({ status: 409, answered: "No" });
+    } finally {
+      await b.call("release");
+    }
+  });
+
+  it("uses the new relay connection for replies when the old one still accepts writes", async () => {
+    const { a, b, deviceFolder } = await wiredPair(true);
+    await prepare([a, b]);
+    await pick(b, "No");
+    await a.call("setPeerPort", { peerDeviceId: "pc-b", port: 0 });
+    for (const pc of [a, b]) await pc.call("recheck");
+    await vi.waitFor(() => {
+      expect(listDevices(deviceFolder, "pc-a", Date.now()).filter(pc => pc.syncRelayHost)).toHaveLength(2);
+    }, { timeout: 5_000 });
+    await b.call("recheck");
+    await a.call("allowPeer", { peerDeviceId: "pc-b", peerPublicKey: b.info.publicKey });
+    await a.call("connect", { peerDeviceId: "pc-b", peerWriterId: b.info.writerId, peerUrl: b.url, retryMinMs: 60_000 });
+    await vi.waitFor(async () => expect((await a.snapshot()).receiverState).toBe("connected"));
+    await a.call("setPeerPort", { peerDeviceId: "pc-b", port: b.info.port });
+    await connect([a, b]);
+    let settled = false;
+    const pending = pick(a, "Yes").then(result => { settled = true; return result; });
+    try {
+      await vi.waitFor(async () => expect(settled || (await state(a)).strayReplies > 0).toBe(true));
+      expect((await state(a)).strayReplies).toBe(0);
+      expect(await pending).toMatchObject({ status: 409, answered: "No" });
+      await vi.waitFor(async () => expect((await a.snapshot()).receiverState).not.toBe("connected"));
+    } finally {
+      await a.call("disconnect");
+      if (!settled) await a.call("setPeerPort", { peerDeviceId: "pc-b", port: 0 });
+      if (!settled) await a.call("recheck");
+      await pending;
+    }
+  });
+
+  it("settles two of three simultaneous picks before the winning engine returns", async () => {
+    const { a, b, peer } = await wiredPair();
+    const c = await peer(tempDir("live-wired-c-"), "pc-c", "cc000000-0000-4000-8000-000000000000");
+    const pcs = [a, b, c];
+    for (const pc of pcs) for (const other of pcs) {
+      if (pc !== other) await pc.call("setPeerPort", { peerDeviceId: other.info.deviceId, port: other.info.port });
+    }
+    await prepare(pcs);
+    await connect(pcs);
+    for (const pc of pcs) await pc.call("hold");
+    const replies: number[] = [];
+    const picks = pcs.map(async pc => {
+      const result = await pick(pc, "Yes", true);
+      replies.push(result.status);
+      return result;
+    });
+    try {
+      await vi.waitFor(async () => expect((await Promise.all(pcs.map(state))).filter(s => s.blocked)).toHaveLength(1));
+      await vi.waitFor(async () => expect((await Promise.all(pcs.map(state))).map(s => s.claims)).toEqual([2, 2, 2]));
+      await vi.waitFor(() => expect(replies).toEqual([409, 409]));
+    } finally {
+      for (const pc of pcs) await pc.call("release");
+    }
+    expect((await Promise.all(picks)).map(p => p.starts).sort()).toEqual([0, 0, 1]);
+  });
+
+  it("replays only the saved reply to a fresh window after a busy peer settles", async () => {
+    const { a, b } = await wiredPair();
+    for (const peer of [a, b]) await peer.call("publishRecord");
+    for (const peer of [a, b]) await peer.call("recheck");
+    await vi.waitFor(async () => expect((await b.snapshot()).wirePeers).toEqual([{ deviceId: "pc-a", state: "connected" }]));
+    await b.call("setRunning", { running: true });
+    const turn = { threadId: "thread-shared", turnId: "turn-1" };
+    const text = "Finished on A";
+    await a.call("runtime", { text, events: [
+      { ...turn, type: "content.delta", delta: text },
+      { ...turn, type: "item.completed", itemType: "assistant_text" },
+      { ...turn, type: "turn.completed", ok: true },
+    ] });
+    await vi.waitFor(async () => expect((await b.snapshot()).pendingCount).toBeGreaterThan(0));
+    const busy = await b.snapshot();
+    expect(busy.replay).toMatchObject([{ delta: { text } }]);
+    expect(busy.activePath.some((row) => row.text === text)).toBe(false);
+    await b.call("setRunning", { running: false });
+    await b.call("settle");
+    const fresh = await b.snapshot();
+    const client = "../../src/lib/live-sync-preview.ts";
+    type Preview = { text: string };
+    type PreviewState = { byThread: Record<string, Record<string, Preview>> };
+    const { applyPeerPreviewDelta, createPeerPreviewState, peerPreviewsForThread }: {
+      createPeerPreviewState(): PreviewState;
+      applyPeerPreviewDelta(state: PreviewState, delta: Omit<LiveSyncDeltaFrame, "v" | "kind">, anchor: string | null): PreviewState;
+      peerPreviewsForThread(state: PreviewState, threadId: string): Preview[];
+    } = await import(client);
+    let ui = createPeerPreviewState();
+    for (const frame of fresh.replay) if ("delta" in frame) ui = applyPeerPreviewDelta(ui, frame.delta, fresh.leaf);
+    expect(fresh.activePath.filter((row) => row.text === text)).toHaveLength(1);
+    expect(peerPreviewsForThread(ui, turn.threadId)).toEqual([]);
+    expect(fresh.replay).toEqual([]);
+  });
+
+  it.each([false, true])("types A's answer on B within a second, lands every row within a second, and the next Drive pass adds nothing (relay only: %s)", async (relay) => {
+    const { drive, a, b, deviceFolder } = await wiredPair(relay);
     await a.call("publishRecord");
     await b.call("publishRecord");
     await a.call("recheck");
     await b.call("recheck");
+    if (relay) {
+      await vi.waitFor(() => {
+        const devices = listDevices(deviceFolder, "pc-a", Date.now());
+        expect(devices.filter((pc) => pc.syncRelayHost && !pc.host && !pc.relayHost)).toHaveLength(2);
+      }, { timeout: 5_000 });
+      await a.call("recheck");
+      await b.call("recheck");
+    }
     await vi.waitFor(async () => expect((await b.snapshot()).wirePeers).toEqual([{ deviceId: "pc-a", state: "connected" }]));
     await b.call("clearRecorded");
 
@@ -538,7 +785,7 @@ describe("live chat sync through the app's wired entry points", () => {
     expect(BigInt(firstClear.receivedNs)).toBeGreaterThanOrEqual(finalAt);
     expect(previewDeltas.filter((entry) => BigInt(entry.receivedNs) > finalAt)).toEqual([]);
 
-    const report = `[live-sync wired] preview_ms=${previewMs.toFixed(2)} commit_ms max=${Math.max(...commitMs).toFixed(2)} median=${[...commitMs].sort((x, y) => x - y)[Math.floor(commitMs.length / 2)]!.toFixed(2)} rows=${commitMs.length} preview_frames=${previewDeltas.length}`;
+    const report = `[live-sync ${relay ? "relay" : "wired"}] preview_ms=${previewMs.toFixed(2)} commit_ms max=${Math.max(...commitMs).toFixed(2)} median=${[...commitMs].sort((x, y) => x - y)[Math.floor(commitMs.length / 2)]!.toFixed(2)} rows=${commitMs.length} preview_frames=${previewDeltas.length}`;
     if (process.env.LIVE_SYNC_REPORT) appendFileSync(process.env.LIVE_SYNC_REPORT, `${report}\n`);
     expect(previewMs).toBeLessThan(1_000);
     expect(Math.max(...commitMs)).toBeLessThan(1_000);
@@ -599,13 +846,15 @@ describe("live chat sync through the app's wired entry points", () => {
     expect((await b.snapshot()).quarantineCount).toBe(0);
   });
 
-  it("opens nothing toward a PC on an older version, and Drive sync carries its rows", async () => {
-    const { a, b } = await wiredPair();
+  it.each([false, true])("Drive carries rows when live sync has no route (relay refused: %s)", async (refused) => {
+    const { a, b } = await wiredPair(refused);
+    if (refused) await b.call("refuseRelay");
     await a.call("publishRecord", { publishWriter: false });
     await b.call("publishRecord");
     await b.call("recheck");
+    if (refused) await vi.waitFor(async () => expect(await b.call("joins")).toBe(1));
     expect((await b.snapshot()).wirePeers).toEqual([]);
-    const { message } = await a.call<{ message: Message }>("append", { role: "user", text: "From the older PC", at: 3000 });
+    const { message } = await a.call<{ message: Message }>("append", { role: "user", text: "From the other PC", at: 3000 });
     await a.call("flush");
     await a.call("driveSync");
     await b.call("driveSync");

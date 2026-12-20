@@ -9,7 +9,7 @@ export const PANE_COUNT_REFRESH_MS = 15_000;
 export const lastViewedPanes = new Map<string, string | null>();
 
 const payloadSchema = z.object({
-  threads: z.record(z.string(), z.array(z.object({ sessionId: z.string(), label: z.string() }))).optional(),
+  threads: z.record(z.string(), z.array(z.object({ sessionId: z.string(), label: z.string(), botId: z.string().optional(), script: z.boolean().optional() }))).optional(),
   counts: z.record(z.string(), z.number().int().min(1)).optional(),
   panes: z.record(z.string(), z.array(z.string()).min(1)).optional(),
 });

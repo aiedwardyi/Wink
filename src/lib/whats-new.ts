@@ -448,6 +448,7 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
     ],
     more: { en: "And more in the release notes", ko: "그 밖의 변경은 릴리스 노트에서" },
   },
+  "1.0.348": { tile: "none", reason: "Sync, sign-in, group and setup fixes with two new themes; no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

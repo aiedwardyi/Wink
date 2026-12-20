@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { trackButton } from "@/lib/usage-stats";
 import { HardDrive, Info } from "lucide-react";
 
 import { formatSize } from "@/lib/composer-attachments";
@@ -7,8 +8,10 @@ import { reducedMotion } from "@/lib/phone-swipe";
 import { formatCardSize, publishStorageReport, storageWarning } from "@/lib/storage-headsup";
 import { storageReportSchema, type StorageReport } from "@/lib/storage-report";
 import { useIsPhone } from "@/lib/use-phone-swipe";
+import { Presence } from "@/lib/use-presence";
 import { api, useStore } from "@/state/store";
 
+import { ConfirmDialog } from "./ConfirmDialog";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
 
 type Reason = NonNullable<StorageReport["cleaned"]>["kept"][number]["reason"];
@@ -31,16 +34,21 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
   const [missing, setMissing] = useState(false);
   const [failed, setFailed] = useState(false);
   const [rules, setRules] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const cleanResult = useRef<ReturnType<typeof trackButton> | null>(null);
   const [asked, setAsked] = useState(0);
   const last = useRef<StorageReport | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const revealed = useRef(false);
   const show = (next: StorageReport) => { last.current = next; setReport(next); publishStorageReport(next); };
   const cleaning = report?.cleaning ?? false;
-  const busy = cleaning || !report;
   const waiting = !report || (report.measuring && (report.at === null || report.failed));
   // A read that failed, or a measure the desktop could not finish, shows as an error rather than "Measuring…".
   const broken = failed || (!!report?.failed && !report.measuring);
+  const measured = !broken && !waiting && report.at !== null;
+  const empty = measured && report.total === 0;
+  const busy = cleaning || !report || empty;
+  if (asking && empty) setAsking(false);
   useEffect(() => {
     if (!reveal) { revealed.current = false; return; }
     if (missing || !report || revealed.current) return;
@@ -70,9 +78,12 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
   }, [asked]);
   const clean = async () => {
     if (busy) return;
+    const result = cleanResult.current;
+    cleanResult.current = null;
     try {
       show(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" })));
-    } catch {}
+      result?.("ok");
+    } catch { result?.("error"); }
     setAsked((count) => count + 1);
   };
   if (missing) return null;
@@ -97,9 +108,12 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
             </button>
           </div>
           <div className="mt-1 text-[12px] text-ink-secondary">
-            {broken ? t("settings.storage.failed") : waiting ? t("settings.storage.measuring") : t("settings.storage.total", { size: formatSize(report.total) })}
+            {broken ? t("settings.storage.failed")
+              : waiting ? t("settings.storage.measuring")
+              : empty ? t("settings.storage.nothing")
+              : t("settings.storage.total", { size: formatSize(report.total) })}
           </div>
-          {report && !broken && !waiting && report.bots.length > 0 && (
+          {measured && !empty && report.bots.length > 0 && (
             <div data-storage-bots className="mt-0.5 break-words text-[12px] text-ink-secondary">
               {report.bots.map((bot) => `${botName(bot.botId)} ${formatSize(bot.bytes)}`).join(" · ")}
             </div>
@@ -111,14 +125,23 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
             {warning.kind === "big" ? t("settings.storage.gettingBig") : t("storageCard.full", { size: formatCardSize(warning.free) })}
           </span>
         )}
-        <button type="button" disabled={busy} onClick={() => void clean()} className={ROW_BUTTON}>
+        <button type="button" disabled={busy} onClick={() => { cleanResult.current = trackButton("clean-up"); setAsking(true); }} className={ROW_BUTTON}>
           {t(cleaning ? "settings.storage.cleaning" : "settings.storage.clean")}
         </button>
       </div>
+      <Presence open={asking}>
+        {(leaving) => <ConfirmDialog closing={leaving} title={t("settings.storage.confirmTitle")}
+          body={<>
+            {measured && !empty && <>{t("settings.storage.confirmSize", { size: formatSize(report.total) })}<br /></>}
+            {t("settings.storage.confirmBody")}
+          </>}
+          confirmLabel={t("settings.storage.clean")} confirmDisabled={busy || leaving}
+          onConfirm={() => { setAsking(false); void clean(); }} onCancel={() => { cleanResult.current?.("cancelled"); setAsking(false); }} />}
+      </Presence>
       {phone && rules && <p data-storage-rules className="mt-2 whitespace-pre-line text-[12px] leading-relaxed text-ink-secondary">{t("settings.storage.info")}</p>}
       {report?.cleaned && !report.cleaning && (
         <div role="status" data-storage-cleaned className="mt-2 text-[12px] leading-relaxed text-ink-secondary">
-          <div className="text-ink">{t("settings.storage.freed", { size: formatSize(report.cleaned.freed) })}</div>
+          <div className="text-ink">{report.cleaned.freed === 0 ? t("settings.storage.nothing") : t("settings.storage.freed", { size: formatSize(report.cleaned.freed) })}</div>
           {kept.length > 0 && <div className="mt-1">{t("settings.storage.stayed")}</div>}
           {kept.map(({ reason, count, names }) => (
             <div key={reason} data-storage-reason={reason} className="break-words">

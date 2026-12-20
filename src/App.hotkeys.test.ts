@@ -17,7 +17,7 @@ import { PANE_FLOOR, PANE_MIN, paneRoom } from "@/lib/pane-width";
 import { PHONE_HEADER_MENU_GAP, PHONE_MENU_BUTTON_PX } from "@/lib/phone-header";
 import { closeShow } from "@/lib/show-pane";
 import { CHAT_MIN_WIDTH } from "@/lib/sidebar-preferences";
-import { LIGHT_SKIN_IDS, OFFERED_SKINS, SKIN_IDS, nextSkin, type SkinId } from "@/lib/skins";
+import { LIGHT_SKIN_IDS, OFFERED_SKINS, nextSkin, type SkinId } from "@/lib/skins";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
@@ -488,7 +488,7 @@ describe("theme cycle shortcut", () => {
   });
 
   it("falls back to the first skin for an unknown id", () => {
-    expect(nextSkin("gone" as SkinId)).toBe(SKIN_IDS[0]);
+    expect(nextSkin("gone" as SkinId)).toBe(order[0]);
   });
 
   it("binds Alt+Shift+T to cycling the skin and ignores repeat or IME composition", () => {

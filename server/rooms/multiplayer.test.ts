@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -8,6 +9,11 @@ import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
+import { askEndLine } from "../../shared/ask-end.ts";
+import { groupMentionTargets } from "../group-mentions.ts";
+import { createRoomFixes } from "../room-fixes.ts";
+import { createRoomLanes, laneKey } from "../room-lane.ts";
+import { TurnRegistry } from "../turn-registry.ts";
 import { autoVerdict } from "../auto-approve.ts";
 import { RoomReplies, taggedQuestion } from "./question-replies.ts";
 import { groupResponders } from "../group-responders.ts";
@@ -15,8 +21,8 @@ import { DATA_DIR, detailedRepliesEnabled } from "../config.ts";
 import { BUILT_IN_DRIVERS } from "../drivers/builtIn.ts";
 import { PANE_WAKE_PROMPT } from "../pane-wake.ts";
 import { composeUserTurnPrompt } from "../replies.ts";
-import { _queuedCount, _resetSteerQueue, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
-import { mentionedBots, roomResponders, Store, type Message } from "../store.ts";
+import { _queuedCount, _resetSteerQueue, cancelQueuedRoomParticipations, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
+import { mentionedBots, roomResponders, Store, type GroupRecord, type Message } from "../store.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
@@ -27,7 +33,7 @@ import { peopleOnlyRoom } from "./people-only.ts";
 import { captureHostBotPicture, hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
 import { removeTestData } from "../testing/test-home.ts";
-import { evalSlice } from "../testing/source-slice.ts";
+import { evalSlice, sliceBetween } from "../testing/source-slice.ts";
 import { activePeerTurn, resolveForumTurnAccess, sharedTurn } from "./guards.ts";
 import { stoppedReplies, type GroupTurn } from "../stopped-reply.ts";
 import type { RuntimeEvent } from "../contracts.ts";
@@ -373,6 +379,7 @@ describe("a teammate's line in a shared bot group", () => {
     const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
+      const webhook = false;
       const isCancelled = () => false;
       return (async () => { ${chain} })();
     `));
@@ -458,6 +465,7 @@ describe("a teammate's line in a shared bot group", () => {
     const handoff = new Function("store", "roomResponders", "chainEdge", "runGroupMemberTurn", "args", js(`
       const { group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked } = args;
       const works = true;
+      const webhook = false;
       const isCancelled = () => false;
       return (async () => { ${chain} })();
     `));
@@ -595,13 +603,14 @@ describe("a teammate's request under the host's setting for the bot", () => {
     const runner = index.statements.find((statement) => ts.isFunctionDeclaration(statement) && statement.name?.text === "runClaimedGroupMemberTurn")!;
     let spread = false;
     const walk = (node: ts.Node) => {
-      const sent = ts.isCallExpression(node) && node.expression.getText(index).endsWith(".sendTurn") ? node.arguments[0] : undefined;
+      const sent = ts.isVariableDeclaration(node) && node.name.getText(index) === "input" ? node.initializer : undefined;
       const input = sent && ts.isCallExpression(sent) && sent.expression.getText(index) === "guestTurnInput" ? sent.arguments[0] : sent;
       if (input && ts.isObjectLiteralExpression(input)) spread = input.properties.some((prop) => prop.getText(index) === "...access");
       ts.forEachChild(node, walk);
     };
     walk(runner);
     expect(spread).toBe(true);
+    expect(runner.getText(index)).toContain("providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input)");
     const deps = { authority, chainAsk, bot, lane, works, askById, askFromHost, askRiders };
     const variables = ["riders", "requestId", "lead", "guestAsked", "guestReadOnly", "access"].map((name) => `const ${name} = ${runnerConst(name)};`).join("\n");
     return new Function(...Object.keys(deps), `${js(variables)}\nreturn access;`)(...Object.values(deps));
@@ -628,7 +637,7 @@ describe("a teammate's request under the host's setting for the bot", () => {
       event: { type: "request.opened", requestType: "permission", requestId: "r1", threadId: group.threadId, tool: "Bash", summary: "npm run build", ...event },
       member: undefined, roomThreadId: event.threadId ?? group.threadId,
       bot: undefined, group: store.group(group.id), speaker: { botId: wink }, store, teammateAskTurn, readOnlyAskTurn, readOnlyTurnThreads, failTeammateAskTurn, autoVerdict, ASK_DENY_NOTE, pushMessage,
-      isUnattended: () => false, turnCwdByThread: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, appendDecision: vi.fn(), DATA_DIR,
+      origin: undefined, isUnattended: () => false, turnCwdByThread: new Map(), botAccounts: { instance: () => ({ adapter: { respondToRequest } }) }, appendDecision: vi.fn(), DATA_DIR,
     };
     new Function(...Object.keys(scope), js(`switch (event.type) { ${fold!.getText(index)} }`))(...Object.values(scope));
     return { respondToRequest, pushMessage };
@@ -1364,5 +1373,163 @@ describe("a turn cut short mid-answer", () => {
     expect(botEntries().map((entry) => [entry.text, entry.askEnd])).toEqual([["Wink couldn't finish this.", "failed"]]);
     expect(store.messagesFor(group.threadId).filter((message) => message.role === "bot").map((message) => [message.stopped ?? false, message.turnLineId ?? message.replyToId, message.askEnd]))
       .toEqual([[true, undefined, undefined], [false, asked.id, "failed"]]);
+  });
+});
+
+describe("group post handoffs", () => {
+  const part = (from: string, to: string) => sliceBetween(index.text, from, to, "index.ts");
+  const composer = readFileSync(join(import.meta.dirname, "../../src/components/Composer.tsx"), "utf8");
+  const sends = readFileSync(join(import.meta.dirname, "../../src/lib/send-accept.ts"), "utf8");
+  const busy = sliceBetween(sends, "export function hasAcceptedThinking(", "export function turnPresenceWaiting(", "send-accept.ts").replaceAll("export ", "");
+  const stop = sliceBetween(composer, "const busy = composerIsBusy(", "const steerBot =", "Composer.tsx");
+  const noop = () => {};
+
+  afterEach(_resetSteerQueue);
+
+  function fixture(hosted: boolean, progress = "", scenario: "busy" | "signedOut" | "stop" = "busy") {
+    const [a, b, c] = ["A", "B", "C"].map(name => store.patchBot(store.createBot().id, { name })!);
+    const group = store.createGroup("Draft", [a.id, b.id, c.id], false, undefined, undefined,
+      hosted ? { roomId: createRoom("Draft").id } : undefined);
+    const fixes = createRoomFixes({ store, dataDir: DATA_DIR, pane: vi.fn(), git: vi.fn(), gh: vi.fn() });
+    const lanes = createRoomLanes();
+    if (scenario === "busy") expect(lanes.claim(b.id, "elsewhere")).toBe(true);
+    else store.patchGroup(group.id, { defaultResponder: { kind: "everyone" } });
+    const runs: string[] = [];
+    const failures: unknown[] = [];
+    const scope = {
+      store, randomUUID, fixes, runs, progress, scenario, groupResponders, taggedQuestion, groupMentionTargets, hostSend, peopleOnlyRoom,
+      askEndLine, cancelQueuedRoomParticipations, turnRegistry: new TurnRegistry(),
+      roomResponders, hostedTurnRefused, hostedTurnRoot, hostedBotAnswered, publishTurnAnswer,
+      roomLanes: lanes, laneKey, drainSteeredMessages, queueRoomParticipation, queuedRoomBotIds, otherBot: b.id,
+      broadcast: noop, groupClears: () => ({}), groupPlans: () => [], viewTaskState: noop, roomReplies: { active: () => [], snapshot: () => [] },
+      hostedRoomView: noop, liveBotChain: noop, localHelpers: () => [], roomAskDeps: () => ({ hostName: () => "Owner" }),
+      rootForStart: () => null, roomSetupPending: () => false, noteTalked: noop, resumePaneWakes: noop, taskPacketForWrite: () => null,
+      seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }), persistTaskPacket: noop,
+      botHasActiveTurn: () => false, threadHasLiveTurn: () => false, takeStartingHold: () => noop,
+      newId: randomUUID, roomLimits: { finish: noop, cancelThread: noop }, summaryBuild: { onSettled: noop }, paneWake: { settled: noop },
+      drainConnectorResumes: noop, drainSecretResumes: noop, drainWaitingOn: noop, commsBus: {}, approvalBus: {}, runDelegatedTurn: noop,
+      writeChatError: (why: string) => { failures.push(why); return false; }, terminalBridgeAccess: {},
+    };
+    const body = [
+      part("const MAX_COMMS_DEPTH =", ";") + ";",
+      part("const groupTurnOperations =", "const groupWithThread ="),
+      part("function appendDispatchError(", "let pauseResumeDepth ="),
+      part("const groupQueues =", 'startupTiming.mark("boot.rooms")'),
+      part("async function runGroupMemberTurn(", "async function runClaimedGroupMemberTurn("),
+      part("function startGroupTurn(", "function resolveReplyTarget("),
+      `
+      function drainQueuedSends() {
+        drainSteeredMessages(store, (id, thread, _p, _u, _e, item) => enqueueDrainedRoomTurn(id, thread, item), botHasActiveTurn, roomLanes.free);
+      }
+      async function postLine(source, group, text, turnRootId) {
+        const result = await fixes.postToGroup(source.botId, { group: group.name, text }, {
+          threadId: source.threadId, turnRootId, onPosted: (target, line, id) => routeGroupPost(target, source, line, id),
+        });
+        if (result.error) throw new Error(result.error);
+      }
+      ${part("async function runClaimedGroupMemberTurn(", "  const slot = member?.slot")}
+        const group = store.group(groupId), bot = store.bot(botId), works = true;
+        const dispatchedInstructionId = instructionId;
+        const since = store.messagesFor(threadId).length;
+        runs.push(bot.name + (post ? "/post" : "/normal"));
+        if (bot.name === "A") {
+          await postLine({ botId, threadId, depth: hop, turnLineId: instructionId, roomMentionChain: { spoken } }, group, progress, turnRootId);
+          roomLanes.release(otherBot, "elsewhere");
+          drainQueuedSends();
+        }
+        if (scenario === "stop" && bot.name === "C") {
+          cancelGroupTurnOperations(groupId, threadId);
+          cancelQueuedRoomParticipations(groupId, threadId);
+          return false;
+        }
+        let replyText = bot.name === "B" && scenario === "busy" ? "@C please verify" : "Done.";
+        const from = { botId, name: bot.name, color: bot.color };
+        if (scenario === "signedOut" && bot.name === "B") {
+          replyText = "";
+          store.appendMessage(threadId, { role: "bot", kind: "activity", from, turnLineId: instructionId,
+            tool: { name: "error: Muse CLI is not signed in", signIn: true, ok: false } });
+        } else store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from, turnLineId: dispatchedInstructionId });
+        const published = group.hosted && publishTurnAnswer(store, group, threadId, bot, since, authority, turnRootId, turnRootId);
+        const asked = { answerId: store.messagesFor(threadId).at(-1).roomEntryId };
+        ${part("  if (member || post) return true;", "  } finally {")}
+      }
+      async function settled(id) {
+        let last;
+        do { last = groupQueues.get(id); await last; } while (groupQueues.get(id) !== last);
+      }
+      `,
+    ].join("\n");
+    const api = evalSlice<{
+      startGroupTurn: (id: string, text: string) => void;
+      postLine: (sender: object, target: GroupRecord, text: string) => Promise<void>;
+      publicGroupState: (g: GroupRecord) => { working: boolean; botChain?: number; waitingBotIds: string[] };
+      settled: (id: string) => Promise<void>;
+      drainQueuedSends: () => void;
+    }>(scope, js(body) + "\nreturn { startGroupTurn, postLine, publicGroupState, settled, drainQueuedSends };", "room flow");
+    return { ...api, a, b, group, runs, lanes, failures, store };
+  }
+
+  it.each(["Draft ready.", "@B please check this"])("preserves B's direct turn and B's final @C after progress %s", async progress => {
+    const room = fixture(true, progress);
+    room.startGroupTurn(room.group.id, "@B @A check the draft.");
+    await room.settled(room.group.id);
+    expect(room.failures).toEqual([]);
+    expect(room.runs).toEqual(["A/normal", "B/normal", "C/normal"]);
+  });
+
+  it("a shared Everyone round with a progress tag asks B to sign in once", async () => {
+    const room = fixture(true, "@B please check this", "signedOut");
+    room.startGroupTurn(room.group.id, "Check the draft.");
+    await room.settled(room.group.id);
+    expect(room.failures).toEqual([]);
+    const notices = room.store.messagesFor(room.group.threadId).filter(row => row.tool?.signIn);
+    expect({ runs: room.runs, notices: notices.length }).toEqual({ runs: ["A/normal", "B/normal", "C/normal"], notices: 1 });
+  });
+
+  it("stopping C leaves B's already completed Everyone answer alone", async () => {
+    const room = fixture(false, "@B please check this", "stop");
+    room.startGroupTurn(room.group.id, "Check the draft.");
+    await room.settled(room.group.id);
+    expect(room.failures).toEqual([]);
+    expect(room.runs).toEqual(["A/normal", "B/normal", "C/normal"]);
+    const rows = room.store.messagesFor(room.group.threadId).filter(row => row.from?.botId === room.b.id);
+    expect(rows.map(row => row.tool?.name ?? row.text)).toEqual(["Done."]);
+  });
+
+  it.each(["member", "everyone", "mentions"] as const)("keeps Stop available under %s while a private post waits for B in another group", async kind => {
+    const room = fixture(false);
+    const { a, b, group, lanes } = room;
+    room.store.patchGroup(group.id, { defaultResponder: kind === "member" ? { kind, botId: group.memberIds[2]! } : { kind } });
+    await room.postLine({ botId: a.id, threadId: a.threadId, depth: 0 }, group, "@B please check this");
+    await room.settled(group.id);
+    expect(queuedRoomBotIds(group.id, group.threadId)).toEqual([b.id]);
+    const pending = room.publicGroupState(group);
+    expect(pending.working).toBe(true);
+    const stoppable = evalSlice<boolean>({ group: pending, acceptedSends: undefined, room: undefined },
+      js(busy + stop) + "\nreturn stoppable;", "Composer");
+    lanes.release(b.id, "elsewhere");
+    room.drainQueuedSends();
+    await room.settled(group.id);
+    expect(room.failures).toEqual([]);
+    expect(room.runs).toEqual(["B/post"]);
+    const rows = room.store.messagesFor(group.threadId);
+    expect(rows.at(-1)?.turnLineId).toBe(rows[0]!.id);
+    expect(stoppable, JSON.stringify({ working: pending.working, waiting: pending.waitingBotIds, chain: pending.botChain })).toBe(true);
+  });
+
+  it("Stop drops a private handoff before the busy bot becomes free", async () => {
+    const room = fixture(false);
+    const { a, b, group, lanes } = room;
+    await room.postLine({ botId: a.id, threadId: a.threadId, depth: 0 }, group, "@B please check this");
+    await room.settled(group.id);
+    expect(room.publicGroupState(group).working).toBe(true);
+    expect(cancelQueuedRoomParticipations(group.id, group.threadId)).toBe(1);
+    expect(room.publicGroupState(group).working).toBe(false);
+    lanes.release(b.id, "elsewhere");
+    room.drainQueuedSends();
+    await room.settled(group.id);
+    expect(room.failures).toEqual([]);
+    expect(room.runs).toEqual([]);
+    expect(room.store.messagesFor(group.threadId).at(-1)?.tool?.name).toBe("error: " + askEndLine("cancelled", b.name));
   });
 });

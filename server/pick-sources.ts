@@ -187,7 +187,9 @@ export function replyTurns(messages: readonly Message[], ids: string[], attachme
       if (answered) {
         reply.cardId = answered.id;
         const { answer: words, choice } = cardAnswer(answered, answer, () => branch().slice(0, -1));
-        if (choice !== undefined) reply.choice = choice;
+        // Typing an option during an edit keeps the link and takes precedence over taps.
+        const editedTap = answer.answersCard && replaced.some(row => row.answersCard === answer.answersCard);
+        if (choice !== undefined && (!editedTap || choice !== words)) reply.choice = choice;
         reply.answer = words;
       }
       // each earlier edit took effect after the rows it replaced, so a later edit is newer still

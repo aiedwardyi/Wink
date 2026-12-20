@@ -5813,6 +5813,10 @@ describe("project folder in the system prompt", () => {
       // names no folder, so the resolver has nothing to pin either
       const system = await systemForTurn(bot.id, "summarize what we discussed yesterday");
       expect(system).not.toContain(FOLDER_START);
+      const listed = await api("GET", "/api/bots?messages=0");
+      const current = listed.body.bots.find((entry: { id: string }) => entry.id === bot.id);
+      expect(current.workspaceDir).toBe(join(home, ".orbit", "workspaces", bot.id));
+      expect(current.tasks[0].cwd).toBe(current.workspaceDir);
     } finally {
       await api("DELETE", `/api/bots/${bot.id}`);
     }

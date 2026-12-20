@@ -1096,6 +1096,7 @@ describe("model index provider marks", () => {
       const chip = host.querySelector<HTMLButtonElement>('[aria-pressed="true"]')!;
       const mark = chip.querySelector("svg")!;
       expect(chip.className).toContain("bg-ink");
+      if (provider === "meta") expect(mark.style.color).toBe("#0081fb");
       expect(mark.parentElement!.style.getPropertyValue("--color-ink")).toBe("var(--color-panel)");
     }
   });

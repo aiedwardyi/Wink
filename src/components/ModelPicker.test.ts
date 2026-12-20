@@ -339,7 +339,7 @@ describe("ModelPicker friends chip", () => {
     expect(html).toContain("whitespace-nowrap");
   });
 
-  it("keeps three Muse cells and shortens only the contributor card", () => {
+  it("shows Ember for a saved Contributor pick without restoring retired cards", () => {
     const muse: InstanceInfo = {
       instanceId: "muse",
       driverKind: "museAgent",
@@ -371,14 +371,15 @@ describe("ModelPicker friends chip", () => {
       ),
     );
     const list = html.slice(html.indexOf("data-model-picker-content"));
-    expect(list.match(/data-model-cell=/g)).toHaveLength(3);
+    expect(list.match(/data-model-cell=/g)).toHaveLength(1);
     expect(list).toContain('data-model-cell="muse-ember-1.1"');
+    expect(list.split('data-model-cell="muse-ember-1.1"')[1]!.split("</button>")[0]).toContain("#0081fb");
     expect(list).toContain("model-cross-name\">Meta Muse Ember 1.1<");
-    expect(list).toContain('data-model-cell="muse-spark-1.3-contributor" aria-pressed="true"');
-    expect(list).toContain("model-cross-name\">Meta Muse 1.3<");
-    expect(list).toContain(">Contrib<");
-    expect(list).toContain('aria-label="Meta Muse 1.3 Contributor"');
-    expect(list).toContain('title="Meta Muse 1.3 Contributor"');
+    expect(list).toContain('data-model-cell="muse-ember-1.1" aria-pressed="true"');
+    expect(list).not.toContain("muse-spark-");
+    expect(list).not.toContain(">Contrib<");
+    expect(list).not.toContain('aria-label="Meta Muse 1.3 Contributor"');
+    expect(list).not.toContain('title="Meta Muse 1.3 Contributor"');
     expect(list).not.toContain("model-cross-name\">Meta Muse 1.3 Contributor<");
   });
 
@@ -483,18 +484,15 @@ describe("ModelPicker friends chip", () => {
     expect(html).toContain("#8b929c");
   });
 
-  it("shows the family dot for a wizard-made muse contributor with no effort", () => {
+  it("keeps the family dot after migrating a wizard-made Contributor bot without effort", () => {
     const museWizard: InstanceInfo = {
       instanceId: "muse",
       driverKind: "museAgent",
       displayName: "Meta Muse",
       snapshot: { state: "available" as const, authenticated: true, version: "1.0.0" },
       models: {
-        default: "muse-spark-1.3-contributor",
-        options: [
-          { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-          { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
-        ],
+        default: "muse-ember-1.1",
+        options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }],
       },
       capabilities: {},
     };
@@ -514,7 +512,7 @@ describe("ModelPicker friends chip", () => {
         }),
       ),
     );
-    expect(chipText(html)).toContain("Meta Muse 1.3 Contributor");
+    expect(chipText(html)).toContain("Meta Muse Ember 1.1");
     expect(html).not.toContain("data-model-effort");
     expect(html).toContain("#43ce8b");
   });
@@ -645,7 +643,7 @@ describe("ModelPicker friends chip", () => {
   });
 
   it.each([["MacIntel", "Option"], ["Win32", "Alt"]])("opens a modal with ordered model groups and %s keycap bindings", (platform, shortcut) => {
-    for (const [id, model] of [["antigravity", "gemini-4-hydrogen-high"], ["codex", "gpt-6.3-astra"], ["muse", "muse-spark-1.3"]]) {
+    for (const [id, model] of [["antigravity", "gemini-4-hydrogen-high"], ["codex", "gpt-6.3-astra"], ["muse", "muse-ember-1.1"]]) {
       mockInstances.find((instance) => instance.instanceId === id)!.models = { default: model!, options: [{ id: model!, label: model! }] };
     }
     const html = platformMarkup(platform, true);

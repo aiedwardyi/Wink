@@ -11,10 +11,10 @@
 // real login shell reports.
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { delimiter, dirname, extname, join } from "node:path";
+import { delimiter, dirname, extname, join, resolve } from "node:path";
 import { parseCmdShim, windowsFile, windowsKnownDirs, windowsNode } from "../shared/windows-path.mjs";
 import { writeFileAtomic } from "./atomic.ts";
 import { resolveDataDir } from "./data-dir.ts";
@@ -33,6 +33,23 @@ function nvmBinDirs(): string[] {
   } catch {
     return [];
   }
+}
+
+export function cliWords(cli: string): string[] {
+  const trimmed = cli.trim();
+  return existsSync(trimmed) ? [trimmed] : splitCliString(trimmed);
+}
+
+export function hasCliFile(command: string, cwd: string, env: NodeJS.ProcessEnv | undefined): boolean {
+  if (!command) return false;
+  const isFile = (file: string) => {
+    try { return statSync(file, { throwIfNoEntry: false })?.isFile() === true; }
+    catch { return true; }
+  };
+  if (process.platform === "win32") return whichWin(command) !== null || windowsFile(command, env?.PATH ?? "", env?.PATHEXT) !== null;
+  if (command.includes("/")) return isFile(resolve(cwd, command));
+  const path = (env ?? process.env).PATH ?? "/usr/bin:/bin";
+  return path.split(delimiter).some((dir) => isFile(resolve(cwd, dir, command)));
 }
 
 function knownDirs(): string[] {
@@ -315,6 +332,7 @@ export function findCliCandidates(name: string): string[] {
 export interface ResolvedSpawn {
   command: string;
   args: string[];
+  missingTarget?: string;
 }
 
 /** Split a `cli` string into [command, ...fixedArgs] on unquoted whitespace —
@@ -392,8 +410,9 @@ function resolveWord(cli: string, args: string[]): ResolvedSpawn {
   if (!file) return { command: cli, args };
   const ext = extname(file).toLowerCase();
   if (ext === ".cmd" || ext === ".bat") {
-    const direct = parseCmdShim(file, nodeExe);
-    return direct ? { command: direct.command, args: [...direct.args, ...args] } : { command: file, args };
+    const fallback: ResolvedSpawn = { command: file, args };
+    const direct = parseCmdShim(file, nodeExe, target => { fallback.missingTarget = target; });
+    return direct ? { command: direct.command, args: [...direct.args, ...args] } : fallback;
   }
   if (ext === ".exe" || ext === ".com") return { command: file, args };
   const viaNode = parseNodeShebang(file);
@@ -402,8 +421,6 @@ function resolveWord(cli: string, args: string[]): ResolvedSpawn {
 
 export function resolveCliSpawn(cli: string, args: string[]): ResolvedSpawn {
   // Candidate paths may contain spaces or apostrophes without shell quoting.
-  const trimmed = cli.trim();
-  if (existsSync(trimmed)) return resolveWord(trimmed, args);
   // A `cli` value may carry fixed leading arguments — wrapper scripts like
   // `/usr/local/bin/ag claude agp` are one string in the Engines panel. ONE
   // tokenizer pass, then resolve the head directly (never re-tokenized: a
@@ -411,14 +428,8 @@ export function resolveCliSpawn(cli: string, args: string[]): ResolvedSpawn {
   // splitter would shred it). Fixed args go BEFORE invocation args — a
   // wrapper's subcommand must lead (`ag claude agp --help`), or the wrapper
   // swallows the flag itself.
-  const split = splitCliString(cli);
-  if (split.length > 1 || split[0] !== trimmed) {
-    const [head, ...fixed] = split;
-    // empty input → hand the raw string to spawn so IT reports the ENOENT
-    if (!head) return { command: cli, args };
-    return resolveWord(head, [...fixed, ...args]);
-  }
-  return resolveWord(cli, args);
+  const [head, ...fixed] = cliWords(cli);
+  return head ? resolveWord(head, [...fixed, ...args]) : { command: cli, args };
 }
 
 /** Translate a Windows path for a Linux process behind the wsl wrapper

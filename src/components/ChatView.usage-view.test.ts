@@ -9,6 +9,7 @@ import type { UsageBoard, UsageBoardAccount } from "@/lib/usage-board";
 import type { Bot, InstanceInfo, Message } from "@/state/store";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { runtimeErrorTool } from "../../server/chat-error";
+import { chatUsageLimit } from "../../server/drivers/rate-limits";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -374,7 +375,7 @@ describe("chat usage meter, quick view and wait card", () => {
     const instances = instancesFor(board).map((each) => ({ ...each, driverKind: each.accountOf === "muse" ? "museAgent" : each.driverKind, displayName: each.accountOf === "muse" ? "Muse" : each.displayName,
       snapshot: { ...each.snapshot, authenticated: emails[each.instanceId] !== undefined, account: emails[each.instanceId] } }));
     const expected: Record<string, string[]> = {
-      claude: ["dad 1", "dad 2", "Studio"], codex: ["kai", "Codex 2"], grok: ["rock"], gemini: ["Gemini"], muse: ["Muse"],
+      claude: ["dad 1", "dad 2", "Studio"], codex: ["kai", "Codex 2"], grok: ["rock"], gemini: ["gem"], muse: ["Muse"],
     };
     for (const locale of ["en", "ko"] as const) {
       for (const [base, names] of Object.entries(expected)) {
@@ -782,6 +783,22 @@ describe("chat usage meter, quick view and wait card", () => {
     await settle();
     expect(q("[data-sign-in-card]"), "an account that is gone gets the plain error").toBeNull();
     expect(text(q("[data-orbit-transcript]"))).toContain(locale === "en" ? "Claude is signed out on this PC. Sign in to keep going." : "이 PC에서 Claude 로그인이 풀렸어요. 로그인하면 이어서 할 수 있어요.");
+  });
+
+  it("GATE-LIMIT-C4: an untracked Korean Codex card keeps a field-only provider reset after switching engines", async () => {
+    const reset = usageBoardNow + 60 * MIN;
+    const limit = chatUsageLimit("codex", { codexErrorInfo: "usageLimitExceeded", message: "Plan spent", resets_at: reset / 1000 }, [], true, usageBoardNow)!;
+    const tool = runtimeErrorTool({
+      eventId: "e1", provider: "codex", providerInstanceId: CODEX_2, threadId: "t1", createdAt: new Date(usageBoardNow).toISOString(),
+      type: "runtime.error", ...limit,
+    }, () => true, "pc-a");
+    const row: Message = { id: "limit", at: usageBoardNow, role: "bot", kind: "activity", tool: JSON.parse(JSON.stringify(tool)) };
+    await mount(makeBot("bot-kai", "Kai", "claude", [row]), { locale: "ko" });
+    const time = new Intl.DateTimeFormat("ko", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(reset);
+    const card = text(q("[data-usage-wait]"));
+    expect(card).toContain(`Codex 플랜을 다 썼어요. ${time}에 다시 쓸 수 있어요.`);
+    expect(card).not.toContain("Claude");
+    expect(row.tool).toMatchObject({ engineId: CODEX_2, usageLimit: { resetsAt: reset, ownerDeviceId: "pc-a" } });
   });
 
   it("keeps the board quiet through an equal pane poll", async () => {

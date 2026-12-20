@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement } from "react";
+import { act, createElement, Profiler } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -149,6 +149,178 @@ describe("another PC's answer in an open chat", () => {
     kind: "peer.preview",
     threadId: "thread-a",
     delta: { source: "pc-a", threadId: "thread-a", turnId: "turn-1", itemId: "text", offset, text },
+  });
+
+  it.each(["sending PC", "second PC", "sync off", "reply saved first"] as const)("keeps every row in its first position through a mid-reply send (%s)", async (pc) => {
+    const threadId = "thread-a";
+    const text = "Checking the list";
+    const follow = "Include the totals";
+    let store: ReturnType<typeof useStore>;
+    const positions: string[][] = [];
+    function OpenChat() {
+      store = useStore();
+      const shown = store.state.bots[0];
+      return shown ? createElement(ChatView, { bot: shown }) : null;
+    }
+    const record = () => {
+      const rows = [...document.querySelectorAll("[data-mid]")].map((row) =>
+        row.textContent?.includes(follow) ? "follow" : row.getAttribute("data-mid")?.startsWith("stream:") ? "reply" : row.getAttribute("data-mid")!);
+      if (rows.length && rows.join() !== positions.at(-1)?.join()) positions.push(rows);
+    };
+    const view = createElement(Profiler, { id: "chat", onRender: record }, createElement(OpenChat));
+    await mount([bot("a", true)], [], view);
+    if (pc !== "sending PC") {
+      await act(async () => store.dispatch({ type: "instances", instances: [{
+        instanceId: "inst", driverKind: "codex", displayName: "Engine", models: { default: "m", options: [] },
+        snapshot: { state: "available" }, capabilities: { queueing: true },
+      }] }));
+    }
+    await emit({ kind: "runtime", event: { type: "turn.started", threadId, turnId: "turn-1" } });
+    await emit({ kind: "runtime", event: { type: "content.delta", threadId, turnId: "turn-1", streamKind: "assistant_text", delta: text } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(document.querySelector('[data-mid^="stream:"]')?.textContent).toContain(text);
+    let receipt!: (response: Response) => void;
+    let sent!: Pick<Message, "sendId" | "actedAt" | "sentAfterId" | "sendSeq">;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (url !== "/api/bots/a/messages") return new Response("{}", { status: 404 });
+      const { sendId, actedAt, sentAfterId, sendSeq } = JSON.parse(String(init.body));
+      sent = { sendId, actedAt, sentAfterId, sendSeq };
+      return new Promise<Response>((resolve) => { receipt = resolve; });
+    });
+    await act(async () => store.dispatch({ type: "send", botId: "a", threadId, sendId: "s1", text: follow }));
+    expect(document.body.textContent).toContain(follow);
+    record();
+    const message: Message = { ...sent, id: "u2", role: "user", kind: "text", text: follow, at: Date.now(), parentId: "u-a", steered: true };
+    if (pc === "second PC") {
+      await act(async () => receipt(Response.json({ threadId, message })));
+      await unmount!();
+      positions.length = 0;
+      await mount([bot("a", false)], [], view);
+      await emit(peerDelta(0, text));
+      expect(document.querySelector('[data-mid^="stream:"]')?.textContent).toContain(text);
+    }
+    const reply: Message = { id: "reply", role: "bot", kind: "text", text, at: Date.now(), parentId: "u2", replyTurnId: "turn-1" };
+    if (pc === "reply saved first") {
+      message.parentId = reply.id;
+      reply.parentId = "u-a";
+      await emit(frame({ kind: "message", threadId, message: reply }));
+      record();
+    }
+    await emit(frame({ kind: "message", threadId, message }));
+    record();
+    if (pc !== "second PC") await act(async () => receipt(Response.json({ threadId, message })));
+    record();
+    if (pc !== "reply saved first") await emit(frame({ kind: "message", threadId, message: reply }));
+    record();
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(document.querySelector('[data-mid="reply"]')?.textContent).toContain(text);
+    expect(document.querySelector('[data-mid="u2"]')?.textContent).toContain(follow);
+    record();
+    expect(positions).toEqual([["u-a"], ["u-a", "reply"], ["u-a", "reply", "follow"]]);
+    await unmount!();
+    const saved = bot("a", false);
+    saved.messages.push(...(pc === "reply saved first" ? [reply, message] : [message, reply]));
+    await mount([saved], [], view);
+    expect([...document.querySelectorAll("[data-mid]")].map((row) => row.getAttribute("data-mid"))).toEqual(["u-a", "reply", "u2"]);
+  });
+
+  it("matches each pending follow-up to its own reply after a merge", async () => {
+    const saved = bot("a", false);
+    saved.messages.push(
+      { ...user("first"), parentId: "u-a", sendId: "s1", sendSeq: 1, sentAfterId: "stream:one:u-a" },
+      { ...user("second"), parentId: "first", sendId: "s2", sendSeq: 2, sentAfterId: "stream:two:first" },
+      { id: "a1", role: "bot", kind: "text", text: "One", at: 3, parentId: "second", replyTurnId: "one" },
+      { id: "a2", role: "bot", kind: "text", text: "Two", at: 4, parentId: "a1", replyTurnId: "two" },
+    );
+    const host = await mount([saved], [], createElement(ChatView, { bot: saved }));
+    expect([...host.querySelectorAll("[data-mid]")].map((row) => row.getAttribute("data-mid"))).toEqual(["u-a", "a1", "first", "a2", "second"]);
+  });
+
+  it.each([
+    ["faster reply", "event"],
+    ["faster reply", "receipt"],
+    ["group send", "event"],
+    ["group send", "receipt"],
+    ["card tap", "event"],
+  ])("keeps the typing reply above a follow-up through save and reload (%s, %s first)", async (scenario, first) => {
+    const group = scenario === "group send";
+    const card = scenario === "card tap";
+    const member = bot("a", scenario !== "faster reply");
+    const chat = group ? room(member) : member;
+    const { threadId, messages } = chat;
+    if (card) messages.push({
+      id: "ask", role: "bot", kind: "options", at: 2, parentId: "u-a",
+      card: { title: "Question", subtitle: "Which list?", options: ["Totals", "Details"], askUser: true, staysOpen: true },
+    });
+    const tail = messages.at(-1)!.id;
+    let store: ReturnType<typeof useStore>;
+    function Open() {
+      store = useStore();
+      const current = group ? store.state.groups[0] : store.state.bots[0];
+      if (!current) return null;
+      return "memberIds" in current ? createElement(GroupView, { group: current }) : createElement(ChatView, { bot: current });
+    }
+    const open = () => mount([member], "memberIds" in chat ? [chat] : [], createElement(Open));
+    const order = () => [...document.querySelectorAll("[data-mid]")].flatMap((row) => {
+      const id = row.getAttribute("data-mid")!;
+      if (id.startsWith("stream:")) return "reply";
+      if (id === "s1") return "follow";
+      return ["reply", "faster", "follow"].includes(id) ? id : [];
+    });
+    await open();
+    await act(async () => store.dispatch({ type: "instances", instances: [{
+      instanceId: "inst", driverKind: "codex", displayName: "Engine", models: { default: "m", options: [] },
+      snapshot: { state: "available" }, capabilities: { queueing: true },
+    }] }));
+    const text = "Checking the list";
+    if (scenario === "faster reply") await emit(peerDelta(0, text));
+    else {
+      await emit({ kind: "runtime", event: { type: "turn.started", threadId, turnId: "turn-1" } });
+      await emit({ kind: "runtime", event: { type: "content.delta", threadId, turnId: "turn-1", streamKind: "assistant_text", delta: text } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    }
+    expect(order()).toEqual(["reply"]);
+    let receipt!: (response: Response) => void;
+    let sent!: Pick<Message, "sendId" | "actedAt" | "sentAfterId" | "sendSeq" | "text">;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.endsWith("/messages")) return new Response("{}", { status: 404 });
+      const { sendId, actedAt, sentAfterId, sendSeq, text } = JSON.parse(String(init.body));
+      sent = { sendId, actedAt, sentAfterId, sendSeq, text };
+      return new Promise<Response>((resolve) => { receipt = resolve; });
+    });
+    if (card) {
+      const choice = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === "Totals");
+      await act(async () => choice!.click());
+    } else {
+      const send = { threadId, sendId: "s1", text: "Totals" };
+      await act(async () => store.dispatch(group ? { type: "sendGroup", groupId: "g", ...send } : { type: "send", botId: "a", ...send }));
+      expect.soft(order()).toEqual(["reply", "follow"]);
+    }
+    const follow: Message = { ...sent, role: "user", kind: "text", id: "follow", at: Date.now(), parentId: tail, steered: group || card, answersCard: card ? "ask" : undefined };
+    const land = async (message: Message) => {
+      messages.push(message);
+      await emit(frame({ kind: "message", threadId, message }));
+    };
+    const confirm = () => act(async () => receipt(Response.json({ threadId, message: follow })));
+    if (first === "receipt") {
+      await confirm();
+      expect.soft(order()).toEqual(["reply", "follow"]);
+    }
+    await land(follow);
+    if (first === "event") await confirm();
+    expect.soft(order()).toEqual(["reply", "follow"]);
+    expect.soft(sent).toMatchObject({ sendId: expect.any(String), actedAt: expect.any(Number), sendSeq: 1, sentAfterId: `stream:turn-1:${tail}`, text: "Totals" });
+    const expected = ["reply", "follow"];
+    if (scenario === "faster reply") {
+      await land({ id: "faster", role: "bot", kind: "text", text: "Done", at: Date.now(), parentId: follow.id, replyTurnId: "turn-2" });
+      expected.push("faster");
+      expect.soft(order()).toEqual(expected);
+    }
+    await land({ id: "reply", role: "bot", kind: "text", text, at: Date.now(), parentId: messages.at(-1)!.id, replyTurnId: "turn-1" });
+    expect.soft(order()).toEqual(expected);
+    await unmount!();
+    await open();
+    expect(order()).toEqual(expected);
   });
 
   it("types in the live row this PC's own answers use, then becomes the saved answer with one copy", async () => {

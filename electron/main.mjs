@@ -61,7 +61,7 @@ import { createServerRevival } from "./server-revival.mjs";
 import { brandForRenderer, brandTaskbar, brandWindowOptions, holdBrandTitle, readBrandOverride } from "./brand-override.mjs";
 import { crashReportsEnv, createErrorReports, errorReportDsn } from "./error-reports.mjs";
 import { installErrorReportCapture, registerErrorReportIpc, shippedChunks } from "./error-report-capture.mjs";
-import { installCrashStats, statsUrl } from "./usage-stats.mjs";
+import { installCrashStats, statsLaunchSource, statsUrl } from "./usage-stats.mjs";
 import { spoolTeamSnag } from "./team-snags.mjs";
 import { ERROR_SITES } from "../shared/error-report.mjs";
 import { tailscaleCommands } from "../shared/tailscale-commands.mjs";
@@ -1626,6 +1626,7 @@ ipcMain.on("desktop:taskbar-busy", (event, value) => {
 const closeGuard = createCloseGuard({
   platform: process.platform,
   workerCount: () => terminalHost.liveWorkerCount({ closing: true }),
+  closingScript: () => terminalHost.closingScript(),
   botBusy: () => botBusy,
   reveal() {
     if (!mainWindow || mainWindow.isDestroyed()) return;
@@ -1646,7 +1647,14 @@ const closeGuard = createCloseGuard({
   },
 });
 
+let statsSource = "user";
+function reportDesktopExit(what, reason) {
+  // Same ordered port as shutdown. A last HTTP request could lose the race with child disposal.
+  try { serverProc?.postMessage({ type: "wink:stats-exit", what, reason, source: statsSource }); } catch {}
+}
+
 function createWindow() {
+  statsSource = startupWindowCreated ? "user" : statsLaunchSource(process.argv, app);
   const persistedSkin = startSkin();
   nativeTheme.themeSource = skinThemeSource(persistedSkin);
   const chrome = skinChrome(persistedSkin);
@@ -1668,6 +1676,7 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       preload: path.join(__dirname, "preload.cjs"),
+      additionalArguments: [`--wink-stats-source=${statsSource}`],
     },
     ...verifyProbe?.windowOptions(),
   });
@@ -1693,7 +1702,10 @@ function createWindow() {
   applyUnreadBadge(win);
   if (restored.maximized) win.maximize();
   win.once("closed", () => {
-    if (mainWindow === win) mainWindow = null;
+    if (mainWindow === win) {
+      if (!quitting) reportDesktopExit("window-close", "clean");
+      mainWindow = null;
+    }
   });
   win.on("close", (event) => {
     void closeGuard.handleClose(event, () => {
@@ -1928,6 +1940,7 @@ ipcMain.handle("engine:open-terminal", async (_event, command) => {
 
 registerEngineInstall(ipcMain, {
   trusted: (event) => trustedTerminalSender(event, mainWindow?.webContents, rendererOrigin()),
+  notify: () => liveMainWindow(mainWindow)?.webContents.send("engine:install-done"),
   locale: uiLocale,
   copy: (command) => clipboard.writeText(command),
   server: () => {
@@ -2230,6 +2243,7 @@ const pushGoogleSession = createGoogleSessionPush({
 const googleAccount = createGoogleAccountController({
   client: GOOGLE_CLIENT,
   openExternal: (url) => shell.openExternal(url),
+  activateWindow: activateMainWindow,
   getLocale: uiLocale,
   saveSession: async (session, idToken) => {
     if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error("The operating-system credential store is unavailable");
@@ -2499,6 +2513,11 @@ process.once("SIGTERM", requestSignalQuit);
 // app.quit() emits this before any window close, so every in-app quit skips the prompt.
 app.on("before-quit", () => closeGuard.leave());
 app.on("before-quit", () => googleAccount.cancel());
+
+// Report the exit once, in its own listener, so the quit handler below still sets quitting first.
+app.on("before-quit", () => {
+  if (!quitting && serverProc) reportDesktopExit("app-close", isUpdateInstallPending() ? "update" : "quit");
+});
 
 app.on("before-quit", (e) => {
   quitting = true;

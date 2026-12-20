@@ -200,13 +200,23 @@ describe("DELETE /api/devices/:id", () => {
     expect(await devices(port, token)).toEqual(["home"]);
   }, 120_000);
 
+  it("keeps the generic refusal when this PC has a host but cannot write its record", async () => {
+    const { home, sync } = makeHome();
+    mkdirSync(join(sync, "devices", "home.json"));
+    const port = await freePort();
+    const token = await start(home, port, { ORBIT_REMOTE_HOST: "home.tail1234.ts.net" });
+    expect(await devices(port, token)).toContain("old");
+    const reply = await call(port, "DELETE", "/api/devices/old", { authorization: `Bearer ${token}` });
+    expect({ status: reply.status, code: JSON.parse(reply.body).code }).toEqual({ status: 409, code: "no-own-record" });
+  }, 120_000);
+
   it("never publishes a rejected removal when this PC later has a record", async () => {
     const { home, sync } = makeHome();
     const port = await freePort();
     const token = await start(home, port, {});
     const auth = { authorization: `Bearer ${token}` };
     const reply = await call(port, "DELETE", "/api/devices/old", auth);
-    expect({ status: reply.status, code: JSON.parse(reply.body).code }).toEqual({ status: 409, code: "no-own-record" });
+    expect({ status: reply.status, code: JSON.parse(reply.body).code }).toEqual({ status: 409, code: "no-own-host" });
     expect(await devices(port, token)).toEqual(["old", "work"]);
 
     writeDeviceRecord(sync, { deviceId: "home", name: "Home", host: "home.tail1234.ts.net" }, Date.now());

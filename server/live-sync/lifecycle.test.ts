@@ -297,7 +297,7 @@ describe("live chat sync across a workspace switch", () => {
 });
 
 describe("live chat sync receiver handshake", () => {
-  it("gives up on a feed request that never answers and connects again on the backoff", async () => {
+  it.each(["POST", "GET"])("connects to the relay on the next attempt when the direct %s stalls", async (stall) => {
     const hostDir = tempDir("stall-a-");
     const peerDir = tempDir("stall-b-");
     const hostKey = seatKey(hostDir);
@@ -305,13 +305,20 @@ describe("live chat sync receiver handshake", () => {
     const auth = createLiveSyncAuth({ dataDir: hostDir, deviceId: "pc-a", ownerSub: () => "owner-1", workspaceId: () => "ws-1", peerPublicKey: (id) => (id === "pc-b" ? peerKey : null) });
     const feed = createLiveSyncFeed({ auth, source: { writerId: "writer-a", localPackets: () => null, progress: () => [] }, heartbeatMs: 0 });
     const requests: string[] = [];
+    let closed = false;
     const url = await listen(createServer((req, res) => {
       requests.push(`${req.method} ${req.url?.split("?")[0]}`);
-      if (req.method === "POST") void feed.handle(req, res);
+      if (req.method === stall) res.on("close", () => { closed = true; });
+      else void feed.handle(req, res);
+    }));
+    const relay = await listen(createServer((req, res) => {
+      requests.push(`${req.method} ${req.url?.split("?")[0]}`);
+      void feed.handle(req, res);
     }));
     const clock = new FakeClock(1_000_000);
     const receiver = createLiveSyncReceiver({
       url,
+      fallbackUrls: [relay],
       allowInsecureHttp: true,
       clock,
       peerClient: createLiveSyncPeerClient({ dataDir: peerDir, deviceId: "pc-b", hostDeviceId: "pc-a", ownerSub: () => "owner-1", workspaceId: () => "ws-1", hostPublicKey: () => hostKey }),
@@ -321,12 +328,15 @@ describe("live chat sync receiver handshake", () => {
     });
     receivers.push(receiver);
     receiver.start();
-    await vi.waitFor(() => expect(requests).toEqual([`POST ${LIVE_SYNC_CHALLENGE_PATH}`, `GET ${LIVE_SYNC_FEED_PATH}`]));
+    const direct = stall === "POST" ? [`POST ${LIVE_SYNC_CHALLENGE_PATH}`] : [`POST ${LIVE_SYNC_CHALLENGE_PATH}`, `GET ${LIVE_SYNC_FEED_PATH}`];
+    await vi.waitFor(() => expect(requests).toEqual(direct));
     await vi.waitFor(() => expect(clock.pending).toBe(1));
     clock.advance(clock.nextAt! - clock.now());
+    await vi.waitFor(() => expect(closed).toBe(true));
     await vi.waitFor(() => expect(clock.pending).toBe(1));
     clock.advance(clock.nextAt! - clock.now());
     await vi.waitFor(() => expect(requests.filter((line) => line.startsWith("POST")).length).toBe(2));
+    await vi.waitFor(() => expect(receiver.state()).toBe("connected"));
     feed.close();
   });
 });

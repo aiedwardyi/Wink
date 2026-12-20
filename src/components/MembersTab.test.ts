@@ -1,8 +1,10 @@
 // @vitest-environment happy-dom
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, resolve } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { closeShow, showWorkers } from "@/lib/show-pane";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
@@ -70,7 +72,7 @@ const makeBot = (id: string, name: string, extra: Partial<Bot> = {}): Bot => ({
 
 const scout = makeBot("scout", "Scout", { color: "blue", modelSelection: { instanceId: "claude", model: "opus" } });
 const juno = makeBot("juno", "Juno", { color: "purple", modelSelection: { instanceId: "codex", model: "gpt-6" } });
-const muse = makeBot("muse", "MuseBot", { color: "green", modelSelection: { instanceId: "muse", model: "muse-13-cont" } });
+const muse = makeBot("muse", "MuseBot", { color: "green", modelSelection: { instanceId: "muse", model: "muse-spark-1.3-contributor" } });
 
 const INSTANCES = [
   {
@@ -92,7 +94,7 @@ const INSTANCES = [
     driverKind: "museAgent",
     displayName: "Muse",
     snapshot: { state: "available", authenticated: true },
-    models: { default: "muse-13-cont", options: [{ id: "muse-13-cont", label: "Meta Muse 1.3 Contributor" }] },
+    models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
   },
 ];
 
@@ -498,13 +500,13 @@ describe("Acceptance 2: Group workers as compact sub-rows under their bot, stray
     expect(onOpenTerminalPane).toHaveBeenCalledWith("bbbbbbbb-1");
 
     // Spoken label on the pane toggle matches the 3 visible terminal worker rows.
-    expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 Starting, 1 Done. Show workers");
+    expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 working, 0 waiting, 0 failed, 1 done. Show workers");
 
     // Closing OLD's terminal removes it from Members and from the button's spoken label.
     await act(async () => root!.render(createElement(Harness, { livePanes: new Set(["aaaaaaaa-1", "bbbbbbbb-1"]) })));
     expect(list.querySelector('[data-member-worker="dddddddd-1"]')).toBeNull();
     expect(list.textContent).not.toContain("OLD");
-    expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 Starting. Show workers");
+    expect($("[data-show-pane-button]")?.getAttribute("aria-label")).toBe("2 working, 0 waiting, 0 failed, 0 done. Show workers");
   });
 
   it("keeps failed and blocked terminal workers under their bot while their terminal is open, drops them on close, and matches the header button's spoken label", async () => {
@@ -658,7 +660,7 @@ describe("Acceptance 3: Real model icons (ProviderBrandMark) and modelDriverKind
     expect(junoRow.modelText).toBe("GPT-6.2");
 
     expect((museRow as PeopleRosterBot & { modelDriverKind?: string }).modelDriverKind).toBe("museAgent");
-    expect(museRow.modelText).toBe("Meta Muse 1.3 Cont.");
+    expect(museRow.modelText).toBe("Meta Muse Ember 1.1");
 
     // Teammate's bot without shared model metadata stays empty
     expect((atlasRow as PeopleRosterBot & { modelDriverKind?: string }).modelDriverKind).toBeUndefined();
@@ -685,7 +687,7 @@ describe("Acceptance 3: Real model icons (ProviderBrandMark) and modelDriverKind
     for (const [botId, driverKind, expectedText] of [
       ["scout", "claudeAgent", "Claude Opus"],
       ["juno", "codex", "GPT-6.2"],
-      ["muse", "museAgent", "Meta Muse 1.3 Cont."],
+      ["muse", "museAgent", "Meta Muse Ember 1.1"],
       ["tb-atlas", "geminiAgent", "Gemini 4 Neon"],
     ] as const) {
       const line = hostEl.querySelector(`[data-room-bot="${botId}"] [data-bot-model-line]`)!;
@@ -694,9 +696,9 @@ describe("Acceptance 3: Real model icons (ProviderBrandMark) and modelDriverKind
       // No colored dot
       expect(line.querySelector("span.rounded-full")).toBeNull();
       // Matches ProviderBrandMark from ProviderIcons.tsx
-      const expectedMarkup = plain(renderToStaticMarkup(createElement(ProviderBrandMark, { driverKind, size: 14, className: "shrink-0" })));
       const expectedHost = document.createElement("div");
-      expectedHost.innerHTML = expectedMarkup;
+      const expectedRoot = createRoot(expectedHost);
+      await act(async () => expectedRoot.render(createElement(ProviderBrandMark, { driverKind, size: 14, className: "shrink-0" })));
       expect(plain(line.querySelector("svg")!.outerHTML)).toBe(plain(expectedHost.querySelector("svg")!.outerHTML));
       const expectedBrand = expectedHost.querySelector<HTMLElement>("[data-brand-mark]");
       if (expectedBrand) {
@@ -704,7 +706,91 @@ describe("Acceptance 3: Real model icons (ProviderBrandMark) and modelDriverKind
         expect(actualBrand).not.toBeNull();
         expect(actualBrand!.style.getPropertyValue("--color-ink").trim()).toBe(expectedBrand.style.getPropertyValue("--color-ink").trim());
       }
+      await act(async () => expectedRoot.unmount());
     }
+  });
+});
+
+// Layout, :hover and pointer vs keyboard focus need a real browser.
+describe.skipIf(!process.env.PLAYWRIGHT)("Members row in Chromium", () => {
+  async function openRoster() {
+    const require = createRequire(import.meta.url);
+    const { chromium } = require(process.env.PLAYWRIGHT!);
+    const browser = await chromium.launch({ headless: true, args: ["--mute-audio"] });
+    onTestFinished(() => browser.close());
+    const page = await browser.newPage();
+    const roster = buildPeopleRoster({
+      name: "Launch Crew",
+      room: { bots: [scout, juno], people: [{ id: "mina", name: "Mina" }], online: ["mina"], host: "Edward", me: { id: "host", host: true }, working: [{ id: "juno", since: 1 }] },
+      directory: [scout, juno], instances: INSTANCES, t: (key, vars) => translate("en", key, vars),
+    });
+    const { build } = require("esbuild") as typeof import("esbuild");
+    const bundle = await build({
+      stdin: { resolveDir: process.cwd(), loader: "tsx", contents: `
+        import { createRoot } from "react-dom/client";
+        import { PeoplePage } from "./src/components/WorkerRows";
+        createRoot(document.querySelector("main")).render(<PeoplePage roster={${JSON.stringify(roster)}} maximized={false} onMention={() => {}} />);
+      ` },
+      bundle: true, write: false, jsx: "automatic", loader: { ".svg": "text" },
+      define: { "import.meta.env": "{}", "import.meta.glob": "Object" },
+    });
+    await page.route("http://wink.test/**", (route: { request(): { url(): string }; fulfill(opts: { body: string; contentType: string }): Promise<void>; abort(): Promise<void> }) =>
+      route.request().url() === "http://wink.test/"
+        ? route.fulfill({ contentType: "text/html", body: '<!doctype html><main style="width:440px"></main>' })
+        : route.abort());
+    await page.goto("http://wink.test/");
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+    const row = page.locator('[data-room-bot="scout"]');
+    await row.waitFor({ timeout: 3000 });
+    const { compile } = await import("tailwindcss");
+    const compiler = await compile('@import "./src/styles.css";', {
+      base: process.cwd(),
+      loadStylesheet: async (id, base) => {
+        const path = id === "tailwindcss" ? resolve(dirname(require.resolve("tailwindcss")), "../index.css") : resolve(base, id);
+        return { path, base: dirname(path), content: readFileSync(path, "utf8") };
+      },
+    });
+    const classes = await page.evaluate(() => [...document.querySelectorAll("[class]")].flatMap(el => [...el.classList]));
+    await page.mouse.move(600, 300);
+    await page.addStyleTag({ content: compiler.build(classes) });
+    const more = row.locator("[data-member-more]");
+    const opacity = () => more.evaluate((el: Element) => getComputedStyle(el).opacity);
+    return { page, row, more, opacity };
+  }
+
+  it("keeps status positions fixed on hover and aligned with the row without actions", async () => {
+    const { page, row, opacity } = await openRoster();
+    const edges = () => page.locator("[data-worker-state]").evaluateAll((els: Element[]) => els.map(el => el.getBoundingClientRect().right));
+    await expect.poll(opacity).toBe("0");
+    const rest = await edges();
+    await row.hover();
+    await expect.poll(opacity).toBe("1");
+    expect(await edges()).toEqual(rest);
+    expect(new Set(rest).size).toBe(1);
+  });
+
+  it("hides ⋯ after pointer leave when a second click, Escape or an outside click closes the menu", async () => {
+    const { page, row, more, opacity } = await openRoster();
+    for (const close of [() => more.click(), () => page.keyboard.press("Escape"), () => page.mouse.click(600, 300)]) {
+      await row.hover();
+      await more.click();
+      await page.getByRole("menu").waitFor();
+      await close();
+      await page.mouse.move(600, 300);
+      expect(await more.getAttribute("aria-expanded")).toBe("false");
+      await expect.poll(opacity).toBe("0");
+    }
+  });
+
+  it("shows ⋯ on Tab and returns visible keyboard focus after Escape", async () => {
+    const { page, more, opacity } = await openRoster();
+    await page.keyboard.press("Tab");
+    await expect.poll(opacity).toBe("1");
+    await page.keyboard.press("Enter");
+    await page.getByRole("menu").waitFor();
+    await page.keyboard.press("Escape");
+    expect(await more.evaluate((el: Element) => el.matches(":focus-visible"))).toBe(true);
+    await expect.poll(opacity).toBe("1");
   });
 });
 
@@ -723,7 +809,7 @@ describe("Item 4b: Keyboard access to bot ⋯ menu (Message + Remove confirm, re
     const moreBtn = scoutRow.querySelector<HTMLButtonElement>("[data-member-more]")!;
     expect(moreBtn).not.toBeNull();
     expect(focusables).toContain(moreBtn);
-    expect(moreBtn.className).toContain("group-focus-within/row:opacity-100");
+    expect(moreBtn.className).not.toContain("group-focus-within/row:opacity-100");
     expect(moreBtn.className).toContain("focus-visible:opacity-100");
 
     // Focus via keyboard and activate with Enter (simulating native button Enter -> click)
@@ -817,7 +903,7 @@ describe("Acceptance 4: Every Remove path asks first (Cancel, Escape, backdrop r
     expect(dialog.textContent).toContain("Remove Scout?");
     await act(async () => store.dispatch!({ type: "groupPatched", group: { id: "g-own", memberIds: ["scout", "juno", "muse"] } }));
     await click([...dialog.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Remove"));
-    expect(mutations()).toEqual([{ method: "PATCH", path: "/api/groups/g-own", body: { memberIds: ["juno", "muse"] } }]);
+    expect(mutations()).toEqual([{ method: "PATCH", path: "/api/groups/g-own", body: { removeMemberId: "scout" } }]);
     expect(store.groups[0].memberIds).toEqual(["juno", "muse"]);
   });
 

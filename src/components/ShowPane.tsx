@@ -8,7 +8,7 @@ import { mediaFile, type MediaSource } from "@/lib/show-media";
 import { pageTheme } from "@/lib/page-theme";
 import { openLosesSignIn, openOutside, saveFile } from "@/lib/open-file";
 import { usePaneWidth } from "@/lib/pane-width";
-import { closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFolder, watchText, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
+import { closeAllTabs, closeOtherTabs, closeTab, linkedFileSrc, linkedFolder, PANE_TOOLS, showItem, showName, showGroupTab, tabKey, takeFolder, usePanePulse, usePaneTabs, useGroupTab, useWorkerFocus, watchFolder, watchText, type FolderListing, type PaneEntry, type ShowItem } from "@/lib/show-pane";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { useSkin } from "@/lib/skins";
@@ -144,6 +144,18 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
     // The checker opens from its card, which the store does not hold.
     if (next === "check" && view.key === active) openPaneTool("check", threadId, card, phone);
   };
+  const closeOthers = (view: TabView) => {
+    if (!threadId) return;
+    closeOtherTabs(threadId, view.key);
+    if (view.key !== "check" && watch?.threadId === threadId) closeVerifyWatch();
+    else if (view.key === "check" && (active !== "check" || covered)) openPaneTool("check", threadId, card, phone);
+  };
+  const closeAll = () => {
+    if (!threadId) return;
+    if (onMembers) showGroupTab(threadId, "people");
+    closeAllTabs(threadId);
+    if (watch?.threadId === threadId) closeVerifyWatch();
+  };
   // Each tab opened while the pane is up stays mounted behind the open one, so going back to it never reloads.
   const [kept, setKept] = useState<{ threadId?: string; entries: readonly PaneEntry[] }>({ entries: [] });
   let keep = kept.threadId === threadId ? kept.entries.filter((entry) => tabKey(entry) === active || opened.some((tab) => tabKey(tab) === tabKey(entry))) : [];
@@ -263,7 +275,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
         {rail && title && <span className="pane-rail-title"><title.icon size={16} aria-hidden /><span className="truncate">{title.name}</span></span>}
         {!rail && threadId && (views.length > 0 || activityTab || peopleTab) && <div className="show-pane-row" onWheel={wheel}>
           <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onKeyDown={(event) => railKeyDown(event, true)}>
-            <PaneTabs row={strip} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onSay={setSaid} />
+            <PaneTabs row={strip} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onCloseOthers={closeOthers} onCloseAll={closeAll} onSay={setSaid} />
             {activityTab}
             {peopleTab}
           </div>
@@ -294,7 +306,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       {onMembers && roster && <PeoplePage roster={roster} workers={memberWorkers} focusWorker={memberWorkers ? workerFocus : undefined} target={crew?.peopleTarget} onMention={crew?.onMention} onClose={phone ? closePane : stay} maximized={expanded} />}
       {rail && threadId && (
         <div ref={column} role="tablist" aria-orientation="vertical" className="pane-rail" onKeyDown={railKeyDown}>
-          <PaneTabs rail row={column} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onSay={setSaid} />
+          <PaneTabs rail row={column} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onCloseOthers={closeOthers} onCloseAll={closeAll} onSay={setSaid} />
           {menuRows.length > 0 && <span className="pane-rail-add"><PaneToolMenu rows={menuRows} onPick={open} /></span>}
           {(peopleTab || activityTab) && (views.length > 0 || menuRows.length > 0) && <i aria-hidden className="pane-rail-rule" />}
           {activityTab}

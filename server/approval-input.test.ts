@@ -59,7 +59,7 @@ const verdict = find(index, (node) => ts.isVariableDeclaration(node) && node.nam
 
 function decide(event: Record<string, unknown>, unattended = true, bot: AutoApprover = { autoApprove: true }, webhook = false) {
   const scope = {
-    permission: true, asker: bot, event, readOnly: false, cardless: false, unattended, webhook, autoVerdict,
+    permission: true, asker: bot, event, readOnly: false, cardless: false, unattended, webhook, origin: undefined, autoVerdict,
     turnCwdByThread: new Map([["thread", project]]),
   };
   return new Function(...Object.keys(scope), js(`return (${verdict.initializer!.getText(index)});`))(...Object.values(scope)) as ReturnType<typeof autoVerdict>;

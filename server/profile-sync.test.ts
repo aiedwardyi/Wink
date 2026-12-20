@@ -32,6 +32,7 @@ import {
   publishableSyncChanges,
   profileImportDue,
   syncedDeleteChoice,
+  syncedModelPatch,
   forgetSynced,
   unsyncedChanges,
   parseSyncOperationText,
@@ -76,6 +77,27 @@ function operation(input: Partial<Parameters<typeof createSyncOperation>[0]> = {
 }
 
 describe("profile sync operations", () => {
+  it("lets the newest user photo win, and a newer clear removes it", async () => {
+    const folder = mkdtempSync(join(tmpdir(), "orbit-photo-"));
+    roots.push(folder);
+    mkdirSync(join(folder, "changes"));
+    function write(sequence: number, deviceId: string, avatarAsset: string | null) {
+      const operationId = `photo-${sequence}`;
+      const op = { ...operation({ sequence, operationId, deviceId, recordedAt: 100 }), entity: "photo", entityId: "profile",
+        changes: { avatarAsset, avatarCleared: !avatarAsset } };
+      writeFileSync(join(folder, "changes", `${sequence}-${deviceId}-${operationId}.photo`), JSON.stringify(op));
+    }
+    write(1, "pc-b", "assets/new.png");
+    write(2, "pc-a", "assets/old.png");
+    const read = readSyncOperations(folder);
+    expect(read.invalidFiles).toEqual([]);
+    expect(applySyncOperations(emptyProfileSyncState(), read.operations).photo?.changes).toEqual({ avatarAsset: "assets/new.png", avatarCleared: false });
+    write(3, "pc-b", null);
+    const next = await readSyncOperationsAsync(folder);
+    expect(next.invalidFiles).toEqual([]);
+    expect(applySyncOperations(emptyProfileSyncState(), next.operations).photo?.changes).toEqual({ avatarAsset: null, avatarCleared: true });
+  });
+
   it("imports only explicitly created section names and keeps the newest at the cap", () => {
     const folder = mkdtempSync(join(tmpdir(), "orbit-profile-sync-section-"));
     roots.push(folder);
@@ -839,6 +861,18 @@ describe("automatic bot sync", () => {
     expect(b.bots.get("tutor")!.changes.description).toBe("new unsaved");
     expect(publish(b)).toMatchObject([{ entityId: "g-a-tutor", changes: { description: "new unsaved" } }]);
     expect(importInto(a).bots[0]!.apply).toEqual({ description: "new unsaved" });
+  });
+
+  it("merges a partial pick against the shared model and accepts older PCs' model changes", () => {
+    const shared = { instanceId: "first", model: "one" };
+    const bot = { modelSelection: { instanceId: "second", model: "two" }, usageMove: { shared } };
+    const apply = (changes: Parameters<typeof syncedModelPatch>[1]) =>
+      syncedModelPatch(bot, changes, (_, model) => model !== "missing", () => undefined);
+    expect(apply({ title: "Updated" })).toEqual({});
+    expect(apply({ model: "missing" })).toEqual({});
+    expect(apply({ effort: "high" })).toStrictEqual({ modelSelection: { ...shared, effort: "high" }, usageMove: undefined });
+    const older = { instanceId: "third", model: "three" };
+    expect(apply(older)).toStrictEqual({ modelSelection: older, usageMove: undefined });
   });
 
   it("applies a remote effort change without reverting a pending local model edit", () => {

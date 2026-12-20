@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { applyLocale, I18nProvider, translate } from "@/lib/i18n";
 import { MOTION_FAST_MS } from "@/lib/motion";
+import * as stats from "@/lib/usage-stats";
 import { StoreProvider, type Bot, type Group, type Message } from "@/state/store";
 
 import { ChatView } from "./ChatView";
@@ -44,7 +45,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(console, "warn").mockImplementation(() => {});
   const media = window.matchMedia.bind(window);
-  vi.spyOn(window, "matchMedia").mockImplementation((query) => ({ ...media(query), matches: query.includes("reduced-motion") && reduced }));
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => Object.defineProperty(media(query), "matches", { value: query.includes("reduced-motion") && reduced }));
   Object.defineProperty(window, "ogb", { configurable: true, writable: true, value: undefined });
   applyLocale("en");
   calls = [];
@@ -104,6 +105,17 @@ function setPicker(pickFolder: (current?: string) => Promise<string | null>) {
 }
 
 describe("missing project folder", () => {
+  it.each(["chat", "group"])("does not count the automatic %s resend as a Retry press", async (kind) => {
+    setPicker(vi.fn(async () => replacement));
+    const host = await mount(kind === "group" ? group : undefined);
+    const press = vi.spyOn(stats, "trackButton");
+    await click(choose(host));
+    expect(retries()).toHaveLength(0);
+    await advance(MOTION_FAST_MS + 700);
+    expect(retries()).toHaveLength(1);
+    expect(press.mock.calls.map(([name]) => name)).not.toContain("retry");
+  });
+
   it("replaces Retry, picks near the missing folder, saves and reruns once after the fade and hold", async () => {
     const pickFolder = vi.fn(async () => replacement);
     setPicker(pickFolder);

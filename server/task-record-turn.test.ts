@@ -15,7 +15,8 @@ import { quickAnswersSinceLastUserTurn } from "./quick-ask.ts";
 import { composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys } from "./replies.ts";
 import { stoppedRepliesSinceLastUserTurn } from "./stopped-reply.ts";
 import { Store } from "./store.ts";
-import { asksNudge } from "./task-asks.ts";
+import * as taskAsks from "./task-asks.ts";
+import type { TaskResumePacket } from "./task-state.ts";
 import * as turns from "./turn-context.ts";
 import { removeTestData } from "./testing/test-home.ts";
 
@@ -24,12 +25,14 @@ const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").repl
 const start = source.indexOf("  let transcript = prepared.transcript;");
 const end = source.indexOf("\n  const persona = [", start);
 if (start < 0 || end < start) throw new Error("Missing turn preparation section");
-const compile = (result: string) => new Function(`${ts.transpileModule(`function run(scope) { with (scope) {
-  ${source.slice(start, end)}
+const compile = (result: string, body = source.slice(start, end)) => new Function(`${ts.transpileModule(`function run(scope) { with (scope) {
+  ${body}
   return ${result};
 } }`, { compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.None } }).outputText}\nreturn run;`)();
 const prepareTurn = compile("{ turnText, resume }");
 const prepareInputs = compile("{ turnText, resumeFallback, recycled: systemRecycleText() }");
+const stamp = compile('stampShownAsks(threadId, sent, "turn")', source.slice(source.indexOf("function stampShownAsks("), source.indexOf("function saveLandedCloses(")));
+const room = compile("roomContext", source.slice(source.indexOf("  const roomContext = ["), source.indexOf("  const riders = authority")));
 
 const RECORD = "[Wink task record]\nGoal: ship the trim";
 
@@ -47,7 +50,7 @@ afterEach(() => {
 const instanceId = "claude";
 const model = "claude-opus-5-5";
 
-function summarizedChat() {
+function summarizedChat(driverKind = "fake", taskRecord?: Pick<TaskResumePacket, "asks" | "checkedAt">, typed = false) {
   const store = new Store(() => ({ instanceId, model }));
   const bot = store.createBot({}, { seedMessages: false });
   const threadId = bot.threadId;
@@ -60,7 +63,7 @@ function summarizedChat() {
   store.markTaskDispatched(bot.id, threadId, instanceId, model);
   store.setResumeCursor(bot.id, instanceId, "session-1", threadId);
   store.markResumeSeeded(bot.id, threadId, { instanceId, cursor: "session-1", compactionId: summary.id });
-  const instance = { driverKind: "fake", adapter: { capabilities: { sessionModelSwitch: "in-session" } } };
+  const instance = { driverKind, adapter: { capabilities: { sessionModelSwitch: "in-session" } } };
 
   const send = async (text: string, landed = false, nativeAt: number | null = landed ? 1 : null, prepare = prepareTurn) => {
     const userMessage = store.appendMessage(threadId, { role: "user", kind: "text", text });
@@ -72,7 +75,8 @@ function summarizedChat() {
     expect(ready.compaction).toBeUndefined();
     const prepared = landed ? { ...ready, compaction: store.activePath(threadId).find((row) => row.id === summary.id)!.compaction } : ready;
     const turn = prepare({
-      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => false, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge, notOwnerChats: () => new Set(), stampShownAsks: () => {}, freshSessionMemory: () => "",
+      ...context, ...turns, ...mail, quickAnswersSinceLastUserTurn, roomEchoesSinceLastUserTurn, callLinesSinceLastUserTurn, stoppedRepliesSinceLastUserTurn, closedAskNotes, turnStartedByUser: () => typed, composeUserTurnPrompt, turnReplaysTranscript, userTurnReactionKeys, asksNudge: taskAsks.asksNudge, notOwnerChats: () => new Set(), stampShownAsks: () => {}, freshSessionMemory: () => "",
+      supportsWorkspaceFiles: () => false, supportsPrivateForumRecall: () => false,
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       text, userMessage, activeMessages, skipTranscript, prepared,
       latestCompactionId: ready.compactionId ?? null, sessionPrompt: undefined, nativeAt,
@@ -81,7 +85,7 @@ function summarizedChat() {
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),
       rewound: false, recovering: false, unsettled: "", recoveryLatestUserText: text,
       continuation: undefined, opts: {}, cfg: {}, reactions: {}, guestSessions: new GuestSessions(), threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null }) }, modelContextWindow: 200_000,
-      taskRecord: undefined, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
+      webhook: false, taskRecord, durableTaskRecordText: RECORD, commsDepth: 0, codexHistory: false,
       closes: { notes: () => [] }, lane: false, myRoomBotTurns: { workerAsk: () => undefined }, crossChatPause: { orderOf: () => undefined, pauseFor: () => null },
     });
     store.appendMessage(threadId, { role: "bot", kind: "text", text: "ok" });
@@ -89,6 +93,36 @@ function summarizedChat() {
   };
   return { store, bot, threadId, send };
 }
+
+it.each([...turns.ENGINE_NAMES])("sends quiet asks alongside the sprint on %s (%s)", async (driver) => {
+  const now = Date.now();
+  const asks: taskAsks.TaskAsk[] = [
+    { id: "A1", ask: "Restore drafts", status: "building", ref: "PR #12", at: 1, changedAt: 1 },
+    { id: "A2", ask: "Fix export", status: "building", at: now, changedAt: now },
+  ];
+  const taskRecord = { asks };
+  const { send, threadId } = summarizedChat(driver, taskRecord, true);
+  const inRoom = () => room({
+    asksNudge: taskAsks.asksNudge, taskRecord, typed: false, latestUser: undefined, prepared: { transcript: [] },
+    roomMail: [], workers: { text: [] }, member: true, history: [], bot: { id: "bot" }, instance: { driverKind: driver },
+    memberClosedAskNotes: () => [], closes: { notes: () => [] },
+  });
+  const dispatched = (sent: string) => stamp({
+    ...taskAsks, threadId, sent, sentVerdicts: new Map(), taskPacketForWrite: () => taskRecord,
+    persistTaskPacket: (packet: TaskResumePacket) => Object.assign(taskRecord, packet),
+  });
+  const full = await send("thanks", true);
+  expect(full.turnText).toBe(`${RECORD}\n\nthanks`);
+  dispatched(full.turnText);
+  expect(inRoom()).toContain("[Wink quiet check");
+  const { turnText } = await send("thanks");
+  expect(turnText).toContain("[Wink quiet check");
+  expect(turnText).toContain("- A1 building: Restore drafts (PR #12)");
+  expect(turnText).toContain("[Wink sprint - what you're building, newest first]\n- A2 building: Fix export");
+  dispatched(turnText);
+  expect((await send("thanks")).turnText).not.toContain("[Wink quiet check");
+  expect(inRoom()).toBe("");
+});
 
 it("sends the task record only when the session restarts or a summary lands", async () => {
   const { store, bot, threadId, send } = summarizedChat();

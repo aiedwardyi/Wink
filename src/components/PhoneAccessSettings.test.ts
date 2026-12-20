@@ -551,6 +551,55 @@ describe("This PC", () => {
   const signedIn = () => ({ state: "signed-in", email: EMAIL });
   const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]');
 
+  it.each([
+    ["en", "Turn On", "Your drive is full. Free up some space, then try again."],
+    ["ko", "켜기", "저장 공간이 가득 찼어요. 공간을 비운 뒤 다시 시도해 주세요."],
+  ])("explains a full drive when the switch returns a relay error in %s", async (locale, turnOn, line) => {
+    localStorage.setItem("omb-locale", locale);
+    serve({
+      "GET /api/phone-relay/status": () => status({ enabled: false, state: "off", host: null }),
+      "GET /api/google-account": signedIn,
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "PUT /api/phone-relay": () => status({ state: "off", host: null, lastError: "ENOSPC: no space left on device, write" }),
+    });
+    const { host, root } = await renderView();
+    await act(async () => click(host.querySelector('[role="switch"]')!));
+    await act(async () => click(button(dialog()!, turnOn)));
+    expect(host.textContent).toContain(line);
+    expect(host.textContent).not.toMatch(/ENOSPC|no space left/);
+    expect(host.querySelector('[role="alert"], .text-danger')).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  it("keeps the switch on Devices when joining needs more drive space", async () => {
+    const onNoRelay = vi.fn();
+    serve({
+      "GET /api/phone-relay/status": joinable,
+      "GET /api/google-account": signedIn,
+      "POST /api/phone-relay/google-enroll": () => { throw new ServerError("disk_full"); },
+    });
+    const { host, root } = await renderView({ onNoRelay });
+    await act(async () => click(host.querySelector('[role="switch"]')!));
+    await act(async () => click(button(dialog()!, "Turn On")));
+    expect(host.textContent).toContain("Your drive is full. Free up some space, then try again.");
+    expect(onNoRelay).not.toHaveBeenCalled();
+    await act(async () => root.unmount());
+  });
+
+  it("explains a full drive when saving the switch fails", async () => {
+    serve({
+      "GET /api/phone-relay/status": () => status(),
+      "GET /api/google-account": signedIn,
+      "GET /api/phone/devices": () => ({ phones: [] }),
+      "PUT /api/phone-relay": () => { throw new ServerError("ENOSPC: write"); },
+    });
+    const { host, root } = await renderView();
+    await act(async () => click(host.querySelector('[role="switch"]')!));
+    expect(host.textContent).toContain("Your drive is full. Free up some space, then try again.");
+    expect(host.querySelector('[role="alert"], .text-danger')).toBeNull();
+    await act(async () => root.unmount());
+  });
+
   it("switch on asks once, off never asks", async () => {
     let relay = status({ enabled: false, state: "off", host: null });
     const put = vi.fn((init?: RequestInit) => {

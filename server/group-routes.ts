@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { askUserCardPatchSchema, choiceLabel } from "./ask-user.ts";
+import { askUserCardPatchSchema, choiceLabel, settledAsk } from "./ask-user.ts";
 import { validateBotCwd } from "./bot-cwd.ts";
 import { EVENTS_DIR, NATIVE_DIR } from "./config.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
@@ -15,13 +15,15 @@ import { removeRotatingLog } from "./rotating-log.ts";
 import { finishEnd, stopRoomAsks, type HostedGroup } from "./rooms/asks.ts";
 import { createRoom, noticeText, roomEntry, roomPeople } from "./rooms/db.ts";
 import { roomBotsRefusal } from "./rooms/guards.ts";
+import { groupPictureRoom } from "../shared/group-picture.ts";
 import { roomFile } from "./rooms/files.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoster, setPeopleOnly } from "./rooms/people-only.ts";
 import { groupOthers } from "./group-responders.ts";
 import { hostRoomFiles, stopBotChain } from "./rooms/send.ts";
-import { acceptedSendMatch, KeyedTurns, parseSendId, type SendSequencer } from "./send-idempotency.ts";
+import { acceptedSendMatch, parsePasted, parseSendId, type SendSequencer } from "./send-idempotency.ts";
+import { createCardAnswers, type CardClaims } from "./live-sync/card-claims.ts";
 import { cancelQueuedRoomParticipations } from "./steer-queue.ts";
-import { ANSWERED_IN_CHAT, answerPrefix, askStates, isAskUserCard, scanQuestion, shownAnswer } from "../shared/open-question.ts";
+import { ANSWERED_IN_CHAT, answerPrefix, isAskUserCard, scanQuestion, shownAnswer } from "../shared/open-question.ts";
 import { EVERYONE_MENTION } from "../shared/room-routing.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
 import { coldLoad } from "./cold-thread.ts";
@@ -32,6 +34,7 @@ const GROUP_BUSY = "this group is working or waiting on you - finish that turn f
 const GROUP_WORKING = "this group is working - stop that turn first";
 
 type GroupRouteDeps = {
+  cardClaims?: CardClaims;
   store: Store;
   clientMessage: (message: Message) => Message;
   registry: ProviderRegistry;
@@ -48,7 +51,7 @@ type GroupRouteDeps = {
   lastReply: Map<string, { text: string; messageId: string }>;
   sendSequencer: SendSequencer;
   resolveReplyTarget: (threadId: string, value: unknown) => Message | undefined;
-  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds?: readonly string[], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[], human?: boolean) => Message;
+  startGroupTurn: (groupId: string, text: string, replyTo?: Message, sendId?: string, askerId?: string, answersCard?: string, roomFileIds?: readonly string[], actedAt?: number, waited?: boolean, sendSeq?: number, sentAfterId?: string | null, mentionIds?: string[], human?: boolean, pasted?: Message["pasted"]) => Message;
   replies?: import("./rooms/question-replies.ts").RoomReplies;
   /** A bot's own call: its line keeps file names, never the host's files, as on the host's room file routes. */
   botCaller?: (req: IncomingMessage) => boolean;
@@ -108,19 +111,14 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
   } = deps;
   // a Stop that lands while a room send awaits its steer
   const roomStops = new Map<string, number>();
-  const cardAnswers = new KeyedTurns();
+  const cardAnswers = createCardAnswers(deps.cardClaims);
   // A synced room displays every row, including siblings outside the selected parent chain.
   const questionConflict = (rows: Message[], asked: Message) => {
-    const state = askStates(rows).get(asked);
-    if (!state || state.state === "waiting") return;
-    const answer = state.state === "answered" ? state.by : undefined;
-    // Older windows can only apply a card patch. Project the answer without changing storage.
-    const message = state.state === "answered" && !asked.card!.answered
-      ? { ...asked, card: { ...asked.card!, answered: state.reply } }
-      : asked;
+    const settled = settledAsk(rows, asked.id);
+    if (!settled) return;
     return {
       status: 409,
-      body: { error: "question already settled", message: clientMessage(message), answer: answer && clientMessage(answer) },
+      body: { error: "question already settled", message: clientMessage(settled.message), answer: settled.answer && clientMessage(settled.answer) },
     };
   };
   const roomBots = (memberIds: string[], people: readonly string[] = []) => roomBotsRefusal(memberIds.map((id) => store.bot(id)!), people);
@@ -363,11 +361,14 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         if (!Number.isFinite(body.readAt)) return json(res, 400, { error: "readAt must be a time in ms" });
         patch.readAt = body.readAt;
       }
-      if (body.memberIds !== undefined) {
+      const removal = z.object({ removeMemberId: z.string() }).safeParse(body);
+      const remaining = removal.success ? (ids: string[]) => ids.filter(id => id !== removal.data.removeMemberId) : undefined;
+      const memberIds = remaining ? remaining(existing.memberIds) : body.memberIds;
+      if (memberIds !== undefined) {
         // A DM is the pair it was opened for; only real rooms have a roster.
         if (existing.dm) return json(res, 400, { error: "direct-message channels cannot change members" });
-        const empty = peopleOnlyRoster(body.memberIds);
-        const roster = empty.ok ? empty : checkedMemberIds(body.memberIds, existing.memberIds);
+        const empty = peopleOnlyRoster(memberIds);
+        const roster = empty.ok ? empty : checkedMemberIds(memberIds, existing.memberIds);
         if (!roster.ok) return json(res, 400, { error: roster.error.replace("channel", "room") });
         const refusal = existing.hosted ? roomBots(roster.memberIds, roomPeople(existing.hosted.roomId).map((person) => person.name)) : null;
         if (refusal) return json(res, 400, { error: refusal });
@@ -389,8 +390,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         patch.cwd = checked.cwd ?? undefined;
       }
       if (body.picture !== undefined) {
-        if (!existing.hosted) return json(res, 400, { error: "not a team room" });
-        const file = typeof body.picture === "string" ? roomFile(existing.hosted.roomId, body.picture) : null;
+        if (existing.dm) return json(res, 400, { error: "not a group" });
+        const file = typeof body.picture === "string" ? roomFile(groupPictureRoom(existing), body.picture) : null;
         if (body.picture !== null && !file?.type.startsWith("image/")) return json(res, 400, { error: "picture must be a room image id" });
         patch.picture = file?.id;
       }
@@ -431,9 +432,13 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         if (runs.length) await Promise.all(runs.filter(run => !members.includes(run.bot.id)).map(run => stopMember(existing.threadId, run.bot.id)));
         else if (leaving && !members.includes(leaving)) await stopMember(existing.threadId, leaving);
       }
-      if (body.cwd !== undefined) repinRoomCwd(store, existing, patch.cwd as string | undefined);
-      if (existing.hosted && Array.isArray(patch.memberIds)) setPeopleOnly(existing.hosted.roomId, !patch.memberIds.length);
-      rooms?.edited(existing, patch);
+      // Another device can edit the roster while the interrupt is pending.
+      const current = remaining ? store.group(m[1]) : existing;
+      if (!current) return json(res, 404, { error: "no such room" });
+      if (remaining) patch.memberIds = remaining(current.memberIds);
+      if (body.cwd !== undefined) repinRoomCwd(store, current, patch.cwd as string | undefined);
+      if (current.hosted && Array.isArray(patch.memberIds)) setPeopleOnly(current.hosted.roomId, !patch.memberIds.length);
+      rooms?.edited(current, patch);
       const group = store.patchGroup(m[1], patch);
       if (patch.memberIds) deps.replies?.wake();
       if (!group) return json(res, 404, { error: "no such room" });
@@ -482,6 +487,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         return json(res, 409, { error: "the channel switched tasks before it could receive the message" });
       }
       const sendId = parseSendId(body.sendId);
+      const pasted = parsePasted(body.pasted, text);
       const cardId = typeof body.cardId === "string" && body.cardId ? body.cardId : undefined;
       // Previous clients send only cardId and the (possibly quoted) option text.
       const choice = cardId && shownAnswer({ role: "user", kind: "text", text, answersCard: cardId });
@@ -510,7 +516,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       const receipt = await sendSequencer.run(
         sendId ? `group:${group.id}:${threadId}:${sendId}` : undefined,
         JSON.stringify([text, replyTo?.id, cardId, answered]),
-        () => cardAnswers.run(cardId ? `${threadId}:${cardId}` : undefined, async () => {
+        () => cardAnswers.answer(threadId, cardId, answered, async (remote) => {
           if (sendId) {
             const accepted = acceptedSendMatch(store.messagesFor(threadId), sendId, text, replyTo?.id);
             if (accepted.kind === "conflict" || (accepted.kind === "match" && accepted.message.answersCard !== cardId)) {
@@ -541,6 +547,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             }
             const conflict = questionConflict(rows, asked);
             if (conflict) return conflict;
+            if (remote) return { status: 409, body: { error: "question already settled", message: clientMessage(remote) } };
             const asker = asked.from?.botId;
             const bot = asker ? store.bot(asker) : undefined;
             if (!bot || bot.hidden || !current.memberIds.includes(bot.id)) {
@@ -555,7 +562,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
           const canSteer = Boolean(!deps.replies?.in(threadId).length && current.busyBotId && (!askerId || askerId === current.busyBotId));
           const ownerOrder = human ? deps.nextOwnerOrder?.() : undefined;
           const steered = canSteer
-            ? await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName }, current, text, replyTo, sendId, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, askerId)
+            ? await steerRoomSend({ store, instanceForBot: deps.instanceForBot, userName: deps.userName }, current, text, replyTo, sendId, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, askerId, pasted)
             : null;
           // a Stop during the steer await hands the line back, as a 1:1 Send now
           if (!steered && roomStops.get(current.id) !== stops) return { ok: true as const, cancelled: true as const, threadId };
@@ -568,7 +575,8 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
             // A typed answer uses the open asker as its fallback. A choice always goes to its own asker.
             const asker = (canSteer ? choiceAsker(ready) : askerId) ?? scanQuestion(store.messagesFor(threadId))?.from?.botId;
             if (typeof asker === "object") return asker;
-            message = startGroupTurn(ready.id, text, replyTo, sendId, asker, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, ...(human ? [] : [false] as const));
+            const marks: [boolean?, Message["pasted"]?] = pasted ? [human, pasted] : human ? [] : [false];
+            message = startGroupTurn(ready.id, text, replyTo, sendId, asker, cardId, roomFileIds, actedAt, waited, sendSeq, sentAfterId, mentionIds, ...marks);
             if (human && ownerOrder !== undefined) {
               deps.onOwnerGroupSend?.(ready, threadId, text, ownerOrder, message.id, replyTo, asker, cardId, mentionIds);
             }
@@ -609,9 +617,9 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       roomStops.set(group.id, (roomStops.get(group.id) ?? 0) + 1);
       cancelGroupTurnOperations(group.id, group.threadId);
       taskResumes.forgetThread(group.threadId);
-      cancelQueuedRoomParticipations(group.id, group.threadId);
-      if (group.hosted) {
-        stopBotChain(group.hosted.roomId);
+      const cancelled = cancelQueuedRoomParticipations(group.id, group.threadId);
+      if (group.hosted) stopBotChain(group.hosted.roomId);
+      if (group.hosted || cancelled) {
         // hides the strip even when no host bot was working
         broadcast({ kind: "group", group: publicGroupState(group) });
       }

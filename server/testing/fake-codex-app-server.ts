@@ -44,6 +44,7 @@ const mode = process.env.FAKE_CODEX_MODE ?? "happy";
 const astraRejection = process.env.FAKE_CODEX_ASTRA_REJECTION;
 const version = process.env.FAKE_CODEX_VERSION ?? "0.147.0";
 let selectedModel: string | undefined;
+let thread: { sandbox?: string; developerInstructions?: string } | undefined;
 
 if (process.argv[2] === "--version") {
   process.stdout.write(`codex-cli ${version}\n`);
@@ -171,6 +172,7 @@ process.stdin.on("data", (chunk) => {
 
     if (msg.method) calls.push({ method: msg.method, params: msg.params ?? null });
 
+    if (msg.method === "thread/start" || msg.method === "thread/resume") thread = msg.params;
     switch (msg.method) {
       case "initialize":
         out({ jsonrpc: "2.0", id: msg.id, result: { ok: true, userAgent: `codex/${version}` } });
@@ -379,7 +381,7 @@ process.stdin.on("data", (chunk) => {
         }
         const prompt = msg.params.input?.[0]?.text ?? "";
         const summaryFile = process.env.FAKE_CODEX_SUMMARY_FILE;
-        if (summaryFile && prompt.startsWith("Create a provider-neutral durable summary")) {
+        if (summaryFile && prompt.endsWith("\n</new_history>")) {
           const { body, quotes }: { body: string; quotes: string[] } = JSON.parse(readFileSync(summaryFile, "utf8"));
           // Background summaries must not overwrite the chat turn's dump.
           const batch = String(process.pid).padStart(8, "0");
@@ -444,7 +446,7 @@ process.stdin.on("data", (chunk) => {
           out({ jsonrpc: "2.0", id: 100, method: "execCommandApproval", params: { command: approvalCommand } });
           // turn continues from the approval response handler above
         } else {
-          const reply = taggedReply(msg.params.input);
+          const reply = taggedReply(msg.params.input, thread);
           // Leave the command open until the test has switched and queued sends.
           const gate = process.env.FAKE_CODEX_TOOL_GATE;
           if (gate && existsSync(gate)) {

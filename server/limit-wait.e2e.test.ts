@@ -3,7 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, onTestFailed, vi } from "vitest";
 import { z } from "zod";
 
 import { AccountService } from "./accounts.ts";
@@ -40,7 +40,7 @@ async function stop() {
 afterEach(async () => { await stop(); removeTestData(home); });
 
 interface ChatOptions {
-  resetReply?: boolean;
+  resetReply?: boolean; nickname?: string;
   refusal?: "limit" | "sign-in"; weekOnly?: boolean; five?: boolean; gate?: boolean; astra?: boolean;
   room?: boolean; group?: boolean; full?: boolean; weekly?: boolean; tools?: boolean; pinned?: boolean; spent?: boolean; addedMain?: boolean;
   alternatives?: number; failAll?: boolean; noReply?: boolean; codexLimit?: boolean; reserved?: string;
@@ -56,6 +56,8 @@ interface ChatOptions {
 const terminalModels: Record<string, string> = { deskGrok: "grok-4.7", deskGemini: "gemini-4-neon-medium", deskMuse: "muse-ember-1.1" };
 
 async function chat(engine: "claude" | "codex" | "terminal", options: ChatOptions = {}) {
+  const trace: string[] = [];
+  onTestFailed(() => console.error(trace.join("\n")));
   const { weekly, tools = false, pinned = engine !== "claude", spent, planSpent } = options;
   home = createFixtureHome("limit-chat-");
   const dir = join(home, ".orbit");
@@ -193,9 +195,14 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
   const refresh = () => api("instances?refresh=1");
   const boot = async () => {
     port = await freePortBlock([0, 1]);
-    child = spawnHarness(process.execPath, ["--import", new URL("./testing/clock-hook.ts", import.meta.url).href, entry], {
+    child = spawnHarness(process.execPath, ["--import", new URL("./testing/clock-hook.ts", import.meta.url).href,
+      "--import", new URL("./testing/limit-wait-trace.ts", import.meta.url).href, entry], {
       env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codex, OMB_DATA_DIR: dir, CLOCK_FILE: clock,
         OMB_PORT: String(port), OMB_WEBHOOK_PORT: String(port + 1) },
+    });
+    child.on("message", message => {
+      const line = z.string().startsWith("limit wait ").safeParse(message);
+      if (line.success) trace.push(line.data);
     });
     let output = "";
     child.stdout!.on("data", data => output += data);
@@ -204,7 +211,11 @@ async function chat(engine: "claude" | "codex" | "terminal", options: ChatOption
     await refresh();
   };
   await boot();
-  if (options.weekOnly) await api("usage/refresh/deskClaude?fresh=1", "POST");
+  if (options.nickname) await api("accounts/deskCodex/name", "POST", { nickname: options.nickname });
+  if (options.weekOnly) {
+    const result = await api("usage/refresh/deskClaude?fresh=1", "POST");
+    expect(result).toMatchObject({ report: { windows: [{ id: "seven_day", usedPercent: 20 }] } });
+  }
   if (spent) await api("usage/refresh/deskCodex?fresh=1", "POST");
   const { bot } = z.object({ bot: botSchema }).parse(await api("bots", "POST", { name: "Fixture" }));
   const path = "bots/" + bot.id;
@@ -344,7 +355,7 @@ it.each([
     expect(prompt.split(marker)).toHaveLength(2);
     expect(prompt).toContain("Work saved so far.");
   }
-  expect(messages.find(row => row.tool?.usageWait)?.tool?.usageWait?.account).toMatch(calls ? /^Codex / : /^Claude /);
+  expect(messages.find(row => row.tool?.usageWait)?.tool?.usageWait?.account).toBe(calls ? "fixture@example.test" : "slot1@example.test");
 }, 60_000);
 
 it("resumes private work at reset with a group still queued", async () => {
@@ -390,7 +401,7 @@ it("skips a reserved Claude login without a usage read or prompt", async () => {
   await until(async () => expect(await h.wait()).toBe("finished"));
   expect(read(join(h.profiles[0].home, "reads"))).toBe("");
   expect(read(join(h.profiles[0].home, "prompts"))).toBe("");
-  expect(read(join(h.profiles[1].home, "prompts"))).toContain(marker);
+  expect(asked(h.profiles[1].home)).toBe(1);
   expect(h.turns()).toHaveLength(0);
 }, 60_000);
 
@@ -457,7 +468,7 @@ it("keeps a manual pick during the scan", async () => {
 }, 60_000);
 
 it("restores the first handoff and attachment after reload", async () => {
-  const h = await chat("claude", { pinned: true, noReply: true, effort: "high" });
+  const h = await chat("claude", { pinned: true, noReply: true, effort: "high", nickname: "Studio" });
   await until(async () => expect(["finished", "waiting", "manual"]).toContain(await h.wait()));
   await stop();
   await h.boot();
@@ -467,6 +478,10 @@ it("restores the first handoff and attachment after reload", async () => {
   expect(rows.find(row => row.tool?.usageWait)?.turnModel?.instanceId).toBe("deskCodex");
   expect(h.turns()).toHaveLength(1);
   expect(h.turns()[0].split("fixture-ref.txt")).toHaveLength(2);
+  expect(rows.find(row => row.tool?.usageWait)?.tool?.usageWait?.account).toBe("Studio");
+  await h.say("Check the outline");
+  await until(async () => expect(h.turns()).toHaveLength(2));
+  expect(h.turns()[1]).toContain("Check the outline");
 }, 60_000);
 
 it("skips a spent Main and checks the next sign-in before changing engines", async () => {
@@ -511,14 +526,20 @@ it.each(["together", "during a reply", "out of accounts"])("continues three chat
   const target = h.profiles[0]?.home;
   await until(async () => expect(prompts(h.claude)).toHaveLength(3));
   release(h.claude, 0);
-  if (scenario === "during a reply") await until(async () => expect(prompts(target)).toHaveLength(1));
+  if (scenario === "during a reply") {
+    await until(async () => expect(h.turns().length || prompts(target).length).toBeGreaterThan(0));
+    expect(h.turns()).toHaveLength(0);
+    expect(prompts(target)).toHaveLength(1);
+  }
   release(h.claude, 1);
   release(h.claude, 2);
   const states = async () => (await h.transcripts()).map(rows => rows.find(row => row.tool?.usageWait)?.tool?.usageWait?.state);
   await until(async () => {
     const current = await states();
-    expect(current.includes("manual") || current.includes("waiting") || (codex ? h.turns() : prompts(target)).length === 3).toBe(true);
+    const sent = codex ? h.turns().length === 3 : h.turns().length > 0 || prompts(target).length === 3;
+    expect(current.includes("manual") || current.includes("waiting") || sent).toBe(true);
   });
+  if (!codex) expect(h.turns()).toHaveLength(0);
   const sent = codex ? h.turns() : prompts(target);
   expect(sent).toHaveLength(3);
   for (const i of [0, 1, 2]) {
@@ -564,8 +585,14 @@ it("keeps a weekly-only reading through a live Claude event and restart", async 
   const file = join(h.dir, "rate-limits.json");
   await until(async () => expect(JSON.parse(read(file)).deskClaude.windows[0].usedPercent).toBe(100));
   await stop();
-  expect(JSON.parse(read(file)).deskClaude.singleWindow).toBe(true);
-  expect(JSON.parse(read(join(h.dir, "limit-waits.json"))).rows[0].requiredWindows).toEqual(["seven_day"]);
+  const check = () => {
+    expect(JSON.parse(read(file)).deskClaude).toMatchObject({ singleWindow: true, windows: [{ id: "seven_day", usedPercent: 100 }] });
+    expect(JSON.parse(read(join(h.dir, "limit-waits.json"))).rows[0].requiredWindows).toEqual(["seven_day"]);
+  };
+  check();
+  await h.boot();
+  expect(await h.wait()).toBe("waiting");
+  check();
 }, 60_000);
 
 it("resumes a saved Claude wait with an assumed five-hour window after a weekly reset", async () => {
@@ -655,7 +682,7 @@ it.each([
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toHaveLength(1);
   expect(rows.filter(row => row.text === "hello from fake claude")).toHaveLength(1);
-  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Claude /) } }]);
+  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: "slot1@example.test" } }]);
   expect([h.claude, ...h.profiles.map(slot => slot.home)].map(asked)).toEqual([1, 1, 0]);
   expect(h.turns()).toHaveLength(0);
   expect(JSON.parse(read(join(h.dir, "accounts.json"))).defaults.deskClaude).toBe(h.profiles[0].id);
@@ -671,7 +698,7 @@ it("goes to Codex once every Claude is unpaid or spent", async () => {
   expect(h.turns()[0].split(marker)).toHaveLength(2);
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toHaveLength(1);
-  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Codex /) } }]);
+  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: "fixture@example.test" } }]);
 }, 60_000);
 
 it("goes on with the next Codex when its ChatGPT plan has ended", async () => {
@@ -680,7 +707,7 @@ it("goes on with the next Codex when its ChatGPT plan has ended", async () => {
   await until(async () => expect(await h.wait()).toBe("finished"));
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toHaveLength(1);
-  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Codex /) } }]);
+  expect(rows.flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: "other@example.test" } }]);
   expect(h.turns()).toHaveLength(1);
   expect(read(join(h.codexSlot.home, "plan.json.turns")).split(marker)).toHaveLength(2);
   expect((await h.signIns()).find(account => account.id === "deskCodex")?.signIn).toBe("payment-due");
@@ -769,7 +796,7 @@ it.each(["deskGrok", "deskGemini", "deskMuse"])("goes on with the next AI once t
   expect(asked(h.claude)).toBe(0);
   const rows = await h.rows();
   expect(rows.filter(row => row.role === "user")).toHaveLength(1);
-  expect(rows.flatMap(row => row.tool?.ok === false ? row.tool : [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Codex /) } }]);
+  expect(rows.flatMap(row => row.tool?.ok === false ? row.tool : [])).toMatchObject([{ usageWait: { account: "fixture@example.test" } }]);
 }, 60_000);
 
 it("goes once around from a used-up Muse, then waits for Claude", async () => {
@@ -785,7 +812,7 @@ it("goes on from a used-up Muse it was moved to", async () => {
   await until(async () => expect(await h.wait()).toBe("finished"));
   expect((await h.current()).modelSelection).toMatchObject({ instanceId: "deskCodex", mode: "automatic" });
   expect(h.turns()).toHaveLength(1);
-  expect((await h.rows()).flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: expect.stringMatching(/^Codex /) } }]);
+  expect((await h.rows()).flatMap(row => row.tool ?? [])).toMatchObject([{ usageWait: { account: "fixture@example.test" } }]);
 }, 60_000);
 
 it("keeps Grok's notice when nobody can take over its used-up plan", async () => {

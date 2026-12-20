@@ -6,6 +6,11 @@ import { openQuestion, type OpenedChat } from "./open-question";
 import type { AcceptedSend } from "./send-accept";
 import { roomHost, roomPeople, roomTeamBots } from "./team-rooms";
 
+export function withGroupResponder(group: Group): Group {
+  if (group.defaultResponder) return group;
+  return { ...group, defaultResponder: { kind: group.dm ? "mentions" : "everyone" } };
+}
+
 /** Be defensive around rooms loaded while an older server is still running,
  * and around a lead removed by another client before the group patch arrives. */
 export function effectiveDefaultResponder(

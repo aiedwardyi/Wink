@@ -9,7 +9,7 @@ import { installRendererErrorReports } from "./lib/error-reports";
 import { startPhoneSeen } from "./lib/phone-seen";
 import { startTeamActive } from "./lib/team-active";
 import { isPhone } from "./lib/phone-swipe";
-import { startUsageStats } from "./lib/usage-stats";
+import { startStatsJourney, startUsageStats } from "./lib/usage-stats";
 import { statsUi } from "./lib/usage-stats-ui";
 import "./styles.css";
 
@@ -27,6 +27,7 @@ startColdOpenTiming();
 installRendererErrorReports();
 startPhoneSeen();
 startTeamActive();
+startStatsJourney();
 startUsageStats(statsUi, isPhone);
 
 const root = createRoot(document.getElementById("root")!);

@@ -18,15 +18,18 @@ import type { ProviderRegistry } from "./harness/registry.ts";
 import type { Login } from "./limit-rotation.ts";
 import type { LimitWait } from "./limit-wait-store.ts";
 import type { BotRecord } from "./store.ts";
+import { usageAccountName } from "./usage-pc.ts";
 
 const terminalEngines = new Map<string, Login["engine"]>([["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["museAgent", "muse"]]);
 const keyConfig = z.object({ auth: z.literal("key") });
 
 export const accountKey = (account = "") => createHash("sha256").update(account.toLowerCase()).digest("hex");
 
-export function subscriptionLabel(slot: Login, number = 1) {
+export function subscriptionLabel(slot: Login, row: Pick<LimitWait, "origin"> | undefined, name: { number: number; nickname: string | null } | null, account?: string) {
+  const known = row && !row.origin.roomLimitId && usageAccountName(name?.nickname, account);
+  if (known) return known;
   const names = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" };
-  return names[slot.engine] + (slot.engine === "gemini" || slot.engine === "muse" ? "" : " " + number);
+  return names[slot.engine] + (slot.engine === "gemini" || slot.engine === "muse" ? "" : " " + (name?.number ?? 1));
 }
 
 export function subscriptionLogin(id: string, config: InstanceConfigMap[string], registry: ProviderRegistry, accounts: AccountService,
@@ -49,11 +52,13 @@ export function subscriptionLogin(id: string, config: InstanceConfigMap[string],
     // A spent Gemini API key may hand off to the next sign-in, never receive one from another engine.
     if (refused && engine === "gemini" && keyConfig.safeParse(config.config).success && runsOnGeminiKey(config.environment)) {
       const identity = accountKey(config.environment![GEMINI_KEY_ENV]!);
-      return { id, base, engine, generation, identity, loginKey: identity };
+      return { id, base, engine, generation, identity, loginKey: identity, keyMode: true };
     }
     const env = instance.loginConfig?.().env;
     if (!engine || !env || !snapshot.account || !/^[^@\s:]+@[^@\s:]+$/.test(snapshot.account)) return;
-    const label = engine === "gemini" ? antigravitySubscription(env) : engine === "muse" ? museSubscription(env) : grokSubscription(env);
+    const consumer = added && snapshot.billing === "subscription" && added.identity === accountKey(snapshot.account);
+    const label = engine === "gemini" ? (consumer ? snapshot.account : antigravitySubscription(env))
+      : engine === "muse" ? museSubscription(env) : grokSubscription(env);
     if (label !== snapshot.account || (engine === "gemini" && keyConfig.safeParse(config.config).success)) return;
     const identity = accountKey(label);
     return { id, base, engine, generation, identity, loginKey: identity };
@@ -96,7 +101,8 @@ export function chooseHandoff(row: LimitWait, slots: Login[], bot: BotRecord, ro
       : defaultPick(candidate, row.selection);
     if (!choice || providerDestination(instance.driverKind, choice.model, candidate)) continue;
     if (slot.engine === "codex" && decodeCodexSelection(choice.model).modelProvider !== OFFICIAL_CODEX_PROVIDER) continue;
-    if (exhaustedWindow(candidate.rateLimits?.filter(w => !w.id.startsWith("seven_day_") || choice.model.includes(w.id.slice(10))))) continue;
+    // Gemini's summary combines two pools. The scan checks the chosen model's pool.
+    if (slot.engine !== "gemini" && exhaustedWindow(candidate.rateLimits?.filter(w => !w.id.startsWith("seven_day_") || choice.model.includes(w.id.slice(10))))) continue;
     let selection: ModelSelection;
     if (slot.mainId !== slot.id) {
       selection = { ...choice, instanceId: slot.id };

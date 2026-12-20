@@ -48,7 +48,7 @@ export async function chatTerminal(home, url) {
       bridge = createTerminalBridge({ host });
       this.access = await bridge.start();
       for (const { sessionId: id, label } of live) {
-        const run = { id, botId, label, teacher: botId, cwd: home, spawnedAt: Date.now() };
+        const run = { id, botId, label, engine: "claude", teacher: botId, cwd: home, spawnedAt: Date.now() };
         const pane = { cols: 120, rows: 30, start: run.spawnedAt, mark: { kind: "C", value: id + ";" } };
         await host.adoptPane(run, pane, { pty: panes.get(id).pty, replayed: Promise.resolve() }, await mailbox());
       }

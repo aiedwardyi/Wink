@@ -25,8 +25,9 @@ export function withPeerPreviews(stream: TurnStreamState, peers: PeerPreviewStat
     if (stream.streaming[threadId] !== undefined) continue;
     const preview = peerPreviewsForThread(peers, threadId).find((entry) => entry.text);
     if (!preview) continue;
-    if (shown === stream) shown = { ...stream, streaming: { ...stream.streaming }, turn: { ...stream.turn }, reveal: { ...stream.reveal } };
+    if (shown === stream) shown = { ...stream, streaming: { ...stream.streaming }, replyTurnId: { ...stream.replyTurnId }, turn: { ...stream.turn }, reveal: { ...stream.reveal } };
     shown.streaming[threadId] = preview.text;
+    shown.replyTurnId![threadId] = preview.turnId;
     shown.turn![threadId] = currentTurnId(stream, threadId, preview.anchorId ?? tailFor(threadId));
     // Nothing runs here, so the live row shows without this PC's waiting state.
     shown.reveal![threadId] = { whole: 0, ended: true };

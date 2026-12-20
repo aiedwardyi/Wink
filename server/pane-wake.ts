@@ -6,7 +6,7 @@ export const PANE_WAKE_PROMPT = "A pane note arrived. Act on it.";
 export const PANE_WAKE_DEBOUNCE_MS = 3_000;
 const RETRY_MINUTES = [1, 2, 5, 10, 30];
 
-export interface WakeAdmission { rootId: string | null; reservation: Reservation | null }
+export interface WakeAdmission { webhook?: boolean; rootId: string | null; reservation: Reservation | null }
 
 export interface PaneWakeDeps {
   enabled(botId: string, threadId: string): boolean;
@@ -64,6 +64,13 @@ export function paneNoteWaiting(store: Pick<Store, "bot" | "taskByThread" | "act
     if (message.kind === "note" && (sharing || isReportNote(message)) && isWakeNote(message) && message.text?.trim()) return true;
   }
   return false;
+}
+
+export function heldPaneNoteWaiting(store: Store, botId: string, threadId: string, matches: (row: Message) => boolean): boolean {
+  const ids = store.taskByThread(botId, threadId)?.paneNotesPendingIds;
+  if (!ids?.length) return false;
+  const pending = new Set(ids);
+  return store.activePath(threadId).some(row => pending.has(row.id) && row.kind === "note" && isWakeNote(row) && !!row.text?.trim() && matches(row));
 }
 
 export function paneWakeEnabled(store: Store, botId: string, threadId: string): boolean {
@@ -195,12 +202,12 @@ export class PaneWakeScheduler {
     this.completed(botId, threadId, { ok: false }, message === "cancelled" || message === "the room turn was cancelled" || message === "the room is no longer available");
   }
 
-  completed(botId: string, threadId: string, event: WakeResult, stopped = false, deliverRoomNotes?: () => boolean): void {
+  completed(botId: string, threadId: string, event: WakeResult, stopped = false, moreNotes?: () => boolean): void {
     const key = `${botId}\0${threadId}`;
     const entry = this.attempts.get(key);
     this.attempts.delete(key);
     if (event.promptAccepted || event.ok && !stopped) {
-      if (deliverRoomNotes?.()) this.noteArrived(botId, threadId);
+      if (moreNotes?.()) this.noteArrived(botId, threadId);
       return;
     }
     if (!entry || stopped || this.deps.held?.(botId, threadId) || !this.needed(entry)) return;

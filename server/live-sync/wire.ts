@@ -5,9 +5,13 @@
 // A PC with no other PC never opens a connection or starts a timer here.
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import type { DeviceListItem } from "../device-sync.ts";
+import { isVoiceLine } from "../../shared/live-call.ts";
+import type { Message } from "../store.ts";
+import { stillListed, type DeviceListItem } from "../device-sync.ts";
 import type { LiveIngestResult, LivePacketBatch, LiveThreadProgress, LocalCommitNotice } from "../thread-sync-v2-store.ts";
 import { seatKey } from "../rooms/seat-key.ts";
+import type { Store } from "../store.ts";
+import { createCardClaims, type CardClaims } from "./card-claims.ts";
 import { createLiveSyncAuth, createLiveSyncPeerClient, LIVE_SYNC_CHALLENGE_PATH, LIVE_SYNC_FEED_PATH, refuseLiveSync } from "./auth.ts";
 import { createLiveSyncFeed, type LiveSyncFeed, type LiveSyncFeedOptions, type LocalPacketRange } from "./feed.ts";
 import { livePeers } from "./peers.ts";
@@ -37,12 +41,14 @@ export type LiveSyncRuntimeEvent =
   | { type: string; threadId: string; turnId?: string };
 
 export interface LiveSyncWireHost {
+  store?: Store;
   dataDir: string;
   deviceId(): string;
   ownerSub(): string | null;
   workspaceId(): string | null;
   /** This PC's synced device list, current PC included. */
   devices(): DeviceListItem[];
+  relay?(listed: boolean, owner: string | null): void;
   /** The running chat sync store, or null while chat sync is off. */
   sync(): LiveSyncStore | null;
   isThreadEligible(threadId: string): boolean;
@@ -56,9 +62,11 @@ export interface LiveSyncWireHost {
 }
 
 export interface LiveSyncWire {
+  cardClaims?: CardClaims;
   handle(req: IncomingMessage, res: ServerResponse): Promise<void>;
   runtime(event: LiveSyncRuntimeEvent): void;
   localCommit(commit: LocalCommitNotice): void;
+  imported(threadId: string, message: Message): void;
   /** Sign-in, workspace, chat sync or device list changed. */
   recheck(): void;
   /** A device record arrived; records come in bursts, so this rechecks once after them. */
@@ -84,7 +92,8 @@ export function isLiveSyncPath(target: string | undefined): boolean {
 
 /** Same tailnet goes direct, then the relay when the direct host stops answering; otherwise the relay when the PC has one. */
 export function defaultPeerUrls(device: DeviceListItem, self: DeviceListItem | undefined): string[] {
-  const relay = device.relayHost;
+  const relay = device.relayHost ?? device.syncRelayHost;
+  if (!device.host && !relay) return [];
   if (relay && device.host === relay) return [`https://${relay}`];
   const net = TAILNET_HOST.exec(device.host)?.[1];
   const ownNet = self ? TAILNET_HOST.exec(self.host)?.[1] : undefined;
@@ -120,6 +129,11 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
 
   const ready = () => !closed && host.sync() !== null && host.ownerSub() !== null && host.workspaceId() !== null;
   const contextKey = () => ready() ? JSON.stringify([host.deviceId(), host.ownerSub(), host.workspaceId(), host.sync()!.writerId]) : null;
+  const cardClaims = host.store && createCardClaims(host.store, host.deviceId,
+    () => context && context === contextKey() ? [...peers].filter(([, peer]) => peer.receiver.state() === "connected").map(([id]) => id) : [],
+    (id, frame) => feed?.sendCard(id, frame) ?? false,
+    host.isThreadEligible,
+  );
 
   // A new account or workspace replays nothing, shows no preview and pulls nothing from the old one.
   function followContext(): void {
@@ -145,7 +159,9 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     const live = livePeers(devices, { writerId: host.sync()?.writerId ?? null, key: ownKey() }, Date.now());
     peerKeys = new Map([...live].map(([deviceId, peer]) => [deviceId, peer.key]));
     keysReadAt = Date.now();
-    return { self: devices.find((device) => device.current), live };
+    const self = devices.find((device) => device.current);
+    host.relay?.(devices.length > 1 && stillListed(devices, self) && !!host.sync() && !!host.workspaceId(), host.ownerSub());
+    return { self, live };
   }
 
   function ensureFeed(): LiveSyncFeed | null {
@@ -166,6 +182,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
         progress: () => host.sync()?.progress() ?? [],
       },
       isThreadEligible: host.isThreadEligible,
+      cardPeerClosed: cardClaims?.disconnected,
       ...host.feedOptions,
     });
     return feed;
@@ -211,6 +228,10 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
         onDelta: ({ v: _v, kind: _kind, ...delta }) => showPreview({ kind: "peer.preview", threadId: delta.threadId, delta }),
         onPreviewClear: ({ v: _v, kind: _kind, ...clear }) => showPreview({ kind: "peer.preview", threadId: clear.threadId, clear }),
         onProgress,
+        onCard: cardClaims?.receive,
+        onStateChange: state => {
+          if (state !== "connected") cardClaims?.disconnected(device.deviceId, false);
+        },
         ...host.receiverOptions,
       });
     } catch {
@@ -260,12 +281,14 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
       reconcilePeers(listed);
     } catch (error) {
       // Drive sync carries every change either way; the next pass tries again.
+      host.relay?.(false, null);
       if (!recheckFailed) console.warn("live chat sync: recheck failed", error);
       recheckFailed = true;
     }
   }
 
   return {
+    cardClaims,
     async handle(req, res) {
       // Another PC sends no Origin; a page in a browser always does.
       if (req.headers.origin !== undefined) return refuseLiveSync(res);
@@ -288,6 +311,10 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     localCommit(commit) {
       feed?.publishCommit(commit);
     },
+    imported(threadId, message) {
+      if (message.role !== "bot" || message.kind !== "text" || message.quick?.state === "answer" || isVoiceLine(message)) return;
+      for (const peer of peers.values()) peer.receiver.importedText(threadId, message.id);
+    },
     recheck,
     devicesChanged() {
       if (closed || recheckSoon) return;
@@ -300,6 +327,7 @@ export function createLiveSyncWire(host: LiveSyncWireHost): LiveSyncWire {
     previews: () => previewSnapshot.frames(),
     async close() {
       closed = true;
+      host.relay?.(false, null);
       context = null;
       if (recheckSoon) clearImmediate(recheckSoon);
       feed?.close();

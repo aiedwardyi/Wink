@@ -46,8 +46,6 @@ export function messageVisible(message: Message, options: ChatTranscriptOptions)
       if (message.card?.requestId && message.card.tool) return true;
       if (shouldHideOnboardingCard(message)) return false;
       return Boolean(message.card);
-    case "routine.run":
-      return !message.routineRun?.wake;
     case "activity":
       return Boolean(
         message.tool?.name.startsWith("error:") || activityVisibleInChat(message, options.showActivities ?? options.showToolCalls),

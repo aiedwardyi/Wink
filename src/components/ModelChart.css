@@ -124,6 +124,7 @@ svg.chart-tier { color: var(--ink-3); }
 .chart-stats dt { font-size: var(--cap); font-weight: 500; letter-spacing: var(--track); text-transform: uppercase; color: var(--ink-3); }
 .chart-stats dd { min-width: 3.4ch; margin-top: 8px; font: 500 32px/1 var(--mono); letter-spacing: -.02em; transition: color var(--mod) var(--ease); }
 .chart-stats dd[data-none] { color: var(--ink-4); }
+.chart-stats dd small { font: 500 var(--cap)/1 var(--font); color: var(--ink-3); letter-spacing: normal; }
 .chart-stats div:last-child dd { min-width: 5.6ch; }
 
 .chart-plot { position: relative; min-height: 0; flex: 1; background: radial-gradient(70% 80% at 62% 36%, color-mix(in srgb, var(--accent) 7%, transparent), transparent 72%); }

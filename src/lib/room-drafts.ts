@@ -4,6 +4,7 @@ import { uploadAttachment, type UploadAttachment } from "./composer-attachments"
 import { confirmUnconfirmedSend, draftRevision, keepUnconfirmedSend, restoreReplyDraft, settleRoomSend, takeRestoredSendId, type FailedComposerSend } from "./drafts";
 import { holdReload } from "./reload-hold";
 import { sendToRoom } from "./team-rooms";
+import { trackButton } from "./usage-stats";
 
 // File handles survive navigation; after a reload the stored chip needs a re-pick.
 const handles = new Map<string, File>();
@@ -37,7 +38,9 @@ export function startRoomSend(id: string, base: string, text: string, files: Fil
   const current = sends.get(id);
   if (current?.sending) return null;
   const revision = draftRevision(id);
-  const sendId = takeRestoredSendId(id) ?? (current?.revision === revision ? current.sendId : crypto.randomUUID());
+  const retry = takeRestoredSendId(id) ?? (current?.revision === revision ? current.sendId : undefined);
+  const sendId = retry ?? crypto.randomUUID();
+  const result = trackButton(retry ? "retry" : "send", sendId);
   const pending = { sendId, revision, sending: true };
   const keep = (fileIds?: string[]) => keepUnconfirmedSend(id, {
     sendId, text, requestText: text, threadId: base, replyToId, mentionIds, sending: { room: { chipIds, fileIds } },
@@ -49,6 +52,7 @@ export function startRoomSend(id: string, base: string, text: string, files: Fil
   publish();
   const uploads = guest && files.length ? { ready: (fileIds: string[]) => (keep(fileIds), true) } : undefined;
   return holdReload(sendToRoom(base, text, files, sendId, replyToId, mentionIds, uploads).then((problem) => {
+    result(problem ? "error" : "ok");
     settleRoomSend(id, text, new Set(chipIds), Boolean(problem), mentionIds, guest ? sendId : undefined);
     if (guest) confirmUnconfirmedSend(id, sendId);
     if (!problem) sends.delete(id);

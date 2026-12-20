@@ -2,6 +2,7 @@
 // tests drive backoff, heartbeats and sleep gaps without real waiting.
 
 export type Cancel = () => void;
+export const ACCOUNT_RETRY_MS = 60_000;
 
 export interface Clock {
   now(): number;

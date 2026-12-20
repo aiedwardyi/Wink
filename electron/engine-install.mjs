@@ -1,7 +1,7 @@
 import { createMacInstallLauncher, openBlankTerminal, openInstallTerminal } from "./terminal-launch.mjs";
 
-export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = globalThis.fetch, locale, platform = process.platform,
-  open = platform === "darwin" ? createMacInstallLauncher() : (install) => openInstallTerminal(install, platform), blank = () => openBlankTerminal(platform) }) {
+export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = globalThis.fetch, locale, platform = process.platform, notify = () => {},
+  open = platform === "darwin" ? createMacInstallLauncher() : (install) => openInstallTerminal(install, platform, undefined, { onDone: notify }), blank = () => openBlankTerminal(platform) }) {
   const inFlight = new Map();
   const resolveInstall = async (instanceId) => {
     const { port, token } = server();
@@ -35,6 +35,7 @@ export function registerEngineInstall(ipcMain, { trusted, server, copy, fetch = 
         try {
           running = platform === "darwin" ? await open(localized, instanceId) : await open(localized);
         } catch (error) {
+          if (error?.code === "ENOSPC" || /\bENOSPC\b/.test(error?.message)) throw new Error("ENOSPC", { cause: error });
           if (platform === "darwin") throw error;
           console.error("[engine-install] terminal launch failed:", error);
         }

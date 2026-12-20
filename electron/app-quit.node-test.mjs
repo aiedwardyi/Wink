@@ -9,6 +9,7 @@ import { callQuitAndInstall, completeQuitAfterCleanup, hideWindowsForQuit } from
 
 function quitFixture(pendingUpdateInstall = true) {
   const calls = [];
+  const exits = [];
   const timers = [];
   let releaseDispose;
   const disposed = new Promise((resolve) => { releaseDispose = resolve; });
@@ -27,19 +28,21 @@ function quitFixture(pendingUpdateInstall = true) {
     errorReports: { stop() {} },
     BrowserWindow: { getAllWindows: () => windows }, mainWindow: windows[0], hideWindowsForQuit,
     isUpdateInstallPending: () => pendingUpdateInstall, connectingPageHref: (_background, key) => key,
-    terminalHost: { dispose() { calls.push("dispose"); return disposed; } }, serverProc: null,
+    terminalHost: { dispose() { calls.push("dispose"); return disposed; } }, serverProc: { kill() {} },
+    quitting: false, reportDesktopExit: (what, reason) => exits.push({ what, reason }),
     stopUtilityChild: async () => {}, stopCua: async () => {}, terminalBridge: { close: async () => {} }, stopDesktopCompanion: async () => {},
     consumePendingUpdateInstall: () => pendingUpdateInstall, applyPendingUpdateInstall: () => { calls.push("install"); return true; }, completeQuitAfterCleanup,
     setTimeout(callback, ms) { timers.push({ callback, ms }); return { unref() {} }; },
   });
   const quit = () => app.emit("before-quit", { preventDefault() {} });
-  return { calls, timers, quit, releaseDispose };
+  return { calls, exits, timers, quit, releaseDispose };
 }
 
 for (const pendingUpdateInstall of [true, false]) {
   test(`main waits for terminal disposal before ${pendingUpdateInstall ? "install" : "quit"}`, async () => {
     const f = quitFixture(pendingUpdateInstall);
     f.quit();
+    assert.deepEqual(f.exits, [{ what: "app-close", reason: pendingUpdateInstall ? "update" : "quit" }]);
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(f.calls.includes("install") || f.calls.includes("quit"), false);
     f.releaseDispose();

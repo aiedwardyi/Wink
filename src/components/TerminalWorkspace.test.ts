@@ -1534,10 +1534,20 @@ it.each([
   const messages: Message[] = [{ id: "launch", at: 1, role: "bot", kind: "launch", text: `Launched Worker | ${model} | high\nLabel: Worker | ${model} | high\nWorking folder: C:\\work\nSession: ${sessionId}` }];
   await act(async () => root.render(createElement(TerminalWorkspace, { ...f.props, bot: { ...f.props.bot, messages } })));
   const worker = await paneRow("Worker");
-  const mark = provider === "script" ? createElement(ScrollText, { size: 14, className: "text-ink-secondary", "aria-hidden": true })
-    : provider ? createElement(ProviderMark, { driverKind: provider, size: 14 })
+  if (provider === "script") {
+    expect(worker).toBeUndefined();
+    expect(host.querySelector("[data-worker-list] .lucide-scroll-text")).toBeNull();
+    expect(await paneRow("two")).toBeDefined();
+    return;
+  }
+  const mark = provider ? createElement(ProviderMark, { driverKind: provider, size: 14 })
     : createElement(Bot, { size: 14, className: "text-ink-secondary", "aria-hidden": true });
-  expect(worker.innerHTML).toContain(renderToStaticMarkup(mark));
+  const expected = document.createElement("span");
+  const markRoot = createRoot(expected);
+  await act(async () => markRoot.render(mark));
+  const markup = expected.innerHTML;
+  await act(async () => markRoot.unmount());
+  expect(worker.innerHTML).toContain(markup);
   expect(worker.firstElementChild?.querySelector("svg")).not.toBeNull();
   expect(host.querySelector("[data-worker-terminal] .lucide-bot, [data-worker-terminal] .lucide-scroll-text")).toBeNull();
 });
@@ -1569,7 +1579,11 @@ it.each([
   await f.render();
   await f.select(null);
   expect(host.querySelector("header h1 svg")).toBeNull();
-  await f.select("one");
+  if (model === "script") {
+    expect(await paneRow("one")).toBeUndefined();
+    await closeList();
+    await act(async () => root.render(createElement(TerminalWorkspace, { ...f.props, paneFocus: { sessionId: "pane-one" } })));
+  } else await f.select("one");
   const h1 = host.querySelector("header h1")!;
   expect(h1.innerHTML).toContain(renderToStaticMarkup(mark));
   expect(h1.querySelector("[aria-hidden]")).not.toBeNull();
@@ -1578,14 +1592,15 @@ it.each([
   expect(host.querySelector("header h1 svg")).toBeNull();
 });
 
-it("lists a script pane with the script icon and offers Close pane on it", async () => {
+it("hides the script and offers Close pane on the remaining worker", async () => {
   const f = paneFixture();
   f.snapshot.panes[1].label = "CI-WAIT | script";
   await f.render();
-  const row = await paneRow("CI-WAIT");
-  expect(row.querySelector(".lucide-scroll-text")).not.toBeNull();
+  expect(await paneRow("CI-WAIT")).toBeUndefined();
+  const row = await paneRow("one");
+  expect(row.querySelector(".lucide-scroll-text")).toBeNull();
   await act(async () => { row.click(); });
-  expect(shownPane()).toBe("CI-WAIT");
+  expect(shownPane()).toBe("one");
   expect(closePaneButton()).not.toBeNull();
 });
 

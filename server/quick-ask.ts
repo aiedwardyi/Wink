@@ -124,6 +124,15 @@ export function quickAnswersSinceLastUserTurn(messages: Message[], excludeIds: R
     const message = messages[index]!;
     if (message.id === boundId) break;
     if (excludeIds.has(message.id)) continue;
+    if ("webhook" in message && message.webhook) {
+      if (message.role === "bot" && message.kind === "text" && message.text?.trim()) {
+        const reply = "Bot reply: " + message.text.trim();
+        tokens += estimateContextTokens([{ text: reply }]);
+        if (tokens > BLOCK_TOKENS) break;
+        pairs.unshift(reply);
+      }
+      continue;
+    }
     if (endsNoteWindow(message)) break;
     const quick = message.quick;
     if (quick?.state !== "answer" || quick.noted || !message.text?.trim()) continue;
@@ -193,13 +202,13 @@ export function requeueDroppedAsk(store: AskStore, botId: string, threadId: stri
   drain();
 }
 
-/** The same for a call's order or ask, or a promised order: its row stays and the queue drains into it. */
-export function requeueDroppedCall(store: AskStore, botId: string, threadId: string, row: Message, drain: () => void): void {
+/** A dropped call, promised order or card answer keeps its row and the queue drains into it. */
+export function requeueDroppedCall(store: AskStore, botId: string, threadId: string, row: Message, drain: () => void, prompt?: string): void {
   const path = store.activePath(threadId);
   // a fast reply already answered it, so a requeue would answer it twice
   if (stopped.has(row.id) || coveredBy(path, row.id) || !path.some((message) => message.id === row.id && message.steered)) return;
   try {
-    const queued = queueSteeredMessage(botId, threadId, row.text ?? "", { sendId: row.sendId, call: row.call });
+    const queued = queueSteeredMessage(botId, threadId, row.text ?? "", { sendId: row.sendId, call: row.call, answersCard: row.answersCard, prompt });
     if (queued.skipped) return;
     store.patchMessage(threadId, row.id, { steered: undefined, queueId: queued.id, queued: true });
   } catch (error) {

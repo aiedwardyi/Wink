@@ -2,6 +2,7 @@
 // turn when its engine can take it there.
 import type { ModelSelection } from "./contracts.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
+import { modelPickPatch } from "./pending-model.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import type { Store } from "./store.ts";
 
@@ -24,6 +25,6 @@ export async function applyEffortPick(store: Store, registry: ProviderRegistry, 
   } catch {}
   const now = store.bot(botId);
   if (!applied || !now || !sameModelSelection(now.pendingModelSelection ?? now.modelSelection, selection)) return false;
-  store.patchBot(botId, { modelSelection: selection, pendingModelSelection: undefined });
+  store.patchBot(botId, modelPickPatch(now, selection, false));
   return true;
 }

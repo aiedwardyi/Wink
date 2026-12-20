@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 
+import type { AccountContext } from "./account-policy.ts";
 import { DATA_DIR } from "./config.ts";
 import type { Login } from "./limit-rotation.ts";
 import { createWorkerMove } from "./worker-move.ts";
@@ -22,8 +23,10 @@ function fixture() {
     writeFileSync(file(id), text);
   };
   put("claude1", "first");
-  const launch = vi.fn(async ({ resume }: { resume: WorkerResume }) => ({ kind: "managed", session: { model: "opus" }, resume }));
-  const usage = vi.fn(async () => ({ retryAt: 0, report: { observedAt: new Date(NOW).toISOString(), windows: ["five_hour", "seven_day"].map((id) => ({ id, usedPercent: 10, resetsAt: null })) } }));
+  const launch = vi.fn(async ({ resume }: { resume: WorkerResume }, _spare?: (main: AccountContext) => Promise<AccountContext | undefined>) => ({ kind: "managed", session: { model: "opus" }, resume }));
+  const full = new Set<string>();
+  const usage = vi.fn(async ({ selection }: { selection: { instanceId: string } }) => ({ retryAt: 0, report: { observedAt: new Date(NOW).toISOString(),
+    windows: ["five_hour", "seven_day"].map((id) => ({ id, usedPercent: full.has(selection.instanceId) ? 100 : 10, resetsAt: null })) } }));
   const models = vi.fn((_id: string) => ({ default: "opus", options: [] }));
   // SAFETY: a move passes the launch on and reads only an account's id, home and generation.
   const run = createWorkerMove(launch as never, { usage, models, now: () => NOW, account: (id) => ({ id, home: join(root, id), generation: 0 }) as never, rotation: {
@@ -32,7 +35,7 @@ function fixture() {
     await run({ botId: "bot", command: "claude", environment: {}, move: { engine: "claude", accountId: "claude1", accountGeneration: 0, nativeId: ID, model: "opus", template: { executable: "claude", args: [] }, ...worker } });
     return launch.mock.lastCall![0].resume;
   };
-  return { file, put, launch, usage, models, move };
+  return { file, put, launch, usage, models, move, run, full };
 }
 
 it("goes past a sign-in that cannot be checked or started", async () => {
@@ -66,4 +69,17 @@ it("starts nothing for a worker whose own sign-in changed", async () => {
   const f = fixture();
   await expect(f.move({ accountGeneration: 1 })).rejects.toThrow("Worker account is unavailable or signed out");
   expect(f.launch).not.toHaveBeenCalled();
+});
+
+it("gives a launch whose Main has no usage left the next sign-in with room, in the order a move takes", async () => {
+  const f = fixture();
+  f.full.add("claude2");
+  await f.run({ botId: "bot", command: "claude 'go'", environment: {} });
+  const spare = f.launch.mock.lastCall![1]!;
+  // SAFETY: the search reads only a Main's id and generation.
+  const main = { id: "claude1", of: "claude1", generation: 0, home: "" } as AccountContext;
+  expect(await spare(main)).toMatchObject({ id: "claude3" });
+  expect(f.usage.mock.calls.map(([{ selection }]) => selection.instanceId)).toEqual(["claude2", "claude3"]);
+  for (const id of ["claude3", "claude4"]) f.full.add(id);
+  expect(await spare(main)).toBeUndefined();
 });

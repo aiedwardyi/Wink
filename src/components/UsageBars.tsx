@@ -163,7 +163,16 @@ export function WindowBar({ slot, now, t, compact = false, chat = false }: { slo
 }
 
 /** Every reported window as a meter; with none, the one empty state. */
-export function AccountBars({ engine, account, now, t, muted = false }: { engine: string; account: Pick<UsageBoardAccount, "windows">; now: number; t: Translate; muted?: boolean }) {
+export function AccountBars({ engine, account, now, t, muted = false }: { engine: string; account: Pick<UsageBoardAccount, "windows" | "poolWindows">; now: number; t: Translate; muted?: boolean }) {
+  if (engine === "gemini" && account.windows.length && account.poolWindows?.length) {
+    return <>{[["gemini:", t("usage.desk.geminiModels")], ["3p:", t("usage.desk.claudeGptModels")]].map(([prefix, name]) => {
+      const windows = account.poolWindows!.filter(window => window.id.startsWith(prefix));
+      return windows.length > 0 && <div key={prefix} className="mt-2 min-w-0">
+        <div className="text-[12px] text-ink-secondary">{name}</div>
+        <AccountBars engine={engine} account={{ windows }} now={now} t={t} muted={muted} />
+      </div>;
+    })}</>;
+  }
   const slots = barSlots(engine, account, t);
   if (!slots.length) return <div data-window-empty="" className="mt-1.5 text-[12px] text-ink-secondary">{t("usage.desk.noUsage")}</div>;
   return <div data-account-bars="" className={cn("min-w-0", muted && "opacity-60")}>{slots.map((slot) => <WindowBar key={slot.key} slot={slot} now={now} t={t} />)}</div>;

@@ -16,7 +16,7 @@ export function macInstallGuide(t: ReturnType<typeof useI18n>["t"], name: string
 export function EngineGuide({ driverKind, title, help, command, status, children }: {
   driverKind: string;
   title: string;
-  help?: string;
+  help?: ReactNode;
   command?: string;
   status?: boolean;
   children?: ReactNode;

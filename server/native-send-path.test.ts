@@ -144,6 +144,7 @@ function setup({ messages, nativePrompt, driverKind = "claudeAgent", model = MOD
     const userMessage = store.appendMessage(THREAD, { role: "user", kind: "text", text });
     const skipTranscript = new Set([userMessage.id]);
     const result = await runSend({
+      webhook: false,
       ...compaction, ...turnContext, composeUserTurnPrompt, inlineDeadlineMs, inlineSummarizer, summaryInstance, asksNudge, isStatusTurn, goalsOf: () => [],
       codexModel: instance.driverKind === "codex" ? decodeCodexSelection(model) : undefined, OFFICIAL_CODEX_PROVIDER, heldQuestions: new Map(),
       handoffContext, handoffReferences, ownerSearchOpen: () => true, notOwnerChats: () => new Set(), turnStartedByUser: () => true,
@@ -338,7 +339,7 @@ describe("native send path", () => {
     expect(h.appended).toEqual([]);
   });
 
-  it("holds replay checks without retaining the covered text or previous summary", async () => {
+  it("holds the previous summary only in the new parts and keeps covered text out of replay checks", async () => {
     const h = codexReplay(150_000, 190_000, 2_000);
     h.rows[0]!.text = "covered harbor record ".repeat(5_000);
     const writes = vi.spyOn(Map.prototype, "set");
@@ -349,7 +350,9 @@ describe("native send path", () => {
     expect(held).toBeDefined();
     expect(held.prefix.length).toBeLessThanOrEqual(64);
     expect(held.previousValue.length).toBeLessThanOrEqual(64);
-    expect(JSON.stringify(held)).not.toMatch(/covered harbor record|The harbor plan is approved/);
+    expect(JSON.stringify(held)).not.toContain("covered harbor record");
+    expect(JSON.stringify(held).match(/The harbor plan is approved/g)).toHaveLength(1);
+    expect(held.compaction.summary).toMatch(/^\[Summary part, up to [^\n]+\]\nThe harbor plan is approved\.\n\n\[Summary part, [^\n]+\]\nthe harbor decisions$/);
   });
 
   it.each([
@@ -741,6 +744,11 @@ describe("native send path", () => {
     if (change === "unchanged") expect(signals).toHaveLength(6);
   });
 
+  const harborPrefix = {
+    previousCompactionId: "saved",
+    summary: expect.stringMatching(/^\[Summary part, up to [^\n]+\]\nThe harbor plan is approved\.(?:\n\n\[Summary part, [^\n]+\]\nthe harbor decisions){4}$/),
+  };
+
   it.each(["pin", "effort", "task"])("preserves the valid prefix and finishes inline after late invalidation by %s", async change => {
     const { h, bot } = await automaticReplay();
     const { calls, signals, finish } = holdReplayCalls(h);
@@ -763,7 +771,7 @@ describe("native send path", () => {
     while (calls.length) await finish(1);
     const result = await sending;
     expect(signals[3]!.aborted).toBe(true);
-    expect(h.appended[0]!.compaction).toMatchObject({ previousCompactionId: "saved", summary: "the harbor decisions" });
+    expect(h.appended[0]!.compaction).toMatchObject(harborPrefix);
     expect(h.appended).toHaveLength(2);
     expect(h.appended[1]!.compaction.previousCompactionId).toBe(h.appended[0]!.id);
     expect(compaction.isFallbackSummary(h.appended[1]!.compaction.summary)).toBe(false);
@@ -787,7 +795,7 @@ describe("native send path", () => {
     expect(h.generateText).toHaveBeenCalledTimes(2);
     expect(h.generateText).toHaveBeenLastCalledWith(expect.stringContaining(h.record.text));
     expect(h.appended).toHaveLength(1);
-    expect(h.appended[0]!.compaction).toMatchObject({ previousCompactionId: "saved", summary: "the harbor decisions" });
+    expect(h.appended[0]!.compaction).toMatchObject(harborPrefix);
     expect(result.dispatchFailed).toBeUndefined();
     expect(result.prepared.status).toBe("ready");
     expect(result.prepared.compaction).toBeUndefined();
@@ -917,7 +925,7 @@ describe("native send path", () => {
     const delayed = new Promise<void>(resolve => { release = resolve; });
     const reload = action === "delete during reload";
     const scope = {
-      ...selectionDeps, store, registry: { get: (key: string) => key === engine.instanceId ? engine : undefined },
+      webhook: false, ...selectionDeps, store, registry: { get: (key: string) => key === engine.instanceId ? engine : undefined },
       describeInstances: vi.fn(async () => { if (!reload) await delayed; return [engine]; }),
       automaticCandidate: () => engine, rememberAutomaticAvailability: vi.fn(),
     };
@@ -1313,19 +1321,26 @@ describe("native send path", () => {
   });
 
   it("matches the base summary and replay prompt for a settled fixture chat", async () => {
-    vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
-    const h = setup({ messages: [
-      ...turn("memory", "Remember that the blue crate stays at the harbor."),
-      ...Array.from({ length: 69 }, (_, index) => turn(`t${index}`, `request ${index}`)).flat(),
-    ] });
-    h.build.onSettled("bot", THREAD);
-    await h.build.idle();
-    const { prepared } = await h.send();
-    expect(h.generateText).toHaveBeenCalledOnce();
-    expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
-    const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
-    const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
-    expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"a8f021bb10dfcd158e80ba8a49840dd851d1d4317f8ea2efd120511a50fb1efa"`);
+    const zone = process.env.TZ;
+    process.env.TZ = "UTC";
+    try {
+      vi.setSystemTime(new Date("2026-11-19T12:00:00Z"));
+      const h = setup({ messages: [
+        ...turn("memory", "Remember that the blue crate stays at the harbor."),
+        ...Array.from({ length: 69 }, (_, index) => turn(`t${index}`, `request ${index}`)).flat(),
+      ] });
+      h.build.onSettled("bot", THREAD);
+      await h.build.idle();
+      const { prepared } = await h.send();
+      expect(h.generateText).toHaveBeenCalledOnce();
+      expect(prepared).toMatchObject({ status: "ready", compactionId: "summary-0" });
+      const prompt = composeUserTurnPrompt("next request", { messages: h.store.activePath(), userName: "User", replayedTranscript: prepared.transcript });
+      const output = { summaryPrompt: h.generateText.mock.calls[0]![0], summary: h.appended[0]!.compaction, transcript: prepared.transcript, prompt };
+      expect(createHash("sha256").update(JSON.stringify(output)).digest("hex")).toMatchInlineSnapshot(`"09a08e266c0197aed04803ccde60e18c94fdfa594a06563fbfa4bce3945e29f4"`);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
   });
 
   it.each([false, true])("shares a projection per send revision (mid-send edit: %s)", async (edit) => {

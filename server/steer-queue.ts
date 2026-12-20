@@ -3,6 +3,7 @@
 // A user Stop hands waiting sends back; stopping a group discards its room waits.
 
 import { laneKey } from "./room-lane.ts";
+import { answersQuestion, shownAnswer } from "../shared/open-question.ts";
 import { mkdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -20,6 +21,7 @@ import { syncHold } from "./sync-hold.ts";
 export interface SteerStore {
   bot(id: string): BotRecord | null;
   messagesFor(threadId: string): Message[];
+  activePath?: Store["activePath"];
   appendMessage(threadId: string, message: Omit<Message, "id" | "at">): Message;
   patchMessage(threadId: string, messageId: string, patch: Partial<Message>): Message | null;
 }
@@ -32,11 +34,13 @@ interface SteerItem {
   prompt: string;
   replyToId?: string;
   sendId?: string;
+  pasted?: Message["pasted"];
   after?: boolean;
   selection?: ModelSelection;
   syncUntil?: number;
   call?: CallTag;
   answersCard?: string;
+  releaseCard?: () => void;
   actedAt?: number;
   waited?: boolean;
   sendSeq?: number;
@@ -51,20 +55,10 @@ function sameChain(left?: ChainAsk, right?: ChainAsk) {
   return left.askId === right.askId && left.answerId === right.answerId;
 }
 
-interface RoomItem {
+interface RoomItem extends RoomDrain {
   kind: "room";
   messageId: string;
-  groupId: string;
-  hop: number;
-  rootId?: string;
   turnRootId?: string;
-  cardContinuation?: string;
-  onDispatchError?: (message: string) => void;
-  instructionId?: string;
-  askId?: string;
-  chainAsk?: ChainAsk;
-  ready?: () => Promise<boolean>;
-  spoken?: Set<string>;
 }
 
 type QueueItem = SteerItem | RoomItem;
@@ -99,6 +93,7 @@ const savedQueueSchema = z.array(z.object({
     prompt: z.string(),
     replyToId: z.string().optional(),
     sendId: z.string().optional(),
+    pasted: z.array(z.tuple([z.number(), z.number()])).optional(),
     after: z.boolean().optional(),
     selection: z.object({ instanceId: z.string(), model: z.string(), effort: z.enum(EFFORT_LEVELS).optional(), mode: z.enum(["automatic", "pinned"]).optional() }).optional(),
     syncUntil: z.number().finite().nonnegative().optional(),
@@ -133,7 +128,7 @@ function saveQueueAfterAppend(): void {
 /** Decided when the send was held (an older save loads as waited), never re-derived here. */
 const waits = (item: Pick<SteerItem, "waited">) => item.waited || undefined;
 
-export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" | "messagesFor" | "onChange">, drain?: () => void, enabled?: () => boolean): void {
+export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" | "messagesFor" | "patchMessage" | "onChange" | "activePath">, drain?: () => void, enabled?: () => boolean): void {
   if (drain) syncHold.initialize(drain, enabled);
   let pending: z.infer<typeof savedQueueSchema>;
   try {
@@ -159,6 +154,7 @@ export function initializeSteerQueue(store: Pick<Store, "bot" | "taskByThread" |
     // a requeued row still waits for its item until the fold clears the flag
     const items = entry.items.filter((item) => !messages.some((message) => !(message.queued && message.queueId === item.messageId) &&
       ((item.sendId && message.sendId === item.sendId) || (message.queueId === item.messageId && message.quick?.state !== "handoff"))));
+    for (const item of items) trackQueuedCard(store, entry.threadId, item);
     if (items.length) queues.set(entryKey(entry.botId, entry.threadId), { ...entry, items });
   }
   if (pending.length) saveQueuedSends();
@@ -219,6 +215,7 @@ export function clearSendRunning(botId: string): void {
 }
 
 export interface RoomDrain {
+  post?: { attended: boolean };
   groupId: string;
   hop: number;
   rootId?: string;
@@ -226,6 +223,7 @@ export interface RoomDrain {
   onDispatchError?: (message: string) => void;
   instructionId?: string;
   askId?: string;
+  webhook?: boolean;
   chainAsk?: ChainAsk;
   ready?: () => Promise<boolean>;
   spoken?: Set<string>;
@@ -266,6 +264,7 @@ export function queueSteeredMessage(
   threadId: string,
   text: string,
   options: Partial<Omit<SteerItem, "messageId" | "seq" | "text" | "kind">> = {},
+  store?: SteerStore,
 ): QueuedSteer {
   if (options.sendId && cancelledSendIds.has(options.sendId)) {
     return { id: options.sendId, skipped: true, cancelled: true };
@@ -290,33 +289,22 @@ export function queueSteeredMessage(
     else queues.delete(key);
     throw error;
   }
+  if (store) trackQueuedCard(store, threadId, item);
   return { id };
 }
 
 /** Hold a room member's turn until the bot is idle. Same member + thread
  * coalesces to one participation so two room lines while busy cannot
- * double-fire after settle. Team room asks never coalesce: each is its own turn. */
+ * double-fire after settle. Team room asks and distinct posted handoffs each keep their turn. */
 export function queueRoomParticipation(
   botId: string,
   threadId: string,
-  options: {
-    groupId: string;
-    hop?: number;
-    rootId?: string;
-    turnRootId?: string;
-    cardContinuation?: string;
-    onDispatchError?: (message: string) => void;
-    instructionId?: string;
-    askId?: string;
-    chainAsk?: ChainAsk;
-    ready?: () => Promise<boolean>;
-    spoken?: Set<string>;
-  },
+  options: Omit<RoomDrain, "hop"> & { hop?: number; turnRootId?: string },
 ): QueuedSteer {
   const entry = entryFor(botId, threadId);
   // a chain hop folds only into its own ask's chain: a teammate's limits never ride on another's
-  const existing = options.askId ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId &&
-    sameChain(item.chainAsk, options.chainAsk) && item.turnRootId === options.turnRootId &&
+  const existing = options.askId || options.post ? undefined : entry.items.find((item): item is RoomItem => item.kind === "room" && !item.askId && !item.post &&
+    !!item.webhook === !!options.webhook && sameChain(item.chainAsk, options.chainAsk) && item.turnRootId === options.turnRootId &&
     (!options.turnRootId || item.hop === (options.hop ?? 0)));
   if (existing) {
     // the lower hop keeps its root; a tie goes to the newer participation, rootless included
@@ -341,6 +329,8 @@ export function queueRoomParticipation(
     hop: options.hop ?? 0,
     rootId: options.rootId,
     turnRootId: options.turnRootId,
+    post: options.post,
+    ...(options.webhook && { webhook: true }),
     cardContinuation: options.cardContinuation,
     onDispatchError: options.onDispatchError,
     instructionId: options.instructionId,
@@ -353,14 +343,57 @@ export function queueRoomParticipation(
   return { id };
 }
 
-export function queuedRoomBotIds(groupId: string, threadId: string): string[] {
+export function queuedRoomBotIds(groupId: string, threadId: string, postsOnly = false): string[] {
   return [...queues.values()]
-    .filter((entry) => entry.threadId === threadId && entry.items.some((item) => item.kind === "room" && item.groupId === groupId))
+    .filter((entry) => entry.threadId === threadId && entry.items.some((item) => item.kind === "room" && item.groupId === groupId && (!postsOnly || item.post)))
     .map((entry) => entry.botId);
 }
 
 // a queued quick handoff's ask row, or a requeued call or promised order row, already shows this line
 const showsQueued = (message: Message, queueId: string) => message.queueId === queueId && (message.quick?.state === "handoff" || message.queued === true || Boolean(message.call?.order || message.call?.ask));
+
+export function queuedCardAnswer(botId: string, threadId: string, cardId: string) {
+  const entry = queues.get(entryKey(botId, threadId));
+  const item = entry?.items.find((item): item is SteerItem => !isRoomItem(item) && item.answersCard === cardId && !isSendCancelled(item.sendId));
+  if (item) return { queueId: item.messageId, answered: shownAnswer({ role: "user", kind: "text", text: item.text, answersCard: cardId }) };
+}
+
+function dropSettledCards(store: Pick<SteerStore, "messagesFor" | "activePath">, key: string, entry: QueueEntry) {
+  const items = entry.items.filter(item => {
+    if (isRoomItem(item) || !item.answersCard) return true;
+    const rows = store.activePath?.(entry.threadId) ?? store.messagesFor(entry.threadId);
+    // The unread steer's own linked row is the delivery we still owe.
+    if (!rows.some(row => row.answersCard === item.answersCard && answersQuestion(row) && !showsQueued(row, item.messageId))) return true;
+    item.releaseCard?.();
+    return false;
+  });
+  if (items.length === entry.items.length) return;
+  entry.items = items;
+  if (!items.length) queues.delete(key);
+  saveQueueAfterAppend();
+}
+
+// Stop or a linked answer from another PC can retire the queue's patch.
+function trackQueuedCard(store: Pick<SteerStore, "messagesFor" | "activePath" | "patchMessage">, threadId: string, item: SteerItem) {
+  const id = item.answersCard;
+  if (!id) return;
+  item.releaseCard = () => {
+    const rows = store.messagesFor(threadId);
+    const card = rows.find(row => row.id === id)?.card;
+    if (!card?.answered || card.answered !== shownAnswer({ role: "user", kind: "text", text: item.text, answersCard: id })) return;
+    const linked = (store.activePath?.(threadId) ?? rows).find(row => row.answersCard === id && answersQuestion(row));
+    const answered = linked && shownAnswer(linked);
+    if (answered !== card.answered) store.patchMessage(threadId, id, { card: { ...card, answered } });
+  };
+}
+
+function settleQueuedCard(store: Pick<SteerStore, "messagesFor" | "patchMessage">, threadId: string, answer: Message) {
+  if (!answer.answersCard) return;
+  const asked = store.messagesFor(threadId).find((row) => row.id === answer.answersCard);
+  if (asked?.card && !asked.card.answered && !asked.card.dismissed) {
+    store.patchMessage(threadId, asked.id, { card: { ...asked.card, answered: shownAnswer(answer) } });
+  }
+}
 
 function isRoomItem(item: QueueItem): item is RoomItem {
   return item.kind === "room";
@@ -397,6 +430,8 @@ export function drainSteeredMessages(
     const roomOnly = laneFree && entry.items.every(isRoomItem);
     const owner = roomOnly ? laneKey(entry.botId) : entry.botId;
     if (draining.has(owner) || (roomOnly ? !laneFree(entry.botId) : busy || promotingBots.has(entry.botId))) continue;
+    dropSettledCards(store, key, entry);
+    if (!entry.items.length) continue;
     const first = entry.items.find((item) => !isRoomItem(item) && !isSendCancelled(item.sendId));
     if (first && !isRoomItem(first) && syncHold.waiting(entry.threadId, first.syncUntil)) continue;
     // committed to draining: the entry leaves the map before anything runs,
@@ -426,6 +461,7 @@ export function drainSteeredMessages(
           turnModel: item.selection,
           replyToId: item.replyToId,
           sendId: item.sendId,
+          pasted: item.pasted,
           queueId: item.messageId,
           call: item.call,
           answersCard: item.answersCard,
@@ -440,6 +476,7 @@ export function drainSteeredMessages(
       }
       // Remove the receipt only after the transcript append is durable.
       saveQueueAfterAppend();
+      settleQueuedCard(store, entry.threadId, appended);
       pendingDrainedSends.set(item.messageId, { botId: entry.botId, sendId: item.sendId });
       void (async () => {
         try {
@@ -462,6 +499,8 @@ export function drainSteeredMessages(
     if (room.onDispatchError) roomDrain.onDispatchError = room.onDispatchError;
     if (room.instructionId) roomDrain.instructionId = room.instructionId;
     if (room.askId) roomDrain.askId = room.askId;
+    if (room.post) roomDrain.post = room.post;
+    if (room.webhook) roomDrain.webhook = true;
     if (room.chainAsk) roomDrain.chainAsk = room.chainAsk;
     if (room.ready) roomDrain.ready = room.ready;
     if (room.spoken) roomDrain.spoken = room.spoken;
@@ -489,7 +528,7 @@ export function takeQueuedSteers(
   threadId: string,
   since: number,
   steering = false,
-): Array<{ id: string; text: string; prompt: string; replyToId?: string; sendId?: string; call?: CallTag; answersCard?: string; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }> {
+): Array<{ id: string; text: string; prompt: string; replyToId?: string; sendId?: string; pasted?: Message["pasted"]; call?: CallTag; answersCard?: string; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }> {
   const key = entryKey(botId, threadId);
   const entry = queues.get(key);
   if (!entry || entry.botId !== botId) return [];
@@ -502,13 +541,13 @@ export function takeQueuedSteers(
   else queues.delete(key);
   return steerItems
     .filter((item) => !item.after && !promoting.has(item.messageId) && !isSendCancelled(item.sendId))
-    .map((item) => ({ id: item.messageId, text: item.text, prompt: item.prompt, replyToId: item.replyToId, sendId: item.sendId, call: item.call, answersCard: item.answersCard, actedAt: item.actedAt, waited: waits(item), sendSeq: item.sendSeq, sentAfterId: item.sentAfterId }));
+    .map((item) => ({ id: item.messageId, text: item.text, prompt: item.prompt, replyToId: item.replyToId, sendId: item.sendId, pasted: item.pasted, call: item.call, answersCard: item.answersCard, actedAt: item.actedAt, waited: waits(item), sendSeq: item.sendSeq, sentAfterId: item.sentAfterId }));
 }
 
 /** Persist this thread's waiting sends as steered user lines and return
  * their prompts in send order, for the turn about to dispatch. */
 export function foldQueuedSends(
-  store: Pick<SteerStore, "messagesFor" | "appendMessage" | "patchMessage">,
+  store: Pick<SteerStore, "messagesFor" | "activePath" | "appendMessage" | "patchMessage">,
   botId: string,
   threadId: string,
   since: number,
@@ -518,6 +557,7 @@ export function foldQueuedSends(
   const key = entryKey(botId, threadId);
   const entry = queues.get(key);
   const appended = new Set<string>();
+  if (entry) dropSettledCards(store, key, entry);
   try {
     const prompts = takeQueuedSteers(botId, threadId, since, steering).map((item) => {
       const ask = store.messagesFor(threadId).find((message) => showsQueued(message, item.id));
@@ -527,6 +567,7 @@ export function foldQueuedSends(
         text: item.text,
         replyToId: item.replyToId,
         sendId: item.sendId,
+        pasted: item.pasted,
         queueId: item.id,
         steered: true,
         call: item.call,
@@ -538,6 +579,7 @@ export function foldQueuedSends(
       });
       rows?.push(row);
       appended.add(item.id);
+      settleQueuedCard(store, threadId, row);
       return item.prompt;
     });
     if (entry) saveQueueAfterAppend();
@@ -556,15 +598,15 @@ export function queuedSteeredMessage(
   botId: string,
   threadId: string,
   sendId: string,
-): { id: string; text: string; replyToId?: string; reason?: "sync"; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null } | null {
+): { id: string; text: string; answersCard?: string; replyToId?: string; pasted?: Message["pasted"]; reason?: "sync"; actedAt?: number; waited?: boolean; sendSeq?: number; sentAfterId?: string | null } | null {
   const entry = queues.get(entryKey(botId, threadId));
   if (!entry || entry.botId !== botId) return null;
   const item = entry.items.find((candidate): candidate is SteerItem => !isRoomItem(candidate) && candidate.sendId === sendId);
-  return item ? { id: item.messageId, text: item.text, replyToId: item.replyToId, ...(item.syncUntil !== undefined ? { reason: "sync" as const } : {}), ...(item.actedAt !== undefined ? { actedAt: item.actedAt } : {}), ...(item.waited ? { waited: true } : {}), ...(item.sendSeq !== undefined ? { sendSeq: item.sendSeq } : {}), ...(item.sentAfterId !== undefined ? { sentAfterId: item.sentAfterId } : {}) } : null;
+  return item ? { id: item.messageId, text: item.text, answersCard: item.answersCard, pasted: item.pasted, replyToId: item.replyToId, ...(item.syncUntil !== undefined ? { reason: "sync" as const } : {}), ...(item.actedAt !== undefined ? { actedAt: item.actedAt } : {}), ...(item.waited ? { waited: true } : {}), ...(item.sendSeq !== undefined ? { sendSeq: item.sendSeq } : {}), ...(item.sentAfterId !== undefined ? { sentAfterId: item.sentAfterId } : {}) } : null;
 }
 
 /** Every thread's waiting sends, as the window that sent them shows them. */
-export function waitingSends(): Record<string, Array<{ queueId: string; text: string; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }>> {
+export function waitingSends(): Record<string, Array<{ queueId: string; text: string; answersCard?: string; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }>> {
   const waiting: Record<string, Array<SteerItem & { threadId: string }>> = {};
   for (const entry of queues.values()) {
     for (const item of entry.items) {
@@ -577,6 +619,7 @@ export function waitingSends(): Record<string, Array<{ queueId: string; text: st
     items.sort((a, b) => a.seq - b.seq).map((item) => ({
       queueId: item.messageId,
       text: item.text,
+      answersCard: item.answersCard,
       sendId: item.sendId,
       replyToId: item.replyToId,
       ...(item.syncUntil !== undefined ? { reason: "sync" as const } : {}),
@@ -659,7 +702,7 @@ export function cancelSteeredMessage(botId: string, messageId: string): CancelSt
     else queues.set(key, { botId: entry.botId, threadId: entry.threadId, items });
     saveQueuedSends();
     return removed && !isRoomItem(removed)
-      ? { cancelled: true, send: { threadId: entry.threadId, queueId: removed.messageId, sendId: removed.sendId, text: removed.text } }
+      ? { cancelled: true, send: returnedSend(entry.threadId, removed) }
       : { cancelled: true };
   }
   for (const entry of queues.values()) {
@@ -680,6 +723,13 @@ export interface ReturnedSend {
   queueId: string;
   sendId?: string;
   text: string;
+  pasted?: Message["pasted"];
+  answersCard?: string;
+}
+
+function returnedSend(threadId: string, item: SteerItem): ReturnedSend {
+  item.releaseCard?.();
+  return { threadId, queueId: item.messageId, sendId: item.sendId, text: item.text, pasted: item.pasted, answersCard: item.answersCard };
 }
 
 /** Drop every waiting 1:1 send of a bot the user stopped, oldest first. */
@@ -708,21 +758,29 @@ export function cancelQueuedSends(botId: string): ReturnedSend[] {
   if (returned.length || cancelledDrained) saveQueueAfterAppend();
   return returned
     .sort((a, b) => a.seq - b.seq)
-    .map((item) => ({ threadId: item.threadId, queueId: item.messageId, sendId: item.sendId, text: item.text }));
+    .map((item) => returnedSend(item.threadId, item));
 }
 
 /** Drop room participations for one stopped group task. */
 export function cancelQueuedRoomParticipations(groupId: string, threadId: string): number {
   let cancelled = 0;
+  const notices = new Set<(reason: string) => void>();
   for (const [key, entry] of queues) {
     const items = entry.items.filter((item) => {
       const remove = isRoomItem(item) && item.groupId === groupId && entry.threadId === threadId;
-      if (remove) cancelled += 1;
+      if (remove) {
+        cancelled += 1;
+        if (item.hop && item.onDispatchError) notices.add(item.onDispatchError);
+      }
       return !remove;
     });
     if (items.length === entry.items.length) continue;
     if (items.length === 0) queues.delete(key);
     else queues.set(key, { botId: entry.botId, threadId: entry.threadId, items });
+  }
+  for (const notice of notices) {
+    try { notice("the group was stopped"); }
+    catch (error) { console.warn("Could not report stopped handoff", error); }
   }
   return cancelled;
 }

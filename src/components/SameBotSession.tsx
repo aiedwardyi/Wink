@@ -1,24 +1,19 @@
 // The same-bot call's host: loaded only when a call is answered by "Same bot", so a Gemini voice call never runs this code.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { api, useStore, visibleMessages, type Bot, type Message } from "@/state/store";
-import { endCall, startCall, useOnCall, watchTurns } from "@/lib/call";
-import { useI18n } from "@/lib/i18n";
-import { dropCall, type ActiveCall } from "@/lib/live-call/active";
+import { endCall, startCall, watchTurns } from "@/lib/call";
+import type { ActiveCall } from "@/lib/live-call/active";
 import { CallAudio } from "@/lib/live-call/audio";
-import { MIC_BUSY, MIC_MISSING, VOICE_OUT } from "@/lib/live-call/controller";
 import { GeminiLive } from "@/lib/live-call/gemini";
 import { SameBotCall } from "@/lib/live-call/same-bot";
 import { SileroGate } from "@/lib/live-call/speech-gate";
 import { useCallVolume } from "@/lib/live-call/volume";
 import { sendInput } from "@/lib/usage-stats";
-import { post, publish, useAnswerSwitch, WORDS } from "./LiveCallBar";
+import { post, publish, useAnswerSwitch, useCallEnd } from "./LiveCallBar";
 
 export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }) {
   const { state, dispatch } = useStore();
-  const { locale } = useI18n();
-  const words = WORDS[locale] ?? WORDS.en;
-  const onEnd = useCallback((note?: string) => dropCall(active, note), [active]);
   const target = useRef(bot);
   target.current = bot;
   /** The task each of this call's sends went to. */
@@ -44,7 +39,7 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
   const { call } = live;
   const snap = useSyncExternalStore(call.subscribe, call.state, call.state);
   const moved = useAnswerSwitch(active, call, live.audio, snap);
-  const owner = useOnCall();
+  const onEnd = useCallEnd(active, snap);
   const mounted = useRef(false);
   const configured = Boolean(state.config?.gemini?.configured);
   const messages = visibleMessages(bot);
@@ -87,21 +82,6 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
       });
     };
   }, [bot.id, call, moved, onEnd]);
-
-  const owned = useRef(false);
-  useEffect(() => {
-    if (owner === bot.id) owned.current = true;
-    if (snap.status !== "ended" && (owner === null || owner === bot.id || !owned.current)) return;
-    endCall(bot.id);
-    onEnd();
-  }, [bot.id, onEnd, owner, snap.status]);
-
-  const quietEnd = snap.status === "failed" && (snap.error === MIC_MISSING || snap.error === MIC_BUSY || snap.error === VOICE_OUT);
-  useEffect(() => {
-    if (!quietEnd) return;
-    endCall(bot.id);
-    onEnd(snap.error === MIC_MISSING ? words.micMissing : snap.error === VOICE_OUT ? words.voiceOut : words.micBusy);
-  }, [bot.id, quietEnd, onEnd, snap.error, words]);
 
   useEffect(() => {
     call.observe({ busy: Boolean(bot.busy), messages });

@@ -404,6 +404,29 @@ describe("webhook runs", () => {
   ];
   afterAll(() => rmSync(base, { recursive: true, force: true }));
 
+  it.each([
+    ["bash -c 'rm -rf TARGET'", "~/Documents"],
+    ['sh -c "rm -rf TARGET"', "~/Documents"],
+    ["cmd /c rd /s /q TARGET", "C:\\Users\\x\\Documents"],
+    ["pwsh -Command Remove-Item -Recurse TARGET", "C:/Users/x/Documents"],
+    ["(rm -rf TARGET)", "~/Documents"],
+    ["{ rm -rf TARGET; }", "~/Documents"],
+    ["busybox rm -rf TARGET", "~/Documents"],
+    ["r\\m -rf TARGET", "~/Documents"],
+    ["env bash -lc 'busybox rm -rf TARGET'", "~/Documents"],
+  ])("checks the target inside %s only for webhook runs", (command, target) => {
+    const local = command.replace("TARGET", "build");
+    const external = command.replace("TARGET", target);
+    for (const summary of [local, external]) {
+      for (const context of [{ workspace }, { workspace, unattended: true }]) {
+        expect(autoVerdict(bot, "Bash", summary, context)).toMatchObject({ source: "auto-mode" });
+      }
+    }
+    expect(autoVerdict(bot, "Bash", external, hook)).toMatchObject({ approve: null, source: "unattended-deny" });
+    expect(autoVerdict(bot, "Bash", command.replace("TARGET", "../outside"), hook)).toMatchObject({ approve: null, source: "unattended-deny" });
+    expect(autoVerdict(bot, "Bash", local, hook)).toMatchObject({ source: "auto-mode" });
+  });
+
   it("skips a delete outside the project folder", () => {
     for (const [tool, summary] of outsideDeletes) {
       expect(autoVerdict(bot, tool, summary, hook), `${tool} ${summary}`).toMatchObject({ approve: null, source: "unattended-deny" });

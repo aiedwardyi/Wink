@@ -2,13 +2,13 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type
 import { Lock } from "lucide-react";
 import type { ModelSelection } from "@/state/store";
 import { pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, withPickerEffort, type PickerEffort, type PickerRow } from "@/lib/cross-model-picker";
-import { dialPrice, dialRunCost, dialScore, dialSource, dialShift, dialStep, dialTier } from "@/lib/model-dial";
-import { modelEffortLabel } from "@/lib/model-chip";
+import { dialPrice, dialRunCost, dialScore, dialScoreNote, dialSource, dialShift, dialStep, dialTier, measuredScore } from "@/lib/model-dial";
+import { engineBadgeText, modelEffortLabel } from "@/lib/model-chip";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import { reducedMotion } from "@/lib/phone-swipe";
 import { useI18n } from "@/lib/i18n";
 import { ProviderBrandMark } from "./ProviderIcons";
-import { engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { engineBadge } from "./EngineSetup";
 import type { ModelDialHandle } from "./ModelDial";
 import { shortcutKeys } from "@/lib/shortcuts";
 import { MODEL_INDEX_SOURCES } from "../../shared/model-index-data.ts";
@@ -23,7 +23,7 @@ const YMAX = 70;
 // jsdom and the first frame measure 0; a desktop-sized plot keeps the dots clickable until the real size lands.
 const FALLBACK = { w: 900, h: 560 };
 
-export type Stop = { option?: PickerEffort; label: string; score?: number; coding?: number; cost?: number };
+export type Stop = { option?: PickerEffort; label: string; score?: number; cost?: number };
 type Item = ReturnType<typeof pickerModels>[number];
 export type Line = { row: Item; key: string; name: string; tag: string; offList?: boolean; stops: Stop[] };
 type Point = { x: number; y: number };
@@ -37,11 +37,11 @@ const signed = (n: number, format: (value: number) => string) => (n < 0 ? "−" 
 const px = (n: number) => Math.round(n) + 0.5;
 const hit = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-// The stop the reticle sits on: this one if charted, else the nearest charted stop (ties go up).
+// The reticle stays on a measured stop, preferring the lower effort on a tie.
 function anchor(line: Line | undefined, at: number): number {
   if (!line) return -1;
   if (charted(line.stops[at])) return at;
-  return line.stops.map((_, k) => k).filter((k) => charted(line.stops[k])).sort((a, b) => Math.abs(a - at) - Math.abs(b - at) || b - a)[0] ?? -1;
+  return line.stops.map((_, k) => k).filter((k) => charted(line.stops[k])).sort((a, b) => Math.abs(a - at) - Math.abs(b - at) || a - b)[0] ?? -1;
 }
 
 function lineOf(item: Item): Line {
@@ -50,7 +50,7 @@ function lineOf(item: Item): Line {
   const efforts = pickerEfforts(item, item.cell);
   const stops = (efforts.length ? efforts : [undefined]).map((effort): Stop => {
     const model = effort?.model ?? option.id;
-    return { option: effort, label: effort?.label ?? "", score: dialScore(model, effort?.effort, "intelligence"), coding: dialScore(model, effort?.effort, "coding"), cost: dialRunCost(model, effort?.effort) };
+    return { option: effort, label: effort?.label ?? "", score: measuredScore(model, effort?.effort, "intelligence"), cost: dialRunCost(model, effort?.effort) };
   });
   return { row: item, key: option.id, name: contrib ? option.label.replace(/\s+contributor$/i, "") : item.cell.label, tag: contrib ? "Contrib" : "", offList: item.cell.offList, stops };
 }
@@ -87,9 +87,9 @@ function useTween(to: Point | null, instant: boolean): Point | null {
   return at;
 }
 
-function Rolled({ value, format, name }: { value: number | undefined; format: (value: number | undefined) => string; name: string }) {
+function Rolled({ value, format, name, note }: { value: number | undefined; format: (value: number | undefined) => string; name: string; note?: string }) {
   const point = useTween(value == null ? null : { x: value, y: 0 }, false);
-  return <dd data-chart-stat={name} data-none={value == null || undefined}>{format(value == null ? undefined : point?.x ?? value)}</dd>;
+  return <dd data-chart-stat={name} data-none={value == null || undefined}>{format(value == null ? undefined : point?.x ?? value)}{note && <small> {note}</small>}</dd>;
 }
 
 function Flag({ text, x, y, cw }: { text: string; x: number; y: number; cw: number }) {
@@ -152,10 +152,12 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
   const { t } = useI18n();
   const lines = pickerModels(rows).map(lineOf);
   const { index, line, level, stop } = locate(lines, draft);
+  const intel = stop && dialScore(draft.model, stop.option?.effort, "intelligence");
+  const coding = stop && dialScore(draft.model, stop.option?.effort, "coding");
   const lab = rows.findIndex((row) => row.instance === line?.row.instance);
   const nowSelection = withPickerEffort(rows.find((row) => row.instance.instanceId === current.instanceId)?.instance, current);
   const now = locate(lines, nowSelection);
-  const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
+  const locked = (row: PickerRow) => engineBadge(row.instance) !== "ready";
   const pickable = canCommit(draft);
   const lastIn = useRef(new Map<string, string>());
   if (line) lastIn.current.set(line.row.instance.instanceId, line.key);
@@ -296,7 +298,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
                 className="chart-lab"
                 data-chart-lab={row.instance.instanceId}
                 data-locked={locked(row) || undefined}
-                aria-label={locked(row) ? `${row.label}, ${t("model.signInRequired")}` : undefined}
+                aria-label={locked(row) ? `${row.label}, ${engineBadgeText(row.instance.snapshot, engineBadge(row.instance), t)}` : undefined}
                 onClick={() => goLab(j)}
               >
                 <span className="chart-mk"><ProviderBrandMark driverKind={row.instance.driverKind} size={28} /></span>
@@ -316,7 +318,7 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
                 <button key={item.key} type="button" role="radio" aria-checked={item === line} tabIndex={item === line ? 0 : -1} className="chart-mrow" data-model-cell={item.key} onClick={() => go(item)}>
                   <span>{item.name}{item.tag && <small>{item.tag}</small>}{item.offList && <small>{t("model.offList")}</small>}</span>
                   {locked(item.row)
-                    ? <Lock size={12} className="chart-tier" aria-label={t("model.signInRequired")} />
+                    ? <Lock size={12} className="chart-tier" aria-label={engineBadgeText(item.row.instance.snapshot, engineBadge(item.row.instance), t)} />
                     : tier > 0 && <span className="chart-tier" aria-hidden><b>{"$".repeat(tier)}</b>{"$".repeat(4 - tier)}</span>}
                 </button>
               );
@@ -354,8 +356,8 @@ export function ModelChart({ rows, draft, current, canCommit, onDraft, onSave, h
           </div>
           <p className="chart-delta" aria-live="polite">{delta}</p>
           <dl className="chart-stats">
-            <div><dt title={dialSource("intelligence")}>{t("modelIndex.index.intelligence")}</dt><Rolled name="intelligence" value={stop?.score} format={one} /></div>
-            <div><dt title={dialSource("coding")}>{t("modelIndex.index.coding")}</dt><Rolled name="coding" value={stop?.coding} format={one} /></div>
+            <div><dt title={dialSource("intelligence")}>{t("modelIndex.index.intelligence")}</dt><Rolled name="intelligence" value={intel?.score} format={one} note={dialScoreNote(intel, t)} /></div>
+            <div><dt title={dialSource("coding")}>{t("modelIndex.index.coding")}</dt><Rolled name="coding" value={coding?.score} format={one} note={dialScoreNote(coding, t)} /></div>
             <div><dt>{t("model.chart.perTask")}</dt><Rolled name="cost" value={stop?.cost} format={usd} /></div>
           </dl>
         </div>

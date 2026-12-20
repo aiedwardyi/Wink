@@ -24,6 +24,7 @@ import {
   returnSendsToComposer,
   setMentionPicks,
   setRoomHolds,
+  restoredSendId,
   takeRestoredSendId,
   updateDraftAttachment,
   useComposerDraft,
@@ -35,6 +36,7 @@ import {
 import { BotAvatar, RoomBotAvatar } from "./Avatar";
 import { BotModelLine } from "./BotModelLine";
 import { CallGear } from "./CallSettings";
+import { DismissButton } from "./DismissButton";
 import { ComposerAttachments, pathForFile } from "./ComposerAttachments";
 import { FileDropOverlay } from "./FileDropOverlay";
 import {
@@ -49,6 +51,8 @@ import {
   isImageFile,
   isLongPaste,
   movePasteAnchors,
+  notePaste,
+  pasteMarks,
   pasteAttachment,
   rereadEmptyImages,
   roomCopyPath,
@@ -90,7 +94,7 @@ import {
   rearmRoomFlushHold,
   roomLineSteers,
 } from "@/lib/composer-busy";
-import { composerIsBusy } from "@/lib/send-accept";
+import { composerIsBusy, withAcceptedMessages } from "@/lib/send-accept";
 import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
@@ -101,6 +105,7 @@ import { holdReload } from "@/lib/reload-hold";
 import { hapticTick } from "@/lib/phone-swipe";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { warmCallAudio } from "@/lib/live-call/warm-audio";
+import { dismissCallNote } from "@/lib/live-call/active";
 import { useRainbowBox } from "@/lib/rainbow-box";
 import { RainbowRing } from "./RainbowRing";
 import { ARRIVAL_GLOW_ANIMATION, prefersReducedMotion } from "@/lib/arrival-glow";
@@ -115,7 +120,7 @@ import { ReplyQuote } from "./ReplyQuote";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Bubble, versionProps } from "./ChatBubble";
 import { MessageMenu, type MessageMenuRequest } from "./MessageMenu";
-import { trackFeature } from "@/lib/usage-stats";
+import { trackButton, trackFeature } from "@/lib/usage-stats";
 
 import { LOCAL_TAG, unwrapPastes } from "../../shared/room-routing";
 
@@ -197,6 +202,7 @@ function roomHoldFromQueued(entry: QueuedGroupSend): PersistedRoomHold {
     text: entry.draft.text,
     requestText: entry.draft.requestText,
     sendId: entry.draft.sendId,
+    pasted: entry.draft.pasted,
     threadId: entry.draft.threadId,
     revision: entry.draft.revision,
     replyToId: entry.replyToId,
@@ -215,6 +221,7 @@ function queuedFromRoomHold(hold: PersistedRoomHold, draftId: string): QueuedGro
       draftId,
       revision: hold.revision,
       sendId: hold.sendId,
+      pasted: hold.pasted,
       text: hold.text,
       requestText: hold.requestText,
       attachments: hold.attachments,
@@ -297,22 +304,24 @@ export function Composer({
     Boolean(steerBot) && state.instances.find((i) => i.instanceId === steerBot!.modelSelection.instanceId)?.capabilities?.queueing === true;
   const routingPeople = group?.hosted ? groupRoutingPeople(group) : undefined;
   const teammateBots = group?.hosted ? roomTeamBots(group) : undefined;
-  const openAsker = group && groupQuestionAsker({ messages: group.messages }, members ?? []);
+  const groupMessages = useMemo(() => (group ? withAcceptedMessages(group.messages, acceptedSends) : undefined), [group, acceptedSends]);
+  const openAsker = group && groupQuestionAsker({ messages: groupMessages! }, members ?? []);
   // only a line that member alone would answer joins its turn
   const roomSteers = (message: string, reply: Message | null, picked?: readonly string[]) => Boolean(group && canSteer && roomLineSteers(message, members ?? [], group.busyBotId, reply, picked, routingPeople, teammateBots, openAsker?.id));
   // the VISIBLE branch only — an approval left on a branch you edited away
   // from must not keep blocking the composer
-  const threadMessages = group ? group.messages : bot ? visibleMessages(bot) : [];
+  const threadMessages = group ? groupMessages! : bot ? visibleMessages(bot) : [];
   const approvals = useMemo(() => pendingApprovals(threadMessages), [threadMessages]);
   const approval = approvals[0];
   const repliedTo = (id?: string) => (id && threadMessages.find((message) => message.id === id)) || null;
   // A bot's open ask_user question pins above the composer but never locks
   // it; a pending approval shows first and the pin waits behind it.
-  const chatMessages = group ? group.messages : (bot?.messages ?? []);
+  const chatMessages = group ? groupMessages! : (bot?.messages ?? []);
   const pageHead = (group ?? bot)?.pageHead;
   const hasMore = (group ?? bot)?.hasMore;
-  const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, hasMore }, threadMessages), [chatMessages, pageHead, hasMore, threadMessages]);
-  const questions = pinned ? openQuestions({ messages: chatMessages, pageHead, hasMore }) : [];
+  const activeLeafId = group ? undefined : bot?.activeLeafId;
+  const pinned = useMemo(() => pinnedQuestion({ messages: chatMessages, pageHead, hasMore, activeLeafId }, threadMessages), [chatMessages, pageHead, hasMore, activeLeafId, threadMessages]);
+  const questions = pinned ? openQuestions({ messages: chatMessages, pageHead, hasMore, activeLeafId }) : [];
   // the row's arrows show another open question until it is answered or dismissed; a swiped-away one gives way to a newer arrival
   const [questionPick, setQuestionPick] = useState<{ id: string; newest: string } | null>(null);
   const pickHidden = useQuestionHidden(questionPick?.id ?? "");
@@ -341,6 +350,8 @@ export function Composer({
     : group
     ? `group:${group.id}:${group.threadId}`
     : botDraftId(bot?.id ?? "", bot?.threadId ?? "");
+  // Only leaving the current chat clears its notice. A swipe preview can come and go beside it.
+  useEffect(() => preview ? undefined : dismissCallNote, [draftId, preview]);
   const peopleRoom = Boolean(room);
   const roomSending = useRoomSending(peopleRoom ? draftId : "");
   const [text, setText, attachments, setAttachments] = useComposerDraft(
@@ -510,6 +521,7 @@ export function Composer({
         restore: (prev) => [...prev.slice(0, index), attachment, ...prev.slice(index)],
       };
       markDraftEdited(draftId);
+      notePaste(draftId, attachment.text);
       textRef.current = nextText;
       setText(nextText);
       // a paste anchored at the same spot but listed later stays after this one
@@ -838,7 +850,7 @@ export function Composer({
         mentionIds: entry.draft.mentionIds,
         actedAt: entry.at,
         waited: true,
-        keep: { draftId: entry.draft.draftId, text: entry.draft.text },
+        keep: { draftId: entry.draft.draftId, text: entry.draft.text, pasted: entry.draft.pasted },
         onError: () => restoreDraft(entry.draft),
       });
     } : undefined,
@@ -892,6 +904,10 @@ export function Composer({
   const uploading = room
     ? roomSending || attachments.some((attachment) => attachment.kind === "upload" && !roomFile(attachment.id))
     : preparing > 0 || attachments.some((attachment) => attachment.kind === "upload");
+  const messageSent = () => {
+    dismissCallNote();
+    onSend?.();
+  };
   // The text leaves the box at send like a bot chat; file chips stay as the upload's sign until the room accepts it.
   const sendRoom = async (target: ComposerRoom) => {
     const liveText = composerSendSourceText(inputRef.current?.value, text).trim();
@@ -906,7 +922,7 @@ export function Composer({
     setMentionPicks(draftId, undefined);
     if (mentionsAnyone(liveText, target.bots ?? [])) trackFeature("mention.use");
     hapticTick();
-    onSend?.();
+    messageSent();
     onConsumeReply?.();
     restoreComposerDraft(draftId, { text: "", attachments: held });
     const failed = await request;
@@ -923,9 +939,11 @@ export function Composer({
   );
   const retryFailedSend = (failed: FailedComposerSend) => {
     if (locked) return;
+    const result = trackButton("retry", failed.sendId);
     if (failed.requestText.includes("<attached-image ")) {
       const support = imageTargetsSupport(failed.text, Boolean(failed.after), repliedTo(failed.replyToId), failed.mentionIds);
       if (support !== "supported") {
+        result("error");
         showImageSupportNotice(support);
         return;
       }
@@ -937,12 +955,14 @@ export function Composer({
       replyToId: failed.replyToId,
       threadId: failed.threadId,
       after: failed.after,
-      keep: { draftId, text: failed.text },
+      keep: { draftId, text: failed.text, pasted: failed.pasted },
       onError: () => {
+        result("error");
         rememberFailedComposerSend(draftId, {
           sendId: failed.sendId,
           text: failed.text,
           requestText: failed.requestText,
+          pasted: failed.pasted,
           replyToId: failed.replyToId,
           threadId: failed.threadId,
           after: failed.after,
@@ -953,9 +973,11 @@ export function Composer({
     if (group) {
       dispatch({ type: "sendGroup", groupId: group.id, ...retry, mentionIds: failed.mentionIds });
     } else if (bot) {
-      dispatch({ type: "send", botId: bot.id, ...retry });
+      dispatch({ type: "send", botId: bot.id, ...retry,
+        onAccepted: () => result("ok"), onRejected: (stopped) => result(stopped ? "cancelled" : "error"),
+      });
     }
-    onSend?.();
+    messageSent();
   };
   const send = (requestedAfter = false) => {
     // a turn waiting on an approval takes the line after it, not mid-decision
@@ -974,9 +996,14 @@ export function Composer({
     }
     const liveText = composerSendSourceText(inputRef.current?.value, text);
     const mentionIds = groupPicks(liveText);
+    const refused = () => {
+      const retry = restoredSendId(draftId);
+      trackButton(retry ? "retry" : "send", retry ?? draftId, "error");
+    };
     if (attachments.some((attachment) => attachment.kind === "image")) {
       const support = imageTargetsSupport(liveText, after, replyTo ?? null, mentionIds);
       if (support !== "supported") {
+        refused();
         showImageSupportNotice(support, { after });
         return;
       }
@@ -984,21 +1011,25 @@ export function Composer({
     const t = composeMessage(liveText, attachments);
     if (!t) return;
     if (!fitsOneSend(t)) {
+      refused();
       showNotice(tooLongNotice);
       return;
     }
     const roomTooLong = group?.hosted ? roomTextProblem(unwrapPastes(t.replace(LOCAL_TAG, ""))) : null;
     if (roomTooLong) {
+      refused();
       showRoomProblem(roomTooLong);
       return;
     }
     hapticTick();
+    const restored = takeRestoredSendId(draftId);
     const sentDraft: ComposerDraftSnapshot = {
       draftId,
       revision: draftRevision(draftId),
-      sendId: takeRestoredSendId(draftId) ?? crypto.randomUUID(),
+      sendId: restored ?? crypto.randomUUID(),
       text: liveText,
       requestText: t,
+      pasted: pasteMarks(draftId, t),
       attachments: [...attachments],
       reply: replyTo ?? null,
       replyToId: replyTo?.id,
@@ -1007,6 +1038,7 @@ export function Composer({
       mentionIds,
     };
     setMentionPicks(draftId, undefined);
+    const result = trackButton(restored ? "retry" : "send", sentDraft.sendId);
     if (group && mentionsAnyone(t, [...(members ?? []), ...(teammateBots ?? [])])) trackFeature("mention.use");
     // Clear the live box before React re-renders so a second Enter in this
     // tick cannot resend the same line, and the next fill+Enter reads the
@@ -1016,11 +1048,12 @@ export function Composer({
     if (action === "enqueue" && group) {
       const pending = { text: t, replyToId: replyTo?.id, at: Date.now(), draft: sentDraft };
       commitQueued([...queuedRef.current, pending]);
+      result("ok");
       setText("");
       for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
       setAttachments([]);
       onConsumeReply?.();
-      onSend?.();
+      messageSent();
       return;
     }
     if (group) {
@@ -1032,11 +1065,11 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         mentionIds: sentDraft.mentionIds,
-        keep: { draftId, text: liveText },
-        onError: () => restoreDraft(sentDraft),
+        keep: { draftId, text: liveText, pasted: sentDraft.pasted },
+        onError: () => { result("error"); return restoreDraft(sentDraft); },
       });
     } else if (bot) {
-      rememberQueuedDraft(sentDraft.sendId, { text: liveText, attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
+      rememberQueuedDraft(sentDraft.sendId, { text: liveText, pasted: sentDraft.pasted, attachments: sentDraft.attachments, replyToId: sentDraft.replyToId });
       dispatch({
         type: "send",
         botId: bot.id,
@@ -1045,15 +1078,16 @@ export function Composer({
         replyToId: replyTo?.id,
         threadId,
         after,
-        keep: { draftId, text: liveText },
-        onError: () => restoreDraft(sentDraft),
+        onAccepted: () => result("ok"), onRejected: (stopped) => result(stopped ? "cancelled" : "error"),
+        keep: { draftId, text: liveText, pasted: sentDraft.pasted },
+        onError: () => { result("error"); return restoreDraft(sentDraft); },
       });
     }
     setText("");
     for (const a of attachmentsRef.current) forgetTrayMedia(a.id);
     setAttachments([]);
     onConsumeReply?.();
-    onSend?.();
+    messageSent();
   };
   const previewTerminalSend = async () => {
     if (locked || !bot || group || !canSendToTerminal || !terminalBridge?.readBot) return;
@@ -1142,7 +1176,7 @@ export function Composer({
       mentionIds: next.draft.mentionIds,
       actedAt: next.at,
       waited: true,
-      keep: { draftId: next.draft.draftId, text: next.draft.text },
+      keep: { draftId: next.draft.draftId, text: next.draft.text, pasted: next.draft.pasted },
       onError: () => {
         restoreDraft(next.draft);
         if (!mountedRef.current) return;
@@ -1244,29 +1278,13 @@ export function Composer({
       {shownImageNotice && (
         <div role="alert" className="pointer-events-auto mb-2 flex w-full items-start gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[13px] text-danger">
           <span className="min-w-0 flex-1">{shownImageNotice}</span>
-          <button
-            type="button"
-            onClick={() => setImageNotice(null)}
-            aria-label={t("chat.dismiss")}
-            title={t("chat.dismiss")}
-            className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
-          >
-            <X size={13} strokeWidth={2.5} />
-          </button>
+          <DismissButton onClick={() => setImageNotice(null)} />
         </div>
       )}
       {terminalSendError && (
         <div className="pointer-events-auto mb-2 flex w-full items-start gap-2 rounded-lg border border-danger/30 bg-danger/10 px-3 py-2 text-[13px] text-danger">
           <span className="min-w-0 flex-1">{terminalSendError}</span>
-          <button
-            type="button"
-            onClick={() => setTerminalSendError(null)}
-            aria-label={t("chat.dismiss")}
-            title={t("chat.dismiss")}
-            className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-danger/10"
-          >
-            <X size={13} strokeWidth={2.5} />
-          </button>
+          <DismissButton onClick={() => setTerminalSendError(null)} />
         </div>
       )}
       {/* a tall question lifts the cap to most of what the keyboard leaves */}
@@ -1568,7 +1586,11 @@ export function Composer({
             // a wall of text becomes a chip instead of burying the input
             const pasted = e.clipboardData.getData("text/plain");
             // A pasted-text chip reaches people as raw markup.
-            if (room || !isLongPaste(pasted)) return;
+            if (room) return;
+            if (!isLongPaste(pasted)) {
+              notePaste(draftId, pasted);
+              return;
+            }
             e.preventDefault();
             // Preserve native paste replacement semantics: if text was
             // selected, the attachment replaces that selection.

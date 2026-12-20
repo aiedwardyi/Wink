@@ -38,7 +38,7 @@ async function installThenSignInPending(bots: Bot[], platform = "darwin") {
   const root = createRoot(host);
   await act(async () => root.render(createElement(App)));
   await act(async () => {
-    store.dispatch!({ type: "instances", instances: [claude({ state: "unavailable" })] });
+    store.dispatch!({ type: "instances", instances: [claude({ state: "unavailable", cliMissing: true })] });
     store.dispatch!({ type: "connected", value: true });
     store.dispatch!({ type: "hydrate", bots, groups: [], computerControl: {}, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
   });

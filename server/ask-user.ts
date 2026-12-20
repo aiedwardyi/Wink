@@ -6,9 +6,9 @@
 // activity is never set to waiting-on-you.
 import { z } from "zod";
 
-import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isSentByPerson, scanQuestion, type AskState } from "../shared/open-question.ts";
+import { ANSWERED_IN_CHAT, answerPrefix, answersQuestion, askStates, isAskUserCard, isSentByPerson, scanQuestion, selectedAskStates, type AskState } from "../shared/open-question.ts";
 import { cardAnswer, QUOTED, spoken } from "./pick-sources.ts";
-import { replyExcerpt } from "./replies.ts";
+import { linkedAnswerText, replyExcerpt } from "./replies.ts";
 import type { BotRecord, Message, Store } from "./store.ts";
 import { addQuestionAsk, answerQuestionAsk, isOpenAsk, lastAskIdOf, type AskBook, type SavedAsks, type TaskAsk } from "./task-asks.ts";
 
@@ -41,6 +41,8 @@ export const askUserCardPatchSchema = z
     dismissed: z.literal(true).optional().catch(undefined),
   })
   .catch({});
+
+export const cardIdSchema = z.string().min(1);
 
 type AskChoice = AskUserRequest["choices"][number];
 
@@ -209,12 +211,26 @@ export function askTurnTexts() {
   };
 }
 
-const isAskUserCard = (message: Message) => message.kind === "options" && Boolean(message.card?.askUser) && !message.card?.requestId;
-
-/** The stored row of a question already answered, dismissed or closed: it takes no second answer, such as a tap from a screen that missed the close. */
-export function settledAsk(messages: readonly Message[], messageId: string): Message | null {
-  for (const [message, state] of askStates(messages)) if (message.id === messageId) return state.state === "waiting" ? null : message;
+/** A settled question's row (projecting its chat answer when not stored on the card) and any linked answer row, for 409 conflicts. */
+export function settledAsk(messages: readonly Message[], messageId: string, path?: readonly Message[]): { message: Message; answer?: Message } | null {
+  for (const [asked, state] of selectedAskStates(messages, path).states) {
+    if (asked.id !== messageId) continue;
+    if (state.state === "waiting") return null;
+    const answer = state.state === "answered" ? state.by : undefined;
+    // Older windows can only apply a card patch. Project the answer without changing storage.
+    const message = state.state === "answered" && !asked.card!.answered
+      ? { ...asked, card: { ...asked.card!, answered: state.reply } }
+      : asked;
+    return { message, answer };
+  }
   return null;
+}
+
+export function cardPrompt(path: readonly Message[], asked: Message | undefined, text: string): string {
+  if (!asked) return text;
+  if (path.some((row) => row.id === asked.id)) return linkedAnswerText(path, path.length, asked.id, text);
+  const prefix = answerPrefix(asked);
+  return text.startsWith(prefix) ? text : prefix + text;
 }
 
 /** The bot's notes on the person's message: an older ask_user card it closed unanswered, or every card still open. No `closerId`: a steer not yet in `messages`. */
@@ -222,7 +238,8 @@ export function closedAskNotes(messages: readonly Message[], text: string, close
   // ids are unique, and the closer is the newest line: read from the end
   const end = closerId === undefined ? messages.length : messages.findLastIndex((message) => message.id === closerId);
   if (end < 0 || (closerId !== undefined && !isSentByPerson(messages[end]!))) return [];
-  return [...closedNote(messages, end, text, botId), ...openAsksNote(messages, end, text, botId)];
+  const linked = messages[end]?.answersCard;
+  return [...(linked ? [] : closedNote(messages, end, text, botId)), ...openAsksNote(messages, end, text, botId)];
 }
 
 function closedNote(messages: readonly Message[], end: number, text: string, botId?: string): string[] {
@@ -241,7 +258,7 @@ function closedNote(messages: readonly Message[], end: number, text: string, bot
 
 // full questions, not excerpts: closing one needs its exact text
 function openAsksNote(messages: readonly Message[], end: number, text: string, botId?: string): string[] {
-  const typed: Message = { id: "", at: 0, role: "user", kind: "text", text };
+  const typed: Message = { id: "", at: 0, role: "user", kind: "text", text, answersCard: messages[end]?.answersCard };
   const states = [...askStates(messages, end, typed)];
   // `by` is the row itself, so identity marks what the typed message answered
   if (states.some(([, state]) => state.state === "answered" && state.by === typed)) return [];

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { providerVersion, type ProviderUpdate } from "../../shared/provider-update";
 import { api, type InstanceInfo } from "@/state/store";
-import { updateOutcome } from "@/lib/ai-updates";
+import { startExternalUpdate, updateOutcome } from "@/lib/ai-updates";
 import { useI18n } from "@/lib/i18n";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 
@@ -33,11 +33,18 @@ export function ProviderUpdateAction({ instance, reload }: { instance: InstanceI
     checkId.current++;
     running.current = true;
     setPending(true);
+    const finish = startExternalUpdate({
+      kind: instance.driverKind, instance, name: instance.displayName,
+      from: offer.installed ?? providerVersion(snapshot.version) ?? "", to: offer.latest, phase: "available",
+    });
     try {
       const { update } = await api(path, { method: "POST" });
-      setOffer(await updateOutcome(instanceId, update, offer.latest, reload));
+      const result = await updateOutcome(instanceId, update, offer.latest, reload);
+      setOffer(result);
+      finish?.(result);
     } catch {
       setOffer({ ...offer, status: "failed" });
+      finish?.(null);
     } finally {
       running.current = false;
       setPending(false);

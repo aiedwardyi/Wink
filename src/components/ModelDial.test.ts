@@ -70,12 +70,16 @@ function mouse(width: number, height = 900) {
   });
 }
 
-function control({ grokSignedIn = true, dial = true, model = "claude-opus-5-5", open = true, grokLogin = {} as Partial<InstanceInfo>, engines = undefined as InstanceInfo[] | undefined } = {}) {
+function control({ grokSignedIn = true, dial = true, model = "claude-opus-5-5", open = true, grokLogin = {}, claudeSnapshot, engines }: {
+  grokSignedIn?: boolean; dial?: boolean; model?: string; open?: boolean;
+  grokLogin?: Partial<InstanceInfo>; claudeSnapshot?: InstanceInfo["snapshot"]; engines?: InstanceInfo[];
+} = {}) {
   const instances = engines ?? [
     engine("claude", "claudeAgent", ["claude-opus-5-5", "claude-sonnet-5-5"]),
     engine("codex", "codex", ["gpt-6.2-sol", "gpt-6-luna"]),
     { ...engine("grok", "grokAgent", ["grok-4.7"], grokSignedIn), ...grokLogin },
   ];
+  if (claudeSnapshot) instances[0]!.snapshot = claudeSnapshot;
   const bot: Bot = { id: "bot-1", threadId: "thread-1", name: "Dial", title: "", description: "", color: "green", notifications: false, unread: false, messages: [], modelSelection: { instanceId: "claude", model, effort: "high", mode: "pinned" } };
   return createElement(ModelPickerControl, {
     bot,
@@ -209,9 +213,12 @@ describe("ModelDial", () => {
 
   it("shows the middle Muse logo in Meta blue and keeps the dial around it in the family color", async () => {
     media();
-    await mount({ engines: [engine("claude", "museAgent", ["muse-spark-1.3"])], model: "muse-spark-1.3" });
+    await mount({ engines: [engine("claude", "museAgent", ["muse-ember-1.1"])], model: "muse-ember-1.1" });
     const color = (part: string) => document.querySelector<HTMLElement>(`.model-dial ${part}[data-on]`)!.style.getPropertyValue("--c");
     expect(color(".dial-logo")).toBe("#0081fb");
+    for (const part of [".dial-seg .lit", ".dial-card .dial-mark", ".dial-logo .dial-mark"]) {
+      expect(document.querySelector<SVGElement>(part)!.style.color).toBe("#0081fb");
+    }
     expect([".dial-chamber", ".dial-wedge", ".dial-frame"].map(color)).toEqual(Array(3).fill(modelFamilyAccent("museAgent")));
   });
 
@@ -281,6 +288,21 @@ describe("ModelDial", () => {
     expect(effort()).toBe("Extra high");
     expect(stage.hasAttribute("data-max")).toBe(false);
     expect(colors()).toEqual(Array(5).fill(modelFamilyAccent(driverKind)));
+  });
+
+  it("labels the measured effort without implying every effort was scored", async () => {
+    media();
+    await mount();
+    await key("ArrowUp");
+    await key("ArrowLeft");
+    expect(selected()).toBe("grok-4.7");
+    expect(effort()).toBe("medium");
+    const stats = () => [...document.querySelectorAll(".dial-stats .dial-odo .sr-only")].map((el) => el.textContent);
+    expect(stats().slice(0, 2)).toEqual(["27.8", "21.8"]);
+    const sources = () => [...document.querySelectorAll(".dial-stats .dial-src")].map((el) => el.textContent);
+    expect(sources().slice(0, 2)).toEqual(["Intelligence Index v5.1 · at Low", "FrontierCode 2.0 · at Low"]);
+    await key("ArrowLeft");
+    expect(sources().slice(0, 2)).toEqual(["Intelligence Index v5.1 · low", "FrontierCode 2.0 · low"]);
   });
 
   it("steps models with up and down and wraps at the ends", async () => {
@@ -486,13 +508,43 @@ describe("ModelDial", () => {
 
   it("offers setup in place of a disabled Pick for an engine that is not installed", async () => {
     media();
-    await mount({ grokLogin: { snapshot: { state: "unavailable" } } });
+    await mount({ grokLogin: { snapshot: { state: "unavailable", cliMissing: true } } });
     await key("ArrowUp");
     expect(selected()).toBe("grok-4.7");
     expect(document.querySelector(".dial-stats [data-dial-setup]")?.textContent).toContain("grok is not ready");
     expect(document.querySelector("[data-dial-pick]")).toBeNull();
     await key("ArrowDown");
     expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
+  });
+
+  it("keeps a disabled Pick, not Install, for an installed engine that did not answer", async () => {
+    media();
+    await mount({ grokLogin: { snapshot: { state: "unavailable", reason: "`grok` did not answer --version", cliMissing: false } } });
+    await key("ArrowUp");
+    expect(selected()).toBe("grok-4.7");
+    expect(document.querySelector(".dial-stats [data-dial-setup]")).toBeNull();
+    expect(document.querySelector(".dial-stats [data-sign-in]")).toBeNull();
+    expect(document.querySelector<HTMLButtonElement>("[data-dial-pick]")?.disabled).toBe(true);
+  });
+
+  it("offers no Pick for the current model when its engine times out", async () => {
+    media();
+    await mount({ claudeSnapshot: { state: "unavailable", cliMissing: false } });
+    expect(document.querySelector("[data-dial-pick], [data-pick]")).toBeNull();
+    await key("Enter");
+    expect(saved()).toBeUndefined();
+  });
+
+  it("updates the effort line when a rescan changes whether the current CLI is missing", async () => {
+    media({ reduced: true });
+    const slow = { state: "unavailable", cliMissing: false } as const;
+    await mount({ claudeSnapshot: slow });
+    const line = () => document.querySelector(".dial-bar-text")?.textContent;
+    expect(line()).toContain("Unavailable");
+    await render(control({ claudeSnapshot: { state: "unavailable", cliMissing: true } }));
+    expect(line()).toContain("Not installed");
+    await render(control({ claudeSnapshot: slow }));
+    expect(line()).toContain("Unavailable");
   });
 
   it("gives the setup card the phone grid's full second row, as sign-in has", () => {

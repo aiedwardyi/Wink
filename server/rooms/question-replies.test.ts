@@ -156,7 +156,8 @@ it.each(["stop", "timeout", "timeout during insert failure"])("saves both stream
     const done = replies.run(group, line, bots, roots, () => false, async member => {
       member.active = true;
       return dispatch({
-        member, slot: member.slot, bot: member.bot, store, groupId: group.id, turnRegistry,
+        post: undefined, spoken: new Set(), asked: undefined,
+        webhook: false, session: undefined, member, slot: member.slot, bot: member.bot, store, groupId: group.id, turnRegistry,
         cardContinuation: undefined, dispatchedInstructionId: line.id,
         bus: { subscribe(fn: (event: object) => void) { listeners.add(fn); return () => listeners.delete(fn); } },
         instance, providerReload: {

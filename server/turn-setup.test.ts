@@ -34,7 +34,7 @@ describe("turn setup", () => {
       { token: () => "fixture-token" }, { prompt: () => "" },
     );
     const integrations: Record<string, { env: Record<string, string> }> = {};
-    const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", mounts[index]!.getText(source));
+    const run = new Function("integrations", "instance", "bot", "threadId", "commsDepth", "hop", "MAX_COMMS_DEPTH", "agentsIntegration", "searchable", "works", "readOnly", "handoff", "importMemory", "opts", "guestReadOnly", "ownerSearchListed", "notOwnerChats", "session", mounts[index]!.getText(source));
     run(integrations, { adapter: { capabilities: { agentsMcp: capable } } }, { id: "peer" }, "peer-thread", depth, depth, 1, agentsIntegration, false, true, false, null, { tool: false }, {}, false, () => false, () => new Set());
     if (capable) expect(integrations.agents?.env).toMatchObject({
       OMB_BOT_ID: "peer", OMB_THREAD_ID: "peer-thread", OMB_COMMS_TOKEN: "fixture-token", OMB_TURN_DEPTH: String(depth),
@@ -52,7 +52,7 @@ describe("turn setup", () => {
     const guest = nodes(ts.isVariableDeclaration).find((node) => node.name.getText(source) === "guestReadOnly")!;
     const integrations: Record<string, { env: Record<string, string> }> = {};
     const agentsIntegration = (...args: unknown[]) => ({ env: args[4] ? { OMB_READ_ONLY_TURN: "1" } : {} });
-    new Function("integrations", "instance", "bot", "threadId", "hop", "agentsIntegration", "searchable", "works", "handoff", "guestAsked",
+    new Function("integrations", "instance", "bot", "threadId", "hop", "agentsIntegration", "searchable", "works", "handoff", "guestAsked", "session",
       `const guestReadOnly = ${guest.initializer!.getText(source)}; ${room.getText(source)}`)(
       integrations, { adapter: { capabilities: { agentsMcp: true } } }, { id: "b", autoApprove }, "t", 0, agentsIntegration, false, works, null, guestAsked);
     expect(integrations.agents?.env.OMB_READ_ONLY_TURN === "1").toBe(readOnly);
@@ -82,7 +82,7 @@ describe("turn setup", () => {
   it("mounts no agents for web_read's borrowed reader", () => {
     const mount = nodes(ts.isIfStatement).find((node) => node.thenStatement.getText(source).includes("integrations.agents = agentsIntegration(bot.id, threadId, commsDepth"))!;
     const integrations: Record<string, unknown> = {};
-    new Function("integrations", "instance", "bot", "threadId", "commsDepth", "readOnly", "importMemory", "agentsIntegration", "opts", mount.getText(source))(
+    new Function("integrations", "instance", "bot", "threadId", "commsDepth", "readOnly", "importMemory", "agentsIntegration", "opts", "session", mount.getText(source))(
       integrations, { adapter: { capabilities: { agentsMcp: true } } }, { id: "reader" }, "reader-thread", 1, true, false, () => ({}), { webReader: true },
     );
     expect(integrations.agents).toBeUndefined();
@@ -108,7 +108,7 @@ describe("turn setup", () => {
     }).outputText;
     const dispatchAdapterTurn = vi.fn(async () => true);
     const snapshot = vi.fn(() => new Promise(() => {}));
-    const run = new Function("deps", `return (async () => { let watch, registration; const { checkpoints, checkpointCwd, bot, threadId, checkPreparation, rewound, watchdog, turnRegistry, verifyDoc, text, commsDepth, rootId, dispatchAdapterTurn, turnStartedByUser, opts, integrations, importOpen, isUnattended } = deps; ${script} })();`);
+    const run = new Function("deps", `return (async () => { let watch, registration; const webhook = false; const { checkpoints, checkpointCwd, bot, threadId, checkPreparation, rewound, watchdog, turnRegistry, verifyDoc, text, commsDepth, rootId, dispatchAdapterTurn, turnStartedByUser, opts, integrations, importOpen, isUnattended } = deps; ${script} })();`);
     const pending = run({
       checkpoints: { snapshot }, checkpointCwd: "/project", bot: { id: "bot" }, threadId: "thread",
       checkPreparation: vi.fn(), rewound: false, watchdog: { watch: vi.fn() }, turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, text: "", commsDepth: 0, rootId: null, dispatchAdapterTurn, turnStartedByUser: () => true, opts: undefined, integrations: {}, importOpen: false, isUnattended: () => false,

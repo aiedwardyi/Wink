@@ -1,10 +1,14 @@
 import { messageDatabase } from "./message-db.ts";
+import type { HelperActivity } from "../shared/helper-job.ts";
+import type { Store } from "./store.ts";
+import { paneLaunch } from "./worker-permissions.ts";
 import type { PaneCounts } from "./terminal-snapshot.ts";
 import type { PaneRequest } from "./worker-panes.ts";
 import type { WorkerTurnResolver } from "./worker-turn.ts";
 
 interface PaneDeps {
-  caller(token: string): { botId: string; threadId: string } | undefined;
+  store?: Pick<Store, "activeLeaf" | "patchRow">;
+  caller(token: string): { botId: string; threadId: string; webhook?: true } | undefined;
   resolve: WorkerTurnResolver;
   room(slot: string): string;
   ask?(slot: string): string | undefined;
@@ -13,7 +17,12 @@ interface PaneDeps {
 function database() {
   const db = messageDatabase();
   db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
+  db.exec("CREATE TABLE IF NOT EXISTS webhook_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   return db;
+}
+
+export function webhookPane(bot: string, pane: string): boolean {
+  return Boolean(database().prepare("SELECT 1 FROM webhook_panes WHERE pane = ? AND bot = ?").get(pane, bot));
 }
 
 export function paneOrigin(bot: string, pane: string): string | undefined {
@@ -32,7 +41,7 @@ export function chatPanes(body: PaneCounts | { error: string }, current: (botId:
   if (!("sessions" in body) || !body.sessions) return body;
   const counts: Record<string, number> = {};
   const panes: Record<string, string[]> = {};
-  const threads: Record<string, { sessionId: string; label: string }[]> = {};
+  const threads: Record<string, { sessionId: string; label: string; botId?: string; script?: boolean }[]> = {};
   for (const [bot, labels] of Object.entries(body.panes)) {
     const personal = current(bot);
     const ids = body.sessions[bot];
@@ -40,7 +49,7 @@ export function chatPanes(body: PaneCounts | { error: string }, current: (botId:
     ids.forEach((sessionId, index) => {
       const thread = paneRoom(bot, sessionId, inRoom) ?? personal;
       if (thread && thread === personal) counts[bot] = (panes[bot] ??= []).push(labels[index]);
-      if (thread) (threads[thread] ??= []).push({ sessionId, label: labels[index] });
+      if (thread) (threads[thread] ??= []).push({ sessionId, label: labels[index], ...(thread !== personal && { botId: bot }), script: body.scripts?.[sessionId] });
     });
   }
   return { counts, panes, threads };
@@ -53,14 +62,29 @@ export function paneAsk(bot: string, pane: string): string | undefined {
 
 export function createPaneOwners(deps: PaneDeps) {
   const writers = new Map<string, string>();
-  function remember(bot: string, pane: string, thread: string, ask?: string) {
+  function remember(bot: string, pane: string, thread: string, ask?: string, webhook = false) {
+    if (webhook) database().prepare("INSERT OR IGNORE INTO webhook_panes VALUES (?, ?)").run(pane, bot);
     database().prepare("INSERT OR IGNORE INTO pane_origins VALUES (?, ?, ?, ?)").run(pane, bot, thread, ask ?? null);
   }
+  function activity(bot: string, pane: string, next: HelperActivity) {
+    const thread = paneOrigin(bot, pane);
+    if (!thread || !deps.store) return;
+    const launch = paneLaunch(thread, deps.store.activeLeaf(thread), pane);
+    if (!launch) return;
+    const prior = launch.workerActivity;
+    if (prior && (prior.at > next.at || prior.state === next.state || prior.state === "done" || prior.state === "failed")) return;
+    deps.store.patchRow(thread, launch.id, { workerActivity: next });
+  }
   return {
-    claim({ botId, paneId, caller, recoveredFrom, opening }: PaneRequest) {
+    activity,
+    claim({ botId, paneId, caller, recoveredFrom, opening, activity: update }: PaneRequest) {
+      if (update) {
+        activity(botId, paneId, update);
+        return;
+      }
       if (recoveredFrom) {
         const origin = paneOrigin(botId, recoveredFrom);
-        if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom));
+        if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom), webhookPane(botId, recoveredFrom));
         return;
       }
       const source = caller && deps.caller(caller);
@@ -68,7 +92,7 @@ export function createPaneOwners(deps: PaneDeps) {
       if (!source || !turn || turn.readOnly) throw new Error("This chat has no active terminal turn.");
       const owner = writers.get(paneId);
       if (owner && owner !== source.threadId) throw new Error("Your other chat is using this pane, so you can only read it until that turn finishes.");
-      if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, deps.room(source.threadId), deps.ask?.(source.threadId));
+      if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, deps.room(source.threadId), deps.ask?.(source.threadId), source.webhook);
       writers.set(paneId, source.threadId);
       return source.threadId;
     },

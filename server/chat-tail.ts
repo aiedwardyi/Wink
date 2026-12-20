@@ -1,6 +1,7 @@
 // A phone's cold open downloads every chat's newest page; only the one on
 // screen needs it. The rest page in when opened (ChatView's fill paging).
 import { askStates } from "../shared/open-question.ts";
+import { isWakeCard } from "../shared/routine-run.ts";
 import type { Message } from "./store.ts";
 
 export const OPEN_CHAT_HEADER = "x-open-chat";
@@ -11,7 +12,7 @@ const isAsk = (message: Message) => message.kind === "options" && Boolean(messag
 const isOpenRequest = (message: Message) =>
   message.kind === "options" && Boolean(message.card?.requestId) && !message.card?.answered && !message.card?.dismissed;
 const isPreview = (message: Message) =>
-  !(message.role === "bot" && message.summarized) && message.kind !== "activity" && message.kind !== "screen"
+  !(message.role === "bot" && message.summarized) && !isWakeCard(message) && message.kind !== "activity" && message.kind !== "screen"
   && Boolean(message.text || (message.kind === "options" && message.card));
 
 /** Rows for a chat off screen: a short tail, reaching back to every row its sidebar row reads (glow, unread count, preview, worker status). */

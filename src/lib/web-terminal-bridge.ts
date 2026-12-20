@@ -107,7 +107,7 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
   const dataListeners = new Set<(event: LiveOutput) => void>();
   const exitListeners = new Set<(event: { id: string; exitCode: number }) => void>();
   const errorListeners = new Set<(event: { id: string; message: string }) => void>();
-  const openedListeners = new Set<(event: { id: string; botId: string; label: string | null; generation: number }) => void>();
+  const openedListeners = new Set<(event: { id: string; botId: string; label: string | null; script?: boolean; generation: number }) => void>();
   const closedListeners = new Set<(event: { id: string; botId: string }) => void>();
   let attached: { sessionId: string; generation: number; seq: number; lease: string; exited: boolean } | null = null;
   let stream: AbortController | null = null;
@@ -375,11 +375,11 @@ export function createWebTerminalBridge(botId: string): WebTerminalBridge {
     const snapshot = await readPanes();
     // A failed check says nothing about which panes closed.
     if (mine !== epoch || panes !== known || !Array.isArray(snapshot?.panes)) return;
-    const list: Array<{ sessionId: string; label: string | null; generation: number; main: boolean }> = snapshot.panes;
+    const list: Array<{ sessionId: string; label: string | null; generation: number; main: boolean; script?: boolean }> = snapshot.panes;
     const now = new Set(list.filter((pane) => !pane.main).map((pane) => pane.sessionId));
     for (const pane of list) {
       if (pane.main || known.has(pane.sessionId)) continue;
-      for (const cb of openedListeners) cb({ id: pane.sessionId, botId, label: pane.label, generation: pane.generation });
+      for (const cb of openedListeners) cb({ id: pane.sessionId, botId, label: pane.label, script: pane.script, generation: pane.generation });
     }
     for (const id of known) {
       if (now.has(id)) continue;

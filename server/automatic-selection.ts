@@ -1,3 +1,5 @@
+import { alias, modelWindows, successors, type Rotation } from "./limit-rotation.ts";
+import { hasCapacity } from "./limit-wait.ts";
 import type { EffortLevel, ModelSelection, RateLimitWindow } from "./contracts.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { providerDestination, type ModelDestinations } from "../shared/local-models.ts";
@@ -42,6 +44,25 @@ export function supportsAutomaticBot(candidate: AutomaticCandidate, required: re
     required.every((capability) => candidate.capabilities[capability] === true);
 }
 
+function exhausted(windows: readonly RateLimitWindow[] | undefined, model: string, now: number) {
+  return windows?.some(window =>
+    (!window.id.startsWith("seven_day_") || model.includes(window.id.slice(10))) &&
+    Number.isFinite(window.usedPercent) && window.usedPercent >= 100 &&
+    !(window.resetsAt !== null && Number.isFinite(window.resetsAt) && window.resetsAt <= now));
+}
+
+export type AutomaticRotation = Pick<Rotation, "snapshot" | "stored" | "allowed">;
+
+export function automaticSiblings(id: string, model: string, rotation: AutomaticRotation) {
+  const now = Date.now();
+  if (!exhausted(modelWindows(rotation.stored?.(id), model), model, now)) return [];
+  const slots = rotation.snapshot();
+  const source = slots.find(slot => slot.id === id);
+  if (!source) return [];
+  return successors(slots, source, new Set([alias(source)])).filter(slot =>
+    rotation.allowed(slot) && hasCapacity({ report: rotation.stored?.(slot.id), retryAt: 0 }, model, now));
+}
+
 export function resolveAutomaticSelection(input: {
   candidates: readonly AutomaticCandidate[];
   current?: ModelSelection;
@@ -70,16 +91,11 @@ export function resolveAutomaticSelection(input: {
   const signedIn = eligible.filter((candidate) => input.requireAccess ? connected(candidate) : candidate.authenticated !== false);
   const pool = signedIn.length ? signedIn : eligible;
   const now = Date.now();
-  const exhausted = (entry: AutomaticCandidate) => entry.rateLimits?.some(
-    // A model-only window (seven_day_opus) counts only for that model
-    (window) => (!window.id.startsWith("seven_day_") || model(entry).includes(window.id.slice(10))) &&
-      Number.isFinite(window.usedPercent) && window.usedPercent >= 100 &&
-      !(window.resetsAt !== null && Number.isFinite(window.resetsAt) && window.resetsAt <= now),
-  );
+  const open = (entry: AutomaticCandidate) => !exhausted(entry.rateLimits, model(entry), now);
   const candidate =
     preferredIds.flatMap((id) => (id ? eligible.filter((entry) => entry.instanceId === id) : []))[0] ??
-    pool.find((entry) => entry.driverKind === AUTO_FIRST.driverKind && !exhausted(entry)) ??
-    pool.find((entry) => !exhausted(entry)) ??
+    pool.find((entry) => entry.driverKind === AUTO_FIRST.driverKind && open(entry)) ??
+    pool.find(open) ??
     pool[0];
   if (!candidate) return null;
 

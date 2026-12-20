@@ -22,6 +22,14 @@ describe("wink guide", () => {
     expect(guide).toContain("- Coding fallback as engines run low:");
   });
 
+  it("notes Muse's Windows stdio MCP env forwarding and rules precedence", () => {
+    const guide = readFileSync(PACKAGED_FILES.winkGuide, "utf8");
+    expect(guide).toContain("muse mcp add --env-var USERPROFILE --env-var APPDATA --env-var LOCALAPPDATA");
+    expect(guide).toContain("AGENTS.md");
+    expect(guide).toContain("CLAUDE.md");
+    expect(guide).toContain("GEMINI.md");
+  });
+
   it("covers rooms, calls, side pane, to-do list and skills in a short read", () => {
     const lines = readFileSync(PACKAGED_FILES.winkGuide, "utf8").trimEnd().split(/\r?\n/);
     for (const heading of ["## Groups and team rooms", "## Calls", "## Side pane", "## Bot details and to-do list", "## Skills"]) {

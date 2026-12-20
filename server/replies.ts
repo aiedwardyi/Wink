@@ -5,6 +5,7 @@ import {
   reactedRows,
   type ReactionMessage,
 } from "../shared/reactions.ts";
+import { answerPrefix, isAskUserCard } from "../shared/open-question.ts";
 import type { Message } from "./store.ts";
 import { mutableWorkerPath } from "./thread-cache.ts";
 
@@ -149,9 +150,26 @@ function reactionIdsAlreadyInTranscript(
   return ids;
 }
 
+// A held answer can become an older-card answer between the tap and the write.
+export function linkedAnswerText(messages: readonly Message[], end: number, cardId: string, text: string): string {
+  let newer = false;
+  for (let i = end - 1; i >= 0; i--) {
+    const row = messages[i]!;
+    if (!isAskUserCard(row)) continue;
+    if (row.id === cardId) {
+      if (!newer) return text;
+      const prefix = answerPrefix(row);
+      return text.startsWith(prefix) ? text : prefix + text;
+    }
+    newer = true;
+  }
+  return text;
+}
+
 type UserTurnOpts = {
   replyTo?: Message;
-  messages: readonly ReactionMessage[];
+  messages: readonly Message[];
+  userMessage?: Message | null;
   userName?: string;
   replayedTranscript?: readonly { text: string }[];
   delivered?: readonly string[];
@@ -182,6 +200,10 @@ function readReactionOpts(opts: UserTurnOpts) {
  */
 export function composeUserTurnPrompt(text: string, opts: UserTurnOpts): string {
   const userName = opts.userName ?? "User";
+  const { messages, userMessage = messages.at(-1) } = opts;
+  if (userMessage?.answersCard && userMessage.text === text) {
+    text = linkedAnswerText(messages, messages.length, userMessage.answersCard, text);
+  }
   return promptWithReactions(
     promptWithReply(text, opts.replyTo, userName),
     opts.messages,

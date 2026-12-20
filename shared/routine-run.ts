@@ -21,3 +21,7 @@ export interface RoutineRunCardData {
   /** A bot's own wake_me or ask-due reminder: the bot hears it, the chat does not show it. */
   wake?: true;
 }
+
+export function isWakeCard(message: { kind?: string; routineRun?: { wake?: boolean } }): boolean {
+  return message.kind === "routine.run" && message.routineRun?.wake === true;
+}

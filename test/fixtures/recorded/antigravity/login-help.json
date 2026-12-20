@@ -1,0 +1,14 @@
+{
+  "stamp": {
+    "engine": "antigravity",
+    "cliVersion": "1.6.0",
+    "recordedAt": "2026-12-18T18:06:10.273Z",
+    "sourcePc": "5090",
+    "source": "agy login --help in a throwaway Windows profile with file storage forced"
+  },
+  "reply": {
+    "stdout": "",
+    "stderr": "Usage: agy.exe login [flags]\n\nSign in to your account\n\nFlags:\n  -h            Show help\n  --help        Show help\n  --no-browser  Print the sign-in URL and paste the authorization code instead of opening a browser\n  --status      Check current authentication status and exit (0 if signed in, 1 otherwise)\n",
+    "exitCode": 0
+  }
+}

@@ -42,7 +42,9 @@ describe("onboarding empty-engine path", () => {
   });
 
   it("lets an empty-engine launch skip into the shell", () => {
-    expect(source).toContain("open: finish");
+    // The connect footer's open must still end in finish(), which sends an empty-engine launch to the shell.
+    expect(source).toMatch(/open: (?:finish|\(\) => \{ trackButton\("setup-continue", "engine", "ok"\); finish\(\); \})/);
+    expect(source).toContain("if (!hasReadyEngine) return onDone();");
   });
 
   it("hangs the connect step from the top, so tiles that grow it below never move its rows", () => {

@@ -109,6 +109,18 @@ function cardFingerprint(card: RoutineRequestOptionCard, messageId: string): str
 }
 
 describe("RoutineRequestService", () => {
+  it("keeps webhook instructions on a confirmed routine and its run after restart", async () => {
+    const { service, store, options } = harness();
+    const owner = { botId: "bot-a", threadId: "thread-a" };
+    const card = await service.propose({ ...owner, proposal: createProposal(), webhook: true });
+    expect(store.messagesFor(owner.threadId)[0]!.card!.routineRequest?.webhook).toBe(true);
+    expect(service.resolve({ ...owner, requestId: card.requestId, behavior: "allow" }).state).toBe("applied");
+    const reloaded = new RoutineManager(options);
+    const routine = reloaded.listRoutines()[0]!;
+    expect(routine.webhook).toBe(true);
+    expect(reloaded.runNow(routine.id)?.webhook).toBe(true);
+  });
+
   it("normalizes weekly input, scrubs hidden payload text, and creates a durable confirmation card", async () => {
     const { service, store, routines } = harness();
     const secret = "sk-proj-abcdefghijklmnopqrstuv";

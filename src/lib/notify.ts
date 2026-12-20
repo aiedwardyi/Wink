@@ -5,7 +5,7 @@ import { t } from "./i18n";
 import type { Notification } from "../../server/notify.ts";
 import { botNotifyIconPath, type BotAvatarProfileInput } from "../../shared/bot-avatar.ts";
 import { pointShows } from "./point-stream";
-import { roomAlertsOff } from "./room-alerts";
+import { allNotificationsOn, roomAlertsOff } from "./room-alerts";
 
 export type NotifyFrame = Notification & { openTerminal?: boolean; terminalSessionId?: string };
 
@@ -121,6 +121,7 @@ export function showNotification(
   visibleThreadId?: string | null,
   group?: string,
 ) {
+  if (!allNotificationsOn()) return;
   const chat = frame.kind === "room" ? frame.botId : group;
   if (chat && roomAlertsOff().includes(chat)) return;
   // The question box already shows this chat's answer and what it waits for.
@@ -138,7 +139,9 @@ export function showNotification(
       payload.openTerminal = true;
       if (frame.terminalSessionId) payload.terminalSessionId = frame.terminalSessionId;
     }
-    void notifyIconDataUrl(frame.icon).then((icon) => native(icon ? { ...payload, icon } : payload));
+    void notifyIconDataUrl(frame.icon).then((icon) => {
+      if (allNotificationsOn()) native(icon ? { ...payload, icon } : payload);
+    });
     return;
   }
 

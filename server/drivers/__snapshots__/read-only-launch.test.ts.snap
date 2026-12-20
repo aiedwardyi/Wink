@@ -113,6 +113,8 @@ exports[`read-only launch contract > museAgent launches a normal turn exactly as
 {
   "argv": [
     "serve",
+    "--contributor-mode",
+    "off",
   ],
 }
 `;

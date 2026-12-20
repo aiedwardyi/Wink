@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { emailNames } from "../shared/account-email-names.ts";
 import { usageIdentity } from "../shared/usage-identity.ts";
 
 import type { UsageBoard, UsageBoardAccount, UsageBoardEngineId, UsageBoardEvent, UsageBoardFrame, UsageBoardRun, UsageBoardWindow } from "../src/lib/usage-board.ts";
@@ -14,18 +15,21 @@ type AccountRow = {
 };
 type Bot = { id: string; name: string; base: string };
 type WorkerRun = {
-  botId: string; paneId: string; label: string; engine: "claude" | "codex";
+  botId: string; paneId: string; label: string; engine: "claude" | "codex" | "gemini";
   accountId: string; accountGeneration: number; state: UsageBoardRun["state"];
 };
 type Runs = { known: true; runs: WorkerRun[] } | { known: false; reason: "no-host" | "old-host" | "error" | "timeout" };
 type MainChange = {
-  base: string; engine: "claude" | "codex" | "grok"; from: { id: string; generation: number }; to: { id: string; generation: number }; seq: number;
+  base: string; engine: "claude" | "codex" | "grok" | "gemini"; from: { id: string; generation: number }; to: { id: string; generation: number }; seq: number;
 };
 type Turn = { turnId: string; botId: string; accountId: string; generation: number };
 type History = Pick<ReturnType<typeof createUsageHistory>, "record" | "event" | "purge" | "since" | "snapshot">;
 type Deps = {
   accounts: { list(): readonly AccountRow[]; defaultFor(base: string): string | undefined; readonly drains: Readonly<Record<string, AccountDrain>> };
-  names: { get(id: string): { id: string; engine: UsageBoardEngineId; number: number; nickname: string | null; name: string } | null };
+  names: {
+    get(id: string): { id: string; engine: UsageBoardEngineId; number: number; nickname: string | null; name: string } | null;
+    setDisplayNames?(names: ReadonlyMap<string, string>): void;
+  };
   rateLimits: { get(id: string): RateLimitsReport | undefined; delete(id: string): boolean };
   accountChanged?: (id: string, ready: boolean) => void;
   codexPromo?(id: string, generation: number): boolean;
@@ -35,10 +39,11 @@ type Deps = {
   now?: () => number;
 };
 type Cursor = { boot: string; revision: number; counter: number; accounts: string; epoch: number };
-const engines = new Map<string, UsageBoardEngineId>([["claudeAgent", "claude"], ["codex", "codex"], ["grokAgent", "grok"], ["gemini", "gemini"], ["muse", "muse"]]);
+const engines = new Map<string, UsageBoardEngineId>([["claudeAgent", "claude"], ["codex", "codex"], ["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["gemini", "gemini"], ["muse", "muse"]]);
 const titles = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" } satisfies Record<UsageBoardEngineId, string>;
 // Signed in with no known address: still a sign-in, so its sign-out clears the row's usage.
 const SIGNED_IN = "\0signed-in";
+const FIXED_WINDOW_ID = /^(?:(?:gemini|3p):)?(?:five_hour|seven_day(?:_[a-z_]+)?|primary|secondary|daily|session|week)$/;
 
 function kind(window: { id: string; windowMinutes?: number }): UsageBoardWindow["kind"] {
   if (window.windowMinutes === 300 || window.id === "five_hour") return "session";
@@ -294,7 +299,7 @@ export function createUsageBoard(deps: Deps) {
         group.events = (history.events[row.of] ?? []).map((event) => {
           const next: UsageBoardEvent = { seq: event.seq, at: event.at, kind: event.kind };
           if (event.accountId !== undefined) next.accountId = text(event.accountId, "");
-          if (event.window !== undefined) next.window = text(event.window, "other");
+          if (event.window !== undefined) next.window = FIXED_WINDOW_ID.test(event.window) ? event.window : text(event.window, "other");
           if (event.from !== undefined) next.from = text(event.from, "");
           if (event.to !== undefined) next.to = text(event.to, "");
           if (event.paneId !== undefined) next.paneId = text(event.paneId, "pane");
@@ -309,8 +314,8 @@ export function createUsageBoard(deps: Deps) {
       // Validated user labels may match the provider's sign-in name.
       const nickname = named?.nickname && named.name === named.nickname && !named.nickname.includes("@") ? named.nickname : null;
       const report = observedRateLimits(deps.rateLimits.get(row.id));
-      const windows: UsageBoardWindow[] = (report?.windows ?? []).filter((window) => Number.isFinite(window.usedPercent)).map((window) => ({
-        id: text(window.id, "other"), kind: kind(window), usedPercent: window.usedPercent,
+      const shownWindows = (windows: RateLimitsReport["windows"]): UsageBoardWindow[] => windows.filter((window) => Number.isFinite(window.usedPercent)).map((window) => ({
+        id: FIXED_WINDOW_ID.test(window.id) ? window.id : text(window.id, "other"), kind: kind(window), usedPercent: window.usedPercent,
         resetsAt: Number.isFinite(window.resetsAt) ? window.resetsAt : null,
         windowMinutes: Number.isFinite(window.windowMinutes) ? window.windowMinutes! : null,
         ...(window.otherPoolLeft && { otherPoolLeft: true }),
@@ -338,13 +343,23 @@ export function createUsageBoard(deps: Deps) {
       if (verifyUrl) signIn = "verify";
       const observedAt = report ? Date.parse(report.observedAt) : NaN;
       const account: UsageBoardAccount = { id: row.id, number, nickname, name: nickname ?? text(named?.name ?? fallback, fallback), main: row.id === group.mainId,
-        signIn, coverage: "unknown", windows, observedAt: Number.isFinite(observedAt) ? observedAt : null,
+        signIn, coverage: "unknown", windows: shownWindows(report?.windows ?? []),
+        ...(report?.poolWindows && { poolWindows: shownWindows(report.poolWindows) }), observedAt: Number.isFinite(observedAt) ? observedAt : null,
         history: points?.generation === row.generation ? { fine: points.fine, coarse: points.coarse } : { fine: [], coarse: [] },
         bots: accountBots, workers: null, ...(logins.has(row.id) ? { login: logins.get(row.id)! } : {}), ...(row.credit ? { credit: true as const } : {}), ...(row.codexPromo ? { codexPromo: true as const } : {}) };
       if (verifyUrl) account.verifyUrl = verifyUrl;
       group.accounts.push(account);
     }
-    return { board, rows: rows.map((row) => ({ id: row.id, generation: row.generation })), bots, text, counter: history.counter, accounts: accountSet, epoch, duplicates };
+    return { board, rows: rows.map((row) => ({ id: row.id, generation: row.generation })), instances: rows.map((row) => ({ instanceId: row.id, snapshot: row.status ?? {} })), bots, text, counter: history.counter, accounts: accountSet, epoch, duplicates };
+  }
+
+  function syncDisplayNames(boardEngines: readonly UsageBoard["engines"][number][], instances: readonly { instanceId: string; snapshot: { authenticated?: boolean; account?: string } }[]) {
+    if (!deps.names.setDisplayNames) return;
+    const displayed = new Map<string, string>();
+    for (const group of boardEngines) {
+      for (const [id, label] of emailNames(group, instances)) displayed.set(id, label);
+    }
+    deps.names.setDisplayNames(displayed);
   }
 
   async function read(cursor?: string): Promise<UsageBoard> {
@@ -386,6 +401,7 @@ export function createUsageBoard(deps: Deps) {
       epoch++;
       bump();
     }
+    syncDisplayNames(board.engines, snapshot.instances);
     board.cursor = randomUUID();
     cursors.set(board.cursor, { boot, revision: board.revision, counter: snapshot.counter, accounts: snapshot.accounts, epoch: snapshot.epoch });
     if (cursors.size > 512) cursors.delete(cursors.keys().next().value!);
@@ -406,5 +422,13 @@ export function createUsageBoard(deps: Deps) {
 
   const blockedForUsage = (id: string, generation: number) =>
     unpaid.get(id)?.generation === generation || unverified.get(id)?.generation === generation;
-  return { blockedForUsage, read, handle, touch, sync: accounts, turnStarted, turnSettled, paymentDue, login, verify, release, recordReport, recordMain, onFrame };
+  function sync() {
+    const rows = accounts();
+    if (deps.names.setDisplayNames) {
+      const { board, instances } = freeze();
+      syncDisplayNames(board.engines, instances);
+    }
+    return rows;
+  }
+  return { blockedForUsage, read, handle, touch, sync, turnStarted, turnSettled, paymentDue, login, verify, release, recordReport, recordMain, onFrame };
 }

@@ -141,7 +141,7 @@ it("badge number is every open worker, the same number the sidebar line says", a
   const done = (i: number): Message => ({ id: `d${i}`, at: i * 2 + 2, role: "bot", kind: "note", text: `[pane ${pane(i)}] [W${i} | Opus 5.5 | high] from Ada (ada): DONE W${i} branch=x sha=y dirty=no` });
   const messages = Array.from({ length: 27 }, (_, i) => (i >= 19 ? [launch(i), done(i)] : [launch(i)])).flat();
   const runs = workerRuns(messages).map((run) => ({ run, state: run.state }));
-  expect(runs.filter(({ state }) => state === "starting")).toHaveLength(19);
+  expect(runs.filter(({ state }) => state === "working")).toHaveLength(19);
   workers = { name: "Ada", runs, livePanes: new Set(runs.map(({ run }) => run.sessionId!)) };
   await render("b5");
   const labels = Array.from({ length: 27 }, (_, i) => `W${i} | Opus 5.5 | high`);
@@ -212,11 +212,11 @@ it("reopens on Workers when it was the chat's last tab, with no worker listed", 
   expect([state[1], crew]).toEqual([null, "b9"]);
 });
 
-it("hides the Working badge and sidebar line for an open pane whose run is past the loaded page", async () => {
-  workers = { name: "Ada", runs: [], livePanes: new Set(["00000009-1"]), paneLabels: new Map([["00000009-1", "OLD | Opus 5.5 | high"]]) };
+it("shows the Working badge and sidebar line for an open pane whose run is past the loaded page", async () => {
+  workers = { name: "Ada", runs: [], livePanes: new Set(["00000009-1"]), paneLabels: new Map([["00000009-1", { label: "OLD | Opus 5.5 | high" }]]) };
   await render("b8");
-  expect(host.querySelector("[data-worker-badge]")).toBeNull();
-  expect(sidebarWorkerStatus([], ["OLD | Opus 5.5 | high"], (key, vars) => translate("en", key, vars))).toBe("");
+  expect(host.querySelector("[data-worker-badge]")?.textContent).toBe("1");
+  expect(sidebarWorkerStatus([], ["OLD | Opus 5.5 | high"], (key, vars) => translate("en", key, vars))).toBe("1 worker");
 });
 
 it.each([

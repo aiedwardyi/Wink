@@ -7,7 +7,7 @@ import { BotAvatar } from "./Avatar";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RoomPicture } from "./RoomPicture";
 import { serverWords } from "@/lib/server-error-text";
-import { hostRoomBase, isTeamRoom, roomPictureUrl } from "@/lib/team-rooms";
+import { groupPictureBase, isTeamRoom, roomPictureUrl } from "@/lib/team-rooms";
 import { stateForBot } from "@/lib/mascot";
 import { cn } from "@/lib/cn";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
@@ -21,9 +21,10 @@ import { sidebarPriorityFor } from "@/lib/sidebar-order";
 import { sidebarConversationRowTone } from "@/lib/sidebar-row";
 import { chatNeedsYou } from "@/lib/open-question";
 import { routineRinging, unseenWakeChat } from "@/lib/routine-ring";
-import { formatCollapsedUnreadBadge, unreadReplyCount } from "@/lib/unread";
+import { formatCollapsedUnreadBadge, groupUnreadCount, unreadReplyCount } from "@/lib/unread";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { useLoadedJoinedRooms } from "@/lib/joined-rooms";
+import { parseWorkerLabel, scriptPane } from "@/lib/worker-runs";
 import { sidebarWorkerStatus } from "@/lib/worker-status";
 import { turnElsewhere } from "@/lib/turn-stage";
 import { terminalAttentionCopy } from "@/lib/notify";
@@ -127,7 +128,7 @@ function GroupListItem({
   const last = group.messages.filter(isShownMessage).at(-1);
   const question = chatNeedsYou(group);
   const asking = question || routineRinging(state.routineRuns, group.threadId, group.tasks);
-  const unreadCount = useMemo(() => unread ?? unreadReplyCount(group.unread, group.readAt, group.messages), [unread, group.unread, group.readAt, group.messages]);
+  const unreadCount = useMemo(() => unread ?? groupUnreadCount(group), [unread, group.unread, group.readAt, group.messages]);
   const lastAt = at ?? last?.at;
   const iconLabel = [asking ? t(question ? "ask.rowHasQuestion" : "routine.rowRang", { name: group.name }) : group.name, unreadCount ? t("chrome.unreadReplies", { count: unreadCount }) : null].filter(Boolean).join(" · ");
   const select = () => {
@@ -175,7 +176,7 @@ function GroupListItem({
       data-sidebar-row-id={group.id}
       data-joined-room-row={joined || undefined}
       data-sidebar-needs-you={asking || undefined}
-      data-sidebar-chat-unread={group.unread || undefined}
+      data-sidebar-chat-unread={unreadCount > 0 || undefined}
       title={density === "icons" ? group.name : undefined}
       {...dragProps}
     >
@@ -239,7 +240,7 @@ function GroupListItem({
         aria-keyshortcuts={drag?.onMove ? "Alt+ArrowUp Alt+ArrowDown" : undefined}
       >
         <span className="relative shrink-0">
-          {joined ? <RoomPicture src={picture} size={density === "compact" ? 32 : 48} /> : group.hosted && (isTeamRoom(group) || group.picture) ? <RoomPicture src={roomPictureUrl(hostRoomBase(group.hosted.roomId), group.picture)} size={density === "compact" ? 32 : 48} /> : <StackedMauses members={members} density={density} />}
+          {joined ? <RoomPicture src={picture} size={density === "compact" ? 32 : 48} /> : isTeamRoom(group) || group.picture ? <RoomPicture src={roomPictureUrl(groupPictureBase(group), group.picture)} size={density === "compact" ? 32 : 48} /> : <StackedMauses members={members} density={density} />}
           <UnreadCountBadge count={unreadCount} selected={selected} />
         </span>
         <div className={cn("@container/rowtext min-w-0 flex-1", density === "icons" && "hidden")}>
@@ -325,7 +326,7 @@ function BotListItem({
   const expandedModelLabel = model?.text ?? null;
   const terminalAttention = terminalAttentionForBot(state.terminalAttention, bot.id);
   const terminalCopy = terminalAttention ? terminalAttentionCopy(terminalAttention.reason, locale) : null;
-  const paneLabels = state.terminalThreads ? state.terminalThreads[bot.threadId]?.map(pane => pane.label) : state.terminalPanes[bot.id];
+  const paneLabels = state.terminalThreads ? state.terminalThreads[bot.threadId]?.filter(pane => !scriptPane(pane)).map(pane => parseWorkerLabel(pane.label).nick ?? "") : state.terminalPanes[bot.id];
   const workerStatus = useMemo(() => sidebarWorkerStatus(visible, paneLabels ?? [], t, bot.workerPermissions), [visible, paneLabels, t, bot.workerPermissions]);
   const joinedRooms = useLoadedJoinedRooms();
   const elsewhere = useMemo(

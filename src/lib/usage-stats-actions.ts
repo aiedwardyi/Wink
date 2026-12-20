@@ -1,6 +1,6 @@
 import type { Action, AppState, AppSettingsSection } from "../state/store-types";
 import { joinedRoomIdOf } from "./team-rooms";
-import { takeVia, trackFeature, trackScreen, trackSend, trackSetting, trackSwitch } from "./usage-stats";
+import { takeVia, trackButton, trackFeature, trackScreen, trackSend, trackSetting, trackSwitch } from "./usage-stats";
 
 const SECTIONS = {
   account: "settings-account", "about-you": "settings-about-you", general: "settings-general", connections: "settings-connections", themes: "settings-themes",
@@ -29,6 +29,12 @@ export function trackAction(action: Action, state: AppState): void {
     }
     case "sendGroup":
       return trackSend(action.threadId ?? state.groups.find((group) => group.id === action.groupId)?.threadId);
+    case "interrupt":
+      if (!action.switchThreadId) trackButton("stop", action.botId);
+      return;
+    case "interruptGroup":
+      trackButton("stop", action.groupId);
+      return;
     case "setModel": {
       const from = state.bots.find((bot) => bot.id === action.botId)?.modelSelection;
       const engine = (id: string | undefined) => state.instances.find((instance) => instance.instanceId === id)?.driverKind;
@@ -48,7 +54,11 @@ export function trackAction(action: Action, state: AppState): void {
       return;
     }
     case "toggleAppSettings":
-      if (action.open ?? !state.appSettingsOpen) trackScreen(SECTIONS[action.section ?? state.appSettingsSection]);
+      if (action.open ?? !state.appSettingsOpen) {
+        const section = action.section ?? "general";
+        if (section === "usage") trackButton("usage-open", "settings", "ok");
+        trackScreen(SECTIONS[section]);
+      }
       return;
     case "toggleSettings": {
       if (!(action.open ?? !state.settingsOpen)) return;
@@ -71,10 +81,14 @@ export function trackAction(action: Action, state: AppState): void {
       if (!action.message?.reactions?.some((reaction) => reaction.emoji === action.emoji && reaction.by === "user")) trackFeature("reaction.add");
       return;
     case "decideRequest":
-      if (action.behavior === "answer") return trackFeature("question.answer");
+      if (action.behavior === "answer") {
+        trackButton("question-answer", action.requestId);
+        return trackFeature("question.answer");
+      }
       return trackFeature("approval.answer", { kind: action.alwaysAllow ? "always" : action.behavior });
     case "answerCard":
     case "answerGroupCard":
+      if (action.type === "answerGroupCard" || action.statsInput !== "call") trackButton("question-answer", action.messageId);
       return trackFeature("question.answer");
   }
 }

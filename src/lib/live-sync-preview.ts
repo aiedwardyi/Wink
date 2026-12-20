@@ -5,6 +5,7 @@
 // when ordinary `thread` frames arrive.
 import type { CallTag } from "../../shared/live-call";
 import type { Message } from "@/state/store";
+import { streamAnchor } from "./send-accept";
 import { streamResetFor } from "./turn-stage";
 
 export type PeerPreviewClearReason = "completed" | "aborted" | "branch" | "replaced" | "disconnected";
@@ -48,6 +49,8 @@ export interface PeerPreviewRow {
   kind: string;
   text?: string;
   origin?: string;
+  replyTurnId?: string;
+  sentAfterId?: string | null;
   tool?: { ok?: boolean };
   steered?: boolean;
   quick?: Message["quick"];
@@ -200,6 +203,7 @@ export function reconcilePeerPreviewRow(
   if (!bucket) return state;
 
   const reset = streamResetFor(row);
+  const afterTurn = streamAnchor(row.sentAfterId)?.turn;
   const carries = row.kind === "activity"
     || row.quick?.state === "answer"
     || (row.role === "user" && (row.steered === true || row.quick?.state === "asked"));
@@ -209,11 +213,12 @@ export function reconcilePeerPreviewRow(
   const nextBucket: Record<string, PeerPreview> = {};
   for (const [key, entry] of Object.entries(bucket)) {
     const sameSource = !row.origin || entry.source === row.origin;
-    if ((reset === "stream" || clearsOnUser) && sameSource) {
+    const followsPreview = afterTurn === entry.turnId || (reset === "stream" && row.replyTurnId && row.replyTurnId !== entry.turnId);
+    if (!followsPreview && (reset === "stream" || clearsOnUser) && sameSource) {
       changed = true;
       continue;
     }
-    if (carries && sameSource) {
+    if (followsPreview || (carries && sameSource)) {
       const follows = entry.anchorId === null
         || entry.anchorId === previousTailId
         || entry.anchorId === (row.parentId ?? null);

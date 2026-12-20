@@ -9,7 +9,7 @@ import { useWaveReady } from "./use-wave-ready";
 import type { ModelSelection } from "@/state/store";
 import { pickerEfforts, pickerModels, selectPickerEffort, selectPickerModel, type PickerRow } from "@/lib/cross-model-picker";
 import { effortHeat } from "@/lib/effort-heat";
-import { DIAL_DIGITS, dialFind, dialPrice, dialRunCost, dialScore, dialShift, dialSource, dialStep, dialTier, type DialStat } from "@/lib/model-dial";
+import { DIAL_DIGITS, dialFind, dialPrice, dialRunCost, dialScore, dialScoreNote, dialShift, dialSource, dialStep, dialTier, measuredScore, type DialStat } from "@/lib/model-dial";
 import { formatUsd, pickerPrice } from "@/lib/model-index";
 import { MODEL_INDEX_AS_OF } from "../../shared/model-index-data.ts";
 import { engineBadgeText, modelEffortLabel, modelFamilyAccent } from "@/lib/model-chip";
@@ -17,7 +17,7 @@ import { PHONE_QUERY, hapticTick, reducedMotion } from "@/lib/phone-swipe";
 import { useDialTouch } from "@/lib/use-dial-touch";
 import { useI18n } from "@/lib/i18n";
 import { ProviderMark, brandColor } from "./ProviderIcons";
-import { EngineSetup, EngineSignIn, engineChecking, needsCli, needsSignIn } from "./EngineSetup";
+import { EngineSetup, EngineSignIn, engineBadge } from "./EngineSetup";
 import { shortcutKeys } from "@/lib/shortcuts";
 import "./ModelDial.css";
 
@@ -194,6 +194,7 @@ type ModelDialProps = {
   open?: boolean;
   surface: "silk" | "atelier" | "sage" | "astra-dark" | undefined;
   rows: PickerRow[];
+  current: ModelSelection;
   draft: ModelSelection;
   canCommit: (selection: ModelSelection) => boolean;
   onDraft: (next: ModelSelection) => void;
@@ -225,7 +226,7 @@ function Odometer({ value, int, dec }: { value: number | undefined; int: number;
   );
 }
 
-export function ModelDial({ open = false, surface, rows, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
+export function ModelDial({ open = false, surface, rows, current, draft, canCommit, onDraft, onSave, handle, stageRef, bindingsId }: ModelDialProps) {
   const { t } = useI18n();
   const phone = useMatch(`${PHONE_DIAL_QUERY}, ${NARROW_DIAL_QUERY}`, true);
   const models = pickerModels(rows);
@@ -238,8 +239,9 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
   const level = efforts.findIndex((option) => option.model ? option.model === draft.model : option.effort === draft.effort);
   const effort = efforts[level];
   const max = effort?.label === "max";
-  const locked = (row: PickerRow) => !engineChecking(row.instance) && (needsCli(row.instance) || needsSignIn(row.instance));
-  const labLocked = rows[lab] ? locked(rows[lab]!) : false;
+  const locked = (row: PickerRow) => engineBadge(row.instance) !== "ready";
+  const lockStatus = item && engineBadge(item.instance);
+  const hidePick = lockStatus === "unavailable" && current.instanceId === draft.instanceId && current.model === draft.model;
   const pickable = canCommit(draft);
   const accent = (row?: PickerRow) => modelFamilyAccent(row?.instance.driverKind);
   const step = 360 / Math.max(count, 1);
@@ -250,7 +252,8 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
     return { name: contrib ? option.label.replace(/\s+contributor$/i, "") : model.cell.label, tag: contrib ? "Contrib" : "" };
   });
   const search = models.map((model, j) => `${model.label} ${names[j]!.name}`);
-  const intel = item ? dialScore(draft.model, effort?.effort, "intelligence") : undefined;
+  const intelligence = item ? dialScore(draft.model, effort?.effort, "intelligence") : undefined;
+  const intel = intelligence?.score;
   const coding = item ? dialScore(draft.model, effort?.effort, "coding") : undefined;
   const price = item ? dialPrice(draft.model) : undefined;
   const runCost = item ? dialRunCost(draft.model, effort?.effort) : undefined;
@@ -370,7 +373,7 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
       const text = barText.current!;
       const word = document.createElement("b");
       word.textContent = effort ? modelEffortLabel(effort.label, t) : "-";
-      const tail = labLocked && item ? engineBadgeText(item.instance.snapshot, needsCli(item.instance) ? "not-installed" : "sign-in", t)
+      const tail = lockStatus && lockStatus !== "ready" && item ? engineBadgeText(item.instance.snapshot, lockStatus, t)
         : price ? t("model.dial.price", { input: formatUsd(price.input), output: formatUsd(price.output) }) : "";
       text.replaceChildren(`${t("model.dial.effort")} `, word, tail ? ` · ${tail}` : "");
     };
@@ -408,7 +411,7 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
     shown.current = { i: index, effort: effort?.label, cost: bigCost };
     const settle = window.setTimeout(() => setLive(`${item?.label ?? ""} ${names[index]?.name ?? ""}, ${t("model.effort")}: ${effort ? modelEffortLabel(effort.label, t) : "-"}`), 220);
     return () => clearTimeout(settle);
-  }, [sized, index, effort?.id, labLocked]);
+  }, [sized, index, effort?.id, lockStatus]);
 
   // Landing on max: the pointer overshoots, a head races the outer arc round once and a shockwave leaves the logo.
   const overdrive = () => {
@@ -430,7 +433,7 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
   };
 
   const commit = (fromKeyboard = false, button = stage.current?.querySelector("[data-dial-pick]")) => {
-    if (!pickable || !onSave(draft, fromKeyboard, fromKeyboard ? 0 : 140)) return;
+    if (!onSave(draft, fromKeyboard, fromKeyboard ? 0 : 140)) return;
     quench();
     if (phone && window.matchMedia(PHONE_DIAL_QUERY).matches) hapticTick();
     const face = stage.current!;
@@ -507,8 +510,10 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
     ...(frame && { "--m": `${frame.m}px`, "--head": `${frame.head}px`, "--stats": `${frame.stats}px`, "--fs": frame.fs, "--R": `${frame.R}px`, "--cx": `${frame.cx}px`, "--cy": `${frame.cy}px` }),
   } as CSSProperties;
   const effortText = effort ? modelEffortLabel(effort.label, t) : "-";
-  const sourceLine = (key: DialStat, value: number | undefined) => {
-    const scores = efforts.length ? efforts.map((option) => dialScore(option.model ?? draft.model, option.effort, key)) : [value];
+  const sourceLine = (key: DialStat, reading: ReturnType<typeof dialScore>) => {
+    if (reading?.at) return phone ? dialScoreNote(reading, t) : `${dialSource(key)} · ${dialScoreNote(reading, t)}`;
+    const value = reading?.score;
+    const scores = efforts.length ? efforts.map((option) => measuredScore(option.model ?? draft.model, option.effort, key)) : [value];
     if (value != null) return `${dialSource(key)} · ${scores.every((score) => score === value) ? t("model.dial.allEfforts") : effortText}`;
     const scored = efforts.filter((_, j) => scores[j] != null).map((option) => modelEffortLabel(option.label, t));
     return scored.length ? t("model.dial.noScoreAt", { effort: effortText, levels: scored.join(", ") }) : t("model.dial.notScored");
@@ -577,7 +582,7 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
               data-on={j === lab || undefined}
               data-locked={locked(row) || undefined}
               style={{ "--a": `${j * labStep}deg`, "--c": accent(row) } as CSSProperties}
-              aria-label={locked(row) ? `${row.label}, ${t("model.signInRequired")}` : row.label}
+              aria-label={locked(row) ? `${row.label}, ${engineBadgeText(row.instance.snapshot, engineBadge(row.instance), t)}` : row.label}
               onClick={() => go(labOf.indexOf(j))}
             >
               <ProviderMark driverKind={row.instance.driverKind} size={18} className="dial-mark" />
@@ -644,7 +649,7 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
                     <span className="dial-card-name">{names[j]!.name}{names[j]!.tag && <em>{names[j]!.tag}</em>}</span>
                     <span className="dial-card-line">{model.cell.offList ? t("model.offList") : option}</span>
                   </span>
-                  <span className="dial-card-badge">{locked(rows[labOf[j]!]!) ? <Lock size={12} aria-label={t("model.signInRequired")} /> : cost ? dialTier(cost.blend) : "-"}</span>
+                  <span className="dial-card-badge">{locked(model) ? <Lock size={12} aria-label={engineBadgeText(model.instance.snapshot, engineBadge(model.instance), t)} /> : cost ? dialTier(cost.blend) : "-"}</span>
                 </button>
               );
             })}
@@ -654,7 +659,7 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
 
         <nav className="dial-rail" aria-label={t("model.engineAxis")}>
           <button type="button" aria-label={t("model.previousModel")} onClick={() => stepModel(-1)}><ArrowUp size={18} /></button>
-          <button type="button" data-pick aria-label={t("model.dial.pick")} disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}><Square size={16} /></button>
+          {!hidePick && <button type="button" data-pick aria-label={t("model.dial.pick")} disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}><Square size={16} /></button>}
           <button type="button" aria-label={t("model.nextModel")} onClick={() => stepModel(1)}><ArrowDown size={18} /></button>
         </nav>
         <div className="dial-typeahead" data-on={typed.on || undefined} data-miss={typed.i < 0 || undefined} aria-hidden>
@@ -662,12 +667,12 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
         </div>
 
         <section className="dial-stats">
-          {labLocked && needsCli(rows[lab]!.instance)
+          {lockStatus === "not-installed"
             ? <div data-dial-setup><EngineSetup instance={rows[lab]!.instance} /></div>
-            : labLocked
+            : lockStatus === "sign-in"
             ? <div data-dial-sign-in><EngineSignIn instance={rows[lab]!.instance} forceSignIn buttonLabel={t("engines.signIn")} buttonClassName="dial-cta" /></div>
-            : <button type="button" className="dial-cta" data-dial-pick disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}>{t("model.dial.pick")} <kbd>Enter</kbd></button>}
-          <div className="dial-stat">
+            : !hidePick && <button type="button" className="dial-cta" data-dial-pick disabled={!pickable} onClick={(event) => commit(false, event.currentTarget)}>{t("model.dial.pick")} <kbd>Enter</kbd></button>}
+          <div className="dial-stat" data-score-at={intelligence?.at}>
             <div className="dial-ring" data-none={intel == null || undefined}>
               <div className="track" />
               <div className="fill">
@@ -678,11 +683,11 @@ export function ModelDial({ open = false, surface, rows, draft, canCommit, onDra
               </div>
               <div className="num"><Odometer value={intel} int={DIAL_DIGITS.intelligence} dec={1} /></div>
             </div>
-            <div className="dial-stat-text"><span className="dial-label">{t("modelIndex.index.intelligence")}</span><span className="dial-src">{sourceLine("intelligence", intel)}</span></div>
+            <div className="dial-stat-text"><span className="dial-label">{t("modelIndex.index.intelligence")}</span><span className="dial-src">{sourceLine("intelligence", intelligence)}</span></div>
           </div>
-          <div className="dial-stat-text">
+          <div className="dial-stat-text" data-score-at={coding?.at}>
             <span className="dial-label">{t("modelIndex.index.coding")}</span>
-            <span className="dial-big"><Odometer value={coding} int={DIAL_DIGITS.coding} dec={1} /></span>
+            <span className="dial-big"><Odometer value={coding?.score} int={DIAL_DIGITS.coding} dec={1} /></span>
             <span className="dial-src">{sourceLine("coding", coding)}</span>
           </div>
           <div className="dial-stat-text">

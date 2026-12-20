@@ -77,7 +77,7 @@ describe("picker catalogs", () => {
   });
 
   it.each(["antigravityAgent", "museAgent"])("never adds an effort field for %s", (driverKind) => {
-    const model = driverKind === "antigravityAgent" ? "gemini-3.8-flash-low" : "muse-spark-1.3";
+    const model = driverKind === "antigravityAgent" ? "gemini-3.8-flash-low" : "muse-ember-1.1";
     const instance: InstanceInfo = {
       instanceId: "engine", driverKind, displayName: "Engine", snapshot: { state: "available" },
       models: { default: model, options: [{ id: model, label: model }] },
@@ -208,7 +208,7 @@ describe("picker catalogs", () => {
     expect(JSON.stringify(instance.models)).toBe(before);
   });
 
-  it("serves exactly the three Meta Muse models with the required labels", () => {
+  it("offers only Ember even when a stale catalog lists Spark", () => {
     const instance: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
       models: {
@@ -224,16 +224,8 @@ describe("picker catalogs", () => {
     const rows = pickerRows([instance], { instanceId: "muse", model: "muse-spark-1.3" });
     expect(rows).toHaveLength(1);
     expect(rows[0]!.label).toBe("Meta Muse");
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual([
-      "muse-spark-1.3",
-      "muse-spark-1.3-contributor",
-      "muse-ember-1.1",
-    ]);
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.label)).toEqual([
-      "Meta Muse 1.3",
-      "Meta Muse 1.3 Contributor",
-      "Meta Muse Ember 1.1",
-    ]);
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-ember-1.1"]);
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.label)).toEqual(["Meta Muse Ember 1.1"]);
   });
 
   it("omits a missing Meta Muse id without substitution", () => {
@@ -245,10 +237,20 @@ describe("picker catalogs", () => {
       },
     };
     const rows = pickerRows([instance], { instanceId: "muse", model: "muse-spark-1.3" });
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-spark-1.3"]);
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual([]);
   });
 
-  it("keeps a retired Meta Muse pick as an off-list cell", () => {
+  it("does not restore missing Muse Contributor choices from saved or preview ids", () => {
+    const instance: InstanceInfo = {
+      instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
+    };
+    const rows = pickerRows([instance], { instanceId: "muse", model: "muse-spark-1.3-contributor" },
+      { instanceId: "muse", model: "muse-spark-1.2-contributor" });
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-ember-1.1"]);
+  });
+
+  it("does not restore a retired Meta Muse pick as an off-list cell", () => {
     const retired = "muse-spark-1.2";
     const instance: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
@@ -257,18 +259,15 @@ describe("picker catalogs", () => {
         options: [
           { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
           { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
           { id: retired, label: retired },
         ],
       },
     };
     const rows = pickerRows([instance], { instanceId: "muse", model: retired });
     const cells = rows[0]!.cells;
-    expect(cells.map((cell) => cell.options[0]!.id)).toEqual([
-      "muse-spark-1.3",
-      "muse-spark-1.3-contributor",
-      retired,
-    ]);
-    expect(cells.at(-1)).toMatchObject({ offList: true, options: [{ id: retired }] });
+    expect(cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-ember-1.1"]);
+    expect(cells.some((cell) => cell.offList)).toBe(false);
   });
 
   it.each(RETIRED_KINDS)("hides a retired %s row without changing the saved selection", (driverKind) => {
@@ -302,11 +301,11 @@ describe("picker catalogs", () => {
   it("collapses a duplicated roster entry to one row", () => {
     const muse = (): InstanceInfo => ({
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
-      models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
     });
-    const rows = pickerRows([muse(), muse()], { instanceId: "muse", model: "muse-spark-1.3" });
+    const rows = pickerRows([muse(), muse()], { instanceId: "muse", model: "muse-ember-1.1" });
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-spark-1.3"]);
+    expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual(["muse-ember-1.1"]);
     expect(rows[0]!.cells.some((cell) => cell.offList)).toBe(false);
   });
 
@@ -314,21 +313,20 @@ describe("picker catalogs", () => {
     const instance: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
       models: {
-        default: "muse-spark-1.3",
+        default: "muse-ember-1.1",
         options: [
-          { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-          { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
-          { id: "muse-spark-1.3", label: "Meta Muse 1.3" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
+          { id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" },
           { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
           { id: "muse-spark-1.3-contributor", label: "Meta Muse 1.3 Contributor" },
         ],
       },
     };
-    const rows = pickerRows([instance], { instanceId: "muse", model: "muse-spark-1.3" });
+    const rows = pickerRows([instance], { instanceId: "muse", model: "muse-ember-1.1" });
     expect(rows).toHaveLength(1);
     expect(rows[0]!.cells.map((cell) => cell.options[0]!.id)).toEqual([
-      "muse-spark-1.3",
-      "muse-spark-1.3-contributor",
+      "muse-ember-1.1",
     ]);
   });
 
@@ -377,13 +375,13 @@ describe("picker catalogs", () => {
     };
     const muse: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
-      models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
       capabilities: { effortLevels: ["low", "medium", "high", "xhigh"] },
     };
     const current = { instanceId: "grok", model: "grok-4.7", mode: "pinned" as const, effort: "high" as const };
     const rows = pickerRows([grok, muse], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
-      instanceId: "muse", model: "muse-spark-1.3", mode: "pinned" as const, effort: "high" as const,
+      instanceId: "muse", model: "muse-ember-1.1", mode: "pinned" as const, effort: "high" as const,
     });
   });
 
@@ -415,7 +413,7 @@ describe("picker catalogs", () => {
   it("drops an Antigravity id-encoded tier when the target has no effort levels", () => {
     const muse: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
-      models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
       capabilities: {},
     };
     const antigravity: InstanceInfo = {
@@ -433,7 +431,7 @@ describe("picker catalogs", () => {
     const current = { instanceId: "antigravity", model: "gemini-3.8-flash-high", mode: "pinned" as const };
     const rows = pickerRows([muse, antigravity], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
-      instanceId: "muse", model: "muse-spark-1.3", mode: "pinned" as const,
+      instanceId: "muse", model: "muse-ember-1.1", mode: "pinned" as const,
     });
   });
 
@@ -445,13 +443,13 @@ describe("picker catalogs", () => {
     };
     const muse: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
-      models: { default: "muse-spark-1.3", options: [{ id: "muse-spark-1.3", label: "Meta Muse 1.3" }] },
+      models: { default: "muse-ember-1.1", options: [{ id: "muse-ember-1.1", label: "Meta Muse Ember 1.1" }] },
       capabilities: {},
     };
     const current = { instanceId: "grok", model: "grok-4.7", mode: "pinned" as const, effort: "high" as const };
     const rows = pickerRows([grok, muse], current);
     expect(movePicker(rows, current, "ArrowDown")).toEqual({
-      instanceId: "muse", model: "muse-spark-1.3", mode: "pinned",
+      instanceId: "muse", model: "muse-ember-1.1", mode: "pinned",
     });
   });
 
@@ -531,7 +529,7 @@ describe("picker catalogs", () => {
     ]);
   });
 
-  it("offers the six CLI efforts for Meta Muse, Contributor and Ember", () => {
+  it("offers the six CLI efforts after switching from Spark to Ember", () => {
     const instance: InstanceInfo = {
       instanceId: "muse", driverKind: "museAgent", displayName: "Meta Muse", snapshot: { state: "available" },
       models: {
@@ -551,7 +549,7 @@ describe("picker catalogs", () => {
     }
     for (const model of ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"] as const) {
       const current = { instanceId: "muse", model, mode: "pinned" as const, effort: "xhigh" as const };
-      expect(movePicker(rows, current, "ArrowRight")).toEqual({ ...current, effort: "max" });
+      expect(movePicker(rows, withPickerEffort(instance, current), "ArrowRight")).toEqual({ ...current, model: "muse-ember-1.1", effort: "max" });
     }
   });
 

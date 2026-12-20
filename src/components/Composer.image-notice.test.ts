@@ -3,6 +3,8 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { forgetFailedComposerSend, rememberFailedComposerSend } from "@/lib/drafts";
+import * as stats from "@/lib/usage-stats";
 import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
 
 import { Composer } from "./Composer";
@@ -95,6 +97,29 @@ async function mount(group: Group) {
 const refused = "This AI can't take pictures directly. You can switch this bot to an AI that can.";
 
 describe("room image notice", () => {
+  it.each(["send", "retry"])("counts a real %s press when the selected bot refuses pictures", async (name) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("requestIdleCallback", (wake: () => void) => { wake(); return 1; });
+    const group = room({ kind: "member", botId: grok.id });
+    const draftId = `group:${group.id}:${group.threadId}`;
+    const failed = name === "retry" && rememberFailedComposerSend(draftId, {
+      sendId: "picture", text: "look", threadId: group.threadId, requestText: 'look\n<attached-image path="/tmp/shot.png" />',
+    });
+    try {
+      const ui = await mount(group);
+      const press = vi.spyOn(stats, "trackButton");
+      const button = failed ? [...ui.host.querySelectorAll("button")].find((item) => item.textContent === "Retry")
+        : ui.host.querySelector<HTMLButtonElement>('button[aria-label="Send message"]');
+      expect(button?.disabled).toBe(false);
+      await act(async () => button!.click());
+      expect(ui.alert()).toBe(refused);
+      expect(ui.posts).toEqual([]);
+      expect(press.mock.calls.map(([action]) => action)).toEqual([name]);
+    } finally {
+      if (failed) await act(async () => { forgetFailedComposerSend(draftId, failed.id); });
+    }
+  });
+
   it("posts a picture no bot answers without the engine notice", async () => {
     const ui = await mount(room({ kind: "mentions" }));
     await ui.send("look at this");

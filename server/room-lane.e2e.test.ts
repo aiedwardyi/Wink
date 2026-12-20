@@ -810,8 +810,8 @@ describe("room lane", () => {
       const after = await counts();
       expect(after).toEqual(before);
       expect(await status(after)).toEqual([["working"], ["working"]]);
-      expect(after.threads[room.threadId]).toEqual([{ sessionId: expect.any(String), label: "helper-room" }]);
-      expect(after.threads[bot.threadId]).toEqual([{ sessionId: expect.any(String), label: "helper-private" }]);
+      expect(after.threads[room.threadId]).toEqual([{ sessionId: expect.any(String), label: "helper-room", botId: bot.id, script: false }]);
+      expect(after.threads[bot.threadId]).toEqual([{ sessionId: expect.any(String), label: "helper-private", script: false }]);
       await terminal.report(after.threads[room.threadId][0].sessionId, "DONE helper-room branch=x sha=y dirty=no\nroom-proof");
       await poll(() => sent("room-proof")).toHaveLength(1);
       await settled(bot.id, room.id);

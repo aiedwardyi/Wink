@@ -1,5 +1,6 @@
 import { paneNoteText } from "./context-compaction.ts";
 import { messageDatabase } from "./message-db.ts";
+import { webhookWork } from "./webhook-work.ts";
 import { isWakeNote } from "./pane-wake.ts";
 import type { Message, Store } from "./store.ts";
 
@@ -9,8 +10,8 @@ function roomWorkerNotes(rows: readonly Message[], botId: string) {
   return rows.filter(row => row.roomWorker?.botId === botId && !row.roomWorker.delivered && isWakeNote(row) && row.text);
 }
 
-export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: readonly Message[], botId: string, ask?: string) {
-  const notes = roomWorkerNotes(rows, botId).filter(row => row.roomWorker?.ask === ask);
+export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: readonly Message[], botId: string, ask?: string, webhook = false) {
+  const notes = roomWorkerNotes(rows, botId).filter(row => row.roomWorker?.ask === ask && webhookWork(row) === webhook);
   return {
     text: notes.map(row => row.noteType === "held-spawn" ? row.text! : paneNoteText(row.text!)),
     delivered() {
@@ -27,6 +28,7 @@ export function roomWorkerWake(store: RoomStore, botId: string, threadId: string
   const first = pending()[0];
   if (!first) return;
   return {
+    ...(webhookWork(first) && { webhook: true }),
     groupId: group.id, hop: 0, chainAsk: first.roomWorker?.ask,
     ready: async () => pending().some(row => row.id === first.id),
   };

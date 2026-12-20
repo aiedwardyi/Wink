@@ -8,6 +8,8 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { cn } from "@/lib/cn";
 import { needsGoogleSignIn, phoneAccessSignInAccount, type GoogleAccountStatus } from "@/lib/phone-access-sign-in";
 import { serverWords } from "@/lib/server-error-text";
+import { isDriveFull } from "@/lib/error-text";
+import { DriveFull } from "./DriveFull";
 import { api } from "@/state/store";
 import { AddDevice, ReachCard } from "./AddDevice";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -211,7 +213,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
   const [invite, setInvite] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<{ text: string; detail?: string } | null>(null);
+  const [error, setError] = useState<{ text: string; detail?: string } | "driveFull" | null>(null);
   const [copied, setCopied] = useState(false);
   const [lookup, setLookup] = useState<{ host: string; code: string | null } | null>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
@@ -326,7 +328,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     try {
       return await work();
     } catch (cause) {
-      setError(failure(cause));
+      setError(isDriveFull(cause) ? "driveFull" : failure(cause));
     } finally {
       setBusy(false);
     }
@@ -556,7 +558,8 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     );
   };
 
-  const notes = <>
+  const full = (enabled && isDriveFull(status?.lastError)) || (error === "driveFull" && !asking);
+  const notes = full ? <div data-phone-access-error className={note}><DriveFull /></div> : <>
     {mobile && enabled && !connected ? <p data-phone-access-state={state} className={note}>{stateText}</p> : null}
     {enabled && !status?.problem && status?.lastError ? (
       <div data-phone-access-error className={note}>
@@ -571,7 +574,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     ) : null}
     {!mobile && failed ? codeForm(code, setCode, () => void setUp()) : null}
     {!mobile && needsInvite ? codeForm(invite, setInvite, () => void join()) : null}
-    {error && !asking ? (
+    {error && error !== "driveFull" && !asking ? (
       <div role="alert" className="mt-2 text-[12.5px] text-danger">
         <p>{error.text}</p>
         <ErrorDetails raw={error.detail} />
@@ -579,7 +582,7 @@ export function PhoneAccessSettings({ request = api, refresh = 0, onPairable, on
     ) : null}
   </>;
   const noted = failed || needsInvite || (enabled && Boolean(status?.problem || status?.lastError)) || (error !== null && !asking);
-  const sub = onPc ?? (enabled && !connected ? <span data-phone-access-state={state}>{failed ? t("settings.phoneAccess.state.rejected") : stateText}</span>
+  const sub = onPc ?? (enabled && !connected && !full ? <span data-phone-access-state={state}>{failed ? t("settings.phoneAccess.state.rejected") : stateText}</span>
     : blocked ? t(unavailableKey)
       : signingIn ? t("settings.sync.waitingGoogle")
         : busy && !enabled ? t("settings.phoneAccess.state.connecting")

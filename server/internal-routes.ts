@@ -16,6 +16,7 @@ import type { BotCalls } from "./bot-call.ts";
 import { checkPicture } from "./bot-hooks.ts";
 import { peerMessagePrompt } from "./chief-of-staff.ts";
 import { postRefusalNotice, refusalText } from "./comms-notice.ts";
+import type { CommsSource } from "./webhook-sessions.ts";
 import { callerSnapshot, release, reserve, type Reservation } from "./comms-root.ts";
 import { getOrCreateChannel, mirrorExchange, type CommsBus } from "./comms-visibility.ts";
 import * as composio from "./composio.ts";
@@ -57,13 +58,11 @@ type InternalRouteDeps = {
   computerControl: ComputerControl;
   askBotAndWait: (targetBotId: string, message: string, depth: number, fromBotId?: string, peer?: { sender: BotRecord; channel?: GroupRecord; sourceThreadId: string; transcriptText?: string; taskId?: string; commsRoot?: string | null; reservation?: Reservation; reader?: boolean; ownerChats?: boolean; forumScope?: ForumPeerScope; webhook?: boolean }) => Promise<AskReply>;
   runDelegatedTurn?: Parameters<typeof drainDelegations>[3];
-  /** The chat's unattended window carries a webhook's outside text. */
-  webhookTurn?: (threadId: string) => boolean;
   /** Whether the turn running there may search the owner's chats. A job it hands another bot can do the same. */
   ownerSearch?: (botId: string, threadId: string) => boolean;
   /** Forum privacy scope of the caller's turn (carried across immediate and queued peer requests). */
   forumScope?: (botId: string, threadId: string) => ForumPeerScope;
-  resolveCommsCaller?: (header: string | string[] | undefined) => { botId: string; threadId: string } | undefined;
+  resolveCommsCaller?: (header: string | string[] | undefined) => CommsSource | undefined;
   checkedMemberIds: (value: unknown) => { ok: true; memberIds: string[] } | { ok: false; error: string };
   checkedGroupResponder: (value: unknown, memberIds: string[]) => GroupDefaultResponder | null;
   createdBotSelection: (chief: ModelSelection, model: unknown, effort: unknown) => { ok: true; selection: ModelSelection } | { ok: false; status: number; error: string };
@@ -123,12 +122,8 @@ async function publishRoomPicture(picture: RoomPicture, path: string, name: stri
 }
 
 export function createInternalRoutes(deps: InternalRouteDeps) {
-  const caller = (req: IncomingMessage | undefined, botId: string, threadId: string) => deps.resolveCommsCaller
+  const caller = (req: IncomingMessage | undefined, botId: string, threadId: string): CommsSource | undefined => deps.resolveCommsCaller
     ? deps.resolveCommsCaller(req?.headers?.authorization) : { botId, threadId };
-  const handReply = (botId: string, threadId: string, taskId: string, turnId?: string) => {
-    const turn = turnRegistry.current(threadId, botId);
-    if (turn?.botId === botId && turn.turnId === turnId) handMail(deps.store, threadId, taskId, turn.turnId, randomUUID());
-  };
   const {
     cfg,
     utilityParentPort,
@@ -336,6 +331,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       });
     },
     proposeRoutine: async (req: IncomingMessage, res: ServerResponse) => {
+      const source = deps.resolveCommsCaller?.(req.headers?.authorization);
       const parsed = routineRequestEnvelopeSchema.safeParse(await readBody(req));
       if (!parsed.success) return json(res, 400, { error: "invalid routine proposal" });
       const body = parsed.data;
@@ -345,6 +341,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const fromThreadId = body.fromThreadId;
       const owner = connectorThread(from.id, fromThreadId);
       if (!owner) return json(res, 403, { error: "source conversation does not belong to sender" });
+      if (source?.webhook && tokenMismatch(source, from.id, fromThreadId)) return json(res, 403, { error: "source conversation does not belong to sender" });
       const persistence = routineProposalPersistence(from.id, fromThreadId);
       if (!persistence.ok) {
         return json(res, persistence.status, { error: persistence.error });
@@ -357,6 +354,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const proposed = await routineRequests.propose({
         botId: from.id,
         threadId: fromThreadId,
+        webhook: source?.webhook,
         proposal: proposedInput,
         from: owner.group ? { botId: from.id, name: from.name, color: from.color } : undefined,
       });
@@ -377,7 +375,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
     },
     askBot: async (req: IncomingMessage, res: ServerResponse) => {
       const scoped = deps.resolveCommsCaller ? caller(req, "", "") : undefined;
-      const captured = scoped ? callerSnapshot(scoped.botId, scoped.threadId) : null;
+      const captured = scoped ? callerSnapshot(scoped.botId, scoped.backgroundKey ?? scoped.threadId) : null;
       const body = await readBody(req);
       const source = deps.resolveCommsCaller ? scoped : caller(req, String(body.fromBotId ?? ""), String(body.fromThreadId ?? ""));
       if (!source) return json(res, 403, { error: "unknown sender" });
@@ -387,7 +385,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const message = String(body.message ?? "").trim();
       const reader = body.reader === true;
       const depth = snapshot?.depth ?? 0;
-      if (deps.readOnlyTurn(fromBotId, source.threadId)) return json(res, 403, { error: readOnlyRefusal("ask_bot") });
+      if (source.readOnly || deps.readOnlyTurn(fromBotId, source.threadId)) return json(res, 403, { error: readOnlyRefusal("ask_bot") });
       if (!requestedId || !message) return json(res, 400, { error: "toBotId and message required" });
       if (requestedId === fromBotId) return json(res, 400, { error: "a bot cannot message itself" });
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
@@ -402,7 +400,6 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const target = found.bot;
       const toBotId = target.id;
       const fromThreadId = source.threadId || from.threadId;
-      const requestingTurn = snapshot?.turnId;
       if (!connectorThread(from.id, fromThreadId)) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
@@ -410,7 +407,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
       // Capture the sender's access and Forum privacy scope before a possible approval or queue outlives this turn.
       const ownerChats = !reader && deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined;
-      const webhook = deps.webhookTurn?.(fromThreadId) === true;
+      const webhook = source.webhook === true;
       const forumScope: ForumPeerScope = deps.forumScope
         ? deps.forumScope(from.id, fromThreadId)
         : store.groupByThread(fromThreadId)
@@ -490,7 +487,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const channel = getOrCreateChannel(store, currentFrom, currentTarget);
       const sourceChipId = mirrorExchange(commsBus, currentFrom, currentTarget, message, channel, fromThreadId);
       const prefixed = peerMessagePrompt(currentFrom, message, "ask");
-      acceptPeerTask(currentFrom, currentTarget, fromThreadId, "ask", "dispatching", taskId, snapshot.rootId ?? undefined, { turnId: snapshot.turnId, turnLineId });
+      acceptPeerTask(currentFrom, currentTarget, fromThreadId, "ask", "dispatching", taskId, snapshot.rootId ?? undefined, { turnId: snapshot.turnId, turnLineId, webhook });
       const reply = await askBotAndWait(toBotId, prefixed, depth, fromBotId, {
         sender: currentFrom,
         channel,
@@ -511,7 +508,9 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         return json(res, 200, { botName: currentTarget.name, text: reply.text, taskId: reply.taskId, shown: false });
       }
       const shown = finishDelegatedTurn(commsBus, { toBotId, taskId, sourceThreadId: fromThreadId, sourceBotId: currentFrom.id, channelId: channel.id, ask: true, inline: true, engine: reply.engine }, reply.replied, reply.text, reply.text);
-      if (reply.replied) handReply(currentFrom.id, fromThreadId, taskId, requestingTurn);
+      if (reply.replied && turnRegistry.current(snapshot.threadId, currentFrom.id)?.turnId === snapshot.turnId) {
+        handMail(store, fromThreadId, taskId, snapshot.turnId, randomUUID());
+      }
       return json(res, 200, { botName: currentTarget.name, text: reply.text, replied: reply.replied, shown });
     },
     react: async (req: IncomingMessage, res: ServerResponse) => {
@@ -542,13 +541,13 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!source || !from) return json(res, 403, { error: "unknown sender" });
       const fromThreadId = source.threadId;
       if (!connectorThread(from.id, fromThreadId)) return json(res, 403, { error: "source conversation does not belong to sender" });
-      if (deps.readOnlyTurn(from.id, fromThreadId)) return json(res, 403, { error: readOnlyRefusal("wake_me") });
+      if (source.readOnly || deps.readOnlyTurn(from.id, fromThreadId)) return json(res, 403, { error: readOnlyRefusal("wake_me") });
       if (typeof body.cancel === "string") {
         return cancelWake(routines, from.id, body.cancel)
           ? json(res, 200, { ok: true })
           : json(res, 404, { error: `No pending wake ${body.cancel}. list_routines shows your wakes.` });
       }
-      const result = setWake(routines, { botId: from.id, threadId: fromThreadId, at: body.at, note: body.note, webhook: deps.webhookTurn?.(fromThreadId) });
+      const result = setWake(routines, { botId: from.id, threadId: fromThreadId, at: body.at, note: body.note, webhook: source.webhook });
       return result.ok ? json(res, 200, result) : json(res, 400, { error: result.error });
     },
     setKeepGoing: async (req: IncomingMessage, res: ServerResponse) => {
@@ -729,7 +728,8 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       }
       const taskId = resolved.id;
       const waitMs = Math.min(Math.max(Number(url.searchParams.get("wait_ms")) || 0, 0), 240_000);
-      const requestingTurn = turnRegistry.current(fromThreadId, fromBotId)?.turnId;
+      const slot = source.backgroundKey ?? fromThreadId;
+      const requestingTurn = turnRegistry.current(slot, fromBotId)?.turnId;
       const polled = await pollDelegation(
         taskId,
         from.id,
@@ -739,14 +739,14 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         (botId) => store.bot(botId)?.name ?? botId,
       );
       if (polled.code === 200 && "result" in polled.body) {
-        const turn = turnRegistry.current(fromThreadId, fromBotId);
+        const turn = turnRegistry.current(slot, fromBotId);
         polled.body.result = toolMailResult(store, fromThreadId, taskId, polled.body.result, turn?.botId === fromBotId && turn.turnId === requestingTurn ? { turnId: turn.turnId, requestId: randomUUID() } : undefined);
       }
       return json(res, polled.code, polled.body);
     },
     delegateBot: async (req: IncomingMessage, res: ServerResponse) => {
       const scoped = deps.resolveCommsCaller ? caller(req, "", "") : undefined;
-      const captured = scoped ? callerSnapshot(scoped.botId, scoped.threadId) : null;
+      const captured = scoped ? callerSnapshot(scoped.botId, scoped.backgroundKey ?? scoped.threadId) : null;
       const body = await readBody(req);
       const source = deps.resolveCommsCaller ? scoped : caller(req, String(body.fromBotId ?? ""), String(body.fromThreadId ?? ""));
       if (!source) return json(res, 403, { error: "unknown sender" });
@@ -767,7 +767,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       if (!connectorThread(from.id, fromThreadId)) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
-      if (deps.readOnlyTurn(from.id, fromThreadId)) return json(res, 403, { error: readOnlyRefusal("delegate_bot") });
+      if (source.readOnly || deps.readOnlyTurn(from.id, fromThreadId)) return json(res, 403, { error: readOnlyRefusal("delegate_bot") });
       const active = snapshot && turnRegistry.get(snapshot.turnId);
       if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
@@ -787,7 +787,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         { toBotId, message, reason, depth, root: snapshot.rootId ?? undefined, ownerChats: deps.ownerSearch?.(from.id, fromThreadId) ? true : undefined, forumScope },
         MAX_COMMS_DEPTH,
         fromThreadId,
-        { turnId: snapshot.turnId, reservation: credit.reservation, webhook: deps.webhookTurn?.(fromThreadId) },
+        { turnId: snapshot.turnId, reservation: credit.reservation, ready: !!source.backgroundKey, webhook: source.webhook },
       );
       if (queued.result !== "ok" || !queued.id) {
         release(credit.reservation);
@@ -800,6 +800,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         };
         return json(res, 200, { error: said[queued.result === "ok" ? "no_target" : queued.result] });
       }
+      if (source.backgroundKey && deps.runDelegatedTurn) drainWaitingOn(commsBus, approvalBus, deps.runDelegatedTurn);
       const targetName = store.bot(toBotId)?.name ?? toBotId;
       return json(res, 200, {
         queued: true,

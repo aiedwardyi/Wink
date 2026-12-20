@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { InstanceInfo } from "@/state/store";
+import { isDriveFull } from "./error-text";
 
-type Attempt = { until: number; failed?: boolean };
+type Attempt = { until: number; failed?: boolean; driveFull?: boolean };
 
 export const INSTALL_TIMEOUT_MS = 600000;
 const SIGN_IN_MS = 600000;
@@ -66,6 +67,13 @@ export function useEngineInstall(
     return () => window.removeEventListener("focus", onFocus);
   }, [focus]);
 
+  // The Windows install window reports its finish itself; refresh now instead of leaving the row on its next probe.
+  useEffect(() => {
+    const subscribe = window.ogb?.onEngineInstallDone;
+    if (!subscribe) return;
+    return subscribe(() => { void Promise.resolve().then(() => latest.current.refresh()).catch(() => {}); });
+  }, []);
+
   useEffect(() => {
     const installed = instances.filter((row) => ready(row) && attempts[row.instanceId]);
     if (!installed.length) return;
@@ -100,6 +108,6 @@ export function useEngineInstall(
   }, [attempts]);
 
   const begin = (id: string) => setAttempts((current) => ({ ...current, [id]: { until: Date.now() + INSTALL_TIMEOUT_MS } }));
-  const fail = (id: string) => setAttempts((current) => ({ ...current, [id]: { until: 0, failed: true } }));
+  const fail = (id: string, cause?: unknown) => setAttempts((current) => ({ ...current, [id]: { until: 0, failed: true, driveFull: isDriveFull(cause) } }));
   return { attempts, begin, fail };
 }

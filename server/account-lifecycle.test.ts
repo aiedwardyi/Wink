@@ -40,20 +40,24 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function fixture(onMainChanged?: (change: MainChange) => void, grok = false) {
+async function fixture(onMainChanged?: (change: MainChange) => void, grok = false, google = false, dir = join(DATA_DIR, `lifecycle-${++next}`)) {
   expect(core, "account service exists").not.toBeNull();
   expect(lifecycle, "account lifecycle exists").not.toBeNull();
-  const dir = join(DATA_DIR, `lifecycle-${++next}`);
   mkdirSync(dir, { recursive: true });
-  const bases = { claude: { driver: "claudeAgent" }, codex: { driver: "codex" }, ...grok ? { grok: { driver: "grokAgent" } } : {} };
+  const bases = { claude: { driver: "claudeAgent" }, codex: { driver: "codex" }, ...grok ? { grok: { driver: "grokAgent" } } : {},
+    ...(google && { antigravity: { driver: "antigravityAgent" } }) };
   const accounts = new core!.AccountService(dir, () => bases);
   const statuses = new Map<string, ProviderSnapshot>();
-  const drivers = ["claudeAgent", "codex", "grokAgent"].map((kind) => {
+  const drivers = ["claudeAgent", "codex", "grokAgent", "antigravityAgent"].map((kind) => {
     const fake = makeFakeDriver({ kind }).driver;
     const create = fake.create;
     return { ...fake, defaultConfig: () => ({ cli: "fake" }), install: { login: { args: ["login"], deviceArgs: ["device"], env: { OPENAI_API_KEY: "fake-install-key" } }, logout: ["logout"] },
       create: async (input: Parameters<typeof create>[0]) => {
         const instance = await create(input);
+        if (kind === "antigravityAgent" && input.account) instance.signOutWithoutCli = async () => {
+          statuses.set(input.instanceId, { state: "available", authenticated: false, accountAuthenticated: false });
+          return true;
+        };
         return { ...instance, account: input.account,
           snapshot: vi.fn(async (): Promise<ProviderSnapshot> => statuses.get(input.instanceId) ?? { state: "available", authenticated: true, accountIdentity: `identity-${input.instanceId}` }),
         };
@@ -752,9 +756,9 @@ describe("account lifecycle", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const signedOut = vi.fn(async () => { order.push("mark"); throw new Error("fixture"); });
     const event = { type: "runtime.error", message: "Claude is not signed in.", setup: true, signIn: true, signedOut: true, providerInstanceId: "account" };
-    const run = new Function("event", "unreadTurns", "store", "pushMessage", "bot", "runtimeErrorTool", "accounts", "accountRuntime", "INCOMPLETE_LOG_MESSAGE", "refreshCodexPromo", "usageBoard", "roomThreadId", "speaker", "paneNoteTurnThreads", "turnOwnerId", "paneWake", javascript);
+    const run = new Function("event", "unreadTurns", "store", "pushMessage", "bot", "runtimeErrorTool", "accounts", "accountRuntime", "INCOMPLETE_LOG_MESSAGE", "refreshCodexPromo", "usageBoard", "roomThreadId", "speaker", "paneNoteTurnThreads", "turnOwnerId", "paneWake", "profileSyncSettings", javascript);
     let row: { tool: ReturnType<typeof runtimeErrorTool> } | undefined;
-    run(event, { start() {} }, { messagesFor: () => [], rowMark: () => ({ count: 0 }) }, (value: typeof row) => { order.push("row"); row = value; }, null, runtimeErrorTool, new Map([["account", {}]]), { signedOut }, "incomplete fixture", refreshCodexPromo, { touch() {} }, "chat", undefined, new Set(), undefined, { errorRow: (_owner: undefined, _thread: string, write: () => unknown) => write() });
+    run(event, { start() {} }, { messagesFor: () => [], rowMark: () => ({ count: 0 }) }, (value: typeof row) => { order.push("row"); row = value; }, null, runtimeErrorTool, new Map([["account", {}]]), { signedOut }, "incomplete fixture", refreshCodexPromo, { touch() {} }, "chat", undefined, new Set(), undefined, { errorRow: (_owner: undefined, _thread: string, write: () => unknown) => write() }, { deviceId: "pc-a" });
     await Promise.resolve();
     expect(order).toEqual(["row", "mark"]);
     expect(row?.tool).toMatchObject({ signIn: true, accountId: "account" });
@@ -1602,6 +1606,35 @@ async function listed(f: Fixture, base: string, accounts = f.accounts) {
 }
 
 describe("a user Sign Out removes the account from Usage and Connections", () => {
+  it("signs out the last Google Main after the base signs out", async () => {
+    const f = await fixture(vi.fn(), false, true);
+    const base = "antigravity";
+    const added = await f.add(base);
+    await f.controller.useForBots(added.id);
+    await f.controller.remove(base);
+    expect(await listed(f, base)).toMatchObject({ connections: [added.id], mainId: added.id });
+    await f.controller.remove(added.id, undefined, undefined, "");
+    expect(f.accounts.get(added.id)).toBeUndefined();
+    expect(await listed(f, base)).toMatchObject({ connections: [base], usage: [base], mainId: base, signIn: { [base]: "signed-out" } });
+  });
+
+  it.each(["antigravity", "codex"])("keeps the replacement %s login when a waiting sign-out resumes on restart", async (base) => {
+    const f = await fixture(vi.fn(), false, true);
+    const added = await f.add(base);
+    f.statuses.set(base, { state: "available", authenticated: true, account: "first@example.test" });
+    const release = f.holdStarting!(base, 0);
+    await expect(f.controller.remove(base, added.id, undefined, "first@example.test")).resolves.toMatchObject({ state: "draining" });
+    f.controller.dispose();
+    release();
+    const restarted = await fixture(vi.fn(), false, true, f.dir);
+    restarted.statuses.set(base, { state: "available", authenticated: true, account: "replacement@example.test" });
+    await restarted.controller.restore();
+    expect(restarted.statuses.get(base)?.account).toBe("replacement@example.test");
+    expect(restarted.start).not.toHaveBeenCalled();
+    expect(restarted.accounts.drains[base]).toBeUndefined();
+    expect(restarted.registry.accountBlocked(base)).toBe(false);
+  });
+
   it.each(["codex", "claude"])("takes a signed-out %s base off both lists, after a restart too, while another account is left", async (base) => {
     const f = await fixture(vi.fn());
     const added = await f.add(base);

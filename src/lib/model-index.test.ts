@@ -124,7 +124,7 @@ describe("model index data", () => {
 
   it("prices every picker model its vendor still lists, once, per 1M tokens, blended 7:2:1", () => {
     const cost = indexView("cost", []).points;
-    expect(cost.map((e) => e.model).sort()).toEqual(CHARTED.filter((id) => !id.endsWith("-contributor")).sort());
+    expect(cost.map((e) => e.model).sort()).toEqual([...CHARTED].sort());
     for (const e of cost) {
       expect(e.effort, e.model).toBe("all");
       expect(e.price, e.model).toBeDefined();
@@ -221,9 +221,9 @@ describe("sourced data", () => {
     expect(MODEL_INDEX_AS_OF).toBe(new Date(newest).toISOString().slice(0, 10));
   });
 
-  it("charts Legal Research Bench v2 for 15 picker models at each run's own cost", () => {
+  it("charts Legal Research Bench v2 for picker models at each run's own cost", () => {
     const legal = MODEL_INDEX_ENTRIES.filter((e) => e.index === "legal");
-    expect([...new Set(indexView("legal", []).points.map((e) => e.model))].sort()).toEqual(CHARTED.filter((id) => !id.endsWith("-contributor") && id !== "claude-fable-5-1").sort());
+    expect([...new Set(indexView("legal", []).points.map((e) => e.model))].sort()).toEqual(CHARTED.filter((id) => id !== "claude-fable-5-1").sort());
     for (const e of legal) {
       expect([e.benchmark, e.costBenchmark, e.costSource], e.model).toEqual(["vals-legal-research", "vals-legal-research", "https://www.vals.ai/benchmarks/legal_research"]);
       expect(e.cost, e.model).toBeGreaterThan(0);
@@ -241,7 +241,7 @@ describe("sourced data", () => {
   it("charts Design models with published page costs and confidence intervals", () => {
     const { points, missing } = indexView("design", PICKER_MODEL_IDS.map((model) => ({ provider: "other", model, label: model })));
     expect(new Set(points.map((e) => e.model)).size).toBe(13);
-    expect(missing.map((e) => e.model).sort()).toEqual(["gemini-helium", "muse-ember-1.1", "muse-spark-1.3", "muse-spark-1.3-contributor"]);
+    expect(missing.map((e) => e.model).sort()).toEqual(["gemini-helium", "muse-ember-1.1"]);
     for (const e of points) {
       expect([e.benchmark, e.costBenchmark, e.effort]).toEqual(["rams-index", "rams-index", "default"]);
       expect(e.costSource).toBe("https://www.rams.ai/index/data/models-v0.6.4.json");
@@ -373,12 +373,15 @@ describe("catalog merge", () => {
     ]);
   });
 
-  it("keeps contributor models out of the unscored list while charting any listed cost row", () => {
-    const catalog = winkCatalog([instance("museAgent", ["muse-spark-1.3", "muse-spark-1.3-contributor"])]);
-    expect(catalog.map((m) => m.model)).toEqual(["muse-spark-1.3"]);
-    expect(indexView("coding", catalog, []).missing.map((m) => m.model)).toEqual(["muse-spark-1.3"]);
+  it("keeps retired Muse tiers out of the index even with stale catalog and price rows", () => {
+    const catalog = winkCatalog([instance("museAgent", ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"])]);
+    expect(catalog.map((m) => m.model)).toEqual(["muse-ember-1.1"]);
+    expect(indexView("coding", catalog, []).missing.map((m) => m.model)).toEqual(["muse-ember-1.1"]);
     const costRows = [entry("muse-spark-1.3-contributor", "cost", 0.0414, "all")];
-    expect(indexView("cost", catalog, costRows).points.map((p) => p.model)).toContain("muse-spark-1.3-contributor");
+    expect(indexView("cost", catalog, costRows).points).toEqual([]);
+    expect(pickerPrice("muse-spark-1.3-contributor")).toBeUndefined();
+    expect(pickerPrice("muse-spark-1.3")).toBeUndefined();
+    expect(PICKER_MODEL_IDS.filter((id) => id.startsWith("muse-"))).toEqual(["muse-ember-1.1"]);
   });
 });
 
@@ -433,7 +436,7 @@ describe("price format", () => {
 });
 
 describe("picker price", () => {
-  it.each(PICKER_MODEL_IDS.filter((id) => !id.endsWith("-contributor")))("looks up %s in the cost index", (model) => {
+  it.each(PICKER_MODEL_IDS)("looks up %s in the cost index", (model) => {
     const price = MODEL_INDEX_ENTRIES.find((entry) => entry.index === "cost" && entry.model === model)?.price;
     expect(price).toBeDefined();
     expect(pickerPrice(model, "2026-10-20")).toBe(formatPrice(priceOn(price!, "2026-10-20")));

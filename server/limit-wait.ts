@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { exhaustedWindow } from "./drivers/rate-limits.ts";
-import { alias, nextEngines, sameLogin, successors, type Chain, type Login, type Rotation } from "./limit-rotation.ts";
+import { alias, modelReport, modelWindows, nextEngines, sameLogin, successors, type Chain, type Login, type Rotation } from "./limit-rotation.ts";
 import { LimitWaitStore, type LimitWait, type UsageWaitView } from "./limit-wait-store.ts";
 import { wakeClock } from "./pc-wake.ts";
 import type { RateLimitsReport } from "./rate-limits-store.ts";
@@ -83,7 +83,7 @@ export class LimitWaits {
     const destination = this.continuation(id);
     const row = this.store.get(id);
     if (row && destination && !destination.started && sameModelSelection(destination.selection, selection) && this.deps.rotation) {
-      destination.started = this.deps.rotation.label(destination.slot);
+      destination.started = this.deps.rotation.label(destination.slot, row);
       this.show(row);
     }
   }
@@ -221,12 +221,13 @@ export class LimitWaits {
   private async advance(row: LimitWait, chain: Chain, { modelCap, first, follow, sameEngine = true }: Scan) {
     const rotation = this.deps.rotation!;
     const id = row.id;
-    const source = chain.slots.find(slot => slot.id === row.selection.instanceId);
-    if (!source) {
+    const initial = chain.slots.find(slot => slot.id === row.selection.instanceId);
+    if (!initial) {
       const now = this.now();
       const resetsAt = foldReset(chain.earliestReset, futureReset(row.resetsAt, now) ?? resetFromWindows(rotation.stored?.(row.selection.instanceId)?.windows, row.selection.model, now), now);
       return this.dispatchFailed(id, undefined, immediate(row) ? { exhausted: true, resetsAt } : undefined);
     }
+    let source = initial;
     const rejected = chain.rejected?.slot === source;
     const wait = () => {
       if (rejected || row.refused || immediate(row)) {
@@ -251,7 +252,7 @@ export class LimitWaits {
     chain.visited.add(source.base);
     chain.attempted.add(alias(source));
     const sourceNow = this.now();
-    const sourceReset = futureReset(row.resetsAt, sourceNow) ?? resetFromWindows(rotation.stored?.(source.id)?.windows, row.selection.model, sourceNow);
+    const sourceReset = futureReset(row.resetsAt, sourceNow) ?? resetFromWindows(modelWindows(rotation.stored?.(source.id), row.selection.model), row.selection.model, sourceNow);
     chain.earliestReset = foldReset(chain.earliestReset, sourceReset, sourceNow);
     const deadline = sourceNow + 30_000;
     const ready = (slot: Login) => unchanged(slot) && rotation.eligible(slot, row);
@@ -272,6 +273,7 @@ export class LimitWaits {
     let handoff: Handoff | undefined;
     let target: Login;
     let selection: ModelSelection;
+    let available: (() => boolean) | undefined;
     // Main can move during a read or while the guarded write queues. Each pass consumes
     // a distinct login from the original snapshot, even across an engine change.
     for (;;) {
@@ -318,13 +320,14 @@ export class LimitWaits {
       const before = rotation.main(target.base);
       chain.attempted.add(alias(target));
       if (!await rotation.verify(target) || !guard(target)) return stop();
-      const unspent = () => !exhaustedWindow(rotation.stored?.(target.id)?.windows, this.now());
-      const available = target.engine === "claude" || target.engine === "codex"
-        ? await checkCapacity(target, selection) : unspent() && unspent;
+      const windows = () => modelWindows(rotation.stored?.(target.id), selection.model);
+      const unspent = () => !exhaustedWindow(windows(), this.now());
+      available = target.engine === "claude" || target.engine === "codex"
+        ? await checkCapacity(target, selection) : unspent() ? unspent : undefined;
       if (!guard(target)) return stop();
       if (!available) {
         if (target.engine !== "claude" && target.engine !== "codex") {
-          chain.earliestReset = foldReset(chain.earliestReset, resetFromWindows(rotation.stored?.(target.id)?.windows, undefined, this.now()), this.now());
+          chain.earliestReset = foldReset(chain.earliestReset, resetFromWindows(windows(), undefined, this.now()), this.now());
         }
         continue;
       }
@@ -338,17 +341,33 @@ export class LimitWaits {
       };
       if (target.id !== rotation.main(target.base) && !moved()) {
         let superseded = false;
+        let spent = false;
+        const hasRoom = available;
         try {
           await rotation.commit(target.id, () => {
             superseded = moved();
-            return !superseded && guard(target) && available() && Boolean(matches());
+            if (superseded || !guard(target)) return false;
+            spent = !hasRoom();
+            if (spent || !matches()) return false;
+            if (source.keyMode && !handoff) {
+              // Leaving key mode reloads the base. Bind the claim to the verified login before that reload.
+              const requestKey = this.currentFor(row.botId, target.id, row)?.requestKey;
+              if (!requestKey) return false;
+              row = { ...row, selection, requestKey, controlKey: rotation.control(row, target), loginKey: target.loginKey, generation: target.generation };
+              source = target;
+              if (!this.save(row)) return false;
+            }
+            return true;
           });
         } catch (error) {
+          if (spent && guard(target) && !available()) continue;
           if (!superseded) throw error;
         }
       }
       if (rotation.main(target.base) !== target.id || (handoff && rotation.main(source.base) !== mainId)) continue;
-      if (!guard(target) || !available() || !matches()) return stop();
+      if (!guard(target)) return stop();
+      if (!available()) continue;
+      if (!matches()) return stop();
       break;
     }
     const to: LimitWait = { ...row, selection, loginKey: target.loginKey, generation: target.generation,
@@ -369,7 +388,7 @@ export class LimitWaits {
     if (!this.valid(claimed) || !rotation.current(claimed) || !unchanged(target) || !unchanged(source)) return this.dispatchFailed(id);
     chain.rejected = undefined;
     if (!this.save(claimed)) return;
-    chain.destination = { slot: target, selection, sameEngine: !handoff && sameEngine };
+    chain.destination = { slot: target, selection, sameEngine: !handoff && sameEngine, available };
     this.reconcile();
     void this.dispatch(claimed);
   }
@@ -510,12 +529,13 @@ export class LimitWaits {
     if (!row || (expected && row !== expected) || row.state !== "dispatching" || this.faulted.has(id)) return false;
     if (this.valid(row) && sameModelSelection(row.selection, selection)) {
       if (this.sameLogin(row)) {
-        if (this.currentLogin(row)) return true;
         const chain = this.chains.get(id);
         const destination = chain?.destination;
         const rotation = this.deps.rotation;
-        if (rotation && chain && destination && !destination.started && !this.terminal(id) &&
-            rotation.main(destination.slot.base) !== destination.slot.id) {
+        const current = this.currentLogin(row);
+        if (current && (!destination || destination.started || destination.available())) return true;
+        if (rotation && chain && destination && !destination.started &&
+            (current || (!this.terminal(id) && rotation.main(destination.slot.base) !== destination.slot.id))) {
           this.turns.delete(row.threadId);
           this.scan(row, { sameEngine: destination.sameEngine }, chain);
           return false;
@@ -659,11 +679,12 @@ function complete(report?: RateLimitsReport) {
 }
 
 export function hasCapacity(result: Awaited<ReturnType<Deps["usage"]>>, model: string, now: number) {
-  const { report, error, stored } = result;
-  if (!report || error) return false;
+  const report = modelReport(result.report, model);
+  if (!report || result.error) return false;
   const observed = Date.parse(report.observedAt);
   if (!(observed >= now - 60 * MINUTE && observed <= now)) return false;
   const windows = report.windows.filter(w => applicable(w.id, model));
+  const stored = modelReport(result.stored, model);
   return complete(report)
     && windows.every(w => Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent < 100)
     && !(stored && Date.parse(stored.observedAt) >= observed && stored.windows.some(w => applicable(w.id, model) && w.usedPercent >= 100));

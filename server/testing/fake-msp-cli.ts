@@ -134,7 +134,7 @@ const recordConfig = (entry: unknown) => {
   }
 };
 
-const SESSION_ID = process.env.FAKE_MSP_SESSION_ID ?? "fake-msp-session";
+const SESSION_ID = process.env.FAKE_MSP_SESSION_ID ?? (process.env.FAKE_TEAM_HOME ? crypto.randomUUID() : "fake-msp-session");
 const READ_OUT = process.env.FAKE_MSP_READ_OUT;
 const sessionRoots = (): Record<string, string | null> => (READ_OUT && existsSync(`${READ_OUT}.roots.json`) ? JSON.parse(readFileSync(`${READ_OUT}.roots.json`, "utf8")) : {});
 const CONTRIBUTOR_BUILDS = ["muse-spark-1.3", "muse-spark-1.2"];
@@ -408,7 +408,7 @@ function handle(msg: any) {
           msg.params.sessionId !== SESSION_ID) ||
         (mode === "resume-encrypted-poisoned" &&
           typeof msg.params?.sessionId === "string" &&
-          readModels()[msg.params.sessionId] === "muse-spark-1.3-contributor");
+          readModels()[msg.params.sessionId] === "muse-ember-1.1");
       if (!poisonSpent && isPoisonedResume) {
         poisonSpent = true;
         const poisonMessage = mode === "resume-encrypted-poisoned" ? ENCRYPTED_POISON_MESSAGE : POISON_MESSAGE;

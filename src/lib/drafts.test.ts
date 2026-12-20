@@ -68,6 +68,18 @@ it("keeps a send waiting on the PC out of the failed rows, across their writes, 
   expect((await page()).unconfirmedSends()).toEqual([]);
 });
 
+it("restores inline paste marks across a failed send and reload, then clears them on send", async () => {
+  const before = await page();
+  const draft = sent(before, { after: false, pasted: [[1, 4]] });
+  expect(before.recoverFailedComposerSend(draft)).toBe("restored");
+  const after = await page();
+  const { pasteMarks } = await import("./composer-attachments");
+  expect(after.storedDraft(draft.draftId)).toBe("hello");
+  expect(pasteMarks(draft.draftId, "say hello")).toEqual([[5, 8]]);
+  after.setDraft(localStorage, draft.draftId, "");
+  expect(pasteMarks(draft.draftId, "hello")).toBeUndefined();
+});
+
 it("keeps a mid-text paste in place when Stop puts a send back ahead of the draft", async () => {
   const drafts = await page();
   const paste = { ...pasteAttachment("AAA"), at: 8 };

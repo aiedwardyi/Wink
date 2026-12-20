@@ -5,8 +5,11 @@ import { Readable } from "node:stream";
 import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { autoVerdict } from "./auto-approve.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
+import { deferred } from "./testing/fragile.ts";
+import { TurnRegistry } from "./turn-registry.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
 
@@ -68,6 +71,30 @@ describe("a group's roster while a member is answering", () => {
     expect(interruptTurn).not.toHaveBeenCalled();
   });
 
+  it("removes the answering bot from the roster saved now, so a bot another device just added stays", async () => {
+    expect((await patch({ memberIds: [kai.id, ray.id, zed.id] })).status).toBe(200);
+    expect((await patch({ removeMemberId: kai.id })).status).toBe(200);
+    expect(interruptTurn).toHaveBeenCalledWith(group.threadId);
+    expect(store.group(group.id)).toMatchObject({ memberIds: [ray.id, zed.id], busyBotId: null });
+  });
+
+  it("keeps a bot added while the departing bot's interrupt is pending", async () => {
+    const stopping = deferred<void>();
+    const stopped = deferred<void>();
+    interruptTurn.mockImplementation(() => {
+      stopping.resolve();
+      return stopped.promise;
+    });
+    const removal = patch({ removeMemberId: kai.id });
+    await Promise.race([stopping.promise, removal]);
+    expect(interruptTurn).toHaveBeenCalledWith(group.threadId);
+    const added = await patch({ memberIds: [kai.id, ray.id, zed.id] });
+    stopped.resolve();
+    expect(added.status).toBe(200);
+    expect((await removal).status).toBe(200);
+    expect(store.group(group.id)).toMatchObject({ memberIds: [ray.id, zed.id], busyBotId: null });
+  });
+
   it("stops the answering bot's reply, then removes it", async () => {
     const rosterAtStop: string[][] = [];
     interruptTurn.mockImplementation(async () => { rosterAtStop.push([...store.group(group.id)!.memberIds]); });
@@ -123,4 +150,26 @@ describe("a group's roster while a member is answering", () => {
     expect(recheck).toBeGreaterThan(body.lastIndexOf("await ", claim));
     expect(recheck).toBeLessThan(claim);
   });
+});
+
+it("passes attendance to a peer only from the exact live group reply", async () => {
+  const turnRegistry = new TurnRegistry();
+  const threadId = group.threadId;
+  turnRegistry.start("reply", { threadId, botId: kai.id, owner: "room", attended: true, depth: 0 }, "reply-slot");
+  const startTurn = vi.fn(async (_id: string, _text: string, options: { unattended: boolean }) => options);
+  const ask = load("askBotAndWait", {
+    store, startTurn, peerTurnSource: new Map(), peerReplies: { start: vi.fn() },
+    ownTurnReply: () => ({}), staleTurnEvent: vi.fn(), peerAttribution: vi.fn(),
+    waitForPeerReply: async ({ start }: { start: () => Promise<void> }) => { await start(); return { replied: true }; },
+    findDelegationReceipt: (turnId: string) => ({ source: { turnId } }),
+    isUnattended: load("isUnattended", { turnRegistry }),
+  });
+  for (const taskId of ["other", "reply"]) {
+    await ask(zed.id, "Check the desktop", 0, kai.id, { sender: kai, sourceThreadId: threadId, taskId, webhook: false });
+    const unattended = startTurn.mock.calls.at(-1)![2].unattended;
+    const verdict = autoVerdict({ autoApprove: true }, "mcp__computer__click", "Click", { scope: "local-computer", unattended });
+    expect({ unattended, ...verdict }).toMatchObject(taskId === "reply"
+      ? { unattended: false, source: "auto-mode", approve: "auto-approved mcp__computer__click" }
+      : { unattended: true, source: "away-desktop-deny", approve: null });
+  }
 });

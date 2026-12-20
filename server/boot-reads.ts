@@ -33,7 +33,7 @@ export interface BootRows {
   conflicts: Array<{ threadId: string; notices: string[] }>;
   asks: Array<{ threadId: string; id: string; at: number }>;
   peerCards: Array<{ threadId: string; id: string }>;
-  handed: Array<{ threadId: string; id: string }>;
+  handed: Array<{ threadId: string; id: string; turnId?: string }>;
   /** Each report thread's note rows newest first, as far as unlanded.ts reads them. */
   reports: Array<{ threadId: string; notes: Message[] }>;
   /** Chats with stored local pane notes never delivered, in bot order. */
@@ -96,7 +96,15 @@ export function findBootRows(input: BootReadInput): BootRows {
     // SAFETY: Both queries select the message table's typed thread id and id.
     const peerCards = db.prepare(`SELECT thread_id AS threadId, id FROM messages WHERE kind = 'options'
       AND json_extract(json, '$.card.requestId') IS NOT NULL AND json_extract(json, '$.card.tool') IN ('ask_bot', 'delegate_bot')`).all() as BootRows["peerCards"];
-    const handed = db.prepare("SELECT thread_id AS threadId, id FROM messages WHERE json_extract(json, '$.comm.read.state') = 'handed'").all() as BootRows["handed"];
+    // The handoff changes the row's content origin, which survives a later reparent by another PC.
+    const localHandoff = tables.has("sync_v2_frontier") && tables.has("sync_v2_identity") ? `AND NOT EXISTS (
+      SELECT 1 FROM sync_v2_frontier f WHERE f.thread = m.thread_id AND f.kind = 'row' AND f.row_id = m.id
+        AND json_extract(f.json, '$.value.comm.read.turnId') = json_extract(m.json, '$.comm.read.turnId')
+        AND json_extract(f.json, '$.origin') <> (SELECT device FROM sync_v2_identity WHERE id = 1)
+    )` : "";
+    const handed = db.prepare(`SELECT thread_id AS threadId, id, json_extract(json, '$.comm.read.turnId') AS turnId
+      FROM messages m WHERE json_extract(json, '$.comm.read.state') = 'handed' ${localHandoff}`).all()
+      .map(({ threadId, id, turnId }) => ({ threadId: String(threadId), id: String(id), ...(turnId != null && { turnId: String(turnId) }) }));
     const reports = input.reportThreads.map((threadId) => ({ threadId, notes: [...reportNotes(notesBackOn(db, threadId))] }));
 
     const wakeNoteStmt = db.prepare("SELECT id, json FROM messages WHERE thread_id = ? AND kind = 'note'");

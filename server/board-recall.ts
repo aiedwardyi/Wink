@@ -167,6 +167,7 @@ interface UnresolvedError {
 }
 
 export function createBoardRecall(deps: BoardRecallDeps) {
+  deps.board.prepareRecall();
   const now = deps.now ?? Date.now;
   const unresolvedTtlMs = deps.unresolvedTtlMs ?? UNRESOLVED_ERROR_TTL_MS;
   const key = (botId: string, threadId: string) => `${botId}\n${threadId}`;

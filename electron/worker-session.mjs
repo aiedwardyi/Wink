@@ -125,7 +125,7 @@ export function codexSessionArgs(dir, platform, permissions = true) {
 
 export function createWorkerSession(worker, pane, cwd, bridgeUrl) {
   const launch = worker?.session;
-  if (!launch || !["claude", "codex"].includes(launch.engine)) return null;
+  if (!launch || (!["claude", "codex", "grok"].includes(launch.engine) && !(launch.engine === "agy" && launch.movable && launch.template))) return null;
   if (launch.engine === "claude" && !worker.workerSettings && !claudeSettings(worker.args)) return null;
   const auth = randomBytes(24).toString("hex");
   const run = { pane, launchGeneration: launch.launchGeneration, engine: launch.engine, nativeId: launch.nativeId,
@@ -133,6 +133,7 @@ export function createWorkerSession(worker, pane, cwd, bridgeUrl) {
   if (launch.template) run.template = launch.template;
   for (const mark of ["recoveredFrom", "movable", "auto", "forkOf", "left", "source"]) if (launch[mark] !== undefined) run[mark] = launch[mark];
   if (worker.kind === "unrouted") run.unrouted = true;
+  if (launch.engine === "agy") return { auth: null, env: {}, run };
   return {
     auth,
     env: { ORBIT_SESSION_URL: bridgeUrl ? `${bridgeUrl}/v1/terminal/session` : "", ORBIT_SESSION_AUTH: auth, ORBIT_SESSION_GENERATION: launch.launchGeneration },

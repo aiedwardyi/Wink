@@ -148,12 +148,12 @@ const sends = [
 for (const send of sends) {
   it(`sends a ${send.name} message again once, with its sendId, when the page died before the PC answered`, async () => {
     const lost = await page(never);
-    await lost.act(async () => lost.store().dispatch({ ...send.action, onError: vi.fn() } as never));
+    await lost.act(async () => lost.store().dispatch({ ...send.action, keep: { ...send.action.keep, pasted: [[1, 4]] }, onError: vi.fn() } as never));
     expect(lost.posts).toHaveLength(1);
 
     const back = await page(receipt(send.threadId));
     await vi.waitFor(() => expect(back.posts).toHaveLength(1));
-    expect(back.posts[0]).toMatchObject({ path: send.path, body: { sendId: "s1", text: "hello", threadId: send.threadId } });
+    expect(back.posts[0]).toMatchObject({ path: send.path, body: { sendId: "s1", text: "hello", threadId: send.threadId, pasted: [[1, 4]] } });
     await vi.waitFor(() => expect(waiting()).toEqual([]));
 
     const later = await page(receipt(send.threadId));

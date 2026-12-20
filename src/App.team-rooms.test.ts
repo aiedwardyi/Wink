@@ -800,14 +800,14 @@ describe("Team rooms for the host", () => {
     expect($('aside [data-room-picture] img')).not.toBeNull();
   });
 
-  it("keeps the room picture, bell, side pane and notice after a bot joins", async () => {
+  it("keeps the room picture, side pane and notice after a bot joins", async () => {
     const original = line("original", { kind: "person", id: "p-mina", name: "Mina Park" }, "Standup at 10");
     const room = { ...teamRoom([], [original]), memberIds: ["nova"], picture: "P".repeat(24), notice: { entryId: "e-original", by: "host", at: 1, text: "Standup at 10" } };
     await boot({ groups: [room], route: (call) => call.method === "PATCH" ? reply({ group: room }) : undefined });
     await act(async () => store.dispatch!({ type: "select", id: "g1" }));
     const main = await found(() => $("main [data-room-notice]")?.closest("main"));
     expect(main.querySelector("[data-room-title] [data-room-picture] img")).not.toBeNull();
-    expect(button("Turn off alerts for this group")).toBeTruthy();
+    expect(button("Turn off alerts for this group")).toBeUndefined();
     expect(button("Side pane")).toBeTruthy();
     await act(async () => { main.querySelector("[data-mid=original] [data-orbit-message-content]")!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 100 })); });
     await click(button("Unpin notice"));
@@ -836,7 +836,7 @@ describe("Team rooms for the host", () => {
     expect(main.querySelector("[data-orbit-composer]")).not.toBeNull();
     expect(main.querySelector("[data-room-transcript]")).toBeNull();
     const labels = [...main.querySelectorAll("button")].map((each) => each.getAttribute("aria-label") ?? each.textContent);
-    expect(labels).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane", "Attach a file"]);
+    expect(labels).toEqual(["Design team, Open group details", "Side pane", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Find in conversation|approve|hold|level/i);
   });
 
@@ -1238,7 +1238,7 @@ describe("Team rooms for a teammate", () => {
     const main = $('[data-team-room="joined"]')!;
     expect(main.querySelector("[data-orbit-composer]")).not.toBeNull();
     const labels = [...main.querySelectorAll("button")].filter((each) => !each.closest("[data-mid]")).map((each) => each.getAttribute("aria-label") ?? each.textContent);
-    expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Turn off alerts for this group", "Side pane", "Attach a file"]);
+    expect(labels.filter((label) => !label?.startsWith("Preview attached image"))).toEqual(["Design team, Open group details", "Side pane", "Attach a file"]);
     expect(main.textContent).not.toMatch(/Nova|Settings|Manage members|Find in conversation|approve|model/i);
     const details = await openDetails();
     expect(details.textContent).not.toMatch(/Nova|Invite|New bot/);

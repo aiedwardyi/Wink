@@ -546,10 +546,11 @@ describe("cached room preview", () => {
     expect(requests.some((url) => url.includes("around=older-room-quote"))).toBe(true);
   });
 
-  it("keeps the room header available for paging and guards the bell and announcement", async () => {
+  it("keeps the room header available for paging and guards the side pane and announcement", async () => {
     await renderRoom(true);
     expect(swipeBlocked(host.querySelector("[data-room-title]"), 200)).toBe(false);
-    for (const selector of ["[data-room-bell]", '[title="Jump to the pinned message"]']) {
+    expect(host.querySelector("[data-room-bell]")).toBeNull();
+    for (const selector of ["[data-show-pane-button]", '[title="Jump to the pinned message"]']) {
       const control = host.querySelector(selector);
       expect(control, selector).not.toBeNull();
       expect(control?.closest("[data-no-swipe]"), selector).not.toBeNull();

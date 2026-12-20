@@ -2010,7 +2010,7 @@ describe("summary build wiring", () => {
 
   it("builds first in the main fold, settles before prepare, and disposes on shutdown", () => {
     expect(index).toMatch(/summaryBuild\.onSettled\(bot\.id, event\.threadId\);\s*summaryRepair\.onSettled\(bot\.id, event\.threadId\);/);
-    expect(index).toContain("const sessionResumes = planSummaryGrace(graceInputs).safe;");
+    expect(index).toContain("const sessionResumes = !webhook && planSummaryGrace(graceInputs).safe;");
     expect(index).toContain("plan: grace ? planBeforeSummary : undefined,");
     expect(index).toContain("const summarySkipped = !codexHistory && sessionResumes && (summaryBuild.inflight(threadId) || fitsOnNativePrompt(planBeforeSummary));");
     expect(index).toContain("grace: graceInputs, onWait: onSummaryWait");

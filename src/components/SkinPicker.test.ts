@@ -44,8 +44,8 @@ let root: Root;
 const featured = ["Glass Waves", "Samurai Ink", "Warp", "Snow Night", "Astra Dark", "Astra", "Precision Arcade", "GitHub Dimmed", "Terminal", "Precision Arcade Light", "Atelier", "Ledger"];
 const lightStart = featured.indexOf("Precision Arcade Light");
 const koName: Record<string, string> = { "Glass Waves": "글라스 웨이브", "Lagoon Night": "라군 나이트", "Snow Night": "스노우 나이트", "Neon Grid": "네온 그리드", "Samurai Ink": "사무라이 잉크", "Night Rain": "나이트 레인", Warp: "워프", Circuit: "서킷", Lagoon: "라군", Snow: "스노우", "Precision Arcade": "프리시전 아케이드", "Precision Arcade Light": "프리시전 아케이드 라이트" };
-const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Glass Waves", "Lagoon", "Snow"];
-const allAnimated = ["astra", "astra-dark", "circuit", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "snow", "snow-night", "warp"];
+const scene = ["Lagoon Night", "Snow Night", "Neon Grid", "Samurai Ink", "Night Rain", "Warp", "Circuit", "Glass Waves", "Event Horizon", "Lagoon", "Snow"];
+const allAnimated = ["astra", "astra-dark", "circuit", "event-horizon", "glass-waves", "lagoon", "lagoon-night", "neon-grid", "night-rain", "samurai-ink", "snow", "snow-night", "warp"];
 const movingOrder = ["glass-waves", "samurai-ink", "warp", "snow-night", "astra-dark", "astra"];
 const animated = [...movingOrder].sort();
 const taggedOld = () => tagged().filter((name) => !scene.includes(name!));
@@ -90,7 +90,7 @@ afterEach(async () => {
 });
 
 describe("featured themes", () => {
-  it.each(["dim-sand", "wink-violet"] as const)("keeps a saved %s without offering it again", async (id) => {
+  it.each(["dim-sand", "wink-violet", "wink", "wink-cyber"] as const)("keeps a saved %s without offering it again", async (id) => {
     await mount(id);
     await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
     expect(readSkin()).toBe(id);
@@ -111,12 +111,13 @@ describe("featured themes", () => {
     expect(tile.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it.each([["tokyo-night", 8], ["snow", 5]] as const)("keeps %s under More and pins it when saved", async (skin, slot) => {
+  it.each([["tokyo-night", 8], ["terminal-dracula", 8], ["terminal-ice", 8], ["terminal-gray", 8], ["snow", 5]] as const)("keeps %s under More and pins it when saved", async (skin, slot) => {
     await mount("precision-arcade");
     expect(tiles().some((tile) => tile.dataset.skinTile === skin)).toBe(false);
     const more = document.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
     await act(async () => more.click());
     const tile = tiles().find((button) => button.dataset.skinTile === skin)!;
+    expect(tile).toBeDefined();
     await act(async () => tile.click());
     expect(readSkin()).toBe(skin);
     await act(async () => root.unmount());
@@ -233,7 +234,7 @@ describe("featured themes", () => {
     expect(names()).not.toContain("Wink");
   });
 
-  it.each(["wink-cyber", "wink-black", "pewter"] as const)("applies %s and shows it up front while on", async (id) => {
+  it.each(["wink-black", "pewter"] as const)("applies %s and shows it up front while on", async (id) => {
     await mount(id);
     expect(document.documentElement.dataset.skin).toBe(id);
     const name = SKINS.find((skin) => skin.id === id)!.name;
@@ -332,8 +333,9 @@ describe("New tag", () => {
     await mount("precision-arcade", locale);
     expect(document.querySelector("[data-skin-new]")?.textContent).toBe(locale === "en" ? "New" : "신규");
     await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());
-    expect(tagged()).toHaveLength(12);
-    expect(tagged()).toContain("Precision Dimmed");
+    const still = ["Precision Dimmed", "Bronze", "Terminal Gray"];
+    expect(tagged()).toHaveLength(scene.length + still.length);
+    for (const name of still) expect(tagged()).toContain(name);
   });
 
   it("drops the tag for good after a picker click", async () => {
@@ -622,6 +624,7 @@ describe("Scene themes", () => {
     ["en", "warp", "Warp"], ["ko", "warp", "워프"],
     ["en", "circuit", "Circuit"], ["ko", "circuit", "서킷"],
     ["en", "glass-waves", "Glass Waves"], ["ko", "glass-waves", "글라스 웨이브"],
+    ["en", "event-horizon", "Event Horizon"], ["ko", "event-horizon", "사건의 지평선"],
   ] as const)("keeps all the animated scenes selectable with the New tag in %s (%s)", async (locale, id, name) => {
     await mount("precision-arcade", locale);
     if (!movingOrder.includes(id)) await act(async () => document.querySelector<HTMLButtonElement>("button[aria-expanded]")!.click());

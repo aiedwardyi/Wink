@@ -67,7 +67,7 @@ function rig(target: "bot" | "group") {
     && node.expression.getText(parsed) === "!member && store.group(group.id)?.busyBotId === bot.id")!;
   const memoryPass = { onTurn: vi.fn() };
   const deps: Record<string, unknown> = {
-    runtimeErrorTool, accounts: new Map(), refreshCodexPromo: () => {}, usageBoard: { touch() {} },
+    runtimeErrorTool, accounts: new Map(), refreshCodexPromo: () => {}, usageBoard: { touch() {} }, profileSyncSettings: { deviceId: "pc-a" },
     reportServerFailure: () => {}, terminalBridgeAccess: null, INCOMPLETE_LOG_MESSAGE: "internal log failure",
     ...turnReply, store, bot: { id: "bot-1" }, group: { id: "group-1" },
     askTexts: { started() {}, text() {} },
@@ -270,6 +270,28 @@ it.each([false, true])("checks interruption before marking a final screen unread
 });
 
 describe("group unread fallbacks", () => {
+  it.each(["settle", "interrupt", "fallback"] as const)("only a completed reply alongside a wake marks the room unread on %s", (finish) => {
+    for (const reply of [false, true]) {
+      const r = rig("group");
+      r.start();
+      r.append({ role: "bot", kind: "routine.run", text: "Routine completed.", routineRun: {
+        runId: "run", routineId: "routine", routineName: "Check in", status: "completed", wake: true,
+      } });
+      r.append({ role: "bot", kind: "activity", tool: { name: "Read", ok: true } });
+      if (reply) r.append({ role: "bot", kind: "text", text: "Launch confirmed." });
+      r[finish]();
+      expect(r.state.unread).toBe(reply && finish !== "interrupt");
+      if (finish === "interrupt") {
+        r.start();
+        r.append({ role: "bot", kind: "routine.run", text: "Routine completed.", routineRun: {
+          runId: "next", routineId: "routine", routineName: "Check in", status: "completed", wake: true,
+        } });
+        r.settle();
+        expect(r.state.unread).toBe(false);
+      }
+    }
+  });
+
   it.each(["interrupt", "fallback"] as const)("marks only a completed reply unread during %s", (finish) => {
     const r = rig("group");
     r.start(finish === "interrupt");

@@ -19,7 +19,7 @@ const MODELS = new Map<string, string[]>(Object.entries({
   claudeAgent: ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
   codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
   grokAgent: ["grok-4.7"],
-  museAgent: ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-ember-1.1"],
+  museAgent: ["muse-ember-1.1"],
 }));
 const GEMINI_4 = [["gemini-4-carbon", "Gemini 4 Carbon"], ["gemini-4-neon", "Gemini 4 Neon"], ["gemini-helium", "Gemini Helium"], ["gemini-4-hydrogen", "Gemini 4 Hydrogen"]] as const;
 
@@ -89,6 +89,7 @@ export function pickerRows(instances: InstanceInfo[], current: ModelSelection, p
     }
     for (const selection of [current, preview]) {
       if (instance.instanceId !== selection.instanceId || !selection.model || cells.some((cell) => cell.options.some((option) => option.id === selection.model))) continue;
+      if (instance.driverKind === "museAgent" && currentModel(instance.driverKind, selection.model) !== selection.model) continue;
       const option = instance.models.options.find((option) => option.id === selection.model) ?? { id: selection.model, label: selection.model };
       const family = instance.driverKind === "antigravityAgent" ? option.id.match(/^(gemini-.+)-(xhigh|high|medium|low)$/)?.[1] : undefined;
       const variants = family ? catalog.filter((model) => model.id.replace(/-(xhigh|high|medium|low)$/, "") === family) : [];
@@ -125,9 +126,10 @@ export function pickerEfforts(row: PickerRow, cell: PickerCell): PickerEffort[] 
 
 export function withPickerEffort(instance: InstanceInfo | undefined, selection: ModelSelection): ModelSelection {
   if (!instance) return selection;
+  const model = instance.driverKind === "museAgent" ? currentModel(instance.driverKind, selection.model) : selection.model;
   const effort = currentModelEffort(instance.driverKind, selection.effort)
-    ?? defaultModelEffort(instance.driverKind, selection.model, instance.capabilities?.effortLevels);
-  return effort === selection.effort ? selection : { ...selection, effort };
+    ?? defaultModelEffort(instance.driverKind, model, instance.capabilities?.effortLevels);
+  return model === selection.model && effort === selection.effort ? selection : { ...selection, model, effort };
 }
 
 export function selectPickerEffort(current: ModelSelection, option: PickerEffort): ModelSelection {

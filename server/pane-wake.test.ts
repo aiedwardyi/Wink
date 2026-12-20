@@ -3,6 +3,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { holdOtherNotes, webhookWake, webhookWork } from "./webhook-work.ts";
+import { planPaneDelivery } from "./pane-delivery.ts";
+import * as paneWakes from "./pane-wake.ts";
 import { paneNotesForTurn, paneNotesSinceLastUserTurn } from "./context-compaction.ts";
 import { endsNoteWindow, hasLocalUndeliveredPaneNote, PANE_WAKE_DEBOUNCE_MS, paneNoteWaiting, paneWakeChats, PaneWakeScheduler, paneWakeEnabled, type WakeAdmission } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
@@ -42,7 +45,7 @@ describe("PaneWakeScheduler", () => {
     const startTurn = vi.fn().mockResolvedValue({});
     if (failure === "rejected start") startTurn.mockRejectedValueOnce(new Error("offline"));
     const { scheduler, wake } = harness();
-    const scope = { startTurn, paneWake: scheduler, store: { groupByThread: () => null, activePath: () => [] },
+    const scope = { startTurn, webhookWake, paneWake: scheduler, store: { groupByThread: () => null, activePath: () => [], taskByThread: () => undefined },
       joinedRoomThreads: new Set(), paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false,
       console: { warn: vi.fn() }, teamSnags: undefined };
     wake.mockImplementation(new Function("scope", `with (scope) { return ({ ${handler} }).wake; }`)(scope));
@@ -182,8 +185,8 @@ describe("PaneWakeScheduler", () => {
     const handler = source.slice(first, source.indexOf("  readOnlyTurns:", first));
     const { scheduler, wake } = harness();
     const startTurn = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue({});
-    const scope = { startTurn, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
-      store: { activePath: () => [] }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
+    const scope = { startTurn, webhookWake, paneWake: scheduler, joinedRoomThreads: new Set(), joinedGuestThreads: new Set(),
+      store: { activePath: () => [], taskByThread: () => undefined }, paneWakeStart: () => ({}), PANE_WAKE_PROMPT: "wake", isBusyRejection: () => false };
     const joined = new Function("scope", `with (scope) { return ({ ${handler} }).startTurn; }`)(scope);
     // The joined room catches rejected starts itself and the scheduler only sees the enqueue.
     wake.mockImplementation((bot, thread) => {
@@ -235,6 +238,44 @@ describe("PaneWakeScheduler", () => {
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(wake).toHaveBeenCalledOnce();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([true, false])("wakes once per report in a mixed burst (webhook first: %s)", async webhookFirst => {
+    const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+    const line = source.match(/if \(paneNoteTurnThreads\.has\(event\.threadId\)\) paneWake\.completed\(.*\);/)![0];
+    const complete = new Function("scope", `with (scope) { ${line} }`);
+    const store = new Store(() => ({ instanceId: "fixture", model: "m" }));
+    const bot = store.createBot();
+    const { id, threadId } = bot;
+    const task = store.taskByThread(id, threadId)!;
+    const { scheduler, wake } = harness();
+    const turns: string[][] = [];
+    wake.mockImplementation(() => {
+      const rows = store.activePath(threadId);
+      const webhook = webhookWake(rows, task);
+      const skip = new Set<string>();
+      store.holdPaneNotes(id, threadId, holdOtherNotes(rows, task, skip, webhook));
+      const plan = planPaneDelivery(rows, skip, task, 8192);
+      store.holdPaneNotes(id, threadId, plan.pendingIds);
+      turns.push(plan.ids);
+      store.markPaneNotesDelivered(id, threadId, plan.ids.at(-1), plan.ids);
+      complete({ ...paneWakes, store, bot, paneWake: scheduler, paneNoteTurnThreads: new Set([threadId]),
+        event: { threadId, ok: true }, stopped: false, origin: webhook ? {} : undefined, webhookWork });
+      scheduler.settled();
+    });
+    const reports = [webhookFirst, !webhookFirst].map(webhook => {
+      const text = webhook ? "Webhook done" : "Owner done";
+      const row = store.appendMessage(threadId, { role: "bot", kind: "note", text, reportIds: [text], ...(webhook && { webhook: true }) });
+      scheduler.noteArrived(id, threadId);
+      return row.id;
+    });
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(turns).toEqual([[reports[1]]]);
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(turns).toEqual([[reports[1]], [reports[0]]]);
+    expect(task.paneNotesPendingIds).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(PANE_WAKE_DEBOUNCE_MS);
+    expect(wake).toHaveBeenCalledTimes(2);
   });
 
   it("keeps a group report unread until the prompt lands", async () => {

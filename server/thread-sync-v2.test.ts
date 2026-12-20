@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -227,6 +227,92 @@ describe("thread sync v2", () => {
     await a.flush(onlyDuplicate);
     renameSync(join(folder, "threads-v2", "bot", "duplicate"), join(folder, "threads-v2 (1)", "bot", "duplicate"));
     expect(await b.threads("bot")).toContain("duplicate");
+  });
+
+  it.each(["folder", "file"])("applies the highest-generation head first when a %s was copied", async (copy) => {
+    const folder = temp();
+    const author = pc(folder, "a").client;
+    const reader = pc(folder, "b").client;
+    await put(author, "m", "older");
+    await author.flush(scope);
+    const canonical = join(await writerDir(author, folder), "head.json");
+    const older = readFileSync(canonical, "utf8");
+    const newer: SyncHead = JSON.parse(older);
+    const packet = newer.versions[0];
+    if (packet.kind !== "row") throw new Error("Expected a row packet");
+    newer.generation++;
+    newer.versions = [{ ...packet, value: msg("m", "newer") }];
+    const duplicate = copy === "folder"
+      ? canonical.replace(join(folder, "threads-v2"), join(folder, "threads-v2 (1)"))
+      : join(await writerDir(author, folder), "head (1).json");
+    mkdirSync(dirname(duplicate), { recursive: true });
+    writeFileSync(duplicate, JSON.stringify(newer));
+    expect((await reader.pull(scope)).heads?.[0].hash).toBeDefined();
+    expect(await rows(reader)).toEqual([msg("m", "newer")]);
+    expect(readFileSync(canonical, "utf8")).toBe(older);
+  });
+
+  it("recovers a missing sealed packet from an older head", async () => {
+    const folder = temp();
+    const author = pc(folder, "a").client;
+    const reader = pc(folder, "b").client;
+    await put(author, "first", "from the older head");
+    await author.flush(scope);
+    const path = join(await writerDir(author, folder), "head.json");
+    const older = readFileSync(path);
+    await put(author, "second", "from the newer head");
+    await author.flush(scope);
+    const newer: SyncHead = JSON.parse(readFileSync(path, "utf8"));
+    const copy = path.replace(join(folder, "threads-v2"), join(folder, "threads-v2 (1)"));
+    mkdirSync(dirname(copy), { recursive: true });
+    writeFileSync(copy, JSON.stringify({ ...newer, sealedThrough: 1, firstSeq: 2, versions: newer.versions.slice(1) }));
+    writeFileSync(path, older);
+    const result = await reader.pull(scope);
+    expect(await rows(reader)).toEqual([msg("first", "from the older head"), msg("second", "from the newer head")]);
+    expect(result.heads).toEqual([expect.objectContaining({ lastSeq: 2 }), expect.objectContaining({ lastSeq: 1, older: true })]);
+
+    expect((await reader.pull(scope)).rowsTouched).toBe(0);
+    expect(await rows(reader)).toHaveLength(2);
+
+    const fresh = pc(folder, "c").client;
+    const overlap = { ...newer.versions[1], value: msg("second", "conflicting older bytes") };
+    writeFileSync(path, JSON.stringify({ ...newer, generation: newer.generation - 1, versions: [newer.versions[0], overlap] }));
+    expect(await fresh.pull(scope)).toMatchObject({ quarantined: 1, rowsTouched: 2 });
+    expect(await rows(fresh)).toEqual(await rows(reader));
+  });
+
+  it("quarantines a conflicting segment from a duplicate root and applies the head", async () => {
+    const folder = temp();
+    const author = pc(folder, "a").client;
+    const reader = pc(folder, "b").client;
+    await put(author, "first", "original");
+    await put(author, "second", "new message");
+    await author.flush(scope);
+    const dir = await writerDir(author, folder);
+    const head: SyncHead = JSON.parse(readFileSync(join(dir, "head.json"), "utf8"));
+    const packet = { ...head.versions[0], value: msg("first", "conflicting segment") };
+    const copy = dir.replace(join(folder, "threads-v2"), join(folder, "threads-v2 (1)"));
+    mkdirSync(copy, { recursive: true });
+    renameSync(join(dir, "head.json"), join(copy, "head.json"));
+    writeFileSync(join(dir, "seg-1-1.json.gz"), gzipSync(JSON.stringify({ ...head, lastSeq: 1, versions: [packet] })));
+    const result = await reader.pull(scope);
+    expect(await rows(reader)).toEqual([msg("first", "original"), msg("second", "new message")]);
+    expect(result).toMatchObject({ quarantined: 1, rejected: 1 });
+    expect(result.heads?.[0].refused).toBeUndefined();
+  });
+
+  it("skips a numbered head with malformed recorded details and applies the canonical head", async () => {
+    const folder = temp();
+    const author = pc(folder, "a").client;
+    const reader = pc(folder, "b").client;
+    await put(author, "first", "healthy");
+    await author.flush(scope);
+    const dir = await writerDir(author, folder);
+    const head: SyncHead = JSON.parse(readFileSync(join(dir, "head.json"), "utf8"));
+    const packet = { ...head.versions[0], value: { ...msg("first", "malformed"), recorded: {} } };
+    writeFileSync(join(dir, "head (1).json"), JSON.stringify({ ...head, generation: head.generation + 1, versions: [packet] }));
+    expect(await reader.pull(scope)).toMatchObject({ rejected: 1, rowsTouched: 1 });
+    expect(await rows(reader)).toEqual([msg("first", "healthy")]);
   });
 
   it("selects the descendant legacy head after its rows arrive without reporting an edit conflict", async () => {
@@ -717,6 +803,26 @@ describe("thread sync v2", () => {
     await put(a, "z1", "z1", { parentId: "z2" });
     await converge(a, d);
     expect(await topHead(d)).toBe("k3");
+  });
+
+  it("keeps the original answer when the shared parents form a cycle", async () => {
+    const folder = temp();
+    const a = pc(folder, "a").client;
+    const b = pc(folder, "b").client;
+    const question = (subtitle: string): Partial<Message> => ({
+      role: "bot", kind: "options", card: { title: "Pick", subtitle, options: ["Yes", "No"], askUser: true },
+    });
+    await put(a, "first", "First?", { ...question("First?"), parentId: "fork" });
+    await put(a, "fork", "Shared", { role: "bot", parentId: "first" });
+    await a.commit(scope, [{ kind: "head", value: "fork" }]);
+    await converge(a, b);
+    await put(a, "next", "Next?", { ...question("Next?"), parentId: "fork", at: 2 });
+    await a.commit(scope, [{ kind: "head", value: "next" }]);
+    await put(b, "reply", "Yes", { parentId: "fork", at: 3 });
+    await b.commit(scope, [{ kind: "head", value: "reply" }]);
+    await converge(a, b);
+    const merge = await a.merge(scope, "next", ["reply"], "next");
+    expect(merge?.rows.map((row) => row.message)).toMatchObject([{ id: "reply", parentId: "next", answersCard: "first" }]);
   });
 
   it("ranks a missing leaf above a null head", async () => {

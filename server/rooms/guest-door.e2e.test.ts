@@ -455,6 +455,24 @@ describe("teammate and the real door", () => {
     expect(invites.shortCodeTarget(short)).toBeFalsy();
   });
 
+  it("keeps the guest helper's name through start and exit on a host that accepts names", async () => {
+    const { c, roomId } = await joinedTeam();
+    const added = await c.addBot(roomId, "desk", "Helper", "teal");
+    if (!added.ok) throw new Error(added.error);
+    const { id } = added.value;
+    setMyRoomBotTurn(roomId, id, "guest-thread", 0);
+    await until(() => c.room(roomId)?.state?.teamBots?.some(bot => bot.id === id) === true);
+    const post = (update: object) => c.helperPost("desk", "guest-thread", update);
+    const claim = await post({ jobId: "one", pc: "Laptop", nick: "BUILD" });
+    if (!claim || !("run" in claim)) throw new Error("Missing reservation");
+    const receipt = { run: claim.run, pane: "a".repeat(64) };
+    for (const [event, state] of [["start", "working"], ["exit", "done"]]) {
+      expect(await post({ ...receipt, event, code: 0 })).toEqual({ ok: true });
+      await until(() => c.room(roomId)?.helpers?.[0]?.state === state);
+      expect(c.room(roomId)?.helpers).toMatchObject([{ id: "one", botId: id, nick: "BUILD", state }]);
+    }
+  });
+
   it("shows a teammate's bot with its own picture and updates it in place", async () => {
     const { c, roomId } = await joinedTeam();
     const added = await c.addBot(roomId, "desk", "Helper", "white", "icon-31");

@@ -67,6 +67,7 @@ function fixture(kind: "claudeAgent" | "codex") {
   const allowed: string[] = [];
   const catalogs: any[] = [];
   let helper = false;
+  let usage = false;
   let authenticated = true;
   let method = kind === "codex" ? "chatgpt" : "claude.ai";
   let directory = home;
@@ -74,20 +75,21 @@ function fixture(kind: "claudeAgent" | "codex") {
   let loginChild: ReturnType<typeof child> | undefined;
   let keepSignedIn = false;
 
-  function check(path: unknown) {
+  function check(path: unknown, operation: string) {
     if (typeof path !== "string" && !(path instanceof URL) && !Buffer.isBuffer(path)) return;
     const value = resolve(String(path)).toLowerCase();
     const prefix = resolve(home).toLowerCase();
     if (value !== prefix && !value.startsWith(`${prefix}\\`) && !value.startsWith(`${prefix}/`)) return;
-    if (value.endsWith(".wink-codex-promo.json")) return;
-    if (helper && value === resolve(join(home, "models_cache.json")).toLowerCase()) allowed.push(value);
+    if (kind === "codex" && value.endsWith(".wink-codex-promo.json")) return;
+    if (kind === "codex" && helper && value === resolve(join(home, "models_cache.json")).toLowerCase()) allowed.push(value);
+    else if (usage && kind === "claudeAgent" && operation === "readFileSync" && value === resolve(home, ".claude.json").toLowerCase()) allowed.push(value);
     else { forbidden.push(value); throw new Error("Forbidden account-home read/open"); }
   }
   for (const target of [fs, fs.promises, promises]) {
     for (const key of target === fs ? ["readFileSync", "openSync", "readFile", "open"] as const : ["readFile", "open"] as const) {
       const object = target as any;
       const original = object[key];
-      vi.spyOn(object, key).mockImplementation((...args: any[]) => { check(args[0]); return Reflect.apply(original, object, args); });
+      vi.spyOn(object, key).mockImplementation((...args: any[]) => { check(args[0], key); return Reflect.apply(original, object, args); });
     }
   }
 
@@ -156,6 +158,15 @@ function fixture(kind: "claudeAgent" | "codex") {
   const environment = { openai_api_key: "fake-key", Anthropic_Api_Key: "fake-key", META_API_KEY: "fake-key", XAI_API_KEY: "fake-key", ANTHROPIC_PROFILE: "console", CLAUDE_CODE_USE_BEDROCK: "1", CLAUDE_CONFIG_DIR: base, CODEX_HOME: base, CODEX_SQLITE_HOME: "wrong-state" };
   const driver = kind === "codex" ? CodexDriver : ClaudeDriver;
   return { account, root, base, readSetup, launches, forbidden, allowed, catalogs, environment, driver,
+    refreshUsage: async (claude?: typeof readClaudeUsage) => {
+      const refresh = createUsageRefresh({ claude });
+      usage = kind === "claudeAgent";
+      try {
+        return await refresh(kind, { instanceId: account.id, account, cli: "fixture-cli", environment });
+      } finally {
+        usage = false;
+      }
+    },
     helper: (value: boolean) => { helper = value; }, signedIn: (value: boolean) => { authenticated = value; },
     auth: (value: string) => { method = value; }, directory: (value: string) => { directory = value; },
     login: (value: typeof login) => { login = value; }, loginChild: () => loginChild,
@@ -257,11 +268,12 @@ describe.each(["claudeAgent", "codex"] as const)("%s account boundaries", (kind)
     checkLaunches(f, kind);
   });
 
-  it("keeps usage, sync, diagnostics and error reporting outside account homes", async () => {
+  it("keeps usage, sync, diagnostics and error reporting outside account homes except for the Claude usage save", async () => {
     const f = fixture(kind);
     await f.create();
-    const refresh = createUsageRefresh();
-    const result = await refresh(kind, { instanceId: f.account.id, account: f.account, cli: "fixture-cli", environment: f.environment });
+    const save = resolve(f.account.home, ".claude.json");
+    if (kind === "claudeAgent") fs.writeFileSync(save, "{}");
+    const result = await f.refreshUsage();
     if (kind === "codex") expect(result.report?.windows[0].usedPercent).toBe(42);
     else expect(result.status).toBe("no_observation");
     const settings = loadProfileSyncSettings(f.root);
@@ -294,7 +306,7 @@ describe.each(["claudeAgent", "codex"] as const)("%s account boundaries", (kind)
     await reportServerFailure({ url: "http://127.0.0.1:1", token: "fixture-token" });
     expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({ code: "SERVER_RUNTIME_FAILURE", site: ERROR_SITES.serverRuntime });
     expect(f.forbidden).toEqual([]);
-    expect(f.allowed).toEqual([]);
+    expect(f.allowed).toEqual(kind === "claudeAgent" ? [save.toLowerCase()] : []);
     checkLaunches(f, kind);
   });
 
@@ -424,6 +436,65 @@ it("Codex admits only engine-reported ChatGPT accounts", async () => {
   await expect(instance.adapter.sendTurn({ threadId: "denied", text: "fixture" })).rejects.toThrow("Sign in");
   await expect(readUsageRpc("fixture-cli", {}, f.account)).rejects.toThrow("signin");
   expect(f.forbidden).toEqual([]);
+});
+
+const usageWindows = [{ id: "five_hour", usedPercent: 42, resetsAt: null, windowMinutes: 300 }];
+
+it("reads only the Claude usage save before and after a successful refresh", async () => {
+  const f = fixture("claudeAgent");
+  const save = resolve(f.account.home, ".claude.json");
+  const fetchedAtMs = Date.now() - 60_000;
+  fs.writeFileSync(save, JSON.stringify({
+    oauthAccount: { accountUuid: "fixture" }, unrelated: "never copy",
+    cachedUsageUtilization: { accountUuid: "fixture", fetchedAtMs, utilization: { five_hour: { utilization: 42, resets_at: null }, seven_day: null } },
+  }));
+  let before: string[] = [];
+  const result = await f.refreshUsage(async () => {
+    before = [...f.allowed];
+    return usageWindows;
+  });
+  expect(before).toEqual([save.toLowerCase()]);
+  expect(result.report).toEqual({ windows: usageWindows, singleWindow: true, observedAt: new Date(fetchedAtMs).toISOString() });
+  expect(f.allowed).toEqual([save.toLowerCase(), save.toLowerCase()]);
+  expect(f.forbidden).toEqual([]);
+});
+
+it.each(["hard link", "junction", "directory", "linked home"])("refuses a %s at the Claude usage save path", async (kind) => {
+  const f = fixture("claudeAgent");
+  const save = join(f.account.home, ".claude.json");
+  if (kind === "hard link") {
+    const source = join(f.root, "fixture-auth.json");
+    fs.writeFileSync(source, '{"tokens":"fixture-only"}');
+    fs.linkSync(source, save);
+  } else if (kind === "linked home") {
+    const target = join(f.root, "target");
+    fs.renameSync(f.account.home, target);
+    fs.symlinkSync(target, f.account.home, "junction");
+    fs.writeFileSync(join(target, ".claude.json"), "{}");
+  } else if (kind === "junction") fs.symlinkSync(f.base, save, "junction");
+  else fs.mkdirSync(save);
+  const result = await f.refreshUsage(async () => usageWindows);
+  expect(f.allowed).toEqual([]);
+  expect(f.forbidden).toEqual([]);
+  expect(result.status).toBe("no_observation");
+  expect(result.report).toBeUndefined();
+});
+
+it("rejects a Claude save replaced by a hard link during refresh", async () => {
+  const f = fixture("claudeAgent");
+  const save = resolve(f.account.home, ".claude.json");
+  fs.writeFileSync(save, "{}");
+  const source = join(f.root, "fixture-auth.json");
+  fs.writeFileSync(source, '{"tokens":"fixture-only"}');
+  const result = await f.refreshUsage(async () => {
+    fs.unlinkSync(save);
+    fs.linkSync(source, save);
+    return usageWindows;
+  });
+  expect(f.allowed).toEqual([save.toLowerCase()]);
+  expect(f.forbidden).toEqual([]);
+  expect(result.status).toBe("no_observation");
+  expect(result.report).toBeUndefined();
 });
 
 it("refuses a credential-file alias at the permitted model-cache path", async () => {

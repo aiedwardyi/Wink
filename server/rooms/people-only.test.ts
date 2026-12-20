@@ -15,7 +15,9 @@ import { hostedRoomView } from "./guards.ts";
 import { closeInvitesDb } from "./invites.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { hostedSend, hostSend } from "./send.ts";
-import { saveRoomFile } from "./files.ts";
+import { roomFile, saveRoomFile, sweepRoomFiles } from "./files.ts";
+import { hostFileRoute } from "./file-routes.ts";
+import { shareGroup } from "./share.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
 const index = ts.createSourceFile("index.ts", readFileSync(join(import.meta.dirname, "..", "index.ts"), "utf8").replace(/\r\n/g, "\n"), ts.ScriptTarget.Latest, true);
@@ -174,6 +176,35 @@ describe("people-only room create", () => {
 });
 
 describe("a host's room picture", () => {
+  it("keeps the local photo through cleanup and shares only the selected image on invite", async () => {
+    const group = store.createGroup("Studio", [wink]);
+    const other = store.createGroup("Other", [wink]);
+    const upload = async (id: string) => {
+      const req = Readable.from([Buffer.from("89504e470d0a1a0a0000000000000000", "hex")]) as IncomingMessage;
+      req.headers = {};
+      const res = { writeHead: vi.fn(), end: vi.fn() };
+      const url = new URL(`http://localhost/api/rooms/local-${group.id}/files?name=studio.png&uploadId=${id}`);
+      await hostFileRoute(req, res as unknown as ServerResponse, "POST", url, { store, botCaller: false });
+      expect(res.writeHead.mock.calls[0][0]).toBe(200);
+      return JSON.parse(res.end.mock.calls[0][0]).file.id as string;
+    };
+    const old = await upload("local-picture-01");
+    const picture = await upload("local-picture-02");
+    expect((await call(routes().patch, { picture }, [other.id])).status).toBe(400);
+    expect((await call(routes().patch, { picture }, [group.id])).body.group.picture).toBe(picture);
+    expect(store.group(group.id)?.hosted).toBeUndefined();
+    const db = new DatabaseSync(join(DATA_DIR, "rooms.db"));
+    db.exec("UPDATE room_files SET at = 0");
+    db.close();
+    sweepRoomFiles(store.groups);
+    expect(roomFile("local-" + group.id, picture)?.id).toBe(picture);
+    expect(roomFile("local-" + group.id, old)).toBeNull();
+    const { roomId } = shareGroup({ store, hostName: () => "Host", relayHost: () => "example.test", groupIsWorking: () => false }, group.id);
+    expect(roomFile(roomId, picture)?.type).toBe("image/png");
+    expect(roomFile(roomId, old)).toBeNull();
+    expect((await call(routes().patch, { picture: null }, [group.id])).body.group.picture).toBeUndefined();
+  });
+
   it("persists a room image id and clears it without changing the file", async () => {
     const group = await peopleRoom();
     const req = Readable.from([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0])]) as IncomingMessage;

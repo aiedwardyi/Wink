@@ -1,4 +1,4 @@
-import { RETIRED_GEMINI_FLASH_IDS } from "./model-selection.ts";
+import { RETIRED_GEMINI_FLASH_IDS, RETIRED_MUSE_MODELS } from "./model-selection.ts";
 
 export interface ReplacedModel {
   engine: "claudeAgent" | "codex" | "antigravityAgent" | "grokAgent" | "museAgent" | "boxAgent";
@@ -44,6 +44,10 @@ export const REPLACED_MODELS: readonly ReplacedModel[] = [
   { engine: "boxAgent", from: "gpt-5.4", to: "gpt-6.2-sol", fromLabel: "GPT-5.4 (Codex)", toLabel: "GPT-6.2 Sol (Codex)" },
   { engine: "grokAgent", from: "grok-4.6", to: "grok-4.7", fromLabel: "Grok 4.6", toLabel: "Grok 4.7" },
   { engine: "museAgent", from: "muse-ember-1.0", to: "muse-ember-1.1", fromLabel: "Meta Muse Ember", toLabel: "Meta Muse Ember 1.1" },
+  ...RETIRED_MUSE_MODELS.map((from) => ({
+    engine: "museAgent" as const, from, to: "muse-ember-1.1",
+    fromLabel: from.replace("muse-spark-", "Meta Muse ").replace("-contributor", " Contributor"), toLabel: "Meta Muse Ember 1.1",
+  })),
   ...RETIRED_GEMINI_FLASH_IDS.map(([from, to]) => ({ engine: "antigravityAgent" as const, from, to, fromLabel: geminiFlashLabel(from), toLabel: geminiFlashLabel(to) })),
   ...GEMINI_EFFORTS.map((effort) => ({
     engine: "antigravityAgent" as const,

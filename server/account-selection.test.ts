@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } from "./automatic-selection.ts";
 import type { AccountService } from "./accounts.ts";
 import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
+import { modelWindows } from "./limit-rotation.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
@@ -52,7 +53,7 @@ function fixture(useDefault = true) {
   interface FixtureCfg { gemini?: { apiKey?: string; chatAuth?: "login" | "key" } }
   const cfg: FixtureCfg = {};
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
-    automaticAvailability: availability, rateLimitsByInstance: rates, resolveAutomaticSelection,
+    automaticAvailability: availability, rateLimitsByInstance: rates, modelWindows, resolveAutomaticSelection,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     providerSnapshots: { get: (id: string) => ({ state: "available", authenticated: !signedOut.has(id) }) },
     store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, savedModel, sameModelSelection, rememberAutomaticAvailability: () => {},
@@ -144,6 +145,16 @@ describe("server account selection paths", () => {
     await expect(f.resolvedBotSelection(f.bot, task)).resolves.toMatchObject({ instanceId: "added", mode: "automatic", model: "picked" });
     expect(task.lastInstanceId).toBe("claude");
     expect(f.patch).not.toHaveBeenCalled();
+  });
+
+  it.each(["muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.3", "muse-spark-1.3-contributor"])("moves a saved Muse bot on %s to Ember without losing effort", async (model) => {
+    const f = fixture(false);
+    f.instances.push({ ...f.instances[3]!, instanceId: "muse", driverKind: "museAgent" });
+    f.bot.modelSelection = { instanceId: "muse", model, mode: "pinned", effort: "high" };
+    const next = { ...f.bot.modelSelection, model: "muse-ember-1.1" };
+    await expect(f.resolvedBotSelection(f.bot)).resolves.toEqual(next);
+    expect(f.bot.modelSelection).toEqual(next);
+    expect(f.patch).toHaveBeenCalledOnce();
   });
 
   it("maps old account continuity back to its engine before resolving the default", async () => {

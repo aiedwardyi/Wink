@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import type { AccountContext } from "./account-policy.ts";
 import type { ModelCatalog } from "./contracts.ts";
 import { exhaustedWindow } from "./drivers/rate-limits.ts";
-import { alias, nextEngines, sameLogin, successors, type Login, type Rotation } from "./limit-rotation.ts";
+import { alias, modelWindows, nextEngines, sameLogin, successors, type Login, type Rotation } from "./limit-rotation.ts";
 import type { LimitWait } from "./limit-wait-store.ts";
 import { hasCapacity } from "./limit-wait.ts";
 import type { createWorkerLaunch } from "./worker-launch.ts";
@@ -63,17 +63,17 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
 
   async function move(input: Input, worker: WorkerMove) {
     const slots = rotation.snapshot();
-    const source = slots.find((slot) => slot.id === worker.accountId && slot.generation === worker.accountGeneration && slot.engine === worker.engine);
+    const source = slots.find((slot) => slot.id === worker.accountId && slot.generation === worker.accountGeneration && slot.engine === (worker.engine === "agy" ? "gemini" : worker.engine));
     const home = source && ready(source) ? (await account(source.id, source.generation))?.home : undefined;
     if (!source || !home) throw new Error("Worker account is unavailable or signed out");
     const start = async (slot: Login, left: WorkerMove["left"]) => {
       const target = await account(slot.id, slot.generation);
       if (!target) return;
-      const kept = worker.fresh ? undefined : await carry(worker, home, target.home);
+      const kept = worker.fresh || worker.engine === "agy" ? undefined : await carry(worker, home, target.home);
       const conversation = !kept ? { nativeId: "", fresh: true as const } : worker.engine === "claude" ? { nativeId: randomUUID(), forkOf: kept } : { nativeId: kept };
       const started = await launch({ ...input, resume: { engine: worker.engine, template: worker.template, movable: true, auto: worker.auto, left,
         accountId: slot.id, accountGeneration: slot.generation, moved: rotation.label(slot), ...conversation } });
-      if (started?.kind === "managed" && started.session?.model === worker.model) return started;
+      if (started?.kind === "managed" && started.session?.model === worker.model) return { ...started, moved: rotation.label(slot) };
     };
     if (worker.fresh) return start(source, worker.left);
 
@@ -87,18 +87,29 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
     for (const slot of [...(main ? [main] : []), ...successors(slots, main ?? source, attempted)]) {
       if (attempted.has(alias(slot)) || (lists(source.id) && !lists(slot.id))) continue;
       attempted.add(alias(slot));
-      const started = await room(slot, worker.model ?? "") && await start(slot, { at: now(), ids: left }).catch(() => undefined);
+      const model = worker.model ?? (slot.engine === "gemini" ? models(slot.id)?.default : undefined);
+      const started = await room(slot, model ?? "") && await start(slot, { at: now(), ids: left }).catch(() => undefined);
       if (started) return started;
     }
 
     for (const slot of slots) slot.mainId = rotation.main(slot.base);
     for (const slot of nextEngines({ slots, attempted, visited: new Set([source.base]) }, source)) {
       const open = slot.engine === "claude" || slot.engine === "codex" ? await room(slot, models(slot.id)?.default ?? "")
-        : await verified(slot) && !exhaustedWindow(rotation.stored?.(slot.id)?.windows, now());
+        : await verified(slot) && !exhaustedWindow(modelWindows(rotation.stored?.(slot.id), models(slot.id)?.default ?? ""), now());
       if (open) return { kind: "none" as const, next: rotation.label(slot) };
     }
     return { kind: "none" as const };
   }
+
+  /** The next sign-in of that AI with room, for a launch whose Main has none. */
+  const spare = async (main: AccountContext, model?: string) => {
+    const slots = rotation.snapshot();
+    const from = slots.find((slot) => slot.id === main.id && slot.generation === main.generation);
+    if (!from) return;
+    for (const slot of successors(slots, from, new Set([alias(from)]))) {
+      if (await room(slot, model ?? models(slot.id)?.default ?? "")) return account(slot.id, slot.generation);
+    }
+  };
 
   let last: Promise<unknown> = Promise.resolve();
   return async ({ move: worker, ...input }: Input & { move?: WorkerMove }) => {
@@ -111,6 +122,6 @@ export function createWorkerMove(launch: Launch, { rotation, usage, account, mod
     const { resume } = input;
     const copied = resume?.forkOf && await account(resume.accountId, resume.accountGeneration);
     // Once Claude has written the copy it opens by itself; until then it is made again.
-    return launch(copied && await claudeFile(copied.home, resume.nativeId) ? { ...input, resume: { ...resume, forkOf: undefined } } : input);
+    return launch(copied && await claudeFile(copied.home, resume.nativeId) ? { ...input, resume: { ...resume, forkOf: undefined } } : input, spare);
   };
 }

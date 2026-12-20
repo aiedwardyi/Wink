@@ -82,6 +82,7 @@ const JOIN_STATUS = {
 } satisfies Record<Extract<JoinResult, { ok: false }>["error"], number>;
 
 export interface RoomDoorDeps {
+  onHelperExit?: Parameters<typeof helperJobs>[3];
   store: Pick<Store, "groups" | "messagesFor" | "onChange" | "emit" | "bot" | "toggleReaction" | "patchGroup" | "patchMessage">;
   hostName(): string;
   /** The host's Settings photo path; their room photo shows only while it still matches. */
@@ -189,7 +190,7 @@ export function roomHelpers() {
       owns: (room, person, bot) => person === "host"
         ? !!doorGroup(room)?.memberIds.includes(bot) && !!door?.deps.store.bot(bot)
         : teamBot(room, bot)?.owner === person,
-    });
+    }, Date.now, (bot, pane, activity) => door?.deps.onHelperExit?.(bot, pane, activity));
     registries.set(db, registry);
   }
   return registry;
@@ -210,6 +211,10 @@ export function helperReceipt(bot: string, pane: string, run: string, event: "st
     expiry = setTimeout(check, 30_000).unref();
   }
   return true;
+}
+
+export function localHelpers(roomId: string) {
+  return roomHelpers().read({ roomId, personId: "host" }, undefined, true);
 }
 
 export function sharedHelpers(roomId: string, botId?: string, lookup?: string): HelperStatus[] {
@@ -509,7 +514,7 @@ const helperId = z.string().regex(/^[\w-]{1,128}$/);
 const helperUpdate = z.union([
   z.object({ botId: helperId, lookup: helperId }).strict(),
   z.object({ botId: helperId, jobId: helperId, release: z.string().uuid() }).strict(),
-  z.object({ botId: helperId, jobId: helperId, pc: z.string().min(1).max(80), after: helperId.optional() }).strict(),
+  z.object({ botId: helperId, jobId: helperId, pc: z.string().min(1).max(80), nick: z.string().max(40).optional(), after: helperId.optional() }).strict(),
   z.object({ botId: helperId, run: z.string().uuid(), pane: z.string().regex(/^[a-f0-9]{64}$/), event: z.enum(["start", "pulse", "exit"]), code: z.number().int().optional() }).strict(),
 ]);
 
@@ -538,7 +543,7 @@ async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: st
       pushRoomStatus(roomId);
       return send(res, 200, { ok: true });
     }
-    if (!jobs.reserve(owner, update.jobId, update.pc, update.after)) return send(res, 409, { error: "job conflict" });
+    if (!jobs.reserve(owner, update.jobId, update.pc, update.after, update.nick)) return send(res, 409, { error: "job conflict" });
     const run = globalThis.crypto.randomUUID();
     const claimed = jobs.take(owner, update.jobId, run);
     pushRoomStatus(roomId);
@@ -806,7 +811,7 @@ async function stream(res: ServerResponse, url: URL, group: HostedGroup, person:
   if (!door!.connects.take(person.id)) return send(res, 429, { error: "rate-limited" });
   if (doorStreamCount(roomId, person.id) >= MAX_STREAMS) return send(res, 429, { error: "too many streams" });
   const after = Number(raw);
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-orbit-helper-names": "1" });
   door!.watched.set(group.id, roomId);
   // versioned before the open, whose online change reaches the host and must not push this state again
   const state = doorState(group, person);

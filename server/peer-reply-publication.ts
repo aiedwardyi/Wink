@@ -10,10 +10,9 @@ export function replyDestinations(bus: CommsBus, receipt: DelegationReceipt, sta
   const target = bus.store.bot(receipt.toBotId);
   const sourceId = receipt.sourceThreadId;
   const channel = receipt.source && bus.store.dmGroup(receipt.source.botId, receipt.toBotId);
-  const sourceRoom = bus.store.groupByThread(sourceId);
-  if (!sender && !sourceRoom && !channel) return [];
-  const homeId = sender ? bus.store.taskByThread(sender.id, sourceId) || sourceRoom ? sourceId : sender.threadId : sourceRoom?.threadId ?? channel!.threadId;
-  const room = bus.store.groupByThread(homeId);
+  const room = bus.store.groupByThread(sourceId);
+  const home = room || (sender && bus.store.taskByThread(sender.id, sourceId));
+  if (!home && !channel) return [];
   const success = receipt.status === "done";
   const reply = receipt.result ?? "";
   const hasReply = success && !statusOnly && !!reply.trim();
@@ -29,6 +28,7 @@ export function replyDestinations(bus: CommsBus, receipt: DelegationReceipt, sta
   const row: NonNullable<MailDestination["row"]> = hasReply
     ? {
         role: "bot", kind: room ? "text" : "activity", text: reply, engine,
+        ...(receipt.webhook && { webhook: true }),
         ...(room ? { from: { botId: receipt.toBotId, name: receipt.toBotName, color: comm.withColor } } : { tool: { name: `Reply from @${receipt.toBotName}` } }),
         comm: { ...comm, peer: "reply", ...(receipt.kind === "delegation" && !room && sender && asksSender(reply, sender.name) ? { wake: true as const } : {}) },
       }
@@ -42,14 +42,14 @@ export function replyDestinations(bus: CommsBus, receipt: DelegationReceipt, sta
   const turnLineId = hasReply && room && receipt.source?.turnLineId;
   if (turnLineId) {
     // A queued ask can finish after the member has answered the group directly.
-    if (!bus.store.groupAnswer(homeId, turnLineId, receipt.toBotId)) add(homeId, "reply", { ...row, turnLineId, turnEnd: true });
-  } else {
-    add(homeId, hasReply ? "reply" : "status", row);
+    if (!bus.store.groupAnswer(sourceId, turnLineId, receipt.toBotId)) add(sourceId, "reply", { ...row, turnLineId, turnEnd: true });
+  } else if (home) {
+    add(sourceId, hasReply ? "reply" : "status", row);
   }
-  if (channel && channel.threadId !== homeId) {
+  if (channel && channel.threadId !== sourceId) {
     add(channel.threadId, "reply", { ...row, kind: hasReply ? "text" : "activity", from: { botId: receipt.toBotId, name: receipt.toBotName, color: comm.withColor }, tool: hasReply ? undefined : row.tool, comm: { ...comm, peer: hasReply ? "reply" : undefined } });
   }
-  if (room && sender && homeId !== sender.threadId) {
+  if (room && sender && sourceId !== sender.threadId) {
     add(sender.threadId, "chip", { role: "bot", kind: "activity", tool: { name: `@${receipt.toBotName} finished a task in ${room.name}`, ok: success }, comm: { ...comm, groupId: room.id } });
   }
   return destinations;

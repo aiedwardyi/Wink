@@ -257,8 +257,9 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
     const block = asksBlock([fresh, due], NOW);
     expect(block).toContain(`- A2 ${status} needs verdict 11-12`);
     expect(block).toContain(status === "waiting-for-user" ? `- A1 ${status} 11-12` : `- A1 ${status}: ask number 1`);
-    expect(asksNudge([fresh], NOW, "thanks")).toBe("");
-    expect(listed(asksNudge([fresh, due], NOW, "thanks"))).toEqual([`- A2 ${status} needs verdict 11-12: ask number 2`]);
+    const checkedAt = { [`A1:${fresh.at}`]: NOW };
+    expect(asksNudge([fresh], NOW, "thanks", [], false, checkedAt)).toBe("");
+    expect(listed(asksNudge([fresh, due], NOW, "thanks", [], false, checkedAt))).toEqual([`- A2 ${status} needs verdict 11-12: ask number 2`]);
   });
 
   it("flags a waiting-for-user ask with a ref and no change for 3 days, to check whether the user already did their part", () => {
@@ -273,7 +274,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
       ask(2, { status: "building", ref: "PR #3", changedAt: 0 }),
       ask(3, { ref: "PR #4", changedAt: 0 }),
       ask(4, { ref: "VM ready", until: NOW + DAY, changedAt: 0 }),
-    ]) expect(asksNudge([quiet], NOW, "thanks"), quiet.id).toBe("");
+    ]) expect(asksNudge([quiet], NOW, "thanks", [], false, { [`${quiet.id}:${quiet.at}`]: NOW }), quiet.id).toBe("");
   });
 
   it("brings the newest asks waiting on the user to a typed reply, so a bare done reaches the one they finished", () => {
@@ -367,7 +368,7 @@ it("lists all 221 open asks on an ordinary turn, not the oldest five", () => {
   it("shows the work in progress with its ref and leaves parked work out of a typed reply", () => {
     const asks = [ask(1, { status: "building", ref: "PR #3", changedAt: 0 }), ask(2, { ref: "VM ready", until: NOW + DAY, changedAt: 0 })];
     expect(listed(asksNudge(asks, NOW, "done", [], true))).toEqual(["- A1 building: ask number 1 (PR #3)"]);
-    expect(asksNudge(asks, NOW, "done")).toBe("");
+    expect(asksNudge(asks, NOW, "done", [], false, { [`A1:${asks[0]!.at}`]: NOW })).toBe("");
   });
 
   it("keeps the verdict nudge on an engine's own ask worded as a question, and spares a filed leftover only while unchecked", () => {
@@ -898,12 +899,25 @@ describe("ask parts", () => {
   });
 
   it("closes an ask whose + joins two names as one ask, by a done with a ref and by its PR merging", () => {
-    for (const words of ["C + C++", "Add C + C++ highlighting", "Workers + People = one tab", "Claude + Codex"]) {
+    for (const words of ["C + C++", "Add C + C++ highlighting", "Workers + People = one tab", "Claude + Codex", "Put Copy + Move in the menu bar", "Wire Search + Open results to the panel", "Bind Ctrl + Shift + Add to zoom"]) {
       const filed = saved(mergeTaskAsks(undefined, [{ ask: words, status: "building", ref: "PR #12" }], NOW)).asks;
       expect(filed[0], words).not.toHaveProperty("parts");
       expect(mergeTaskAsks({ asks: filed }, [{ id: "A1", status: "done", ref: "PR #12" }], NOW), words).toMatchObject({ asks: [{ status: "done", ref: "PR #12" }] });
       expect(withClosed(filed, ["A1"], NOW)[0], words).toMatchObject({ status: "done" });
     }
+  });
+
+  it.each(["Rename Settings + Fix the crash on startup", "Fix Settings + Add tests to CI"])("keeps the second job open in %s", (ask) => {
+    const filed = saved(mergeTaskAsks(undefined, [{ ask, status: "building" }], NOW));
+    expect(filed.asks[0]!.parts?.map(part => part.ask)).toEqual(ask.split(" + "));
+    const first = saved(mergeTaskAsks(filed, [{ id: "A1.1", status: "done", ref: "PR #12" }], NOW));
+    expect(mergeTaskAsks(first, [{ id: "A1", status: "done", ref: "PR #12" }], NOW)).toMatchObject({ error: expect.stringContaining("A1.2") });
+  });
+
+  it.each(["Compare Claude + Codex", "Claude Code + OpenAI Codex", "Check iOS + Android compatibility"])("closes %s with one ref", (ask) => {
+    const filed = saved(mergeTaskAsks(undefined, [{ ask, status: "building" }], NOW));
+    expect(filed.asks[0]).not.toHaveProperty("parts");
+    expect(mergeTaskAsks(filed, [{ id: "A1", status: "done", ref: "PR #12" }], NOW)).toMatchObject({ asks: [{ status: "done", ref: "PR #12" }] });
   });
 
   it("keeps a ninth part inside the last, so a close settles every one", () => {
@@ -913,7 +927,7 @@ describe("ask parts", () => {
     expect(mergeTaskAsks({ asks: filed }, [{ id: "A1", ask: "step 10 + step 11", status: "building" }], NOW)).toEqual({ error: "A1 holds at most 8 parts; add the rest as a new ask." });
   });
 
-  it.each(["Rename the Settings + Fix the crash", "fix login + add logout", "Fix Settings + Add dark mode"])("keeps both actions in %s", (words) => {
+  it.each(["Rename the Settings + Fix the crash", "fix login + add logout", "Fix Settings + Add dark mode", "Fix Settings + Add dark mode + Move tabs to the top", "Rename Settings in the app + Fix the crash on startup"])("keeps both actions in %s", (words) => {
     const filed = saved(mergeTaskAsks(undefined, [{ ask: words, status: "building" }], NOW)).asks[0]!;
     expect(filed.parts?.map((part) => part.ask)).toEqual(words.split(" + "));
   });

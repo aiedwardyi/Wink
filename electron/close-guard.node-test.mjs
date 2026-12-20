@@ -3,11 +3,12 @@ import test, { mock } from "node:test";
 
 import { closePrompt, createCloseGuard } from "./close-guard.mjs";
 
-function fixture({ workers = 0, bot = false, answer = true, platform = "win32" } = {}) {
+function fixture({ workers = 0, script = false, bot = false, answer = true, platform = "win32" } = {}) {
   const state = { workers, bot, answer, prompts: [], closes: 0, prevented: 0, release: null, order: [] };
   const guard = createCloseGuard({
     platform,
     workerCount: () => state.workers,
+    closingScript: () => script,
     botBusy: () => state.bot,
     reveal: () => state.order.push("reveal"),
     confirm: (prompt) => {
@@ -37,6 +38,14 @@ test("a live worker pane asks and holds the close", async () => {
   assert.equal(await f.close(), "keep");
   assert.deepEqual(f.state.prompts, [{ key: "close.workerMany", vars: { count: 2 } }]);
   assert.equal(f.state.prevented, 1);
+});
+
+test("closing a script still warns without counting it as a worker", async () => {
+  for (const workers of [1, 2]) {
+    const f = fixture({ workers, script: true, answer: false });
+    assert.equal(await f.close(), "keep");
+    assert.deepEqual(f.state.prompts, [{ key: "close.both" }]);
+  }
 });
 
 test("a busy bot asks", async () => {

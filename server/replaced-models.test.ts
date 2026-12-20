@@ -104,7 +104,9 @@ describe("replaced models", () => {
   it("replaces Muse Ember 1.0 with Ember 1.1 on the same session", () => {
     expect(currentModel("museAgent", "muse-ember-1.0")).toBe("muse-ember-1.1");
     expect(replacedModelLine("museAgent", "muse-ember-1.0")).toBe("Meta Muse Ember was replaced by Meta Muse Ember 1.1");
-    expect(replacedModelMoves("museAgent")).toEqual([{ from: "muse-ember-1.0", to: "muse-ember-1.1", resetSession: false }]);
+    expect(replacedModelMoves("museAgent")).toEqual(
+      ["muse-ember-1.0", "muse-spark-1.2", "muse-spark-1.2-contributor", "muse-spark-1.3", "muse-spark-1.3-contributor"].map((from) => ({ from, to: "muse-ember-1.1", resetSession: false })),
+    );
   });
 
   it.each([

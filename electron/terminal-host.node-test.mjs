@@ -1,3 +1,4 @@
+import { rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
@@ -97,8 +98,9 @@ describe("captured worker account projections", () => {
     t.after(() => f.host.dispose());
     for (const command of ["grok", "muse", "agy", "Claude", "CODEX"]) await f.host.openForBot("bot-1", { label: command, command });
     assert.deepEqual(f.host.activeWorkerEngines(), ["grok", "muse", "agy", "claude", "codex"]);
-    assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["claude", "codex"]);
+    assert.deepEqual(f.host.liveAccountRuns().map((run) => run.engine), ["gemini", "claude", "codex"]);
     assert.deepEqual(f.host.liveAccountRuns({ engine: "claude" }).map((run) => run.label), ["Claude"]);
+    assert.deepEqual(f.host.liveAccountRuns({ engine: "gemini" }).map((run) => run.label), ["agy"]);
   });
 
   test("never opens or types a worker the server holds for an engine update", async (t) => {
@@ -146,6 +148,21 @@ describe("captured worker account projections", () => {
     assert.deepEqual(f.host.activeWorkerEngines(), ["grok"]);
     f.children[0].data(finishedMark(pane, 2));
     assert.deepEqual(f.host.activeWorkerEngines(), []);
+  });
+
+  test("a script replacing a managed helper saves no engine for pane restoration", async (t) => {
+    const account = { id: "claude.fixture", generation: 3 };
+    let saved;
+    const f = fixture({ owner: () => f.owner, paneRuns: { started(run) { saved = run.worker; }, ended() {} },
+      workerLaunch: async () => ({ kind: "managed", executable: "claude", args: [], account, environment: {} }) });
+    t.after(() => f.host.dispose());
+    const pane = await f.host.openForBot("bot-1", { command: "claude" });
+    f.children[0].data(startedMark(pane, f.children[0].writes[0]));
+    f.children[0].data(finishedMark(pane));
+    assert.equal(saved.executable, "claude");
+    await f.host.sendBot("bot-1", { ...pane, text: "bash run.sh\r" });
+    assert.deepEqual([saved.engine, saved.executable, saved.account], [null, null, account]);
+    assert.equal(f.host.readBot("bot-1").panes[0].script, true);
   });
 
   test("uses captured worker accounts in both account-runs and Panes", async (t) => {
@@ -1200,7 +1217,7 @@ test("openForBot spawns a labeled pane in the bot folder and submits its command
   assert.equal(pane.generation, 1);
   assert.equal(f.children.length, 1);
   assert.deepEqual(f.children[0].writes, ["claude\r"]);
-  assert.deepEqual(f.events.find(([channel]) => channel === "terminal:opened"), ["terminal:opened", { id: pane.sessionId, botId: "bot-1", label: "Opus 5.5 | high | ORCH", generation: 1 }]);
+  assert.deepEqual(f.events.find(([channel]) => channel === "terminal:opened"), ["terminal:opened", { id: pane.sessionId, botId: "bot-1", label: "Opus 5.5 | high | ORCH", script: false, generation: 1 }]);
   const attached = await f.host.open(f.event, { ...f.input, sessionId: pane.sessionId });
   assert.equal(attached.id, pane.sessionId);
   assert.equal(attached.label, "Opus 5.5 | high | ORCH");
@@ -2958,6 +2975,101 @@ prompt`;
   });
 }
 
+test("the roster distinguishes a script from a starting engine without reading their screens", async (t) => {
+  const f = stallFixture({ commandEcho: false });
+  t.after(() => f.host.dispose());
+  const script = await f.host.openForBot("bot-1", { label: "CHECK", command: "npm test" });
+  await f.host.openForBot("bot-1", { label: "BUILD", command: "claude go" });
+  const read = () => f.host.readBot("bot-1").panes;
+  assert.deepEqual(read().map(pane => [pane.label, pane.script]), [["CHECK", true], ["BUILD", false]]);
+  assert.equal(f.host.closingScript(), true);
+  await f.host.closeForBot("bot-1", script.sessionId);
+  assert.equal(f.host.closingScript(), false);
+  assert.deepEqual(read().map(pane => pane.label), ["BUILD"]);
+});
+
+for (const engine of ["claude", "codex", "muse", "grok", "gemini", "agy"]) {
+  test(`the roster recognizes quoted ${engine} paths with spaces`, async (t) => {
+    const f = fixture({ platform: "win32", owner: () => f.owner });
+    t.after(() => f.host.dispose());
+    for (const prefix of ["", "& "]) for (const quote of ['"', "'"]) for (const ext of ["", ".exe", ".cmd", ".ps1"]) {
+      const command = `${prefix}${quote}C:\\Program Files\\Tools\\${engine}${ext}${quote} --model test`;
+      const { sessionId } = await f.host.openForBot("bot-1", { label: "CHECK", command });
+      const opened = f.events.find(([channel, pane]) => channel === "terminal:opened" && pane.id === sessionId);
+      assert.equal(opened[1].script, false, command);
+      assert.deepEqual(f.host.activeWorkerEngines(), [engine], command);
+      await f.host.closeForBot("bot-1", sessionId);
+    }
+  });
+}
+
+test("the roster keeps scripts hidden even with engine names in folders or arguments", async (t) => {
+  const f = fixture({ platform: "win32", owner: () => f.owner });
+  t.after(() => f.host.dispose());
+  for (const command of ["Write-Output 'ready'", "npm test", "git status", '& "C:\\Program Files\\Tools\\other.exe"',
+    "'C:\\Program Files\\claude\\run.cmd'", '"C:\\Tools\\codex helper.exe"', 'git status "C:\\Program Files\\agy.exe"']) {
+    await f.host.openForBot("bot-1", { label: "CHECK", command });
+  }
+  assert.ok(f.host.readBot("bot-1").panes.every(pane => pane.script));
+  assert.deepEqual(f.host.activeWorkerEngines(), []);
+});
+
+test("a later submission distinguishes a quoted search from the helper it names", async (t) => {
+  const f = fixture({ platform: "win32", owner: () => f.owner });
+  t.after(() => f.host.dispose());
+  const pane = await f.host.openForBot("bot-1", { label: "CHECK", command: "git status" });
+  const send = text => f.host.sendBot("bot-1", { ...pane, text });
+  await send(String.raw`git grep -F 'x; & "C:\Program Files\Claude\claude.exe" | codex'` + "\r");
+  assert.deepEqual(f.host.activeWorkerEngines(), []);
+  assert.equal(f.host.readBot("bot-1").panes[0].script, true);
+  await send(String.raw`&"C:\Users\O'Neil\claude.cmd" --model opus`);
+  await send("\r");
+  assert.deepEqual(f.host.activeWorkerEngines(), ["claude"]);
+  assert.equal(f.host.readBot("bot-1").panes[0].script, false);
+});
+
+test("a quoted Codex path still requires checked arguments before opening or sending", async (t) => {
+  const command = String.raw`&"C:\Program Files\nodejs\codex.cmd" task`;
+  const f = fixture({ platform: "win32", owner: () => f.owner, workerAccountsEnabled: false,
+    workerLaunch: async input => {
+      if (input.mode === "send") throw new Error("terminal_spawn");
+      return null;
+    } });
+  t.after(() => f.host.dispose());
+  await assert.rejects(f.host.openForBot("bot-1", { command }), /Worker launch service is unavailable/);
+  assert.equal(f.children.length, 0);
+  const pane = await f.host.openForBot("bot-1", {});
+  await assert.rejects(f.host.sendBot("bot-1", { ...pane, text: command + "\r" }), /terminal_spawn/);
+  assert.deepEqual(f.children[0].writes, []);
+});
+
+test("the second command ends the resumed row in the same open shell", async (t) => {
+  let at = 100;
+  const f = stallFixture({ shellIntegration: true, now: () => at });
+  t.after(() => f.host.dispose());
+  const label = "CHECK | script | loop";
+  const pane = await f.host.openForBot("bot-1", { label, command: "echo one" });
+  const launch = (id, at, verb) => ({ id, at, role: "bot", kind: "launch", text: `${verb} ${label}\nLabel: ${label}\nWorking folder: ${os.tmpdir()}\nSession: ${pane.sessionId}` });
+  const rows = [launch("first", at, "Launched")];
+  const read = () => f.host.readBot("bot-1", { panesOnly: true }).panes;
+  const state = () => rosterChip(workerRuns(rows), read()).runs[0].state;
+  at = 200;
+  f.children[0].data(finishedMark(pane));
+  const first = state();
+  at = 300;
+  await f.host.sendBot("bot-1", { ...pane, text: "echo two\r" });
+  rows.push(launch("second", at, "Resumed"));
+  f.children[0].data(startedMark(pane, "echo two"));
+  const running = state();
+  const start = read()[0].workerActivity;
+  at = 400;
+  f.children[0].data(finishedMark(pane, 2));
+  assert.equal(state(), "ended");
+  assert.deepEqual([first, running], ["ended", "working"]);
+  assert.deepEqual(start, { state: "working", at: 300 });
+  assert.deepEqual(read()[0].workerActivity, { state: "ended", at });
+});
+
 test("FINISHED fires once per command with the last screen lines", async (t) => {
   const f = stallFixture({ shellIntegration: true, commandEcho: false });
   t.after(() => f.host.dispose());
@@ -4698,6 +4810,7 @@ test("a Claude reset excludes an adjacent menu without a blank row", async (t) =
   await f.advance(120_000);
   assert.equal(f.notes.length, 1);
   assert.match(f.notes[0].text, limitNote("Claude", "3am \\(Asia/Seoul\\)"));
+  assertLimitWaiting(f.notes[0]);
 });
 
 const CLAUDE_MODEL_LIMIT = "  ⎿  You've reached your Fable limit. Switch to another model, or manage usage credits at\r\n     https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.\r\n";
@@ -4712,6 +4825,7 @@ test("a Claude model cap posts LIMIT, not STALLED, and its run reads limit", asy
   await f.advance(120_000);
   assert.equal(f.notes.length, 1);
   assert.match(f.notes[0].text, /^LIMIT: Claude hit its Fable limit\. Its work so far stays in .+\. Switch it to another model, or move the job to another engine\.$/);
+  assertLimitWaiting(f.notes[0]);
   await f.advance(30 * 60_000);
   assert.equal(f.notes.length, 1);
 });
@@ -4815,6 +4929,7 @@ test("a Codex usage limit that wraps sends one LIMIT note with the reset time as
   await f.advance(121_000);
   assert.equal(f.notes.length, 1);
   assert.match(f.notes[0].text, limitNote("Codex", "10:14 PM"));
+  assertLimitWaiting(f.notes[0]);
   await f.advance(600_000);
   assert.equal(f.notes.length, 1);
 });
@@ -4884,6 +4999,11 @@ test("a stuck Codex pane with a background terminal footer and no limit sends ST
   assert.match(f.notes[0].text, /^STALLED: .*1 background terminal running/s);
 });
 
+// Real panes at 120 columns: Grok's weekly and free usage limits, and Muse Code 1.4.25's limit. The rest are each CLI's own strings.
+const GROK_LIMIT = "  Help improve Grok                                                                                 [Opt out] [Opt in]\r\n  Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,\r\n  for training and debugging purposes. Change anytime via settings.\r\n  Read Terms and Privacy Policy.\r\n  │\r\n  │  You hit your weekly limit.\r\n  │\r\n  │\r\n  │  1 (○) Upgrade tier      Upgrade to a higher tier for more usage\r\n  │  2 (○) Buy more credits  Purchase credits to keep using Grok Build\r\n  │  3 (○) Try Again         Resubmit the last prompt once you have usage again\r\n  │\r\n  │  ↑/↓ navigate · y copy                                                                            Enter:submit\r\n  │\r\n  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking\r\n";
+const GROK_FREE_LIMIT = "    ♦ Create TASK.progress.md +5/-3\r\n    ♦ Thought for 1.1s\r\n    ♦ Ran fetch Langfuse, Phoenix, Opik, MLflow, Weave, TruLens\r\n [Click here to Upgrade] or use Ctrl+O\r\n │\r\n │  You hit your free usage limit.\r\n │\r\n │\r\n │  1 (○) Upgrade to SuperGrok        For everyday coding and productivity tasks\r\n │  2 (○) Upgrade to SuperGrok Plus   Significantly higher usage and rate limits\r\n │  3 (○) Upgrade to SuperGrok Heavy  Get the most out of Grok Build. Highest usage limits.\r\n │\r\n │  ↑/↓ navigate · y copy                                                                              Enter:submit\r\n │\r\n Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking\r\n";
+const MUSE_LIMIT = "  Muse Code 1.4.25\r\n> Read C:\\work\\cards\\TASK.md and do it.\r\n♦ Usage limit reached · /upgrade (https://accountscenter.meta.com/muse_code/?ep=xgrade) for increased limits, or wait\r\n  for usage to reset at 4:15 PM\r\n  This turn stopped because your usage limit was reached.\r\n  Check /usage for details.\r\n  Send a message to continue when usage is available.\r\n! Usage exhausted (last reported) · 5h: 0% left · resets 4:15 PM · as of 3:10 PM · /usage\r\nThis task may stop before it finishes.\r\n── Voice input (Alt+V to start) ────────────────────────────────────────────────────────────────────────────────────────\r\n>\r\n────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\r\n  muse-spark-1.3 · high · ~/work/cards · YOLO\r\n";
+
 for (const [name, command, screen] of [
   ["a diff line quoting the Claude sentence", "claude go", "+// Claude example: You've hit your session limit · resets 3pm (Asia/Seoul)\r\n"],
   ["a grep hit quoting the Codex sentence", "claude go", "tests/limits.ts:12: ■ You've hit your usage limit. Upgrade your plan or try again at 5:49 AM.\r\n"],
@@ -4891,15 +5011,59 @@ for (const [name, command, screen] of [
   ["the Codex limit screen on a Claude pane", "claude go", CODEX_LIMIT],
   ["the Claude limit screen on a Codex pane", "codex go", CLAUDE_LIMIT],
   ["the Claude limit screen on another engine's pane", "gemini go", CLAUDE_LIMIT],
+  ["a diff line quoting Grok's sentence", "grok go", "+You hit your weekly limit.\r\n"],
+  ["a grep hit quoting Grok's sentence", "grok go", "src/limits.ts:12:You hit your weekly limit.\r\n"],
+  ["a log line quoting Grok's sentence", "grok go", "2026-12-18 23:38:02 WARN You hit your free usage limit.\r\n"],
+  ["a chat line quoting Grok's sentence", "grok go", "User: the CLI said You hit your weekly limit.\r\n"],
+  ["Grok's sentence with output after it", "grok go", "You hit your weekly limit.\r\nRunning the tests again.\r\n"],
+  ["Grok's box quoting its sentence with output under it", "grok go", "  │\r\n  │  You hit your weekly limit.\r\n  │  Running the tests again.\r\n"],
+  ["Grok at capacity", "grok go", " │  Retry failed: resource-exhausted: The model is currently at capacity due to high demand. Please try again in a\r\n"],
+  ["Gemini's old try again later", "agy go", "⚠ Resource exhausted. Please try again later.\r\nPlease refer to https://cloud.google.com/vertex-\r\nai/generative-ai/docs/error-code-429 for more\r\ndetails.\r\n"],
+  ["Muse's sentence with output after it", "muse go", "♦ Usage limit reached · /upgrade (https://example.com) for increased limits, or wait\r\n  for usage to reset at 4:15 PM\r\nRunning the tests again.\r\n"],
+  ["Grok's rate limit", "grok go", "You’ve hit the rate limit for your plan. Upgrade your account or try again later.\r\n"],
+  ["a diff line quoting Gemini's sentence", "agy go", "-You've reached your quota limit. Resets 3:00 PM.\r\n"],
+  ["a grep hit quoting Muse's sentence", "muse go", "src/errors.rs:40:Usage limit reached\r\n"],
+  ["the Grok limit screen on a Claude pane", "claude go", GROK_LIMIT],
 ]) {
   test(`${name} sends a STALLED note, not LIMIT`, async () => {
     const f = stallFixture();
-    await f.host.openForBot("bot-1", { label: "W", command });
+    await f.host.openForBot("bot-1", { label: "W", command, cols: 120, rows: 30 });
     f.children[0].data(screen);
     await f.settle();
     await f.advance(121_000);
     assert.equal(f.notes.length, 1);
     assert.match(f.notes[0].text, /^STALLED: /);
+  });
+}
+
+function assertLimitWaiting({ scope, text }) {
+  const [run] = workerRuns([{ id: "limit", role: "bot", kind: "note", at: 1,
+    text: `[pane ${scope.pane.slice(0, 8)}] [W] from Bot (bot-1): ${text}` }]);
+  assert.equal(run.state, "waiting", text);
+}
+
+const plainLimitNote = (engine) => new RegExp(`^LIMIT: ${engine} hit its usage limit\\. Its work so far stays in .+\\. Send "continue" after the reset, or move the job to another engine\\.$`);
+for (const [name, command, screen, note] of [
+  ["Grok's weekly limit", "grok go", GROK_LIMIT, plainLimitNote("Grok")],
+  ["Grok's free usage limit", "grok go", GROK_FREE_LIMIT, plainLimitNote("Grok")],
+  ["Grok's free Grok Build limit", "grok go", "You’ve reached your free Grok Build usage limit for now. Get SuperGrok for much higher limits, or try again later: https://grok.com/supergrok?referrer=grok-build\r\n", plainLimitNote("Grok")],
+  ["Grok's credit limit", "grok go", "You've hit the credit limit for your plan.\r\n", plainLimitNote("Grok")],
+  ["Gemini's quota with its reset", "agy go", "You've reached your quota limit. Resets 3:00 PM.\r\n", limitNote("Gemini", "3:00 PM")],
+  ["Gemini's quota on a model", "agy go", "You have exhausted your quota on this model.\r\n  Select another model\r\n", plainLimitNote("Gemini")],
+  ["Gemini's 5-hour limit", "agy go", "5-hour usage limit reached\r\n", plainLimitNote("Gemini")],
+  ["Muse's usage limit", "muse go", MUSE_LIMIT, limitNote("Muse", "4:15 PM")],
+]) {
+  test(`${name} sends one LIMIT note, not STALLED`, async () => {
+    const f = stallFixture();
+    await f.host.openForBot("bot-1", { label: "W", command, cols: 120, rows: 30 });
+    f.children[0].data(screen);
+    await f.settle();
+    await f.advance(121_000);
+    assert.equal(f.notes.length, 1);
+    assert.match(f.notes[0].text, note);
+    assertLimitWaiting(f.notes[0]);
+    await f.advance(240 * 60_000);
+    assert.equal(f.notes.length, 1);
   });
 }
 

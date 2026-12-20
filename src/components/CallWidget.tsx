@@ -5,12 +5,12 @@ import { Mic, MicOff, PhoneOff } from "lucide-react";
 import { useStore } from "@/state/store";
 import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
-import { useActiveCall, useCallChatShown } from "@/lib/live-call/active";
+import { useActiveCall, useCallChatShown, type CallNote } from "@/lib/live-call/active";
 import { BotAvatar } from "./Avatar";
-import { clock, failedText, noticeText, OrderCard, ResumeButton, SoundPill, useLive, WORDS } from "./LiveCallBar";
+import { CallFailure, clock, noticeText, OrderCard, ResumeButton, SoundPill, useLive, WORDS } from "./LiveCallBar";
 
 /** The live call outside its own chat: tap to go back, mute, hang up, and answer an order. */
-export function CallWidget({ narrow = false, className }: { narrow?: boolean; className?: string }) {
+export function CallWidget({ narrow = false, className, failure }: { narrow?: boolean; className?: string; failure?: CallNote }) {
   const active = useActiveCall();
   const live = useLive(active?.botId ?? "");
   const inChat = useCallChatShown();
@@ -24,23 +24,30 @@ export function CallWidget({ narrow = false, className }: { narrow?: boolean; cl
   const [anchor, setAnchor] = useState<{ left?: number; right?: number; bottom: number } | null>(null);
   const shown = Boolean(live && bot && snap && !inChat);
   const pending = shown && Boolean(snap?.pending);
-  const failed = snap?.status === "failed";
-  const notice = !shown || !snap ? "" : failed ? failedText(snap, locale) : snap.notice ? noticeText(snap.notice, locale) : "";
+  const notice = shown && snap?.notice ? noticeText(snap.notice, locale) : "";
 
   useEffect(() => {
-    if (!shown || !snap?.startedAt || failed) return;
+    if (!shown || !snap?.startedAt) return;
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
-  }, [shown, snap?.startedAt, failed]);
+  }, [shown, snap?.startedAt]);
 
   // The icons-only sidebar has no room for the order, so it opens beside it.
   useLayoutEffect(() => {
-    if (!narrow || !(pending || notice) || !box.current) return setAnchor(null);
+    if (!narrow || !(pending || notice || failure) || !box.current) return setAnchor(null);
     const rect = box.current.getBoundingClientRect();
     const bottom = window.innerHeight - rect.bottom;
     setAnchor(rect.left > window.innerWidth / 2 ? { right: window.innerWidth - rect.left + 8, bottom } : { left: rect.right + 8, bottom });
-  }, [narrow, pending, notice]);
+  }, [narrow, pending, notice, failure]);
 
+  const note = failure ? <CallFailure note={failure} /> : notice && <p data-live-call-notice={snap?.notice?.kind} role="status" className="px-1 pb-1.5 text-xs text-ink-secondary">{notice}</p>;
+  const beside = narrow && anchor && (pending || note) && createPortal(
+    <div data-call-widget-order className="fixed z-40 w-72 max-md:hidden" style={anchor}>
+      {pending && bot && live ? <OrderCard bot={bot} live={live} narrow /> : <div className="rounded-xl border border-hairline/50 bg-card p-2 shadow-sm">{note}</div>}
+    </div>,
+    document.body,
+  );
+  if (failure) return <div ref={box} data-call-widget="failed" className={className}>{narrow ? beside : note}</div>;
   if (!shown || !live || !bot || !snap) return null;
   const { call } = live;
   const talking = snap.status === "listening" || snap.status === "speaking" || snap.status === "working";
@@ -55,7 +62,6 @@ export function CallWidget({ narrow = false, className }: { narrow?: boolean; cl
       className={cn("size-2 shrink-0 rounded-full", snap.status === "speaking" ? "animate-pulse bg-accent motion-reduce:animate-none" : talking ? "bg-success" : "bg-ink-secondary/50")}
     />
   );
-  const note = notice && <p data-live-call-notice={snap.notice?.kind} role={failed ? "alert" : "status"} className="px-1 pb-1.5 text-xs text-ink-secondary">{notice}</p>;
   const hangUp = (
     <button type="button" aria-label={words.end} title={words.end} onClick={() => call.end()} className={cn(icon, "bg-danger text-white hover:brightness-110")}>
       <PhoneOff size={16} />
@@ -70,12 +76,7 @@ export function CallWidget({ narrow = false, className }: { narrow?: boolean; cl
           <span className="absolute bottom-0.5 right-0.5 flex rounded-full bg-panel p-0.5">{dot}</span>
         </button>
         {hangUp}
-        {(pending || notice) && anchor && createPortal(
-          <div data-call-widget-order className="fixed z-40 w-72" style={anchor}>
-            {pending ? <OrderCard bot={bot} live={live} narrow /> : <div className="rounded-xl border border-hairline/50 bg-card p-2 shadow-sm">{note}</div>}
-          </div>,
-          document.body,
-        )}
+        {beside}
       </div>
     );
   }
@@ -91,7 +92,7 @@ export function CallWidget({ narrow = false, className }: { narrow?: boolean; cl
           <span className="min-w-0 truncate text-[13px] font-medium text-ink">{bot.name}</span>
           {dot}
           <span className="sr-only">{words[snap.status]}</span>
-          {snap.startedAt !== undefined && !failed && <span className="shrink-0 text-[12px] tabular-nums text-ink-secondary">{clock(now - snap.startedAt)}</span>}
+          {snap.startedAt !== undefined && <span className="shrink-0 text-[12px] tabular-nums text-ink-secondary">{clock(now - snap.startedAt)}</span>}
         </button>
         {talking && (
           <button type="button" aria-pressed={snap.muted} aria-label={snap.muted ? words.unmute : words.mute} title={snap.muted ? words.unmute : words.mute} onClick={() => call.mute(!snap.muted)} className={cn(icon, snap.muted ? "bg-control text-ink" : "text-ink-secondary hover:bg-control hover:text-ink")}>

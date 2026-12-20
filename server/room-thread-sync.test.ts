@@ -8,6 +8,7 @@ import { DATA_DIR } from "./config.ts";
 import { createGroupRoutes } from "./group-routes.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { createRoomThreads } from "./room-thread-sync.ts";
+import { turnAddedMessage } from "./turn-reply.ts";
 import { Store } from "./store.ts";
 import { syncHold } from "./sync-hold.ts";
 import { createThreadSyncV2Store } from "./thread-sync-v2-store.ts";
@@ -68,6 +69,33 @@ describe("room sends and chat sync", () => {
 });
 
 describe("room chats from another PC", () => {
+  it("keeps a synced wake hidden and imports its reply once across replay", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const group = store.createGroup("Marketing", []);
+    const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (id) => id });
+    const events: string[] = [];
+    store.onChange((change) => {
+      if (change.type === "message" && change.imported) events.push(change.message.id);
+    });
+    const wake = { id: "wake", at: 10, role: "bot", kind: "routine.run", text: "Routine completed.",
+      routineRun: { runId: "r", routineId: "routine", routineName: "Check in", status: "completed", wake: true } };
+    const reply = { id: "reply", at: 11, role: "bot", kind: "text", text: "Launch confirmed." };
+    const apply = (value: typeof wake | typeof reply) => rooms.apply(group.id, group.threadId, [
+      { cursor: value.at, kind: "row", rowId: value.id, value, conflict: false },
+    ]);
+    apply(wake);
+    expect(group.unread).toBe(false);
+    expect(store.messagesFor(group.threadId)[0].routineRun?.wake).toBe(true);
+    expect(turnAddedMessage(store.messagesFor(group.threadId), 0)).toBe(false);
+    store.patchGroup(group.id, { unread: true, readAt: 9 });
+    apply(reply);
+    apply(reply);
+    expect(group.unread).toBe(true);
+    expect(turnAddedMessage(store.messagesFor(group.threadId), 0)).toBe(true);
+    expect(events).toEqual(["wake", "reply"]);
+    expect(store.messagesFor(group.threadId).map(m => m.id)).toEqual(["wake", "reply"]);
+  });
+
   it("tells the server when a peer's delete removes the active task", () => {
     const store = new Store(() => ({ instanceId: "fake", model: "m" }));
     const group = store.createGroup("Plans", []);

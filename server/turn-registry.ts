@@ -15,6 +15,7 @@ export interface LiveTurn {
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
   turnLineId?: string;
+  roomMentionChain?: { spoken: Set<string>; readOnly: boolean; chainAsk?: import("./steer-queue.ts").ChainAsk };
   /** Forum privacy scope carried onto this peer turn; ends with the turn. */
   peerForum?: PeerForumContext;
 }
@@ -50,6 +51,11 @@ export class TurnRegistry {
     if (previous && previous !== turnId) this.turns.delete(previous);
     this.turns.set(turnId, { ...turn, rootId: turn.rootId ?? null, nowWatch: [] });
     this.threads.set(slot, turnId);
+  }
+
+  /** Stop only covers senders already running in that moment. */
+  liveAtStop() {
+    return new WeakSet(this.turns.values());
   }
 
   get(turnId: string): LiveTurn | undefined {

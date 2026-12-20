@@ -18,6 +18,22 @@ export interface ThreadState {
 /** Launch and permission rows in branch order, shared by plans on the same path. */
 export const workerEventsByPath = new WeakMap<readonly Message[], readonly Message[]>();
 
+// Room views show every row. Only the slots on the merged path change order.
+export function orderRoomRows(messages: Message[], leaf: string | null): void {
+  const byId = new Map(messages.map((row) => [row.id, row]));
+  const path: Message[] = [];
+  for (let id = leaf; id; ) {
+    const row = byId.get(id);
+    if (!row) return;
+    byId.delete(id);
+    path.push(row);
+    id = row.parentId ?? null;
+  }
+  for (let i = 0; i < messages.length; i++) {
+    if (!byId.has(messages[i]!.id)) messages[i] = path.pop()!;
+  }
+}
+
 /** A detached array can change without a store write. Drop its index on the first edit. */
 export function mutableWorkerPath(rows: Message[], source: readonly Message[] = rows) {
   const events = workerEventsByPath.get(source);

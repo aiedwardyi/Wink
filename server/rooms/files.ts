@@ -2,13 +2,14 @@
 // stream to disk, are fsynced, and only then get a row; a room reaches a blob
 // only through its row, so a crash leaves nothing the room can open.
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readdirSync, rmSync } from "node:fs";
+import { constants, copyFileSync, existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { mkdir, open, rename, rm, type FileHandle } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { pipeline, type Readable } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 
+import { groupPictureRoom } from "../../shared/group-picture.ts";
 import { sniffImageMime } from "../attachments.ts";
 import { byteRange } from "../byte-range.ts";
 import { IMMUTABLE_CACHE } from "../compression.ts";
@@ -492,8 +493,26 @@ export function serveRoomFile(req: IncomingMessage, res: ServerResponse, roomId:
   return file ? sendBlob(req, res, join(roomDir(roomId), file.id), file, preview) : Promise.resolve(false);
 }
 
+// Only the current picture follows a private group into its shared room.
+export function shareGroupPicture(groupId: string, picture: string, roomId: string) {
+  const local = groupPictureRoom({ id: groupId });
+  const file = roomFile(local, picture);
+  if (!file || roomFile(roomId, picture)) return;
+  const release = holdRoomFiles();
+  try {
+    mkdirSync(roomDir(roomId), { recursive: true, mode: 0o700 });
+    copyFileSync(join(roomDir(local), file.id), join(roomDir(roomId), file.id), constants.COPYFILE_FICLONE);
+    withDb(db => db.prepare(`
+      INSERT INTO room_files (room_id, id, owner, name, type, bytes, sha256, at)
+      SELECT ?, id, owner, name, type, bytes, sha256, at FROM room_files WHERE room_id = ? AND id = ?
+    `).run(roomId, local, file.id));
+  } finally {
+    release();
+  }
+}
+
 /** On start: half-written uploads, blobs without a row, and day-old uploads no message took. */
-export function sweepRoomFiles(groups: readonly { hosted?: { roomId: string }; picture?: string }[] = []): void {
+export function sweepRoomFiles(groups: readonly { id: string; hosted?: { roomId: string }; picture?: string }[] = []): void {
   try {
     if (roomFilesBusy() || !existsSync(ROOT())) return;
     const cutoff = Date.now() - UNSENT_MS;
@@ -504,12 +523,12 @@ export function sweepRoomFiles(groups: readonly { hosted?: { roomId: string }; p
           WHERE log.room_id = f.room_id AND log.files IS NOT NULL AND json_extract(sent.value, '$.id') = f.id
         )
       `).all(cutoff) as Array<{ room_id: string; id: string }>;
+      const rooms = new Set((db.prepare("SELECT id FROM rooms UNION SELECT room_id AS id FROM room_files").all() as Array<{ id: string }>).map((room) => room.id));
       const drop = db.prepare("DELETE FROM room_files WHERE room_id = ? AND id = ?");
       for (const row of stale) {
-        if (!groups.some((group) => group.hosted?.roomId === row.room_id && group.picture === row.id)) drop.run(row.room_id, row.id);
+        if (!groups.some((group) => groupPictureRoom(group) === row.room_id && group.picture === row.id)) drop.run(row.room_id, row.id);
       }
       const known = db.prepare("SELECT 1 FROM room_files WHERE room_id = ? AND id = ?");
-      const rooms = new Set((db.prepare("SELECT id FROM rooms").all() as Array<{ id: string }>).map((room) => room.id));
       for (const roomId of readdirSync(ROOT())) {
         if (!rooms.has(roomId)) continue;
         try {

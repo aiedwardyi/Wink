@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { basename, join } from "node:path";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { translate } from "./i18n.mjs";
 import { buildInstallScript, openBlankTerminal, openInstallTerminal, openSignInTerminal } from "./terminal-launch.mjs";
@@ -71,6 +73,7 @@ describe("install window language", () => {
       "Claude Code 설치 중이에요. 먼저 Git이 필요해서 관리자 확인 창이 한 번 뜨고, 5분 정도 걸려요...",
       "Git은 설치하지 않았어요. 채팅은 Git 없이도 잘 돼요. 코딩 프로젝트에만 필요해요. 다시 하려면 G를 누르세요.",
       "Wink에 필요한 도우미(Node.js)가 설치되지 않았어요. https://nodejs.org 에서 받은 뒤 Wink에서 다시 해 보세요.",
+      "저장 공간이 가득 찼어요. 공간을 비운 뒤 다시 시도해 주세요. Wink 설정 > 저장 공간",
       "설치가 끝나지 않았어요. Wink에서 다시 해 볼 수 있어요. 무슨 일이 있었는지는 위 내용에 있어요.",
       "완료: Wink가 $winkDir 폴더를 PATH에 추가했어요.",
     ]);
@@ -107,7 +110,7 @@ describe("install window language", () => {
 });
 
 describe("sign-in right after an install", () => {
-  const engines = ["claudeAgent", "codex", "antigravityAgent", "grokAgent"];
+  const engines = ["claudeAgent", "codex", "antigravityAgent", "grokAgent", "museAgent"];
   const signedIn = async (driverKind, platform) => {
     const fake = launcher(["spawn"]);
     expect(await openSignInTerminal({ driverKind, command: "engine login" }, platform, fake.run)).toBe(true);
@@ -175,7 +178,11 @@ describe("install window closes itself once the install worked", () => {
     const steps = lines.filter((line) => line.startsWith("powershell.exe"));
     expect(steps).toHaveLength(signInCommand ? 2 : 1);
     // Each step's failure returns before the close, which leaves the window open on its error.
-    for (const step of steps) expect(lines[lines.indexOf(step) + 1]).toMatch(/^if \(\$LASTEXITCODE -ne 0\) \{ .*return \}$/);
+    const install = lines.indexOf(steps[0]);
+    expect(lines[install + 1]).toBe("} *>&1 | ForEach-Object {");
+    expect(lines[install + 4]).toBe("if ($LASTEXITCODE -ne 0) {");
+    expect(lines.findIndex((line) => /^if \(\$LASTEXITCODE -ne 0\) \{ Write-Host "Installing didn't finish\..*"; return \}$/.test(line))).toBeGreaterThan(install);
+    if (signInCommand) expect(lines[lines.indexOf(steps[1]) + 1]).toBe("if ($LASTEXITCODE -ne 0) { return }");
   });
 
   it("keeps the window open on failure, and the file it opens ends by closing it", async () => {
@@ -187,28 +194,109 @@ describe("install window closes itself once the install worked", () => {
 
   it.each(engines.flatMap((driverKind) => signIns.map(([label, signInCommand]) => [driverKind, label, signInCommand])))("%s, %s a sign-in, exits the macOS shell only when everything succeeded", (driverKind, _label, signInCommand) => {
     const script = buildInstallScript({ driverKind, command: "a\nb", signInCommand }, "darwin");
-    expect(script).toMatch(/\n\(\nset -o pipefail\na\nb\n\).* && exit$/);
+    expect(script).toMatch(/\nset -o pipefail\noutput=\$\( \(\na\nb\n\) 2>&1 \| while /);
+    expect(script).toMatch(/\ndone \)\nresult=\$\?/);
+    expect(script).toMatch(/\nwink_install 3>&1\n\).* && exit$/);
     expect(script.match(/\bexit\b/g)).toHaveLength(1);
+  });
+});
+
+describe("install done signal", () => {
+  it("cleans up without reporting completion when the shell cannot open the install window", async () => {
+    const fake = launcher(["refused"]);
+    const onDone = vi.fn();
+    expect(await openInstallTerminal({ command: "install" }, "win32", fake.run, { tempDir, onDone })).toBe(false);
+    expect(existsSync(fake.calls[0].args.at(-1))).toBe(false);
+    expect(onDone).not.toHaveBeenCalled();
+  });
+
+  if (process.platform === "win32") it("tracks the PowerShell window through a close before the marker", async () => {
+    const dir = mkdtempSync(join(tempDir, "hidden window "));
+    const cli = join(dir, "installed.cmd");
+    const run = (file, args, options) => {
+      expect(file).toBe("powershell.exe");
+      expect(options.windowsHide).toBe(true);
+      const script = args.at(-1);
+      const text = readFileSync(script, "utf8");
+      expect(text).toContain("Start-Process -PassThru");
+      writeFileSync(script, text.replace("Start-Process -PassThru", "Start-Process -WindowStyle Hidden -PassThru")
+        .replace("New-Item -ItemType File", "[Environment]::Exit(7)\nNew-Item -ItemType File"));
+      return execFile(file, args, { windowsHide: true, env: { ...process.env, HOME: dir, USERPROFILE: dir, LOCALAPPDATA: dir, TEMP: dir, TEST_CLI: cli } });
+    };
+    const { promise, resolve } = Promise.withResolvers();
+    const opened = await openInstallTerminal({ command: "Set-Content -LiteralPath $env:TEST_CLI -Value stub; exit 0" },
+      "win32", run, { tempDir: dir, onDone: () => resolve(existsSync(cli)) });
+    expect(opened).toBe(true);
+    expect(await promise).toBe(true);
+    expect(fs.readdirSync(dir).filter((name) => name.endsWith(".done") || name.endsWith(".ps1"))).toEqual([]);
+  });
+
+  it("reports completion once even when PowerShell still holds the marker open", async () => {
+    const fake = launcher(["spawn"]);
+    const onDone = vi.fn();
+    const watcher = Object.assign(new EventEmitter(), { close: vi.fn() });
+    const watch = vi.spyOn(fs, "watch").mockReturnValue(watcher);
+    const remove = vi.spyOn(fs, "rmSync").mockImplementation(() => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); });
+    syncBuiltinESMExports();
+    try {
+      expect(await openInstallTerminal({ command: "install" }, "win32", fake.run, { tempDir, onDone })).toBe(true);
+      const name = basename(written(fake.calls[0]).match(/New-Item -ItemType File -Path '([^']+)'/)[1]);
+      const change = watch.mock.calls[0][1];
+      expect(() => change("rename", name)).not.toThrow();
+      change("change", name);
+      fake.close();
+      await Promise.resolve();
+      expect(remove).toHaveBeenCalledExactlyOnceWith(join(tempDir, name), { force: true });
+      expect(watcher.close).toHaveBeenCalledOnce();
+      expect(onDone).toHaveBeenCalledOnce();
+    } finally {
+      remove.mockRestore();
+      watch.mockRestore();
+      syncBuiltinESMExports();
+    }
+  });
+
+  it("writes the done marker only when asked, just before the window closes", () => {
+    const doneFile = join(tempDir, "engine.done");
+    const lines = buildInstallScript({ driverKind: "claudeAgent", command: "install" }, "win32", undefined, doneFile).split("\n");
+    expect(lines.at(-1)).toBe("[System.Environment]::Exit(0)");
+    expect(lines.at(-2)).toContain(`New-Item -ItemType File -Path '${doneFile}'`);
+    expect(buildInstallScript({ driverKind: "claudeAgent", command: "install" }, "win32").split("\n").at(-2)).not.toContain("New-Item");
+  });
+
+  it("calls onDone when the installer writes its done marker, and removes the marker", async () => {
+    const fake = launcher(["spawn"]);
+    const onDone = vi.fn();
+    expect(await openInstallTerminal({ driverKind: "codex", command: "install" }, "win32", fake.run, { pathEnv: "", tempDir, onDone })).toBe(true);
+    const doneFile = written(fake.calls[0]).match(/New-Item -ItemType File -Path '([^']+)'/)?.[1];
+    expect(doneFile).toBeDefined();
+    writeFileSync(doneFile, "");
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledTimes(1), { timeout: 5000, interval: 20 });
+    expect(existsSync(doneFile)).toBe(false);
   });
 });
 
 function launcher(outcomes) {
   const calls = [];
+  let child;
   const run = (executable, args, options) => {
     calls.push({ executable, args, options });
-    const child = new EventEmitter();
+    child = new EventEmitter();
+    if (executable === "powershell.exe") child.stdout = new EventEmitter();
     child.unref = () => {};
     const outcome = outcomes.shift() ?? "spawn";
     queueMicrotask(() => {
       if (outcome === "throw") child.emit("error", new Error("missing terminal"));
       else {
         child.emit("spawn");
-        child.emit("exit", 0, null);
+        if (child.stdout && outcome === "refused") child.emit("close", 1);
+        else if (child.stdout) child.stdout.emit("data", Buffer.from("1"));
+        else child.emit("exit", 0, null);
       }
     });
     return child;
   };
-  return { calls, run };
+  return { calls, run, close: () => child.emit("close", 0) };
 }
 
 describe("blank terminal launcher", () => {
@@ -227,6 +315,22 @@ describe("blank terminal launcher", () => {
     const fake = launcher(["spawn"]);
     expect(await openSignInTerminal({ driverKind: "antigravityAgent", command: "agy" }, "darwin", fake.run)).toBe(true);
     expect(fake.calls[0].args.join(" ")).toContain('&& AGY_CLI_DISABLE_AUTO_UPDATE=true agy"');
+  });
+
+  it("disables Muse auto-updates in Windows sign-in terminals only", async () => {
+    const win = launcher(["spawn"]);
+    expect(await openSignInTerminal({ driverKind: "museAgent", command: "muse login" }, "win32", win.run)).toBe(true);
+    expect(Buffer.from(win.calls[0].args.at(-1), "base64").toString("utf16le")).toMatch(/\n\$env:MUSE_NO_AUTO_UPDATE='1'; muse login$/);
+    const mac = launcher(["spawn"]);
+    expect(await openSignInTerminal({ driverKind: "museAgent", command: "muse login" }, "darwin", mac.run)).toBe(true);
+    expect(mac.calls[0].args.join(" ")).toContain('&& muse login"');
+    expect(mac.calls[0].args.join(" ")).not.toContain("MUSE_NO_AUTO_UPDATE");
+    const linux = launcher([]);
+    expect(await openSignInTerminal({ driverKind: "museAgent", command: "muse login" }, "linux", linux.run)).toBe(false);
+    const installLines = buildInstallScript({ driverKind: "museAgent", command: "install", signInCommand: "muse login" }, "win32").split("\n");
+    const encoded = installLines.filter((line) => line.includes("-EncodedCommand")).map((line) => Buffer.from(line.split(" ").at(-1), "base64").toString("utf16le"));
+    expect(encoded[0]).not.toContain("MUSE_NO_AUTO_UPDATE");
+    expect(encoded[1]).toBe("$env:MUSE_NO_AUTO_UPDATE='1'; muse login");
   });
 
   it.each([

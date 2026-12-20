@@ -10,6 +10,7 @@ export interface AccountContext {
   readonly of: string;
   readonly home: string;
   readonly generation: number;
+  readonly identity?: string;
 }
 
 export function canonicalAccountHome(home: string): string {
@@ -28,7 +29,33 @@ export function claudeAccountAdmission(status: { loggedIn: boolean; email?: unkn
 
 const SELECTOR = /^(?:ANTHROPIC_|CLAUDE_CODE_USE_|CLAUDE_CODE_OAUTH_|CODEX_|OPENAI_|AZURE_|AWS_|BEDROCK_|VERTEX_|GOOGLE_APPLICATION_CREDENTIALS$|GOOGLE_CLOUD_|GOOGLE_GENAI_|CLOUD_ML_|CLAUDE_CONFIG_DIR$|CLAUDE_PROFILE$|CLAUDECODE$|CLAUDE_CODE_ENTRYPOINT$|GROK_HOME$|GROK_AUTH|XAI_|OMB_|OGB_|ORBIT_|COMMS_)/;
 
+const VALUE_FLAGS = new Map<string, ReadonlySet<string>>([
+  ["antigravityAgent", new Set(["--add-dir", "--agent", "--conversation", "-r", "--resume", "--effort", "-i", "--prompt-interactive",
+    "--input-format", "--json-schema", "--log-file", "--mode", "--model", "-m", "--output-format", "-p", "--print", "--prompt",
+    "--print-timeout", "--project", "--settings", "--gemini_dir", "--app_data_dir"])],
+  ["claudeAgent", new Set(["-p", "--print", "--model", "-m", "--effort", "--settings", "--setting-sources", "--permission-mode",
+    "--allowedTools", "--allowed-tools", "--disallowedTools", "--disallowed-tools", "--tools", "--add-dir", "--mcp-config",
+    "--system-prompt", "--append-system-prompt", "--agent", "--agents", "--betas", "--fallback-model", "--max-budget-usd",
+    "--output-format", "--input-format", "--session-id", "--resume", "-r"])],
+  ["grokAgent", new Set(["-m", "--model", "--effort", "-p", "--prompt"])],
+]);
+
+function hasConflictingSelector(driver: string, args: string[]): boolean {
+  const values = VALUE_FLAGS.get(driver);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--" || arg === "--%") break;
+    if (driver === "codex" && /^(?:--profile(?:=|$)|-p$|--with-api-key$|--api-key(?:=|$)|--oss$|--local-provider(?:=|$))/.test(arg)) return true;
+    if (driver === "antigravityAgent" && /^(?:--gemini_dir(?:=|$)|--app_data_dir(?:=|$))/.test(arg)) return true;
+    if ((driver === "claudeAgent" || driver === "grokAgent") && /^--api-key(?:=|$)/.test(arg)) return true;
+    if (values?.has(arg)) i++;
+  }
+  return false;
+}
+
 export const claudeSkillDescriptionCap = z.int().positive();
+
+type AccountLaunch = { args: string[]; env: NodeJS.ProcessEnv };
 
 export function accountLaunch(
   account: AccountContext | undefined,
@@ -37,14 +64,26 @@ export function accountLaunch(
   source: NodeJS.ProcessEnv,
   userSetup = false,
   creditKey?: string,
-): { args: string[]; env: NodeJS.ProcessEnv } {
+): AccountLaunch {
   if (!account) return { args, env: source };
-  if (driver !== "claudeAgent" && driver !== "codex" && driver !== "grokAgent") throw new Error("Unsupported account engine");
-  if (args.some((arg) => /^(?:--profile(?:=|$)|--with-api-key$|--api-key(?:=|$)|--oss$|--local-provider(?:=|$))/.test(arg) || (driver === "codex" && arg === "-p"))) throw new Error("Conflicting account launch selector");
+  if (driver !== "claudeAgent" && driver !== "codex" && driver !== "grokAgent" && driver !== "antigravityAgent") throw new Error("Unsupported account engine");
+  if (hasConflictingSelector(driver, args)) throw new Error("Conflicting account launch selector");
   const env = { ...source };
   const grants = Object.keys(env).filter((key) => /^WINK_MCP_[A-Z0-9_]+$/.test(key));
   applyCredentialAllowlist(env, grants);
   for (const key of Object.keys(env)) if (SELECTOR.test(key.toUpperCase())) delete env[key];
+  if (driver === "antigravityAgent") {
+    if (userSetup) {
+      for (const key of Object.keys(env)) if (/^(?:AGY_HOME|AGY_ACCOUNT|AGY_CLI_FORCE_FILE_TOKEN_STORAGE|AGY_ENABLE_SHARED_SERVER|AGY_ADC_AUTH)$/i.test(key)) delete env[key];
+      env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "true";
+      return { env, args: ["--gemini_dir", join(account.home, ".gemini"), ...args] };
+    }
+    for (const key of Object.keys(env)) if (/^(?:HOME|USERPROFILE|AGY_HOME|AGY_ACCOUNT|AGY_CLI_FORCE_FILE_TOKEN_STORAGE|AGY_ENABLE_SHARED_SERVER|AGY_ADC_AUTH)$/i.test(key)) delete env[key];
+    env.HOME = account.home;
+    env.USERPROFILE = account.home;
+    if (account.generation > 0) env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "true";
+    return { env, args };
+  }
   if (driver === "grokAgent") {
     env.GROK_HOME = account.home;
     return { env, args };

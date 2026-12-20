@@ -35,11 +35,13 @@ export type StreamKind = "assistant_text" | "reasoning_text";
 
 export type StreamBuffers = {
   streaming?: string;
+  replyTurnId?: string;
   reasoning?: string;
 };
 
 export type TurnStreamState = {
   streaming: Record<string, string>;
+  replyTurnId?: Record<string, string>;
   reasoning: Record<string, string>;
   signal: TurnSignals;
   reveal?: Record<string, { whole: number; ended?: boolean }>;
@@ -77,6 +79,7 @@ export function buffersForTurn(
 /** A thread's turn without its typed text: it changes per stage, not per frame. */
 export type ThreadTurn = {
   signal?: TurnSignal;
+  replyTurnId?: string;
   turnId: string;
   heard: number;
   /** "" once that stream kind arrived, as turnPhase reads it. */
@@ -90,6 +93,7 @@ export function threadTurn(state: TurnStreamState, threadId: string, lastMessage
   const live = buffersForTurn(state, threadId, lastMessageId);
   return {
     signal: state.signal[threadId],
+    replyTurnId: state.replyTurnId?.[threadId],
     turnId: currentTurnId(state, threadId, lastMessageId),
     heard: state.heard?.[threadId] ?? 0,
     streaming: live.streaming === undefined ? undefined : "",
@@ -100,7 +104,7 @@ export function threadTurn(state: TurnStreamState, threadId: string, lastMessage
 }
 
 export function sameThreadTurn(a: ThreadTurn, b: ThreadTurn): boolean {
-  return a.signal === b.signal && a.turnId === b.turnId && a.heard === b.heard && a.streaming === b.streaming
+  return a.signal === b.signal && a.turnId === b.turnId && a.replyTurnId === b.replyTurnId && a.heard === b.heard && a.streaming === b.streaming
     && a.reasoning === b.reasoning && a.replying === b.replying && a.ended === b.ended;
 }
 
@@ -471,10 +475,11 @@ function withoutThreadBuffers(
     return prev;
   }
   const { [threadId]: _s, ...streaming } = prev.streaming;
+  const { [threadId]: _id, ...replyTurnId } = prev.replyTurnId ?? {};
   const { [threadId]: _r, ...reasoning } = prev.reasoning;
   const { [threadId]: _t, ...turn } = prev.turn ?? {};
   const { [threadId]: _v, ...reveal } = prev.reveal ?? {};
-  return { ...prev, streaming, reasoning, turn, signal, gen, ...(prev.reveal ? { reveal } : {}) };
+  return { ...prev, streaming, reasoning, replyTurnId, turn, signal, gen, reveal: prev.reveal && reveal };
 }
 
 /**
@@ -530,7 +535,9 @@ export function writeStreamDelta(
     delete reasoning[threadId];
   }
   const { [threadId]: _v, ...reveal } = prev.reveal ?? {};
-  return { ...prev, streaming, reasoning, turn: { ...prev.turn, [threadId]: currentTurn }, ...(!same && prev.reveal ? { reveal } : {}) };
+  const replyTurnId = delta.replyTurnId && prev.replyTurnId?.[threadId] !== delta.replyTurnId
+    ? { ...prev.replyTurnId, [threadId]: delta.replyTurnId } : prev.replyTurnId;
+  return { ...prev, streaming, reasoning, replyTurnId, turn: { ...prev.turn, [threadId]: currentTurn }, reveal: same ? prev.reveal : prev.reveal && reveal };
 }
 
 /** Move the current wait onto a new tail without dropping its buffers. */

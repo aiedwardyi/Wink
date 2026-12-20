@@ -148,7 +148,20 @@ describe("MSP turns (fake host)", () => {
     await create();
     await instance.adapter.sendTurn({ threadId: "t-serve-args", text: "hi" });
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
-    expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual(argv);
+    expect(JSON.parse(readFileSync(dump, "utf8")).argv).toEqual([...argv, "--contributor-mode", "off"]);
+  });
+
+  it("switches an unpinned Spark resume to Ember before sending", async () => {
+    const dump = join(scratch, "resume.json");
+    process.env.FAKE_MSP_DUMP = dump;
+    process.env.FAKE_MSP_STATE = join(scratch, "resume-state.json");
+    writeFileSync(process.env.FAKE_MSP_STATE, JSON.stringify({ saved: "muse-spark-1.3-contributor" }));
+    await create();
+    await instance.adapter.sendTurn({ threadId: "api", text: "hi", resumeCursor: "saved" });
+    expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
+    expect(JSON.parse(readFileSync(`${dump}.config.json`, "utf8"))).toContainEqual(
+      expect.objectContaining({ method: "session/setModel", params: expect.objectContaining({ model: { modelId: "muse-ember-1.1" } }) }),
+    );
   });
 
   describe("under the user's contributor mode", () => {
@@ -168,7 +181,7 @@ describe("MSP turns (fake host)", () => {
       expect(await turn("t-contributor", model)).toMatchObject({ ok: true });
     });
 
-    it("never hands an Ember turn the prewarmed handshake host", async () => {
+    it("answers on Ember after prewarming a host", async () => {
       await create();
       await instance.prepare!();
       expect(await turn("t-contributor-warm", "muse-ember-1.1")).toMatchObject({ ok: true });
@@ -338,7 +351,7 @@ describe("MSP turns (fake host)", () => {
     expect(await recorder.until((e) => e.type === "turn.completed")).toMatchObject({ ok: true });
     expect(JSON.parse(readFileSync(`${dump}.config.json`, "utf8"))).toContainEqual({
       method: "session/start",
-      modelId: "muse-spark-1.3",
+      modelId: "muse-ember-1.1",
     });
     expect(JSON.parse(readFileSync(`${dump}.turn.json`, "utf8"))).toEqual([{ type: "text", text: "hi" }]);
     expect(recorder.events).toContainEqual(
@@ -967,7 +980,7 @@ describe("MSP turns (fake host)", () => {
     await create();
     expect(instance.adapter.capabilities.sessionModelSwitch).toBe("in-session");
 
-    await instance.adapter.sendTurn({ threadId: "t-switch", text: "hi", model: "muse-spark-1.3" });
+    await instance.adapter.sendTurn({ threadId: "t-switch", text: "hi", model: "previous-model" });
     const first = await recorder.until((e) => e.type === "turn.completed");
     expect(first).toMatchObject({ ok: true });
     const started = recorder.events.find((e) => e.type === "session.started");
@@ -989,7 +1002,7 @@ describe("MSP turns (fake host)", () => {
     const set = calls.find((c) => c.method === "session/setModel");
     expect(set?.params).toMatchObject({
       sessionId: "fake-msp-session",
-      model: { modelId: "muse-spark-1.3-contributor" },
+      model: { modelId: "muse-ember-1.1" },
     });
     expect(set?.params.commandId).toMatch(V7);
 
@@ -998,15 +1011,15 @@ describe("MSP turns (fake host)", () => {
       (e) => e.type === "turn.completed" && (e as { turnId?: string }).turnId !== second.turnId && e !== first,
     );
     const lastStarted = [...recorder.events].reverse().find((e) => e.type === "session.started");
-    expect(lastStarted).toMatchObject({ sessionId: "project:fake-msp-session", model: "muse-spark-1.3-contributor" });
+    expect(lastStarted).toMatchObject({ sessionId: "project:fake-msp-session", model: "muse-ember-1.1" });
   });
 
-  it("recovers Contributor 1.3 when resumed reasoning is not issued to the caller", async () => {
+  it("recovers a retired Contributor pick on Ember when resumed reasoning is not issued to the caller", async () => {
     const dump = join(scratch, "muse-contributor-encrypted.json");
     process.env.FAKE_MSP_DUMP = dump;
     process.env.FAKE_MSP_STATE = join(scratch, "muse-contributor-encrypted-state.json");
     await create("resume-encrypted-poisoned");
-    await instance.adapter.sendTurn({ threadId: "t-contributor-encrypted", text: "hey", model: "muse-spark-1.3" });
+    await instance.adapter.sendTurn({ threadId: "t-contributor-encrypted", text: "hey", model: "previous-model" });
     const first = await recorder.until((e) => e.type === "turn.completed");
     expect(first).toMatchObject({ ok: true });
 
@@ -1025,7 +1038,7 @@ describe("MSP turns (fake host)", () => {
     );
     expect(JSON.parse(readFileSync(`${dump}.config.json`, "utf8"))).toContainEqual({
       method: "session/start",
-      modelId: "muse-spark-1.3-contributor",
+      modelId: "muse-ember-1.1",
     });
     expect(JSON.parse(readFileSync(`${dump}.turn.json`, "utf8"))).toEqual([{ type: "text", text: "hey" }]);
   });
@@ -1307,8 +1320,8 @@ describe.runIf(process.platform === "win32")("MSP Muse host start (fake install)
       MUSE_RELEASE_INFO: readFileSync(join(dir, ".muse-release-info.json"), "utf8"),
       PSExecutionPolicyPreference: "Bypass",
     });
-    // The version probe still runs the launcher, and with it Muse's update check.
-    expect(exec.mock.calls.some(([cli, args]) => cli === install.cli && args.includes("--version"))).toBe(true);
+    // The version probe still runs the launcher, with background updates held while the active exe is present.
+    expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === "1")).toBe(true);
   });
 
   it("lowers a direct-started handshake host and leaves the launcher at Normal", async () => {
@@ -1341,15 +1354,27 @@ describe.runIf(process.platform === "win32")("MSP Muse host start (fake install)
     expect(serveCalls().map(([command]) => command)).toEqual([install.exe, next]);
   });
 
+  it("runs the active exe directly even when Muse's update stamp is stale", async () => {
+    writeFileSync(join(dir, ".muse-update-checked-at"), "0\n");
+    expect(await runTurn("t-stale-stamp")).toMatchObject({ ok: true });
+    expect(serveCalls().at(-1)![0]).toBe(install.exe);
+    expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === "1")).toBe(true);
+  });
+
   it.each<[string, () => void]>([
     ["the version file is missing", () => rmSync(join(dir, ".muse-version"))],
     ["the exe it names is gone", () => rmSync(install.exe)],
-    ["Muse's update check is due", () => writeFileSync(join(dir, ".muse-update-checked-at"), "0\n")],
+    ["the channel switched", () => writeFileSync(join(dir, ".muse-channel"), "muse-canary\n")],
     ["the exe fails to start", () => mapped.clear()],
-  ])("falls back to the launcher when %s", async (_, breakInstall) => {
+  ])("falls back to the launcher without holding repairs when %s", async (reason, breakInstall) => {
     breakInstall();
     expect(await runTurn("t-fallback")).toMatchObject({ ok: true });
-    expect(serveCalls().at(-1)![0]).toBe(install.cli);
+    const [command, , opts] = serveCalls().at(-1)!;
+    expect(command).toBe(install.cli);
+    expect(opts.env?.MUSE_NO_AUTO_UPDATE).toBeUndefined();
+    if (reason !== "the exe fails to start") {
+      expect(exec.mock.calls.some(([cli, args, probeOpts]) => cli === install.cli && args.includes("--version") && probeOpts.env?.MUSE_NO_AUTO_UPDATE === undefined)).toBe(true);
+    }
   });
 });
 
@@ -2081,5 +2106,31 @@ describe("MSP warm host (recorded transport)", () => {
     expect(seen).not.toContain(account);
     expect(seen).not.toContain(hash);
     expect(JSON.stringify(snapshot)).not.toContain(hash);
+  });
+});
+
+describe("MSP snapshot", () => {
+  const SLOW_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "slow-version-cli.ts");
+  const create = (cli: string) => createMspDriver({
+    driverKind: "museAgent",
+    displayName: "MSP Probe",
+    models: { default: "muse-spark-1.3", options: [] },
+    defaultCli: cli,
+    nativeSource: "muse.msp",
+    loginNote: "sign in",
+    isAuthenticated: () => true,
+  }).create({ instanceId: "msp-probe", displayName: "MSP Probe", environment: { SLOW_VERSION_DELAY_MS: "20000" }, enabled: true, config: { cli, fullAuto: false } });
+
+  it("an installed CLI whose --version times out is not answering, not missing", async () => {
+    process.env.SLOW_VERSION_DELAY_MS = "20000";
+    const instance = await create(SLOW_CLI);
+    try {
+      const snap = await instance.snapshot();
+      expect(snap).toMatchObject({ state: "unavailable", reason: `\`${SLOW_CLI}\` did not answer --version` });
+      expect(snap.cliMissing).toBe(false);
+    } finally {
+      delete process.env.SLOW_VERSION_DELAY_MS;
+      await instance.dispose();
+    }
   });
 });

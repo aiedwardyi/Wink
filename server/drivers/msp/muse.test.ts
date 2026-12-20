@@ -1,11 +1,15 @@
-import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { MspMuseAgentDriver, MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS, museDirectHost, museServeArgs } from "./muse.ts";
 import { classifyMuseError, museDefaultCli } from "../acp/muse.ts";
 import { setWslGateForTests } from "../../wsl-gate.ts";
+import { resetPathCacheForTests } from "../../env-path.ts";
+import { ProviderRegistry } from "../../harness/registry.ts";
+import * as procs from "../../procs.ts";
+import { testHome } from "../../testing/test-home.ts";
 import { defaultModelEffort } from "../../../shared/model-effort.ts";
 import { fakeMuseInstall, museReleaseInfo } from "../../testing/fake-muse-install.ts";
 
@@ -27,13 +31,13 @@ describe("museServeArgs", () => {
   const off = ["-c", "run.reminder_roster.agents=[]"];
 
   it("trusts the workspace and turns the reminder agents off from 1.4.15 on a native CLI", () => {
-    expect(museServeArgs("Muse Code 1.4.15 (1.4.15-R8339.1)", false)).toEqual([...trust, ...off]);
-    expect(museServeArgs("Muse Code 1.5.0 (1.5.0-R1.1)", false)).toEqual([...trust, ...off]);
-    expect(museServeArgs("Muse Code 2.0.1", false)).toEqual([...trust, ...off]);
+    expect(museServeArgs("Muse Code 1.4.15 (1.4.15-R8339.1)", false)).toEqual([...trust, ...off, "--contributor-mode", "off"]);
+    expect(museServeArgs("Muse Code 1.5.0 (1.5.0-R1.1)", false)).toEqual([...trust, ...off, "--contributor-mode", "off"]);
+    expect(museServeArgs("Muse Code 2.0.1", false)).toEqual([...trust, ...off, "--contributor-mode", "off"]);
   });
 
   it("still trusts the workspace behind WSL, where only the -c switch is unsafe", () => {
-    expect(museServeArgs("Muse Code 1.4.20 (1.4.20-R8619.1)", true)).toEqual(trust);
+    expect(museServeArgs("Muse Code 1.4.20 (1.4.20-R8619.1)", true)).toEqual([...trust, "--contributor-mode", "off"]);
   });
 
   it("turns contributor mode off for a model with no contributor build", () => {
@@ -41,21 +45,20 @@ describe("museServeArgs", () => {
     expect(museServeArgs(v, false, "muse-ember-1.1")).toEqual([...trust, ...off, "--contributor-mode", "off"]);
     expect(museServeArgs(v, true, "muse-ember-1.1")).toEqual([...trust, "--contributor-mode", "off"]);
     for (const model of ["muse-spark-1.3", "muse-spark-1.3-contributor", "muse-spark-1.2", undefined]) {
-      expect(museServeArgs(v, false, model)).toEqual([...trust, ...off]);
+      expect(museServeArgs(v, false, model)).toEqual([...trust, ...off, "--contributor-mode", "off"]);
     }
   });
 
-  it("leaves older and unknown CLIs on a plain serve", () => {
-    expect(museServeArgs("Muse Code 1.4.14 (1.4.14-R7309.1)", false)).toEqual([]);
-    expect(museServeArgs("Muse Code 1.3.20", false)).toEqual([]);
-    expect(museServeArgs("", false)).toEqual([]);
-    expect(museServeArgs(null, false)).toEqual([]);
-    expect(museServeArgs("Muse Code 1.4.14 (1.4.14-R7309.1)", true)).toEqual([]);
+  it("omits workspace flags on older and unknown CLIs", () => {
+    expect(museServeArgs("Muse Code 1.4.14 (1.4.14-R7309.1)", false)).toEqual(["--contributor-mode", "off"]);
+    expect(museServeArgs("Muse Code 1.3.20", false)).toEqual(["--contributor-mode", "off"]);
+    expect(museServeArgs("", false)).toEqual(["--contributor-mode", "off"]);
+    expect(museServeArgs(null, false)).toEqual(["--contributor-mode", "off"]);
+    expect(museServeArgs("Muse Code 1.4.14 (1.4.14-R7309.1)", true)).toEqual(["--contributor-mode", "off"]);
   });
 });
 
 describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)", () => {
-  const now = Date.now();
   const setup = () => {
     const dir = mkdtempSync(join(tmpdir(), "omb-muse-launcher-"));
     return { dir, ...fakeMuseInstall(dir, "unused.js") };
@@ -64,8 +67,9 @@ describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)",
 
   it("names the active exe and hands it the launcher's env", () => {
     const { dir, cli, exe } = setup();
-    expect(museDirectHost(cli, { PATH: "p" }, now)).toEqual({
+    expect(museDirectHost(cli, { PATH: "p" })).toEqual({
       command: exe,
+      version: "1.4.18-R1.1",
       env: { PATH: "p", PSExecutionPolicyPreference: "Bypass", MUSE_RELEASE_INFO: readFileSync(join(dir, ".muse-release-info.json"), "utf8") },
     });
   });
@@ -73,12 +77,11 @@ describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)",
   it("drops release info that names another build, like the launcher", () => {
     const { dir, cli } = setup();
     writeFileSync(join(dir, ".muse-release-info.json"), museReleaseInfo("1.4.17-R1.1"));
-    expect(museDirectHost(cli, { MUSE_RELEASE_INFO: "stale" }, now)?.env).not.toHaveProperty("MUSE_RELEASE_INFO");
+    expect(museDirectHost(cli, { MUSE_RELEASE_INFO: "stale" })?.env).not.toHaveProperty("MUSE_RELEASE_INFO");
   });
 
-  it.each<[string, Record<string, string>, (dir: string) => void]>([
-    ["an update check is due", {}, (dir) => checkedAt(dir, 0)],
-    ["the check time is unreadable", {}, (dir) => writeFileSync(join(dir, ".muse-update-checked-at"), "soon\n")],
+  it.each<[string, Record<string, string>, (dir: string, exe: string) => void]>([
+    ["the exe it names is missing", {}, (_dir, exe) => rmSync(exe)],
     ["a sync update is asked for", { MUSE_SYNC_UPDATE: "1" }, () => {}],
     ["the channel switches", { MUSE_CHANNEL: "muse-canary" }, () => {}],
     ["the channel is unsupported", { MUSE_CHANNEL: "nightly" }, () => {}],
@@ -86,27 +89,89 @@ describe.runIf(process.platform === "win32")("museDirectHost (launcher mirror)",
     ["an install is running", { MUSE_LAUNCHER_INSTALL: "1" }, () => {}],
     ["an internal update is running", { MUSE_INTERNAL_UPDATE: "1" }, () => {}],
   ])("keeps the launcher when %s", (_, env, edit) => {
-    const { dir, cli } = setup();
-    edit(dir);
-    expect(museDirectHost(cli, env, now)).toBeNull();
+    const { dir, cli, exe } = setup();
+    edit(dir, exe);
+    expect(museDirectHost(cli, env)).toBeNull();
   });
 
-  it("follows the update interval and the auto-update switch", () => {
+  it("runs the active exe directly even when the update stamp is stale or unreadable", () => {
     const { dir, cli, exe } = setup();
-    checkedAt(dir, Math.floor(now / 1000) - 10);
-    expect(museDirectHost(cli, {}, now)?.command).toBe(exe);
-    expect(museDirectHost(cli, { MUSE_UPDATE_INTERVAL_SECONDS: "5" }, now)).toBeNull();
     checkedAt(dir, 0);
-    expect(museDirectHost(cli, { MUSE_NO_AUTO_UPDATE: "1" }, now)?.command).toBe(exe);
+    expect(museDirectHost(cli, {})?.command).toBe(exe);
+    expect(museDirectHost(cli, { MUSE_UPDATE_INTERVAL_SECONDS: "5" })?.command).toBe(exe);
+    writeFileSync(join(dir, ".muse-update-checked-at"), "soon\n");
+    expect(museDirectHost(cli, {})?.command).toBe(exe);
+    expect(museDirectHost(cli, { MUSE_SYNC_UPDATE: "1", MUSE_NO_AUTO_UPDATE: "1" })?.command).toBe(exe);
   });
 
   it("leaves a CLI that is not the Muse launcher alone", () => {
-    expect(museDirectHost(process.execPath, {}, now)).toBeNull();
+    expect(museDirectHost(process.execPath, {})).toBeNull();
   });
 
   it("keeps the launcher for a configured CLI with fixed args", () => {
     const { cli } = setup();
-    expect(museDirectHost(`"${cli}" --profile work`, {}, now)).toBeNull();
+    expect(museDirectHost(`"${cli}" --profile work`, {})).toBeNull();
+  });
+});
+
+describe.runIf(process.platform === "win32")("Windows Muse discovery", () => {
+  beforeEach(() => {
+    vi.stubEnv("LOCALAPPDATA", mkdtempSync(join(testHome(), "local-")));
+    vi.stubEnv("PATH", testHome());
+    vi.stubEnv("OMB_EXTRA_PATH", "");
+    vi.stubEnv("META_API_KEY", "");
+    resetPathCacheForTests();
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    resetPathCacheForTests();
+    setWslGateForTests(null);
+  });
+
+  it("finds a cold native install on the next picker refresh without a PATH change", async () => {
+    const dir = join(process.env.LOCALAPPDATA!, "Programs", "muse");
+    setWslGateForTests({ env: { ORBIT_NO_WSL: "1" } });
+    const registry = new ProviderRegistry([MspMuseAgentDriver], { cacheDir: testHome() });
+    const exec = vi.spyOn(procs, "execCli").mockImplementation((_cli, _args, _opts, cb) => cb(Object.assign(new Error("ENOENT"), { code: "ENOENT" }), ""));
+    try {
+      await registry.load({ muse: { driver: "museAgent" } });
+      expect((await registry.describe())[0].snapshot).toMatchObject({ state: "unavailable", cliMissing: true });
+      mkdirSync(dir, { recursive: true });
+      fakeMuseInstall(dir, "unused.js", "1.5.1-R11278.1");
+      exec.mockClear().mockImplementation((_cli, _args, opts, cb) => {
+        // Simulate a 20 s cold start without sleeping or launching PowerShell.
+        if (Number(opts.timeout) < 20_000) cb(Object.assign(new Error("timeout"), { killed: true }), "");
+        else cb(null, "Muse Code 1.5.1 (1.5.1-R11278.1)");
+      });
+      const [row] = await registry.describe({ refresh: true });
+      expect(row.cliCandidates?.[0]?.toLowerCase()).toBe(join(dir, "muse.cmd").toLowerCase());
+      expect(row.snapshot).toMatchObject({ state: "available", authenticated: false, version: expect.stringContaining("1.5.1") });
+      expect(row.models.options).toEqual(MSP_MUSE_MODELS.options);
+      expect(exec).not.toHaveBeenCalled();
+
+      const listRunning = vi.fn(() => "");
+      setWslGateForTests({ env: {}, listRunning });
+      await registry.get("muse")!.snapshot();
+      expect(listRunning).not.toHaveBeenCalled();
+    } finally {
+      await registry.disposeAll();
+    }
+  });
+
+  it.each(["muse", "wsl muse"])("only describes an explicit WSL install as asleep for %s", async (cli) => {
+    setWslGateForTests({ env: {}, listRunning: () => "" });
+    vi.spyOn(procs, "execCli").mockImplementation((_cli, _args, _opts, cb) => cb(Object.assign(new Error("ENOENT"), { code: "ENOENT" }), ""));
+    const instance = await MspMuseAgentDriver.create({
+      instanceId: "muse", displayName: "Muse", enabled: true, environment: {}, config: { cli, fullAuto: false },
+    });
+    try {
+      const snapshot = await instance.snapshot();
+      if (cli === "muse") expect(snapshot).toMatchObject({ state: "unavailable", cliMissing: true });
+      else expect(snapshot.reason).toContain("runs in WSL");
+    } finally {
+      await instance.dispose();
+    }
   });
 });
 
@@ -143,14 +208,10 @@ describe("MSP Muse driver", () => {
     }
   });
 
-  it("includes Ember in the catalog with the 1.3 default", () => {
-    expect(MSP_MUSE_MODELS.default).toBe("muse-spark-1.3");
+  it("offers only Ember and selects it by default", () => {
+    expect(MSP_MUSE_MODELS.default).toBe("muse-ember-1.1");
     expect(MSP_MUSE_MODELS.options.map((o) => o.id)).toEqual([
-      "muse-spark-1.3",
-      "muse-spark-1.3-contributor",
       "muse-ember-1.1",
-      "muse-spark-1.2",
-      "muse-spark-1.2-contributor",
     ]);
     expect(MspMuseAgentDriver.models).toEqual(MSP_MUSE_MODELS);
   });

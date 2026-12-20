@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLocale, I18nProvider, persistPreference } from "@/lib/i18n";
 import { StoreProvider, type InstanceInfo } from "@/state/store";
 import { EngineSignIn } from "./EngineSetup";
+import * as stats from "@/lib/usage-stats";
 import { EngineRow as EngineRowView } from "./EnginesSettings";
 import { ProviderRegistry } from "../../server/harness/registry.ts";
 import { makeFakeDriver } from "../../server/testing/fake-driver.ts";
@@ -114,7 +115,26 @@ describe("engine sign-in row", () => {
     expect(host.textContent).toBe("Connected");
   });
 
+  it("keeps a refused start's error when cancelling another sign-in joined from a push", async () => {
+    const result = vi.fn();
+    const press = vi.spyOn(stats, "trackButton").mockReturnValue(result);
+    vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => init?.method === "POST"
+      ? new Response(JSON.stringify({ error: "Sign-in is busy", code: "login-busy" }), { status: 409 })
+      : json({})));
+    const row = instance("claudeAgent");
+    await render(createElement(EngineSignIn, { instance: row }));
+    await click("Sign In");
+    expect(result).toHaveBeenCalledWith("error");
+    await act(async () => root!.render(createElement(I18nProvider, null,
+      createElement(EngineSignIn, { instance: { ...row, loginState: "pending" } }))));
+    await click("Cancel");
+    expect(press).toHaveBeenCalledExactlyOnceWith("engine-signin", row.instanceId);
+    expect(result.mock.calls).toEqual([["error"]]);
+  });
+
   it("cancels immediately and ignores pending pushes until a new sign-in", async () => {
+    const result = vi.fn();
+    const press = vi.spyOn(stats, "trackButton").mockReturnValue(result);
     let finish!: (response: Response) => void;
     const fetchMock = vi.fn((_: string, init?: RequestInit) => init?.method === "DELETE"
       ? new Promise<Response>((resolve) => { finish = resolve; }) : Promise.resolve(json(capture)));
@@ -123,6 +143,8 @@ describe("engine sign-in row", () => {
     await render(createElement(EngineSignIn, { instance: row }));
     await click("Sign In");
     await click("Cancel");
+    expect(press).toHaveBeenCalledWith("engine-signin", row.instanceId);
+    expect(result).toHaveBeenLastCalledWith("cancelled");
     expect(host.textContent).toBe("Sign In");
     const push = async (loginState: InstanceInfo["loginState"]) => act(async () => root!.render(createElement(I18nProvider, null,
       createElement(EngineSignIn, { instance: { ...row, loginState } }))));
@@ -265,7 +287,7 @@ describe("engine sign-in row", () => {
     expect(host.querySelector("a")?.href).toBe("https://auth.example/sign-in");
     const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
     await act(async () => {
-      input.value = "returned-code#state";
+      input.value = " returned-code#state ";
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     fetchMock.mockImplementation(async () => json({}));

@@ -10,24 +10,22 @@ import { hapticTick } from "@/lib/phone-swipe";
 import { nextRename } from "@/lib/rename";
 import { BULLETIN_LIMIT, heldBulletin, holdBulletin, nextBulletin } from "@/lib/room-bulletin";
 import { useRoomDetailsTarget, type RoomDetailsSection } from "@/lib/room-details";
-import { isTeamRoom, joinedRoomBase, joinedSelection, roomPictureUrl, type TeamRoom } from "@/lib/team-rooms";
+import { isTeamRoom, joinedRoomBase, joinedSelection, roomPictureUrl, type JoinedView } from "@/lib/team-rooms";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
 import { useStoreDispatch, type Group } from "@/state/store";
 
-import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea, SwitchRow } from "./BotDetailsRows";
+import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameActions } from "./RenameActions";
-import { useRoomAlerts } from "./RoomAlertsBell";
+import { AlertsRow } from "./RoomAlertsRow";
 import { RoomWhoAnswers } from "./RoomDetailsBots";
 import { HostInviteCode, JoinedInviteCode } from "./RoomDetailsPeople";
-import { RoomFolderRow, SearchChatRow } from "./RoomDetailsRows";
+import { RoomFolderRow, SearchChatRow, WhoAnswersRow } from "./RoomDetailsRows";
 import { RoomPicture, TeamRoomPicture } from "./RoomPicture";
 import { SaveStatus } from "./SaveStatus";
 import { trackFeature, trackScreen } from "@/lib/usage-stats";
-
-const hostedRoom = (group: Group): group is TeamRoom => Boolean(group.hosted);
 
 export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?: Group; joinedId?: string; closing?: boolean }) {
   const { t } = useI18n();
@@ -98,7 +96,7 @@ export function RoomDetailsPanel({ group, joinedId, closing = false }: { group?:
           <>
             {section("room", t("room.section"), (
               <>
-                <JoinedRoom roomId={joined.roomId} name={joined.state?.roomName ?? ""} picture={roomPictureUrl(joinedRoomBase(joined.roomId), joined.state?.picture)} retry={joined.link} canLeave={joined.status === "joined"} />
+                <JoinedRoom room={joined} />
                 <div className="mt-4"><JoinedInviteCode room={joined} /></div>
               </>
             ), false)}
@@ -151,7 +149,7 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
   return (
     <>
       <div className="flex items-center gap-3 px-1">
-        {hostedRoom(group) && <TeamRoomPicture group={group} size={48} />}
+        {!group.dm && <TeamRoomPicture group={group} size={48} />}
         {name === null ? (
           <>
             <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{group.name}</span>
@@ -181,7 +179,6 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
           </>
         )}
       </div>
-      {!group.dm && !hostedRoom(group) && <p data-room-photo-hint className="mt-1.5 px-1 text-[12.5px] text-ink-secondary">{t("room.photoAfterInvite")}</p>}
       <div className={cn(DETAILS_BOX, "mt-4")}>
         <div className={DETAILS_ROW}>
           <div className="relative mb-1.5 text-[14px] font-medium text-ink">
@@ -204,7 +201,7 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
           {bulletin.length > BULLETIN_LIMIT && <div className="mt-1.5 text-[12px] text-danger">{t("room.bulletinTooLong")}</div>}
         </div>
         {!group.dm && group.memberIds.length > 0 && <RoomFolderRow group={group} />}
-        {!group.dm && group.memberIds.length > 0 && <RoomWhoAnswers group={group} />}
+        {!group.dm && <RoomWhoAnswers group={group} />}
         <AlertsRow chat={group.id} />
         {phone && !isTeamRoom(group) && <SearchChatRow />}
       </div>
@@ -213,14 +210,21 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
   );
 }
 
-function JoinedRoom({ roomId, name, picture, retry, canLeave }: { roomId: string; name: string; picture?: string; retry?: unknown; canLeave: boolean }) {
+function JoinedRoom({ room }: { room: JoinedView }) {
+  const { roomId, state, link } = room;
+  const picture = roomPictureUrl(joinedRoomBase(roomId), state?.picture);
   return (
     <>
       <div className="flex items-center gap-3 px-1">
-        <RoomPicture src={picture} size={48} retry={retry} />
-        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{name}</span>
+        <RoomPicture src={picture} size={48} retry={link} />
+        <span className="min-w-0 flex-1 truncate text-[17px] font-semibold text-ink">{state?.roomName}</span>
       </div>
-      {canLeave && <div className={cn(DETAILS_BOX, "mt-4")}><AlertsRow chat={joinedSelection(roomId)} /></div>}
+      {room.status === "joined" && (
+        <div className={cn(DETAILS_BOX, "mt-4")}>
+          <WhoAnswersRow group={{ defaultResponder: state?.answers ?? { kind: "mentions" } }} bots={state?.bots ?? []} />
+          <AlertsRow chat={joinedSelection(roomId)} />
+        </div>
+      )}
     </>
   );
 }
@@ -270,10 +274,4 @@ function LeaveRoom({ roomId, name }: { roomId: string; name: string }) {
       </Presence>
     </>
   );
-}
-
-function AlertsRow({ chat }: { chat: string }) {
-  const { t } = useI18n();
-  const { on, toggle } = useRoomAlerts(chat);
-  return <SwitchRow label={t("room.alerts")} aria={t(on ? "teamRoom.alertsOff" : "teamRoom.alertsOn")} on={on} onToggle={toggle} />;
 }

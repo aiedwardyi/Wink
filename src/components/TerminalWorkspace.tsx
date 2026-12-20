@@ -12,7 +12,7 @@ import { loadWebTerminalFonts, webTerminalFonts, type LiveOutput, type TerminalB
 import { workerPaneOrder } from "@/lib/terminal-hotkeys";
 import { lastViewedPanes } from "@/lib/terminal-panes";
 import { latestPaneRun, paneProvider, parseWorkerLabel, rosterChip, workerRuns } from "@/lib/worker-runs";
-import { finishedWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
+import { watchWorker, WORKER_READ_MS, type WorkerActivity } from "@/lib/worker-state";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -27,7 +27,7 @@ import { noteTerminalFetching, noteTerminalShown, type TerminalStart } from "@/l
 type SessionInfo = { cwd: string; shell: string };
 type OutputEvent = LiveOutput;
 type TerminalSnapshot = { id: string; cwd: string; shell: string; output: string; exitCode: number | null; seq: number; launchProject?: string | null; label?: string; cols?: number; rows?: number; alternate?: boolean; modes?: number[]; resetModes?: number[]; start?: TerminalStart };
-type BotPane = { id: string; label: string | null; exited?: boolean; workerActivity?: WorkerActivity };
+type BotPane = { id: string; script?: boolean; label: string | null; exited?: boolean; workerActivity?: WorkerActivity };
 const TERMINAL_FONT_MIN = 8;
 const TERMINAL_FONT_MAX = 128;
 const HEADER_CONTROL = "text-ink-secondary hover:bg-raised hover:text-ink";
@@ -165,12 +165,12 @@ export function TerminalWorkspace({
     const closed = new Set<string>();
     void Promise.resolve().then(() => webBridge ? bridge.readBot?.(bot.id, { panesOnly: true }) : bridge.readBot?.(bot.id)).then((snapshot) => {
       if (!alive || !snapshot?.panes) return;
-      const seeded = snapshot.panes.filter((item) => !item.main && !closed.has(item.sessionId)).map((item) => ({ id: item.sessionId, label: item.label, exited: item.exited, workerActivity: item.workerActivity }));
+      const seeded = snapshot.panes.filter((item) => !item.main && !closed.has(item.sessionId)).map((item) => ({ id: item.sessionId, label: item.label, script: item.script, exited: item.exited, workerActivity: item.workerActivity }));
       setPanes((list) => [...seeded, ...list.filter((item) => !seeded.some((seed) => seed.id === item.id))]);
     }).catch(() => {}).finally(() => { if (alive) setSeeded(true); });
     const offOpened = bridge.onOpened?.((event) => {
       if (event.botId !== bot.id) return;
-      setPanes((list) => list.some((item) => item.id === event.id) ? list : [...list, { id: event.id, label: event.label }]);
+      setPanes((list) => list.some((item) => item.id === event.id) ? list : [...list, { id: event.id, label: event.label, script: event.script }]);
     });
     const offExit = bridge.onExit((event) => {
       setPanes((list) => list.map((item) => item.id === event.id && !item.exited ? { ...item, exited: true } : item));
@@ -191,9 +191,7 @@ export function TerminalWorkspace({
     };
   }, [bot.id]);
 
-  const watchWorkers = visible && panes.some(item => !item.exited && !item.workerActivity?.unavailable
-    && (item.workerActivity || workers.some(run => run.sessionId === item.id && run.state === "starting"))
-    && !finishedWorker(latestPaneRun(workers, item.id)?.state ?? "unknown"));
+  const watchWorkers = visible && panes.some(item => !item.exited && watchWorker(latestPaneRun(workers, item.id), item.workerActivity));
   useEffect(() => {
     const bridge = webBridge ?? window.ogb?.terminal;
     if (!bridge || !watchWorkers) return;
@@ -202,8 +200,8 @@ export function TerminalWorkspace({
       try {
         const snapshot = await bridge.readBot?.(bot.id, { panesOnly: true });
         if (!alive || !snapshot?.panes) return;
-        const updates = new Map(snapshot.panes.map(p => [p.sessionId, p.workerActivity]));
-        setPanes(list => list.map(item => ({ ...item, workerActivity: updates.get(item.id) })));
+        const updates = new Map(snapshot.panes.map(p => [p.sessionId, p]));
+        setPanes(list => list.map(item => ({ ...item, workerActivity: updates.get(item.id)?.workerActivity, script: updates.get(item.id)?.script ?? item.script })));
       } catch {}
     }, WORKER_READ_MS);
     return () => { alive = false; clearInterval(timer); };
@@ -827,7 +825,7 @@ export function TerminalWorkspace({
       setConfirmClose(true);
     }
   };
-  const roster = panes.map((item) => ({ sessionId: item.id, label: item.label, exited: item.exited, workerActivity: item.workerActivity }));
+  const roster = panes.map((item) => ({ sessionId: item.id, label: item.label, script: item.script, exited: item.exited, workerActivity: item.workerActivity }));
   const chip = rosterChip(workers, roster);
   const permission = pane !== null && chip.permissionPanes.has(pane);
   const paneOrder = workerPaneOrder(roster, workers);

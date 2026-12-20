@@ -18,7 +18,7 @@ import { defaultComputerForNewBot } from "./local-routing.ts";
 import * as mdb from "./message-db.ts";
 import type { SyncChange, SyncMutation } from "./thread-sync-v2.ts";
 import { syncPathChanged } from "./thread-sync-path.ts";
-import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
+import { THREAD_CACHE_CHARS, ThreadCache, mutableWorkerPath, orderRoomRows, workerEventsByPath, type ThreadState } from "./thread-cache.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import { latestTaskAsks, sameTaskAsk } from "../shared/task-ask-list.ts";
 import { mentionedBots, roomResponders, typedText } from "../shared/room-routing.ts";
@@ -166,6 +166,9 @@ export interface Message {
   mailbox?: { key: string };
   /** Full pane identity. A null projection marks an ambiguous legacy prefix. */
   workerSessionId?: string | null;
+  workerScript?: boolean;
+  helperId?: string;
+  workerActivity?: import("../shared/helper-job.ts").HelperActivity;
   roomWorker?: { botId: string; ask?: string; delivered?: true };
   workerPermission?: "open" | "closed";
   /** Page projection only, never persisted on a live request. */
@@ -207,8 +210,12 @@ export interface Message {
     accountId?: string;
     updateInstanceId?: string;
     folder?: string;
-    usageLimit?: { resetsAt: number | null; model?: boolean };
+    /** ownerDeviceId: the PC whose turn hit the limit. */
+    usageLimit?: { resetsAt: number | null; model?: boolean; ownerDeviceId?: string };
+    engineId?: string;
     usageWait?: UsageWaitView;
+    /** Sent to windows only: the owner's other PC this usage row is about, unnamed when its name is unknown. */
+    otherPc?: { name?: string };
     /** an auto-approval chip; the model replay skips it */
     approval?: boolean;
     /** Sleep's morning line: the run it archived and how many lines */
@@ -263,6 +270,7 @@ export interface Message {
   replyToId?: string;
   /** Stable client identity for at-most-once chat POST retries. */
   sendId?: string;
+  pasted?: Array<[number, number]>;
   /** group threads: which member said this (sender attribution). */
   from?: { botId: string; name: string; color: string; chiefOfStaff?: boolean };
   /** group threads: the member whose question card this user line answers; recovery reads who it was for. */
@@ -1480,6 +1488,8 @@ export class Store {
     // a find or jump from disk kept the head an earlier load fell back to, while it is still there
     const kept = this.foundOnDisk.get(threadId);
     if (!activeLeafId) activeLeafId = (kept && messages.some((m) => m.id === kept) ? kept : messages.at(-1)?.id) ?? null;
+    const group = this.groupByThread(threadId);
+    if (group && !group.hosted) orderRoomRows(messages, activeLeafId);
     return { state: { messages, activeLeafId }, chars };
   }
 
@@ -1754,6 +1764,7 @@ export class Store {
       text,
       parentId: source.parentId ?? null,
       replyToId: source.replyToId,
+      answersCard: source.answersCard,
     };
     this.threads.push(threadId, full);
     t.activeLeafId = full.id;

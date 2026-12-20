@@ -31,7 +31,7 @@ const codex = { instanceId: "codex", model: "gpt-6.2-sol", mode: "pinned", effor
 const others: ModelSelection[] = [
   { instanceId: "gemini", model: "gemini-4-hydrogen-high", mode: "pinned" },
   { instanceId: "grok", model: "grok-4.7", mode: "pinned" },
-  { instanceId: "muse", model: "muse-spark-1.3", mode: "pinned" },
+  { instanceId: "muse", model: "muse-ember-1.1", mode: "pinned" },
 ];
 let base: string;
 let child: ChildProcess;

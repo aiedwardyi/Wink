@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as stats from "@/lib/usage-stats";
 import { failedComposerSends } from "@/lib/drafts";
 import { StoreProvider, useStore, type Bot, type Group, type Message } from "@/state/store";
 
@@ -217,6 +218,8 @@ describe("a send the PC saved never asks to be sent again", () => {
 
   it.each(["scout", "room"] as const)("still asks to retry a %s send the PC never saved", async (name) => {
     const ui = await mount();
+    const result = vi.fn();
+    const press = vi.spyOn(stats, "trackButton").mockReturnValue(result);
     const subject = ui.chat(name);
     const line = name === "scout" ? typed : roomLine;
     await subject.send(line);
@@ -227,6 +230,14 @@ describe("a send the PC saved never asks to be sent again", () => {
     await vi.waitFor(() => expect(subject.warning()).toBe(true));
     if (name === "room") await ui.answer(typed);
     expect(subject.warning()).toBe(true);
+    const target = ui.sendIdOf(line);
+    // The transport already retried by itself. Only the person's two presses count.
+    const controls = () => press.mock.calls.filter(([, key]) => key === target).map(([control]) => control);
+    expect(controls()).toEqual(["send"]);
+    expect(result).toHaveBeenCalledWith("error");
+    const retry = [...document.querySelectorAll<HTMLButtonElement>(`[data-chat="${name}"] button`)].findLast((button) => button.textContent === "Retry");
+    await act(async () => retry!.click());
+    expect(controls()).toEqual(["send", "retry"]);
     expect(ui.rows(name === "scout" ? scout.threadId : room.threadId, ui.sendIdOf(line))).toEqual({ shown: 0, saved: 0 });
   });
 });

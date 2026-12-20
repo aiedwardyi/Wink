@@ -856,6 +856,23 @@ function feedPair(feedOptions: Partial<LiveSyncFeedOptions> = {}) {
   return { feed, client };
 }
 
+it("keeps a held card reply for the replacement feed when the old socket closes", async () => {
+  const closed: string[] = [];
+  const { feed, client } = feedPair({ cardPeerClosed: peer => closed.push(peer) });
+  const headers = { "x-wink-card-claims": "1" };
+  const old = await connectPeer(feed, client, headers);
+  const latest = await connectPeer(feed, client, headers);
+  const card = { v: 1, source: "pc-a", threadId: "thread-1", cardId: "question", seq: 1 } as const;
+  feed.sendCard("pc-b", { ...card, kind: "card.claim" });
+  old.emit("close");
+  expect(closed).toEqual([]);
+  expect(old.wasDestroyed).toBe(true);
+  feed.sendCard("pc-b", { ...card, kind: "card.reply", choice: 0 });
+  expect(parseSseFrames(latest.chunks).map(entry => entry.frame.kind)).toEqual(["hello", "card.claim", "card.reply"]);
+  latest.emit("close");
+  expect(closed).toEqual(["pc-b"]);
+});
+
 // Same stitching rules as applyPeerPreviewDelta in src/lib/live-sync-preview.ts: never stitch across missing characters.
 function previewTextFrom(chunks: readonly string[]): string {
   let text = "";

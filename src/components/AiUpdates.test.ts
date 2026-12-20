@@ -2,8 +2,10 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as stats from "@/lib/usage-stats";
 
-import { checkAiUpdate, resetAiUpdates, useAiUpdateChecks } from "@/lib/ai-updates";
+import { AI_DONE_CARD_MS, checkAiUpdate, resetAiUpdates, useAiUpdateChecks, useAiUpdates } from "@/lib/ai-updates";
+import { HEADS_UP_GAP_MS } from "@/lib/heads-up-gap";
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import type { UpdaterState } from "@/lib/updater";
 import type { InstanceInfo } from "@/state/store";
@@ -22,10 +24,11 @@ function instance(driverKind: string, displayName: string, version: string, extr
 
 const claude = instance("claudeAgent", "Claude", "2.1.200");
 const codex = instance("codex", "Codex", "0.147.0");
+const gemini = instance("geminiAgent", "Gemini", "0.30.0");
 type Update = { status: "available" | "current" | "updated" | "failed"; installed: string | null; latest: string };
-type Offers = { claudeAgent: string | null; codex: string | null };
+type Offers = { claudeAgent: string | null; codex: string | null; geminiAgent: string | null };
 // What GET /api/instances/:id/update offers, and what a POST answers, per AI.
-let offers: Offers = { claudeAgent: null, codex: null };
+let offers: Offers = { claudeAgent: null, codex: null, geminiAgent: null };
 let posts: Partial<Record<keyof Offers, () => Promise<Update | null>>> = {};
 // The version Claude answers with when the AIs are probed again; null: it no longer reads as installed.
 let probed: string | null = null;
@@ -37,10 +40,10 @@ const fetch = vi.fn(async (path: string, init?: RequestInit) => {
     const snapshot = probed ? { state: "available", version: probed } : { state: "unavailable" };
     return new Response(JSON.stringify({ instances: [{ ...claude, snapshot }] }));
   }
-  const kind: keyof Offers = path.includes("codex") ? "codex" : "claudeAgent";
+  const kind: keyof Offers = path.includes("codex") ? "codex" : path.includes("gemini") ? "geminiAgent" : "claudeAgent";
   const latest = offers[kind];
   if (init?.method === "POST") return reply(await (posts[kind]?.() ?? Promise.resolve(updated(latest ?? ""))));
-  const installed = kind === "codex" ? codex.snapshot.version ?? null : claude.snapshot.version ?? null;
+  const installed = { claudeAgent: claude, codex, geminiAgent: gemini }[kind].snapshot.version ?? null;
   return reply(latest ? { status: "available", installed, latest } : null);
 });
 const posted = () => fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([path]) => path);
@@ -75,7 +78,7 @@ const settle = () => act(async () => { for (let i = 0; i < 5; i += 1) await Prom
 
 beforeEach(() => {
   applyLocale("en");
-  offers = { claudeAgent: "2.1.204", codex: null };
+  offers = { claudeAgent: "2.1.204", codex: null, geminiAgent: null };
   posts = {};
   probed = claude.snapshot.version ?? null;
   winkState = { status: "idle" };
@@ -161,6 +164,45 @@ it("Wink and an AI: one list; Update all shows the AI updating, and Wink's resta
   expect(updater.install).toHaveBeenCalledTimes(1);
 });
 
+it("dismisses the combined offer with X without counting a Later press", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  desktop();
+  winkState = { status: "downloaded", version: "1.0.347", background: true };
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  expect(card()?.dataset.aiUpdate).toBe("list");
+  expect(button("Later")).toBeDefined();
+  const press = vi.spyOn(stats, "trackButton");
+  try {
+    await click(card()?.querySelector("button[title]"));
+    expect(card()).toBeNull();
+    expect(press.mock.calls.map(([name]) => name)).not.toContain("update-later");
+  } finally { press.mockRestore(); }
+});
+
+it("records Later for Wink in a combined update offer", async () => {
+  desktop();
+  winkState = { status: "downloaded", version: "1.0.347", background: true };
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  const press = vi.spyOn(stats, "trackButton");
+  await click(button("Later"));
+  expect(press).toHaveBeenCalledExactlyOnceWith("update-later", "1.0.347", "ok");
+  press.mockRestore();
+});
+
+it("closing Wink's restart step does not uncover a finished update", async () => {
+  desktop();
+  winkState = { status: "downloaded", version: "1.0.347", background: true };
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  await click(button("Update all"));
+  await settle();
+  expect(button("Restart to update")).toBeDefined();
+  await click(button("Later"));
+  expect(host.innerHTML).toBe("");
+});
+
 it("Wink and an AI: an AI that didn't update shows before Wink's restart step", async () => {
   desktop();
   winkState = { status: "downloaded", version: "1.0.347", background: true };
@@ -196,6 +238,23 @@ it("Wink's quiet download finishing during an AI update waits until that update 
   expect(button("Restart to update")).toBeDefined();
 });
 
+it("with the update card closed, Wink's restart step still waits until the AI update has ended", async () => {
+  desktop();
+  winkState = { status: "downloaded", version: "1.0.347", background: true };
+  await checkAiUpdate(claude);
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await show(createElement(UpdateBanner));
+  await click(button("Update all"));
+  await click(card()!.querySelector('button[title="Dismiss update notice"]'));
+  expect(host.innerHTML).toBe("");
+
+  await act(async () => finish(updated("2.1.204")));
+  await settle();
+  expect(card()).toBeNull();
+  expect(host.textContent).toContain("Wink 1.0.347 is ready");
+});
+
 it("Wink downloading by itself stays hidden; the ready card is one tap", async () => {
   desktop();
   winkState = { status: "downloading", version: "1.0.347", background: true };
@@ -207,17 +266,139 @@ it("Wink downloading by itself stays hidden; the ready card is one tap", async (
   expect(button("Later")).toBeDefined();
 });
 
-it("Later hides that version until Wink restarts; a newer version shows again", async () => {
+it("Later hides that version until Wink restarts; a newer version shows again after the quiet hour", async () => {
   desktop();
   await checkAiUpdate(claude);
   await show(createElement(UpdateBanner));
+  vi.useFakeTimers();
+  try {
+    await click(button("Later"));
+    expect(card()).toBeNull();
+    await act(async () => checkAiUpdate(claude));
+    expect(card()).toBeNull();
+    offers.claudeAgent = "2.1.205";
+    await act(async () => checkAiUpdate(claude));
+    expect(card()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(HEADS_UP_GAP_MS));
+    expect(text()).toContain("Claude 2.1.205 is available");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("an AI update found within an hour of a close waits out the hour", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  vi.useFakeTimers();
+  try {
+    await click(button("Later"));
+    offers.codex = "0.148.0";
+    await act(async () => checkAiUpdate(codex));
+    expect(card()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(HEADS_UP_GAP_MS - 1));
+    expect(card()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(text()).toContain("Codex 0.148.0 is available");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("while an AI updates, its card has the X and says closing is safe; closing keeps the update going", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  expect(card()!.dataset.aiUpdate).toBe("updating");
+  expect(text()).toContain("You can close this. Updates keep going.");
+  await click(card()!.querySelector('button[title="Dismiss update notice"]'));
+  expect(card()).toBeNull();
+  expect(posted()).toHaveLength(1);
+
+  await act(async () => finish(updated("2.1.204")));
+  await settle();
+  expect(card()).toBeNull();
+  expect(posted()).toHaveLength(1);
+});
+
+it("several AIs updating: one card with the X and the closing note, in English and Korean", async () => {
+  desktop();
+  offers.codex = "0.148.0";
+  posts.claudeAgent = () => new Promise<Update>(() => {});
+  posts.codex = () => new Promise<Update>(() => {});
+  await checkAiUpdate(claude);
+  await checkAiUpdate(codex);
+  await show(createElement(UpdateBanner));
+  await click(button("Update all"));
+  expect(card()!.dataset.aiUpdate).toBe("list");
+  expect(text()).toContain("You can close this. Updates keep going.");
+  expect(card()!.querySelector('button[title="Dismiss update notice"]')).not.toBeNull();
+  await act(async () => root!.unmount());
+
+  localStorage.setItem("omb-locale", "ko");
+  await show(createElement(UpdateBanner));
+  expect(text()).toContain("닫아도 돼요. 업데이트는 계속돼요.");
+  expect(card()!.querySelector('button[title="업데이트 알림 닫기"]')).not.toBeNull();
+  localStorage.removeItem("omb-locale");
+});
+
+it("Update all on three AIs ending at different times: one card until the round ends, then All up to date closes itself", async () => {
+  desktop();
+  offers = { claudeAgent: "2.1.204", codex: "0.148.0", geminiAgent: "0.31.0" };
+  const finish: Partial<Record<keyof Offers, (value: Update) => void>> = {};
+  for (const kind of ["claudeAgent", "codex", "geminiAgent"] as const) posts[kind] = () => new Promise<Update>((resolve) => { finish[kind] = resolve; });
+  for (const each of [claude, codex, gemini]) await checkAiUpdate(each);
+  await show(createElement(UpdateBanner));
+  vi.useFakeTimers();
+  try {
+    await click(button("Update all"));
+    expect(card()!.dataset.aiUpdate).toBe("list");
+    await act(async () => finish.codex!(updated("0.148.0")));
+    await settle();
+    expect(card()!.dataset.aiUpdate).toBe("list");
+    await act(async () => finish.claudeAgent!(updated("2.1.204")));
+    await settle();
+    expect(card()!.dataset.aiUpdate).toBe("list");
+    expect(host.querySelectorAll("[data-ai-update]")).toHaveLength(1);
+    await act(async () => finish.geminiAgent!(updated("0.31.0")));
+    await settle();
+    expect(card()!.dataset.aiUpdate).toBe("done");
+    expect(text()).toContain("All up to date");
+    expect(text()).toContain("New chats use the new versions.");
+    await act(async () => vi.advanceTimersByTime(AI_DONE_CARD_MS));
+    expect(card()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("closed during the round: nothing more shows, then one card naming the AIs that didn't update", async () => {
+  desktop();
+  offers = { claudeAgent: "2.1.204", codex: "0.148.0", geminiAgent: "0.31.0" };
+  const finish: Partial<Record<keyof Offers, (value: Update) => void>> = {};
+  for (const kind of ["claudeAgent", "codex", "geminiAgent"] as const) posts[kind] = () => new Promise<Update>((resolve) => { finish[kind] = resolve; });
+  for (const each of [claude, codex, gemini]) await checkAiUpdate(each);
+  await show(createElement(UpdateBanner));
+  await click(button("Update all"));
+  await click(card()!.querySelector('button[title="Dismiss update notice"]'));
+  expect(card()).toBeNull();
+
+  await act(async () => finish.codex!({ status: "failed", installed: "0.147.0", latest: "0.148.0" }));
+  await settle();
+  expect(card()).toBeNull();
+  await act(async () => finish.claudeAgent!(updated("2.1.204")));
+  await act(async () => finish.geminiAgent!({ status: "failed", installed: "0.30.0", latest: "0.31.0" }));
+  await settle();
+  expect(host.querySelectorAll("[data-ai-update]")).toHaveLength(1);
+  expect(card()!.dataset.aiUpdate).toBe("failed");
+  expect(text()).toContain("Codex and Gemini didn't update");
+  expect(text()).not.toContain("Claude");
+  expect(button("Try again")).toBeDefined();
   await click(button("Later"));
   expect(card()).toBeNull();
-  await act(async () => checkAiUpdate(claude));
-  expect(card()).toBeNull();
-  offers.claudeAgent = "2.1.205";
-  await act(async () => checkAiUpdate(claude));
-  expect(text()).toContain("Claude 2.1.205 is available");
 });
 
 it("Update shows updating, then done; X closes it", async () => {
@@ -229,8 +410,7 @@ it("Update shows updating, then done; X closes it", async () => {
   await click(button("Update"));
   expect(card()!.dataset.aiUpdate).toBe("updating");
   expect(text()).toContain("Updating Claude to 2.1.204…");
-  expect(text()).toContain("Bots already working keep going.");
-  expect(card()!.querySelector("button")).toBeNull();
+  expect(card()!.querySelectorAll("button")).toHaveLength(1);
 
   await act(async () => finish(updated("2.1.204")));
   await settle();
@@ -239,6 +419,60 @@ it("Update shows updating, then done; X closes it", async () => {
   expect(text()).toContain("New chats use 2.1.204.");
   expect(button("Update")).toBeUndefined();
   await click(host.querySelector('button[title="Dismiss update notice"]')!);
+  expect(card()).toBeNull();
+});
+
+it("the done card closes by itself after a few seconds; a new offer for that AI stays", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  vi.useFakeTimers();
+  try {
+    await click(button("Update"));
+    await settle();
+    expect(card()!.dataset.aiUpdate).toBe("done");
+    await act(async () => vi.advanceTimersByTime(AI_DONE_CARD_MS - 1));
+    expect(card()!.dataset.aiUpdate).toBe("done");
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(card()).toBeNull();
+    await act(async () => vi.advanceTimersByTime(HEADS_UP_GAP_MS));
+
+    // A newer offer that arrives while a done timer is pending is not cleared by it.
+    offers.claudeAgent = "2.1.205";
+    await act(async () => checkAiUpdate(claude));
+    posts.claudeAgent = () => Promise.resolve(updated("2.1.205"));
+    await click(button("Update"));
+    await settle();
+    expect(card()!.dataset.aiUpdate).toBe("done");
+    offers.claudeAgent = "2.1.206";
+    await act(async () => vi.advanceTimersByTime(AI_DONE_CARD_MS / 2));
+    await act(async () => checkAiUpdate(claude));
+    expect(text()).toContain("Claude 2.1.206 is available");
+    await act(async () => vi.advanceTimersByTime(AI_DONE_CARD_MS));
+    expect(text()).toContain("Claude 2.1.206 is available");
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a check cannot replace a running update or cover its failure with a new offer", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  offers.claudeAgent = "2.1.205";
+  offers.codex = "0.148.0";
+  await act(async () => checkAiUpdate(claude));
+  await act(async () => checkAiUpdate(codex));
+  expect(text()).toContain("Updating Claude to 2.1.204…");
+  await act(async () => finish({ status: "failed", installed: "2.1.200", latest: "2.1.204" }));
+  await settle();
+  expect(text()).toContain("Claude didn't update");
+  await act(async () => checkAiUpdate(claude));
+  expect(text()).toContain("Claude didn't update");
+  await click(button("Later"));
   expect(card()).toBeNull();
 });
 
@@ -298,6 +532,95 @@ it("the Connections button reads an empty answer the same way", async () => {
   await click(button("Update"));
   await settle();
   expect(host.textContent).toContain("v2.1.204");
+});
+
+let shared: ReturnType<typeof useAiUpdates>;
+function ObserveUpdates() {
+  shared = useAiUpdates();
+  return null;
+}
+
+it.each(["fails", "succeeds"])("a Settings request that %s while the card's install runs cannot release Wink's restart", async (outcome) => {
+  desktop();
+  await checkAiUpdate(claude);
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await show(createElement(UpdateBanner), createElement(UsageUpdateAction, { kind: "claudeAgent" }), createElement(ObserveUpdates));
+  await settle();
+  await click(button("Update"));
+  await click(card()!.querySelector('button[title="Dismiss update notice"]'));
+  const round = shared.round;
+  posts.claudeAgent = async () => {
+    if (outcome === "fails") throw new Error("offline");
+    return updated("2.1.204");
+  };
+  await click(host.querySelector("[data-usage-update] button"));
+  await settle();
+  expect(posted()).toHaveLength(2);
+  await act(async () => push({ status: "downloaded", version: "1.0.347", background: true }));
+  if (card()?.dataset.aiUpdate === "failed") await click(button("Later"));
+  expect(button("Restart to update")).toBeUndefined();
+  expect(shared.round).toBe(round);
+  expect(shared.updates[0].phase).toBe("updating");
+  await act(async () => finish(updated("2.1.204")));
+  await settle();
+  expect(shared.round).toBeNull();
+  expect(shared.updates).toEqual([]);
+  expect(button("Restart to update")).toBeDefined();
+});
+
+it("Usage stops offering the version the card installed even with the same snapshot", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner), createElement(UsageUpdateAction, { kind: "claudeAgent" }));
+  await settle();
+  expect(host.querySelector("[data-usage-update] button")).not.toBeNull();
+  await click(button("Update"));
+  await settle();
+  expect(text()).toContain("Claude is up to date");
+  expect(host.querySelector("[data-usage-update] button")).toBeNull();
+});
+
+it("Usage shows the installed version after Settings updates until the next check clears the offer", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UsageUpdateAction, { kind: "claudeAgent" }));
+  await settle();
+  await click(button("Update"));
+  await settle();
+  expect(host.textContent).toContain("v2.1.204");
+  offers.claudeAgent = null;
+  await act(async () => checkAiUpdate(claude));
+  expect(host.querySelector("[data-usage-update]")).toBeNull();
+});
+
+it("a Settings update joins the shared round: Wink's restart waits, and its success clears the card's failure", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  posts.claudeAgent = () => Promise.resolve({ status: "failed", installed: "2.1.200", latest: "2.1.204" });
+  await show(createElement(UpdateBanner), createElement(UsageUpdateAction, { kind: "claudeAgent" }), createElement(ObserveUpdates));
+  await settle();
+  const cardUpdate = [...host.querySelectorAll<HTMLButtonElement>("[data-ai-update] button")].find((each) => each.textContent?.trim() === "Update");
+  await click(cardUpdate);
+  await settle();
+  expect(card()!.dataset.aiUpdate).toBe("failed");
+  expect(text()).toContain("Claude didn't update");
+  await act(async () => push({ status: "downloaded", version: "1.0.347", background: true }));
+
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await click(host.querySelector<HTMLElement>("[data-usage-update] button"));
+  await settle();
+  expect(host.textContent).not.toContain("didn't update");
+  expect(host.textContent).not.toContain("is ready");
+  expect(button("Restart to update")).toBeUndefined();
+
+  await act(async () => finish(updated("2.1.204")));
+  await settle();
+  expect(shared.updates.find((each) => each.kind === "claudeAgent")?.phase).toBe("done");
+  expect(host.textContent).not.toContain("didn't update");
+  expect(host.textContent).toContain("Wink 1.0.347 is ready");
+  expect(button("Restart to update")).toBeDefined();
 });
 
 it("the sidebar button: labeled Update with the AI's icon, and it brings the card back", async () => {

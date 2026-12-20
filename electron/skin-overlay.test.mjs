@@ -142,6 +142,7 @@ describe("skin overlay chrome", () => {
     expect(isKnownSkin("onyx")).toBe(true);
     expect(isKnownSkin("dracula")).toBe(true);
     expect(isKnownSkin("cobalt")).toBe(true);
+    expect(isKnownSkin("event-horizon")).toBe(true);
     expect(isKnownSkin("does-not-exist")).toBe(false);
     expect(isKnownSkin(undefined)).toBe(false);
     expect(isKnownSkin(42)).toBe(false);
@@ -206,14 +207,18 @@ describe("skin overlay chrome", () => {
   });
 
   it("locks caption chrome for the Terminal palettes", () => {
+    expect(SKIN_CHROME.terminal).toEqual({ color: "#0a0a0b", symbolColor: "#9195a0" });
     expect(SKIN_CHROME["terminal-dracula"]).toEqual({ color: "#282a36", symbolColor: "#a4abcc" });
     expect(SKIN_CHROME["terminal-ice"]).toEqual({ color: "#000000", symbolColor: "#8aa8b8" });
+    expect(SKIN_CHROME["terminal-gray"]).toEqual({ color: "#22272e", symbolColor: "#b0bdca" });
     expect(SKIN_CHROME["paper-tape"]).toEqual({ color: "#f3eddc", symbolColor: "#5a5446" });
-    for (const id of ["terminal-dracula", "terminal-ice", "paper-tape"]) {
+    for (const id of ["terminal", "terminal-dracula", "terminal-ice", "terminal-gray", "paper-tape"]) {
       expect(extractOmbSkin(Buffer.from(`xxomb-skin\u0000\u0001${id}\u0000yy`))).toBe(id);
     }
+    expect(skinThemeSource("terminal")).toBe("dark");
     expect(skinThemeSource("terminal-dracula")).toBe("dark");
     expect(skinThemeSource("terminal-ice")).toBe("dark");
+    expect(skinThemeSource("terminal-gray")).toBe("dark");
     expect(skinThemeSource("paper-tape")).toBe("light");
   });
 
@@ -252,7 +257,7 @@ describe("skin overlay chrome", () => {
     expect(skinThemeSource("dracula")).toBe("dark");
     expect(skinThemeSource("cobalt")).toBe("dark");
     expect(skinThemeSource("neon-grid")).toBe("dark");
-    for (const id of ["samurai-ink", "night-rain", "warp", "circuit", "glass-waves"]) expect(skinThemeSource(id)).toBe("dark");
+    for (const id of ["samurai-ink", "night-rain", "warp", "circuit", "glass-waves", "event-horizon"]) expect(skinThemeSource(id)).toBe("dark");
     expect(skinThemeSource("gruvbox")).toBe("dark");
     expect(skinThemeSource("precision")).toBe("dark");
     expect(skinThemeSource("community")).toBe("dark");

@@ -9,6 +9,7 @@ let fetchMock: ReturnType<typeof vi.fn>;
 let instances: object[];
 // The PC's saved stats choice: null until someone answers.
 let saved: boolean | null;
+let period: number;
 // The PC's collector before its after-paint start captures even under a saved Off.
 let capturing: () => boolean;
 // Runs as the setup PUT reaches the PC; its reply waits on `held`.
@@ -57,6 +58,7 @@ async function mount() {
   vi.resetModules();
   const [{ default: App }, lib] = await Promise.all([import("./App"), import("@/lib/usage-stats")]);
   stats = lib;
+  lib.startStatsJourney();
   lib.startUsageStats(() => ({}), () => false, {
     requestIdleCallback(run: () => void) { run(); return 1; }, setInterval() { return 1; },
     addEventListener(name: string, run: () => void) { if (name === "pagehide") hide = run; }, document: { addEventListener() {} },
@@ -67,6 +69,7 @@ async function mount() {
 beforeEach(() => {
   localStorage.clear();
   saved = null;
+  period = 7;
   capturing = () => saved === true;
   beforePut = () => {};
   held = undefined;
@@ -79,11 +82,11 @@ beforeEach(() => {
       const body = JSON.parse(String(init.body)) as { enabled: boolean; ifUnchosen?: boolean };
       if (body.ifUnchosen) beforePut();
       if (!body.ifUnchosen || saved === null) saved = body.enabled;
-      const reply = JSON.stringify({ enabled: saved, capture: capturing(), period: 7 });
+      const reply = JSON.stringify({ enabled: saved, capture: capturing(), period });
       if (body.ifUnchosen) await held;
       return new Response(reply);
     }
-    if (url === "/api/analytics") return new Response(JSON.stringify({ enabled: saved ?? false, chosen: saved !== null, capture: capturing(), period: 7 }));
+    if (url === "/api/analytics") return new Response(JSON.stringify({ enabled: saved ?? false, chosen: saved !== null, capture: capturing(), period }));
     return new Promise<Response>(() => {});
   };
   fetchMock = vi.fn((url: string, init?: RequestInit) => {
@@ -112,6 +115,65 @@ async function toConnectAnAi() {
   expect(await until(() => button("Skip for now"))).toBeDefined();
   expect(puts()).toEqual([]);
 }
+
+it("records setup controls in order with the last step when Skip closes it", async () => {
+  await toConnectAnAi();
+  await act(async () => button("Back")!.click());
+  await act(async () => button("Connect an AI")!.click());
+  await act(async () => button("Skip for now")!.click());
+  await settle();
+  const rows = fetchMock.mock.calls.filter(([url]) => url === "/api/stats").flatMap(([, init]) => JSON.parse(init.body).events);
+  expect(rows.filter((row) => row.e === "action" || row.e === "exit")).toMatchObject([
+    { name: "setup-continue", attempt: 1 },
+    { name: "setup-back" },
+    { name: "setup-continue", attempt: 2 },
+    { name: "setup-skip" },
+    { what: "onboard-exit", step: "engine" },
+  ]);
+});
+
+it("does not upload setup presses made while another screen had stats explicitly Off", async () => {
+  await toConnectAnAi();
+  await settle();
+  // The initial GET found no choice. Another screen now saves Off, advancing the PC's period.
+  saved = false;
+  period++;
+  await act(async () => button("Back")!.click());
+  await act(async () => button("Connect an AI")!.click());
+  expect(posts()).toBe(0);
+  // On reuses that new period. The setup PUT returns the saved choice without changing it.
+  saved = true;
+  await act(async () => button("Skip for now")!.click());
+  await settle();
+  expect(puts()).toEqual([ON]);
+  const batches = fetchMock.mock.calls.filter(([url]) => url === "/api/stats").map(([, init]) => JSON.parse(init.body));
+  const rows = batches.filter((batch) => batch.period === period).flatMap((batch) => batch.events);
+  expect(rows.filter((row) => row.e === "action" && row.name === "setup-back")).toEqual([]);
+});
+
+it("discards setup presses when Off was saved before the first read and its reply arrives after On", async () => {
+  saved = false;
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => { release = resolve; });
+  // SAFETY: beforeEach installs the async fetch function with this signature.
+  const serve = fetchMock.getMockImplementation() as (url: string, init?: RequestInit) => Promise<Response>;
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    const response = serve(url, init);
+    if (url === "/api/analytics" && !init?.method) await waiting;
+    return response;
+  });
+  await toConnectAnAi();
+  await act(async () => button("Back")!.click());
+  await act(async () => button("Connect an AI")!.click());
+  saved = true;
+  await act(async () => button("Skip for now")!.click());
+  await settle();
+  expect(puts()).toEqual([ON]);
+  await act(async () => release());
+  await settle();
+  expect(posts()).toBe(0);
+  expect(await counted()).toBe(true);
+});
 
 it("turns stats on when a new user leaves setup through Skip for now", async () => {
   await toConnectAnAi();

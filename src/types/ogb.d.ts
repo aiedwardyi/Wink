@@ -97,7 +97,7 @@ declare global {
     modes?: number[];
     resetModes?: number[];
     cursor?: { x: number; y: number; visible: boolean };
-    panes?: { sessionId: string; generation: number; label: string | null; cwd: string; main: boolean; exited: boolean; changedAt?: number; workerActivity?: import("../lib/worker-state").WorkerActivity }[];
+    panes?: { sessionId: string; generation: number; label: string | null; cwd: string; main: boolean; exited: boolean; script?: boolean; changedAt?: number; workerActivity?: import("../lib/worker-state").WorkerActivity }[];
   }
 
   interface Window {
@@ -116,6 +116,7 @@ declare global {
     };
     ogb?: {
       platform: NodeJS.Platform;
+      statsSource?: "autostart" | "update-restart" | "background";
       onPointAsk?(listen: (request: PointRequest) => void): () => void;
       pointTarget?(target: PointTarget | null): void;
       pointReply?(session: string, update: PointChat | PointReceipt): void;
@@ -139,7 +140,7 @@ declare global {
         onData(cb: (event: { id: string; data: string; seq: number }) => void): () => void;
         onExit(cb: (event: { id: string; exitCode: number }) => void): () => void;
         onError?: (cb: (event: { id: string; message: string }) => void) => () => void;
-        onOpened?: (cb: (event: { id: string; botId: string; label: string | null; generation: number }) => void) => () => void;
+        onOpened?: (cb: (event: { id: string; botId: string; label: string | null; script?: boolean; generation: number }) => void) => () => void;
         onClosed?: (cb: (event: { id: string; botId: string }) => void) => () => void;
         onAttention?: (cb: (event: { id: string; botId: string; reason: "bell" | "activity" | "exit" | "error" }) => void) => () => void;
       };
@@ -202,6 +203,8 @@ declare global {
       openInstallTerminal?(command: string): Promise<boolean>;
       openEngineSignIn?(instanceId: string): Promise<"running" | "opened" | "copied">;
       openEngineInstall?(instanceId: string, installOnly?: true): Promise<"running" | "opened" | "copied" | "manual">;
+      /** Recheck readiness when the Windows installer finishes or its window closes. */
+      onEngineInstallDone?(cb: () => void): () => void;
       /** Opens an http(s) link in the user's default browser. */
       openExternal?(url: string): Promise<boolean>;
       /** Recolor the native window chrome for a skin; absent on older builds. */

@@ -3,6 +3,7 @@
 // new features until it reloads. Both paths reload once onto the new build.
 import { createContext, createElement, useContext, useEffect, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { STALE_RELOAD_KEY, staleReloadAllowed } from "../../shared/stale-reload";
+import { markBuildReload } from "./stats-journey";
 import { holdReloadOpen, onHoldReleased, reloadHeld, workHeld } from "./reload-hold";
 
 type GuardStore = Pick<Storage, "getItem" | "setItem"> | undefined;
@@ -23,6 +24,7 @@ export function reloadOnce(store = sessionStore(), reload = () => location.reloa
   } catch {
     return false;
   }
+  markBuildReload(store);
   reload();
   return true;
 }

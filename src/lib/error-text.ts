@@ -2,6 +2,11 @@ import { classifyChatError } from "../../shared/chat-error";
 import { t, type Translate } from "./i18n";
 import { serverWords } from "./server-error-text";
 
+export function isDriveFull(cause: unknown) {
+  const code = cause instanceof Object && "code" in cause ? cause.code : null;
+  return code === "ENOSPC" || code === "disk_full" || /\b(ENOSPC|disk_full|no space left on device)\b/i.test(serverWords(cause));
+}
+
 export function chatErrorText(line: string, bot: string, translate: Translate) {
   const error = classifyChatError(line);
   if (error.kind === "quiet") return null;
