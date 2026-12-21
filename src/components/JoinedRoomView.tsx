@@ -30,7 +30,7 @@ import { buildPeopleRoster, type MentionPeer, type PeopleRosterIdentity, type Sh
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
 import { PlayBar } from "./PlayBar";
 import { TeamRoomTranscript } from "./TeamRoomRow";
-import { TurnPresence } from "./TurnPresence";
+import { TurnPresence, roomTurnDriver, sinceAt } from "./TurnPresence";
 
 const PAGE = 200;
 const NO_RUNS: ShownRun[] = [];
@@ -110,13 +110,14 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const firstLook = status === null && !meHost && myWorks !== undefined && !entries?.some((entry) => roomAuthorIsMine(entry.author, room?.me));
   const myTurns = (status === null ? myBots ?? [] : []).map((bot) => {
     const listed = teamBots?.find((candidate) => candidate.id === bot.id);
-    return { ...bot, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle, portrait: listed?.portrait };
+    const local = state.bots.find((candidate) => candidate.id === bot.botId);
+    return { ...bot, local, driverKind: roomTurnDriver(local, state.instances) ?? listed?.model?.kind, name: listed?.name ?? "", color: (listed?.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: listed?.mascotStyle, portrait: listed?.portrait };
   });
   const stoppable = myTurns.some((bot) => bot.working || bot.waiting);
   const others = (status === null ? room?.working ?? [] : []).flatMap((work, at, all) => {
     const bot = all.findIndex((each) => each.id === work.id) === at ? bots?.find((candidate) => candidate.id === work.id) : undefined;
     const asker = work.asker === undefined ? undefined : roomByName(work.asker, { me: room?.me, host, people, hostSeats });
-    return bot ? [{ ...work, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, portrait: bot.portrait, label: workingLine(bot.name, asker, work.step) }] : [];
+    return bot ? [{ ...work, driverKind: bot.model?.kind, name: bot.name, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor, mascotStyle: bot.mascotStyle, portrait: bot.portrait, label: workingLine(bot.name, asker, work.step) }] : [];
   });
   const chain = status === null ? room?.botChain : undefined;
   const jumpRef = useRef<((id: string | null) => void) | null>(null);
@@ -230,18 +231,20 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         presence={myTurns.map((bot) => (
           <TurnPresence
             key={bot.id}
-            avatar={<RoomBotAvatar bot={state.bots.find((local) => local.id === bot.botId) ?? { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, portrait: bot.portrait }} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
+            driverKind={bot.driverKind}
+            avatar={<RoomBotAvatar bot={bot.local ?? { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, portrait: bot.portrait }} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
             visible={Boolean(bot.working)}
             label={t("teamRoom.botWorking", { name: bot.name })}
-            since={bot.since}
+            since={sinceAt(bot.since)}
           />
         )).concat(others.map((bot) => (
           <TurnPresence
             key={bot.id}
+            driverKind={bot.driverKind}
             avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
             visible
             label={bot.label}
-            since={bot.since}
+            since={sinceAt(bot.since)}
           />
         )))}
       />

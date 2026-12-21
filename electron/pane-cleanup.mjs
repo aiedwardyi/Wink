@@ -29,6 +29,7 @@ const MEASURE_MS = 10 * 60_000;
 // Why Clean up left a folder, in the words Settings shows; anything else is "unsure".
 const REASONS = { ignored: "dirty", "in progress": "inUse", "": "inUse", busy: "inUse", recent: "inUse", written: "inUse", root: "inUse", linked: "inUse", dirty: "dirty", unpushed: "unpushed", pinned: "pinned", locked: "pinned", "keep name": "pinned", "primary checkout": "pinned" };
 const REASON_ORDER = ["inUse", "dirty", "unpushed", "pinned", "unsure"];
+const hasOwnerRecord = (row) => row.botId && !row.synthetic && !row.id.startsWith("worktree:") && row.repo;
 // Past this many waiting changes of its own a busy folder is walked again instead of remembered change by change.
 const FLOOD = 1_000;
 // Each change costs Windows a lookup per folder level, so past this many while the link index rests a folder is walked again instead.
@@ -1172,7 +1173,7 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
     const matches = (other) => Object.keys(ids).every((key) => other?.[key] === ids[key]);
     const owner = async () => {
       for (const row of owned) {
-        if (!row.botId || row.synthetic || row.id.startsWith("worktree:") || !row.repo || await normalizeAsync(row.repo) !== await normalizeAsync(common)) continue;
+        if (!hasOwnerRecord(row) || await normalizeAsync(row.repo) !== await normalizeAsync(common)) continue;
         if (!contains(base, await normalizeAsync(row.cwd)) || !await directory(row.cwd)) continue;
         if (matches(row.checkout)) return true;
         if (row.checkout === undefined && await normalizeAsync(row.cwd) === base &&
@@ -1653,8 +1654,15 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       const { norm } = scope();
       const owners = new Map();
       for (const entry of entries) {
-        for (const { file } of await leftovers(entry, norm)) {
+        for (const { file, worktree } of await leftovers(entry, norm)) {
           const key = await norm(file);
+          // Discovery also records other people's checkouts. Only a real owner can
+          // contribute worker bytes, even when a discovery row came first.
+          if (worktree) {
+            if (!hasOwnerRecord(entry) || entry.checkout === null || KEEP_RE.test(path.basename(file))) continue;
+            if (entry.checkout === undefined && await norm(entry.cwd) !== key) continue;
+            if (await norm(entry.repo) === path.join(key, ".git")) continue;
+          }
           if (!owners.has(key)) owners.set(key, { file, botId: entry.botId ?? null });
         }
       }

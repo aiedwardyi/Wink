@@ -44,6 +44,7 @@ export interface DoorState {
   host: string;
   me: { id: string; name: string; host?: true; pinned?: boolean };
   hostSeats?: string[];
+  botSyncIds?: Record<string, string>;
   /** Versions of Settings photos; each PC fetches a picture once per version. */
   hostPhoto?: string;
   people: Array<{ id: string; name: string; works: boolean; photo?: string }>;

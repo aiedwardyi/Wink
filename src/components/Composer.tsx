@@ -98,7 +98,7 @@ import { composerIsBusy, withAcceptedMessages } from "@/lib/send-accept";
 import { composerEnterIntent, isComposerEnterKey, isHangul } from "@/lib/composer-enter";
 import { holdToSendAfter } from "@/lib/send-hold";
 import { fitComposerHeight } from "@/lib/composer-dock";
-import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
+import { composerNeedsTap, focusComposerIfAllowed, focusComposerOnActivation } from "@/lib/focus-composer";
 import { dropRoomFile, holdRoomFiles, roomFile, startRoomSend, useRoomSending } from "@/lib/room-drafts";
 import { filesProblem, isRoomPicture, roomHostSeats, roomMentionPeople, roomPeople, roomTeamBots, roomTextProblem, type RoomProblem } from "@/lib/team-rooms";
 import { holdReload } from "@/lib/reload-hold";
@@ -596,6 +596,12 @@ export function Composer({
   const botId = bot?.id;
   const folder = projectFolder(bot, threadId);
   const [overChat, setOverChat] = useState(false);
+  const focusAfterDrop = useCallback(() => {
+    const input = inputRef.current;
+    if (focusBlocked || !input || input.readOnly || input.closest('[inert], [hidden], [aria-hidden="true"]')) return;
+    if (document.hidden || !input.checkVisibility({ visibilityProperty: true }) || input.closest("main")?.querySelector("[data-chat-find]")) return;
+    focusComposerIfAllowed(document, { composer: input });
+  }, [focusBlocked]);
   useEffect(() => {
     const main = inputRef.current?.closest("main");
     if (!main || !botId || group || locked || preview) return;
@@ -605,8 +611,8 @@ export function Composer({
         addAttachments([fileAttachment(entry.name, file, entry.size ?? 0)]);
       }
       return true;
-    });
-  }, [botId, group, locked, preview, folder, addAttachments]);
+    }, focusAfterDrop);
+  }, [botId, group, locked, preview, folder, addAttachments, focusAfterDrop]);
   const selection = bot?.modelSelection;
   const prewarmKey = JSON.stringify([botId, threadId, selection?.instanceId, selection?.model, selection?.effort, folder]);
   const prepared = useRef<string | null>(null);
@@ -861,15 +867,19 @@ export function Composer({
     setImageNotice(problem ? { threadId, text: t(problem.key, problem.vars) } : null);
   // a picked file has no chip until its intake ends, so Send waits on the count
   const [preparing, setPreparing] = useState(0);
-  const pickFiles = async (picked: readonly File[], startedAt = performance.now()) => {
+  const pickFiles = async (picked: readonly File[], startedAt = performance.now(), onAccepted?: () => void) => {
     if (!picked.length || room?.offline) return;
     if (room) {
       const kept = attachmentsRef.current.filter((a): a is UploadAttachment => a.kind === "upload");
       const problem = filesProblem([...kept, ...picked]);
       showRoomProblem(problem);
-      if (!problem) editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
+      if (!problem) {
+        onAccepted?.();
+        editAttachments((prev) => [...prev, ...holdRoomFiles(picked)]);
+      }
       return;
     }
+    onAccepted?.();
     setPreparing((count) => count + 1);
     try {
       const { attachments: added, uploads, notice } = await intakeFiles(picked, {
@@ -1483,7 +1493,7 @@ export function Composer({
           notice={attachmentNotice}
           onNotice={showNotice}
           localFile={room ? roomPicture : undefined}
-          onDropFiles={(files) => void holdReload(pickFiles(files))}
+          onDropFiles={(files) => void holdReload(pickFiles(files, performance.now(), focusAfterDrop))}
           dropLabel={room ? t("teamRoom.dropToAttach") : undefined}
           roomCopy={group?.hosted ? roomCopyPath : undefined}
           quote={replyTo && <ReplyQuote message={replyTo} fallbackName={room ? replyTo.author?.name : bot?.name} onClear={onClearReply} />}

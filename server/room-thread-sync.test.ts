@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
 import { createGroupRoutes } from "./group-routes.ts";
-import { closeMessageDb } from "./message-db.ts";
+import { closeMessageDb, readMessage, withMessageTransaction } from "./message-db.ts";
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { turnAddedMessage } from "./turn-reply.ts";
 import { Store } from "./store.ts";
@@ -69,6 +69,32 @@ describe("room sends and chat sync", () => {
 });
 
 describe("room chats from another PC", () => {
+  it("keeps room tasks and delete callbacks behind the commit and ignores a different DM thread", () => {
+    const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+    const group = store.createGroup("Plans", []);
+    const dm = store.createGroup("Direct", [], true);
+    const deleted = vi.fn();
+    const rooms = createRoomThreads({ store, botMap: () => ({}), syncId: (id) => id, deleted });
+    const row = store.appendMessage(group.threadId, { role: "user", kind: "text", text: "original" });
+    const events = vi.fn();
+    store.onChange(events);
+    const prior = structuredClone(group);
+    const incoming = { cursor: 1, kind: "row" as const, rowId: row.id, value: { ...row, text: "changed" }, conflict: false };
+    rooms.apply(dm.id, "other", [incoming]);
+    expect(readMessage("other", row.id)).toBeUndefined();
+    expect(() => withMessageTransaction(() => {
+      rooms.apply(group.id, "other", [incoming]);
+      rooms.apply(group.id, group.threadId, [{ cursor: 2, kind: "delete", rowId: "", value: null, conflict: false }]);
+      throw new Error("abort");
+    })).toThrow("abort");
+    expect(group).toEqual(prior);
+    expect(store.messagesFor(group.threadId)).toEqual([row]);
+    expect(readMessage("other", row.id)).toBeUndefined();
+    expect(readMessage(group.threadId, row.id)).toEqual(row);
+    expect(deleted).not.toHaveBeenCalled();
+    expect(events).not.toHaveBeenCalled();
+  });
+
   it("keeps a synced wake hidden and imports its reply once across replay", () => {
     const store = new Store(() => ({ instanceId: "fake", model: "m" }));
     const group = store.createGroup("Marketing", []);

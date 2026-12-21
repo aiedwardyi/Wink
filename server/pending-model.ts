@@ -8,7 +8,7 @@ export interface PendingModelBot {
   modelPickId?: string;
   pendingModelSelection?: ModelSelection;
   pendingModelPickId?: string;
-  usageMove?: { shared: ModelSelection; pickPending?: boolean };
+  usageMove?: { shared: ModelSelection; pickPending?: boolean; recovery?: { threadId: string; selection: ModelSelection } };
   busy?: boolean;
 }
 
@@ -16,8 +16,15 @@ export function sharedModelSelection(bot: PendingModelBot) {
   return bot.usageMove?.shared ?? bot.modelSelection;
 }
 
-export function usageMovePatch(bot: PendingModelBot, modelSelection: ModelSelection) {
-  return { modelSelection, usageMove: { shared: sharedModelSelection(bot) } };
+export function usageMovePatch(bot: PendingModelBot, modelSelection: ModelSelection, threadId?: string) {
+  const recovery = threadId && modelSelection.mode === "automatic" && { threadId, selection: modelSelection };
+  return { modelSelection, usageMove: { shared: sharedModelSelection(bot), ...(recovery && { recovery }) } };
+}
+
+export function automaticContinuity(bot: PendingModelBot, threadId: string, instanceId?: string, model?: string) {
+  const recovery = bot.usageMove?.recovery;
+  return recovery && recovery.threadId === threadId && recovery.selection.instanceId !== instanceId
+    ? recovery.selection : { instanceId, model };
 }
 
 const newPickId = () => crypto.randomUUID().replaceAll("-", "");

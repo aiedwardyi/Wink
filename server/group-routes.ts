@@ -84,6 +84,47 @@ export function roomSetupPending(group: GroupRecord, rows: number): boolean {
   return !group.dm && hasMarker && group.setupCompletedAt == null && group.setupSkippedAt == null && rows === 0;
 }
 
+export function groupEdits(
+  { store, checkedMemberIds, replies, rooms }: Pick<GroupRouteDeps, "store" | "checkedMemberIds" | "replies" | "rooms">,
+  stopMember: (threadId: string, botId: string) => Promise<void>,
+) {
+  const roster = (group: GroupRecord, memberIds: string[]) => {
+    const empty = peopleOnlyRoster(memberIds);
+    const checked = empty.ok ? empty : checkedMemberIds(memberIds, group.memberIds);
+    if (!checked.ok) return { error: checked.error.replace("channel", "room") };
+    if (group.hosted) {
+      const refusal = roomBotsRefusal(checked.memberIds.map((id) => store.bot(id)!), roomPeople(group.hosted.roomId).map((person) => person.name));
+      if (refusal) return { error: refusal };
+    }
+    return checked;
+  };
+  const save = async (existing: GroupRecord, patch: Partial<GroupRecord>, removeId?: string, allowed?: () => boolean) => {
+    const leaving = existing.busyBotId;
+    const members = patch.memberIds;
+    if (members) {
+      const runs = replies?.active(existing.threadId) ?? [];
+      if (runs.length) await Promise.all(runs.filter(run => !members.includes(run.bot.id)).map(run => stopMember(existing.threadId, run.bot.id)));
+      else if (leaving && !members.includes(leaving)) await stopMember(existing.threadId, leaving);
+    }
+    // Another device can edit the roster while the interrupt is pending.
+    const current = removeId === undefined ? existing : store.group(existing.id);
+    if (!current || (allowed && !allowed())) return null;
+    if (removeId !== undefined) patch.memberIds = current.memberIds.filter(id => id !== removeId);
+    if ("cwd" in patch) repinRoomCwd(store, current, patch.cwd);
+    if (current.hosted && patch.memberIds) setPeopleOnly(current.hosted.roomId, !patch.memberIds.length);
+    rooms?.edited(current, patch);
+    const group = store.patchGroup(current.id, patch);
+    if (patch.memberIds) replies?.wake();
+    return group;
+  };
+  const removeMember = async (group: HostedGroup, botId: string, allowed: () => boolean) => {
+    const checked = roster(group, group.memberIds.filter(id => id !== botId));
+    if ("error" in checked) return false;
+    return Boolean(await save(group, { memberIds: checked.memberIds }, botId, allowed));
+  };
+  return { roster, save, removeMember };
+}
+
 export function createGroupRoutes(deps: GroupRouteDeps) {
   const {
     store,
@@ -143,6 +184,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
     if (ended) await ended().catch(() => {});
     if (busy && !member) releaseInterruptedBot(busy.id, threadId, lane);
   };
+  const edits = groupEdits(deps, stopMember);
   const channelTaskBlocked = (group: GroupRecord) =>
     groupIsWorking(group) ||
     store.groupTasks(group.id).some((task) =>
@@ -362,16 +404,13 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         patch.readAt = body.readAt;
       }
       const removal = z.object({ removeMemberId: z.string() }).safeParse(body);
-      const remaining = removal.success ? (ids: string[]) => ids.filter(id => id !== removal.data.removeMemberId) : undefined;
-      const memberIds = remaining ? remaining(existing.memberIds) : body.memberIds;
+      const removeId = removal.data?.removeMemberId;
+      const memberIds = removeId === undefined ? body.memberIds : existing.memberIds.filter(id => id !== removeId);
       if (memberIds !== undefined) {
         // A DM is the pair it was opened for; only real rooms have a roster.
         if (existing.dm) return json(res, 400, { error: "direct-message channels cannot change members" });
-        const empty = peopleOnlyRoster(memberIds);
-        const roster = empty.ok ? empty : checkedMemberIds(memberIds, existing.memberIds);
-        if (!roster.ok) return json(res, 400, { error: roster.error.replace("channel", "room") });
-        const refusal = existing.hosted ? roomBots(roster.memberIds, roomPeople(existing.hosted.roomId).map((person) => person.name)) : null;
-        if (refusal) return json(res, 400, { error: refusal });
+        const roster = edits.roster(existing, memberIds);
+        if ("error" in roster) return json(res, 400, { error: roster.error });
         patch.memberIds = roster.memberIds;
       }
       if (body.defaultResponder !== undefined) {
@@ -425,22 +464,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
         if (typeof body.pinned !== "boolean") return json(res, 400, { error: "pinned must be a boolean" });
         patch.pinned = body.pinned;
       }
-      const leaving = existing.busyBotId;
-      if (Array.isArray(patch.memberIds)) {
-        const members = patch.memberIds;
-        const runs = deps.replies?.active(existing.threadId) ?? [];
-        if (runs.length) await Promise.all(runs.filter(run => !members.includes(run.bot.id)).map(run => stopMember(existing.threadId, run.bot.id)));
-        else if (leaving && !members.includes(leaving)) await stopMember(existing.threadId, leaving);
-      }
-      // Another device can edit the roster while the interrupt is pending.
-      const current = remaining ? store.group(m[1]) : existing;
-      if (!current) return json(res, 404, { error: "no such room" });
-      if (remaining) patch.memberIds = remaining(current.memberIds);
-      if (body.cwd !== undefined) repinRoomCwd(store, current, patch.cwd as string | undefined);
-      if (current.hosted && Array.isArray(patch.memberIds)) setPeopleOnly(current.hosted.roomId, !patch.memberIds.length);
-      rooms?.edited(current, patch);
-      const group = store.patchGroup(m[1], patch);
-      if (patch.memberIds) deps.replies?.wake();
+      const group = await edits.save(existing, patch, removeId);
       if (!group) return json(res, 404, { error: "no such room" });
       return json(res, 200, { group: publicGroupState(group) });
     },
@@ -639,6 +663,7 @@ export function createGroupRoutes(deps: GroupRouteDeps) {
       return json(res, 200, { ok: true });
     },
     stopMember,
+    removeMember: edits.removeMember,
     patchCard: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {
       const group = store.group(m[1]);
       if (!group) return json(res, 404, { error: "no such group" });

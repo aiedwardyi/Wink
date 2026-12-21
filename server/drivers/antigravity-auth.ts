@@ -65,11 +65,14 @@ export interface SignedOutMark {
   write(signedOutAt: number | undefined): void;
 }
 
-function markTime(path: string): number | undefined {
+type Refusal = { at: number; confirmed: boolean };
+
+function readMark(path: string): Refusal | undefined {
   try {
-    const text = readFileSync(path, "utf8").trim();
+    const [text, status, extra] = readFileSync(path, "utf8").trim().split("\n");
+    if (extra !== undefined || (status !== undefined && status !== "confirmed")) return undefined;
     const at = Date.parse(text);
-    if (Number.isFinite(at) && new Date(at).toISOString() === text) return at;
+    if (Number.isFinite(at) && new Date(at).toISOString() === text) return { at, confirmed: status === "confirmed" };
   } catch {
     return undefined;
   }
@@ -78,24 +81,26 @@ function markTime(path: string): number | undefined {
 
 /** The mark as a file holding when Wink signed out. A sign-in or delete that cannot remove it (another process holds
  * it open) writes when it ended beside it, so the next run knows the mark is older than that. */
-export function signedOutMarkFile(path: string): SignedOutMark {
+export function signedOutMarkFile(path: string) {
   const cleared = `${path}.cleared`;
+  const readRefusal = () => {
+    const mark = readMark(path);
+    if (!mark || (readMark(cleared)?.at ?? -Infinity) < mark.at) return mark;
+    try {
+      rmSync(path, { force: true });
+      rmSync(cleared, { force: true });
+    } catch (error) {
+      console.warn("[antigravity] could not remove an old signed-out mark for agy", error);
+    }
+    return undefined;
+  };
   return {
-    read: () => {
-      const at = markTime(path);
-      if (at === undefined || (markTime(cleared) ?? -Infinity) < at) return at;
-      try {
-        rmSync(path, { force: true });
-        rmSync(cleared, { force: true });
-      } catch (error) {
-        console.warn("[antigravity] could not remove an old signed-out mark for agy", error);
-      }
-      return undefined;
-    },
-    write: (signedOutAt) => {
+    read: () => readRefusal()?.at,
+    readRefusal,
+    write: (signedOutAt: number | undefined, confirmed = false) => {
       if (signedOutAt !== undefined) {
         mkdirSync(dirname(path), { recursive: true });
-        writeFileSync(path, `${new Date(signedOutAt).toISOString()}\n`);
+        writeFileSync(path, `${new Date(signedOutAt).toISOString()}\n${confirmed ? "confirmed\n" : ""}`);
         return;
       }
       try {
@@ -378,24 +383,24 @@ export function readAntigravitySignedInAt(env: Record<string, string | undefined
 }
 
 /** `probe` only says a sign-in is saved, not that agy can use it: agy's refusal holds, across restarts through `refusal`,
- * until agy signs in after it (`signedInAt`) or `record(true)`. */
+ * until agy signs in after it (`signedInAt`) or `record` settles the sign-in. */
 export function antigravitySignIn(
   probe = probeAntigravitySignIn,
   unprobed: () => boolean | undefined = () => undefined,
   signedInAt: () => number | undefined = () => undefined,
   now: () => number = Date.now,
-  refusal?: SignedOutMark,
+  refusal?: ReturnType<typeof signedOutMarkFile>,
 ) {
   let revision = 0;
   let applied = 0;
   let authenticated: boolean | undefined;
-  let refusedAt = refusal?.read();
+  let mark = refusal?.readRefusal();
   const listeners = new Set<(authenticated: boolean | undefined) => void>();
-  const current = () => refusedAt === undefined ? authenticated : false;
-  const refused = (at: number | undefined) => {
-    refusedAt = at;
+  const current = () => mark ? false : authenticated;
+  const refused = (next: Refusal | undefined) => {
+    mark = next;
     try {
-      refusal?.write(at);
+      refusal?.write(next?.at, next?.confirmed);
     } catch (error) {
       console.warn("[antigravity] could not save agy's refused sign-in", error);
     }
@@ -416,22 +421,23 @@ export function antigravitySignIn(
   return {
     async check(refresh = false) {
       await check(refresh);
-      if (refusedAt !== undefined && (signedInAt() ?? -Infinity) > refusedAt) refused(undefined);
+      if (mark && (signedInAt() ?? -Infinity) > mark.at) refused(undefined);
       return current();
     },
     record(signedIn: boolean) {
       const before = current();
       applied = ++revision;
       authenticated = signedIn;
-      if (signedIn && refusedAt !== undefined) refused(undefined);
+      if (mark) refused(undefined);
       changed(before);
     },
     /** agy said it cannot sign in with what is saved. */
-    refuse() {
+    refuse(confirmed = true) {
       const before = current();
-      refused(now());
+      refused({ at: now(), confirmed });
       changed(before);
     },
+    canRecoverSignOut: () => !mark || mark.confirmed,
     /** record() or refuse() changed what check() reads. */
     onChange(listener: (authenticated: boolean | undefined) => void) {
       listeners.add(listener);

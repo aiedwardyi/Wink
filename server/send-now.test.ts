@@ -1,8 +1,11 @@
 import { chmodSync, readFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
+import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createBotChatRoutes } from "./bot-chat-routes.ts";
 import { acceptedSendMatch, parsePasted, parseSendId, SendSequencer, sendFingerprint } from "./send-idempotency.ts";
 import { createCardAnswers } from "./live-sync/card-claims.ts";
 import { steersSend } from "./send-deliver.ts";
@@ -10,18 +13,20 @@ import { askStates, isAskUserCard, shownAnswer } from "../shared/open-question.t
 import { askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk } from "./ask-user.ts";
 import { sendPostReceipt, startedTurn } from "./send-receipt.ts";
 import { parseCallTag } from "./live-call.ts";
-import { applyPendingModel, switchHeld } from "./pending-model.ts";
+import { applyPendingModel, modelPickPatch, switchHeld } from "./pending-model.ts";
 import { askStopped, quickAskRecovery, requeueDroppedCall, routesAck, routesQuick } from "./quick-ask.ts";
 import { isOrder } from "./quick-route.ts";
 import { coldLoad, coldLoading, coldNewestStamp, sentRow } from "./cold-thread.ts";
 import { hasPeerWatch, watchPeerTurn } from "./peer-takeover.ts";
-import { _resetPeerUserReplies, beginPeerUserReply, drainPeerUserReplies, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
+import { _resetPeerUserReplies, beginPeerUserReply, drainPeerUserReplies, foldPeerQueuedSends, peerUserRuntime, persistPeerUserReply, settlePeerUserReplies } from "./peer-user-reply.ts";
 import type { ProviderInstance, RuntimeEvent } from "./contracts.ts";
 import { CodexDriver } from "./drivers/codex.ts";
 import { recordEvents } from "./testing/events.ts";
+import { deferred } from "./testing/fragile.ts";
 import * as queue from "./steer-queue.ts";
+import { stoppedReplies } from "./stopped-reply.ts";
 import { syncHold } from "./sync-hold.ts";
-import type { BotRecord, Message } from "./store.ts";
+import { type BotRecord, type Message, Store } from "./store.ts";
 import { sendClock } from "../shared/send-clock.ts";
 import { createQueuePressure, QUEUE_PRESSURE_NOTE } from "./queue-pressure.ts";
 import { serverClockCap, serverSendClock } from "./send-clock.ts";
@@ -56,14 +61,14 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
     bot.busy = true;
     return startedTurn(appendMessage(bot.threadId, { role: "user", kind: "text", text, sendId: opts.sendId, replyToId: opts.replyTo?.id }));
   });
-  const drainRun = vi.fn(() => { bot.busy = true; });
-  const drain = () => queue.drainSteeredMessages(store, drainRun);
+  const drainRun = vi.fn((_bot: string, _thread: string, _text: string) => { bot.busy = true; });
+  const drain = (): void => queue.drainSteeredMessages(store, drainRun, scope.botHasActiveTurn);
   const noop = () => {};
   const interruptTurn = vi.fn(async () => {});
   const busyResumeThreads = new Set<string>();
   const scope = {
     ...queue, isAskUserCard, shownAnswer, askUserCardPatchSchema, cardIdSchema, cardPrompt, settledAsk, acceptedSendMatch, parsePasted, parseSendId, sendFingerprint, steersSend, switchHeld, sendPostReceipt, parseCallTag, serverClockCap, serverSendClock,
-    store, startTurn, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), m: ["", bot.id], req: {}, res: {},
+    store, startTurn, deps: { dispatchedAt: () => 1 }, latestStop: new WeakMap(), sendSequencer: new SendSequencer(), cardAnswers: createCardAnswers(), preflights: new WeakSet(), m: ["", bot.id], req: {}, res: {},
     readBody: async () => ({}), json: (_res: unknown, status: number, body: unknown) => ({ status, body }),
     noteTalked: noop, noteSendLocale: noop, threadSyncGate: { enabled: false }, pullSyncedThread: noop, quickAskRecovery, coldLoad, coldLoading, coldNewestStamp, sentRow,
     ensureChatLatency: noop, markChatLatency: noop, resolveReplyTarget: (_thread: string, id?: string) => messages.find((m) => m.id === id),
@@ -77,7 +82,7 @@ function harness(steer = vi.fn(async (..._args: unknown[]) => true), queueing = 
   };
   const hold = (text: string) => {
     const sendId = `send-now-${text.padEnd(16, "0")}`;
-    const held = queue.queueSteeredMessage(bot.id, bot.threadId, text, { sendId, after: true });
+    const held = queue.queueSteeredMessage(bot.id, bot.threadId, text, { sendId, after: true, selection: bot.modelSelection, interruptDispatch: scope.deps.dispatchedAt() });
     return { text, sendId, queueId: held.id, threadId: bot.threadId };
   };
   const post = (body: object) => runPost({ ...scope, readBody: async () => body });
@@ -284,7 +289,7 @@ describe("queued send through the message POST", () => {
   it("keeps the time the user queued a send when Send now promotes it", async () => {
     const h = harness();
     const sendId = "send-now-acted000000000";
-    const held = queue.queueSteeredMessage(h.bot.id, h.bot.threadId, "later", { sendId, after: true, actedAt: 1_000 });
+    const held = queue.queueSteeredMessage(h.bot.id, h.bot.threadId, "later", { sendId, after: true, interruptDispatch: 1, actedAt: 1_000 });
     const receipt = await h.post({ text: "later", sendId, queueId: held.id, threadId: h.bot.threadId, actedAt: 3_000 });
     expect(receipt.body).toMatchObject({ steered: true, message: { sendId, actedAt: 1_000 } });
   });
@@ -295,7 +300,30 @@ describe("queued send through the message POST", () => {
     h.hold("second");
     expect((await h.post(selected)).body).toMatchObject({ queued: true, queueId: selected.queueId });
     expect(h.steer).toHaveBeenCalledTimes(1);
-    expect(queue.takeQueuedSteers("bot", "thread", 0).map((m) => m.text)).toEqual(["first"]);
+    expect(queue.takeQueuedSteers("bot", "thread", 0, false, h.bot.modelSelection).map((m) => m.text)).toEqual(["first"]);
+  });
+
+  it("interrupts only this chat when the engine declines an explicit promotion", async () => {
+    const h = harness(vi.fn(async () => false));
+    h.bot.activeThreadId = "room";
+    await h.post(h.hold("later"));
+    expect(h.interruptTurn).not.toHaveBeenCalled();
+    h.bot.activeThreadId = h.bot.threadId;
+    await h.post(h.hold("now"));
+    expect(h.interruptTurn).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the hold when the read callback reports a drop before steer returns", async () => {
+    const h = harness(vi.fn(async (...args: unknown[]) => {
+      (args[2] as (read: boolean) => void)(false);
+      return true;
+    }));
+    const held = h.hold("next");
+    expect((await h.post(held)).body).toMatchObject({ queued: true, queueId: held.queueId });
+    expect(h.interruptTurn).toHaveBeenCalledOnce();
+    h.bot.busy = false;
+    h.drain();
+    expect(h.messages.map(m => m.text)).toEqual(["next"]);
   });
 
   it("cancels a busy-provider wait so a queued message runs at once", async () => {
@@ -350,6 +378,363 @@ describe("queued send through the message POST", () => {
     h.drain();
     expect(h.drainRun).toHaveBeenCalledTimes(1);
     expect(h.messages).toMatchObject([{ text: "failure", sendId: selected.sendId }]);
+  });
+});
+
+describe("Send now across model switches", () => {
+  const claude = { instanceId: "claude", model: "opus" };
+  const gemini = { instanceId: "gemini", model: "gemini-3-pro" };
+  const other = { ...gemini, instanceId: "gemini-second" };
+
+  function chat() {
+    const h = harness();
+    const { bot, store, messages } = h;
+    const send = async (text: string, selection: BotRecord["modelSelection"], after = false) => {
+      bot.pendingModelSelection = selection;
+      const line = { text, sendId: `send-switch-line-${text}` };
+      const { body } = await h.post({ ...line, deliver: after ? "after" : undefined });
+      expect(body).toMatchObject({ queued: true, queueId: expect.any(String) });
+      return { ...line, queueId: body.queueId };
+    };
+    const drain = () => {
+      bot.busy = false;
+      applyPendingModel(bot);
+      const prompts: string[] = [];
+      queue.drainSteeredMessages(store, (id, thread, prompt, row) => {
+        if (row?.turnModel) {
+          bot.pendingModelSelection = bot.modelSelection;
+          bot.modelSelection = row.turnModel;
+        }
+        bot.busy = true;
+        const mark = queue.queueMark();
+        const fold = () => queue.foldQueuedSends(store, id, thread, mark, undefined, true);
+        prompts.push(prompt, ...fold(), ...fold());
+      });
+      return { selection: bot.modelSelection, prompts };
+    };
+    const finish = (expected: string[]) => {
+      expect(drain().prompts).toEqual([]);
+      expect(bot.busy).toBe(false);
+      expect(queue.waitingSends()).toEqual({});
+      expect(messages.map(row => row.text)).toEqual(expected);
+    };
+    return { ...h, send, drain, finish };
+  }
+
+  it.each([true, false])("keeps promoted Gemini out of Claude's prompt, later hold=%s", async later => {
+    const h = chat();
+    await h.send("Claude", claude);
+    const target = await h.send("Gemini", gemini);
+    if (later) await h.send("Later", gemini, true);
+    expect((await h.post(target)).body).toMatchObject({ queued: true, queueId: target.queueId });
+    expect(h.interruptTurn).not.toHaveBeenCalled();
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["Claude"] });
+    expect(queue.waitingSends().thread.map(row => row.text)).toEqual(later ? ["Gemini", "Later"] : ["Gemini"]);
+    expect(h.drain()).toEqual({ selection: gemini, prompts: ["Gemini"] });
+    if (later) expect(h.drain().prompts).toEqual(["Later"]);
+    expect((await h.post(target)).body.message).toMatchObject(target);
+    h.finish(later ? ["Claude", "Gemini", "Later"] : ["Claude", "Gemini"]);
+  });
+
+  it.each([other, { ...gemini, model: "gemini-3-flash" }])("keeps the chosen model between two other picks through a promotion retry, first=%o", async first => {
+    const h = chat();
+    await h.send("First", first);
+    const target = await h.send("Target", gemini);
+    await h.send("Last", claude);
+    await h.post(target);
+    expect(h.drain()).toEqual({ selection: first, prompts: ["First"] });
+    h.bot.pendingModelSelection = undefined;
+    expect((await h.post(target)).body).toMatchObject({ queued: true, queueId: target.queueId });
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(h.drain()).toEqual({ selection: gemini, prompts: ["Target"] });
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["Last"] });
+    h.finish(["First", "Target", "Last"]);
+  });
+
+  it("keeps the earlier switch first when Send now arrives between turns", async () => {
+    const h = chat();
+    await h.send("First", claude);
+    const target = await h.send("Target", gemini);
+    h.bot.busy = false;
+    applyPendingModel(h.bot);
+    expect((await h.post(target)).body).toMatchObject({ queued: true, queueId: target.queueId });
+    expect(h.startTurn).not.toHaveBeenCalled();
+    expect(h.messages).toMatchObject([{ text: "First", turnModel: claude }]);
+    expect(h.drain()).toEqual({ selection: gemini, prompts: ["Target"] });
+    h.finish(["First", "Target"]);
+  });
+
+  it("cancels only the promoted switch and ignores its retry", async () => {
+    const h = chat();
+    await h.send("First", claude);
+    const target = await h.send("Target", gemini);
+    await h.post(target);
+    await h.send("Last", other);
+    expect(queue.cancelSteeredMessage(h.bot.id, target.queueId).cancelled).toBe(true);
+    expect((await h.post(target)).body).toMatchObject({ cancelled: true });
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["First"] });
+    expect(h.drain()).toEqual({ selection: other, prompts: ["Last"] });
+    h.finish(["First", "Last"]);
+  });
+
+  it.each([true, false])("keeps a switch arriving during preparation out of both folds, steering=%s", async steering => {
+    const h = chat();
+    const mark = queue.queueMark();
+    const target = await h.send("Target", gemini);
+    await h.post(target);
+    h.bot.pendingModelSelection = other;
+    const fold = () => queue.foldQueuedSends(h.store, h.bot.id, h.bot.threadId, mark, undefined, steering);
+    expect(fold()).toEqual([]);
+    expect(fold()).toEqual([]);
+    expect(h.drain()).toEqual({ selection: gemini, prompts: ["Target"] });
+    h.finish(["Target"]);
+  });
+
+  it("keeps a return to the active model behind a promoted switch", async () => {
+    const h = chat();
+    const running = h.bot.modelSelection;
+    const target = await h.send("Target", gemini);
+    await h.post(target);
+    h.bot.pendingModelSelection = undefined;
+    expect((await h.post(target)).body).toMatchObject({ queued: true, queueId: target.queueId });
+    await h.send("Return", running);
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(h.drain()).toEqual({ selection: gemini, prompts: ["Target"] });
+    expect(h.drain()).toEqual({ selection: running, prompts: ["Return"] });
+    h.finish(["Target", "Return"]);
+  });
+
+  it("folds a matching prefix only through its promotion before another promoted model", async () => {
+    const h = chat();
+    await h.send("First", claude);
+    await h.send("Second", claude, true);
+    const third = await h.send("Third", claude);
+    await h.post(third);
+    const fourth = await h.send("Fourth", gemini);
+    await h.post(fourth);
+    await h.send("Last", gemini, true);
+    expect(h.drain()).toEqual({ selection: claude, prompts: ["First", "Second", "Third"] });
+    expect(h.drain()).toEqual({ selection: gemini, prompts: ["Fourth"] });
+    expect(h.drain().prompts).toEqual(["Last"]);
+    h.finish(["First", "Second", "Third", "Fourth", "Last"]);
+  });
+
+  it("leaves a sync hold ahead of the promotion and drains after cancellation", async () => {
+    const h = chat();
+    await h.send("First", claude);
+    const held = queue.queueSteeredMessage("bot", "thread", "Sync", { syncUntil: Date.now() + 10_000 });
+    const target = await h.send("Target", gemini);
+    await h.post(target);
+    expect(h.drain().prompts).toEqual(["First"]);
+    expect(h.drain().prompts).toEqual([]);
+    expect(queue.cancelSteeredMessage("bot", held.id).cancelled).toBe(true);
+    expect(h.drain()).toEqual({ selection: gemini, prompts: ["Target"] });
+    h.finish(["First", "Target"]);
+  });
+
+  it("starts an idle sync promotion with its saved selection after a new pick", async () => {
+    const h = chat();
+    const line = { text: "Held", sendId: "send-switch-sync-001" };
+    const { id } = queue.queueSteeredMessage("bot", "thread", line.text, {
+      sendId: line.sendId, selection: gemini, syncUntil: Date.now() + 10_000,
+    });
+    h.bot.modelSelection = other;
+    h.bot.busy = false;
+    await h.post({ ...line, queueId: id });
+    expect(h.startTurn.mock.calls[0]?.[2]).toMatchObject({ queuedModel: gemini });
+    h.finish(["Held"]);
+  });
+});
+
+describe.each([["gemini", "antigravityAgent", "gemini-3-pro"], ["muse", "museAgent", "muse-spark-1.3"]])("%s pending POST", (instanceId, provider, model) => {
+  function working() {
+    let dispatch = 1;
+    let claiming = false;
+    const interruptTurn = vi.fn(async () => {});
+    const adapter = { provider, capabilities: { queueing: false, interruptOnSend: true }, interruptTurn };
+    const steer = vi.fn(async () => true);
+    const claude = { provider: "claude", capabilities: { queueing: true }, steer, interruptTurn };
+    const instanceForBot = (bot: BotRecord) => ({ adapter: bot.modelSelection.instanceId === "claude" ? claude : adapter });
+    const h = harness(steer, false, { instanceForBot, botHasActiveTurn: () => claiming, deps: { dispatchedAt: () => dispatch, dispatchKey: () => String(dispatch) } });
+    h.bot.modelSelection = { instanceId, model };
+    const enqueue = async (text: string) => {
+      const line = { text, sendId: `send-now-queued-${text.replaceAll(" ", "-")}` };
+      const { body } = await h.post({ ...line, deliver: "after" });
+      return { ...line, queueId: body.queueId };
+    };
+    const prepare = () => { claiming = true; h.bot.busy = false; };
+    const advance = () => { claiming = false; h.bot.busy = true; dispatch++; };
+    return { ...h, enqueue, interruptTurn, prepare, advance };
+  }
+
+  it.each([undefined, "after"])("queues twice and interrupts only on promotion of the second line, deliver=%s", async deliver => {
+    const h = working();
+    const { interruptTurn } = h;
+    const earlier = { text: "A", sendId: "send-now-earlier-001", deliver };
+    const line = { text: "B", sendId: "send-now-follow-001" };
+    await h.post(earlier);
+    expect(interruptTurn).not.toHaveBeenCalled();
+    const { body } = await h.post({ ...line, deliver });
+    expect(body).toMatchObject({ queued: true, queueId: expect.any(String), waited: true });
+    expect((await h.post(line)).body).toMatchObject({ queued: true, queueId: body.queueId });
+    expect(queue.waitingSends().thread.map(row => row.text)).toEqual(["A", "B"]);
+    expect(interruptTurn).not.toHaveBeenCalled();
+    const request = { ...line, queueId: body.queueId };
+    const clicks = await Promise.all([h.post(request), h.post(request)]);
+    for (const click of clicks) expect(click.body).toMatchObject({ queued: true, queueId: body.queueId });
+    expect(interruptTurn).toHaveBeenCalledExactlyOnceWith("thread", undefined, "sendNow");
+    h.bot.busy = false;
+    h.drain();
+    h.advance();
+    expect(h.messages.map(row => row.text)).toEqual(["A"]);
+    expect((await h.post(request)).body).toMatchObject({ queued: true, queueId: body.queueId });
+    expect(interruptTurn).toHaveBeenCalledOnce();
+    h.bot.busy = false;
+    h.drain();
+    expect((await h.post(request)).body.message).toMatchObject(request);
+    expect(interruptTurn).toHaveBeenCalledOnce();
+    expect(h.messages.map(row => row.text)).toEqual(["A", "B"]);
+    expect(queue.waitingSends()).toEqual({});
+    h.bot.busy = false;
+    h.drain();
+    expect(h.drainRun).toHaveBeenCalledTimes(2);
+    expect(h.bot.busy).toBe(false);
+  });
+
+  it.each(["same model", "switch", "switch during preparation"])("keeps a delayed promotion and its retry off the next turn (%s)", async mode => {
+    const claiming = mode === "switch during preparation";
+    const h = working();
+    if (mode !== "same model") h.bot.pendingModelSelection = { instanceId: "claude", model: "opus" };
+    const first = await h.enqueue("first");
+    const next = await h.enqueue("next");
+    const body = deferred<typeof next>();
+    const pending = h.post(body.promise);
+    h.bot.busy = false;
+    applyPendingModel(h.bot);
+    h.drain();
+    if (claiming) h.prepare();
+    else h.advance();
+    body.resolve(next);
+    expect((await pending).body).toMatchObject({ queued: true, queueId: next.queueId });
+    if (claiming) h.advance();
+    expect((await h.post(next)).body).toMatchObject({ queued: true, queueId: next.queueId });
+    expect(h.interruptTurn).not.toHaveBeenCalled();
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(h.messages.map(row => row.queueId)).toEqual([first.queueId]);
+    expect(queue.foldQueuedSends(h.store, "bot", "thread", queue.queueMark(), undefined, true)).toEqual([]);
+    h.bot.busy = false;
+    h.drain();
+    expect((await h.post(next)).body.message).toMatchObject(next);
+    expect(h.messages.map(row => row.text)).toEqual(["first", "next"]);
+  });
+
+  it("interrupts the new turn when the first click arrives during it", async () => {
+    const h = working();
+    await h.enqueue("first");
+    const next = await h.enqueue("next");
+    h.bot.busy = false;
+    h.drain();
+    h.advance();
+    await h.post({ ...next, dispatchKey: "2" });
+    expect(h.interruptTurn).toHaveBeenCalledExactlyOnceWith("thread", undefined, "sendNow");
+    expect(queue.cancelSteeredMessage(h.bot.id, next.queueId).cancelled).toBe(true);
+    expect((await h.post(next)).body.cancelled).toBe(true);
+    expect(h.interruptTurn).toHaveBeenCalledOnce();
+  });
+
+  it("drains each line separately when queue pressure reaches a promoted line", async () => {
+    const h = working();
+    const lines = ["Check spelling", "Add a heading", "Review footnotes"];
+    const held = [];
+    for (const text of lines) held.push(await h.enqueue(text));
+    await h.post(held[1]);
+    expect(h.interruptTurn).toHaveBeenCalledOnce();
+    const pressure = createQueuePressure({
+      turn: () => undefined, startedAt: () => undefined, room: () => false, workerReady: () => true,
+      livePanes: async () => 1, messages: () => h.messages, waiting: () => queue.waitingSends().thread ?? [],
+    });
+    const fold = vi.fn(() => queue.foldQueuedSends(h.store, "bot", "thread", queue.queueMark(), undefined, true).length);
+    for (const line of held) {
+      h.bot.busy = false;
+      h.drain();
+      h.advance();
+      expect(h.messages.at(-1)).toMatchObject(line);
+      expect(await pressure.drained("bot", "thread", fold)).toBe("");
+    }
+    expect(fold).toHaveBeenCalledTimes(2);
+    expect(h.drainRun.mock.calls.map(call => call[2])).toEqual(lines);
+    expect(h.messages.map(row => row.text)).toEqual(lines);
+    expect(queue.waitingSends()).toEqual({});
+  });
+
+  it("keeps both sends out of preparation and leaves a provider retry running", async () => {
+    const h = working();
+    const mark = queue.queueMark();
+    h.busyResumeThreads.add("thread");
+    await h.post({ text: "First", deliver: "after" });
+    await h.post({ text: "Second" });
+    expect(h.interruptTurn).not.toHaveBeenCalled();
+    expect(queue.foldQueuedSends(h.store, "bot", "thread", mark)).toEqual([]);
+    expect(queue.waitingSends().thread.map(row => row.text)).toEqual(["First", "Second"]);
+  });
+
+  it.each([undefined, "after"])("keeps the held model through another pick and promotion, deliver=%s", async deliver => {
+    const h = working();
+    const next = { instanceId: "claude", model: "claude-opus" };
+    h.bot.pendingModelSelection = next;
+    const line = { text: "For Claude", sendId: "send-switch-target-001" };
+    const { body } = await h.post({ ...line, deliver });
+    expect(h.interruptTurn).not.toHaveBeenCalled();
+    h.bot.pendingModelSelection = { instanceId: "grok", model: "grok-4.7" };
+    await h.post({ text: "For Grok" });
+    const request = { ...line, queueId: body.queueId };
+    expect((await h.post(request)).body).toMatchObject({ queued: true, queueId: body.queueId });
+    expect(h.interruptTurn).toHaveBeenCalledExactlyOnceWith("thread", undefined, "sendNow");
+    expect(h.bot.modelSelection).toEqual({ instanceId, model });
+    expect(h.messages).toEqual([]);
+    for (const selection of [next, h.bot.pendingModelSelection]) {
+      h.bot.busy = false;
+      h.drain();
+      expect(h.messages.at(-1)?.turnModel).toEqual(selection);
+    }
+    expect(h.messages.map(row => row.text)).toEqual(["For Claude", "For Grok"]);
+  });
+
+  it.each([false, true])("keeps a promotion retry out of the next engine while the earlier line starts, reload=%s", async reload => {
+    const h = working();
+    h.bot.pendingModelSelection = { instanceId: "claude", model: "opus" };
+    await h.post({ text: "First" });
+    const line = { text: "Second", sendId: "send-switch-second" };
+    const { body } = await h.post(line);
+    const request = { ...line, queueId: body.queueId };
+    await h.post(request);
+    expect(h.interruptTurn).toHaveBeenCalledOnce();
+    if (reload) {
+      queue._resetSteerQueue();
+      queue.initializeSteerQueue({ ...h.store, onChange: () => () => {} });
+    }
+    h.bot.busy = false;
+    applyPendingModel(h.bot);
+    h.drain();
+    h.advance();
+    expect((await h.post(request)).body).toMatchObject({ queued: true, queueId: body.queueId });
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(h.interruptTurn).toHaveBeenCalledOnce();
+    expect(queue.foldQueuedSends(h.store, "bot", "thread", queue.queueMark(), undefined, true)).toEqual(["Second"]);
+    expect(h.messages.map(row => row.text)).toEqual(["First", "Second"]);
+  });
+
+  it("ignores stale, mismatched and other-thread promotions", async () => {
+    const h = working();
+    const held = h.hold("target");
+    expect((await h.post({ ...held, sendId: "missing-send-0001" })).body.cancelled).toBe(true);
+    expect((await h.post({ ...held, queueId: "missing-queue-001" })).body.queueId).toBe(held.queueId);
+    h.bot.activeThreadId = "room";
+    expect((await h.post(held)).body.queued).toBe(true);
+    h.bot.activeThreadId = "thread";
+    expect((await h.post(held)).body.queued).toBe(true);
+    expect(h.interruptTurn).not.toHaveBeenCalled();
+    expect(queue.waitingSends().thread).toMatchObject([{ queueId: held.queueId }]);
   });
 });
 
@@ -427,6 +812,7 @@ describe("a model switch during a busy turn", () => {
     h.bot.pendingModelSelection = grok;
     expect((await h.post(selected)).body).toMatchObject({ queued: true, queueId: selected.queueId });
     expect(h.steer).not.toHaveBeenCalled();
+    expect(h.interruptTurn).not.toHaveBeenCalled();
   });
 
   it("still steers when only the effort changed", async () => {
@@ -478,7 +864,7 @@ describe("a send the server holds", () => {
   it("keeps a promoted after-turn send marked as waited", async () => {
     const h = harness();
     const sendId = "send-now-waited000000000";
-    const held = queue.queueSteeredMessage(h.bot.id, h.bot.threadId, "later", { sendId, after: true, waited: true, actedAt: 1_000 });
+    const held = queue.queueSteeredMessage(h.bot.id, h.bot.threadId, "later", { sendId, after: true, interruptDispatch: 1, waited: true, actedAt: 1_000 });
     const receipt = await h.post({ text: "later", sendId, queueId: held.id, threadId: h.bot.threadId, actedAt: 3_000 });
     expect(receipt.body).toMatchObject({ steered: true, message: { sendId, actedAt: 1_000, waited: true } });
   });
@@ -595,12 +981,12 @@ describe("the person's line into a working Codex bot (fake app-server)", () => {
   let codex: ProviderInstance | undefined;
   afterEach(async () => { await codex?.dispose(); codex = undefined; });
 
-  async function working(steps: string[]) {
+  async function working(steps: string[], mode = "steer") {
     const cli = fileURLToPath(new URL("./testing/fake-codex-app-server.ts", import.meta.url));
     chmodSync(cli, 0o755);
     codex = await CodexDriver.create({
       instanceId: "codex-person", displayName: "Codex", enabled: true, config: { cli, fullAuto: false },
-      environment: { FAKE_CODEX_MODE: "steer", FAKE_CODEX_STEERS: JSON.stringify([steps]) },
+      environment: { FAKE_CODEX_MODE: mode, FAKE_CODEX_STEERS: JSON.stringify([steps]) },
     });
     const { adapter } = codex;
     const events = recordEvents(adapter);
@@ -613,11 +999,65 @@ describe("the person's line into a working Codex bot (fake app-server)", () => {
       patchMessage: (_thread: string, id: string, patch: Partial<Message>) => Object.assign(h.messages.find((row) => row.id === id)!, patch),
     });
     adapter.onEvent((event) => { if (event.type === "turn.completed") h.bot.busy = false; });
-    await adapter.sendTurn({ threadId: h.bot.threadId, text: "work" });
+    await adapter.sendTurn({ threadId: h.bot.threadId, text: "work", cwd: process.cwd() });
     await events.until((event) => event.type === "content.delta");
     const ended = async () => { await events.until((event) => event.type === "turn.completed"); h.drain(); h.drain(); };
-    return { h, reactions, ended };
+    return { h, reactions, ended, events, adapter };
   }
+
+  it("Send now interrupts quiet Codex and drains once between the partial text and the next reply", async () => {
+    const { h, adapter, events } = await working(["accept"], "steer-resume");
+    const partial = stoppedReplies((thread, row) => h.store.appendMessage(thread, { ...row, role: "bot", kind: "text", stopped: true }));
+    for (const event of events.events) partial.observe(event, () => undefined);
+    adapter.onEvent(event => partial.observe(event, () => "cancelled"));
+    const selected = h.hold("now");
+    const other = h.hold("later");
+    const cancel = h.hold("cancel");
+    await Promise.all([h.post(selected), h.post(selected)]);
+    await events.until(e => e.type === "turn.completed", 2000);
+    expect(adapter.hasSession(h.bot.threadId)).toBe(false);
+    h.drain();
+    h.drain();
+    await h.post(selected);
+    expect(h.drainRun).toHaveBeenCalledExactlyOnceWith(h.bot.id, h.bot.threadId, "now",
+      expect.objectContaining({ sendId: selected.sendId }), [h.messages[1].id]);
+    expect(h.startTurn).not.toHaveBeenCalled();
+    expect(queue.cancelSteeredMessage(h.bot.id, cancel.queueId).cancelled).toBe(true);
+    expect(queue.waitingSends()[h.bot.threadId]).toMatchObject([{ queueId: other.queueId }]);
+    const session = events.events.find(e => e.type === "session.started");
+    const [, threadId, text] = h.drainRun.mock.calls[0];
+    const next = await adapter.sendTurn({ threadId, text, cwd: process.cwd(), resumeCursor: session?.sessionId ?? undefined });
+    await events.until(e => e.type === "turn.completed" && e.turnId === next.turnId);
+    for (const event of events.events) {
+      if (event.type === "item.completed" && event.itemType === "assistant_text") {
+        h.store.appendMessage(threadId, { role: "bot", kind: "text", text: event.text });
+      }
+    }
+    expect(h.messages.map(m => m.text)).toEqual(["working", "now", "reply to now"]);
+  });
+
+  it("includes earlier holds in order through the promoted line and leaves later holds alone", async () => {
+    const { h, ended } = await working(["accept"]);
+    h.hold("first");
+    h.hold("second");
+    const selected = h.hold("third");
+    h.hold("fourth");
+    await h.post(selected);
+    await ended();
+    expect(queue.foldQueuedSends(h.store, h.bot.id, h.bot.threadId, queue.queueMark(), undefined, true)).toEqual(["second", "third"]);
+    expect(h.messages.map(m => m.text)).toEqual(["first", "second", "third"]);
+    expect(queue.waitingSends()[h.bot.threadId]).toMatchObject([{ text: "fourth" }]);
+  });
+
+  it("Send now stays waiting and cancellable during Codex compaction", async () => {
+    const { h, adapter } = await working(["accept"], "steer-compacting");
+    const selected = h.hold("now");
+    expect((await h.post(selected)).body).toMatchObject({ queued: true, queueId: selected.queueId });
+    expect(adapter.hasSession(h.bot.threadId)).toBe(true);
+    expect(queue.cancelSteeredMessage(h.bot.id, selected.queueId).cancelled).toBe(true);
+    await adapter.interruptTurn(h.bot.threadId);
+    expect(h.messages).toEqual([]);
+  });
 
   it("delivers an accepted but unread card answer once using its linked row", async () => {
     for (const action of ["stop", "cancel", "read"]) {
@@ -683,3 +1123,134 @@ describe("the person's line into a working Codex bot (fake app-server)", () => {
     } finally { end(); }
   });
 });
+
+function busyPost(store: Store, id: string, adapter: { provider: string }, dispatchedAt = () => 1) {
+  const noop = () => {};
+  // SAFETY: the busy route uses only the in-memory store and the adapter under test.
+  const route = createBotChatRoutes({
+    store, cfg: {}, instanceForBot: () => ({ adapter }), threadSyncGate: { enabled: false },
+    sendSequencer: new SendSequencer(), noteTalked: noop, pullSyncedThread: noop, resolveReplyTarget: noop,
+    markChatLatency: noop, ensureChatLatency: noop, busyResumeThreads: new Set(), drainQueuedSends: noop,
+    botHasActiveTurn: () => true, dispatchedAt, dispatchKey: () => String(dispatchedAt()),
+  } as never);
+  return async (json: string, bodyGate?: Promise<void>) => {
+    const req = Readable.from((async function* () { await bodyGate; yield json; })());
+    const end = vi.fn((_data: string) => {});
+    const writeHead = vi.fn();
+    // SAFETY: readBody consumes the stream and the JSON reply uses writeHead/end.
+    await route.send(req as IncomingMessage, { writeHead, end } as never, ["", id] as RegExpMatchArray);
+    expect(writeHead.mock.calls[0][0]).toBe(202);
+    return JSON.parse(end.mock.calls[0][0]);
+  };
+}
+
+it.each(["enter", "after"])("keeps the middle message for Gemini when promoting the last Claude message (%s)", async key => {
+  const store = new Store(() => ({ instanceId: "codex", model: "gpt-6.3-astra" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const { id, threadId } = bot;
+  const claude = { instanceId: "claude", model: "claude-opus-5-5" };
+  const gemini = { instanceId: "gemini", model: "gemini-4-carbon-high" };
+  const pick = (selection: typeof claude) => store.patchBot(id, modelPickPatch(bot, selection));
+  store.setActivity(id, "working", threadId);
+  const adapter = { provider: "codex", capabilities: { queueing: true }, steer: vi.fn(), interruptTurn: vi.fn(async () => {}) };
+  const send = busyPost(store, id, adapter);
+  const post = async (text: string, sendId: string, deliver?: string, queueId?: string) => {
+    const reply = await send(JSON.stringify({ text, sendId, threadId, deliver, queueId }));
+    expect(reply.queued).toBe(true);
+    return reply.queueId;
+  };
+  pick(claude);
+  await post("First for Claude", "send-claude-0001");
+  pick(gemini);
+  await post("Only for Gemini", "send-gemini-0002", key === "after" ? "after" : undefined);
+  pick(claude);
+  const last = await post("Last for Claude", "send-claude-0003");
+  await post("Last for Claude", "send-claude-0003", undefined, last);
+  pick(gemini);
+  expect(adapter.interruptTurn).not.toHaveBeenCalled();
+  store.setActivity(id, "idle");
+  expect(bot.modelSelection).toEqual(gemini);
+  const inputs: string[] = [];
+  queue.drainSteeredMessages(store, (_bot, _thread, prompt, row) => {
+    expect(row?.turnModel).toEqual(claude);
+    store.patchBot(id, { modelSelection: claude, pendingModelSelection: gemini });
+    inputs.push(prompt, ...foldPeerQueuedSends(store, id, threadId, queue.queueMark(), true));
+  });
+  expect.soft(inputs).toEqual(["First for Claude"]);
+  expect(queue.waitingSends()[threadId]?.map(row => row.text)).toEqual(["Only for Gemini", "Last for Claude"]);
+  for (const [selection, text] of [[gemini, "Only for Gemini"], [claude, "Last for Claude"]] as const) {
+    store.setActivity(id, "idle");
+    queue.drainSteeredMessages(store, (_bot, _thread, prompt, row) => {
+      expect(row?.turnModel).toEqual(selection);
+      store.patchBot(id, { modelSelection: selection });
+      inputs.push(prompt, ...foldPeerQueuedSends(store, id, threadId, queue.queueMark(), true));
+    });
+    expect(inputs.at(-1)).toBe(text);
+  }
+  expect(inputs).toEqual(["First for Claude", "Only for Gemini", "Last for Claude"]);
+  expect(queue.waitingSends()).toEqual({});
+});
+
+for (const engine of ["codex", "gemini", "muse"] as const) {
+  it.each(["prompt", "body delayed", "request delayed"].flatMap(delay =>
+    [true, false].map(keyed => ({ delay, keyed })),
+  ))("$delay Send now on " + engine + " targets only the turn visible at the click, keyed=$keyed", async ({ delay, keyed }) => {
+    const models = { codex: "gpt-6.3-astra", gemini: "gemini-4-carbon-high", muse: "muse-ember-1.1" };
+    const store = new Store(() => ({ instanceId: engine, model: models[engine] }));
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    const interrupted: string[] = [];
+    let dispatch = 1;
+    let current = "Draft a list";
+    store.setActivity(id, "working", threadId);
+    const adapter = {
+      provider: engine === "codex" ? "codex" : engine === "muse" ? "museAgent" : "antigravityAgent",
+      capabilities: { queueing: engine === "codex", interruptOnSend: engine !== "codex" },
+      steer: vi.fn(async () => true),
+      interruptTurn: async (thread: string) => {
+        expect(thread).toBe(threadId);
+        interrupted.push(current);
+      },
+    };
+    const post = busyPost(store, id, adapter, () => dispatch);
+    const deliver = engine === "codex" ? "after" : undefined;
+    const first = { threadId, text: "Check spelling", sendId: "send-spelling-001" };
+    const second = { threadId, text: "Use bullets", sendId: "send-bullets-001" };
+    await post(JSON.stringify({ ...first, deliver }));
+    const held = await post(JSON.stringify({ ...second, deliver }));
+    expect(held).toMatchObject({ queued: true, queueId: expect.any(String) });
+    expect(interrupted).toEqual([]);
+    const promote = () => JSON.stringify({ ...second, queueId: held.queueId, dispatchKey: String(dispatch) });
+    const click = keyed ? promote() : JSON.stringify({ ...second, queueId: held.queueId });
+    const gate = deferred<void>();
+    const response = delay === "request delayed" ? gate.promise.then(() => post(click)) : post(click, gate.promise);
+    if (delay !== "prompt") {
+      store.setActivity(id, "idle");
+      queue.drainSteeredMessages(store, (_bot, _thread, prompt) => {
+        current = prompt;
+        dispatch++;
+        store.setActivity(id, "working", threadId);
+        expect(queue.foldQueuedSends(store, id, threadId, queue.queueMark(), undefined, engine === "codex")).toEqual([]);
+      });
+      expect(current).toBe(first.text);
+    }
+    gate.resolve();
+    expect(await response).toMatchObject({ queued: true, queueId: held.queueId });
+    expect(queue.waitingSends()[threadId].at(-1)?.text).toBe(second.text);
+    expect(adapter.steer).not.toHaveBeenCalled();
+    expect(interrupted).toEqual(delay === "prompt" ? ["Draft a list"] : []);
+    if (delay === "prompt") return;
+    expect(await post(click)).toMatchObject({ queued: true, queueId: held.queueId });
+    expect(interrupted).toEqual([]);
+    expect(queue.foldQueuedSends(store, id, threadId, queue.queueMark(), undefined, true)).toEqual([]);
+    expect(await post(promote())).toMatchObject({ queued: true, queueId: held.queueId });
+    expect(interrupted).toEqual([first.text]);
+    store.setActivity(id, "idle");
+    const delivered: string[] = [];
+    const drain = () => queue.drainSteeredMessages(store, (_bot, _thread, prompt) => { delivered.push(prompt); });
+    drain();
+    drain();
+    expect(delivered).toEqual([second.text]);
+    expect(await post(click)).toMatchObject({ message: { sendId: second.sendId } });
+    expect(queue.waitingSends()).toEqual({});
+  });
+}

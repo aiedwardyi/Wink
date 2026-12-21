@@ -227,7 +227,7 @@ describe("foldContinuationStart", () => {
     }));
     const { adopting, markUnattended, isUnattended } = run({
       event: {}, turnRegistry: new TurnRegistry(), rootForStart: () => null, store: { setActivity() {} }, tickTurnClock: () => 1,
-      dispatchedThreads: new Map(), liveTurnIdByThread: new Map(), turnDispatchedAt: new Map(), turnStartedAtMs: new Map(),
+      dispatchedThreads: new Map(), liveTurnIdByThread: new Map(), dispatchKeys: new Map(), turnDispatchedAt: new Map(), turnStartedAtMs: new Map(),
       watchdog: { watch() {} }, paneNoteTurnThreads: new Set(), wordlessReply: { dispatched() {} },
     });
     if (unattended) markUnattended("thread-a");

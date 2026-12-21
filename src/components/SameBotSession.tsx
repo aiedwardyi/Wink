@@ -10,10 +10,11 @@ import { SameBotCall } from "@/lib/live-call/same-bot";
 import { SileroGate } from "@/lib/live-call/speech-gate";
 import { useCallVolume } from "@/lib/live-call/volume";
 import { sendInput } from "@/lib/usage-stats";
-import { post, publish, useAnswerSwitch, useCallEnd } from "./LiveCallBar";
+import { callPost, publish, useAnswerSwitch, useCallEnd, useCallEntry } from "./LiveCallBar";
 
 export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }) {
   const { state, dispatch } = useStore();
+  const entry = useCallEntry(bot.id);
   const target = useRef(bot);
   target.current = bot;
   /** The task each of this call's sends went to. */
@@ -21,11 +22,12 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
   const [live] = useState(() => {
     const audio = active.handoff?.audio ?? new CallAudio(active.sound);
     const call = new SameBotCall({
+      entry,
       botId: bot.id,
       engine: () => new GeminiLive(),
       audio,
       gate: new SileroGate(),
-      post,
+      post: callPost(active),
       prefs: bot.call,
       send: (text, sendId, unsent) => {
         sentOn.current.set(sendId, target.current.threadId);
@@ -39,9 +41,9 @@ export function SameBotSession({ active, bot }: { active: ActiveCall; bot: Bot }
   const { call } = live;
   const snap = useSyncExternalStore(call.subscribe, call.state, call.state);
   const moved = useAnswerSwitch(active, call, live.audio, snap);
-  const onEnd = useCallEnd(active, snap);
+  const onEnd = useCallEnd(active, call, snap);
   const mounted = useRef(false);
-  const configured = Boolean(state.config?.gemini?.configured);
+  const { configured } = entry.current;
   const messages = visibleMessages(bot);
 
   useEffect(() => {

@@ -7,6 +7,7 @@ import { CHAT_SWITCH_PATH } from "@/lib/chat-switch-diag";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import { noteJoinedRoom } from "@/lib/joined-rooms";
 import { closeShow, groupTabKind, groupTabThread } from "@/lib/show-pane";
+import { saveJoinedRoomLayout, saveJoinedRoomPin } from "@/lib/sidebar-order";
 import { SIDEBAR_ORDER_KEY } from "@/lib/sidebar-preferences";
 import { LONG_PRESS_MS } from "@/lib/use-touch-drag";
 import { StoreProvider, useStore } from "@/state/store";
@@ -113,9 +114,9 @@ it.each(["host", "joined:r9"])("drags %s between bot rows and keeps the order af
 });
 
 it.each([
-  ["en", "host", ["Pin", "Rename Design team", "Move to section", "Members", "Copy", "Delete group"]],
-  ["en", "joined:r9", ["Pin", "Move to section", "Leave"]],
-  ["ko", "host", ["고정", "Design team 이름 바꾸기", "분류로 이동", "멤버", "복사", "그룹 삭제"]],
+  ["en", "host", ["Pin to top", "Rename Design team", "Move to section", "Members", "Copy", "Delete group"]],
+  ["en", "joined:r9", ["Pin to top", "Move to section", "Leave"]],
+  ["ko", "host", ["상단에 고정", "Design team 이름 바꾸기", "분류로 이동", "멤버", "복사", "그룹 삭제"]],
 ] as const)("opens the %s menu for %s", async (locale, id, expected) => {
   persistPreference(locale);
   await mount();
@@ -152,7 +153,7 @@ it("keeps joined pin and section local through remount, then unpins in its saved
   });
   await act(async () => picker.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
   expect(row("joined:r9").closest('[data-sidebar-section-id="section:Studio"]')).not.toBeNull();
-  await choose(await context("joined:r9"), "Pin");
+  await choose(await context("joined:r9"), "Pin to top");
   expect(row("joined:r9").closest('[data-sidebar-priority-tier="pinned"]')).not.toBeNull();
   await act(async () => root!.unmount());
   root = null;
@@ -162,6 +163,28 @@ it("keeps joined pin and section local through remount, then unpins in its saved
   await choose(await context("joined:r9"), "Unpin");
   expect(row("joined:r9").closest('[data-sidebar-section-id="section:Studio"]')).not.toBeNull();
   expect(calls.filter((call) => call.path.includes("joined:r9"))).toEqual([]);
+});
+
+it.each(["drop", "menu"])("saves both parts of a joined room move by %s for the next mount", async (method) => {
+  saveJoinedRoomLayout({ r9: { section: "Studio" } });
+  saveJoinedRoomPin("r9", "me", true);
+  await mount();
+  expect(row("joined:r9").closest('[data-sidebar-priority-tier="pinned"]')).not.toBeNull();
+  if (method === "drop") {
+    await act(async () => fireDrag(row("joined:r9"), "dragstart"));
+    await act(async () => fireDrag(row("last"), "dragover"));
+    await act(async () => fireDrag(row("last"), "drop"));
+  } else {
+    await choose(await context("joined:r9"), "Move to section");
+    await choose(document.querySelector("[data-section-picker]")!, "Studio");
+  }
+  await act(async () => root!.unmount());
+  document.body.replaceChildren();
+  await mount();
+  const section = method === "drop" ? "unassigned" : "section:Studio";
+  expect(row("joined:r9").closest("[data-sidebar-section-id]")?.getAttribute("data-sidebar-section-id")).toBe(section);
+  expect(document.querySelectorAll('[data-sidebar-row-id="joined:r9"]')).toHaveLength(1);
+  expect(calls.filter((call) => call.method === "PATCH")).toEqual([]);
 });
 
 it("copies the hosted invite and opens the Members tab from Members", async () => {
@@ -225,7 +248,7 @@ it.each(["left", "removed"])("shows the %s room recovery menu and confirms local
   joined.rooms[0].status = status;
   await mount();
   const target = await context("joined:r9");
-  expect(labels(target)).toEqual(["Pin", "Move to section", ...(status === "left" ? ["Rejoin"] : []), "Remove from list"]);
+  expect(labels(target)).toEqual(["Pin to top", "Move to section", ...(status === "left" ? ["Rejoin"] : []), "Remove from list"]);
   await choose(target, "Remove from list");
   expect(calls.filter((call) => call.method === "DELETE")).toEqual([]);
   await choose(document.querySelector('[role="dialog"]')!, "Remove from list");

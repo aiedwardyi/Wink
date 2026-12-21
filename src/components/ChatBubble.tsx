@@ -306,6 +306,7 @@ const Bubble = memo(function Bubble({
   dock,
   sendsNext = false,
   sendsAfterSync = false,
+  queuedModel,
   queuedActions,
   onStartEdit,
   onCancelEdit,
@@ -331,6 +332,7 @@ const Bubble = memo(function Bubble({
   dock?: ReplyDock;
   sendsNext?: boolean;
   sendsAfterSync?: boolean;
+  queuedModel?: string;
   queuedActions?: MessageMenuTarget["queued"];
   onStartEdit: (id: string) => void;
   onCancelEdit: () => void;
@@ -345,6 +347,7 @@ const Bubble = memo(function Bubble({
   const quoted = useThreadMessage(threadId, hasMore ? message.replyToId : undefined, replyTarget);
   const members = useMemo(() => [{ id: botId, name: botName }], [botId, botName]);
   const user = message.role === "user";
+  const timing = sendsAfterSync ? t("chat.queuedSendsAfterSync") : sendsNext ? t("chat.queuedSendsNext") : undefined;
   const quick = !user && message.quick?.state === "answer";
   const [expanded, setExpanded] = useState(false);
   const dockShown = useDockFade(dock?.live ?? false) && Boolean(dock);
@@ -573,10 +576,10 @@ const Bubble = memo(function Bubble({
         />
       )}
       <TimestampLabel at={message.at} hidden={streaming} />
-      {(sendsNext || sendsAfterSync) && (
+      {(timing || queuedModel) && (
         <div className="mt-1 flex items-center gap-1 pr-1 text-[11px] text-ink-secondary/70">
-          <Clock size={11} aria-hidden="true" />
-          <span>{sendsAfterSync ? t("chat.queuedSendsAfterSync") : t("chat.queuedSendsNext")}</span>
+          {timing && <Clock size={11} aria-hidden="true" />}
+          <span>{queuedModel && timing ? t("chat.queuedModel", { model: queuedModel, timing }) : queuedModel ?? timing}</span>
         </div>
       )}
       {!message.placeholder && versionCount > 1 && (

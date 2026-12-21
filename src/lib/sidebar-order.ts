@@ -56,17 +56,22 @@ export function loadJoinedRoomPin(roomId: string, seat: string, legacy?: boolean
   return undefined;
 }
 
+function writePin(key: string, pinned: boolean) {
+  // A later unpin can have the same value as the one before a failed pin.
+  localStorage.setItem(key, JSON.stringify({ pinned, revision: crypto.randomUUID() }));
+  unsaved.delete(key);
+  try { sessionStorage.removeItem(key); } catch {}
+}
+
 export function saveJoinedRoomPin(roomId: string, seat: string, pinned: boolean): void {
   const key = pinKey(roomId, seat);
-  unsaved.delete(key);
   let before: string | null = null;
   try {
     before = localStorage.getItem(key);
-    // A later unpin can have the same value as the one before a failed pin.
-    localStorage.setItem(key, JSON.stringify({ pinned, revision: crypto.randomUUID() }));
-    try { sessionStorage.removeItem(key); } catch {}
+    writePin(key, pinned);
   } catch {
     // Keep a failed write across reloads of this tab until the stored choice changes.
+    unsaved.delete(key);
     try { sessionStorage.setItem(key, JSON.stringify({ before, pinned })); }
     catch { unsaved.set(key, { before, pinned }); }
   }
@@ -93,16 +98,31 @@ export function loadJoinedRoomLayout(): JoinedRoomLayout {
   }
 }
 
-export function saveJoinedRoomLayout(layout: JoinedRoomLayout): void {
+export function saveJoinedRoomLayout(layout: JoinedRoomLayout, unpin?: { roomId: string; seat: string }): boolean {
   let before: string | null = null;
   try {
     before = localStorage.getItem(ROOM_LAYOUT_KEY);
-    localStorage.setItem(ROOM_LAYOUT_KEY, JSON.stringify(layout));
+    const next = JSON.stringify(layout);
+    localStorage.setItem(ROOM_LAYOUT_KEY, next);
+    if (unpin) {
+      try {
+        writePin(pinKey(unpin.roomId, unpin.seat), false);
+      } catch {
+        // Undo only this move if the separate seat choice couldn't be saved.
+        if (localStorage.getItem(ROOM_LAYOUT_KEY) === next) {
+          if (before === null) localStorage.removeItem(ROOM_LAYOUT_KEY);
+          else localStorage.setItem(ROOM_LAYOUT_KEY, before);
+        }
+        return false;
+      }
+    }
     unsavedLayout = null;
   } catch {
+    if (unpin) return false;
     unsavedLayout = { before, layout };
   }
   window.dispatchEvent(new CustomEvent(ROOM_LAYOUT_EVENT, { detail: layout }));
+  return true;
 }
 
 export type SidebarOrder = {
@@ -213,6 +233,35 @@ export function normalizeSidebarOrder(
 }
 
 export type SidebarItemDropPlace = "before" | "after" | "end";
+
+export function canMoveToSection(priority: SidebarPriority | null, from: string, to: string) {
+  return priority === "pinned" || (priority === null && from !== to);
+}
+
+export function sidebarRowDrop(
+  itemOrder: SidebarItemOrder,
+  from: { key: string; sectionId: string },
+  to: { key: string; sectionId: string },
+  priorityByKey: Readonly<Record<string, SidebarPriority | null>>,
+) {
+  const priority = priorityByKey[from.key];
+  const target = priorityByKey[to.key];
+  const leavingPins = priority === "pinned" && target === null;
+  if (!leavingPins && (priority !== target || (priority && from.sectionId !== to.sectionId))) return null;
+  const keys = itemOrder[to.sectionId] ?? [];
+  const targetIndex = keys.indexOf(to.key);
+  if (targetIndex < 0 || from.key === to.key) return null;
+  const sourceIndex = keys.indexOf(from.key);
+  const after = !leavingPins && from.sectionId === to.sectionId && sourceIndex >= 0 && sourceIndex < targetIndex;
+  const place = after ? "after" : "before";
+  return {
+    targetSectionId: leavingPins || from.sectionId !== to.sectionId ? to.sectionId : undefined,
+    itemOrder: target
+      ? moveSidebarItemWithinTier(itemOrder, from.sectionId, from.key, to.key, keys.filter((key) => priorityByKey[key] === target), place)
+      : moveSidebarItem(itemOrder, from.sectionId, to.sectionId, from.key, to.key, place),
+    edge: after ? "bottom" as const : "top" as const,
+  };
+}
 
 export function moveSidebarItem(
   itemOrder: SidebarItemOrder,

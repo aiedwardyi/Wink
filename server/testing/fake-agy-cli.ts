@@ -167,7 +167,11 @@ const delayMs = Number(process.env.FAKE_AGY_DELAY_MS ?? 0);
 if (Number.isFinite(delayMs) && delayMs > 0) {
   await new Promise((resolve) => setTimeout(resolve, delayMs));
 }
+const out = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\n");
 // Held open until the test creates this file, so overlapping turns are observable.
+if (process.env.FAKE_AGY_BEFORE_HOLD && prompt && process.env.FAKE_AGY_HOLD_FILE && !existsSync(process.env.FAKE_AGY_HOLD_FILE)) {
+  for (const line of JSON.parse(process.env.FAKE_AGY_BEFORE_HOLD)) out(line);
+}
 while (process.env.FAKE_AGY_HOLD_FILE && !existsSync(process.env.FAKE_AGY_HOLD_FILE)) {
   await new Promise((resolve) => setTimeout(resolve, 20));
 }
@@ -195,7 +199,6 @@ if (process.env.FAKE_AGY_WRITE_HOME === "1" && prompt) {
   appendFileSync(join(gemini, "trustedFolders.json"), `${process.cwd()}\n`);
 }
 
-const out = (obj: unknown) => process.stdout.write(JSON.stringify(obj) + "\n");
 const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : undefined;
 const resumed = argv.includes("--conversation") ? argv[argv.indexOf("--conversation") + 1] : undefined;
 const store = process.env.FAKE_AGY_CONVERSATIONS_DIR;

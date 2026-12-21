@@ -1,16 +1,26 @@
-import type { ServerResponse } from "node:http";
+import { readFileSync, writeFileSync } from "node:fs";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
+import ts from "typescript";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BotTrash } from "./bot-trash.ts";
+import { chatListPage, coldPageBefore } from "./cold-thread.ts";
 import { DATA_DIR } from "./config.ts";
-import { closeMessageDb } from "./message-db.ts";
+import { withoutTaker } from "./line-taker.ts";
+import { applySyncedRows, closeMessageDb, deleteThread, replaceThread, setActiveLeaf, withMessageTransaction } from "./message-db.ts";
 import { RoutineManager } from "./routines.ts";
-import { Store, type Message } from "./store.ts";
+import { redactBotAuthored, Store, type Message } from "./store.ts";
+import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
 import { createThreadRoutes } from "./thread-routes.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { workerRows } from "./thread-sync.ts";
+import { createThreadSyncV2Gate } from "./thread-sync-v2-gate.ts";
 import type { SyncChange } from "./thread-sync-v2.ts";
+import { clientUsageNote, usagePc } from "./usage-pc.ts";
+import { workerPage } from "./worker-permissions.ts";
 
 function pager() {
   vi.useFakeTimers();
@@ -58,7 +68,180 @@ describe("older message batches", () => {
   });
 });
 
-describe("older pages of an unloaded chat", () => {
+describe("pages of an unloaded chat", () => {
+  const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+  const body = sliceBetween(source, "const MESSAGE_PAGE_MAX =", "// ── SSE fan-out", "server/index.ts");
+  const js = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+
+  function savedChat(pullSyncedThread = vi.fn(async (_id: string) => {})) {
+    const fresh = () => new Store(() => ({ instanceId: "claude", model: "opus" }));
+    const writer = fresh();
+    const { threadId } = writer.createBot({ name: "Saved" }, { seedMessages: false });
+    const rows = Array.from({ length: 401 }, (_, i): Message => ({
+      id: `r${i}`, parentId: i ? `r${i - 1}` : null, role: "bot", kind: "text", text: `line ${i}`, at: i,
+    }));
+    Object.assign(rows[400]!, { kind: "screen", png: "pixels", mime: "image/png", mailbox: { key: "private" }, pasted: [[0, 1]] });
+    replaceThread(threadId, rows, "r400");
+    const store = fresh();
+    const threadSyncGate = createThreadSyncV2Gate(DATA_DIR, "1");
+    const pages = evalSlice<Partial<Parameters<typeof createThreadRoutes>[0]>>({
+      store, threadSyncGate, DATA_DIR, profileSyncSettings: { deviceId: "here" }, threadSyncV2: undefined,
+      clientUsageNote, usagePc, withoutTaker, redactBotAuthored, workerRows, workerPage,
+    }, js + "return { DEFAULT_PAGE, pageSize, messagePage, messageWindow, slimChatRow: id => chatRow(id, slimMessage) };", "message pages");
+    // SAFETY: The slice supplies the page handlers and projection used by listMessages.
+    const route = createThreadRoutes({ ...pages, store, dataDir: DATA_DIR, threadSyncGate, pullSyncedThread } as Parameters<typeof createThreadRoutes>[0]);
+    const ended: string[] = [];
+    async function request(query: string, id = threadId) {
+      const res = new ServerResponse(new IncomingMessage(new Socket()));
+      const end = vi.spyOn(res, "end");
+      await route.listMessages(res, ["", id], new URL(`http://localhost/messages?${query}`));
+      const page: { messages?: Message[]; hasMore?: boolean } = JSON.parse(String(end.mock.calls[0]![0]));
+      ended.push(query);
+      return { status: res.statusCode, ...page, ids: page.messages?.map(row => row.id) };
+    }
+    return { store, threadId, rows, request, ended, route, pullSyncedThread };
+  }
+
+  it("serves a committed cold page and earlier rows while a different pull is blocked", async () => {
+    vi.useRealTimers();
+    let release!: () => void;
+    const other = new Promise<void>(resolve => { release = resolve; });
+    const { store, threadId, rows, request, ended, pullSyncedThread } = savedChat(vi.fn(() => other.then(() => {})));
+    const all = vi.spyOn(store, "messagesFor");
+    const ids = rows.map(row => row.id);
+    const queries = ["limit=200", "limit=200&before=r201", "limit=200&before=missing"];
+    const replies = Promise.all(queries.map(query => request(query)));
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
+    try {
+      expect((await chatListPage(store, threadId, 200))?.messages.map(row => row.id)).toEqual(ids.slice(201));
+      expect((await coldPageBefore(store, threadId, "r201", 200))?.messages.map(row => row.id)).toEqual(ids.slice(1, 201));
+      await Promise.race([replies, new Promise(resolve => { watchdog = setTimeout(() => resolve("blocked"), 3000); })]);
+      expect([...ended].sort(), "responses before release").toEqual([...queries].sort());
+      const [latest, earlier, missing] = await replies;
+      expect(latest).toMatchObject({ status: 200, ids: ids.slice(201), hasMore: true });
+      expect(latest!.messages!.at(-1)).toEqual({ id: "r400", at: 400, parentId: "r399", text: "line 400", role: "bot", kind: "screen", hasImage: true });
+      expect(earlier).toMatchObject({ status: 200, ids: ids.slice(1, 201), hasMore: true });
+      expect(missing?.status).toBe(404);
+      expect(store.loaded(threadId)).toBe(false);
+      expect(all).not.toHaveBeenCalled();
+      expect(pullSyncedThread).toHaveBeenCalledExactlyOnceWith(threadId);
+    } finally {
+      clearTimeout(watchdog);
+      release();
+      await replies;
+    }
+  });
+
+  it("keeps the physical cursor through the final page, batches and jumps", async () => {
+    const { request, store, threadId } = savedChat();
+    expect(await request("limit=200&before=r1")).toMatchObject({ status: 200, ids: ["r0"], hasMore: false });
+    expect(await request("before=r0")).toMatchObject({ status: 200, ids: [], hasMore: false });
+    expect(await request("limit=0")).toMatchObject({ status: 200, ids: [], hasMore: true });
+    expect(await request("limit=0&before=r1")).toMatchObject({ status: 200, ids: [], hasMore: true });
+    expect(await request("limit=2&before=r5&pages=2")).toMatchObject({ ids: ["r1", "r2", "r3", "r4"], hasMore: true });
+    expect(await request("limit=3&around=r2")).toMatchObject({ ids: ["r1", "r2", "r3"] });
+    expect(await request("before=r1&around=r2")).toMatchObject({ status: 400 });
+    expect(await request("limit=-1")).toMatchObject({ status: 400 });
+    expect(await request("pages=2")).toMatchObject({ status: 400 });
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("imports a legacy transcript and keeps warm reads available after a failed refresh", async () => {
+    const { threadId, request, store, rows, pullSyncedThread } = savedChat();
+    deleteThread(threadId);
+    writeFileSync(join(DATA_DIR, `messages-${threadId}.json`), JSON.stringify(rows.slice(0, 3)));
+    expect(await request("before=r2")).toMatchObject({ ids: ["r0", "r1"] });
+    expect(store.loaded(threadId)).toBe(true);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const failure = new Error("offline");
+    pullSyncedThread.mockRejectedValueOnce(failure);
+    expect(await request("limit=1")).toMatchObject({ ids: ["r2"], hasMore: true });
+    expect(warn).toHaveBeenCalledWith("chat sync v2: pull failed", failure);
+    expect(await request("before=missing")).toMatchObject({ status: 404 });
+    expect(pullSyncedThread).toHaveBeenCalledTimes(3);
+  });
+
+  function duringPage(write: () => void) {
+    const emit = Worker.prototype.emit;
+    const spy = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      // SAFETY: The reader's message replies carry the page in value.
+      const value = (args[0] as { value?: { messages?: Message[] } } | undefined)?.value;
+      if (event === "message" && value?.messages) {
+        spy.mockRestore();
+        write();
+      }
+      return emit.call(this, event, ...args);
+    });
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it("uses the committed rows and permission state when sync changes a page in flight", async () => {
+    const { store, threadId, rows, request } = savedChat();
+    const close: Message = { ...rows[1]!, at: 401, kind: "note", workerSessionId: "abc00001-first", workerPermission: "closed", text: "[pane abc00001] [Check] PERMISSION CLOSED: Done" };
+    const ask: Message = { ...rows[399]!, kind: "note", workerPermission: "open", text: "[pane abc00001] [Check] PERMISSION: Review", mailbox: { key: "private" }, workerSessionId: "abc00001-first", origin: "there" };
+    duringPage(() => applySyncedRows(threadId, [close, ask]));
+    const page = await request("limit=2");
+    expect(page.messages?.[0]).toMatchObject({ id: "r399", workerPermissionSettled: true, remoteWorker: true });
+    expect(page.messages![0]).not.toHaveProperty("mailbox");
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("keeps a rolled back edit out of a cold page", async () => {
+    const { threadId, request, rows, store } = savedChat();
+    duringPage(() => {
+      expect(() => withMessageTransaction(db => {
+        applySyncedRows(threadId, [{ ...rows[1]!, text: "pending" }], "r1", db);
+        throw new Error("rollback");
+      })).toThrow("rollback");
+    });
+    expect((await request("limit=1&before=r2")).messages).toMatchObject([{ id: "r1", text: "line 1" }]);
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("rejects a cursor deleted while the reader was paging", async () => {
+    const { store, threadId, request } = savedChat();
+    duringPage(() => withMessageTransaction(db => db.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, "r201")));
+    expect(await request("before=r201")).toMatchObject({ status: 404, ids: undefined });
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("uses a newly loaded chat if it changed before the worker replied", async () => {
+    const { store, threadId, request } = savedChat();
+    duringPage(() => {
+      store.messagesFor(threadId);
+      store.appendMessage(threadId, { role: "user", kind: "text", text: "newest" });
+    });
+    expect((await request("limit=1")).messages).toMatchObject([{ text: "newest", parentId: "r400" }]);
+    expect(store.loaded(threadId)).toBe(true);
+  });
+
+  it("drops a deleted conversation before sending the worker reply", async () => {
+    const { store, threadId, request } = savedChat();
+    const bot = store.botByThread(threadId)!;
+    duringPage(() => store.deleteBot(bot.id));
+    expect(await request("limit=2")).toMatchObject({ status: 404, ids: undefined });
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
+  it("keeps a late physical tail separate from the selected chat and its active path", async () => {
+    const { store, threadId, request, route } = savedChat();
+    const next = store.createBot({ name: "Next" }, { seedMessages: false });
+    const row = store.appendMessage(next.threadId, { role: "user", kind: "text", text: "new" });
+    let selected: ReturnType<typeof request> | undefined;
+    duringPage(() => {
+      setActiveLeaf(threadId, "r10");
+      selected = request("limit=1", next.threadId);
+    });
+    const tail = await request("limit=200");
+    expect(await selected).toMatchObject({ ids: [row.id] });
+    expect(route.openThread()).toBe(next.threadId);
+    expect(tail.ids?.at(-1)).toBe("r400");
+    expect(tail.hasMore).toBe(true);
+    expect(store.findHead(threadId)).toBe("r10");
+    expect(tail.ids).not.toContain("r10");
+    expect(store.loaded(threadId)).toBe(false);
+  });
+
   it("pages off disk without loading the whole chat", async () => {
     const writer = new Store(() => ({ instanceId: "claude", model: "claude-sonnet-5" }));
     const bot = writer.createBot({ name: "Long" }, { seedMessages: false });
@@ -70,9 +253,13 @@ describe("older pages of an unloaded chat", () => {
       const stop = all.findIndex((message) => message.id === before);
       return { messages: all.slice(Math.max(0, stop - limit), stop), hasMore: stop > limit };
     };
+    const slimChatRow = vi.fn((threadId: string) => {
+      expect(threadId).toBe(bot.threadId);
+      return (message: Message) => ({ ...message, projected: true });
+    });
     const route = createThreadRoutes({
       dataDir: DATA_DIR, store, threadSyncGate: { enabled: false }, pullSyncedThread: vi.fn(), DEFAULT_PAGE: 50,
-      pageSize: (raw: string | null) => raw === null ? undefined : Math.min(Number(raw), 200), slimMessage: (message: unknown) => message, messagePage,
+      pageSize: (raw: string | null) => raw === null ? undefined : Math.min(Number(raw), 200), slimChatRow, messagePage,
     } as unknown as Parameters<typeof createThreadRoutes>[0]);
     let body = "";
     const res = { writeHead: () => {}, end: (text: string) => { body = text; } } as unknown as ServerResponse;
@@ -83,6 +270,12 @@ describe("older pages of an unloaded chat", () => {
     const page = JSON.parse(body);
     expect(page.messages.map((message: { id: string }) => message.id)).toEqual(ids.slice(150, 250));
     expect(page.hasMore).toBe(true);
+    expect(page.messages.every((row: { projected: boolean }) => row.projected)).toBe(true);
+    expect(slimChatRow).toHaveBeenCalledTimes(1);
+    await route.listMessages(res, ["", bot.threadId] as RegExpMatchArray, new URL("http://localhost/messages?limit=50&before=" + ids[150]));
+    expect(slimChatRow).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(body).messages.map((row: Message) => row.id)).toEqual(ids.slice(100, 150));
+    expect(store.loaded(bot.threadId)).toBe(false);
   });
 });
 
@@ -135,6 +328,87 @@ describe("media of an unloaded chat", () => {
     expect(cold.loadedAtOnce).toBe(false);
     expect(loaded.list.ids.length).toBeGreaterThan(20);
     expect(cold.list).toEqual(loaded.list);
+  });
+
+  it("returns only media candidates from a long cold chat", async () => {
+    removeTestData(DATA_DIR);
+    const selection = () => ({ instanceId: "test", model: "test" });
+    const { threadId } = new Store(selection).createBot({}, { seedMessages: false });
+    const rows: Message[] = Array.from({ length: 16_385 }, (_, i) => ({
+      id: `m${i}`, parentId: i ? `m${i - 1}` : null, at: i * 1000, role: "bot", kind: "text",
+      text: i % 8192 ? "plain" : `[shot](C:/shots/${i}.png)`,
+    }));
+    applySyncedRows(threadId, rows, rows.at(-1)!.id);
+    const store = new Store(selection);
+    const look = vi.spyOn(store, "look");
+    const requests = vi.spyOn(Worker.prototype, "postMessage");
+    try {
+      const [first, second] = await Promise.all([mediaOf(store, threadId), mediaOf(store, threadId)]);
+      expect(first.list.ids).toEqual(["m16384", "m8192", "m0"]);
+      expect(second.list).toEqual(first.list);
+      expect(look).not.toHaveBeenCalled();
+      expect(store.loaded(threadId)).toBe(false);
+      expect(requests.mock.calls.filter(([request]) => request.threadId === threadId && request.release)).toHaveLength(1);
+    } finally {
+      requests.mockRestore();
+    }
+  });
+
+  it.each(["private", "group", "hosted"])("matches the full %s path across legacy rows and branches", async (chat) => {
+    removeTestData(DATA_DIR);
+    const fresh = () => new Store(() => ({ instanceId: "test", model: "test" }));
+    const writer = fresh();
+    const bot = writer.createBot({}, { seedMessages: false });
+    const room = chat === "hosted" ? { roomId: "room" } : undefined;
+    const threadId = chat === "private" ? bot.threadId : writer.createGroup("Group", [bot.id], false, undefined, undefined, room).threadId;
+    const rows = Array.from({ length: 8200 }, (_, n): Message => ({ id: `m${n}`, at: n * 1000, role: "bot", kind: "text", text: "plain" }));
+    rows[0]!.text = "![old][p]\n\n[p]: https://example.test/old.png";
+    rows[1]!.text = "[linked]`code`(C:/files/linked.png)";
+    rows[2] = { ...rows[2]!, kind: "screen", image: "C:/att/screen.webp" };
+    rows[3] = { ...rows[3]!, role: "user", text: '<attached-image path="C:/att/up.png" /><attached-file path="C:/files/a.txt" name="a.txt" size="17" />' };
+    rows[4] = { ...rows[4]!, text: "![plot](/plot.png)", pictures: { "/plot.png": "saved.png" } };
+    rows[5] = { ...rows[5]!, text: "[hidden](C:/hidden.png)", summarized: true };
+    rows[6] = { ...rows[6]!, text: "[echo](C:/echo.png)", roomEcho: { groupId: "elsewhere" } };
+    rows[7]!.roomFiles = [
+      { id: "photo", name: "photo.png", type: "image/png", bytes: 20, sha256: "x" },
+      { id: "clip", name: "clip.bin", type: "video/mp4", bytes: 40, sha256: "x" },
+      { id: "gone", name: "gone.pdf", type: "application/pdf", bytes: 10, sha256: "x", deleted: true },
+    ];
+    rows[8198]!.text = "[inactive](C:/inactive.png)";
+    rows[8199] = { ...rows[8199]!, parentId: "m8197", text: "[again](C:/files/linked.png)" };
+    applySyncedRows(threadId, rows, "m8199");
+    const cold = fresh();
+    const { list } = await mediaOf(cold, threadId);
+    const full = fresh();
+    full.activePath(threadId);
+    expect(list).toEqual((await mediaOf(full, threadId)).list);
+    expect(list.kind).toBe(room ? "lursafau" : "lsafau");
+    expect(cold.loaded(threadId)).toBe(false);
+  });
+
+  it("drops partial media when a branch changes during the read", async () => {
+    removeTestData(DATA_DIR);
+    const fresh = () => new Store(() => ({ instanceId: "test", model: "test" }));
+    const { threadId } = fresh().createBot({}, { seedMessages: false });
+    const rows = Array.from({ length: 9000 }, (_, n): Message => ({ id: `m${n}`, at: n, role: "bot", kind: "text", text: "plain" }));
+    rows[0]!.text = "[root](C:/root.png)";
+    rows[8999]!.text = "[old](C:/old.png)";
+    applySyncedRows(threadId, rows, "m8999");
+    const emit = Worker.prototype.emit;
+    const spy = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      // SAFETY: The reader's message replies carry the page in value.
+      const value = (args[0] as { value?: { messages?: Message[] } } | undefined)?.value;
+      if (event === "message" && value?.messages?.[0]?.id === "m8999") {
+        spy.mockRestore();
+        applySyncedRows(threadId, [], "m0");
+      }
+      return emit.call(this, event, ...args);
+    });
+    try {
+      expect((await mediaOf(fresh(), threadId)).list.name).toEqual(["root.png"]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   function threeChats() {

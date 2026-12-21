@@ -35,7 +35,7 @@ import { readingFor } from "@/lib/tts/reading";
 import { botFace, BotAvatar, RoomBotAvatar, roomBotFace } from "./Avatar";
 import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
-import { DockedPresence, MessageBoundary, TurnPresence, replySlot, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
+import { DockedPresence, MessageBoundary, TurnPresence, replySlot, roomTurnDriver, sinceAt, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { useOfflineJobs } from "@/lib/use-offline-jobs";
@@ -1328,11 +1328,13 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const onMention = useCallback((peer: { id: string; name: string }) => { mentionRef.current?.(peer); }, []);
   const dockAuthor = tail?.from;
   const dockSpeaker = dockLive || group.dm ? presenceSpeaker : members.find((bot) => bot.id === dockAuthor?.botId) ?? dockAuthor;
+  const dockDriver = roomTurnDriver(dockSpeaker, state.instances);
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
+    driverKind: dockDriver,
     label: activityLabel,
-    since: noReply ? undefined : since,
+    since: noReply ? undefined : sinceAt(since),
     quiet: noReply?.quiet,
     wrap: Boolean(noReply),
     avatar: (
@@ -1345,7 +1347,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         trackPointer={false}
       />
     ),
-  } : null, [dockSlot, dockLive, activityLabel, since, noReply, dockSpeaker, group.name, toolInFlight]);
+  } : null, [dockSlot, dockLive, dockDriver, activityLabel, since, noReply, dockSpeaker, group.name, toolInFlight]);
 
   // the window holding a focus target commits before useFocusMessage scrolls
   const appliedFocus = useRef<number | null>(null);
@@ -1727,6 +1729,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           <div ref={setHeldSlot} className="contents" />
           {(speaker || waiting) && !replying.length && !jump.messages && (
             <TurnPresence
+              driverKind={roomTurnDriver(presenceSpeaker, state.instances)}
               avatar={
                 <RoomBotAvatar
                   bot={presenceSpeaker ?? { name: group.name, color: DEFAULT_MAUS_COLOR }}
@@ -1743,16 +1746,17 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               instant={responding}
               quiet={noReply?.quiet}
               wrap={Boolean(noReply)}
-              since={noReply ? undefined : since}
+              since={noReply ? undefined : sinceAt(since)}
             />
           )}
           {!jump.messages && [...replyWorking, ...teamWorking].map(({ id, since: started, bot }) => (
             <TurnPresence
               key={id}
+              driverKind={roomTurnDriver(bot, state.instances)}
               avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
               visible
               label={t("teamRoom.botWorking", { name: bot.name })}
-              since={started}
+              since={sinceAt(started)}
             />
           ))}
         </div>

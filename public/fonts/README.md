@@ -1,5 +1,20 @@
 # Fonts
 
+## TUI fonts
+
+These TrueType files ship unmodified with their original licenses.
+
+| Family | Files | License |
+| --- | --- | --- |
+| Inconsolata | Inconsolata-Var.ttf | [SIL OFL 1.1](licenses/inconsolata.txt) |
+| Ubuntu Mono | UbuntuMono-Regular.ttf, UbuntuMono-Bold.ttf | [Ubuntu Font Licence 1.0](licenses/ubuntu.txt) |
+| Share Tech Mono | ShareTechMono-Regular.ttf | [SIL OFL 1.1](licenses/sharetechmono.txt) |
+| M PLUS 1 Code | MPLUS1Code-Variable.ttf | [SIL OFL 1.1](licenses/mplus1code.txt) |
+| Anonymous Pro | AnonymousPro-Regular.ttf, AnonymousPro-Bold.ttf | [SIL OFL 1.1](licenses/anonymouspro.txt) |
+| NanumGothicCoding | NanumGothicCoding-Regular.ttf, NanumGothicCoding-Bold.ttf | [SIL OFL 1.1](licenses/nanumgothiccoding.txt) |
+
+Ubuntu Mono copyright 2011 Canonical Ltd.
+
 ## SymbolsNerdFontMono-Regular.woff2
 
 - Source: Nerd Fonts v3.5.1, `NerdFontsSymbolsOnly.zip` from https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1

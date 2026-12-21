@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./motion.css";
 @import "./skins/fresh-dark.css";
+@import "./skins/tui.css";
 
 [data-media-viewer] header {
   padding-top: env(safe-area-inset-top, 0px);
@@ -1589,7 +1590,7 @@ html:lang(ko) {
   --color-scrollbar: #3a3a3a;
   --color-maus-line: #a0a0a0;
 
-  --font-sans: "Cascadia Mono", "Cascadia Code", "Consolas", "Malgun Gothic",
+  --font-sans: "Inconsolata", "Malgun Gothic", "Apple SD Gothic Neo",
     ui-monospace, monospace;
   --radius-lg: 0px;
   --radius-xl: 0px;
@@ -1625,7 +1626,7 @@ html:lang(ko) {
   --color-scrollbar: #2d2d2d;
   --color-maus-line: #9a9a9a;
 
-  --font-sans: "Cascadia Mono", "Cascadia Code", "Consolas", "Malgun Gothic",
+  --font-sans: "Ubuntu Mono", "Malgun Gothic", "Apple SD Gothic Neo",
     ui-monospace, monospace;
   --radius-lg: 0px;
   --radius-xl: 0px;
@@ -1661,7 +1662,7 @@ html:lang(ko) {
   --color-scrollbar: #3d3d3d;
   --color-maus-line: #aaa7a0;
 
-  --font-sans: "Cascadia Mono", "Cascadia Code", "Consolas", "Malgun Gothic",
+  --font-sans: "Share Tech Mono", "Malgun Gothic", "Apple SD Gothic Neo",
     ui-monospace, monospace;
   --radius-lg: 0px;
   --radius-xl: 0px;
@@ -1719,7 +1720,7 @@ html:lang(ko) {
   --color-scrollbar: #243038;
   --color-maus-line: #8aa8b8;
 
-  --font-sans: "Cascadia Mono", "Cascadia Code", "Consolas", "Malgun Gothic",
+  --font-sans: "M PLUS 1 Code", "Malgun Gothic", "Apple SD Gothic Neo",
     ui-monospace, monospace;
   --radius-lg: 0px;
   --radius-xl: 0px;
@@ -1755,7 +1756,7 @@ html:lang(ko) {
   --color-scrollbar: #2e2e36;
   --color-maus-line: #8a8a94;
 
-  --font-sans: "Cascadia Mono", "Cascadia Code", "Consolas", "Malgun Gothic",
+  --font-sans: "Anonymous Pro", "Malgun Gothic", "Apple SD Gothic Neo",
     ui-monospace, monospace;
   --radius-lg: 0px;
   --radius-xl: 0px;
@@ -1791,7 +1792,7 @@ html:lang(ko) {
   --color-scrollbar: #322e28;
   --color-maus-line: #8a8680;
 
-  --font-sans: "Cascadia Mono", "Cascadia Code", "Consolas", "Malgun Gothic",
+  --font-sans: "NanumGothicCoding", "Malgun Gothic", "Apple SD Gothic Neo",
     ui-monospace, monospace;
   --radius-lg: 0px;
   --radius-xl: 0px;
@@ -2294,7 +2295,7 @@ html:lang(ko) {
     color: var(--color-ink-secondary);
   }
 
-  /* working line: ✽ Thinking… (1m 12s) */
+  /* working line */
   [data-turn-mascot] .thinking-shimmer {
     color: var(--color-accent-text);
     font-size: 14px;

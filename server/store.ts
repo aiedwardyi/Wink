@@ -4,6 +4,7 @@
 // one). messages-<threadId>.json holds the folded transcript.
 import { existsSync, readdirSync, readFileSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 
 import { setAsideFile, writeFileAtomic } from "./atomic.ts";
@@ -597,6 +598,12 @@ const ACTIVITY_BUSY: ReadonlySet<BotActivity> = new Set(["working", "waiting-on-
 /** Store.rowMark: a loaded thread's row count, or an unloaded one's newest stored rowid. */
 export type RowMark = { count: number } | { after: number };
 
+interface SyncTaskUpdate {
+  metadata?: Pick<TaskRecord, "title" | "createdAt">;
+  moved: boolean;
+  mail: string[];
+}
+
 export type StoreChange =
   | { type: "message"; threadId: string; message: Message; imported?: true; branched?: true }
   | { type: "message.patch"; threadId: string; message: Message }
@@ -1021,6 +1028,13 @@ export class Store {
         },
       ];
     }
+    // A crash after the message commit can leave bots.json one page behind.
+    if (existsSync(mdb.messageDbFile())) {
+      for (const row of mdb.messageDatabase().prepare("SELECT * FROM pending_sync_tasks ORDER BY id").all()) {
+        const bot = this.bot(String(row.bot));
+        if (bot) this.saveSyncTask(bot, String(row.thread), JSON.parse(String(row.update_json)), Number(row.id));
+      }
+    }
     // Search reads SQLite directly, so migrate every known legacy transcript
     // at startup rather than waiting until the user happens to open it. Only
     // pending JSON files are touched; already-migrated threads stay lazy.
@@ -1308,6 +1322,16 @@ export class Store {
 
   /** A thread's durable record: DB rows plus any legacy JSON leftovers. `tell` false writes no delete for other PCs. */
   deleteThreadRecord(threadId: string, tell = true) {
+    if (tell) this.deleteSyncedRows(threadId);
+    else mdb.deleteThread(threadId);
+    this.forgetThreadRecord(threadId);
+  }
+
+  deleteSyncedRows(threadId: string) {
+    this.persistThread(threadId, [{ kind: "delete", value: { deletedAt: Date.now() } }], () => mdb.deleteThread(threadId));
+  }
+
+  forgetThreadRecord(threadId: string) {
     this.threads.delete(threadId);
     this.foundOnDisk.delete(threadId);
     this.taskPackets.delete(threadId);
@@ -1318,8 +1342,6 @@ export class Store {
       deleteTaskResumePacket(threadId);
     } catch {}
     try { deleteGroupPlans(threadId); } catch {}
-    if (tell) this.persistThread(threadId, [{ kind: "delete", value: { deletedAt: Date.now() } }], () => mdb.deleteThread(threadId));
-    else mdb.deleteThread(threadId);
     for (const file of [messagesFile(threadId), `${messagesFile(threadId)}.imported`]) {
       try {
         unlinkSync(file);
@@ -1406,12 +1428,13 @@ export class Store {
     this.emit({ type: "group", groupId });
   }
 
-  deleteGroupTask(groupId: string, threadId: string): GroupRecord | null {
+  deleteGroupTask(groupId: string, threadId: string, rowsDeleted = false): GroupRecord | null {
     const group = this.group(groupId);
     if (!group || group.dm || !group.tasks || group.tasks.length < 2) return null;
     if (!group.tasks.some((task) => task.threadId === threadId)) return null;
     group.tasks = group.tasks.filter((task) => task.threadId !== threadId);
-    this.deleteThreadRecord(threadId);
+    if (rowsDeleted) this.forgetThreadRecord(threadId);
+    else this.deleteThreadRecord(threadId);
     if (group.threadId === threadId) {
       const next = group.tasks[0]!;
       group.threadId = next.threadId;
@@ -2634,7 +2657,7 @@ export class Store {
   removeSyncNotices(threadId: string, ids: string[]): void {
     const moved = new Map<string, Message>();
     let leaf: string | null | undefined;
-    mdb.withMessageTransaction((db) => {
+    this.commitSyncImport((db) => {
       for (const id of ids) {
         const row = db.prepare("SELECT json FROM messages WHERE thread_id = ? AND id = ?").get(threadId, id);
         if (!row) continue;
@@ -2651,12 +2674,13 @@ export class Store {
         db.prepare("DELETE FROM messages WHERE thread_id = ? AND id = ?").run(threadId, id);
         moved.delete(id);
       }
+      return () => {
+        this.threads.delete(threadId);
+        this.foundOnDisk.delete(threadId);
+        for (const message of moved.values()) this.emit({ type: "message.patch", threadId, message });
+        if (leaf) this.emit({ type: "thread", threadId, activeLeafId: leaf });
+      };
     });
-    this.threads.delete(threadId);
-    this.foundOnDisk.delete(threadId);
-    // a client that already painted this chat follows the new parents and leaf
-    for (const message of moved.values()) this.emit({ type: "message.patch", threadId, message });
-    if (leaf) this.emit({ type: "thread", threadId, activeLeafId: leaf });
   }
 
   /** Whether a page of synced changes moves the active path under a resumable session; row ids when the sync worker must tell. */
@@ -2668,80 +2692,129 @@ export class Store {
     return resumable ? mdb.withMessageTransaction((db) => syncPathChanged(db, threadId, changes)) : false;
   }
 
+  commitSyncImport(write: (db: DatabaseSync) => () => void): void {
+    const publish = (work: () => void) => this.applySyncImport(work);
+    publish(() => mdb.withMessageTransaction((db) => {
+      const show = write(db);
+      mdb.afterMessageCommit(() => publish(show));
+    }, publish));
+  }
+
+  writeSyncPage(threadId: string, changes: SyncChange[], db: DatabaseSync) {
+    const events: StoreChange[] = [];
+    const questions = new Map<string, { message: Message }>();
+    let metadata: Pick<TaskRecord, "title" | "createdAt"> | undefined;
+    let leaf: string | null | undefined;
+    for (const change of changes) {
+      if (change.kind === "metadata") {
+        // SAFETY: The sync engine validates metadata before adding a change page.
+        metadata = change.value as Pick<TaskRecord, "title" | "createdAt">;
+      } else if (change.kind === "row") {
+        // SAFETY: The sync engine validates each row before adding a change page.
+        const copy = structuredClone(change.value as Message);
+        const stored = mdb.readMessage(threadId, copy.id);
+        const message = syncedRow(copy, stored);
+        if (!mdb.applySyncedRows(threadId, [message], undefined, db)) continue;
+        const question = questions.get(message.id);
+        if (question) {
+          question.message = message;
+          continue;
+        }
+        const event: StoreChange = stored ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true };
+        if (message.card?.askUser) questions.set(message.id, event);
+        events.push(event);
+      } else if (change.kind === "head") {
+        // SAFETY: The sync engine accepts only a string or null for branch heads.
+        leaf = change.value as string | null;
+        mdb.applySyncedRows(threadId, [], leaf, db);
+        if (leaf) events.push({ type: "thread", threadId, activeLeafId: leaf });
+      }
+    }
+    return { events, metadata, leaf };
+  }
+
   applySyncChanges(botId: string, threadId: string, changes: SyncChange[], pathChanged?: boolean): void {
     const bot = this.bot(botId);
     if (!bot || !changes.length) return;
-    this.applySyncImport(() => {
+    this.commitSyncImport((db) => {
       if (changes.some((change) => change.kind === "delete")) {
-        this.removeSyncedTask(botId, threadId);
-        return;
+        this.deleteSyncedRows(threadId);
+        return () => this.removeSyncedTask(botId, threadId, true);
       }
-      let task = this.taskByThread(botId, threadId);
-      if (!task) {
-        task = { threadId, title: UNTITLED_TASK, createdAt: 0, resumeCursors: {} };
-        bot.tasks = [...(bot.tasks ?? []), task];
-      }
-      // a parentless row or a null head reads differently from disk than in a loaded chat; read in a chat find left on disk first, as finding it once loaded it
-      const loadedReading = (change: SyncChange) => change.kind === "head" ? change.value === null : change.kind === "row" && (change.value as Message).parentId === undefined;
-      if (this.foundOnDisk.has(threadId) && changes.some(loadedReading)) this.thread(threadId);
-      const cached = this.threads.peek(threadId);
-      const events: StoreChange[] = [];
-      // one pass from the newest row back finds every changed row of a loaded chat
-      const wanted = new Set(changes.flatMap((change) => change.kind === "row" ? [change.rowId] : []));
-      const places = new Map<string, number>();
-      let unread = cached?.messages.length ?? 0;
-      const placeOf = (id: string) => {
-        while (unread > 0 && !places.has(id)) {
-          const row = cached!.messages[--unread]!;
+      // Loading after the write would fill in missing parents and replace a null head.
+      const loadFirst = this.foundOnDisk.has(threadId) && changes.some((change) =>
+        change.kind === "head" ? change.value === null : change.kind === "row" && (change.value as Message).parentId === undefined);
+      const prior = loadFirst ? this.readState(threadId) : undefined;
+      const moved = Boolean(pathChanged ?? this.syncPathChange(botId, threadId, changes));
+      const { events, metadata, leaf } = this.writeSyncPage(threadId, changes, db);
+      const task = this.taskByThread(botId, threadId);
+      const mail = events.flatMap((event) => "message" in event
+        && (event.message.comm?.mailKey || task?.mailUnread?.includes(event.message.id)) ? [event.message.id] : []);
+      const update = { metadata, moved, mail };
+      const pending = moved || mail.length || metadata || !task
+        ? db.prepare("INSERT INTO pending_sync_tasks(bot, thread, update_json) VALUES (?, ?, ?)").run(botId, threadId, JSON.stringify(update)).lastInsertRowid
+        : undefined;
+      return () => {
+        if (prior && !this.threads.has(threadId)) {
+          this.threads.set(threadId, prior.state, prior.chars);
+          this.foundOnDisk.delete(threadId);
+        }
+        this.updateSyncCache(threadId, events, leaf);
+        this.saveSyncTask(bot, threadId, update, pending);
+        this.emitPage(events);
+        this.emit({ type: "bot", botId });
+      };
+    });
+  }
+
+  private saveSyncTask(bot: BotRecord, threadId: string, update: SyncTaskUpdate, pending?: number | bigint): void {
+    let task = this.taskByThread(bot.id, threadId);
+    if (!task) {
+      task = { threadId, title: UNTITLED_TASK, createdAt: 0, resumeCursors: {} };
+      bot.tasks = [...(bot.tasks ?? []), task];
+    }
+    if (update.metadata) {
+      task.title = update.metadata.title;
+      task.createdAt = update.metadata.createdAt;
+    }
+    for (const id of update.mail) {
+      const row = mdb.readMessage(threadId, id);
+      if (row) indexMailRow(task, row);
+    }
+    if (update.moved) {
+      task.resumeCursors = {};
+      delete task.lastInstanceId;
+      delete task.providerSessionBoundId;
+      delete task.resumeSeed;
+      if (bot.threadId === threadId) bot.resumeCursors = {};
+    }
+    bot.tasks?.sort((a, b) => b.createdAt - a.createdAt);
+    this.saveBots();
+    if (pending !== undefined) mdb.messageDatabase().prepare("DELETE FROM pending_sync_tasks WHERE id = ?").run(pending);
+  }
+
+  private updateSyncCache(threadId: string, events: StoreChange[], leaf: string | null | undefined): void {
+    const cached = this.threads.peek(threadId);
+    if (!cached) return;
+    const wanted = new Set(events.flatMap((event) => event.type === "message.patch" ? [event.message.id] : []));
+    const places = new Map<string, number>();
+    let unread = cached.messages.length;
+    for (const event of events) {
+      if (!("message" in event)) continue;
+      const { message } = event;
+      if (event.type === "message.patch") {
+        while (unread > 0 && !places.has(message.id)) {
+          const row = cached.messages[--unread]!;
           if (wanted.has(row.id)) places.set(row.id, unread);
         }
-        return places.get(id);
-      };
-      const moved = mdb.withMessageTransaction((db) => {
-        // rows still unplaced count as changed: a replayed session loses nothing
-        const changed = pathChanged ?? this.syncPathChange(botId, threadId, changes);
-        for (const change of changes) {
-          if (change.kind === "metadata") {
-            // SAFETY: The sync engine validates metadata before adding a change page.
-            const metadata = change.value as { title: string; createdAt: number };
-            task.title = metadata.title;
-            task.createdAt = metadata.createdAt;
-          } else if (change.kind === "row") {
-            // SAFETY: The sync engine validates each row before adding a change page.
-            const copy = structuredClone(change.value as Message);
-            const stored = mdb.readMessage(threadId, copy.id);
-            const message = syncedRow(copy, stored);
-            if (!mdb.applySyncedRows(threadId, [message], undefined, db)) continue;
-            indexMailRow(task, message);
-            if (cached) {
-              const at = stored ? placeOf(message.id) : undefined;
-              if (at === undefined) places.set(message.id, cached.messages.length);
-              if (at === undefined) this.threads.push(threadId, message);
-              else this.threads.put(threadId, at, message);
-            }
-            events.push(stored ? { type: "message.patch", threadId, message } : { type: "message", threadId, message, imported: true });
-          } else if (change.kind === "head") {
-            // SAFETY: The sync engine accepts only a string or null for branch heads.
-            const leaf = change.value as string | null;
-            mdb.applySyncedRows(threadId, [], leaf, db);
-            if (cached) cached.activeLeafId = leaf;
-            if (leaf) events.push({ type: "thread", threadId, activeLeafId: leaf });
-          }
-        }
-        return changed;
-      });
-      if (moved) {
-        task.resumeCursors = {};
-        delete task.lastInstanceId;
-        delete task.providerSessionBoundId;
-        delete task.resumeSeed;
-        if (bot.threadId === threadId) bot.resumeCursors = {};
       }
-      bot.tasks?.sort((a, b) => b.createdAt - a.createdAt);
-      this.saveBots();
-      this.emitPage(events);
-      this.emit({ type: "bot", botId });
-    });
+      const at = places.get(message.id);
+      if (at === undefined) {
+        places.set(message.id, cached.messages.length);
+        this.threads.push(threadId, message);
+      } else this.threads.put(threadId, at, message);
+    }
+    if (leaf !== undefined) cached.activeLeafId = leaf;
   }
 
   /** Show an idle bot's task with the newest message; `skip` threads never win.
@@ -2817,14 +2890,15 @@ export class Store {
   }
 
   /** Drop a task another device deleted; a bot left with none gets a fresh one. */
-  removeSyncedTask(botId: string, threadId: string): boolean {
+  removeSyncedTask(botId: string, threadId: string, rowsDeleted = false): boolean {
     const bot = this.bot(botId);
     if (!bot?.tasks?.some((t) => t.threadId === threadId)) return false;
     if (bot.tasks.length === 1) {
       bot.tasks.unshift({ threadId: newId(), title: UNTITLED_TASK, createdAt: Date.now(), resumeCursors: {} });
     }
     bot.tasks = bot.tasks.filter((t) => t.threadId !== threadId);
-    this.deleteThreadRecord(threadId);
+    if (rowsDeleted) this.forgetThreadRecord(threadId);
+    else this.deleteThreadRecord(threadId);
     const switched = bot.threadId === threadId;
     if (switched) {
       bot.threadId = bot.tasks[0]!.threadId;

@@ -363,7 +363,7 @@ describe("room activity jumps", () => {
     files: [], text: "Line " + n,
   });
   const room = async (joined: boolean, count: number) => {
-    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { resize = callback; } observe() {} disconnect() {} });
     const host = document.body.appendChild(document.createElement("div"));
     root = createRoot(host);
     const jumpRef = { current: null as ((id: string | null) => void) | null };
@@ -387,6 +387,34 @@ describe("room activity jumps", () => {
     const jump = (id: string) => act(async () => jumpRef.current!(id));
     return { pane, host, render, lines, jump, loadOlder, rows, scroll };
   };
+
+  it.each([true, false])("follows the newest reply when rows settle on reopening (joined=%s)", async joined => {
+    const { host, lines, render, jump } = await room(joined, 50);
+    await jump("r1");
+    await act(async () => root!.render(null));
+    lines.push(line(51));
+    await render();
+    const pane = host.querySelector<HTMLElement>("[data-team-room-transcript]")!;
+    let top = 0;
+    let height = 3000;
+    Object.defineProperties(pane, {
+      clientHeight: { value: 300 },
+      scrollHeight: { get: () => height },
+      scrollTop: { get: () => top, set: (value: number) => { top = Math.min(height - 300, value); } },
+    });
+    await act(async () => resize());
+    expect(pane.querySelector("[data-mid=r51]")).not.toBeNull();
+    expect(top).toBe(2700);
+    // Native anchoring moves up when a row above shrinks as much as the reply below grows.
+    if (pane.style.overflowAnchor !== "none") top -= 160;
+    await act(async () => pane.dispatchEvent(new Event("scroll")));
+    height += 80;
+    lines.push(line(52));
+    await render();
+    expect(pane.querySelector("[data-mid=r52]")).not.toBeNull();
+    expect(top).toBe(2780);
+    expect(host.querySelector("[data-jump-latest]")).toBeNull();
+  });
 
   it.each([true, false])("bounds an old jump and advances through every line to the end (joined=%s)", async joined => {
     const { pane, jump, rows, scroll } = await room(joined, 600);

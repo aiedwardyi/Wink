@@ -16,7 +16,7 @@ import { parseSendId } from "../send-idempotency.ts";
 import { helperJobs, type RoomSeat } from "../helper-jobs.ts";
 import type { HelperStatus } from "../../shared/helper-job.ts";
 import { roomsDatabase } from "./db.ts";
-import type { Message, Store } from "../store.ts";
+import type { BotRecord, Message, Store } from "../store.ts";
 import { revalidatePersonAsks, type HostedGroup } from "./asks.ts";
 import { committedAs, committedRoomText, hostPortrait, noticeText, personPortrait, recentRoomEntries, renameRoomPerson, roomEntriesAfter, roomEntry, RoomError, roomHostSeats, roomPeople, ROOM_TEXT_MAX, setPersonPortrait, type RoomPerson } from "./db.ts";
 import { portraitVersion, validPortrait } from "./portrait.ts";
@@ -50,7 +50,7 @@ import { barRoomPerson, guestByKey, inviteRoomId, joinRoom, removeGuest, roomCod
 import { OWNER_SEAT_PREFIX } from "./seat-key.ts";
 import { hostedSend, teamBotSend } from "./send.ts";
 import { recordRoomJoin } from "./share.ts";
-import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots, updateTeamBotLook, updateTeamBotModel } from "./team-bots.ts";
+import { addTeamBot, removePersonTeamBots, removeTeamBot, teamBot, teamBots, updateTeamBotLook, updateTeamBotModel, type TeamBot } from "./team-bots.ts";
 import { hostBotModel } from "./models.ts";
 
 const MINUTE = 60_000;
@@ -66,8 +66,8 @@ const REPLAY_ENTRIES = 1_000;
 const MAX_STREAMS = 2;
 /** Under the 256 KB frame cap guests read. */
 const REACTION_FRAME_BYTES = 192 * 1024;
-const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|carried|leave|name|react|notice|invites|bot-look|bot-model|bots|bot-send|bot-picture|status|steps|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove|photo|photos\/([\w-]{1,64}))$/;
-const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", carried: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", "bot-look": "POST", "bot-model": "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", steps: "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", photo: "POST", "photo-get": "GET", upload: "POST", download: "GET", preview: "GET" };
+const ROUTE = /^\/room\/v1\/rooms\/([\w-]{1,64})\/(snapshot|stream|send|carried|leave|name|react|notice|invites|bot-look|bot-model|bots|bot-send|bot-picture|discard|status|steps|asks\/[\w-]{1,64}\/cancel|bots\/([\w-]{1,64})\/remove|people\/([\w-]{1,64})\/remove|photo|photos\/([\w-]{1,64}))$/;
+const METHODS: Record<string, string> = { snapshot: "GET", stream: "GET", send: "POST", carried: "POST", leave: "POST", name: "POST", react: "POST", notice: "POST", invites: "POST", "bot-look": "POST", "bot-model": "POST", bots: "POST", "bot-send": "POST", "bot-picture": "POST", discard: "POST", steps: "POST", status: "POST", "remove-bot": "POST", "remove-person": "POST", cancel: "POST", photo: "POST", "photo-get": "GET", upload: "POST", download: "GET", preview: "GET" };
 const CODE = /^wkr1:([a-z0-9.-]{1,253}):([\w-]{1,64})\.(wki_[A-Za-z0-9_-]{43})$/;
 const SHORT = /^[2-9A-HJ-NP-Z]{6}(?:[2-9A-HJ-NP-Z]{2})?$/i;
 const JOIN_STATUS = {
@@ -83,7 +83,9 @@ const JOIN_STATUS = {
 
 export interface RoomDoorDeps {
   onHelperExit?: Parameters<typeof helperJobs>[3];
-  store: Pick<Store, "groups" | "messagesFor" | "onChange" | "emit" | "bot" | "toggleReaction" | "patchGroup" | "patchMessage">;
+  store: Pick<Store, "groups" | "messagesFor" | "onChange" | "emit" | "bot" | "toggleReaction" | "patchGroup" | "patchMessage" | "appendMessage">;
+  botSyncId?(id: string): string | null | undefined;
+  removeMember?(group: HostedGroup, botId: string, allowed: () => boolean): Promise<boolean>;
   hostName(): string;
   /** The host's Settings photo path; their room photo shows only while it still matches. */
   hostAvatar?(): string | undefined;
@@ -110,7 +112,7 @@ let door: {
   looks: RateLimiter;
   photos: RateLimiter;
   statuses: RateLimiter;
-  versions: Map<string, { version: number; ownerVersion: number; shared: string; pinned: boolean }>;
+  versions: Map<string, { version: number; ownerVersion: number; shared: string; owner: string; botSyncIds: Record<string, string> }>;
   /** Group id to room id, for rooms that had a stream. */
   watched: Map<string, string>;
   /** The last status frame per room, and the host's own bot answering now. */
@@ -154,11 +156,7 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
         if (group) broadcastDoorReactions(group.hosted.roomId, [lineReactions(change.message)]);
         return;
       }
-      if (change.type === "bot") {
-        if (!anyDoorStreams()) return;
-        for (const roomId of new Set(door!.watched.values())) if (doorGroup(roomId)?.memberIds.includes(change.botId)) pushRoomState(roomId);
-        return;
-      }
+      if (change.type === "bot") return hostBotChanged(change.botId);
       const roomId = (change.type === "group" || change.type === "group.deleted") && door?.watched.get(change.groupId);
       if (!roomId || !anyDoorStreams()) return;
       if (doorGroup(roomId)) {
@@ -300,25 +298,31 @@ function sharedState(group: HostedGroup) {
   };
 }
 
-/** Pin changes advance only the owner's stream. */
+/** Pins and bot sync ids advance only the owner's stream. */
 function versionedState(group: HostedGroup) {
   const roomId = group.hosted.roomId;
   const shared = sharedState(group);
   const text = JSON.stringify(shared);
   const last = door!.versions.get(roomId);
   const pinned = Boolean(group.pinned);
+  const botSyncIds = Object.fromEntries(shared.bots.flatMap(({ id }) => {
+    const syncId = door!.deps.botSyncId?.(id);
+    return syncId ? [[id, syncId]] : [];
+  }));
+  const owner = JSON.stringify([pinned, botSyncIds]);
   const sameShared = last?.shared === text;
-  const unchanged = sameShared && last.pinned === pinned;
+  const unchanged = sameShared && last.owner === owner;
   const version = sameShared ? last.version : Math.max((last?.version ?? 0) + 1, Date.now());
   const ownerVersion = unchanged ? last.ownerVersion : Math.max((last?.ownerVersion ?? 0) + 1, Date.now());
-  door!.versions.set(roomId, { version, ownerVersion, shared: text, pinned });
-  return { shared, pinned, version, ownerVersion, sameShared, unchanged };
+  door!.versions.set(roomId, { version, ownerVersion, shared: text, owner, botSyncIds });
+  return { shared, pinned, botSyncIds, version, ownerVersion, sameShared, unchanged };
 }
 
 function doorState(group: HostedGroup, person: RoomPerson, state = versionedState(group)): DoorState {
   const { shared, pinned, version, ownerVersion } = state;
   const me = person.host ? { id: person.id, name: shared.host, host: true as const, pinned } : { id: person.id, name: person.name };
-  return { version: person.host ? ownerVersion : version, ...shared, me, myAsks: [] };
+  const own = person.host && Object.keys(state.botSyncIds).length ? { botSyncIds: state.botSyncIds } : {};
+  return { version: person.host ? ownerVersion : version, ...shared, ...own, me, myAsks: [] };
 }
 
 function pushRoomState(roomId: string): void {
@@ -357,6 +361,20 @@ function reactionFrames(group: HostedGroup): DoorFrame[] {
     bytes += size;
   }
   return frames;
+}
+
+export function hostBotChanged(botId?: string): void {
+  if (!door || !anyDoorStreams()) return;
+  const { store, botSyncId } = door.deps;
+  for (const roomId of new Set(door.watched.values())) {
+    const previous = door.versions.get(roomId)?.botSyncIds;
+    const changed = doorGroup(roomId)?.memberIds.some(id => {
+      if (botId !== undefined) return id === botId;
+      const bot = store.bot(id);
+      return bot && !bot.hidden && previous?.[id] !== (botSyncId?.(id) ?? undefined);
+    });
+    if (changed) pushRoomState(roomId);
+  }
 }
 
 export function hostNameChanged(): void {
@@ -509,6 +527,16 @@ async function saveSteps(req: IncomingMessage, res: ServerResponse, roomId: stri
   send(res, 200, { ok: true });
 }
 
+/** A teammate's own uploads that no message took, given back after its post failed. */
+async function discardFiles(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
+  const call = await guestFields(req, res, roomId, person, 4 * 1024);
+  if (!call) return;
+  const ids = fileIdsOf(call.fields.fileIds);
+  if (!ids) return send(res, 400, { error: "bad request" });
+  for (const id of ids) discardUnpostedRoomFile(roomId, id, person.id);
+  send(res, 200, { ok: true });
+}
+
 /** A teammate's PC says which of its own bots answer now. */
 const helperId = z.string().regex(/^[\w-]{1,128}$/);
 const helperUpdate = z.union([
@@ -560,6 +588,14 @@ async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: st
 async function removeBot(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson, botId: string): Promise<void> {
   const call = await guestFields(req, res, roomId, person);
   if (!call) return;
+  if (person.host && call.group.memberIds.includes(botId)) {
+    const stillOwner = () => {
+      const seat = guestByKey(bearerOf(req) ?? "");
+      return seat?.roomId === roomId && seat.person.id === person.id && Boolean(seat.person.host) && doorGroup(roomId)?.id === call.group.id;
+    };
+    if (!await door!.deps.removeMember?.(call.group, botId, stillOwner)) return notFound(res);
+    return send(res, 200, { ok: true });
+  }
   if (!removeTeamBot(roomId, botId, person.host ? undefined : person.id)) return notFound(res);
   pushRoomState(roomId);
   tellHost(roomId);
@@ -634,8 +670,9 @@ async function botSend(req: IncomingMessage, res: ServerResponse, roomId: string
   const fileIds = picture && !upload ? fileIdsOf(fields?.fileIds) : [];
   if (typeof botId !== "string" || typeof text !== "string" || (replyToId !== undefined && typeof replyToId !== "string")) return answer(400, { error: "bad request" });
   if (!fileIds || (picture && !upload && !fileIds.length) || (upload && (pictureName === null || text.length > 500))) return answer(400, { error: "bad request" });
-  const bot = /^[\w-]{1,64}$/.test(botId) ? teamBot(roomId, botId) : null;
-  if (!bot || bot.owner !== person.id) return answer(403, { error: "forbidden" });
+  const syncId = fields?.syncId;
+  let bot: TeamBot | BotRecord | null = syncId === undefined && /^[\w-]{1,64}$/.test(botId) ? teamBot(roomId, botId) : null;
+  if (syncId === undefined && bot?.owner !== person.id) return answer(403, { error: "forbidden" });
   if (replyToId !== undefined && !/^[\w-]{1,64}$/.test(replyToId)) return answer(404, { error: "no such message in this room" });
   let sendId: string | undefined;
   try {
@@ -644,11 +681,18 @@ async function botSend(req: IncomingMessage, res: ServerResponse, roomId: string
     return answer(400, { error: "bad sendId" });
   }
   if (upload && !sendId) return answer(400, { error: "bad sendId" });
-  const sentAlready = () => sendId ? door!.deps.store.messagesFor(group.threadId).find((message) => message.sendId === sendId && message.author?.id === bot.id) : undefined;
+  const sentAlready = () => sendId ? door!.deps.store.messagesFor(group.threadId).find((message) => message.sendId === sendId && message.author?.id === botId) : undefined;
   const canPost = () => !res.destroyed && !req.socket.destroyed && still()?.person.id === person.id
-    && doorGroup(roomId)?.threadId === group.threadId && teamBot(roomId, bot.id)?.owner === person.id;
+    && doorGroup(roomId)?.threadId === group.threadId && teamBot(roomId, botId)?.owner === person.id;
   let uploaded: string | undefined;
   try {
+    if (!bot) {
+      const { store, botSyncId } = door!.deps;
+      if (!guest.person.host || upload || replyToId !== undefined || !group.memberIds.includes(botId)) return answer(403, { error: "forbidden" });
+      const member = store.bot(botId);
+      if (!member || member.hidden || !syncId || botSyncId?.(botId) !== syncId) return answer(403, { error: "forbidden" });
+      bot = member;
+    }
     let earlier = sentAlready();
     if (upload && !earlier) {
       if (replyToId !== undefined && !roomEntry(roomId, replyToId)) throw new RoomError(404, "no such message in this room");
@@ -659,18 +703,17 @@ async function botSend(req: IncomingMessage, res: ServerResponse, roomId: string
         if (!res.destroyed) answer(401, { error: "unauthorized" });
         return;
       }
-      if (!file.type.startsWith("image/")) {
-        discardUnpostedRoomFile(roomId, uploaded);
-        return answer(415, { error: "not a PNG, JPEG, GIF, or WebP image" });
-      }
       earlier = sentAlready();
     }
     const entry = earlier?.roomEntryId ? roomEntry(roomId, earlier.roomEntryId)
-      : earlier ? null : teamBotSend(group, person, bot, text, replyToId, sendId, uploaded ? [uploaded] : fileIds, starterLimited);
+      : earlier ? null : teamBotSend(group, person, bot, text, replyToId, sendId, uploaded ? [uploaded] : fileIds, syncId === undefined ? starterLimited : undefined);
     if (upload && earlier && (!entry?.files?.length || entry.replyToId !== replyToId || entry.text !== committedRoomText("bot", text))) {
       throw new RoomError(409, "sendId was used for another message");
     }
     if (!entry) throw new RoomError(409, "sendId was used for another message");
+    if (earlier && syncId !== undefined && (entry.text !== committedRoomText("bot", text) || !sameFiles((entry.files ?? []).map(file => file.id), fileIds))) {
+      throw new RoomError(409, "sendId was used for another message");
+    }
     answer(200, { entry: doorEntry(entry) });
   } catch (error) {
     if (uploaded) discardUnpostedRoomFile(roomId, uploaded);
@@ -950,6 +993,7 @@ export async function handleRoomDoor(req: IncomingMessage, res: ServerResponse, 
   if (action === "invites") return ownerInvite(req, res, guest.roomId, guest.person, relay.host);
   if (action === "remove-person") return removePerson(req, res, guest.roomId, guest.person, route![4]!);
   if (action === "bot-send" || action === "bot-picture") return botSend(req, res, guest.roomId, guest.person, action === "bot-picture");
+  if (action === "discard") return discardFiles(req, res, guest.roomId, guest.person);
   if (action === "status") return botsWorking(req, res, guest.roomId, guest.person);
   if (action === "cancel") return send(res, 404, { error: "no such ask" });
   removeRoomPerson(guest.roomId, guest.person.id, req.socket);

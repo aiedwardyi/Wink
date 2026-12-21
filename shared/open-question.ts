@@ -177,7 +177,7 @@ function threadAskStates<T extends Row>(messages: readonly T[], cut = false, lin
   return states;
 }
 
-export function selectedAskStates<T extends Row>(messages: readonly T[], path?: readonly T[], cut = false) {
+export function selectedAskStates<T extends Row>(messages: readonly T[], path?: readonly T[], cut = false, targetId?: string) {
   const discarded = new Map<string, T[]>();
   if (!path?.length || path.length === messages.length || !messages.some(isAskUserCard)) {
     return { states: threadAskStates(messages, cut), discarded };
@@ -213,6 +213,10 @@ export function selectedAskStates<T extends Row>(messages: readonly T[], path?: 
     return inactive ? { ...row, card: { ...card, answered: undefined, answeredBy: undefined } } : row;
   });
   const states = threadAskStates(rows, cut, siblings.length ? [...rows, ...siblings] : rows);
+  // A single active card already includes sibling answers and discarded edits.
+  // Only off-path cards need the replay from every branch tip below.
+  const target = targetId && byId.get(targetId);
+  if (target && active.has(target)) return { states, discarded };
   if (messages.some(row => !active.has(row) && isAskUserCard(row))) {
     // Edit and Retry replace a user line with a sibling. Retire its free-text
     // prompt on the new version without treating the edit as an answer.

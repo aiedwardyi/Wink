@@ -12,7 +12,7 @@ import type { ModelSelection } from "./contracts.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
-import { applyPendingModel } from "./pending-model.ts";
+import { applyPendingModel, automaticContinuity } from "./pending-model.ts";
 import { startedTurn } from "./send-receipt.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { continueQueuedDrainIfIdle } from "./steer-queue.ts";
@@ -51,7 +51,7 @@ const runBuild = new Function("scope", `with (scope) { ${source.slice(buildStart
 const selectionSource = source.slice(source.indexOf("function automaticRequirements("), source.indexOf("// New bots prefer"));
 const runSelector = new Function("scope", "with (scope) { " + ts.transpile(selectionSource, { target: ts.ScriptTarget.ESNext }) + " return resolvedBotSelection; }");
 const selectionDeps = {
-  sameModelSelection, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
+  sameModelSelection, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
   accounts: { get: () => undefined, snapshot: [] },
   botAccounts: {
     resolve: (bot: { modelSelection: ModelSelection }) => bot.modelSelection,
@@ -936,7 +936,7 @@ describe("native send path", () => {
     const wait = vi.fn(async () => { if (reload) await delayed; });
     const sending = claim({
       currentTurnEpoch: () => 0, epoch: 0, isSendCancelled: () => false, commsDepth: 0, lane: false, turnKey: id,
-      ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, resolvedBotSelection: runSelector(scope),
+      ...scope, bot, threadId, botId: id, text: "New instruction", opts: { threadId }, switched: false, resolvedBotSelection: runSelector(scope),
       markChatLatency: vi.fn(), broadcast: vi.fn(), providerReload: { wait }, startingHolds: new Map(),
       accountRuntime: { holdStarting: vi.fn() }, startedTurn, turnStartedByUser: () => true, OFFICIAL_CODEX_PROVIDER,
       // the send reads the task record before its line is saved

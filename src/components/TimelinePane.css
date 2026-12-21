@@ -55,6 +55,18 @@
 [data-won] > .timeline-caption { color: var(--color-ink); font-size: 12px; font-weight: 600; }
 
 .timeline-notes { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 8px; width: 210px; margin-top: 112px; }
+.timeline-pane:not([data-tries]) .timeline-canvas { container: picks / inline-size; }
+.timeline-pane:not([data-tries]) :is(.timeline-left, .timeline-label, .timeline-options, .timeline-notes) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+@container picks (width >= 531px) {
+  .timeline-sheet { max-width: calc((100% - 4px) / 0.86 + 24px); }
+}
+/* Three choices, the gap, note and sheet padding need 612px before the fitted zoom. */
+@container picks (width < 531px) {
+  .timeline-sheet { max-width: calc((100% - 4px) / 0.86); }
+  .timeline-detail { flex-direction: column; align-items: center; gap: 22px; }
+  .timeline-notes { width: min(100%, 360px); margin-top: 0; }
+  .timeline-notes:empty { display: none; }
+}
 .timeline-note { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-radius: 10px; background: var(--color-card); box-shadow: 0 1px 2px rgb(0 0 0 / .15); }
 .timeline-said { padding: 1px 0 1px 10px; border-left: 2px solid var(--color-hairline); }
 .timeline-said q { display: block; color: var(--color-ink); font-size: 13px; line-height: 1.5; quotes: "\201C" "\201D"; }

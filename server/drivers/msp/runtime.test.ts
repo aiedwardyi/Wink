@@ -4,21 +4,28 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { IncomingMessage, ServerResponse } from "node:http";
+import { Socket } from "node:net";
 import os, { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 
+import { createBotChatRoutes } from "../../bot-chat-routes.ts";
 import { ensureDirs } from "../../config.ts";
 import type { PrepareTurn, ProviderInstance, SendTurnInput } from "../../contracts.ts";
 import { toWslPath } from "../../env-path.ts";
 import * as procs from "../../procs.ts";
+import { SendSequencer } from "../../send-idempotency.ts";
 import { readSessionSystem, SESSION_SYSTEM_DIR, sessionSystemFile, writeSessionSystem } from "../../session-system.ts";
+import { _resetSteerQueue, waitingSends } from "../../steer-queue.ts";
+import { stoppedReplies } from "../../stopped-reply.ts";
 import { Store, type BotRecord } from "../../store.ts";
 import { createTempDirs, removeTempDir } from "../../testing/cleanup.ts";
 import { recordEvents, type EventRecorder } from "../../testing/events.ts";
 import { fakeMuseInstall, museUpdate } from "../../testing/fake-muse-install.ts";
+import { createThreadSyncV2Gate } from "../../thread-sync-v2-gate.ts";
 import { createWarmPool, type WarmPool } from "../warm-pool.ts";
 import { MspMuseAgentDriver } from "./muse.ts";
 import { createMspDriver, mspMcpServers, translateMspServerForWsl } from "./runtime.ts";
@@ -27,6 +34,16 @@ const temps = createTempDirs();
 afterAll(() => temps.remove());
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "testing", "fake-msp-cli.ts");
+
+function savedReplies({ events }: EventRecorder) {
+  const rows: Array<{ text?: string; stopped: boolean }> = [];
+  const partials = stoppedReplies((_, row) => rows.push({ text: row.text, stopped: true }));
+  for (const event of events) {
+    partials.observe(event, () => event.type === "turn.completed" && (!event.ok || event.stopReason) ? "failed" : undefined);
+    if (event.type === "item.completed" && event.itemType === "assistant_text") rows.push({ text: event.text, stopped: false });
+  }
+  return rows;
+}
 
 describe("MSP turns (fake host)", () => {
   let instance: ProviderInstance;
@@ -672,6 +689,83 @@ describe("MSP turns (fake host)", () => {
     expect(calls[0]).toMatchObject({ method: "session/start", mcpServers: { terminal: { transport: "stdio" } } });
   });
 
+  it("lets active compaction finish through Send now", async () => {
+    const release = join(scratch, "release");
+    process.env.FAKE_MSP_GATE_FILE = release;
+    process.env.FAKE_MSP_ITEMS = JSON.stringify([
+      { method: "item/started", params: { item: { id: "compact", kind: "compaction" } } },
+      { method: "item/started", params: { item: { id: "tool", kind: "toolCall" } } },
+    ]);
+    await create("echo-gated");
+    await instance.adapter.sendTurn({ threadId: "compact", text: "hi" });
+    await recorder.until(event => event.type === "item.started");
+    await instance.adapter.interruptTurn("compact", undefined, "sendNow");
+    writeFileSync(release, "");
+    expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+  });
+
+  it("queues Enter and saves only the open block as stopped on explicit Send now", async ({ onTestFinished }) => {
+    onTestFinished(() => _resetSteerQueue());
+    const store = new Store(() => ({ instanceId: "msp-test", model: "muse-spark-1.3" }));
+    const { id, threadId } = store.createBot({}, { seedMessages: false });
+    store.setActivity(id, "working", threadId);
+    process.env.FAKE_MSP_ITEMS = JSON.stringify([
+      { method: "item/completed", params: { item: { id: "a", kind: "agentMessage", text: "First." } } },
+      { method: "item/delta", params: { itemId: "b", delta: "Second." } },
+      { method: "item/completed", params: { item: { id: "b", kind: "agentMessage" } } },
+      { method: "item/started", params: { item: { id: "c", kind: "agentMessage" } } },
+      { method: "item/delta", params: { itemId: "c", delta: "Next " } },
+      { method: "item/delta", params: { itemId: "c", delta: "comes" } },
+    ]);
+    await create("hang");
+    await instance.adapter.sendTurn({ threadId, cwd: process.cwd(), text: "Draft a list" });
+    await recorder.until(e => e.type === "content.delta" && e.delta === "comes");
+
+    type Deps = Parameters<typeof createBotChatRoutes>[0];
+    const deps: Partial<Deps> = {
+      store, cfg: {}, instanceForBot: () => instance, threadSyncGate: createThreadSyncV2Gate(scratch, "0"),
+      sendSequencer: new SendSequencer(), noteTalked: vi.fn(), pullSyncedThread: vi.fn(), resolveReplyTarget: vi.fn(),
+      markChatLatency: vi.fn(), ensureChatLatency: vi.fn(), busyResumeThreads: new Set(), drainQueuedSends: vi.fn(),
+      botHasActiveTurn: () => true, dispatchedAt: () => 1,
+    };
+    // SAFETY: a busy send uses only the queue and the active adapter.
+    const routes = createBotChatRoutes(deps as Deps);
+    const send = async (queueId?: string) => {
+      const req = new IncomingMessage(new Socket());
+      req.push(JSON.stringify({ threadId, text: "Use bullets", sendId: "send-bullets-001", queueId }));
+      req.push(null);
+      const res = new ServerResponse(req);
+      await routes.send(req, res, ["", id]);
+      expect(res.statusCode).toBe(202);
+    };
+    await send();
+    const queued = waitingSends()[threadId];
+    expect(queued).toMatchObject([{ text: "Use bullets", sendId: "send-bullets-001", queueId: expect.any(String) }]);
+    expect(recorder.events.some(event => event.type === "turn.completed")).toBe(false);
+    await send(queued[0].queueId);
+    expect(waitingSends()[threadId].map(row => row.text)).toEqual(["Use bullets"]);
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "interrupted" });
+    expect(savedReplies(recorder)).toEqual([
+      { text: "First.", stopped: false },
+      { text: "Second.", stopped: false },
+      { text: "Next comes", stopped: true },
+    ]);
+  });
+
+  it("keeps a cancelled draft once and ignores frames after the turn ends", async () => {
+    process.env.FAKE_MSP_ITEMS = JSON.stringify([
+      { method: "item/delta", params: { itemId: "draft", delta: "Still writing" } },
+      { method: "turn/completed", params: { terminal: "cancelled" } },
+      { method: "item/completed", params: { item: { id: "draft", kind: "agentMessage", text: "Too late" } } },
+      { method: "turn/completed", params: { terminal: "completed" } },
+    ]);
+    await create("hang");
+    await instance.adapter.sendTurn({ threadId: "cancel", text: "hi", cwd: process.cwd() });
+    expect(await recorder.until(e => e.type === "turn.completed")).toMatchObject({ ok: true, stopReason: "cancelled" });
+    expect(recorder.events.filter(e => e.type === "turn.completed")).toHaveLength(1);
+    expect(savedReplies(recorder)).toEqual([{ text: "Still writing", stopped: true }]);
+  });
+
   it("settles a hung turn as interrupted on Stop", async () => {
     const rpcDump = join(scratch, "muse-interrupt-rpc.json");
     process.env.FAKE_MSP_RPC_DUMP = rpcDump;
@@ -685,6 +779,7 @@ describe("MSP turns (fake host)", () => {
     });
     expect(JSON.parse(readFileSync(rpcDump, "utf8"))).toContain("turn/interrupt");
     expect(instance.adapter.hasSession("t-hang")).toBe(false);
+    expect(savedReplies(recorder)).toEqual([]);
   });
 
   it("fails the turn when the host exits early", async () => {
@@ -701,6 +796,8 @@ describe("MSP turns (fake host)", () => {
     expect(recorder.events).toContainEqual(
       expect.objectContaining({ type: "content.delta", delta: "half a report, then a crash" }),
     );
+    expect(recorder.events).toContainEqual(expect.objectContaining({ type: "runtime.error", message: "fake msp: turn failed after streaming" }));
+    expect(savedReplies(recorder)).toEqual([{ text: "half a report, then a crash", stopped: true }]);
   });
 
   it("settles when turn/completed shares the turn/start ack's stdout chunk", async () => {
@@ -1886,6 +1983,31 @@ describe("MSP warm host (recorded transport)", () => {
     await expect.poll(() => pool.stats().reserved).toBe(0);
   });
 
+  it("ignores text and completion frames after Stop while waiting for cancellation", async () => {
+    const pending = hold();
+    gate = (method, reply) => method === "turn/start" && reply.method === "item/completed" && reply.params.item.kind === "agentMessage" ? pending.held : undefined;
+    answerInterrupt = false;
+    await start();
+    const turnId = await send();
+    await recorder.until(e => e.type === "content.delta" && e.delta === "OK");
+    await instance.adapter.interruptTurn("recorded-thread");
+    peers[0].write({ method: "item/delta", params: { itemId: "late", delta: "later" } });
+    pending.release();
+    expect(await completed(turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
+    expect(recorder.events.filter(e => e.type === "content.delta").map(e => e.delta)).toEqual(["OK"]);
+    expect(savedReplies(recorder)).toEqual([{ text: "OK", stopped: true }]);
+  });
+
+  it("completes pending text once on a successful turn without a block end", async () => {
+    gate = (method, reply) => {
+      if (method !== "turn/start") return;
+      if (reply.method === "turn/foregroundCompleted" || (reply.method === "item/completed" && reply.params.item.kind === "agentMessage")) return false;
+    };
+    await start();
+    expect(await completed(await send())).toMatchObject({ ok: true, stopReason: null });
+    expect(savedReplies(recorder)).toEqual([{ text: "OK", stopped: false }]);
+  });
+
   it("Stop during Finishing up interrupts and keeps nothing", async () => {
     const background = hold();
     gate = (method, reply) =>
@@ -1897,6 +2019,7 @@ describe("MSP warm host (recorded transport)", () => {
     expect(await completed(turnId)).toMatchObject({ ok: false, stopReason: "interrupted" });
     background.release();
     expect(methods(peers[0])).toContain("turn/interrupt");
+    expect(savedReplies(recorder)).toEqual([{ text: "OK", stopped: false }]);
     await expect.poll(() => exited(peers[0])).toBe(true);
     expect(pool.stats().reserved).toBe(0);
   });

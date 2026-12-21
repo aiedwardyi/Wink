@@ -8,6 +8,7 @@ import { paneNotesForTurn, prepareModelContext, repairModelContext, repairTarget
 import { _resetPending, discardDelegations, discardOrphanedDelegations, drainWaitingOn, findDelegationReceipt, finishDelegatedTurn, queueDelegation, recordDelegationReceipt, updateReceipt } from "./delegations.ts";
 import { createInternalRoutes } from "./internal-routes.ts";
 import { recoverHandedMail } from "./mail-index.ts";
+import { closeMessageDb, messageDatabase, onMessageChange, readMessage, withMessageTransaction } from "./message-db.ts";
 import { handFoldedMail, mailForTurn, markMailRead, markPaneMailRead, settleMail, toolMailResult, unreadMail } from "./mail.ts";
 import { cancelPeerApprovalsFor, resolvePeerComms } from "./peer-approval.ts";
 import { Store, type BotRecord, type Message } from "./store.ts";
@@ -120,6 +121,56 @@ it.each(["adopt", "changes"])("indexes unread replies in a %s sync import", (mod
   expect(mailForTurn(store, threadId).map((part) => part.id)).toEqual([row.id]);
   const reopened = new Store(() => ({ instanceId: "claude", model: "fake" }));
   expect(mailForTurn(reopened, threadId).map((part) => part.id)).toEqual([row.id]);
+});
+
+it("discards a rolled back mail patch and recovers a committed one before opening the chat", () => {
+  const { threadId } = from;
+  const row = reply("before");
+  markMailRead(store, threadId, [{ id: row.id, upto: 6 }], "fold");
+  store.setResumeCursor(from.id, "claude", "cursor", threadId);
+  const before = structuredClone(store.taskByThread(from.id, threadId));
+  const events = vi.fn();
+  store.onChange(events);
+  const changed = vi.fn(() => store.importingSync);
+  const stop = onMessageChange(changed);
+  const patch = () => store.applySyncChanges(from.id, threadId, [
+    { cursor: 1, kind: "metadata", rowId: "", value: { title: "Updated", createdAt: 1 }, conflict: false },
+    { cursor: 2, kind: "row", rowId: row.id, value: { ...row, text: "after reading" }, conflict: false },
+  ]);
+  try {
+    const db = messageDatabase();
+    db.exec("BEGIN IMMEDIATE; SAVEPOINT page");
+    try {
+      patch();
+      db.exec("ROLLBACK TO page; RELEASE page; COMMIT");
+    } finally {
+      if (db.isTransaction) db.exec("ROLLBACK");
+    }
+    withMessageTransaction(() => {
+      expect(() => withMessageTransaction(() => {
+        patch();
+        expect(store.row(threadId, row.id)?.text).toBe("before");
+        throw new Error("undo page");
+      })).toThrow("undo page");
+    });
+    expect(changed).not.toHaveBeenCalled();
+    expect(events).not.toHaveBeenCalled();
+    expect(readMessage(threadId, row.id)?.text).toBe("before");
+    expect(store.taskByThread(from.id, threadId)).toEqual(before);
+    expect(messageDatabase().prepare("SELECT * FROM pending_sync_tasks").all()).toEqual([]);
+    vi.spyOn(store, "saveBots").mockImplementationOnce(() => { throw new Error("interrupted save"); });
+    expect(patch).toThrow("interrupted save");
+    expect(changed).toHaveReturnedWith(true);
+    expect(events).not.toHaveBeenCalled();
+    closeMessageDb();
+    const reopened = new Store(() => ({ instanceId: "claude", model: "fake" }));
+    expect(reopened.taskByThread(from.id, threadId)).toMatchObject({ title: "Updated", resumeCursors: {}, mailUnread: [row.id] });
+    expect(reopened.bot(from.id)?.resumeCursors).toEqual({});
+    expect(reopened.row(threadId, row.id)?.text).toBe("after reading");
+    expect(messageDatabase().prepare("SELECT * FROM pending_sync_tasks").all()).toEqual([]);
+  } finally {
+    stop();
+  }
 });
 
 it("replaces a synced task's stale unread index", () => {

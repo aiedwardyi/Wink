@@ -58,6 +58,7 @@ import { appendNative, finishNative } from "./native.ts";
 import { AGY_TEXT_MODEL, AGY_TEXT_MODEL_FALLBACKS, quotaReached, textUsageError } from "./rate-limits.ts";
 import { BUSY_RESUME_DELAYS_MS, busyResumeReason, interruptibleDelay, isResumeCursorRejected } from "./retry.ts";
 import { systemLedger } from "./system-ledger.ts";
+import { isSignOut } from "./signout.ts";
 import { antigravityCredentialStore, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, readAntigravityAccount, readAntigravityKeyring, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
 import { antigravityFileStore, antigravityHelperHome, antigravityIdentity, assertSafeAntigravityHome, dropAntigravityHelperToken, trackAntigravityHome } from "./antigravity-home.ts";
 import { AGY_INLINE_BYTES, makePromptDir, writePromptOverflow } from "./antigravity-prompt.ts";
@@ -91,6 +92,8 @@ const AGY_PLAN_SPENT = /\bYou(?:'ve reached your (?:.+ )?quota limit| have exhau
 const AGY_SIGNATURES_REFUSED = /\bthought[_ ]signature\b/i;
 const AGY_MODEL_DENIED = /\bpermission\b[^\n]{0,80}\bdenied\b[^\n]{0,200}\bmodels\/|\bmodels\/[^\n]{0,200}\b(?:permission[_ ]denied|not[_ ]found|(?:may|does) not exist)\b/i;
 
+const agySignedOut = (text: string) => !AGY_TIMEOUT_ERROR.test(text) && !/\b(?:409|conflict|already in progress)\b/i.test(text) &&
+  (isSignOut(text) || /\b(?:authentication expired|not logged into Antigravity)\b|^(?:(?:Gemini|Antigravity) )?(?:session (?:has )?expired|token (?:has been )?revoked)\b/i.test(text));
 const agyAccountWording = (text: string) => AGY_ACCOUNT_REFUSED.test(text) || AGY_SIGN_IN_ERROR.test(text);
 
 /** What agy says is wrong with the account: "refused" while signed in, "sign-in" with none it can use. Rate limits, 5xx, and timeout-only lines are neither. */
@@ -98,7 +101,7 @@ export function agyAccountError(text: string): "refused" | "sign-in" | null {
   if (AGY_NOT_ACCOUNT_ERROR.test(text)) return null;
   // Checked first: agy's eligibility line can end "log back in (/login)".
   if (AGY_ACCOUNT_REFUSED.test(text)) return "refused";
-  return AGY_SIGN_IN_ERROR.test(text) ? "sign-in" : null;
+  return AGY_SIGN_IN_ERROR.test(text) || agySignedOut(text) ? "sign-in" : null;
 }
 
 export function isAgyAccountError(text: string): boolean {
@@ -915,7 +918,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const refreshModels = () => refreshLive(true);
     const listeners = new Set<RuntimeEventListener>();
     // one active turn per thread; a second send while busy is a caller bug
-    const active = new Map<string, { stop: () => void; interrupt: () => void; end?: () => void; turnId: string }>();
+    const active = new Map<string, { stop: () => void; interrupt: (reason?: "sendNow") => void; end?: () => void; turnId: string }>();
     const systemHeld = systemLedger(true, instanceId);
     // A busy resume continues the same prompt and still needs its files.
     const promptDirs = new Map<string, { dir: string; hasSystem: boolean }>();
@@ -938,8 +941,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
     const emit = (event: RuntimeEvent) => {
       // A key's answer says nothing about agy's own sign-in. Google refusing the account means agy signed in.
       if (!keyMode && event.type === "turn.completed" && event.ok) signIn.record(true);
-      else if (!keyMode && event.type === "runtime.error" && event.signIn) signIn.refuse();
-      else if (!keyMode && event.type === "runtime.error" && event.accountRefused) signIn.record(true);
+      else if (!keyMode && event.type === "runtime.error" && event.signIn) {
+        const confirmed = agySignedOut(event.message);
+        if (!input.account || confirmed) signIn.refuse(confirmed);
+      } else if (!keyMode && event.type === "runtime.error" && event.accountRefused) signIn.record(true);
       if (event.type === "turn.started") keyringSignOut.turnStarted(`${incarnation}\0${event.turnId}`);
       else if (event.type === "turn.completed") {
         if (event.turnId) clearPrompt(event.turnId);
@@ -1184,6 +1189,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       // agy's checkpoint step summarizes the conversation; a later turn can drop
       // everything before it, so the next prompt re-sends the system text
       let checkpointed = false;
+      let checkpointing = false;
       // backstop watchdog: if agy hangs without emitting `result` and without
       // exiting, the bot would stay busy forever (agy's own --print-timeout 60m
       // is the only other net). Assigned just below; settle() always clears it.
@@ -1456,7 +1462,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
           : {}),
       });
 
-      // The thread stays held through the wait so Stop or a new message cancels it.
+      // The thread stays held through the wait so Stop or Send now can cancel it.
       const resumeWhenFree = (conversation: string, reason: string, attemptUsage: TurnUsage) => {
         endAttempt(false);
         const abort = new AbortController();
@@ -1508,7 +1514,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             promptAccepted = true;
             lastStepType = payload.step_type;
             lastStepState = payload.state;
-            if (payload.step_type === "checkpoint") checkpointed = true;
+            if (payload.step_type === "checkpoint") {
+              checkpointed = true;
+              checkpointing = payload.state === "ACTIVE";
+            }
             if (payload.step_type === "system_message") {
               // A background-task wake keeps the same agy turn alive; disarm quietEnd so a real report lands.
               quietEnd = false;
@@ -1729,7 +1738,8 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
 
       active.set(threadId, {
         stop,
-        interrupt: () => {
+        interrupt: (reason) => {
+          if (reason === "sendNow" && (checkpointing || interrupted)) return;
           interrupted = true;
           stop();
         },
@@ -1819,6 +1829,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       textTimeoutMs: AGY_SUMMARY_TIMEOUT_MS,
       refreshModels,
       snapshot,
+      canRecoverSignOut: () => !keyMode && signIn.canRecoverSignOut(),
       loginConfig: () => files ? { cli: config.cli, env: env() } : ({
         cli: `"${process.execPath}" "${SPAWNED_PROXIES.antigravityAuth}"`,
         env: { ...env(), ELECTRON_RUN_AS_NODE: "1", OMB_AGY_CLI: config.cli },
@@ -1871,6 +1882,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         provider: DRIVER_KIND,
         capabilities: {
           sessionModelSwitch: "in-session",
+          interruptOnSend: true,
           images: true,
           // Usage refresh polls the local agy quota server, so the engine
           // reports subscription windows instead of sitting unreported.
@@ -1894,11 +1906,11 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
         },
         sendTurn,
         access: (turn) => antigravityAccess(buildAntigravityTurnArgv({ fullAuto: config.fullAuto, cwd: "", readOnly: turn.readOnly, keyMode })),
-        interruptTurn: async (threadId) => {
+        interruptTurn: async (threadId, _turnId, reason) => {
           // a Stop or a bot delete ends the chat's idle standby too
           warmPool.invalidate({ instanceId, threadId }, "stopped");
           refusedStandby.delete(threadId);
-          active.get(threadId)?.interrupt();
+          active.get(threadId)?.interrupt(reason);
         },
         endTurn: async (threadId, turnId) => {
           const turn = active.get(threadId);

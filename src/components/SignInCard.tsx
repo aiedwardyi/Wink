@@ -7,32 +7,37 @@ import { useInstallSignIns } from "@/lib/use-engine-install";
 import { useI18n } from "@/lib/i18n";
 import { EngineSignIn } from "./EngineSetup";
 import { EngineGuide, ENGINE_GUIDE_BUTTON } from "./EngineGuide";
+import { ChatNoticeBar } from "./ChatNoticeBar";
 
-export function SignInCard({ instance, help, onRetry, title, buttonLabel }: { instance: InstanceInfo; help: string; onRetry?: () => void; title?: string; buttonLabel?: string }) {
+export function SignInCard({ instance, help, onRetry, title, buttonLabel, onDismiss, rejected }: { instance: InstanceInfo; help: string; onRetry?: () => void; title?: string; buttonLabel?: string; onDismiss?: () => void; rejected?: boolean }) {
   const { t } = useI18n();
   // a second sign-in would race the one Wink's install window already opened
   const installWindow = useInstallSignIns([instance]).length > 0;
-  if (installWindow) return (
-    <EngineGuide driverKind={instance.driverKind} title={title ?? t("engine.signInTo", { name: instance.displayName })} help={help}>
-      <span data-install-sign-in="" className="break-keep text-[12px] text-ink-secondary">{t("engineConnect.finish")}</span>
-    </EngineGuide>
+  const heading = title ?? t("engine.signInTo", { name: instance.displayName });
+  const action = installWindow ? (
+    <span data-install-sign-in="" className="break-keep text-[12px] text-ink-secondary">{t("engineConnect.finish")}</span>
+  ) : (
+    <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5">
+      {/* a sign-in made outside Wink shows only at the next engine check */}
+      {onRetry && <button type="button" onClick={onRetry} className="text-[12px] text-ink-secondary underline hover:text-ink">{t("composer.retry")}</button>}
+      <EngineSignIn instance={instance} buttonClassName={ENGINE_GUIDE_BUTTON} buttonLabel={buttonLabel} forceSignIn lineInTitle rejected={rejected} />
+    </div>
   );
-  return (
-    <EngineGuide driverKind={instance.driverKind} title={title ?? t("engine.signInTo", { name: instance.displayName })} help={help}>
-      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1.5">
-        {/* a sign-in made outside Wink shows only at the next engine check */}
-        {onRetry && <button type="button" onClick={onRetry} className="text-[12px] text-ink-secondary underline hover:text-ink">{t("composer.retry")}</button>}
-        <EngineSignIn instance={instance} buttonClassName={ENGINE_GUIDE_BUTTON} buttonLabel={buttonLabel} forceSignIn lineInTitle />
-      </div>
-    </EngineGuide>
+  if (onDismiss) return (
+    <ChatNoticeBar signIn driverKind={instance.driverKind} action={action} onDismiss={onDismiss}>
+      <span className="font-medium">{heading}</span>
+      <p className="text-[12px] leading-4 text-ink-secondary in-[[data-sign-in-card]:has([data-sign-in-code])]:hidden">{help}</p>
+      <p className="hidden text-[12px] leading-4 text-ink-secondary in-[[data-sign-in-card]:has([data-sign-in-code])]:block">{t("engines.finishInBrowser")}</p>
+    </ChatNoticeBar>
   );
+  return <EngineGuide driverKind={instance.driverKind} title={heading} help={help}>{action}</EngineGuide>;
 }
 
 /** A turn that failed because its account signed out: Sign In Again until that account is ready, then Retry. */
-export function AccountSignInCard({ instance, onRetry }: { instance: InstanceInfo; onRetry?: () => void }) {
+export function AccountSignInCard({ instance, onRetry, onDismiss }: { instance: InstanceInfo; onRetry?: () => void; onDismiss?: () => void }) {
   const { t } = useI18n();
   if (accountReady(instance)) return <SignedInCard instance={instance} onRetry={onRetry} />;
-  return <SignInCard instance={instance} title={t("chat.accountSignedOut", { name: instance.displayName })} help={t("chat.signInRetryHelp")} buttonLabel={t("engines.signInAgain")} />;
+  return <SignInCard instance={instance} title={t("chat.accountSignedOut", { name: instance.displayName })} help={t("chat.signInRetryHelp")} buttonLabel={t("engines.signInAgain")} onDismiss={onDismiss} />;
 }
 
 /** The same row once the engine is ready: the failed turn can go again. */

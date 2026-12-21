@@ -3,12 +3,14 @@
 // strip instead, and fades out there when the turn ends.
 import { cloneElement, Component, isValidElement, useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
-import { isTerminalSkin, useSkin } from "@/lib/skins";
+import { isTerminalSkin, useSkin, usesModelGlyph, type SkinId } from "@/lib/skins";
 import { termElapsed } from "@/lib/terminal-skin";
 import { SwitchModelAction } from "@/lib/no-reply-switch";
-import type { Message } from "@/state/store";
+import { shownModelSelection } from "@/state/store-transforms";
+import type { Bot, InstanceInfo, Message, TeamBot } from "@/state/store-types";
 import { BotAvatar, RoomBotAvatar, type BotAvatarProps } from "./Avatar";
 import { OrbitMark } from "./OrbitRing";
+import { ProviderBrandMark } from "./ProviderIcons";
 
 /** One bad markdown node must not white-screen the app — the bubble
  * degrades to plain text instead. Partial fence runs make this the rule
@@ -38,7 +40,19 @@ export class MessageBoundary extends Component<{ children: ReactNode; fallbackTe
   }
 }
 
-export type ReplyDock = { slot: string; live: boolean; avatar: ReactNode; label: string; since?: number; quiet?: boolean; wrap?: boolean; onSwitch?: () => void };
+type Since = () => number;
+/** A fixed start time as the presence timer's clock. */
+export const sinceAt = (at: number | undefined): Since | undefined => at === undefined ? undefined : () => at;
+export type ReplyDock = { slot: string; live: boolean; avatar: ReactNode; driverKind?: string; label: string; since?: Since; quiet?: boolean; wrap?: boolean; onSwitch?: () => void };
+
+export function roomTurnDriver(bot: Bot | TeamBot | Message["from"], instances: InstanceInfo[]) {
+  if (!bot) return;
+  if ("modelSelection" in bot) {
+    const { instanceId } = shownModelSelection(bot);
+    return instances.find((instance) => instance.instanceId === instanceId)?.driverKind;
+  }
+  return "model" in bot ? bot.model?.kind : undefined;
+}
 
 const legacyParents = new WeakMap<Message[], Map<Message, string>>();
 
@@ -86,6 +100,7 @@ export function useReplyDock(liveSlot: string | null, tailSlot: string | null, w
 
 export function TurnPresence({
   avatar,
+  driverKind,
   visible,
   docked = false,
   label = "Thinking",
@@ -96,6 +111,7 @@ export function TurnPresence({
   onSwitch,
 }: {
   avatar: ReactNode;
+  driverKind?: string;
   visible: boolean;
   /** The mascot moved under live reply text: leave at once, no exit fade. */
   docked?: boolean;
@@ -106,11 +122,12 @@ export function TurnPresence({
   quiet?: boolean;
   /** A second line instead of an ellipsis when the label does not fit. */
   wrap?: boolean;
-  /** When the turn began; the label counts up from it. */
-  since?: number;
+  /** Room turn start or the current chat’s latest step. */
+  since?: Since;
   onSwitch?: () => void;
 }) {
-  const terminal = isTerminalSkin(useSkin());
+  const skin = useSkin();
+  const terminal = isTerminalSkin(skin);
   const [wasVisible, setWasVisible] = useState(visible);
   const [fading, setFading] = useState(false);
   if (visible !== wasVisible) {
@@ -128,7 +145,7 @@ export function TurnPresence({
   return (
     <div className="turn-presence flex flex-col items-start">
       <div data-turn-mascot className={cn("flex max-w-full items-center gap-2", terminal ? "text-[14px]" : "text-[13px]", visible ? "turn-mascot-in" : "turn-mascot-out")}>
-        {terminal ? <TermGlyph ring={visible} /> : ringFace(avatar, visible)}
+        {terminal ? <TermGlyph skin={skin} driverKind={driverKind} ring={visible} /> : ringFace(avatar, visible)}
         {visible ? <WorkingLabel label={label} instant={instant} quiet={quiet} wrap={wrap} /> : null}
         {visible && onSwitch ? <SwitchModelAction onClick={onSwitch} /> : null}
         {visible && since ? <Elapsed since={since} /> : null}
@@ -153,8 +170,9 @@ export function useDockFade(live: boolean): boolean {
 
 /** The mascot docked in a live reply's action strip. It fades out in place
  * when the turn ends, so the reply's own actions take the strip unmoved. */
-export function DockedPresence({ avatar, label, live, since, quiet, wrap, onSwitch, className }: Omit<ReplyDock, "slot"> & { className?: string }) {
-  const terminal = isTerminalSkin(useSkin());
+export function DockedPresence({ avatar, driverKind, label, live, since, quiet, wrap, onSwitch, className }: Omit<ReplyDock, "slot"> & { className?: string }) {
+  const skin = useSkin();
+  const terminal = isTerminalSkin(skin);
   if (!useDockFade(live)) return null;
   return (
     <div
@@ -162,7 +180,7 @@ export function DockedPresence({ avatar, label, live, since, quiet, wrap, onSwit
       aria-hidden={!live}
       className={cn("turn-mascot-docked pointer-events-none flex w-max max-w-[min(20rem,calc(100vw-4rem))] items-center gap-1.5", terminal ? "text-[14px]" : "text-[13px]", live ? "turn-mascot-in" : "turn-mascot-out", className)}
     >
-      {terminal ? <TermGlyph ring={live} /> : ringFace(avatar, live)}
+      {terminal ? <TermGlyph skin={skin} driverKind={driverKind} ring={live} /> : ringFace(avatar, live)}
       {live ? <WorkingLabel label={label} quiet={quiet} wrap={wrap} /> : null}
       {live && onSwitch ? <SwitchModelAction onClick={onSwitch} /> : null}
       {live && since ? <Elapsed since={since} /> : null}
@@ -178,17 +196,26 @@ function ringFace(avatar: ReactNode, on: boolean): ReactNode {
   return <OrbitMark>{avatar}</OrbitMark>;
 }
 
-function TermGlyph({ ring = false }: { ring?: boolean }) {
+function TermGlyph({ skin, driverKind, ring }: { skin: SkinId; driverKind?: string; ring: boolean }) {
+  const provider = usesModelGlyph(skin) ? driverKind : undefined;
+  // Reserve the original glyph's advance so the ring and label stay put on a model switch.
   const mark = (
-    <span aria-hidden="true" className="term-blink text-[15px] leading-none text-accent">
-      ✽
+    <span
+      aria-hidden="true"
+      className={cn("term-blink text-[15px] leading-none text-accent", provider && "relative grid place-items-center before:invisible before:content-['✽']")}
+    >
+      {provider ? (
+        <span className="absolute size-[15px]">
+          <ProviderBrandMark driverKind={provider} size={15} />
+        </span>
+      ) : "✽"}
     </span>
   );
   if (!ring) return mark;
   return <OrbitMark>{mark}</OrbitMark>;
 }
 
-function Elapsed({ since }: { since: number }) {
+function Elapsed({ since }: { since: Since }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const tick = () => {
@@ -201,7 +228,7 @@ function Elapsed({ since }: { since: number }) {
       document.removeEventListener("visibilitychange", tick);
     };
   }, []);
-  return <span className="shrink-0 text-[13px] leading-none whitespace-nowrap text-ink-secondary tabular-nums">({termElapsed(now - since)})</span>;
+  return <span className="shrink-0 text-[13px] leading-none whitespace-nowrap text-ink-secondary tabular-nums">({termElapsed(now - since())})</span>;
 }
 
 const STAGE_HOLD_MS = 1000;

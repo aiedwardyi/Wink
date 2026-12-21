@@ -115,13 +115,13 @@ export function liveBotChain(group: HostedGroup): number {
   }
 }
 
-/** A teammate's bot answer from its owner's PC: counted as the owner's line, with `fileIds` the owner uploaded. Its @ to a host bot asks under the owner. */
-export function teamBotSend(group: HostedGroup, owner: RoomPerson, bot: TeamBot, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], starterLimited?: boolean): RoomEntry {
+export function teamBotSend(group: HostedGroup, owner: RoomPerson, bot: TeamBot | BotRecord, text: string, replyToId?: string, sendId?: string, fileIds: readonly string[] = [], starterLimited?: boolean): RoomEntry {
   const roomId = group.hosted.roomId;
   const quote = replyToId === undefined ? null : roomEntry(roomId, replyToId);
   if (replyToId !== undefined && !quote) throw new RoomError(404, "no such message in this room");
   const files = fileIds.length ? ownRoomFiles(roomId, owner.id, fileIds) : [];
-  const author: RoomAuthor = { kind: "bot", id: bot.id, name: bot.name, owner: owner.id };
+  const author: RoomAuthor = { kind: "bot", id: bot.id, name: bot.name };
+  if ("owner" in bot) author.owner = owner.id;
   // Only the room can name the prior line. The sending PC can limit it.
   const requestIds = starterLimited === undefined ? undefined : starterLimited || !quote ? [] : [quote.id];
   const { entry } = writeRoomEntry(roomAskDeps().store, group, { author, text, requestIds, ...(quote ? { replyToId: quote.id } : {}), ...(files.length ? { files } : {}) }, sendId);

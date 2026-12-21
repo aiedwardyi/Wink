@@ -1,9 +1,9 @@
 // AI app updates the desktop app offers in Wink's update popup, the sidebar and
 // Settings > Usage. Found through the same per-AI route as the Connections
 // Update button; Later hides a version (Wink's too) until Wink restarts.
-import { useEffect, useRef, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { providerVersion, type ProviderUpdate } from "../../shared/provider-update";
-import { endHeadsUpGap, startHeadsUpGap } from "@/lib/heads-up-gap";
+import { endHeadsUpGap, includeInUpdateList, startHeadsUpGap } from "@/lib/heads-up-gap";
 import type { UpdaterState } from "@/lib/updater";
 import { api, type InstanceInfo } from "@/state/store";
 
@@ -63,16 +63,20 @@ export function useAiUpdates(): AiUpdates {
 
 /** Later: these versions stay out of the popup until Wink restarts. */
 export function hideUpdates(keys: string[]) {
-  // Dismissing Wink's restart step must not reveal the success card underneath it.
-  if (current.round && !isRunning(current.round)) dropRound(current.round);
+  finishBeforeRestart();
   publish({ hidden: new Set([...current.hidden, ...keys]) });
   startHeadsUpGap();
 }
 
 /** The sidebar Update button brings them back. */
 export function showUpdates(keys: string[]) {
-  publish({ hidden: new Set([...current.hidden].filter((key) => !keys.includes(key))) });
-  endHeadsUpGap();
+  const round = current.round;
+  publish({
+    hidden: new Set([...current.hidden].filter((key) => !keys.includes(key))),
+    round: round && isRunning(round) ? { ...round, card: undefined } : round,
+  });
+  const active = current.updates.filter((each) => round?.kinds.includes(each.kind));
+  endHeadsUpGap([...keys, ...active.map(aiUpdateKey)]);
 }
 
 function put(update: AiUpdate) {
@@ -92,7 +96,12 @@ function dropRound(round: AiUpdateRound) {
   publish({ round: null, updates: current.updates.filter((each) => !round.kinds.includes(each.kind) || each.phase !== "done") });
 }
 
-/** X on the round's card: updates keep going, and only a card for any that didn't update follows. */
+/** The success timeout belongs to the AI card, never to Wink's restart step. */
+export function finishBeforeRestart() {
+  if (current.round && !isRunning(current.round)) dropRound(current.round);
+}
+
+/** X on the round's card: updates keep going and the sidebar keeps their results. */
 export function closeRound() {
   const round = current.round;
   if (!round) return;
@@ -178,6 +187,7 @@ function joinUpdateAll(offer: AiUpdate) {
   const round = current.round;
   if (!round?.all || !isRunning(round) || current.hidden.has(aiUpdateKey(offer))) return false;
   if (current.updates.some((each) => each.kind === offer.kind && each.to === offer.to)) return false;
+  if (!round.card) includeInUpdateList(aiUpdateKey(offer));
   void runAiUpdates([offer], "join");
   return true;
 }
@@ -262,6 +272,7 @@ export function startExternalUpdate(update: AiUpdate) {
 
 /** Checks when Wink opens, when an AI's version changes and on Wink's update timer. Desktop app only. */
 export function useAiUpdateChecks(instances: InstanceInfo[], refresh: (probe: true) => Promise<void>) {
+  const [checked, setChecked] = useState<string>();
   const installed = updatableInstances(instances);
   const latest = useRef(installed);
   latest.current = installed;
@@ -278,12 +289,15 @@ export function useAiUpdateChecks(instances: InstanceInfo[], refresh: (probe: tr
       const kinds = new Set(latest.current.map((each) => each.driverKind));
       const updates = current.updates.filter((each) => kinds.has(each.kind) || each.phase !== "available");
       if (updates.length !== current.updates.length) publish({ updates });
-      void checkUpdates(latest.current, () => id === runId);
+      void checkUpdates(latest.current, () => id === runId).then(() => {
+        if (id === runId) setChecked(versions);
+      });
     };
     run();
     const timer = setInterval(run, AI_UPDATE_CHECK_MS);
     return () => { runId++; clearInterval(timer); };
   }, [versions]);
+  return checked === versions;
 }
 
 /** Tests only. */

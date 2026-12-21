@@ -1,10 +1,12 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { linkSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
-import { createRoomFixes, type RoomFixDeps } from "./room-fixes.ts";
+import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
+import { ensureWorkspace } from "./workspace.ts";
 import { addPerson, closeRoomsDb, createRoom, recentRoomEntries } from "./rooms/db.ts";
+import { listRoomFiles, MAX_MESSAGE_FILES } from "./rooms/files.ts";
 import type { GuestResult } from "./rooms/guest-client.ts";
 import { closeJoinedDb, endJoined, saveJoined, saveMyRoomBot, setJoinedState, type JoinedEntry } from "./rooms/joined.ts";
 import { Store, type BotRecord, type GroupRecord } from "./store.ts";
@@ -85,6 +87,62 @@ afterEach(() => {
 });
 
 describe("post_to_group", () => {
+  it("checks every file before sharing any of them", async () => {
+    const desk = ensureWorkspace(bot.id);
+    const first = join(desk, "safe.md");
+    const privateFile = join(DATA_DIR, "private.txt");
+    const other = ensureWorkspace("other");
+    writeFileSync(first, "Safe");
+    writeFileSync(privateFile, "Private");
+    writeFileSync(join(other, "work.md"), "Other");
+    linkSync(privateFile, join(desk, "alias.txt"));
+    symlinkSync(other, join(desk, "link"), "junction");
+    for (const path of [join(desk, ".env.local"), join(desk, "credentials.json"), join(desk, "id_ed25519")]) writeFileSync(path, "secret");
+    for (const [path, reason] of [
+      ["relative.md", "absolute"], [join(desk, "missing.md"), "found"], [privateFile, "private"],
+      [join(other, "work.md"), "private"], [join(desk, "link", "work.md"), "private"],
+      [join(desk, "alias.txt"), "link"], [join(desk, ".env.local"), "secret"],
+      [join(desk, "credentials.json"), "secret"], [join(desk, "id_ed25519"), "secret"],
+    ] as const) {
+      const result = await fixes().postToGroup(bot.id, { group: "Team", text: "Notes", files: [first, path] });
+      expect(result).toEqual({ error: expect.stringContaining(basename(path)) });
+      expect(result).toEqual({ error: expect.stringContaining(reason) });
+    }
+    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Notes", files: Array(MAX_MESSAGE_FILES + 1).fill(first) }))
+      .toEqual({ error: expect.stringContaining(String(MAX_MESSAGE_FILES)) });
+    expect(listRoomFiles(room.hosted.roomId, "Host").files).toEqual([]);
+    expect(committed()).toEqual([]);
+    expect(roomLines()).toEqual([]);
+  });
+
+  it("refuses webhook files even with nobody else in the room", async () => {
+    const path = join(ensureWorkspace(bot.id), "notes.txt");
+    writeFileSync(path, "Notes");
+    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Notes", files: [path] }, { webhook: true }))
+      .toMatchObject({ error: expect.stringMatching(/notes.txt.*webhook/i) });
+    expect(committed()).toEqual([]);
+  });
+
+  it("discards earlier uploads when a later file fails the room checks", async () => {
+    const desk = ensureWorkspace(bot.id);
+    const files = [join(desk, "ok.md"), join(desk, "bad.bin")];
+    writeFileSync(files[0]!, "Notes");
+    writeFileSync(files[1]!, Buffer.from([0, 1]));
+    expect(await fixes().postToGroup(bot.id, { group: "Team", text: "Notes", files })).toEqual({ error: expect.stringContaining("bad.bin") });
+    expect(listRoomFiles(room.hosted.roomId, "Host").files).toEqual([]);
+    expect(committed()).toEqual([]);
+    expect(roomLines()).toEqual([]);
+  });
+
+  it("attaches a checklist to one hosted message with a teammate in the room", async () => {
+    addPerson(room.hosted.roomId, "Carol", []);
+    const path = join(ensureWorkspace(bot.id), "checklist.pdf");
+    writeFileSync(path, "%PDF-1.7\nchecklist");
+    const input = groupPostSchema.parse({ group: "Team", text: "Checklist", files: [path] });
+    expect(await fixes().postToGroup(bot.id, input)).toEqual({ text: 'Posted in "Team".' });
+    expect(recentRoomEntries(room.hosted.roomId, 10)).toMatchObject([{ text: input.text, files: [{ name: "checklist.pdf" }] }]);
+  });
+
   it("links exactly one hosted room entry to the bot's message", async () => {
     const text = "Research links\n- One\n- Two";
     expect(await fixes().postToGroup(bot.id, { group: "team", text })).toEqual({ text: 'Posted in "Team".' });

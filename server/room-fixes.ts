@@ -5,8 +5,9 @@ import { z } from "zod";
 
 import { parsePaneNote } from "../shared/pane-note.ts";
 import { writeFileAtomic } from "./atomic.ts";
+import { postGroupFiles } from "./group-post-files.ts";
 import { committedRoomText, ROOM_TEXT_MAX, roomPeople } from "./rooms/db.ts";
-import type { GuestResult } from "./rooms/guest-client.ts";
+import type { GuestClient, GuestResult } from "./rooms/guest-client.ts";
 import { joinedBotGroups, joinedRoom, type JoinedBotGroup, type JoinedEntry } from "./rooms/joined.ts";
 import { linkRoomEntry } from "./rooms/mirror.ts";
 import type { BotRecord, GroupRecord, Message, Store } from "./store.ts";
@@ -34,10 +35,14 @@ const fixSchema = z.object({
 });
 type RoomFix = z.infer<typeof fixSchema>;
 
-export const groupPostSchema = z.object({ group: z.string().trim().min(1), text: z.string().trim().min(1).max(ROOM_TEXT_MAX) }).strict();
+export const groupPostSchema = z.object({
+  group: z.string().trim().min(1),
+  text: z.string().trim().min(1).max(ROOM_TEXT_MAX),
+  files: z.array(z.string()).optional(),
+}).strict();
 const WEBHOOK_GROUP_POST_DENY_NOTE = "Wink: this run was started from outside Wink, so posting to groups with other people is off.";
 type GroupPost = z.infer<typeof groupPostSchema>;
-type GroupPostContext = {
+export type GroupPostContext = {
   threadId?: string;
   webhook?: boolean;
   turnRootId?: string;
@@ -45,7 +50,7 @@ type GroupPostContext = {
 };
 const mergedSchema = z.array(z.object({ mergedAt: z.string().nullish(), mergeCommit: z.object({ oid: z.string() }).nullish() }));
 
-type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "activePath" | "tasks"> & { groups: readonly GroupRecord[] };
+type RoomFixStore = Pick<Store, "bot" | "group" | "groupByThread" | "appendMessage" | "patchMessage" | "patchGroup" | "messagesFor" | "activePath" | "tasks"> & { groups: readonly GroupRecord[] };
 
 export type RoomFixDeps = {
   dataDir: string;
@@ -55,7 +60,9 @@ export type RoomFixDeps = {
   git: (cwd: string, args: string[]) => Promise<string>;
   gh: (cwd: string, args: string[]) => Promise<string>;
   /** Posts as this PC's bot into a joined room through the guest client; omitted in hosted-only tests. */
-  botSend?: (roomId: string, id: string, text: string) => Promise<GuestResult<JoinedEntry | null>>;
+  botSend?: (roomId: string, id: string, text: string, syncId?: string) => Promise<GuestResult<JoinedEntry | null>>;
+  localBotId?(syncId: string): string | undefined;
+  fileClient?: () => Pick<GuestClient, "upload" | "botFiles" | "discard">;
   now?: () => number;
 };
 
@@ -88,7 +95,7 @@ function roomFor(store: RoomFixStore, bot: BotRecord, name: string | undefined, 
   return here && !here.dm && here.memberIds.includes(bot.id) ? { group: here } : { error: "This turn is not in a room. Pass room: the name of the room the report came from." };
 }
 
-type PostTarget =
+export type PostTarget =
   | { kind: "hosted"; group: GroupRecord }
   | { kind: "joined"; room: JoinedBotGroup };
 
@@ -98,10 +105,10 @@ function hasOtherPeople(target: PostTarget): boolean {
   return !room?.me.host || (room.state?.people.length ?? 0) > 0;
 }
 
-function groupForPost(store: RoomFixStore, bot: BotRecord, name: string, canSendJoined: boolean): PostTarget | { error: string } {
+function groupForPost({ store, botSend, localBotId }: RoomFixDeps, bot: BotRecord, name: string): PostTarget | { error: string } {
   const wanted = name.trim().toLowerCase();
   const hosted = store.groups.filter((group) => !group.dm && group.memberIds.includes(bot.id));
-  const remote = canSendJoined ? joinedBotGroups(bot.id) : [];
+  const remote = botSend ? joinedBotGroups(bot.id, localBotId) : [];
   const active: PostTarget[] = [
     ...hosted.map((group): PostTarget => ({ kind: "hosted", group })),
     ...remote.filter((room) => room.status === "joined").map((room): PostTarget => ({ kind: "joined", room })),
@@ -201,9 +208,10 @@ export function createRoomFixes(deps: RoomFixDeps) {
       if (!bot) return { error: "unknown sender" };
       const text = committedRoomText("bot", input.text);
       if (!text) return { error: "post_to_group needs nonblank text." };
-      const target = groupForPost(deps.store, bot, input.group, Boolean(deps.botSend));
+      const target = groupForPost(deps, bot, input.group);
       if ("error" in target) return target;
-      if (context?.webhook && hasOtherPeople(target)) {
+      if (input.files?.length) return postGroupFiles(deps, bot, target, text, input.files, context);
+      if (context?.webhook && (hasOtherPeople(target) || (target.kind === "joined" && target.room.syncId))) {
         const name = target.kind === "hosted" ? target.group.name : target.room.name;
         const threadId = context.threadId ?? bot.threadId;
         const activity: Omit<Message, "id" | "at"> = {
@@ -221,7 +229,8 @@ export function createRoomFixes(deps: RoomFixDeps) {
         context?.onPosted?.(target.group, text, id);
         return { text: `Posted in "${target.group.name}".` };
       }
-      const sent = await deps.botSend!(target.room.roomId, target.room.roomBotId, text);
+      const { roomId, roomBotId, syncId } = target.room;
+      const sent = syncId ? await deps.botSend!(roomId, roomBotId, text, syncId) : await deps.botSend!(roomId, roomBotId, text);
       if (!sent.ok) return { error: joinedPostError(target.room.name, sent) };
       if (!sent.value) return { text: `Queued for "${target.room.name}": the host is offline right now, so your post waits and goes out automatically when it is back.` };
       return { text: `Posted in "${target.room.name}".` };

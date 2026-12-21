@@ -127,7 +127,7 @@ describe("friends chrome call sites keep the feature code", () => {
     expect(sidebar).toContain('t("chrome.newOrShare")');
     expect(sidebar).toContain('t("chrome.newBot")');
     expect(sidebar).toContain('t("chrome.newChannel")');
-    const toggleCollapsed = sourceBetween(sidebar, "const toggleCollapsed", "Esc closes the drawer");
+    const toggleCollapsed = sourceBetween(sidebar, "const toggleCollapsed", "const closeOnEscape");
     expect(toggleCollapsed).toContain("sidebarCollapsed");
     expect(toggleCollapsed).toContain("applySidebarLayout");
     expect(toggleCollapsed).toContain("persistSidebarLayout");

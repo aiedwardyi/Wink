@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from "node:util";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
 
+import { isAskUserCard, selectedAskStates } from "../shared/open-question.ts";
 import { applySyncedRows, messageDatabase, withMessageTransaction } from "./message-db.ts";
 import type { Message } from "./store.ts";
 import { syncRoots, syncWriteRoot } from "./sync-roots.ts";
@@ -13,7 +14,7 @@ import { depthLead } from "./thread-sync-v2-depth.ts";
 import { DRIVE_HEAD_COPY, THREAD_SYNC_V2_HEAD_BYTES } from "./thread-sync-v2.ts";
 import { redactToolMessage } from "./tool-detail.ts";
 import { withoutOtherPc } from "./usage-pc.ts";
-import type { SealCrash, SyncApplyResult, SyncChange, SyncFlushResult, SyncFragment, SyncHead, SyncKind, SyncMutation, SyncOptions, SyncPacket, SyncRecovery, SyncScope, SyncSeen, SyncState, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
+import type { SealCrash, SettledQuestions, SyncApplyResult, SyncChange, SyncFlushResult, SyncFragment, SyncHead, SyncKind, SyncMutation, SyncOptions, SyncPacket, SyncRecovery, SyncScope, SyncSeen, SyncState, SyncVariant, SyncVersion } from "./thread-sync-v2.ts";
 
 const idSchema = z.string().min(1).max(96).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const threadIdSchema = z.string().min(1).max(96).regex(/^[A-Za-z0-9_-]+$/);
@@ -877,38 +878,76 @@ export function createSyncEngine(input: SyncOptions) {
     return !files.size;
   }
 
-  function drain(scope: SyncScope, result: SyncApplyResult, limit = Infinity): void {
+  function drain(scope: SyncScope, result: SyncApplyResult, limit = Infinity, preview?: (version: SyncVersion) => void): void {
     const writers = all(writerSchema, "SELECT DISTINCT writer FROM sync_v2_packets WHERE thread = ? AND applied = 0", scope.threadId);
+    const progress = preview && seen(scope.threadId);
     for (;;) {
       let advanced = 0;
       for (const { writer } of writers) {
-        const context = seen(scope.threadId);
+        const context = progress ?? seen(scope.threadId);
         const start = (context[writer] ?? 0) + 1;
         const page = all(jsonSchema, "SELECT json FROM sync_v2_packets WHERE thread = ? AND writer = ? AND seq >= ? ORDER BY seq LIMIT 128", scope.threadId, writer, start);
         let expected = start;
-        withMessageTransaction(() => {
+        const visit = () => {
           for (const row of page) {
             const packet: SyncPacket = JSON.parse(row.json);
             if (packet.seq !== expected || Object.entries(packet.seen).some(([peer, seq]) => (context[peer] ?? 0) < seq)) break;
+            let version: SyncVersion | undefined;
             try {
-              if (packet.kind === "fragment" && packet.value.index === packet.value.count - 1) assemble(scope.threadId, writer, packet);
+              if (packet.kind !== "fragment") version = packet;
+              else if (packet.value.index === packet.value.count - 1) version = assemble(scope.threadId, writer, packet);
             } catch (error) {
+              if (preview) break;
               result.quarantined += quarantine(scope.threadId, writer, Buffer.from(row.json), String(error));
               result.rejected++;
               break;
             }
-            advance(scope, writer, packet, result);
+            if (preview) {
+              if (version) preview(version);
+            } else advance(scope, writer, packet, result);
             context[writer] = packet.seq;
             expected++;
             advanced++;
             if (result.applied >= limit) break;
           }
-        });
+        };
+        if (preview) visit();
+        else withMessageTransaction(visit);
         if (result.applied >= limit) { reconcilePendingHead(scope); return; }
       }
       if (!advanced) break;
     }
-    reconcilePendingHead(scope);
+    if (!preview) reconcilePendingHead(scope);
+  }
+
+  function settledQuestions(scope: SyncScope, after: number) {
+    const rows = new Map<string, Message>();
+    const collect = ({ kind, value }: Pick<SyncChange, "kind" | "value">) => {
+      if (kind !== "row") return;
+      // SAFETY: Both the pending packets and the change log contain validated rows.
+      const row = value as Message;
+      const { id, parentId, role, kind: type, at } = row;
+      rows.set(id, isAskUserCard(row) || role === "user" ? row : { id, parentId, role, kind: type, at });
+    };
+    for (;;) {
+      const page = changes(scope, after);
+      page.forEach(collect);
+      if (page.length < 128) break;
+      after = page.at(-1)!.cursor;
+    }
+    drain(scope, emptyResult(), Infinity, collect);
+    const settled: SettledQuestions = new Map();
+    const next = new Map<string, string>();
+    const { states } = selectedAskStates([...rows.values()]);
+    for (const [row, state] of [...states].reverse()) {
+      const card = row.card!;
+      const key = JSON.stringify([row.from?.botId, card.subtitle?.trim()]);
+      if (card.answered || card.dismissed) settled.set(row.id, { card });
+      else if (state.state === "answered" && state.by) settled.set(row.id, { card: { ...card, answered: state.reply }, reply: state.by.id });
+      else if (state.state === "askedAgain" && next.has(key)) settled.set(row.id, { card: { ...card, dismissed: true }, reply: next.get(key) });
+      next.set(key, row.id);
+    }
+    return settled;
   }
 
   function pull(scope: SyncScope): SyncApplyResult {
@@ -1103,5 +1142,5 @@ export function createSyncEngine(input: SyncOptions) {
   }
 
   const recover = (scope: SyncScope, mutations: SyncRecovery[], crash?: string) => commit(scope, mutations, crash, undefined, true);
-  return { writerId, commit, recover, flush, pull, localPackets, ingestLivePackets, state, deletion, seen, variants, automatic, choiceHeads, changes, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
+  return { writerId, commit, recover, flush, pull, localPackets, ingestLivePackets, state, deletion, seen, variants, automatic, choiceHeads, changes, settledQuestions, applyPending, threads, conflicted, hadNativeConflict, recoveryRows, rebind };
 }

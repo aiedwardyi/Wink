@@ -64,9 +64,9 @@ class Probes extends Map<InstanceId, Probe> {
     const { state, authenticated, account } = probe.snapshot;
     if (!restored) delete probe.retainedSignIn;
     if (authenticated !== undefined) this.confirmed.set(id, { authenticated, account });
-    else if (state === "available" && this.confirmed.has(id)) {
+    else if (state === "available" && this.signedIn(id)) {
       probe.snapshot = { ...probe.snapshot, ...this.confirmed.get(id) };
-      if (probe.snapshot.authenticated) probe.retainedSignIn = true;
+      probe.retainedSignIn = true;
     }
     return super.set(id, probe);
   }
@@ -979,7 +979,10 @@ export class ProviderRegistry {
     if (driver?.driverKind === "claudeAgent" && probe.retainedSignIn) snapshot.retainedSignIn = true;
     // Every row shows the last confirmed sign-in, whatever this check found of the CLI.
     const confirmed = probe === this.probed.get(entry.instanceId) ? this.probed.signedIn(entry.instanceId) : undefined;
-    if (snapshot.authenticated === undefined && confirmed !== undefined) snapshot.authenticated = confirmed;
+    if (snapshot.authenticated === undefined && confirmed !== undefined) {
+      snapshot.authenticated = confirmed;
+      if (!confirmed) delete snapshot.authChecked;
+    }
     if (entry.shadow) {
       const models: ModelCatalog = { default: "", options: [] };
       return {
@@ -1022,6 +1025,7 @@ export class ProviderRegistry {
         images: inst.adapter.capabilities.images === true,
         effortLevels: inst.adapter.capabilities.effortLevels,
         queueing: inst.adapter.capabilities.queueing === true,
+        interruptOnSend: inst.adapter.capabilities.interruptOnSend === true,
         localComputerMcp: inst.adapter.capabilities.localComputerMcp === true,
         askApproval: inst.adapter.capabilities.askApproval !== false,
         approvalReview: inst.reviewPermission !== undefined,

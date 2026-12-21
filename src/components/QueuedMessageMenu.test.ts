@@ -1,10 +1,17 @@
 // @vitest-environment happy-dom
+import type { IncomingMessage } from "node:http";
+import { Readable } from "node:stream";
+import { createBotChatRoutes } from "../../server/bot-chat-routes.ts";
+import { modelPickPatch } from "../../server/pending-model.ts";
+import { SendSequencer } from "../../server/send-idempotency.ts";
+import { _resetSteerQueue, drainSteeredMessages, waitingSends } from "../../server/steer-queue.ts";
+import { Store } from "../../server/store.ts";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "@/lib/i18n";
-import { StoreProvider, useStore, type Bot, type Group } from "@/state/store";
+import { StoreProvider, useStore, type Bot, type Group, type InstanceInfo } from "@/state/store";
 
 import { ChatView } from "./ChatView";
 import { GroupView } from "./GroupView";
@@ -28,7 +35,7 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-async function mount(room = false, steering = true, coarse = false, locale = "en") {
+async function mount(room = false, steering = true, coarse = false, locale = "en", interruptOnSend = false) {
   localStorage.setItem("omb-locale", locale);
   const bot: Bot = {
     id: "helper", threadId: "thread-helper", name: "Helper", title: "", description: "",
@@ -44,6 +51,7 @@ async function mount(room = false, steering = true, coarse = false, locale = "en
   const deletes: string[] = [];
   let store: ReturnType<typeof useStore>;
   vi.stubGlobal("EventSource", FakeEventSource);
+  vi.stubGlobal("requestIdleCallback", (wake: () => void) => { queueMicrotask(wake); return 1; });
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: coarse && query === "(pointer: coarse)", addEventListener() {}, removeEventListener() {} }));
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -51,7 +59,7 @@ async function mount(room = false, steering = true, coarse = false, locale = "en
     const path = String(url);
     if (path === "/api/bots?messages=200") return Response.json({ bots: [bot], groups: [group], computerControl: {} });
     if (path === "/api/instances") return Response.json({ instances: [{
-      instanceId: "inst", displayName: "Fake", driverKind: "fake", capabilities: { queueing: steering },
+      instanceId: "inst", displayName: "Fake", driverKind: "fake", capabilities: { queueing: steering, interruptOnSend },
       snapshot: { state: "available", authenticated: true },
       models: { options: [{ id: "m", label: "Fake" }] },
     }] });
@@ -62,7 +70,7 @@ async function mount(room = false, steering = true, coarse = false, locale = "en
     if (init?.method === "POST" && path.endsWith("/messages")) {
       const body = JSON.parse(String(init.body));
       posts.push({ path, body });
-      if (body.deliver === "after") return Response.json({ queued: true, queueId: `queue-${posts.length}`, threadId: bot.threadId, actedAt: body.actedAt, sentAfterId: body.sentAfterId });
+      if (body.deliver === "after" || (!room && !steering)) return Response.json({ queued: true, turnModel: bot.modelSelection, queueId: body.queueId ?? `queue-${posts.length}`, threadId: bot.threadId, actedAt: body.actedAt, sentAfterId: body.sentAfterId });
       return Response.json({ threadId: room ? group.threadId : bot.threadId, message: {
         id: `message-${posts.length}`, at: Date.now(), role: "user", kind: "text", text: body.text,
         sendId: body.sendId, queueId: body.queueId, steered: !room, actedAt: body.actedAt, sendSeq: body.sendSeq, sentAfterId: body.sentAfterId,
@@ -92,6 +100,10 @@ async function mount(room = false, steering = true, coarse = false, locale = "en
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, text);
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
+    if (coarse && !after) {
+      const button = host.querySelector<HTMLButtonElement>("button[aria-label^='Send'], button[aria-label^='Tap to send']");
+      return act(async () => button!.click());
+    }
     await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", {
       key: "Enter", code: "Enter", keyCode: 13, ctrlKey: after, bubbles: true, cancelable: true,
     })));
@@ -134,6 +146,59 @@ async function mount(room = false, steering = true, coarse = false, locale = "en
 }
 
 describe("queued message menu", () => {
+  it.each([[false, false], [false, true], [true, false], [true, true]])("allows a sync hold without steering, touch=%s interrupt=%s", async (touch, interrupt) => {
+    const ui = await mount(false, false, touch, "en", interrupt);
+    const held = { threadId: "thread-helper", queueId: "queue-from-sync", sendId: "send-sync-hold-0001", text: "sync line" };
+    await act(async () => ui.store().dispatch({ type: "pendingQueued", ...held, reason: "sync" }));
+    await ui.running();
+    await ui.open(held.text);
+    await ui.click("[data-menu-send-now]");
+    expect(ui.posts).toMatchObject([{ path: "/api/bots/helper/messages", body: held }]);
+    expect(ui.posts[0].body.deliver).toBeUndefined();
+    expect(ui.store().state.pendingQueued[held.threadId]).toMatchObject([{ queueId: held.queueId }]);
+  });
+
+  it.each([false, true])("keeps a sync hold after Send now fails without engine support, touch=%s", async touch => {
+    const ui = await mount(false, false, touch);
+    const held = { threadId: "thread-helper", queueId: "queue-from-sync", sendId: "send-sync-hold-0001", text: "sync line" };
+    await act(async () => ui.store().dispatch({ type: "pendingQueued", ...held, reason: "sync" }));
+    await ui.running();
+    const served = globalThis.fetch;
+    const post = vi.fn(() => Response.json({ error: "Unavailable" }, { status: 409 }));
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) =>
+      init?.method === "POST" && String(url).endsWith("/messages") ? post() : served(url, init));
+    await ui.open(held.text);
+    await ui.click("[data-menu-send-now]");
+    expect(post).toHaveBeenCalledOnce();
+    expect(ui.store().state.pendingQueued[held.threadId]).toMatchObject([{
+      queueId: held.queueId, sendId: held.sendId, text: held.text, reason: "sync",
+    }]);
+  });
+
+  it.each([[false, false], [false, true], [true, false], [true, true]])("checks busy Send now support without steering, touch=%s interrupt=%s", async (touch, interrupt) => {
+    const ui = await mount(false, false, touch, "en", interrupt);
+    await ui.running();
+    await ui.send("busy line", false);
+    expect(ui.posts[0].body).toMatchObject({ text: "busy line", sendId: expect.any(String) });
+    expect(ui.posts[0].body.deliver).toBeUndefined();
+    expect(ui.posts[0].body.queueId).toBeUndefined();
+    await ui.open("busy line");
+    if (!interrupt) {
+      expect([...document.querySelectorAll("[data-message-menu] button")].map(el => el.textContent)).toEqual(["Cancel", "Copy"]);
+      await act(async () => ui.store().dispatch({ type: "sendQueuedNow", botId: "helper", threadId: "thread-helper", queueId: "queue-1" }));
+      expect(ui.posts).toHaveLength(1);
+      expect(ui.store().state.pendingQueued["thread-helper"]).toMatchObject([{ queueId: "queue-1" }]);
+      return;
+    }
+    expect([...document.querySelectorAll("[data-message-menu] button")].map(el => el.textContent)).toEqual(["Send now", "Cancel", "Copy"]);
+    await ui.click("[data-menu-send-now]");
+    expect(ui.posts[1]).toMatchObject({ path: "/api/bots/helper/messages", body: {
+      text: "busy line", threadId: "thread-helper", sendId: ui.posts[0].body.sendId, queueId: "queue-1",
+    } });
+    expect(ui.posts[1].body.deliver).toBeUndefined();
+    expect(ui.store().state.pendingQueued["thread-helper"]).toMatchObject([{ queueId: "queue-1" }]);
+  });
+
   it.each([
     [false, true, false], [false, true, true], [false, false, false],
     [false, false, true], [true, true, false], [true, true, true], [true, false, false],
@@ -182,6 +247,34 @@ describe("queued message menu", () => {
       .toEqual(["Send now", "Cancel", "Copy"]);
   });
 
+  it("promotes a long-pressed phone bubble through the same message POST", async () => {
+    const ui = await mount(false, true, true);
+    await ui.send("held");
+    await ui.running();
+    await ui.open("held");
+    await ui.click("[data-menu-send-now]");
+    expect(ui.posts[1]).toMatchObject({ path: "/api/bots/helper/messages", body: {
+      text: "held", threadId: "thread-helper", sendId: ui.posts[0].body.sendId, queueId: "queue-1",
+    } });
+    expect(ui.posts[1].body.deliver).toBeUndefined();
+  });
+
+  it("promotes only the second Enter by right-click while the next model waits", async () => {
+    const ui = await mount(false, false, false, "en", true);
+    await ui.running();
+    await ui.send("first line", false);
+    await act(async () => ui.store().dispatch({ type: "botPatched", bot: {
+      ...ui.store().state.bots[0], pendingModelSelection: { instanceId: "other", model: "next" },
+    } }));
+    await ui.send("second line", false);
+    expect(ui.posts.map(post => post.body.queueId)).toEqual([undefined, undefined]);
+    await ui.open("second line");
+    await ui.click("[data-menu-send-now]");
+    expect(ui.posts).toHaveLength(3);
+    expect(ui.posts[2].body).toMatchObject({ text: "second line", sendId: ui.posts[1].body.sendId, queueId: "queue-2" });
+    expect(ui.store().state.pendingQueued["thread-helper"].map(row => row.queueId)).toEqual(["queue-1", "queue-2"]);
+  });
+
   it("promotes through Enter's POST with the original send identity", async () => {
     const ui = await mount();
     await ui.send("Enter path", false);
@@ -192,16 +285,87 @@ describe("queued message menu", () => {
       id: "later-reply", parentId: "message-1", at: Date.now(), role: "bot", kind: "text", text: "reply arrived while held",
     } });
     await ui.running();
+    const box = ui.host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "unsent draft");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     await ui.open("held");
     await ui.click("[data-menu-send-now]");
+    expect(box.value).toBe("unsent draft");
     expect(ui.posts[2]).toEqual({ path: ui.posts[0]!.path, body: {
-      text: "held", threadId: "thread-helper", sendId: queued.body.sendId, queueId: "queue-2", actedAt: queued.body.actedAt, sendSeq: queued.body.sendSeq, sentAfterId: queued.body.sentAfterId, locale: "en",
+      text: "held", threadId: "thread-helper", sendId: queued.body.sendId, queueId: "queue-2", dispatchKey: "2026-01-01T00:00:00.000Z", actedAt: queued.body.actedAt, sendSeq: queued.body.sendSeq, sentAfterId: queued.body.sentAfterId, locale: "en",
     } });
     expect(ui.deletes).toEqual([]);
     expect(ui.store().state.pendingQueued["thread-helper"] ?? []).toEqual([]);
   });
 
-  it("keeps one bubble while the promotion POST is pending", async () => {
+  it("retries Send now for the dispatch shown at the click and uses the next one on a fresh click", async () => {
+    const ui = await mount(false, false, false, "en", true);
+    await ui.running();
+    await ui.send("held");
+    const served = globalThis.fetch;
+    const keys: string[] = [];
+    let fail!: () => void;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+      if (init?.method === "POST" && String(url).endsWith("/messages")) {
+        keys.push(JSON.parse(String(init.body)).dispatchKey);
+        if (keys.length === 1) return new Promise<Response>((_, reject) => {
+          fail = () => reject(new TypeError("connection lost"));
+        });
+      }
+      return served(url, init);
+    });
+    await ui.open("held");
+    await ui.click("[data-menu-send-now]");
+    const next = new Date().toISOString();
+    await ui.emit({ kind: "turn.dispatch", threadId: "thread-helper", createdAt: next });
+    await ui.emit({ kind: "runtime", event: {
+      type: "turn.started", threadId: "thread-helper", turnId: "turn2", createdAt: next,
+    } });
+    await act(async () => fail());
+    expect(keys).toEqual(["2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00.000Z"]);
+    await ui.open("held");
+    await ui.click("[data-menu-send-now]");
+    expect(keys[2]).toBe(next);
+  });
+
+  it("labels each local hold only after the picker moves to another model", async () => {
+    const ui = await mount(false, true, false, "ko");
+    await ui.send("first");
+    await ui.send("second");
+    const rows = () => [...ui.host.querySelectorAll("[data-orbit-message='user']")].map(row => row.textContent);
+    expect(rows()).toHaveLength(2);
+    expect(rows().join("")).not.toContain("Fake");
+    const bot = ui.store().state.bots[0]!;
+    await act(async () => ui.store().dispatch({
+      type: "botPatched", bot: { ...bot, pendingModelSelection: { instanceId: "inst", model: "other" } },
+    }));
+    expect(rows()[0]).toContain("Fake · 다음 순서로 보내요");
+    expect(rows()[1]).toContain("Fake");
+    expect(rows()[1]).not.toContain("다음 순서로 보내요");
+  });
+
+  it("shows a plain hold as waiting when Send now has to wait through compaction", async () => {
+    const ui = await mount();
+    await ui.running();
+    const served = globalThis.fetch;
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST" || !String(url).endsWith("/messages")) return served(url, init);
+      const { threadId, queueId } = JSON.parse(String(init.body));
+      return Response.json({ queued: true, queueId: "queue-1", threadId, waited: !!queueId });
+    }));
+    await ui.send("plain", false);
+    expect(ui.host.textContent).not.toContain("Sends next");
+    await ui.open("plain");
+    await ui.click("[data-menu-send-now]");
+    expect(ui.host.textContent).toContain("Sends next");
+    await ui.open("plain");
+    await ui.click("[data-menu-cancel-queued]");
+    expect(ui.store().state.pendingQueued["thread-helper"] ?? []).toEqual([]);
+  });
+
+  it.each([false, true])("keeps one bubble when the drain beats the promotion receipt, drained=%s", async (drained) => {
     const ui = await mount();
     await ui.send("held");
     await ui.running();
@@ -216,7 +380,11 @@ describe("queued message menu", () => {
     await ui.open("held");
     await ui.click("[data-menu-send-now]");
     expect(ui.host.querySelectorAll("[data-orbit-message='user']")).toHaveLength(1);
+    if (drained) await ui.emit({ kind: "message", threadId: "thread-helper", message: {
+      id: "drained", role: "user", kind: "text", text: "held", at: Date.now(), queueId: "queue-1", sendId: ui.posts[0].body.sendId,
+    } });
     await act(async () => finish(Response.json({ queued: true, queueId: "queue-1", threadId: "thread-helper" })));
+    expect(ui.store().state.pendingQueued["thread-helper"] ?? []).toHaveLength(drained ? 0 : 1);
     expect(ui.host.querySelectorAll("[data-orbit-message='user']")).toHaveLength(1);
   });
 
@@ -323,4 +491,64 @@ describe("queued message menu", () => {
     expect(ui.host.textContent).toContain("second");
     expect(ui.posts).toHaveLength(1);
   });
+});
+
+it("names the saved destination when the picker changes before a held message drains", async () => {
+  const codex = { instanceId: "codex", model: "gpt-6.3-astra" };
+  const claude = { instanceId: "claude", model: "claude-opus-5-5" };
+  const store = new Store(() => codex);
+  const bot = store.createBot({}, { seedMessages: false });
+  const { id, threadId } = bot;
+  expect(store.messagesFor(threadId)).toHaveLength(0);
+  store.setActivity(id, "working", threadId);
+  const noop = () => {};
+  // SAFETY: the busy route only uses the in-memory store and queue.
+  const route = createBotChatRoutes({
+    store, cfg: {}, instanceForBot: () => ({ adapter: { provider: "codex", capabilities: { queueing: true } } }),
+    threadSyncGate: { enabled: false }, sendSequencer: new SendSequencer(), noteTalked: noop,
+    pullSyncedThread: noop, resolveReplyTarget: noop, markChatLatency: noop, ensureChatLatency: noop,
+    busyResumeThreads: new Set(), drainQueuedSends: noop, botHasActiveTurn: () => true, dispatchedAt: () => 1,
+  } as never);
+  const body = { threadId, sendId: "send-hold-codex-00001", text: "Check the appendix", deliver: "after" };
+  const end = vi.fn((_data: string) => {});
+  // SAFETY: the route reads a JSON stream and writes the receipt through writeHead and end.
+  await route.send(Readable.from([JSON.stringify(body)]) as IncomingMessage, { writeHead: vi.fn(), end } as never, ["", id] as RegExpMatchArray);
+  expect(JSON.parse(end.mock.calls[0][0])).toMatchObject({ queued: true, turnModel: codex });
+  store.patchBot(id, modelPickPatch(bot, claude));
+  const queued = waitingSends();
+  const view: Bot = { id, threadId, name: "Helper", title: "", description: "", notifications: false,
+    color: "blue", unread: false, busy: true, activity: "working", modelSelection: bot.modelSelection,
+    pendingModelSelection: bot.pendingModelSelection, messages: [] };
+  const instances: InstanceInfo[] = [
+    { ...codex, driverKind: "codex", displayName: "Codex", snapshot: { state: "available", authenticated: true },
+      capabilities: { queueing: true }, models: { default: codex.model, options: [{ id: codex.model, label: "Astra" }] } },
+    { ...claude, driverKind: "claudeAgent", displayName: "Claude", snapshot: { state: "available", authenticated: true },
+      models: { default: claude.model, options: [{ id: claude.model, label: "Claude Opus" }] } },
+  ];
+  const { host, store: client } = await mount();
+  try {
+    await act(async () => {
+      client().dispatch({ type: "instances", instances });
+      client().dispatch({ type: "hydrate", bots: [view], groups: [], queued, sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+    });
+    const picker = host.querySelector("[data-model-label]")?.textContent;
+    const next = host.querySelector("[data-model-next]")?.textContent;
+    const row = host.querySelector('[data-mid="' + queued[threadId][0].queueId + '"]');
+    expect(row?.textContent, host.textContent ?? "").toContain(body.text);
+    store.setActivity(id, "idle");
+    const received: unknown[] = [];
+    drainSteeredMessages(store, (_bot, _thread, text, message) => { received.push({ text, selection: message?.turnModel }); });
+    expect(received).toEqual([{ text: body.text, selection: codex }]);
+    const shown = { picker, next, line: row?.textContent, received };
+    expect(picker, JSON.stringify(shown)).toMatch(/Claude|Opus/i);
+    expect(next, JSON.stringify(shown)).toBe("Next reply");
+    expect(row?.textContent, JSON.stringify(shown)).toMatch(/Astra|Codex/i);
+    expect(row?.textContent).toContain("Astra · Sends next");
+    await act(async () => client().dispatch({ type: "botPatched", bot: { ...view, pendingModelSelection: null } }));
+    expect(host.querySelector("[data-model-label]")?.textContent).toBe("Astra");
+    expect(row?.textContent).toContain("Sends next");
+    expect(row?.textContent).not.toContain("Astra");
+  } finally {
+    _resetSteerQueue();
+  }
 });

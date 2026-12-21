@@ -13,6 +13,8 @@ type Stretch = { reports: Report[]; step: number; event?: Message; next?: number
 // standing as well. Both hold inside a write that is still open.
 type Kept = {
   version: string;
+  walkedAt: number;
+  chars: number;
   stretches: Map<number, Stretch>;
   reports: Set<string>;
   edited: Set<string>;
@@ -21,24 +23,85 @@ type Kept = {
 const kept = new Map<string, Kept>();
 const KEPT_CHATS = 8;
 const EDITED_LIMIT = 10_000;
+const answers = new Map<string, { held: Kept; chars: number }>();
+const ANSWER_CHATS = 128;
+const ANSWER_CHARS = 8_000_000;
+const ANSWER_EDITS = 64;
+const HISTORY_PAGE = 64;
+const PROTECTED_CHARS = 32_000_000;
+const EXPENSIVE_STEPS = 2_048;
+let admissions = 0;
+
+/** Reserve one of the eight slots for a costly walk. Bot list hits alone cannot renew it. */
+function protectedHistory(version: string) {
+  let best: Kept | undefined;
+  for (const history of kept.values()) {
+    if (history.version !== version || admissions - history.walkedAt >= ANSWER_CHATS || history.chars > PROTECTED_CHARS) continue;
+    if (history.stretches.size > (best?.stretches.size ?? EXPENSIVE_STEPS)) best = history;
+  }
+  return best;
+}
+
+/** Keep the bot list answer and the IDs needed to detect edits, without the branch history. */
+function keepAnswer(threadId: string, held: Kept) {
+  const { last, reports } = held;
+  if (!last || held.edited.size > ANSWER_EDITS) return;
+  // Charge for set entries too, even when IDs are short.
+  let chars = 32 * (last.settled.size + reports.size + last.snapshot.length);
+  if (chars > ANSWER_CHARS) return;
+  for (const id of last.settled) chars += id.length;
+  for (const id of reports) chars += id.length;
+  if (chars > ANSWER_CHARS) return;
+  for (const row of last.snapshot) {
+    chars += JSON.stringify(row).length;
+    if (chars > ANSWER_CHARS) return;
+  }
+  held.stretches.clear();
+  held.chars = chars;
+  answers.set(threadId, { held, chars });
+  let total = 0;
+  for (const answer of answers.values()) total += answer.chars;
+  for (const [older, answer] of answers) {
+    if (answers.size <= ANSWER_CHATS && total <= ANSWER_CHARS) break;
+    answers.delete(older);
+    total -= answer.chars;
+  }
+}
 
 onMessageChange((threadId, id, deleted) => {
-  const held = kept.get(threadId);
+  const answer = answers.get(threadId);
+  const held = answer?.held ?? kept.get(threadId);
   if (!held) return;
   // A deleted row frees its place in the file for another.
-  if (deleted || held.edited.size >= EDITED_LIMIT) kept.delete(threadId);
-  else held.edited.add(id);
+  if (deleted || held.edited.size >= (answer ? ANSWER_EDITS : EDITED_LIMIT)) {
+    kept.delete(threadId);
+    answers.delete(threadId);
+  } else held.edited.add(id);
 });
 
 /** What was read of the chat and still holds, or undefined inside a transaction whose end is not seen here. */
-function keptOf(threadId: string): Kept | undefined {
+function keptOf(threadId: string, walking = false): Kept | undefined {
   const version = rowsVersion();
   if (!version) return;
-  let held = kept.get(threadId);
-  kept.delete(threadId);
-  if (held?.version !== version) held = { version, stretches: new Map(), reports: new Set(), edited: new Set() };
-  kept.set(threadId, held);
-  for (const older of kept.keys()) if (kept.size > KEPT_CHATS) kept.delete(older);
+  const answer = answers.get(threadId);
+  let held = kept.get(threadId) ?? answer?.held;
+  answers.delete(threadId);
+  if (held?.version !== version) held = { version, walkedAt: 0, chars: 0, stretches: new Map(), reports: new Set(), edited: new Set() };
+  if (!walking && answer?.held === held) answers.set(threadId, answer);
+  else {
+    if (!kept.delete(threadId)) admissions++;
+    if (walking) held.walkedAt = admissions;
+    kept.set(threadId, held);
+    if (kept.size > KEPT_CHATS) {
+      const spare = protectedHistory(version);
+      for (const [older, history] of kept) {
+        if (history === spare) continue;
+        kept.delete(older);
+        if (history.version === version) keepAnswer(older, history);
+        break;
+      }
+    }
+  }
   if (!held.edited.size) return held;
   const row = messageDatabase().prepare("SELECT m.rowid AS position, m.kind IN ('launch', 'note') OR " +
     "EXISTS (SELECT 1 FROM worker_steps s WHERE s.thread_id = m.thread_id AND s.position = m.rowid) AS event FROM messages m WHERE m.thread_id = ? AND m.id = ?");
@@ -54,49 +117,70 @@ function keptOf(threadId: string): Kept | undefined {
   return held;
 }
 
+/** Reuse a descending page until a parent jumps above it or past its last row. */
+function newestAt<T extends { position: number }>(read: (cursor: number) => T[]) {
+  let page: T[] = [];
+  let upper = -1;
+  let index = 0;
+  return (cursor: number): T | undefined => {
+    if (cursor <= upper) {
+      while (index < page.length && page[index]!.position > cursor) index++;
+    }
+    if (cursor > upper || (index === page.length && page.length === HISTORY_PAGE)) {
+      page = read(cursor);
+      index = 0;
+    }
+    upper = cursor;
+    return page[index];
+  };
+}
+
 /** Follow branch jumps backwards, merging sparse worker steps and report candidates. */
 function* workerHistory(threadId: string, leaf: string, mode: "permissions" | "reports" | "queued", sessionId?: string, missing?: (parentId: string) => void) {
   const db = messageDatabase();
   const step = db.prepare(
-    "SELECT s.position, m.json FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id " +
-    "WHERE s.thread_id = ? AND s.position <= ? ORDER BY s.position DESC LIMIT 1",
+    "SELECT s.position, m.json, p.rowid AS parent FROM worker_steps s CROSS JOIN messages m ON m.rowid = s.position AND m.thread_id = s.thread_id " +
+    "LEFT JOIN messages p ON p.thread_id = s.thread_id AND p.id = json_extract(m.json, '$.parentId') " +
+    `WHERE s.thread_id = ? AND s.position <= ? ORDER BY s.position DESC LIMIT ${HISTORY_PAGE}`,
   );
   const report = db.prepare(
     "SELECT rowid AS position, id, json, json_extract(json, '$.workerSessionId') AS session, " +
     "coalesce(json_extract(json, '$.roomWorker.botId'), json_extract(json, '$.from.botId')) AS owner, at FROM messages INDEXED BY messages_worker_reports " +
-    `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT 64`,
+    `WHERE thread_id = ? AND rowid <= ? AND rowid > ? AND ${workerReportFilter} ORDER BY rowid DESC LIMIT ${HISTORY_PAGE}`,
   );
-  const position = db.prepare("SELECT rowid AS cursor FROM messages WHERE thread_id = ? AND id = ?");
-  const cursorOf = (id: string) => {
-    const result = position.get(threadId, id)?.cursor;
-    return typeof result === "number" ? result : undefined;
-  };
-  const held = keptOf(threadId);
-  const top = cursorOf(leaf);
-  // One indexed range per linear stretch. Only a step may jump to another branch.
+  // SAFETY: Step positions are rowids. A missing parent joins to NULL.
+  const stepAt = newestAt(cursor => step.all(threadId, cursor) as Array<{ position: number; json: string; parent: number | null }>);
+  // SAFETY: The report index selects stored notes with a session ID.
+  const reportAt = newestAt(cursor => report.all(threadId, cursor, 0) as Array<{ position: number; id: string; json: string; session: string; owner: string | null; at: number }>);
+  const held = keptOf(threadId, true);
+  const top = rowCursor(threadId, leaf);
   const stretchAt = (cursor: number): Stretch => {
     const known = held?.stretches.get(cursor);
     if (known) return known;
-    const event = step.get(threadId, cursor);
-    const end = Number(event?.position ?? 0);
+    const event = stepAt(cursor);
+    const end = event?.position ?? 0;
     const stretch: Stretch = { reports: [], step: end };
     for (let from = cursor; from > end;) {
-      const rows = report.all(threadId, from, end);
-      for (const row of rows) {
-        const session = String(row.session);
-        stretch.reports.push({ json: String(row.json), key: JSON.stringify([row.owner, session]), session, at: Number(row.at) });
-        held?.reports.add(String(row.id));
+      const row = reportAt(from);
+      if (!row || row.position <= end) break;
+      const session = String(row.session);
+      const key = JSON.stringify([row.owner, session]);
+      stretch.reports.push({ json: row.json, key, session, at: row.at });
+      if (held) {
+        held.reports.add(row.id);
+        held.chars += 96 + row.json.length + row.id.length + session.length + key.length;
       }
-      if (rows.length < 64) break;
-      from = Number(rows.at(-1)!.position) - 1;
+      from = row.position - 1;
     }
-    if (typeof event?.json === "string") {
+    if (event) {
       const message = rowToMessage({ json: event.json });
       if (message.role === "bot" && !message.verify && !message.roomEcho &&
         (reportTime(message) !== undefined || message.kind === "launch" || message.workerPermission)) stretch.event = message;
-      stretch.next = message.parentId === undefined ? end - 1 : message.parentId ? cursorOf(message.parentId) : undefined;
+      stretch.next = message.parentId === undefined ? end - 1 : message.parentId ? event.parent ?? undefined : undefined;
       if (message.parentId && stretch.next === undefined) stretch.missing = message.parentId;
     }
+    // Charge JSON and container overhead, counting replacements conservatively until eviction.
+    if (held) held.chars += 128 + (event?.json.length ?? 0);
     // Each new leaf would add one of its own, and a missing parent can still arrive.
     if (cursor !== top && !stretch.missing) held?.stretches.set(cursor, stretch);
     return stretch;
@@ -162,8 +246,8 @@ function retained(threadId: string, { last }: Kept, leaf: string, cursor: number
   if (!last || cursor < last.cursor) return;
   // The walk stopped at a parent sync had not delivered yet. Its arrival makes older events reachable.
   if (last.missing && rowCursor(threadId, last.missing) !== undefined) return;
-  const db = messageDatabase();
   if (cursor > last.cursor) {
+    const db = messageDatabase();
     // With no step after the last leaf, the new rows follow it in one line and hold no launch or request.
     if (db.prepare("SELECT 1 FROM worker_steps WHERE thread_id = ? AND position > ? AND position <= ? LIMIT 1").get(threadId, last.cursor, cursor)) return;
     if (db.prepare(`SELECT 1 FROM messages INDEXED BY messages_worker_reports WHERE thread_id = ? AND rowid > ? AND rowid <= ? AND ${workerReportFilter} LIMIT 1`).get(threadId, last.cursor, cursor)) return;

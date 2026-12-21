@@ -107,6 +107,7 @@ export interface JoinedView {
   works?: string[];
   /** This PC's own bots in the room: the host's id and the local bot's. */
   myBots?: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: "failed" }>;
+  syncedBotIds?: string[];
   /** Bot lines in a live handoff, for the strip. */
   botChain?: number;
   /** Other bots answering now, on the host's PC or a teammate's; a newer host says whose ask and the step. */

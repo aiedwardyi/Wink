@@ -37,6 +37,7 @@ export class CallAudio {
   private handing = false;
   private faded = 0;
   private readonly samples = new Float32Array(256);
+  onMicEnded?: () => void;
   onIdle: () => void = () => {};
   onStart: () => void = () => {};
 
@@ -63,6 +64,7 @@ export class CallAudio {
       this.stopMic();
       return false;
     }
+    this.watchMic(stream);
     if (!this.node) {
       const url = URL.createObjectURL(new Blob([CAPTURE_WORKLET], { type: "text/javascript" }));
       try {
@@ -70,6 +72,7 @@ export class CallAudio {
       } finally {
         URL.revokeObjectURL(url);
       }
+      if (this.closed) return false;
       this.node = new AudioWorkletNode(this.ctx, "capture-16k");
       this.mic = this.ctx.createAnalyser();
       this.mic.fftSize = this.samples.length;
@@ -89,6 +92,14 @@ export class CallAudio {
   /** False while the phone wants a tap, which can leave `start` pending. */
   private tapped(start: Promise<unknown>): Promise<boolean> {
     return Promise.race([start.then(() => true, () => false), new Promise<boolean>((resolve) => setTimeout(resolve, HEAL_MS, false))]);
+  }
+
+  private watchMic(stream: MediaStream) {
+    for (const track of stream.getAudioTracks()) {
+      track.onended = () => {
+        if (this.stream === stream && !this.closed) this.onMicEnded?.();
+      };
+    }
   }
 
   private listen(stream: MediaStream) {
@@ -129,6 +140,7 @@ export class CallAudio {
         for (const track of stream.getTracks()) track.stop();
         return false;
       }
+      this.watchMic(stream);
       this.listen(stream);
       return true;
     } catch {
@@ -265,12 +277,19 @@ export class CallAudio {
     if (had) this.onIdle();
   }
 
+  revoke() {
+    this.handing = false;
+    this.close();
+  }
+
   close() {
+    if (this.closed) return;
     if (this.handing) return void (this.handing = false);
     this.closed = true;
     this.flush();
+    if (this.node) this.node.port.onmessage = null;
     this.node?.disconnect();
-    for (const track of this.stream?.getTracks() ?? []) track.stop();
+    this.stopMic();
     const release = () => {
       this.output.pause();
       this.output.srcObject = null;

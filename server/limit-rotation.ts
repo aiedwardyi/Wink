@@ -80,7 +80,8 @@ export function modelReport(report: RateLimitsReport | undefined, model: string)
 
 export interface Rotation {
   /** `refused` is the sign-in being left, which the provider's refusal must not hide. */
-  snapshot(refused?: string): Login[];
+  snapshot(refused?: string, source?: Login): Login[];
+  signedOut?(id: string): Login | undefined;
   login(id: string, refused?: boolean): Login | undefined;
   allowed(slot: Login): boolean;
   stopped?(slot: Login): boolean;

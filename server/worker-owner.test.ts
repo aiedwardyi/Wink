@@ -33,6 +33,7 @@ const runFold = new Function("scope", "batch", `with (scope) {
 const dispatch = section("        const prepareInput = () => {", "\n      });\n      bindInterruptedTurn");
 const run = new Function("scope", ts.transpile(`with (scope) { return (async () => {
   ${ownership}
+  const userMessage = opts.userMessage ?? { role: "user", kind: "text", text };
   const activeMessages = store.activePath(threadId).slice();
   const inlineNotes = planPaneDelivery(activeMessages, skipTranscript, task, modelContextWindow);
   ${dispatch}

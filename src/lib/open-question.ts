@@ -49,7 +49,10 @@ export function updateOpenRequests(before: readonly Message[], after: readonly M
 }
 
 /** What in this chat is waiting on the person, memoized per message array. */
-export function needsYou({ messages, activeLeafId, pageHead, hasMore = false }: OpenedChat): NeedsYou {
+export function needsYou(chat: OpenedChat): NeedsYou {
+  const { messages, pageHead, hasMore = false } = chat;
+  // A group task snapshot's leaf stays behind when the room appends a reply.
+  const activeLeafId = "memberIds" in chat ? undefined : chat.activeLeafId;
   if (!messages.length) return NONE;
   const cached = cache.get(messages);
   if (cached && cached.leaf === activeLeafId && cached.head === pageHead && cached.more === hasMore) return cached.result;

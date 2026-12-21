@@ -1032,6 +1032,21 @@ describe("Acceptance 4: Every Remove path asks first (Cancel, Escape, backdrop r
     }, "Remove Mina?", { method: "DELETE", path: "/api/rooms/r-shared/people/p-mina" });
   });
 
+  it.each(["menu", "right-click"])("confirms Remove on the host's bot from the owner's other PC by %s", async (via) => {
+    await boot({ joinedRooms: [joinedRoomView({ owner: true })] });
+    await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));
+    await found(() => $('[data-team-room="joined"][data-team-room-phase="live"]'));
+    const list = await openMembersTab();
+    await assertConfirmFlow(async () => {
+      const row = list.querySelector<HTMLElement>('[data-room-bot="h-pixel"]')!;
+      if (via === "menu") await click(row.querySelector("[data-member-more]"));
+      else await rightClick(row);
+      const menu = await found(() => document.querySelector<HTMLElement>('[role="menu"]:not([data-closing])'));
+      expect([...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent?.trim())).toEqual(["Message", "Remove"]);
+      await click(menu.querySelector('[data-menu-action="remove"]'));
+    }, "Remove Pixel?", { method: "DELETE", path: "/api/joined/rooms/r-joined/bots/h-pixel" });
+  });
+
   it("joined group (desktop): own bot ⋯ menu Remove confirms before removing", async () => {
     await boot({ joinedRooms: [joinedRoomView()] });
     await act(async () => store.dispatch!({ type: "select", id: "joined:r-joined" }));

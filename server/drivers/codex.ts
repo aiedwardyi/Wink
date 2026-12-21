@@ -39,6 +39,7 @@ import type {
 } from "../contracts.ts";
 import { checkCliVersion } from "./cli-version.ts";
 import { newEventId, newId } from "../contracts.ts";
+import { voiceTurn } from "../voice-answer.ts";
 import type { JsonValue } from "../schema.ts";
 import {
   awaitDyingAppServers,
@@ -55,6 +56,7 @@ import { CODEX_ASTRA_EFFORTS, currentModelEffort } from "../../shared/model-effo
 import { codexLocalProviderArgs } from "./local-inject.ts";
 import { codexDirect } from "./codex-direct.ts";
 import { forkCodex } from "./codex-fork.ts";
+import { acceptDuringInterrupt } from "./codex-interrupt.ts";
 import { augmentedPath } from "../env-path.ts";
 import { classifyError, computeBackoff, RETRY_MAX_ATTEMPTS } from "./retry.ts";
 import { appendNative, finishNative } from "./native.ts";
@@ -124,6 +126,7 @@ function decodeConfig(raw: unknown): CodexConfig {
 }
 
 const STATE_RUNTIME_RETRY_MS = 300;
+const INTERRUPT_ACK_MS = 2_000;
 
 const QUESTION_TIMEOUT_NOTE = "No answer was given — use your best judgment.";
 const DENY_TIMEOUT_NOTE =
@@ -397,7 +400,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
     const text = createCodexText(config.cli, childEnv, () => models.default, input.account, beginAstra);
     const listeners = new Set<RuntimeEventListener>();
     interface Turn {
-      stop: () => void;
+      stop: (reason?: "sendNow") => void;
       steer: (text: string, consumed?: (taken: boolean) => void) => Promise<boolean>;
       /** settle as a clean finish; settle's own stop retires the app-server */
       end?: () => void;
@@ -651,6 +654,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       const asks = new Map<string, (behavior: "allow" | "deny" | "answer", message?: string, source?: "user" | "timeout" | "system") => void>();
       let nativeThreadId: string | null = null;
       let nativeTurnId: string | null = null;
+      let voice = initial ? turn[voiceTurn] : undefined;
+      let voiceTurnId: string | undefined;
+      // Undefined until the first steer. After that even the first named read could be a follow-up.
+      let voiceSteers: number | undefined;
       let actualModel = model;
       let announceSession: (() => void) | undefined;
       const rpcPending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
@@ -676,11 +683,18 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           if (typeof timer.unref === "function") timer.unref();
           rpcPending.set(id, {
             resolve: (v) => {
+              // The first item can share the RPC reply's stdout chunk.
+              if (voice && method === "turn/start") {
+                voiceTurnId = v?.turn?.id;
+                if (!voiceTurnId || (nativeTurnId && nativeTurnId !== voiceTurnId)) voice = undefined;
+              }
               clearTimeout(timer);
               endRequest?.("reply");
               resolve(v);
             },
             reject: (e) => {
+              // Method not found and invalid params rule out delivery.
+              if (voiceSteers && method === "turn/steer" && "code" in e && (e.code === -32601 || e.code === -32602)) voiceSteers--;
               clearTimeout(timer);
               endRequest?.("error");
               reject(e);
@@ -689,17 +703,36 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           send({ jsonrpc: "2.0", id, method, params });
         });
 
-      const stop = () => {
+      let compacting = false;
+      let interrupting = false;
+      const interruptReason = () => promoReported ? "api_credit_promo" : usageLimitReported ? "usage_limit" : "interrupted";
+      let retiring = false;
+      const retire = () => {
+        if (retiring) return;
+        retiring = true;
+        if (server.lease) server.lease.release("turn ended");
+        else retireAppServer(child, retirementHome);
+      };
+      const stop = (reason?: "sendNow") => {
+        if (reason === "sendNow") {
+          if (compacting || interrupting || stopRequested || state.settled || abandoned) return;
+          if (nativeThreadId && nativeTurnId) {
+            interrupting = true;
+            // Only turn/completed or close confirms that execution stopped.
+            void request("turn/interrupt", { threadId: nativeThreadId, turnId: nativeTurnId }, INTERRUPT_ACK_MS).then(retire, retire);
+            return;
+          }
+        }
         stopRequested = true;
-        server.lease?.release("turn ended");
-        retireAppServer(child, retirementHome);
+        retire();
       };
 
       const unread = new Set<{ id: string; text: string; accepted: boolean; taken: (read: boolean) => void }>();
       // an older Codex names no message it reads, not even the turn's first
       let namesReads = false;
       const steer = async (text: string, consumed?: (taken: boolean) => void): Promise<boolean> => {
-        if (state.settled || abandoned || stopRequested || asks.size || !nativeThreadId || !nativeTurnId) return false;
+        if (state.settled || abandoned || stopRequested || interrupting || asks.size || !nativeThreadId || !nativeTurnId) return false;
+        if (voice) voiceSteers = (voiceSteers ?? 0) + 1;
         const sent = {
           id: newId(),
           text: state.lastText ? `${STEER_NOTE}\n\n${text}` : text,
@@ -753,6 +786,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         emit({
           ...base(threadId, turnId),
           type: "turn.completed",
+          ...(voice && !voiceSteers && ok && nativeDone && !stopRequested && !ending && { [voiceTurn]: voice }),
           ok,
           stopReason,
           cost: null,
@@ -768,7 +802,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       };
 
       const tryPreviousAstra = (message: unknown) => {
-        if (turn.exactModel || !astra || usingPreviousAstra || abandoned || showedWork || state.settled || stopRequested ||
+        if (turn.exactModel || !astra || usingPreviousAstra || abandoned || showedWork || state.settled || stopRequested || interrupting ||
             !codexRejectedAstra(message)) return false;
         updateVersion = astra.rejected(server.userAgent);
         if (!updateVersion) {
@@ -897,11 +931,14 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           case "model/rerouted":
             if (p.turnId === nativeTurnId && typeof p.toModel === "string") actualModel = p.toModel;
             break;
-          case "turn/started":
+          case "turn/started": {
+            const expected = voiceTurnId ?? nativeTurnId;
+            if (voice && (!state.turnRequested || !p.turn?.id || p.threadId !== nativeThreadId || (expected && p.turn.id !== expected))) voice = undefined;
             nativeTurnId = p.turn?.id ?? null;
             trace?.identify({ nativeTurnId: nativeTurnId ?? undefined });
             if (state.turnRequested) trace?.mark("first_event");
             break;
+          }
           // token-level chat text; the item/completed frame follows with the
           // whole message, so its delta is only a fallback when none streamed
           case "item/agentMessage/delta": {
@@ -922,7 +959,9 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           case "item/started": {
             const item = p.item ?? {};
+            if (item.type === "contextCompaction" && p.turnId === nativeTurnId) compacting = true;
             if (item.type === "userMessage" && p.turnId === nativeTurnId) {
+              if (namesReads || voiceSteers !== undefined) voice = undefined;
               // the first one is the turn's own prompt
               const read = namesReads && [...unread].find((sent) => item.clientId ? sent.id === item.clientId : sent.text === item.content?.[0]?.text);
               namesReads = true;
@@ -960,8 +999,16 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           }
           case "item/completed": {
             const item = p.item ?? {};
+            if (item.type === "contextCompaction" && p.turnId === nativeTurnId) compacting = false;
             if (item.type === "agentMessage") {
               if (item.text?.trim()) {
+                // Commentary can precede the start reply. A final still needs its confirmed id.
+                const expected = voiceTurnId ?? (item.phase === "commentary" ? nativeTurnId : null);
+                if (voice && (!expected || p.turnId !== expected || p.threadId !== nativeThreadId)) voice = undefined;
+                if (voice && item.phase === "final_answer") {
+                  if (voiceSteers || !item.id || voice.items.has(item.id)) voice = undefined;
+                  else voice.items.add(item.id);
+                }
                 showedWork = true;
                 announceSession?.();
                 if (item.phase !== "commentary") state.lastText = item.text;
@@ -971,6 +1018,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
                 state.sawStreamDelta = false;
                 emit({
                   ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: item.text,
+                  ...(voice && item.phase === "final_answer" && { [voiceTurn]: voice }),
                   ...(item.phase ? { phase: item.phase } : {}),
                 });
               }
@@ -1053,6 +1101,11 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           case "turn/completed": {
             trace?.mark("native_completion");
             const t = p.turn ?? {};
+            if (interrupting && t.status === "completed") {
+              settle(false, interruptReason());
+              break;
+            }
+            if (!voiceTurnId || t.id !== voiceTurnId || p.threadId !== nativeThreadId) voice = undefined;
             nativeDone = t.status === "completed";
             if (t.status === "failed" && tryPreviousAstra(t.error?.message)) break;
             if ((t.status === "failed" && !stopRequested && promoFailure(t.error)) || promoReported) {
@@ -1071,11 +1124,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
             break;
           }
           case "error":
+            voice = undefined;
             // shape drift: 0.144 sends {message}, 0.139 nests it under
             // {error:{message}} — surface either (agentcal armor)
             {
               if (!stopRequested && promoFailure(p)) {
-                settle(false, "api_credit_promo");
+                if (interrupting) retire();
+                else settle(false, "api_credit_promo");
                 break;
               }
               const message = p.message ?? p.error?.message;
@@ -1110,10 +1165,13 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
           const pend = rpcPending.get(msg.id);
           if (pend) {
             rpcPending.delete(msg.id);
+            if (voice && msg.error && msg.result !== undefined) voice = undefined;
             msg.error ? pend.reject(Object.assign(new Error(msg.error.message ?? JSON.stringify(msg.error)), { code: msg.error.code })) : pend.resolve(msg.result);
           }
         } else if (abandoned || ending || state.settled || stopRequested) {
           // a retired attempt's late turn/completed would settle its replacement
+          return;
+        } else if (interrupting && (msg.id !== undefined || !acceptDuringInterrupt(msg, nativeTurnId))) {
           return;
         } else if (msg.id !== undefined && msg.method) {
           handleServerRequest(msg);
@@ -1123,6 +1181,10 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
       };
       const error = (e: Error) => {
         if (abandoned || state.settled) return;
+        if (interrupting) {
+          emit({ ...base(threadId, turnId), type: "runtime.error", message: e.message });
+          return retire();
+        }
         if (stopRequested) return settle(false, "interrupted");
         emit({ ...base(threadId, turnId), type: "runtime.error", ...describeSpawnFailure(e, config.cli, turn.cwd ?? homedir()) });
         settle(false, "spawn_error");
@@ -1131,8 +1193,8 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         const stderr = server.stderr;
         if (abandoned) return;
         // Stop killed the child: settle quietly, no error chip.
-        if (stopRequested && !state.settled) {
-          settle(false, "interrupted");
+        if ((stopRequested || interrupting) && !state.settled) {
+          settle(false, interrupting ? interruptReason() : "interrupted");
           return;
         }
         if (
@@ -1345,7 +1407,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         }
         const needsAuth = authRequired(message);
         const verdict = classifyError(failure);
-        if (!state.settled && !needsAuth && verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1 && state.sawStreamDelta === false) {
+        if (!state.settled && !interrupting && !needsAuth && verdict.transient && attempt < RETRY_MAX_ATTEMPTS - 1 && state.sawStreamDelta === false) {
           const delayMs = computeBackoff(attempt);
           attempt++;
           emit({
@@ -1476,7 +1538,7 @@ export const CodexDriver: ProviderDriver<CodexConfig> = {
         return approvalPolicy || turn.readOnly ? routedAccess(turn) : { edits: "own", commands: "own" };
       },
       steer: async (threadId, text, consumed) => active.get(threadId)?.steer(text, consumed) ?? false,
-      interruptTurn: async (threadId) => active.get(threadId)?.stop(),
+      interruptTurn: async (threadId, _turnId, reason) => active.get(threadId)?.stop(reason),
       endTurn: async (threadId, turnId) => {
         const turn = active.get(threadId);
         if (turn?.turnId === turnId) turn.end?.();

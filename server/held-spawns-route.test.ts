@@ -32,6 +32,8 @@ type Body = { fromBotId: string; label: string; command: string; cwd: string } |
 
 async function start() {
   const home = createFixtureHome("held-spawns-route-");
+  mkdirSync(join(home, ".grok"));
+  writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ account: { key: "test-key" } }));
   mkdirSync(join(home, "data"));
   mkdirSync(join(home, "ui"));
   writeFileSync(join(home, "ui/index.html"), "<h1>shell</h1>");

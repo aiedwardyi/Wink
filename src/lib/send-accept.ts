@@ -33,12 +33,12 @@ export type AcceptedSends = Record<string, AcceptedSend[]>;
 export function withAcceptedMessages(
   messages: Message[],
   accepted: readonly AcceptedSend[] = [],
-  pending: readonly { queueId: string; text: string; at?: number; sendId?: string; replyToId?: string; sendSeq?: number; sentAfterId?: string | null }[] = [],
+  pending: readonly { queueId: string; text: string; turnModel?: Message["turnModel"]; at?: number; sendId?: string; replyToId?: string; sendSeq?: number; sentAfterId?: string | null }[] = [],
 ): Message[] {
   if (!accepted.length && !pending.length) return messages;
   const seen = new Set(messages.flatMap((message) => [message.id, message.sendId, message.queueId]));
-  const waiting: Omit<AcceptedSend, "kind">[] = [
-    ...pending.filter((entry) => !entry.sendId || !seen.has(entry.sendId)).map((entry) => ({ sendId: entry.queueId, text: entry.text, at: entry.at, replyToId: entry.replyToId, sendSeq: entry.sendSeq, sentAfterId: entry.sentAfterId })),
+  const waiting: (Omit<AcceptedSend, "kind"> & Pick<Message, "turnModel">)[] = [
+    ...pending.filter((entry) => !entry.sendId || !seen.has(entry.sendId)).map((entry) => ({ sendId: entry.queueId, text: entry.text, turnModel: entry.turnModel, at: entry.at, replyToId: entry.replyToId, sendSeq: entry.sendSeq, sentAfterId: entry.sentAfterId })),
     ...accepted.filter((entry) => !pending.some((held) => held.sendId === entry.sendId)),
   ];
   const added: Message[] = [];
@@ -51,6 +51,7 @@ export function withAcceptedMessages(
       role: "user",
       kind: "text",
       text: entry.text,
+      turnModel: entry.turnModel,
       at: entry.at ?? 0,
       replyToId: entry.replyToId,
       sendSeq: entry.sendSeq,

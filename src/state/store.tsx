@@ -28,19 +28,20 @@ import { usePeerPreviews } from "./peer-preview";
 import { usageInstances, usageReport } from "./usage-instances";
 import { routineChatOnScreen, unseenRunsInChat, unseenWakeChat, wakeReplyId } from "@/lib/routine-ring";
 import { currentCall, turnCompleted } from "@/lib/call";
-import { queueCancelled } from "@/lib/live-call/active";
+import { queueCancelled, voiceAnswered } from "@/lib/live-call/active";
 import { showNotification, type NotificationTarget } from "@/lib/notify";
 import { speaker } from "@/lib/tts";
 import { preferredStartupSelectionId } from "@/lib/sidebar-order";
 import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { loadReplyStyle } from "@/lib/reply-style";
-import { nextTurnOrigins, turnOriginRow } from "@/lib/turn-origin";
+import { nextTurnOrigins, turnOriginRow, TurnSteps } from "@/lib/turn-origin";
 import { appSettingsNavigation } from "@/lib/settings-chrome";
 import { createBotPatchQueue } from "./bot-patch-queue";
 import { setSaveStatus } from "./description-save-status";
 import { createViewedReplies } from "./viewed-replies";
 import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstChatPeripherals, reconcileCoveredChatFrame, scheduleDeferredInstancesLoad } from "./first-chat-snapshot";
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
+import { useGroupQuestionAlerts } from "./group-question-alerts";
 import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
 import { botFace } from "@/components/Avatar";
 import { ReconnectingCueProvider } from "@/components/ReconnectingCue";
@@ -90,6 +91,7 @@ import {
   currentTurnId,
   heardEngine,
   hydrationTurnThread,
+  idleSnapshotCoversStart,
   isCurrentTurnCompletion,
   isCurrentTurnEvent,
   isReplacementTurnStart,
@@ -948,12 +950,19 @@ export function reducer(state: AppState, action: Action): AppState {
         return { ...state, consumedQueueIds };
       }
       const prev = state.pendingQueued[action.threadId] ?? [];
+      // A promotion can confirm a wait, but its late POST must never
+      // recreate a bubble that the queue drain or Cancel already removed.
+      if (action.promoted) {
+        if (!action.waited || !prev.some(entry => entry.queueId === action.queueId && !entry.waited)) return state;
+        const held = prev.map(entry => entry.queueId === action.queueId ? { ...entry, waited: true } : entry);
+        return { ...state, pendingQueued: { ...state.pendingQueued, [action.threadId]: held } };
+      }
       if (prev.some((entry) => entry.queueId === action.queueId)) return state;
       return {
         ...state,
         pendingQueued: {
           ...state.pendingQueued,
-          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, at: action.at, sendId: action.sendId, replyToId: action.replyToId, reason: action.reason, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }]
+          [action.threadId]: [...prev, { queueId: action.queueId, text: action.text, turnModel: action.turnModel, at: action.at, sendId: action.sendId, replyToId: action.replyToId, reason: action.reason, waited: action.waited, sendSeq: action.sendSeq, sentAfterId: action.sentAfterId }]
             .sort((a, b) => a.sendSeq && b.sendSeq ? a.sendSeq - b.sendSeq : 0),
         },
       };
@@ -1319,7 +1328,7 @@ const StoreContext = createContext<{
   /** `passive` re-probes without starting WSL; true allows WSL; default reads the last check. */
   refreshInstances: (mode?: boolean | "passive") => Promise<void>;
   instancesVersion: { current: number };
-  turnOrigin: (threadId: string) => number | undefined;
+  turnOrigin: (threadId: string, latestStep?: boolean) => number | undefined;
 } | null>(null);
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
@@ -1342,6 +1351,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     reactDispatch(action);
   }, []);
   const stateRef = useRef(state);
+  const groupQuestionAlert = useGroupQuestionAlerts(stateRef);
   const reconnectLiveRef = useRef<(() => void) | null>(null);
   const reconnectLive = useCallback(() => {
     trackStream(false);
@@ -1467,8 +1477,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     else if (!row.steered) sameBotReplyThreads.current.delete(threadId);
   };
   const [origins, updateOrigin] = useReducer(nextTurnOrigins, {});
-  // a finished turn's origin is not the next send's; that one counts from its own dispatch
-  const turnOrigin = useCallback((threadId: string) => origins[threadId]?.active ? origins[threadId].origin?.originMs : undefined, [origins]);
+  const originsRef = useRef(origins);
+  originsRef.current = origins;
+  // Elapsed reads this at its own cadence. A token must not redraw the entire chat.
+  const lastStep = useRef(new TurnSteps());
+  const turnOrigin = useCallback((threadId: string, latestStep = false) => {
+    const origin = origins[threadId]?.active ? origins[threadId].origin?.originMs : undefined;
+    return latestStep ? lastStep.current.since(threadId, origin) : origin;
+  }, [origins]);
   const lastMessageIdFor = (threadId: string): string => {
     if (streamTails.current[threadId]) return streamTails.current[threadId];
     const bot = stateRef.current.bots.find((candidate) => candidate.threadId === threadId);
@@ -1705,7 +1721,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const bot = stateRef.current.bots.find((candidate) => candidate.id === action.botId);
           const pending = stateRef.current.pendingQueued[action.threadId]?.find((entry) => entry.queueId === action.queueId);
           const engine = stateRef.current.instances.find((instance) => instance.instanceId === bot?.modelSelection.instanceId);
-          if (!pending?.sendId || bot?.threadId !== action.threadId || (pending.reason !== "sync" && engine?.capabilities?.queueing !== true)) break;
+          const canSendNow = engine?.capabilities?.queueing || engine?.capabilities?.interruptOnSend;
+          if (!pending?.sendId || bot?.threadId !== action.threadId || (pending.reason !== "sync" && !canSendNow)) break;
           wrapped({
             type: "send", botId: action.botId, threadId: action.threadId, text: pending.text,
             sendId: pending.sendId, replyToId: pending.replyToId, queueId: pending.queueId,
@@ -1758,6 +1775,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             ]);
             return true;
           };
+          const origin = action.queueId && threadId ? originsRef.current[threadId] : undefined;
+          const dispatchKey = action.queueId
+            ? (origin?.active && origin.dispatchKey) || stateRef.current.bots.find(bot => bot.id === action.botId)?.dispatchKey || null
+            : undefined;
           const post = () =>
             api(`/api/bots/${action.botId}/messages`, {
               method: "POST",
@@ -1769,6 +1790,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
                 pasted: keep?.pasted,
                 deliver: action.after ? "after" : undefined,
                 queueId: action.queueId,
+                dispatchKey,
                 actedAt,
                 sendSeq: action.sendSeq,
                 sentAfterId: action.sentAfterId,
@@ -1809,9 +1831,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
               );
               rawDispatch({
                 type: "pendingQueued",
+                promoted: body.queueId === action.queueId,
                 threadId: body.threadId,
                 queueId: body.queueId,
                 text: action.text,
+                turnModel: body.turnModel,
                 // the server's sent time, not this window's clock
                 at: typeof body.actedAt === "number" ? body.actedAt : accepted?.at ?? Date.now(),
                 sendId,
@@ -2653,11 +2677,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           const threadId = hydrationTurnThread(bot, groups ?? []);
           sameBotReplyThreads.current.delete(bot.threadId);
           if (threadId) {
+            const row = threadId === bot.threadId ? turnOriginRow(messages) : undefined;
             // A call can steer a turn that started with a typed message.
-            if (threadId === bot.threadId) for (const row of messages) noteCallSend(threadId, row);
+            if (threadId === bot.threadId) {
+              for (const row of messages) noteCallSend(threadId, row);
+              lastStep.current.hydrate(threadId, messages, row);
+            }
             markTurnSignal(threadId, "hydrated");
-            updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row: threadId === bot.threadId ? turnOriginRow(messages) : undefined, now: Date.now() } });
-          } else updateOrigin({ threadId: bot.threadId, event: { type: "completed" } });
+            updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row, now: Date.now() } });
+          } else {
+            if (!bot.busy) {
+              liveTurns.current = liveTurnIdAfter(liveTurns.current, bot.threadId, { type: "turn.completed" });
+              clearStream(bot.threadId, "completed");
+            }
+            lastStep.current.clear(bot.threadId);
+            updateOrigin({ threadId: bot.threadId, event: { type: "completed" } });
+          }
         }
         for (const group of groups ?? []) {
           noteStreamTail(group.threadId, group.messages?.at(-1)?.id);
@@ -2766,7 +2801,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           window.dispatchEvent(new Event("orbit:activity-changed"));
           break;
         case "turn.dispatch":
-          if (frame.threadId) {
+          if (frame.threadId && !idleSnapshotCoversStart(appliedSnapshot, frame.threadId, frame.seq)) {
+            lastStep.current.note(frame, now, frame.replayed);
             liveTurns.current = liveTurnIdAfterDispatch(liveTurns.current, frame.threadId, frame.createdAt);
             updateOrigin({ threadId: frame.threadId, event: { type: "dispatch", turnKey: liveTurns.current[frame.threadId], dispatchKey: frame.createdAt ?? liveTurns.current[frame.threadId], now } });
             clearStream(frame.threadId, "dispatched");
@@ -2883,12 +2919,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           // watching the badge return on the next hydration is exactly the
           // bug that makes notifications feel broken.
           if (!stale) {
-            showNotification(
+            const show = () => showNotification(
               frame.notification,
               (target) => openNotificationTarget(dispatch, target, stateRef.current),
               visibleNotificationThread(stateRef.current),
               notificationGroup(stateRef.current, frame.notification)?.id,
             );
+            const { kind, threadId, cardId } = frame.notification;
+            if (kind === "question" && cardId) groupQuestionAlert({ threadId, cardId, show });
+            else show();
           }
           break;
         }
@@ -2906,16 +2945,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "runtime": {
           const event = frame.event;
-          if (event.type !== "content.delta" && isCurrentTurnEvent(liveTurns.current, event.threadId, event.turnId)) {
+          const current = isCurrentTurnEvent(liveTurns.current, event.threadId, event.turnId);
+          if (event.type !== "content.delta" && current) {
+            if ((event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") &&
+                (event.itemType === "tool" || event.itemType === "assistant_text" || event.itemType === "reasoning")) {
+              lastStep.current.note(event, now, frame.replayed);
+            }
             setStream((prev) => heardEngine(prev, event.threadId));
           }
           if (event.type === "content.delta") {
-            if (!isCurrentTurnEvent(liveTurns.current, event.threadId, event.turnId)) break;
+            if (!current) break;
             // Batch token deltas per animation frame (t3code-style): a fast
             // stream dispatches once per frame instead of once per token, so
             // the app tree re-renders at most ~60x/s while streaming.
             const buf = deltaBuffer.current;
             if (event.streamKind === "assistant_text" || event.streamKind === "reasoning_text") {
+              lastStep.current.note(event, now, frame.replayed);
               const tail = lastMessageIdFor(event.threadId);
               const pending = buf.get(event.threadId);
               const base: PendingDeltas = pending?.tail === tail ? pending : { tail };
@@ -2935,6 +2980,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           } else if (event.type === "turn.completed") {
             if (!isCurrentTurnCompletion(liveTurns.current, event.threadId, event.turnId)) break;
             liveTurns.current = liveTurnIdAfter(liveTurns.current, event.threadId, event);
+            lastStep.current.clear(event.threadId);
             updateOrigin({ threadId: event.threadId, event: { type: "completed" } });
             // flush any buffered tail before clearing so no tokens are lost
             flushDeltas();
@@ -2942,7 +2988,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             sameBotReplyThreads.current.delete(event.threadId);
             turnCompleted(event.threadId);
           } else if (event.type === "turn.started" || event.type === "turn.retrying") {
+            if (idleSnapshotCoversStart(appliedSnapshot, event.threadId, frame.seq)) break;
             if (!isReplacementTurnStart(liveTurns.current, event.threadId, event.turnId, event.createdAt)) break;
+            if (event.type === "turn.started" && liveTurns.current[event.threadId] !== event.turnId) lastStep.current.note(event, now, frame.replayed);
             liveTurns.current = liveTurnIdAfter(liveTurns.current, event.threadId, event);
             const owner = stateRef.current.bots.find((bot) => bot.threadId === event.threadId);
             const messages = owner ? visibleMessages(owner) : stateRef.current.groups.find((group) => group.threadId === event.threadId)?.messages ?? [];
@@ -2969,6 +3017,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "group.send.idle":
           rawDispatch({ type: "sendSettled", threadId: frame.threadId, sendId: frame.sendId, queued: true });
+          break;
+        case "voice.answer":
+          voiceAnswered(frame);
           break;
         case "queue.cancelled":
           for (const send of frame.sends ?? []) {

@@ -116,11 +116,13 @@ it.skipIf(skip)("a file dragged from Folders lands in the message box where it i
 
   await drag(row, box);
   await cover.waitFor();
+  expect(await page.locator("[data-orbit-composer]:focus").count()).toBe(0);
   const head = await page.locator(".show-pane-head").boundingBox();
   await page.mouse.move(head.x + 80, head.y + 15, { steps: 8 });
   await cover.waitFor({ state: "hidden" });
   await page.mouse.up();
   expect(await page.locator(inBox).count()).toBe(0);
+  expect(await page.locator("[data-orbit-composer]:focus").count()).toBe(0);
 
   await drag(row, box);
   await cover.waitFor();
@@ -154,6 +156,26 @@ it.skipIf(skip)("a file dragged from Folders lands in the message box where it i
   await page.close();
 }, 90_000);
 
+it.skipIf(skip)("typing immediately after a Folders drop replaces the selection in the unsent draft", async () => {
+  const errors = [];
+  await writeFile(join(cwd, "outline.md"), "# Outline");
+  const page = await open({ viewport: { width: 1440, height: 860 } }, errors);
+  const box = page.locator("[data-orbit-composer]");
+  const row = page.locator('[data-path="outline.md"] .folders-name');
+  await box.fill("Read this first");
+  await box.evaluate(input => input.setSelectionRange(5, 9));
+  await row.dragTo(page.locator("[data-orbit-transcript]"));
+  const focused = await box.evaluate(input => input === document.activeElement);
+  await page.keyboard.type("it");
+  expect(await page.locator('[title="D:/Project/outline.md"]').count()).toBe(1);
+  expect(focused).toBe(true);
+  expect(await box.inputValue()).toBe("Read it first");
+  expect(sent).toBe(0);
+  expect(errors).toEqual([]);
+  await page.close();
+  await rm(join(cwd, "outline.md"));
+}, 90_000);
+
 it.skipIf(skip)("Add to chat on a phone puts the same file in the message box", async () => {
   const errors = [];
   const page = await open({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }, errors);
@@ -164,6 +186,7 @@ it.skipIf(skip)("Add to chat on a phone puts the same file in the message box", 
   await add.tap();
   await page.locator(".folders-pane").waitFor({ state: "detached" });
   await page.locator(inBox).waitFor();
+  expect(await page.locator("[data-orbit-composer]:focus").count()).toBe(0);
   expect(sent).toBe(0);
   expect(await readFile(join(cwd, "notes", name), "utf8")).toBe("original");
   expect(errors).toEqual([]);

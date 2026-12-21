@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { AccountService } from "../accounts.ts";
+import { ProviderRegistry } from "../harness/registry.ts";
+import { signedOutLogin } from "../limit-handoff.ts";
+import { makeFakeDriver } from "../testing/fake-driver.ts";
 import * as auth from "./antigravity-auth.ts";
 import { ANTIGRAVITY_KEYRINGS, antigravityKeyringSignOut, antigravitySignIn, forgetAntigravitySignIn, probeAntigravitySignIn, readAntigravityAccount, readAntigravityLogSignIn, readAntigravitySignedInAt, signedOutMarkFile } from "./antigravity-auth.ts";
 
@@ -157,6 +161,65 @@ describe("Antigravity keyring sign-in", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  async function stoppedLogin(dir: string, signIn: ReturnType<typeof antigravitySignIn>) {
+    const bases = { gemini: { driver: "antigravityAgent", config: {} } };
+    const accounts = new AccountService(dir, () => bases);
+    const { driver } = makeFakeDriver({ kind: "antigravityAgent" });
+    const create = driver.create;
+    driver.create = async (input) => ({
+      ...await create(input),
+      canRecoverSignOut: signIn.canRecoverSignOut,
+      snapshot: async () => ({ state: "available", authenticated: await signIn.check(true) }),
+    });
+    const registry = new ProviderRegistry([driver]);
+    try {
+      await registry.load(bases);
+      await registry.describe({ refresh: true });
+      return signedOutLogin("gemini", registry, accounts);
+    } finally {
+      await registry.disposeAll();
+    }
+  }
+
+  it("keeps a confirmed sign-out recoverable across a restart", async ({ onTestFinished }) => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-agy-refused-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const open = (now: number) => antigravitySignIn(async () => false, undefined, undefined, () => now,
+      signedOutMarkFile(join(dir, "gemini-sign-in-refused")));
+    const first = open(10_000);
+    first.refuse(true);
+    expect(first.canRecoverSignOut()).toBe(true);
+    expect(await stoppedLogin(dir, first)).toBeDefined();
+    const restarted = open(70_000);
+    expect(restarted.canRecoverSignOut()).toBe(true);
+    expect(await stoppedLogin(dir, restarted)).toBeDefined();
+  });
+
+  it("allows recovery when the user signs out after an unconfirmed refusal", async ({ onTestFinished }) => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-agy-refused-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    let saved = true;
+    const signIn = antigravitySignIn(async () => saved, undefined, undefined, () => 20_000,
+      signedOutMarkFile(join(dir, "gemini-sign-in-refused")));
+    signIn.refuse(false);
+    expect(signIn.canRecoverSignOut()).toBe(false);
+    saved = false;
+    signIn.record(false);
+    expect(signIn.canRecoverSignOut()).toBe(true);
+    expect(await signIn.check()).toBe(false);
+    expect(await stoppedLogin(dir, signIn)).toBeDefined();
+  });
+
+  it("treats a refusal saved with only a timestamp as unconfirmed", async ({ onTestFinished }) => {
+    const dir = mkdtempSync(join(tmpdir(), "omb-agy-refused-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const path = join(dir, "gemini-sign-in-refused");
+    writeFileSync(path, `${new Date(10_000).toISOString()}\n`);
+    const signIn = antigravitySignIn(async () => true, undefined, undefined, Date.now, signedOutMarkFile(path));
+    expect(await signIn.check()).toBe(false);
+    expect(signIn.canRecoverSignOut()).toBe(false);
   });
 
   it("tells listeners when a turn's answer changes what it reads, and only then", async () => {

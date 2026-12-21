@@ -840,6 +840,28 @@ describe("Antigravity turns (fake CLI)", () => {
     }
   });
 
+  it("lets an active checkpoint finish through Send now", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "omb-agy-checkpoint-"));
+    const release = join(scratch, "release");
+    process.env.FAKE_AGY_HOLD_FILE = release;
+    process.env.FAKE_AGY_BEFORE_HOLD = JSON.stringify([
+      { event: "step_update", step_update: { step_type: "checkpoint", state: "ACTIVE" } },
+      { event: "step_update", step_update: { step_type: "system_message" } },
+    ]);
+    try {
+      await create();
+      await instance.adapter.sendTurn({ threadId: "checkpoint", text: "hi" });
+      await recorder.until(event => event.type === "turn.stage");
+      await instance.adapter.interruptTurn("checkpoint", undefined, "sendNow");
+      writeFileSync(release, "");
+      expect(await recorder.until(event => event.type === "turn.completed")).toMatchObject({ ok: true });
+    } finally {
+      delete process.env.FAKE_AGY_HOLD_FILE;
+      delete process.env.FAKE_AGY_BEFORE_HOLD;
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
   it("reports a user Stop mid-turn as interrupted, not a crash", async () => {
     const scratch = mkdtempSync(join(tmpdir(), "omb-agy-stop-"));
     const ready = join(scratch, "ready");

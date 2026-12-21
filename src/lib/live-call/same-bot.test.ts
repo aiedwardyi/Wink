@@ -205,6 +205,39 @@ describe("same-bot call", () => {
     expect(s.sent).toEqual(["Check the build status."]);
   });
 
+  it("keeps the final caption after End without keeping the mic", async () => {
+    const s = await started();
+    const close = vi.spyOn(s.audio, "close");
+    const frame = provider(s);
+    s.audio.mic!(loudFrame());
+    s.call.end();
+    s.call.end();
+    expect(close).toHaveBeenCalledOnce();
+    expect(s.engine().paused).toBe(1);
+    frame({ inputTranscription: { text: "Check the", finished: false } });
+    expect(s.sent).toEqual([]);
+    frame({ inputTranscription: { text: " build status.", finished: true } });
+    frame({ turnComplete: true });
+    expect(s.sent).toEqual(["Check the build status."]);
+    expect(s.engine().closed).toBe(true);
+  });
+
+  it.each(["lost", "revoked", "cancelled", "unfinished"])("discards %s speech after End", async reason => {
+    vi.useFakeTimers();
+    const s = await started();
+    const frame = provider(s);
+    s.audio.mic!(loudFrame());
+    s.call.end();
+    frame({ inputTranscription: { text: "Delete the branch.", finished: false } });
+    if (reason === "lost") s.engine().events.closed(1006, "lost");
+    if (reason === "revoked") s.call.revoke();
+    if (reason === "cancelled") frame({ inputTranscription: { text: " Never mind.", finished: true } });
+    vi.advanceTimersByTime(3_000);
+    expect(s.engine().closed).toBe(true);
+    frame({ inputTranscription: { text: "Please.", finished: true } });
+    expect(s.sent).toEqual([]);
+  });
+
   it("flushes a caption as a normal send before closing on End", async () => {
     const s = await started();
     const engine = s.engine();

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { CallLine } from "../../../shared/live-call";
-import { LiveCall, READY_MS, type CallAudioPort, type Posted } from "./controller";
+import { LiveCall, MIC_MISSING, READY_MS, type CallAudioPort, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents } from "./engine";
 import { route } from "./gemini";
 
@@ -66,6 +66,7 @@ function setup(opts: { words?: string[]; tokenMs?: number; keyless?: number; res
   let t = 0;
   const clock = () => t;
   const audio = fakeAudio(clock);
+  const gate = { push() {}, close() {}, onSpeech(_speaking: boolean, _at: number) {} };
   const engines: FakeEngine[] = [];
   const posts: Array<{ path: string; body: any; at: number }> = [];
   let keyless = opts.keyless ?? 0;
@@ -75,6 +76,7 @@ function setup(opts: { words?: string[]; tokenMs?: number; keyless?: number; res
     device: "phone",
     engine: () => { const engine = new FakeEngine(opts.words ?? []); engines.push(engine); return engine; },
     audio,
+    gate,
     now: clock,
     post: async (path, body) => {
       posts.push({ path, body, at: t });
@@ -92,7 +94,7 @@ function setup(opts: { words?: string[]; tokenMs?: number; keyless?: number; res
     t += ms;
     await vi.advanceTimersByTimeAsync(ms);
   };
-  return { call, audio, engines, engine: () => engines.at(-1)!, posts, tick };
+  return { call, audio, gate, engines, engine: () => engines.at(-1)!, posts, tick };
 }
 
 const sent = (posts: Array<{ path: string; body: any }>) => posts.filter((p) => p.path === "/api/bots/b1/messages").map((p) => p.body);
@@ -116,7 +118,199 @@ beforeEach(() => {
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+describe("call access lost", () => {
+  it("discards early speech even if the token arrives after cleanup", async () => {
+    const { call, audio, engines, posts, tick } = setup({ tokenMs: 500 });
+    const close = vi.spyOn(audio, "close");
+    const start = call.start();
+    audio.word(0);
+    call.revoke();
+    expect(close).toHaveBeenCalledOnce();
+    call.end();
+    await tick(500);
+    await start;
+    expect(engines).toHaveLength(0);
+    expect(sent(posts)).toEqual([]);
+  });
+
+  it("cannot resume a revoked call when its replacement token arrives", async () => {
+    const { call, audio, engine, engines, tick } = setup({ tokenMs: 100 });
+    const start = call.start();
+    await tick(100);
+    await start;
+    engine().events.ready();
+    engine().events.resumable("handle");
+    engine().events.closed(1006, "dropped");
+    const close = vi.spyOn(audio, "close");
+    call.revoke();
+    expect(close).toHaveBeenCalledOnce();
+    await tick(100);
+    expect(engines).toHaveLength(1);
+    expect(call.state().status).toBe("ended");
+  });
+
+  it("fails on lost input without posting the unfinished line", async () => {
+    const { call, engine, audio, posts, tick } = await live();
+    engine().events.heard("Check the build");
+    audio.onMicEnded?.();
+    expect(call.state()).toMatchObject({ status: "failed", error: MIC_MISSING });
+    expect(engine().closed).toBe(true);
+    call.end();
+    await tick(READY_MS);
+    expect(linesOf(posts)).toEqual([]);
+    expect(sent(posts)).toEqual([]);
+  });
+
+  it("closes immediately without draining the transcript or sending an order", async () => {
+    const { call, engine, audio, posts, tick } = await live();
+    const socket = engine();
+    audio.word(0);
+    socket.events.heard("Send the report.");
+    call.revoke();
+    expect(socket.closed).toBe(true);
+    audio.word(1);
+    socket.events.turnDone();
+    call.end();
+    await tick(READY_MS);
+    expect(socket.frames).toHaveLength(1);
+    expect(linesOf(posts)).toEqual([]);
+    expect(sent(posts)).toEqual([]);
+  });
+});
+
 describe("hang-up keeps his words", () => {
+  it("does not count the opening greeting as a reply to overlapping speech", async () => {
+    const { call, audio, engine, posts, tick } = setup({ responses: { "/messages": ACCEPTED } });
+    await call.start();
+    engine().events.ready();
+    await tick(1_000);
+    audio.word(0);
+    const turn = { answering: false };
+    route({ serverContent: { inputTranscription: { text: "Check the build.", finished: true } } }, engine().events, turn);
+    route({ serverContent: { outputTranscription: { text: "Hello, how can I help?" }, turnComplete: true } }, engine().events, turn);
+    call.end();
+    await tick(3_000);
+    expect(sent(posts).map(body => body.text)).toEqual(["Check the build."]);
+    expect(linesOf(posts).filter(line => line.startsWith("user:"))).toEqual(["user: Check the build."]);
+  });
+
+  it("keeps the first transcript window across output and a second End", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    const close = vi.spyOn(audio, "close");
+    audio.word(0);
+    call.end();
+    call.end();
+    expect(close).toHaveBeenCalledOnce();
+    audio.word(1);
+    expect(engine().frames).toHaveLength(1);
+    const turn = { answering: false };
+    route({ serverContent: { outputTranscription: { text: "Hi." }, turnComplete: true } }, engine().events, turn);
+    await tick(1_300);
+    route({ serverContent: { inputTranscription: { text: "Check the build.", finished: true } } }, engine().events, turn);
+    await tick(1_000);
+    expect(sent(posts).map(body => body.text)).toEqual(["Check the build."]);
+    expect(linesOf(posts)).toEqual(["user: Check the build."]);
+    expect(ends(posts)).toBe(1);
+  });
+
+  it("keeps a late correction with the unfinished caption", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    audio.word(0);
+    const turn = { answering: false };
+    route({ serverContent: { inputTranscription: { text: "Use the blue logo", finished: false } } }, engine().events, turn);
+    call.end();
+    await tick(1_300);
+    route({ serverContent: { inputTranscription: { text: ", not the red one.", finished: true } } }, engine().events, turn);
+    await tick(1_000);
+    expect(sent(posts).map(body => body.text)).toEqual(["Use the blue logo, not the red one."]);
+  });
+
+  it("leaves a notice for detected speech without inventing words", async () => {
+    const { call, audio, gate, posts, tick } = await live();
+    audio.word(0);
+    gate.onSpeech(true, 640);
+    call.end();
+    await tick(3_000);
+    expect(sent(posts)).toEqual([]);
+    expect(linesOf(posts)).toEqual(["notice: Not sent (call ended)"]);
+  });
+
+  it("drops the drain if access is revoked after End", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    audio.word(0);
+    call.end();
+    call.revoke();
+    engine().events.heard("Check the build.");
+    await tick(3_000);
+    expect(sent(posts)).toEqual([]);
+    expect(linesOf(posts)).toEqual([]);
+    expect(engine().closed).toBe(true);
+  });
+
+  it("never sends after the original task rejects the transcript", async () => {
+    const { call, engine, posts, tick } = await live({ responses: { "/call/lines": { status: 412, data: {} } } });
+    engine().events.heard("Check the build.");
+    call.end();
+    await tick(0);
+    expect(sent(posts)).toEqual([]);
+  });
+
+  it("cannot send a partial instruction on a dropped transport", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    audio.word(0);
+    engine().events.heard("Delete the branch");
+    call.end();
+    engine().events.closed(1006, "lost");
+    await tick(3_000);
+    expect(sent(posts)).toEqual([]);
+    expect(linesOf(posts)).toContain("notice: Not sent (call ended)");
+  });
+
+  it("does not forward a line cut off by a reconnect", async () => {
+    const { call, engine, posts, tick } = await live();
+    engine().events.resumable("handle");
+    engine().events.heard("Delete the branch");
+    engine().events.closed(1006, "lost");
+    call.end();
+    await tick(3_000);
+    expect(sent(posts)).toEqual([]);
+    expect(ends(posts)).toBe(1);
+  });
+
+  it("does not treat a retracted yes as consent", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    engine().events.toolCall([{ id: "p", name: "propose_work", args: { order: "Delete the branch." } }]);
+    audio.word(0);
+    engine().events.heard("Yes.");
+    call.end();
+    engine().events.heard(" Never mind.");
+    await tick(1_000);
+    expect(sent(posts)).toEqual([]);
+  });
+
+  it("does not act on a partial yes that never finishes", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    engine().events.toolCall([{ id: "p", name: "propose_work", args: { order: "Delete the branch." } }]);
+    audio.word(0);
+    call.end();
+    await tick(600);
+    route({ serverContent: { inputTranscription: { text: "Yes", finished: false } } }, engine().events, { answering: false });
+    await tick(2_400);
+    expect(ends(posts)).toBe(1);
+    expect(sent(posts)).toEqual([]);
+    expect(linesOf(posts)).toContain("notice: Not sent (call ended): Delete the branch.");
+  });
+
+  it("does not send an order taken back in the last fragment", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    audio.word(0);
+    engine().events.heard("Delete the branch.");
+    call.end();
+    engine().events.heard(" Never mind.");
+    await tick(1_000);
+    expect(sent(posts)).toEqual([]);
+  });
+
   it("waits for the last words still in flight and sends the line to the bot as his message", async () => {
     const { call, audio, engine, posts, tick } = await live();
     audio.word(0);
@@ -157,17 +351,28 @@ describe("hang-up keeps his words", () => {
     expect(sent(posts).map((body) => body.text)).toEqual(["Merge the picker fix when CI is green."]);
   });
 
-  it("sends his words, not a Not sent line, when he hangs up on the voice's offer", async () => {
+  it.each([
+    ["sends his own words as a plain message on an open offer", ""],
+    ["includes his correction after the offer in the same plain message", "Make it the Wink folder instead."],
+  ])("%s", async (_, correction) => {
     const { call, engine, posts, tick } = await live();
-    engine().events.heard("Open the Orbit folder.");
+    call.observe({ busy: false, messages: [], threadId: "task-1" });
+    const request = "Can you pull up the Orbit folder?";
+    engine().events.heard(request);
     engine().events.answering();
     engine().events.toolCall([{ id: "t1", name: "propose_work", args: { order: "Open the Orbit folder." } }]);
     engine().events.said("Opening the Orbit folder, okay?");
     engine().events.turnDone();
+    if (correction) engine().events.heard(correction);
+    call.end();
     call.end();
     await tick(1_100);
-    expect(sent(posts)).toEqual([expect.objectContaining({ text: "Open the Orbit folder.", call: { id: CALL, order: true } })]);
-    expect(linesOf(posts).filter((line) => line.includes("Not sent"))).toEqual([]);
+    const words = [request, correction].filter(Boolean);
+    expect(sent(posts)).toStrictEqual([{ text: words.join(" "), sendId: "send-1", threadId: "task-1" }]);
+    expect(linesOf(posts).filter(line => line.startsWith("user:"))).toEqual(words.map(text => `user: ${text}`));
+    expect(linesOf(posts).join("\n")).not.toContain("Not sent");
+    expect(ends(posts)).toBe(1);
+    expect(posts.find(p => p.path.endsWith("/call/end"))?.body.stats.orders).toMatchObject({ proposed: 1, dropped: 1, confirmed: 0 });
   });
 
   it("joins every line said since the call last dealt with one", async () => {
@@ -201,6 +406,20 @@ describe("hang-up keeps his words", () => {
     call.end();
     await tick(1_100);
     expect(sent(posts)).toEqual([]);
+  });
+
+  it("does not replay a finished input after its answer", async () => {
+    const { call, audio, engine, posts, tick } = await live();
+    audio.word(0);
+    const turn = { answering: false };
+    const input = { inputTranscription: { text: "Is the build green?", finished: true } };
+    route({ serverContent: input }, engine().events, turn);
+    route({ serverContent: { outputTranscription: { text: "Yes." }, turnComplete: true } }, engine().events, turn);
+    call.end();
+    route({ serverContent: input }, engine().events, turn);
+    await tick(3_000);
+    expect(sent(posts)).toEqual([]);
+    expect(linesOf(posts).filter(line => line.startsWith("user:"))).toEqual(["user: Is the build green?"]);
   });
 
   it("sends nothing after he said no to the offer", async () => {
@@ -254,7 +473,7 @@ describe("hang-up keeps his words, review cases", () => {
     expect(sent(posts).map((body) => body.text)).toEqual(["Open the Orbit folder.", "Open the Orbit folder."]);
   });
 
-  it("sends a spoken yes that never reached the bot on hang-up", async () => {
+  it("does not replay a rejected order as a fresh message on hang-up", async () => {
     let tries = 0;
     const { call, engine, posts, tick } = await live({ responses: { "/messages": () => (tries++ ? ACCEPTED : { status: 409, data: { error: "switched tasks" } }) } });
     engine().events.heard("Open the Orbit folder.");
@@ -266,7 +485,8 @@ describe("hang-up keeps his words, review cases", () => {
     await tick(0);
     call.end();
     await tick(1_100);
-    expect(sent(posts).map((body) => body.text)).toEqual(["Open the Orbit folder.", "Open the Orbit folder. Yes."]);
+    expect(sent(posts).map((body) => body.text)).toEqual(["Open the Orbit folder."]);
+    expect(linesOf(posts)).toContain("notice: Not sent: Open the Orbit folder. (switched tasks)");
   });
 
   it("never resends an answer to the bot's question bare on hang-up", async () => {
@@ -292,14 +512,14 @@ describe("hang-up keeps his words, review cases", () => {
     expect(posts.map((p) => p.path.split("/").at(-1))).toEqual(["token", "lines", "messages", "lines", "end"]);
   });
 
-  it("counts an offer his words replaced as not dropped", async () => {
+  it("counts an unconfirmed offer as dropped even before the voice speaks", async () => {
     const { call, engine, posts, tick } = await live();
     engine().events.heard("Open the Orbit folder.");
     engine().events.answering();
     engine().events.toolCall([{ id: "t1", name: "propose_work", args: { order: "Open the Orbit folder." } }]);
     call.end();
     await tick(1_100);
-    expect(posts.find((p) => p.path.endsWith("/call/end"))?.body.stats.orders).toMatchObject({ proposed: 1, dropped: 0 });
+    expect(posts.find((p) => p.path.endsWith("/call/end"))?.body.stats.orders).toMatchObject({ proposed: 1, dropped: 1 });
   });
 
   it("still sends what he said when he hangs up before the call connected", async () => {

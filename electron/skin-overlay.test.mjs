@@ -24,7 +24,7 @@ const {
 } = require("./skin-overlay.cjs");
 
 const here = dirname(fileURLToPath(import.meta.url));
-const css = ["../src/styles.css", "../src/skins/fresh-dark.css"].map((file) => readFileSync(join(here, file), "utf8")).join("\n");
+const css = ["../src/styles.css", "../src/skins/fresh-dark.css", "../src/skins/tui.css"].map((file) => readFileSync(join(here, file), "utf8")).join("\n");
 const skinIds = readFileSync(join(here, "../src/lib/skins.ts"), "utf8");
 const { deviceLinkPage } = require("./device-window.cjs");
 
@@ -333,6 +333,7 @@ describe("skin overlay chrome", () => {
       const look = nativePageLook("ledger", `'${family}', 'Segoe UI', sans-serif`);
       expect(look.style).toContain(`@font-face{font-family:'${family}';src:url(${url})`);
       const response = await handle({ url, method: "GET" });
+      expect(response.headers.get("content-type")).toBe(file.endsWith(".ttf") ? "font/ttf" : "font/woff2");
       expect(response.headers.get("access-control-allow-origin")).toBe("*");
       expect(Buffer.from(await response.arrayBuffer())).toEqual(readFileSync(join(fonts, file)));
     }

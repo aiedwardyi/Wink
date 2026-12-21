@@ -59,6 +59,46 @@ async function eligibleWorktree(f, name) {
   return made;
 }
 
+test("Settings excludes discovered worktrees until a bot owns them, including after Clean up", async (t) => {
+  const f = fixture(t);
+  await eligibleWorktree(f, "owned");
+  const { target } = repo(f, "sibling");
+  f.advance(2 * DAY_MS);
+  const after = await f.cleanup.clean();
+  assert.equal(after.cleaned.removed, 1);
+  assert.equal(fs.existsSync(target), true);
+  assert.deepEqual([after.total, after.bots], [0, []]);
+
+  const session = f.session({ id: "owner", label: "worker", cwd: target });
+  f.cleanup.opened(session);
+  await f.cleanup.closed(session);
+  await f.cleanup.flush();
+  const owned = await f.cleanup.measure();
+  assert.ok(owned.total > 0);
+  assert.deepEqual(owned.bots, [{ botId: "bot", folders: 1, bytes: owned.total }]);
+});
+
+test("Settings counts legacy bot checkouts with a repository but skips protected or ownerless folders", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  const common = path.join(main, ".git");
+  const row = { ...f.session({ label: "worker", cwd: target }), openedAt: f.now(), closedAt: f.now(), repo: common };
+  const rows = [
+    { ...row, id: "worktree:legacy", cwd: repo(f, "discovered").target },
+    { ...row, id: "missing", cwd: repo(f, "unknown").target, repo: undefined },
+    { ...row, id: "reserved", cwd: repo(f, "rel-build").target },
+    { ...row, id: "primary", cwd: main },
+    row,
+  ];
+  fs.mkdirSync(path.join(f.home, ".orbit"), { recursive: true });
+  fs.writeFileSync(path.join(f.home, ".orbit", "pane-ledger.json"), JSON.stringify(rows));
+  const cleanup = createPaneCleanup({ ...f.options, worktreeRoot: f.home });
+  t.after(() => cleanup.dispose());
+  const measured = await cleanup.measure();
+  const bytes = fs.readdirSync(target).reduce((sum, name) => sum + fs.statSync(path.join(target, name)).size, 0);
+  assert.deepEqual([measured.total, measured.bots], [bytes, [{ botId: "bot", folders: 1, bytes }]]);
+});
+
 function markedScratch(f, name) {
   const dir = path.join(f.tempRoot, `wink-${name}`);
   fs.mkdirSync(dir);

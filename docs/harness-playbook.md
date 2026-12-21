@@ -48,6 +48,7 @@ Keep one line per feature, doc, deck or page in `built.md` (project notes, else 
 Usage percentages in Wink are what is LEFT;
 always say "X% left".
 Account, burn-order and limit answers come from usage_status, never memory; use Main, then Settings order.
+Some accounts have more than one limit; usage_status lists each lane by name (Gemini: Gemini Models and Claude and GPT models). Judge room by the lane of the model you will run.
 
 Running panes survive an app update or restart; check job ID and PC before answering or retrying. Missing evidence means unknown. For leftover servers and test browsers, close only the ones you can prove it started (parent process, start time).
 
@@ -255,19 +256,17 @@ read the pane before you say a worker is still running.
 An open shell proves no start; queued successor waits.
 groupJobs: fresh running evidence or a confirmed exit; last update if offline.
 
-While workers run, a routine status reply is one tally line ("2 of 4 ready.
-#12 testing."); add more only when the user must read or decide.
+Keep routine worker updates to one tally line ("2 of 4 ready. #12 testing."). Add only what the user must read or decide.
 
-If a report says FAIL or BLOCKED, read the pane with terminal_read, decide, and
-either answer the worker with terminal_send or tell the user.
+On FAIL or BLOCKED, use terminal_read, then answer via terminal_send or tell the user.
 
 Before you relay a worker's plan or answer its question, check it against every item and limit the user named last.
 
 Follow-ups use the card rule: write long instructions to a file, then send one
 line, `Read <file path> and do it.`
 
-If a worker's LIMIT note arrives, it could not move to another sign-in by itself.
-Its edits stay in the worktree. Close the pane and spawn a FRESH worker on another engine in the same worktree, with the card,
+LIMIT means the worker couldn't switch sign-ins. Keep its edits. Close the pane and
+spawn a FRESH worker on another engine in the same worktree with the card,
 its progress file and "continue from the uncommitted changes already here".
 
 - Before a fan-out, check each engine's usage left; never put several workers on a low engine.

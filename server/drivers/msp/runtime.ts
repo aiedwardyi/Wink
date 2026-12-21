@@ -364,7 +364,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
       const listeners = new Set<RuntimeEventListener>();
       interface Turn {
         turnId: string;
-        interrupt: () => void;
+        interrupt: (reason?: "sendNow") => void;
         asks: Map<string, Ask>;
       }
       const active = new Map<string, Turn>();
@@ -857,6 +857,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         // The system text this turn carried, and whether the host compacted it away.
         let systemSent: string | undefined;
         let compacted = false;
+        let compacting = false;
         // the ledger keys a session by the cursor the store keeps, so pruning a dropped cursor takes its system text
         const cursor = (sessionId: string) => cursorOf(sessionId, guestText(turn));
         const bound: Array<() => void> = [];
@@ -881,8 +882,9 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
         const settle = (ok: boolean, stopReason: string | null) => {
           if (state.settled) return;
           state.settled = true;
+          const completed = ok && stopReason === null;
           if (state.sessionId && compacted) systemHeld.forget(cursor(state.sessionId));
-          else if (state.sessionId && systemSent && ok && stopReason === null) systemHeld.record(cursor(state.sessionId), systemSent);
+          else if (state.sessionId && systemSent && completed) systemHeld.record(cursor(state.sessionId), systemSent);
           else if (state.sessionId) systemHeld.keep(cursor(state.sessionId));
           if (interruptTimer) clearTimeout(interruptTimer);
           for (const ask of [...asks.values()]) ask.finish("deny", "system");
@@ -890,8 +892,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           // event must see a free thread (adapter contract), and the kept
           // host must already be ready for the turn it sends.
           active.delete(threadId);
-          const kept = !turn.webhook && ok && stopReason === null && retain();
-          flushText();
+          const kept = !turn.webhook && completed && retain();
+          if (completed) flushText();
           for (const itemId of [...openTools.keys()]) completeTool(itemId, false, "interrupted");
           turnTimer.mark("turnDone");
     turnTimer.finish();
@@ -930,10 +932,11 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           idle(turnHost);
           return true;
         };
-        const fail = (message: string, signIn = false, stopReason: string | null = "rpc_error", planSpent = false) => {
+        const fail = (message: string, signIn: false | "required" | "expired" = false, stopReason: string | null = "rpc_error", planSpent = false) => {
           if (state.settled) return;
           if (interrupted) return settle(false, "interrupted");
-          emit({ ...base(threadId, turnId), type: "runtime.error", message, signIn: signIn || undefined, planSpent: planSpent || undefined });
+          emit({ ...base(threadId, turnId), type: "runtime.error", message, signIn: signIn ? true : undefined,
+            signedOut: signIn === "expired" || undefined, planSpent: planSpent || undefined });
           settle(false, stopReason);
         };
         const startTurnOn = async (targetSessionId: string, fullText: string) => {
@@ -1285,6 +1288,10 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               return;
             }
           } else if (tag !== undefined && tag !== state.mspTurnId) return;
+          if (p.item?.kind === "compaction") {
+            if (method === "item/started") compacting = true;
+            if (method === "item/completed") compacting = false;
+          }
           switch (method) {
             case "approval/requested":
               openApproval(p);
@@ -1302,7 +1309,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               const seen = kinds.has(itemId);
               kinds.set(itemId, item.kind);
               if (item.kind === "toolCall" && !seen) {
-                flushText();
+                if (!interrupted) flushText();
                 const toolTitle = typeof item.tool === "string" ? item.tool.slice(0, 80) : "tool";
                 openTools.set(itemId, toolTitle);
                 emit({
@@ -1316,7 +1323,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               break;
             }
             case "item/delta": {
-              if (typeof p.itemId === "string" && typeof p.delta === "string") {
+              if (!interrupted && typeof p.itemId === "string" && typeof p.delta === "string") {
                 const stream = textStreamFor(kinds, p.itemId, p.field);
                 if (stream) {
                   buffers.set(p.itemId, (buffers.get(p.itemId) ?? "") + p.delta);
@@ -1338,7 +1345,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                 completeTool(itemId, p.item.status === "completed", typeof p.item.status === "string" ? p.item.status : undefined, errText);
               }
               const item = p.item as { id?: string; kind?: string; text?: unknown } | undefined;
-              if (item?.kind === "agentMessage") {
+              if (!interrupted && item?.kind === "agentMessage") {
                 const text = typeof item.text === "string"
                   ? item.text
                   : (typeof item.id === "string" ? (buffers.get(item.id) ?? "") : "");
@@ -1381,6 +1388,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
               break;
             }
             case "turn/foregroundCompleted": {
+              if (interrupted) break;
               // The answer is done; Muse keeps running background items
               // until turn/completed, which alone ends the turn.
               flushText();
@@ -1414,10 +1422,11 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
                   });
                   break;
                 }
+                const expired = p.error?.kind === "authRequired" && p.error.retryable === false && /^login expired\.?$/i.test(p.error.message);
                 fail(
                   p.error?.message ? String(p.error.message) : (typeof p.reason === "string" ? p.reason : "failed"),
-                  auth,
-                  auth ? "auth_required" : (typeof p.reason === "string" ? p.reason : "failed"),
+                  expired ? "expired" : "required",
+                  "auth_required",
                 );
               }
               break;
@@ -1434,7 +1443,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
 
         active.set(threadId, {
           turnId,
-          interrupt: () => {
+          interrupt: (reason) => {
+            if (reason === "sendNow" && (compacting || interrupted)) return;
             interrupted = true;
             // No session yet (init in flight): nothing to interrupt, stop
             // like the ACP core does pre-prompt.
@@ -1526,6 +1536,7 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           provider: DRIVER_KIND,
           capabilities: {
             sessionModelSwitch: "in-session",
+            interruptOnSend: true,
             rateLimits: true,
             askApproval: !config.fullAuto,
             effortLevels: support.effortLevels,
@@ -1541,8 +1552,8 @@ export function createMspDriver(support: MspSupport): ProviderDriver<MspMuseConf
           sendTurn,
           // fullAuto answers every approval itself (openApproval); the rest reach Wink
           access: (turn) => (config.fullAuto && !turn.readOnly ? FREE_ACCESS : routedAccess(turn)),
-          interruptTurn: async (threadId) => {
-            active.get(threadId)?.interrupt();
+          interruptTurn: async (threadId, _turnId, reason) => {
+            active.get(threadId)?.interrupt(reason);
           },
           respondToRequest,
           hasSession: (threadId) => active.has(threadId),

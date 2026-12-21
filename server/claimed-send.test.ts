@@ -15,11 +15,12 @@ import * as compaction from "./context-compaction.ts";
 import type { ModelSelection } from "./contracts.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
+import { recoverAccount } from "./limit-handoff.ts";
 import { modelWindows } from "./limit-rotation.ts";
 import { closeMessageDb } from "./message-db.ts";
 import { holdOtherNotes, webhookWork } from "./webhook-work.ts";
 import { PaneDeliveries, planPaneDelivery } from "./pane-delivery.ts";
-import { applyPendingModel } from "./pending-model.ts";
+import { applyPendingModel, automaticContinuity } from "./pending-model.ts";
 import { composeUserTurnPrompt } from "./replies.ts";
 import { startedTurn, type StartedTurn } from "./send-receipt.ts";
 import { _resetSteerQueue, continueQueuedDrainIfIdle, isSendCancelled, markSendCancelled, queueMark } from "./steer-queue.ts";
@@ -103,15 +104,15 @@ async function fixture(selection: ModelSelection) {
   let epoch = 0;
   const turn = setup({
     ...compaction, ...turnContext, ...recovery, ...packets, store, botAccounts, accounts, registry, cfg: {}, preparedTurn,
-    sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection,
+    sameModelSelection, applyPendingModel, isEffortOffered, currentModel, savedModel, replacedModelLine, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     automaticAvailability: new Map(), providerSnapshots: new Map(), rateLimitsByInstance: new Map(), modelWindows, signInWarm: { observe },
     turnStartClaims, startingHolds: new Map(), accountRuntime: { holdStarting: noop }, providerReload: { wait: reload },
     currentTurnEpoch: () => epoch, currentTurnTrace, traceClaimedTurn, startupTiming: { waitFor: startup }, queueMark,
     botHasLiveTurn: () => false, roomLanes: { free: () => true }, continueQueuedDrainIfIdle, drainQueuedSends: noop, paneWake: { settled: noop, accountReady: noop },
-    limitWaits: { cancel: noop, continuation: () => undefined }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), clearUnattended: noop, resumePaneWakes: noop,
+    recoverAccount, limitWaits: { deps: {}, cancel: noop, continuation: () => undefined }, isPrivateWait: noop, routineTriggerIsUnattended: () => false, unattendedThreads: new Map(), clearUnattended: noop, resumePaneWakes: noop,
     crossChatPause: createCrossChatPause(), noteOwnerPrivateMessage: noop,
-    keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop,
+    keepGoing: { turnStarted: noop }, ensureChatLatency: noop, markChatLatency: noop, broadcast: noop, dispatchKeys: new Map(),
     decodeCodexSelection, OFFICIAL_CODEX_PROVIDER, CODEX_ASTRA, isSendCancelled, startedTurn, rootForStart: noop, peerReplyComm: new Map(),
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
     roomTaskThreads: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),

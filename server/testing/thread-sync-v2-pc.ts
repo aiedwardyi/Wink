@@ -185,6 +185,11 @@ parentPort!.on("message", async ({ id, method, args = {} }: { id: number; method
       case "flush": value = await sync?.flush(threadId); break;
       case "settle": value = await sync?.settle(threadId); break;
       case "pull": await sync?.pull(threadId); break;
+      case "rejectCursor":
+        messageDatabase().exec(`CREATE TEMP TRIGGER reject_cursor BEFORE UPDATE OF cursor ON sync_v2_store
+          WHEN NEW.cursor > OLD.cursor BEGIN SELECT RAISE(ABORT, 'cursor rejected'); END`);
+        break;
+      case "allowCursor": messageDatabase().exec("DROP TRIGGER IF EXISTS reject_cursor"); break;
       case "note": value = sync?.notes(threadId)[0] ?? null; break;
       case "consumeForkByWriter": {
         const scope = { botSyncId: "bot", threadId };

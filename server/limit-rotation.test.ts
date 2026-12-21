@@ -105,6 +105,69 @@ function fixture(ids = ["base", "next", "last"]) {
     waits: () => waits, reboot: () => { waits = open(); waits.reconcile(); } };
 }
 
+describe("a first signed-out answer", () => {
+  function reject(accepted = false) {
+    const h = fixture();
+    const waits = h.waits();
+    const source = h.slots[0];
+    waits.track("bot", "bot-thread", { instanceId: source.id, mode: "pinned", model: "opus" }, undefined, {}, { generation: source.generation, loginKey: source.loginKey });
+    waits.bind("bot-thread", "turn");
+    h.rotation.signedOut = id => id === source.id ? source : undefined;
+    h.rotation.login = id => h.slots.find(slot => slot.id === id && slot !== source);
+    waits.signedOut("bot-thread", "turn", source.id, "error");
+    waits.settled("bot-thread", "turn", false, false, accepted);
+    return h;
+  }
+
+  it("refreshes a stale spare and continues an unsent prompt once", async () => {
+    const h = reject();
+    h.stored.mockReturnValue(capacity(h.state.now - 90 * 60_000));
+    h.usage.mockImplementationOnce(async () => {
+      const report = capacity(h.state.now);
+      report.windows[0].usedPercent = 100;
+      return { report, retryAt: 0 };
+    });
+    await flush();
+    expect(h.usage.mock.calls.map(([row]) => row.selection.instanceId)).toEqual(["next", "last"]);
+    expect(h.writes).toEqual(["last"]);
+    expect(h.dispatch.mock.calls.map(([row]) => row.selection.instanceId)).toEqual(["last"]);
+  });
+
+  it("hands off only after the last sibling is full and never repeats a sent prompt", async () => {
+    const h = reject(true);
+    h.slots.push({ ...makeSlot("codex"), base: "codex", engine: "codex" });
+    h.rotation.main = base => base;
+    h.usage.mockImplementation(async row => {
+      const report = capacity(h.state.now);
+      if (row.selection.instanceId !== "codex") report.windows[0].usedPercent = 100;
+      return { report, retryAt: 0 };
+    });
+    const activate = vi.fn();
+    h.handoff.mockImplementation((row, [slot]) => slot && ({
+      selection: { ...row.selection, instanceId: slot.id }, loginKey: slot.loginKey, controlKey: slot.id, activate,
+    }));
+    await flush();
+    expect(h.usage.mock.calls.map(([row]) => row.selection.instanceId)).toEqual(["next", "last", "codex"]);
+    expect(activate).toHaveBeenCalledOnce();
+    expect(h.dispatch).not.toHaveBeenCalled();
+    expect(h.changed).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ signedOut: true, account: "codex" }));
+  });
+
+  it.each(["cancel", "manual", "generation"])("abandons a signed-out scan on %s", async action => {
+    const h = reject();
+    h.usage.mockImplementationOnce(async () => {
+      if (action === "cancel") h.waits().cancel("bot");
+      if (action === "manual") h.state.main = "last";
+      if (action === "generation") h.slots[0].generation++;
+      return { report: capacity(h.state.now), retryAt: 0 };
+    });
+    await flush();
+    expect(h.usage).toHaveBeenCalledOnce();
+    expect(h.writes).toEqual([]);
+    expect(h.dispatch).not.toHaveBeenCalled();
+  });
+});
+
 describe("continuing on the next sign-in", () => {
   it("carries the chat through its own Gemini key to login change once", async () => {
     const h = fixture(["base", "next"]);

@@ -9,6 +9,7 @@ import {
   terminalAttentionForBot,
   terminalAttentionCount,
   terminalAttentionKey,
+  initialState,
   useStore,
   visibleMessages,
   visibleNotificationThread,
@@ -26,6 +27,7 @@ import { loadSidebarOrder, useSidebarSide } from "@/lib/sidebar-preferences";
 import { Sidebar } from "@/components/Sidebar";
 import { useSidebarRooms } from "@/components/SidebarRooms";
 import { ChatView, warmCallViews } from "@/components/ChatView";
+import { useChatNoticeHistory } from "@/components/ChatNotice";
 import { PointAsk } from "@/lib/point-ask";
 import { GroupView } from "@/components/GroupView";
 import { BoardView } from "@/components/BoardView";
@@ -61,7 +63,7 @@ import { useTerminalPanes } from "@/lib/terminal-panes";
 import { rememberTerminalOpened, schedulePrestart } from "@/lib/terminal-prestart";
 import { useWebTerminalBridge } from "@/lib/web-terminal-bridge";
 import { composerNeedsTap, focusComposerOnActivation } from "@/lib/focus-composer";
-import { answerOnThread, useEndCallUnlessAllowed } from "@/lib/live-call/active";
+import { answerFromStore } from "@/lib/live-call/active";
 import { syncWebPushRooms, webPushCall, webPushSupported, webPushTarget } from "@/lib/web-push";
 import { closeReadAlerts, joinedReadState } from "@/lib/read-alerts";
 import { isPhone, swipeChatIds } from "@/lib/phone-swipe";
@@ -153,7 +155,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const { t } = useI18n();
   const { state, dispatch, refreshInstances } = useStore();
   useUsageOrderSync();
-  useAiUpdateChecks(state.instances, refreshInstances);
+  const aiChecked = useAiUpdateChecks(state.instances, refreshInstances);
   const latestState = useRef(state);
   const handledTerminalAttention = useRef(new Set<string>());
   const pendingTerminalAcknowledgements = useRef(new Map<string, Set<string>>());
@@ -216,6 +218,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   const joinedId = joinedRoomIdOf(state.selectedId);
   const forum = isForumSelection(state.selectedId);
   const bot = group || joinedId || forum ? undefined : (state.bots.find((b) => b.id === state.selectedId) ?? fallbackStartupBot(state.bots, state.groups));
+  useChatNoticeHistory(bot ? undefined : state);
   useMonoHud(bot, state.instances);
   const terminalThread = useTerminalThread();
   // a desktop terminal is the side pane's Terminal tab; a phone's covers the chat
@@ -356,14 +359,12 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     !defaultModelSelection(state.instances, { connectedOnly: true });
   const noEngines = state.connected && (isEmptyEngineLaunch(state.instances) || (installSigningIn && firstBot) || firstWindowsSignIn);
 
-  const nativeViewOverlayOpen =
-    drawerOpen ||
+  const modalOpen =
     paletteOpen ||
-    state.settingsOpen ||
-    state.inspectorOpen ||
     state.appSettingsOpen ||
     state.pluginsOpen ||
     Boolean(state.createBotOpen);
+  const nativeViewOverlayOpen = drawerOpen || modalOpen || state.settingsOpen || state.inspectorOpen;
   const watch = useVerifyWatch();
   const show = useShowItem();
   const media = useMediaThread();
@@ -608,18 +609,16 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
   // A tapped push notification: its /?bot=&thread= url on a cold open, or a worker message when already open.
   const pushOpenTarget = useRef(webPushTarget(window.location.search));
   const pushOpenCall = useRef(webPushCall(window.location.search));
-  const hydratedBots = state.bots.length > 0;
+  const hydratedBots = state.hydrated;
   useEffect(() => {
     const target = pushOpenTarget.current;
     if (!target || !hydratedBots) return;
     pushOpenTarget.current = null;
     window.history.replaceState(window.history.state, "", window.location.pathname);
     openNotificationTarget(dispatch, target, latestState.current, true);
-    answerOnThread(latestState.current.bots, latestState.current.config?.features?.voiceCalls === true, { botId: target.botId, threadId: target.threadId, opener: pushOpenCall.current });
+    answerFromStore(latestState.current, { botId: target.botId, threadId: target.threadId, opener: pushOpenCall.current });
   }, [dispatch, hydratedBots]);
-  const voiceCalls = state.config?.features?.voiceCalls === true;
-  useEffect(() => void answerOnThread(state.bots, voiceCalls), [state.bots, voiceCalls]);
-  useEndCallUnlessAllowed(voiceCalls);
+  useEffect(() => void answerFromStore(latestState.current), [state.bots, state.hydrated, state.config]);
   useEffect(() => {
     const worker = window.ogb ? undefined : navigator.serviceWorker;
     if (!worker) return;
@@ -634,7 +633,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       setTerminalViews((views) => ({ ...views, [target.botId]: false }));
       startWarmOpenTiming(Number(event.data.t0), target.threadId);
       openNotificationTarget(dispatch, target, latestState.current);
-      answerOnThread(latestState.current.bots, latestState.current.config?.features?.voiceCalls === true, { botId: target.botId, threadId: target.threadId, opener: webPushCall(new URL(event.data.url, window.location.origin).search) });
+      answerFromStore(latestState.current, { botId: target.botId, threadId: target.threadId, opener: webPushCall(new URL(event.data.url, window.location.origin).search) });
     };
     worker.addEventListener("message", onMessage);
     return () => worker.removeEventListener("message", onMessage);
@@ -934,7 +933,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
       <GlobalTooltip />
       <CallHostSlot />
       {/* fixed-position popup, bottom-left — outside the layout flow */}
-      <StorageHeadsUp />
+      <StorageHeadsUp aiChecked={state.instances !== initialState.instances && aiChecked} />
       {themeToast && (
         <div
           role="status"
@@ -987,6 +986,7 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
                     : pageBot && <ChatView
                       bot={pageBot}
                       hidden={terminalCovers || nativeViewOverlayOpen}
+                      chatCovered={terminalCovers || (phoneMenuVisible ? nativeViewOverlayOpen : modalOpen)}
                       focusComposerBlocked={preview || paletteOpen || terminalOpen}
                       findBlocked={preview || paletteOpen || terminalCovers}
                       onOpenTerminal={openMainTerminal}

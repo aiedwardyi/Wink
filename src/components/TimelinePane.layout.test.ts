@@ -102,6 +102,43 @@ describe.skipIf(!PLAYWRIGHT)("Timeline layout in Chromium", () => {
     }
   });
 
+  it.each([false, true])("keeps answers and quotes inside the pane as the divider moves, tries=%s", async tries => {
+    const picked = "No card (Recommended)";
+    const said = "Keep the original question and answer together so I can see what I picked when I come back tomorrow. ".repeat(4).trim();
+    const page = await open(971, [
+      { key: "Should we put a card on Home for the next update?", picked, said: picked, over: ["Yes, put it on Home (Recommended)", "No, I'll try it at the 5090"] },
+      { key: "When should we check again?", picked: "Today", over: ["Tomorrow"] },
+      { key: "What should we remember for the next check?", picked: said, said },
+    ], tries);
+    await page.addStyleTag({ content: 'body { font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }' });
+    expect(await page.locator(".timeline-said q").last().textContent()).toBe(said);
+    const failures = await page.evaluate(async () => {
+      const pane = document.querySelector<HTMLElement>(".timeline-pane")!;
+      const row = pane.querySelector("[data-timeline-pick]")!;
+      const options = row.querySelector<HTMLElement>(".timeline-options")!;
+      const wide = options.offsetWidth;
+      const quote = row.querySelector(".timeline-note")!;
+      const answer = row.querySelector<HTMLElement>("[data-won] [data-text] > span")!;
+      const tomorrow = document.createRange();
+      tomorrow.selectNodeContents(pane.querySelectorAll("[data-timeline-pick]")[1].querySelector("s")!);
+      const failed: number[] = [];
+      for (let width = 1020; width >= 380; width -= 40) {
+        pane.style.width = `${width - 49}px`;
+        await new Promise(requestAnimationFrame);
+        const box = pane.getBoundingClientRect();
+        const overflow = [...pane.querySelectorAll<HTMLElement>(".timeline-label, .timeline-pic, .timeline-note, .try-card, .try-card-foot > span")].some(node => {
+          const rect = node.getBoundingClientRect();
+          return node.scrollWidth > node.clientWidth || rect.left < box.left || rect.right > box.right;
+        });
+        const below = quote.getBoundingClientRect().top >= options.getBoundingClientRect().bottom;
+        const moved = !pane.hasAttribute("data-tries") && (below !== (width < 580) || options.offsetWidth !== wide);
+        if (overflow || moved || answer.scrollHeight > answer.clientHeight || tomorrow.getClientRects().length !== 1) failed.push(width);
+      }
+      return failed;
+    });
+    expect(failures).toEqual([]);
+  });
+
   it("wraps a word wider than the text choice inside it", async () => {
     const name = "NovemberReportPreview";
     const page = await open(584, [{ ...schedule, over: [name] }], false);

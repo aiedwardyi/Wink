@@ -134,6 +134,40 @@ function sniff(head: Buffer): { type: string; max: number } {
 const BINARY_TEXT = /[\u0000-\u0008\u000b\u000e-\u001f\u007f]/;
 const REFUSED = "only pictures, video, audio, PDF, zip, Office and text files can be shared";
 
+/** receive's content rules for a file read on this PC before any of it uploads: the refusal, or null. */
+export function roomFileCheck() {
+  const text = new TextDecoder("utf-8", { fatal: true });
+  const head: Buffer[] = [];
+  let kind: { type: string; max: number } | null = null;
+  let size = 0;
+  let refused = false;
+  const read = (chunk: Buffer, stream = true) => {
+    if (refused || kind!.type !== "text/plain") return;
+    try {
+      refused = BINARY_TEXT.test(text.decode(chunk, { stream }));
+    } catch {
+      refused = true;
+    }
+  };
+  const decide = () => {
+    kind = sniff(Buffer.concat(head));
+    read(Buffer.concat(head));
+  };
+  return {
+    add(chunk: Buffer) {
+      size += chunk.length;
+      if (kind) return read(chunk);
+      head.push(chunk);
+      if (size >= HEAD_BYTES) decide();
+    },
+    refusal(): string | null {
+      if (!kind) decide();
+      read(Buffer.alloc(0), false);
+      return refused ? REFUSED : size > kind!.max ? tooLarge(kind!.max) : null;
+    },
+  };
+}
+
 /** Display name only: no folders, no control or reserved characters. */
 function cleanName(raw: string | null): string {
   // eslint-disable-next-line no-control-regex -- names are display metadata only.
@@ -197,17 +231,17 @@ export async function deleteRoomFile(roomId: string, id: string): Promise<void> 
   }
 }
 
-export function discardUnpostedRoomFile(roomId: string, id: string): void {
+export function discardUnpostedRoomFile(roomId: string, id: string, owner?: string): void {
   if (!FILE_ID.test(id)) return;
   const release = holdRoomFiles();
   try {
     withDb((db) => {
       const unposted = db.prepare(`
-        SELECT 1 FROM room_files WHERE room_id = ? AND id = ? AND NOT EXISTS (
+        SELECT 1 FROM room_files WHERE room_id = ? AND id = ? AND owner = COALESCE(?, owner) AND NOT EXISTS (
           SELECT 1 FROM log, json_each(log.files) AS sent
           WHERE log.room_id = room_files.room_id AND json_extract(sent.value, '$.id') = room_files.id
         )
-      `).get(roomId, id);
+      `).get(roomId, id, owner ?? null);
       if (!unposted) return;
       rmSync(join(roomDir(roomId), id), { force: true });
       db.prepare("DELETE FROM room_files WHERE room_id = ? AND id = ?").run(roomId, id);
@@ -321,10 +355,14 @@ function receive(req: Readable, file: string, roomId: string, base: number, coun
 const tooLarge = (max: number) => (max === IMAGE_MAX_BYTES ? "pictures can be up to 100 MB" : "files can be up to 1 GB");
 
 /** Durable before the reply: bytes fsynced and renamed into place, then the row committed. */
-export async function saveRoomFile(req: IncomingMessage, roomId: string, upload: Upload): Promise<RoomFile> {
+export function saveRoomFile(req: IncomingMessage, roomId: string, upload: Upload): Promise<RoomFile> {
+  return saveRoomStream(req, Number(req.headers["content-length"] ?? 0), roomId, upload);
+}
+
+export async function saveRoomStream(req: Readable, length: number, roomId: string, upload: Upload): Promise<RoomFile> {
   const release = holdRoomFiles();
   try {
-    return await saveFile(req, Number(req.headers["content-length"] ?? 0), roomId, upload);
+    return await saveFile(req, length, roomId, upload);
   } finally {
     release();
   }

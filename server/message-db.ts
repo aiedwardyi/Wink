@@ -22,7 +22,27 @@ import { redactToolMessage } from "./tool-detail.ts";
 
 const DB_FILE = () => join(DATA_DIR, "messages.db");
 
-let handle: DatabaseSync | null = null;
+class MessageDatabase extends DatabaseSync {
+  private pending: Array<Array<() => void>> = [];
+
+  // When the caller owns BEGIN, a temp row survives exactly the savepoints that keep the import.
+  deferImport(effects: Array<() => void>) {
+    this.prepare("INSERT INTO pending_imports VALUES (?)").run(this.pending.length);
+    this.pending.push(effects);
+  }
+
+  override exec(sql: string): void {
+    super.exec(sql);
+    if (!this.pending.length || this.isTransaction) return;
+    const pending = this.pending;
+    this.pending = [];
+    const kept = this.prepare("SELECT id FROM pending_imports ORDER BY id").all();
+    super.exec("DELETE FROM pending_imports");
+    for (const { id } of kept) for (const effect of pending[Number(id)]!) effect();
+  }
+}
+
+let handle: MessageDatabase | null = null;
 let handlePath: string | null = null;
 let opened = 0;
 // never cleared: a thread deleted and re-created can reuse its rowids, so only this count tells the two apart
@@ -36,7 +56,7 @@ export const workerReportFilter = "role = 'bot' AND kind = 'note' AND text GLOB 
   "AND (instr(text, 'DONE ') OR instr(text, 'FAIL ') OR instr(text, 'BLOCKED ')) " +
   "AND json_extract(json, '$.workerSessionId') IS NOT NULL";
 
-function open(): DatabaseSync {
+function open(): MessageDatabase {
   const file = DB_FILE();
   // Transcripts can contain private conversations and tool output. Create
   // the database with owner-only permissions and also repair an existing
@@ -45,7 +65,7 @@ function open(): DatabaseSync {
   try {
     chmodSync(file, 0o600);
   } catch {}
-  const db = new DatabaseSync(file);
+  const db = new MessageDatabase(file);
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA synchronous = NORMAL");
   db.exec(`
@@ -107,6 +127,9 @@ function open(): DatabaseSync {
       thread_id TEXT PRIMARY KEY,
       active_leaf_id TEXT
     );
+    CREATE TABLE IF NOT EXISTS pending_sync_tasks (
+      id INTEGER PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, update_json TEXT NOT NULL
+    );
   `);
   if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'messages_worker_reports'").get()) {
     // Include launch-only threads. A queued report may arrive for the first
@@ -136,12 +159,18 @@ function open(): DatabaseSync {
     console.warn("messages db: could not build optional indexes; will retry on next open", error);
   }
   db.function("message_changed", (threadId, id, deleted) => {
-    changes.set(String(threadId), (changes.get(String(threadId)) ?? 0) + 1);
-    for (const listener of changeListeners) listener(String(threadId), String(id), deleted === 1);
+    const notify = () => {
+      changes.set(String(threadId), (changes.get(String(threadId)) ?? 0) + 1);
+      for (const listener of changeListeners) listener(String(threadId), String(id), deleted === 1);
+    };
+    const publish = transaction?.publish;
+    if (publish) afterMessageCommit(() => publish(notify));
+    else notify();
     return null;
   });
   // An insert raises its thread's newest rowid; an insert trigger would slow a 237k-row import from 1.6 to 4.5 s.
   db.exec(`
+    CREATE TEMP TABLE pending_imports (id INTEGER PRIMARY KEY);
     CREATE TEMP TRIGGER message_updated AFTER UPDATE ON main.messages BEGIN
       SELECT message_changed(old.thread_id, old.id, 0);
       SELECT message_changed(new.thread_id, new.id, 0) WHERE new.thread_id IS NOT old.thread_id OR new.id IS NOT old.id;
@@ -152,7 +181,7 @@ function open(): DatabaseSync {
   return db;
 }
 
-/** Calls `listener` inside each statement on this process's handle that updates or deletes a row (`deleted` for a delete), so one that throws fails the write. */
+/** Local updates and deletes notify inside the statement. Imports notify after commit. */
 export function onMessageChange(listener: (threadId: string, id: string, deleted: boolean) => void): () => void {
   changeListeners.add(listener);
   return () => changeListeners.delete(listener);
@@ -161,7 +190,7 @@ export function onMessageChange(listener: (threadId: string, id: string, deleted
 /** The live handle — reopened when the file was removed out from under us
  * (tests wipe DATA_DIR between cases; a fresh Store must get a fresh DB,
  * not a handle onto an unlinked inode). */
-function db(): DatabaseSync {
+function db(): MessageDatabase {
   if (handle && handlePath === DB_FILE() && existsSync(DB_FILE())) return handle;
   try {
     handle?.close();
@@ -198,14 +227,20 @@ export interface ThreadRows {
 
 /** Read one thread, importing its legacy JSON file on first touch; `chars` is the rows' stored JSON size, which the thread cache weighs. */
 export function readThread(threadId: string, legacyFile: string): ThreadRows & { chars: number } {
-  const rows = db()
-    .prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid")
-    .all(threadId) as Array<{ json: string }>;
-  if (rows.length) {
+  // SAFETY: This projection selects the stored message JSON.
+  const rows = db().prepare("SELECT json FROM messages WHERE thread_id = ? ORDER BY rowid").iterate(threadId) as Iterable<{ json: string }>;
+  const messages: Message[] = [];
+  let chars = 0;
+  for (const row of rows) {
+    messages.push(rowToMessage(row));
+    chars += row.json.length;
+  }
+  if (messages.length) {
+    // SAFETY: The saved leaf is TEXT or NULL.
     const state = db()
       .prepare("SELECT active_leaf_id FROM thread_state WHERE thread_id = ?")
       .get(threadId) as { active_leaf_id: string | null } | undefined;
-    return { messages: rows.map(rowToMessage), activeLeafId: state?.active_leaf_id ?? null, chars: rows.reduce((sum, row) => sum + row.json.length, 0) };
+    return { messages, activeLeafId: state?.active_leaf_id ?? null, chars };
   }
   const legacy = importLegacy(threadId, legacyFile, "read");
   return { ...legacy, chars: legacy.messages.reduce((sum, message) => sum + JSON.stringify(message).length, 0) };
@@ -257,7 +292,7 @@ function databaseVersion(): string | undefined {
  * It holds through this handle's own writes, saved or still open: with onMessageChange telling each update and delete, what was read under it stays true.
  * Other connections never write message rows, so their commits leave it alone. */
 export function rowsVersion(): string | undefined {
-  if (db().isTransaction && !transaction) return undefined;
+  if (db().isTransaction && (!transaction || transaction.effects.length)) return undefined;
   return `${opened}:${undone}`;
 }
 
@@ -392,28 +427,43 @@ export function replaceThread(threadId: string, messages: Message[], activeLeafI
 }
 
 // the outermost withMessageTransaction open now; its end promise is made when a reader first waits on it
-let transaction: { ended?: Promise<void>; end?: () => void } | undefined;
+type Publish = (work: () => void) => void;
+let transaction: { effects: Array<() => void>; publish?: Publish; ended?: Promise<void>; end?: () => void } | undefined;
 let undone = 0;
 
-export function withMessageTransaction<T>(work: (database: DatabaseSync) => T): T {
+export function afterMessageCommit(effect: () => void): void {
+  if (transaction) transaction.effects.push(effect);
+  else effect();
+}
+
+export function withMessageTransaction<T>(work: (database: DatabaseSync) => T, publish?: Publish): T {
   const database = db();
   const nested = database.isTransaction;
+  const outer = !transaction;
   database.exec(nested ? "SAVEPOINT message_write" : "BEGIN IMMEDIATE");
-  if (!nested) transaction = {};
+  transaction ??= { effects: [] };
+  const { effects, publish: previous } = transaction;
+  const start = effects.length;
+  if (publish) transaction.publish = publish;
+  let result: T;
   try {
-    const result = work(database);
+    result = work(database);
+    if (outer && nested && effects.length) database.deferImport(effects);
     database.exec(nested ? "RELEASE message_write" : "COMMIT");
-    return result;
   } catch (error) {
     undone++;
-    database.exec(nested ? "ROLLBACK TO message_write; RELEASE message_write" : "ROLLBACK");
+    effects.length = start;
+    if (database.isTransaction) database.exec(nested ? "ROLLBACK TO message_write; RELEASE message_write" : "ROLLBACK");
     throw error;
   } finally {
-    if (!nested) {
-      transaction?.end?.();
+    transaction.publish = previous;
+    if (outer) {
+      transaction.end?.();
       transaction = undefined;
     }
   }
+  if (!nested) for (const effect of effects) effect();
+  return result;
 }
 
 /** Settles once the open withMessageTransaction commits or rolls back, or undefined outside one: another handle reads none of its writes before then. */

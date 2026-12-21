@@ -15,6 +15,33 @@ const question = (subtitle: string): Pick<Message, "role" | "kind" | "card"> => 
   role: "bot", kind: "options", card: { title: "Q", subtitle, options: ["Yes", "No"], askUser: true, staysOpen: true },
 });
 
+it("checks a tap on the active branch without replaying the shared history for every old edit", () => {
+  // Count visits instead of timing the send. A side question used to trigger
+  // a walk from every tip back to the root before the choice could appear.
+  let visits = 0;
+  const root: Message = {
+    id: "root", at: 1, role: "bot", text: "Earlier reply",
+    get kind(): "text" { visits++; return "text"; },
+  };
+  const side = { ...question("Old question?"), id: "old", at: 2, parentId: root.id };
+  const current = { ...question("Separate user?"), id: "current", at: 3, parentId: root.id };
+  const path = [root, current];
+  const check = (count: number) => {
+    const edits: Message[] = Array.from({ length: count }, (_, i) => ({
+      id: `edit-${i}`, at: i + 4, role: "user", kind: "text", parentId: side.id, text: "Yes",
+    }));
+    visits = 0;
+    expect(settledAsk([root, side, ...edits, current], current.id, path)).toBeNull();
+    return visits;
+  };
+  const baseline = check(1);
+  expect(check(40)).toBe(baseline);
+
+  // A tap on the side question itself still needs its own answer.
+  const answer: Message = { id: "answer", at: 4, role: "user", kind: "text", parentId: side.id, text: "Yes", answersCard: side.id };
+  expect(settledAsk([root, side, current, answer], side.id, path)?.answer).toBe(answer);
+});
+
 it("shows the chosen lunch edit and restores an unanswered dinner after switching back", () => {
   const store = new Store(() => ({ instanceId: "claude", model: "opus" }));
   const { threadId } = store.createBot({}, { seedMessages: false });

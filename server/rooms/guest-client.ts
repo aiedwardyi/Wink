@@ -42,6 +42,7 @@ import {
   finishBotAnswer,
   dropMyRoomBot,
   myRoomBots,
+  syncedRoomBots,
   saveMyRoomBot,
   markJoinedFilesDeleted,
   moveJoined,
@@ -132,6 +133,7 @@ const stateSchema = z.object({
   host: name,
   me: meSchema.extend({ pinned: z.boolean().optional().catch(undefined) }),
   hostSeats: z.array(id).optional(),
+  botSyncIds: z.record(id, z.string().min(1).max(96)).optional().catch(undefined),
   hostPhoto: z.string().regex(PHOTO_VERSION).optional().catch(undefined),
   people: z.array(personSchema.extend({ works: z.boolean().optional(), photo: z.string().regex(PHOTO_VERSION).optional().catch(undefined) })).max(100),
   bots: z.array(z.object({ id, name, color: z.string().max(64), mascotStyle: z.string().max(64).optional(), model: modelSchema })).max(100).default([]),
@@ -170,6 +172,7 @@ export interface JoinedView {
   works: string[];
   /** This PC's own bots the room still lists, by the host's id. */
   myBots: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: string }>;
+  syncedBotIds?: string[];
   plans?: GroupPlan[];
   /** Other bots answering now, on the host's PC or a teammate's; only while live. */
   working: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>;
@@ -188,6 +191,7 @@ export interface JoinedView {
 export type GuestResult<T> = { ok: true; value: T } | { ok: false; status: number; error: string; groupId?: string };
 
 export interface GuestClientDeps {
+  localBotId?(syncId: string): string | undefined;
   /** Relay bases a code's host may sit under: the enrolled one and the baked team one. */
   bases(): ReadonlyArray<string | null>;
   /** This PC as the host sees it: its own name and a steady id a Remove can bar. */
@@ -561,10 +565,21 @@ export class GuestClient {
     }
   }
 
+  botSyncIdsChanged(ids: ReadonlySet<string>): void {
+    for (const room of joinedRooms()) {
+      if (room.status === "joined" && syncedRoomBots(room, this.deps.localBotId).some(bot => ids.has(bot.syncId))) this.changed(room.roomId);
+    }
+  }
+
   /** Adds one of this PC's bots to the room; the host mints its room id. */
   async addBot(roomId: string, botId: string, name: string, color: string, mascotStyle?: string | null): Promise<GuestResult<{ id: string }>> {
     const creds = joinedKey(roomId);
     if (!creds) return failed(joinedRoom(roomId) ? 409 : 404, joinedRoom(roomId) ? "this room is read-only" : "not found");
+    const member = syncedRoomBots(joinedRoom(roomId)!, this.deps.localBotId).find((bot) => bot.botId === botId);
+    if (member) {
+      this.changed(roomId);
+      return { ok: true, value: { id: member.id } };
+    }
     const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/bots`, creds.key, JSON.stringify({ name: [...name].slice(0, NAME_MAX).join(""), color, ...(mascotStyle ? { mascotStyle } : {}) }));
     if (!reply.ok) {
       if (reply.status === 401) this.end(roomId, creds.key);
@@ -655,8 +670,10 @@ export class GuestClient {
     const creds = joinedKey(roomId);
     if (!creds) return failed(joinedRoom(roomId) ? 409 : 404, joinedRoom(roomId) ? "this room is read-only" : "not found");
     const reply = await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/bots/${id}/remove`, creds.key, "{}");
-    if (!reply.ok && reply.status === 401) this.end(roomId, creds.key);
-    if (!reply.ok && reply.status !== 404) return reply;
+    if (!reply.ok) {
+      if (reply.status === 401) this.end(roomId, creds.key);
+      if (reply.status !== 404 || joinedRoom(roomId)?.state?.bots?.some((bot) => bot.id === id)) return reply;
+    }
     dropMyRoomBot(roomId, id);
     this.changed(roomId);
     return { ok: true, value: true };
@@ -668,6 +685,12 @@ export class GuestClient {
     if (!setJoinedWorks(roomId, personId, on)) return failed(404, "not found");
     this.changed(roomId);
     return { ok: true, value: on };
+  }
+
+  postBot(roomId: string, id: string, text: string, syncId?: string) {
+    if (!syncId) return this.botSend(roomId, id, text);
+    const body = { botId: id, syncId, text: redactSecretsInText(cleanRoomText(text)), sendId: randomBytes(18).toString("base64url") };
+    return this.sendBotEntry(roomId, "bot-send", JSON.stringify(body));
   }
 
   /** Redact before splitting so a secret cannot straddle two messages. */
@@ -734,6 +757,11 @@ export class GuestClient {
     }
   }
 
+  botFiles(roomId: string, botId: string, text: string, fileIds: string[], syncId?: string): Promise<GuestResult<JoinedEntry>> {
+    // Older hosts ignore fileIds on bot-send but take them on bot-picture.
+    return this.sendBotEntry(roomId, "bot-picture", JSON.stringify({ botId, syncId, text, fileIds, sendId: randomBytes(18).toString("base64url") }));
+  }
+
   botPicture(roomId: string, id: string, text: string, replyToId: string, name: string, bytes: Buffer, signal: AbortSignal, starterLimited?: boolean): Promise<GuestResult<JoinedEntry>> {
     const metadata = Buffer.from(JSON.stringify({ botId: id, text: text.slice(0, 500), replyToId, starterLimited, name: name.slice(0, 200), sendId: randomBytes(18).toString("base64url") })).toString("base64url");
     return this.sendBotEntry(roomId, "bot-picture", bytes, { metadata, signal });
@@ -776,6 +804,13 @@ export class GuestClient {
     }
     const file = z.object({ file: fileSchema }).safeParse(reply.value);
     return file.success ? { ok: true, value: file.data.file, uploadId } : { ...unavailable(), uploadId };
+  }
+
+  /** Gives back this PC's uploads no message took. An older host has no such route and keeps them until its day-old sweep. */
+  async discard(roomId: string, fileIds: string[]): Promise<GuestResult<unknown>> {
+    const creds = joinedKey(roomId);
+    if (!creds) return failed(409, "this room is read-only");
+    return this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/discard`, creds.key, JSON.stringify({ fileIds }));
   }
 
   /** A file a held entry carries: the local copy, else fetched through the door with this room's key. */
@@ -934,6 +969,7 @@ export class GuestClient {
     const link = room.status === "joined" ? (this.syncs.get(room.roomId)?.link ?? "offline") : null;
     const sync = this.syncs.get(room.roomId);
     const listed = new Set(room.state?.teamBots?.filter((bot) => bot.owner === room.me.id).map((bot) => bot.id));
+    const syncedBotIds = syncedRoomBots(room, this.deps.localBotId).map((bot) => bot.botId);
     const myBots = room.status === "joined" && listed.size
       ? myRoomBots(room.roomId).filter((bot) => listed.has(bot.id)).map(({ id, botId }) => ({ id, botId, ...this.deps.botTurn?.(room.roomId, id) }))
       : [];
@@ -941,7 +977,15 @@ export class GuestClient {
     const working = status?.working.filter((bot) => !listed.has(bot.id)) ?? [];
     const helpers = room.status === "joined" ? sync?.helpers?.map(job => !status && (job.state === "working" || job.state === "queued")
       ? { ...job, state: "unreachable" as const } : job) : undefined;
-    return { roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room), canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots, working, online: status?.online ?? [], waiting: status?.waiting ?? [], ...(helpers?.length ? { helpers } : {}), botChain: this.deps.botChain?.(room.roomId) ?? 0, ...(this.gone.has(room.roomId) ? { gone: true } : {}) };
+    const view: JoinedView = {
+      roomId: room.roomId, status: room.status, link, me: room.me, state: room.state, ...joinedSummary(room),
+      canReact: link === "live" && Boolean(sync?.reacts), works: [...joinedWorks(room.roomId)], myBots,
+      working, online: status?.online ?? [], waiting: status?.waiting ?? [], botChain: this.deps.botChain?.(room.roomId) ?? 0,
+    };
+    if (syncedBotIds.length) view.syncedBotIds = syncedBotIds;
+    if (helpers?.length) view.helpers = helpers;
+    if (this.gone.has(room.roomId)) view.gone = true;
+    return view;
   }
 
   private alertLine(roomId: string, entry: JoinedEntry): void {

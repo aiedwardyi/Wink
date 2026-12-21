@@ -3,16 +3,18 @@ import { DatabaseSync } from "node:sqlite";
 import { parentPort } from "node:worker_threads";
 
 import { newestPaneLines, paneLines, type PaneLine } from "../shared/pane-note.ts";
-import { newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHit, type RecallRead, type SearchHit, type SendIdRows, type ThreadRows } from "./message-db.ts";
+import { newestStampOn, notesSinceOn, openCredentialCardsOn, quickAsksOn, recallHitsOn, replyIdOn, rowToMessage, searchMessagesOn, sendIdsOn, threadPageBeforeOn, threadRowsOn, threadTailOn, writeRowsOn, type FindPlace, type OpenCredentialCard, type RecallHit, type RecallRead, type SearchHit, type SendIdRows, type ThreadRows } from "./message-db.ts";
 import type { Message } from "./store.ts";
 
 /** In-chat find: searchMessages' arguments for one chat, `skip` as a list. */
 export type FindRead = { query: string; limit: number; before?: string; place?: FindPlace; chips?: boolean; skip: string[] };
+export type MediaPage = { messages: Message[]; cursor: number; parent?: string | null };
 
 /** The newest `count` rows (before the rowid `before` when given), with `writes` the rows that wrote files, with `notesSince` the newest reason lines of the notes since then, with `after` a page of stored rows past that cursor (`release` ends a load's pages early), with `sendIds` the user rows' sendIds, with `newest` the stamp a send is clocked past, with `asks` its open quick asks, with `find` a page of an in-chat find, with `recall` search_my_chats' hits, with `replyTo` the id of the bot's answer to the ask at that rowid, or with `openCredentials` every unanswered key card. */
-export type TailRead = { openCredentials: true } | ({ threadId: string } & ({ count: number; before?: number } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { replyTo: number }));
+export type TailRead = { openCredentials: true } | ({ threadId: string } & ({ media: { before: number; parent?: string } } | { count: number; before?: number } | { writes: true } | { notesSince: number } | { after: number } | { release: true } | { sendIds: true } | { newest: true } | { asks: true } | { find: FindRead } | { recall: RecallRead } | { replyTo: number }));
 export type TailRequest = TailRead & { id: number; file: string };
 export type TailReply<R extends TailRead> = R extends { notesSince: number } ? PaneLine[]
+  : R extends { media: unknown } ? MediaPage
   : R extends { after: number } ? Array<{ cursor: number; json: string }>
   : R extends { openCredentials: true } ? OpenCredentialCard[]
   : R extends { sendIds: true } ? SendIdRows
@@ -46,6 +48,7 @@ parentPort!.on("message", (request: TailRequest) => {
     // no messages.db yet: no rows here, so the store answers and imports any legacy file
     if (!existsSync(file)) {
       close();
+      if ("media" in request) throw new Error("missing media database");
       parentPort!.postMessage({ id, value: "notesSince" in request ? [] : "after" in request ? [] : "sendIds" in request ? { cursor: 0, rows: [] } : "newest" in request ? 0 : "asks" in request ? [] : "recall" in request ? { hits: [] } : "replyTo" in request ? {} : "find" in request || "openCredentials" in request ? [] : { messages: [], options: [], activeLeafId: null } });
       return;
     }
@@ -53,8 +56,10 @@ parentPort!.on("message", (request: TailRequest) => {
       close();
       open = { file, db: new DatabaseSync(file, { readOnly: true }), loads: new Set() };
     }
+    if ("media" in request) open.loads.add(request.threadId);
     const value = "openCredentials" in request ? openCredentialCardsOn(open.db)
       : "notesSince" in request ? newestPaneLines(paneLines(notesSinceOn(open.db, request.threadId, request.notesSince), request.notesSince))
+      : "media" in request ? mediaPage(open.db, request.threadId, request.media.before, request.media.parent)
       : "writes" in request ? { messages: writeRowsOn(open.db, request.threadId), options: [], activeLeafId: null }
       : "after" in request ? held(request.threadId, threadRowsOn(open.db, request.threadId, request.after, 1024))
       : "sendIds" in request ? sendIdsOn(open.db, request.threadId)
@@ -80,4 +85,25 @@ function held<T>(threadId: string, page: T[]): T[] {
     if (!open?.loads.size) close();
   }
   return page;
+}
+
+/** Walk one page backwards, keeping only possible inputs to messageRefs. */
+function mediaPage(db: DatabaseSync, threadId: string, before: number, parent?: string | null): MediaPage {
+  const messages: Message[] = [];
+  const rows = db.prepare("SELECT rowid, json FROM messages WHERE thread_id = ? AND rowid < ? ORDER BY rowid DESC LIMIT 8192");
+  rows.setReturnArrays(true);
+  let cursor = 0;
+  for (const row of rows.iterate(threadId, before)) {
+    cursor = Number(row[0]);
+    const message = rowToMessage({ json: String(row[1]) });
+    // A missing parent follows the preceding stored row. An explicit null ends the path.
+    if (parent !== undefined && message.id !== parent) continue;
+    const linked = message.kind === "text" && (message.role === "user"
+      ? message.text?.includes("<attached-")
+      : message.pictures || message.text?.includes("]"));
+    if (message.image || message.roomFiles || linked) messages.push(message);
+    parent = message.parentId === "" ? null : message.parentId;
+    if (parent === null) break;
+  }
+  return { messages, cursor, parent };
 }

@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 
-import type { Message } from "./store.ts";
+import type { Message, OptionCardData } from "./store.ts";
 import type { ThreadRowPage } from "./message-db.ts";
 import type { MigrationCrash, MigrationProgress } from "./thread-sync-v2-migration.ts";
 
@@ -101,6 +101,8 @@ export interface SyncChange {
   conflict: boolean;
 }
 
+export type SettledQuestions = Map<string, { card: OptionCardData; reply?: string }>;
+
 /** This PC's branch that another PC's head hid; with neither reason it can join, if it also began soon after a wake. */
 export interface SyncSplit {
   first: Message;
@@ -137,6 +139,7 @@ export type SyncRequest =
   | { method: "scan"; args: [string, number, number] }
   | { method: "variants"; args: [SyncScope, SyncKind, string] }
   | { method: "changes"; args: [SyncScope, number, number] }
+  | { method: "settledQuestions"; args: [SyncScope, number] }
   | { method: "threads"; args: [string] }
   | { method: "onPath"; args: [string, string[]] }
   | { method: "notices"; args: [SyncScope] }
@@ -146,7 +149,7 @@ export type SyncRequest =
   | { method: "migrate"; args: [SyncScope, MigrationCrash?, boolean?, Record<string, string>?] }
   | { method: "close"; args: [] };
 
-type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | MigrationProgress | SyncSplit | SyncMerge | SyncNotices | string[] | boolean | undefined;
+type SyncResponse = SyncApplyResult | SyncFlushResult | ThreadRowPage | SyncVariant[] | SyncState | SyncChange[] | SettledQuestions | MigrationProgress | SyncSplit | SyncMerge | SyncNotices | string[] | boolean | undefined;
 
 export class ThreadSyncV2 {
   private worker: Worker;
@@ -229,6 +232,10 @@ export class ThreadSyncV2 {
 
   changes(scope: SyncScope, after = 0, limit = 128): Promise<SyncChange[]> {
     return this.request({ method: "changes", args: [scope, after, limit] });
+  }
+
+  settledQuestions(scope: SyncScope, after: number): Promise<SettledQuestions> {
+    return this.request({ method: "settledQuestions", args: [scope, after] });
   }
 
   threads(botSyncId: string): Promise<string[]> {

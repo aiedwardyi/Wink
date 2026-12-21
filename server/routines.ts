@@ -59,6 +59,8 @@ export interface Routine {
   wake?: true;
   /** Set during a webhook run, so its turn keeps the webhook guard. */
   webhook?: true;
+  /** A wake set during a turn someone else started: its turn attaches no files either. */
+  guest?: true;
   nextRunAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -86,6 +88,7 @@ export interface RoutineRun {
   wake?: true;
   /** Set by a webhook run's wake, so its turn keeps the webhook guard. */
   webhook?: true;
+  guest?: true;
   /** A wake that rang after Wink was off at its time. */
   late?: true;
   /** A self-wake accepted for a turn in an owner chat. */
@@ -560,7 +563,7 @@ export class RoutineManager {
     );
   }
 
-  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> & { requestedBy?: string[] }, wake?: { threadId: string; webhook?: boolean }): Routine {
+  create(input: RoutineInput, request?: RoutineRequestCommitFor<"create"> & { requestedBy?: string[] }, wake?: { threadId: string; webhook?: boolean; guest?: boolean }): Routine {
     if (request) {
       const receipt = this.matchingRoutineRequestReceipt(request);
       if (receipt) {
@@ -587,6 +590,7 @@ export class RoutineManager {
     if (wake) {
       routine.wake = true;
       if (wake.webhook) routine.webhook = true;
+      if (wake.guest) routine.guest = true;
     }
     this.commitMutation(() => {
       this.routines.unshift(routine);
@@ -1092,6 +1096,7 @@ export class RoutineManager {
     };
     if (routine.wake) run.wake = true;
     if (routine.webhook) run.webhook = true;
+    if (routine.guest) run.guest = true;
     this.runs.push(run);
     if (this.runs.length > MAX_RUNS) this.runs.splice(0, this.runs.length - MAX_RUNS);
     return run;

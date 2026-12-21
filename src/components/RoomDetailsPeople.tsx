@@ -381,7 +381,9 @@ export function useJoinedPeopleManage(room: JoinedView) {
   };
 
   const removableBot = (bot: { id: string; name: string }) =>
-    myBots.some((own) => own.id === bot.id) || (owner && room.state?.teamBots?.some((each) => each.id === bot.id))
+    myBots.some((own) => own.id === bot.id) || (owner && (
+      room.state?.teamBots?.some((each) => each.id === bot.id) || room.state?.bots?.some((each) => each.id === bot.id)
+    ))
       ? botRemove.ask(bot.name, () => void removeMyBot(room.roomId, bot.id).catch(() => setProblem("errors.request")))
       : undefined;
 

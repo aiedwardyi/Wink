@@ -61,6 +61,7 @@ import { createUsageStats, desktopExitMessage, type TurnFacts } from "./usage-st
 import { watchLoopStalls } from "./loop-stalls.ts";
 import { openWhatsNew } from "./whats-new.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixes } from "./room-fixes.ts";
+import { fileRefusal } from "./group-post-files.ts";
 import { localHelpers, sharedHelpers, roomHelpers, pushRoomStatus, helperReceipt } from "./rooms/door.ts";
 import { rememberHelperOrigin, helperOrigin } from "./rooms/helper-origin.ts";
 import { mailboxScope, readMailboxBody } from "./mailbox.ts";
@@ -81,7 +82,7 @@ import { peopleOnlyRoom } from "./rooms/people-only.ts";
 import { captureHostBotPicture, hostSend, liveBotChain } from "./rooms/send.ts";
 import { keepRoomUploads } from "./rooms/upload-timeouts.ts";
 import { roomNotification, roomPing, type RoomAlert } from "./rooms/alerts.ts";
-import { configureRoomDoor, handleRoomDoor, hostNameChanged } from "./rooms/door.ts";
+import { configureRoomDoor, handleRoomDoor, hostBotChanged, hostNameChanged } from "./rooms/door.ts";
 import { roomPhotoRoute } from "./rooms/photos.ts";
 import { roomModelRoute } from "./rooms/models.ts";
 import { roomById, roomEntry, roomPeople, ROOM_TEXT_MAX } from "./rooms/db.ts";
@@ -179,7 +180,7 @@ import { handoffContext, handoffRecord, handoffReferences, handoffReply, packHan
 import { codexResumeReplayRoom, contextWindowFor, estimateContextTokens, fitsOnNativePrompt, holdWorkerNotes, knownCatalogContextWindow, NATIVE_SUMMARY_WINDOW, nativeCompactAt, nativeReplayBudget, nearNativeCompact, paneNotesSinceLastUserTurn, planCompaction, planSummaryGrace, prepareModelContext, prepareNativeReplay, routineCardsSinceLastUserTurn, summarizesOnEstimate, supersededCompactionIds, type SummaryGrace } from "./context-compaction.ts";
 import { decodeCodexSelection, OFFICIAL_CODEX_PROVIDER } from "./drivers/codex-catalog.ts";
 import { modelWindows, orderedLogins, permitted } from "./limit-rotation.ts";
-import { accountKey, chooseHandoff, subscriptionLogin, subscriptionLabel } from "./limit-handoff.ts";
+import { accountKey, chooseHandoff, recoverAccount, showSignOutSwitch, signedOutLogin, subscriptionLogin, subscriptionLabel } from "./limit-handoff.ts";
 import { decodeInjectId } from "./drivers/local-inject.ts";
 import { createSummaryBuild, inlineDeadlineMs, inlineSummarizer, type SummaryWait } from "./summary-build.ts";
 import { createSummaryRepair, logSummaryCall } from "./summary-repair.ts";
@@ -188,7 +189,7 @@ import { cliLauncher, findCliCandidates, resetPathCache } from "./env-path.ts";
 import { keepLauncher, keptLaunchers } from "./engine-restore.ts";
 import { buildNotification, type Notification } from "./notify.ts";
 import { watchAskHold } from "./ask-hold.ts";
-import { askTurnTexts, closedAskNotes, memberClosedAskNotes, watchSkippedQuestions } from "./ask-user.ts";
+import { askTurnTexts, closedAskNotes, memberClosedAskNotes, settledReplayQuestions, watchSkippedQuestions } from "./ask-user.ts";
 import {
   createPingLimiter,
   pingForMailbox,
@@ -350,7 +351,7 @@ import {
 import { stallErrorActivity } from "./room-error-attribution.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
 import { foldContinuationStart, joinRunningTurn, routeContinuations, type ContinuationUsage } from "./continuation-turn.ts";
-import { applyPendingModel, switchHeld, usageMovePatch, type PendingModelBot } from "./pending-model.ts";
+import { applyPendingModel, automaticContinuity, switchHeld, usageMovePatch, type PendingModelBot } from "./pending-model.ts";
 import { botClears, groupClears } from "./wire-clears.ts";
 import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts";
 import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./turn-reply.ts";
@@ -589,6 +590,8 @@ import { importRooms, joinTeamRooms, publishRooms, roomEdited, roomRemoved, type
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { syncHold } from "./sync-hold.ts";
 import { callLinesSinceLastUserTurn, createLiveCallRoutes, isCallKeyCard } from "./live-call.ts";
+import { exchangeVoiceOffer, voiceTrialSettings } from "./openai-live.ts";
+import { bindVoiceTurn, voiceAnswer, voiceTurn } from "./voice-answer.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyAccepted, geminiKeyRuns, recordGeminiKeyModelUnavailable, runsOnGeminiKey, savedKeyChatAuth } from "./gemini-key-mode.ts";
 import { antigravityMainSignedIn } from "./drivers/antigravity-home.ts";
 import { roomTail } from "./rooms/voice-tail.ts";
@@ -1162,16 +1165,17 @@ async function resolvedBotSelection(
 // route: the saved selection with a bare local model ID resolved to its qualified route.
 function automaticBotSelection(bot: BotRecord, task?: TaskRecord, fallbackId?: string, route?: ModelSelection) {
   const continuityId = task?.lastInstanceId && (accounts.get(task.lastInstanceId)?.of ?? task.lastInstanceId);
-  const requireAccess = !continuityId && !bot.tasks?.some((thread) => thread.lastInstanceId);
+  const continuity = task && automaticContinuity(bot, task.threadId, continuityId || undefined, task.lastModel);
+  const requireAccess = !continuity?.instanceId && !bot.tasks?.some((thread) => thread.lastInstanceId);
   const current = requireAccess && route ? route : bot.modelSelection;
-  const preferredIds = [...new Set([continuityId, current.instanceId, fallbackId].filter(Boolean))];
+  const preferredIds = [...new Set([continuity?.instanceId, current.instanceId, fallbackId].filter(Boolean))];
   const preferred = preferredIds.flatMap((instanceId) => {
     const instance = registry.get(instanceId!);
     return instance ? [liveAutomaticCandidate(instance)] : [];
   });
   const input = {
     current: botAccounts.normalizeEffort(current),
-    continuity: task ? { instanceId: continuityId || undefined, model: task.lastModel } : undefined,
+    continuity,
     required: automaticRequirements(bot),
     requireAccess,
   };
@@ -1361,7 +1365,9 @@ roomFixes = createRoomFixes({
   },
   git: mapGit,
   gh: ghRun,
-  botSend: (roomId, id, text) => guestClient.botSend(roomId, id, text),
+  localBotId: roomLocalBotId,
+  botSend: (...args) => guestClient.postBot(...args),
+  fileClient: () => guestClient,
 });
 const botAccounts: BotAccounts = new BotAccounts(accounts, registry, store, {
   rotation: () => limitWaits.deps.rotation,
@@ -1699,7 +1705,8 @@ const limitWaits = new LimitWaits({
   deviceId: () => profileSyncSettings.deviceId,
   rotation: {
     login: waitLogin,
-    snapshot: refused => orderedLogins(usageRows().flatMap(({ id }) => waitLogin(id, id === refused) ?? []), cfg.usageOrder?.orders),
+    signedOut: id => signedOutLogin(id, registry, accounts),
+    snapshot: (refused, source) => orderedLogins(usageRows().flatMap(({ id }) => source?.id === id ? source : waitLogin(id, id === refused) ?? []), cfg.usageOrder?.orders),
     allowed: slot => permitted(DATA_DIR, slot),
     stopped: slot => registry.accountBlocked(slot.id) && !registry.signingOutNow(slot.id) &&
       !accounts.shownDrain(slot.id) && (accounts.get(slot.id)?.generation ?? 0) === slot.generation,
@@ -1738,15 +1745,19 @@ const limitWaits = new LimitWaits({
     commit: async (id, guard) => { await accountRuntime.useForBots(id, guard); },
     label: (slot, row) => subscriptionLabel(slot, row, accountNames.get(slot.id), registry.accountSnapshot(slot.id)?.account),
   },
-  handoff: (row, slots) => {
+  handoff: (row, slots, refresh) => {
     const bot = store.bot(row.botId);
     if (!bot || bot.pendingModelSelection || hasQueuedPrivateSends(bot.id)) return;
     return chooseHandoff(row, slots, bot, {
       accounts, botAccounts, registry, automaticRequirements,
-      candidate: instance => liveAutomaticCandidate(instance, true),
+      candidate: instance => {
+        const candidate = liveAutomaticCandidate(instance, true);
+        if (refresh) candidate.rateLimits = undefined;
+        return candidate;
+      },
       control: (slot, choice) => waitControlKey(bot, slot.id, choice, slot.base === slot.id ? null : slot.id, false, row.threadId, row.origin.roomLimitId),
       activate: choice => {
-        store.patchBot(bot.id, usageMovePatch(bot, choice));
+        store.patchBot(bot.id, usageMovePatch(bot, choice, refresh ? row.threadId : undefined));
         warmPool.retire({ instanceId: row.selection.instanceId, threadId: row.threadId }, "engine switched");
       },
     });
@@ -1783,7 +1794,9 @@ const limitWaits = new LimitWaits({
       : startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id, row) }).then(() => undefined),
   changed: (row, usageWait) => {
     if (!store.taskByThread(row.botId, row.threadId)) return;
+    if (usageWait?.signedOut) return showSignOutSwitch(store, botAccounts, row, usageWait);
     const message = store.row(row.threadId, row.messageId);
+    if (message?.tool?.usageWait?.signedOut) return;
     if (message?.tool && JSON.stringify(message.tool.usageWait) !== JSON.stringify(usageWait)) {
       store.patchRow(row.threadId, row.messageId, { tool: { ...message.tool, usageWait },
         ...(usageWait?.account && { turnModel: botAccounts.messageModel(row.selection) }) });
@@ -1791,6 +1804,7 @@ const limitWaits = new LimitWaits({
   },
 });
 
+const dispatchKeys = new Map<string, string>();
 const wireBot = (bot: BotRecord & PendingModelBot) => {
   const workspace = workspaceDir(bot.id);
   const {
@@ -1821,6 +1835,7 @@ const wireBot = (bot: BotRecord & PendingModelBot) => {
     // busy snapshot must not invent a wait on bot.threadId (routines and
     // channels run elsewhere).
     workingThreadId: activeThreadId ?? null,
+    dispatchKey: activeThreadId ? dispatchKeys.get(activeThreadId) : null,
     keepGoing: keepGoing.view(bot.id),
     // null, not omitted: an applied pick must clear the client's copy
     pendingModelSelection: rest.pendingModelSelection ? botAccounts.normalizeEffort(rest.pendingModelSelection) : null,
@@ -1894,11 +1909,12 @@ function ensureProfileSyncWorkspace(folder: string): void {
   };
 }
 
-function syncBotId(localId: string): string {
+function syncBotId(localId: string, notify = true): string {
   const existing = profileSyncSettings.botMap[localId];
   if (existing) return existing;
   const id = randomUUID();
   profileSyncSettings.botMap[localId] = id;
+  if (notify) hostBotChanged(localId);
   return id;
 }
 
@@ -2057,10 +2073,11 @@ function publishProfileChanges(): number {
   const bots = profileSyncBots();
   const unmapped = bots.filter((bot) => !profileSyncSettings.botMap[bot.id]);
   const changed = unsyncedChanges(synced, [
-    ...bots.map((bot) => ({ entity: "bot" as const, entityId: syncBotId(bot.id), changes: portableSyncChanges(bot, folder) })),
+    ...bots.map((bot) => ({ entity: "bot" as const, entityId: syncBotId(bot.id, false), changes: portableSyncChanges(bot, folder) })),
     ...localSectionChanges(),
     { entity: "order", entityId: profileSyncSettings.workspaceId, changes: localOrderChanges(true) },
   ]);
+  hostBotChanged();
   const rooms = publishRoomsSafely(folder);
   // a trashed or timer-emptied bot keeps its sync id and is not missing
   const liveBotIds = new Set([
@@ -2219,6 +2236,7 @@ async function importProfileChanges(): Promise<void> {
     hostNameChanged();
     broadcast({ kind: "config", ...configStatus() });
   }
+  const bound = new Set<string>();
   for (const item of plan.bots) {
     const remoteBot = state.bots[item.globalId]!;
     let bot = item.localId ? store.bot(item.localId) : null;
@@ -2236,7 +2254,12 @@ async function importProfileChanges(): Promise<void> {
         autoApprove: true,
       }, { seedMessages: false, id: item.localId ?? undefined });
     }
+    const previousId = profileSyncSettings.botMap[bot.id];
     bindSyncId(profileSyncSettings.botMap, bot.id, item.globalId);
+    if (previousId !== item.globalId) {
+      hostBotChanged(bot.id);
+      bound.add(item.globalId);
+    }
     // the avatar keeps its local base, so a later pass applies it once Drive delivers the asset
     if (!applySyncedBotFields(bot, remoteBot, item.apply, sectionNames, folder)) missingAssets.push(String(remoteBot.avatarAsset));
     if (item.apply.chiefOfStaff === true) chiefs.push(bot.id);
@@ -2247,6 +2270,7 @@ async function importProfileChanges(): Promise<void> {
       markSynced(synced, { entity: "bot", entityId: item.globalId, changes: Object.fromEntries(Object.entries(local).filter(([field]) => !(field in remoteBot))) });
     }
   }
+  if (bound.size) guestClient.botSyncIdsChanged(bound);
   if (!remote.invalidFiles.length) {
     ensureMemorySyncDevice(memorySyncLedger, memoryJobDevice);
     for (const [botId, syncId] of Object.entries(profileSyncSettings.botMap)) {
@@ -2518,6 +2542,7 @@ const groupWithThread = (group: GroupRecord) => ({
 // broadcast. Bot frames are the slim wire shape (no transcript); the few
 // endpoints whose callers need the transcript (task create/switch, imports)
 // still send their richer payload on top.
+let followingAtStartup = false;
 store.onChange((change) => {
   try {
     if (change.type === "message" && !change.imported && change.message.role === "user" && !change.message.from && !change.message.origin && !isVoiceLine(change.message)) {
@@ -2568,8 +2593,12 @@ store.onChange((change) => {
     case "bot": {
       const bot = store.bot(change.botId);
       if (bot?.paneWakePaused || bot?.shareTerminalWithChat === false) paneWake.reconcile(change.botId);
-      // clients drop messages for a thread their bot is not on, so a switch carries the new transcript
-      if (bot) broadcast({ kind: "bot", bot: change.switched ? publicBot(bot) : wireBot(bot) });
+      if (!bot) break;
+      // Boot precedes the first snapshot and stream cursor. Later switches must replay even with no clients.
+      const bootSwitch = change.switched && followingAtStartup && !sseClients.size;
+      // A cold winner above the warm chat row cap would block the first send.
+      if (bootSwitch) store.messagesFor(bot.threadId);
+      broadcast({ kind: "bot", bot: change.switched && !bootSwitch ? publicBot(bot) : wireBot(bot) });
       break;
     }
     case "bot.deleted":
@@ -2843,6 +2872,7 @@ function checkThreadSyncGate(): void {
 }
 
 function syncAllThreads(): void {
+  hostBotChanged();
   const announced = liveSyncOn();
   syncAllThreadsNow();
   // The first pass that starts chat sync also publishes this PC's writer for live sync.
@@ -3170,7 +3200,7 @@ const googleSync = createGoogleSync({
     profileSyncSettings.syncChats = true;
     profileSyncSettings.syncedHashes = syncedInFolder(profileSyncSettings.syncedHashes, mirror);
     // Chats republish under these ids. A cleared map would leave them on the old ones.
-    for (const bot of profileSyncBots()) syncBotId(bot.id);
+    for (const bot of profileSyncBots()) syncBotId(bot.id, false);
     profileSyncSettings = saveProfileSyncSettings(DATA_DIR, profileSyncSettings);
     syncAllThreads();
     if (!move) threadSyncV2?.republish();
@@ -3334,7 +3364,7 @@ const SSE_HEARTBEAT_MS =
     ? configuredSseHeartbeatMs
     : 15_000;
 let lastSeq = 0;
-const replayBuffer: Array<{ seq: number; kind: string; frame: string | null; key?: string; payload?: Record<string, unknown> }> = [];
+const replayBuffer: Array<{ seq: number; kind: string; frame: string | null; key?: string; payload?: Record<string, unknown>; question?: Notification }> = [];
 /** The newest seq that fell off the ring; a cursor at or past it can still resume. */
 let replayFloor = 0;
 
@@ -3403,6 +3433,11 @@ function broadcast(payload: Record<string, unknown>) {
  * optimistic thinking state only on busy:true. */
 function replaySlot(seq: number, kind: string, safe: Record<string, unknown>, frame: string): (typeof replayBuffer)[number] {
   if (kind === "screen") return { seq, kind, frame: null };
+  if (kind === "notify") {
+    // SAFETY: notify and roomAlert both broadcast a Notification.
+    const question = safe.notification as Notification;
+    if (question.kind === "question" && question.cardId) return { seq, kind, frame, question };
+  }
   const bot = kind === "bot" ? safe.bot as Record<string, unknown> | undefined : undefined;
   const key = kind === "task.packet" && typeof safe.threadId === "string" ? `packet:${safe.threadId}`
     : bot && typeof bot.id === "string" ? `bot:${bot.id}` : undefined;
@@ -3478,6 +3513,10 @@ const readOnlyTurnThreads = new Set<string>();
 const joinedRoomThreads = roomTaskThreads();
 /** Joined-room task threads whose current turn someone other than this PC's person asked for. */
 const joinedGuestThreads = new Set<string>();
+/** Hosted room turns ("botId threadId") someone else started: their ask, or the wake or worker report that follows it. */
+const guestStartedTurns = new Set<string>();
+/** Group wakes someone else's turn set: runClaimedGroupMemberTurn must read this before its first await. */
+const guestWakes = new Set<string>();
 /** Threads whose native session only guests' read-only turns built. */
 const guestSessions = new GuestSessions();
 
@@ -4145,6 +4184,7 @@ function forgetTurnThread(threadId: string) {
   liveTurnIdByThread.delete(threadId);
   settledTurnIdByThread.delete(threadId);
   turnDispatchedAt.delete(threadId);
+  dispatchKeys.delete(threadId);
   turnStartedAtMs.delete(threadId);
   turnInterruptedAt.delete(threadId);
   pendingInterruptThreads.delete(threadId);
@@ -4681,6 +4721,7 @@ bus.subscribe((event: RuntimeEvent) => {
       const instance = event.providerInstanceId ? providerReload.started(threadId, event.providerInstanceId) : null;
       if (instance) workerTurns.capture(botId, threadId, instance);
       turnRegistry.start(turnId, { botId, threadId, owner: "user", attended: !isUnattended(botId, threadId), depth: 0, rootId: rootForStart(threadId, { kind: "inherit-thread" }) });
+      dispatchKeys.set(threadId, turnId);
       store.setActivity(botId, "working", threadId);
       dispatchedThreads.set(botId, threadId);
       liveTurnIdByThread.set(threadId, turnId);
@@ -5127,6 +5168,7 @@ bus.subscribe((event: RuntimeEvent) => {
             ...(event.summarized ? { summarized: true } : stamp ? { comm: stamp } : {}),
           },
         );
+        if (message.text) event[voiceTurn]?.finals.set(message.id, message.text);
         markChatLatency({ threadId: event.threadId, turnId: event.turnId }, "assistant.persisted", {
           turnId: event.turnId,
           assistantMessageId: message.id,
@@ -5630,8 +5672,10 @@ bus.subscribe((event: RuntimeEvent) => {
           ? store.patchRow(roomThreadId, previousId, { role: "bot", kind: "activity", tool })
           : pushMessage({ role: "bot", kind: "activity", tool });
       });
-      if (turnOwnerId && event.signedOut && event.providerInstanceId) limitWaits.signedOut(event.threadId, event.turnId, event.providerInstanceId);
-      if (event.signedOut && event.providerInstanceId) void accountRuntime.signedOut(event.providerInstanceId).catch(() => console.error("Signed-out account could not be saved"));
+      if (event.signedOut && event.providerInstanceId) {
+        const saved = accountRuntime.signedOut(event.providerInstanceId).catch(() => console.error("Signed-out account could not be saved"));
+        if (turnOwnerId) limitWaits.signedOut(event.threadId, event.turnId, event.providerInstanceId, row?.id, saved);
+      }
       if (limit && row) {
         const report = rateLimitsByInstance.get(event.providerInstanceId ?? "");
         limitWaits.failed(event.threadId, event.turnId, limit, row.id,
@@ -5722,6 +5766,10 @@ bus.subscribe((event: RuntimeEvent) => {
           dispatchedAt: dispatched,
           stopReason: event.stopReason,
         });
+        if (event[voiceTurn] && !origin && !member && !superseded && !interrupted && !staleTurnEvent(event.threadId, event.turnId)) {
+          const answer = voiceAnswer(store, event, turnRows);
+          if (answer) broadcast(answer);
+        }
         markTurnSettled(event.threadId, event.turnId);
         const disowned = Boolean(event.turnId && disownedTurnIds.delete(event.turnId));
         paneDeliveries.complete(event.threadId, event.turnId, !superseded && !disowned && (event.promptAccepted || event.ok && !interrupted));
@@ -5795,7 +5843,7 @@ bus.subscribe((event: RuntimeEvent) => {
           }
           const finishBoardCalls = boardCalls.takeTurnEnd(event.threadId, event.ok && !interrupted);
           const finishForumTurn = forumTurnWatcher.detachTurnCompleted(bot.id, event.threadId, event.ok && !interrupted, undefined, undefined, event.turnId);
-          limitWaits.settled(event.threadId, event.turnId, event.ok, interrupted);
+          limitWaits.settled(event.threadId, event.turnId, event.ok, interrupted, event.promptAccepted);
           if (paneNoteTurnThreads.has(event.threadId)) paneWake.completed(bot.id, event.threadId, event, stopped, () => heldPaneNoteWaiting(store, bot.id, event.threadId, row => webhookWork(row) !== !!origin));
           // settled → idle; a setup failure already marked it dead, keep that.
           // A room lane's turn ran beside the bot's own turn: only its lane frees, below.
@@ -5909,7 +5957,7 @@ bus.subscribe((event: RuntimeEvent) => {
         paneDeliveries.complete(event.threadId, event.turnId, !superseded && (event.promptAccepted || event.ok && !interrupted));
         saveLandedCloses(event.threadId, event.turnId, !superseded && (event.promptAccepted || event.ok && !interrupted));
         markTurnSettled(event.threadId, event.turnId);
-        if (!superseded) limitWaits.settled(event.threadId, event.turnId, event.ok, interrupted);
+        if (!superseded) limitWaits.settled(event.threadId, event.turnId, event.ok, interrupted, event.promptAccepted);
         routineRun = routines?.handleRuntimeEvent(event, routineOwnerId, settledReply?.messageId) ?? null;
       }
       const roomHeld = roomLimits.holdingSlot(event.threadId);
@@ -6920,7 +6968,9 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
   // (askBotAndWait) never clears a live wait that is not being replaced.
   const announceDispatch = () => {
     markChatLatency({ sendId: latencySendId, threadId }, "turn.dispatch");
-    broadcast({ kind: "turn.dispatch", threadId, createdAt: new Date().toISOString() });
+    const createdAt = new Date().toISOString();
+    dispatchKeys.set(threadId, createdAt);
+    broadcast({ kind: "turn.dispatch", threadId, createdAt });
   };
   announceDispatch();
   const commsDepth = opts?.commsDepth ?? 0;
@@ -6932,7 +6982,13 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
 
   // The claim names the verified login, even if Main moved while it waited for reset.
   const waitClaim = opts?.limitWaitId ? limitWaits.store.get(opts.limitWaitId) : undefined;
-  const selection = opts?.runOn === "cloud" ? bot.modelSelection : opts?.limitWaitId
+  const recovery = !lane && !opts?.limitWaitId && opts?.runOn !== "cloud" && recoverAccount(limitWaits, botAccounts, registry, bot, threadId, ownsSend);
+  let switched = false;
+  if (recovery) {
+    switched = await recovery;
+    if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
+  }
+  const selection = opts?.runOn === "cloud" ? bot.modelSelection : opts?.limitWaitId || switched
     ? waitClaim?.selection ?? botAccounts.resolve(bot, automaticRequirements(bot))
     : await resolvedBotSelection(bot, task, lane && beside ? "room" : "send", ownsSend);
   if (!ownsSend()) return startedTurn(opts?.userMessage, { cancelled: true });
@@ -8321,6 +8377,11 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         if (cwd) turnCwdByThread.set(threadId, cwd);
         else turnCwdByThread.delete(threadId);
         wordlessReply.dispatched(threadId, typed);
+        if (userMessage.call?.order && !lane && !webhook && !joining && !folded.length && !late.length && !mailParts.length &&
+            !paneNoteIds.length && !opts?.limitWaitId && !opts?.keyModelMoved && turnStartedByUser(opts) &&
+            (opts?.call?.order || opts?.excludeMessageIds?.length === 1 && opts.excludeMessageIds[0] === userMessage.id)) {
+          bindVoiceTurn(input, bot.id, userMessage, initialText, () => ownsSend() && Boolean(voiceTrial() && teamReports.member()));
+        }
         return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {
           captureWorkerTurn();
           if (pauseTarget && turnMessageOrder !== undefined) crossChatPause.noteTurnDispatched(bot.id, threadId, pauseTarget, turnMessageOrder, deliveredPauseSeq);
@@ -8563,10 +8624,13 @@ routines = new RoutineManager({
     const automationSource = run.triggerSource ?? "schedule";
     if (source.group) {
       // Wait in the routine queue, never the room's: only this one can cancel the run and keeps its trigger.
-      if (botWorking(source.bot.id, source.threadId)) throw busyRejection("the room is busy");
+      // the room's queue would drop who started the wake
+      if (botWorking(source.bot.id, source.threadId) || (run.guest && threadHasLiveTurn(source.threadId))) throw busyRejection("the room is busy");
       const webhook = automationSource === "webhook" || run.webhook === true;
       if (!webhook && routineTriggerIsUnattended(automationSource)) markUnattended(source.threadId);
       else if (!webhook) clearUnattended(source.bot.id, source.threadId);
+      const guestWake = run.guest ? `${source.bot.id} ${source.threadId}` : undefined;
+      if (guestWake) guestWakes.add(guestWake);
       // claimed synchronously; the scheduler must not wait out the turn and its chained replies
       void runGroupMemberTurn(
         source.group.id,
@@ -8584,8 +8648,10 @@ routines = new RoutineManager({
       ).then((started) => {
         if (!started) onDispatchError("The routine's room is no longer available");
       }, (error) => onDispatchError(error instanceof Error ? error.message : String(error)));
+      if (guestWake) guestWakes.delete(guestWake);
       return;
     }
+    if (run.guest && joinedRoomThreads.has(source.threadId)) joinedGuestThreads.add(source.threadId);
     const started = await startTurn(source.bot.id, line, {
       threadId: source.threadId,
       wakeChatRunId: run.wake && run.runOn !== "cloud" && ownerChats(source.bot, notOwnerChats()).includes(source.threadId)
@@ -8656,10 +8722,14 @@ emptyExpiredTrash();
 setInterval(emptyExpiredTrash, 6 * 60 * 60_000).unref?.();
 startupTiming.mark("boot.newestChat");
 // One chat per bot: open each idle bot on its newest user chat, never a routine run or room task.
-const sideThreads = sideThreadIds();
+let sideThreads: Set<string> | undefined;
+followingAtStartup = true;
 for (const bot of store.bots) {
-  if (!botHasActiveTurn(bot.id)) store.followNewestTask(bot.id, sideThreads);
+  if (botHasActiveTurn(bot.id) || !bot.tasks || bot.tasks.length < 2) continue;
+  sideThreads ??= sideThreadIds();
+  store.followNewestTask(bot.id, sideThreads);
 }
+followingAtStartup = false;
 startupTiming.mark("boot.routinesStart");
 routines.start();
 
@@ -8986,7 +9056,12 @@ configureRoomAsks({
   endSession: async (ask) => { const bot = store.bot(ask.botId); await (bot && botAccounts.instance(bot, ask.threadId)?.adapter.endSession?.(ask.threadId)); },
   alert: roomAlert,
 });
-configureRoomDoor({ store, onHelperExit: paneOwners.activity, mintRoomCode: () => phoneAccess.mintRoomCode(true), hostName: () => cfg.profile?.name?.trim() || "The host", hostAvatar: () => cfg.profile?.avatarUrl, turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
+function roomLocalBotId(syncId: string) {
+  return profileSyncSettings.syncChats && profileSyncSettings.folder ? localBotIdForGlobal(syncId) : undefined;
+}
+
+configureRoomDoor({ store, botSyncId: (id) => chatSyncBotId(profileSyncSettings, id), removeMember: (...args) => groupRoutes.removeMember(...args),
+  onHelperExit: paneOwners.activity, mintRoomCode: () => phoneAccess.mintRoomCode(true), hostName: () => cfg.profile?.name?.trim() || "The host", hostAvatar: () => cfg.profile?.avatarUrl, turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
 sweepRoomFiles(store.groups);
 const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
   client: { botSend: (...args) => guestClient.botSend(...args), botPicture: (...args) => guestClient.botPicture(...args), file: (...args) => guestClient.file(...args) },
@@ -9035,6 +9110,7 @@ const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
 });
 startupTiming.mark("boot.guests");
 const guestClient: GuestClient = new GuestClient({
+  localBotId: roomLocalBotId,
   bases: () => [phoneAccess.base(), teamRelayBase(googleEnv.teamRelay)],
   joiner: () => ({ name: cfg.profile?.name?.trim() || deviceDisplayName(deviceName, process.env.ORBIT_DEVICE_NAME, osHostname()), device: profileSyncSettings.deviceId }),
   ownRoom: (code) => ownRoomGroup(code, store.groups),
@@ -9224,6 +9300,7 @@ async function runClaimedGroupMemberTurn(
   const askEntry = requestId ? askById(requestId)?.entryId : undefined;
   const answering = askEntry ? store.messagesFor(threadId).find((message) => message.roomEntryId === askEntry)?.id : dispatchedInstructionId;
   roomTurnLines.set(slot, { from: { botId: bot.id, name: bot.name, color: bot.color }, ...(answering ? { turnLineId: answering } : {}), ask: Boolean(askEntry) });
+  const guest = !requestId && guestWakes.has(`${botId} ${threadId}`);
   // sendTurn emits turn.completed, which drops the binding. Every other
   // exit from this function must drop it too, or a failed setup leaks it.
   let keepRoomTurnInstruction = false;
@@ -9327,6 +9404,8 @@ async function runClaimedGroupMemberTurn(
   const guestAsked = requestId && (!askFromHost(lead) || riders.some((ask) => !askFromHost(ask)));
   // A teammate who may make bots work runs under the host's setting for this bot: Auto as set, else read-only.
   const guestReadOnly = Boolean(guestAsked && (!bot.autoApprove || !works));
+  if (guestAsked || guest) guestStartedTurns.add(`${botId} ${threadId}`);
+  else if (!limitClaim) guestStartedTurns.delete(`${botId} ${threadId}`);
   if ((!works || guestReadOnly) && instance.adapter.capabilities.readOnlyTurns !== true) {
     if (authority) void endAsk(authority, "failed", cantWorkLine(bot.name, userName));
     return true;
@@ -10309,11 +10388,18 @@ function voiceCallsChanged() {
   voiceCallsSeen = now;
 }
 
+function voiceTrial() {
+  return voiceTrialSettings(process.env, cfg.imageGen?.key);
+}
+
 function configStatus() {
   return {
     xai: { configured: Boolean(cfg.xai?.key) },
     gemini: { configured: Boolean(cfg.gemini?.apiKey), introSeen: callIntro.seen(), chatAuth: geminiChatAuth(cfg) },
-    liveCall: { voice: cfg.liveCall?.voice ?? LIVE_VOICE, answer: cfg.liveCall?.answer ?? "gemini" },
+    liveCall: {
+      voice: cfg.liveCall?.voice ?? LIVE_VOICE, answer: cfg.liveCall?.answer ?? "gemini",
+      openaiTrial: voiceTrial() && teamReports.member() ? true : undefined,
+    },
     openaiCompat: { configured: Boolean(cfg.openaiCompat?.key) },
     composio: {
       configured: composio.configured(cfg),
@@ -10470,6 +10556,10 @@ function guestRoomTurn(botId: string, threadId: string) {
   const hosted = store.groupByThread(threadId)?.hosted;
   return readOnlyRoomTurn(botId, threadId) || joinedGuestThreads.has(threadId) || Boolean(hosted && teammateAskTurn(hosted.roomId, threadId, botId));
 }
+/** A guest turn, or one that follows someone else's ask after it ended: it attaches no files. */
+function guestStartedTurn(botId: string, threadId: string) {
+  return guestRoomTurn(botId, threadId) || guestStartedTurns.has(`${botId} ${threadId}`);
+}
 /** The caller's live reply and its model's context window: web_read's read stop counts per reply. */
 function readerTurn(botId: string, threadId: string) {
   const live = turnRegistry.current(threadId, botId);
@@ -10489,6 +10579,7 @@ const boardRoutes = createBoardRoutes({
 });
 const internalRoutes = createInternalRoutes({
   readOnlyTurn: readOnlyRoomTurn,
+  guestTurn: guestStartedTurn,
   forumScope: callerForumScope,
   planHint: { room: sharedTurn(store, joinedRoomThreads), workerReady: workerEngineSignedIn, livePanes: botLivePanes },
   onPauseAutomaticWakes: notePauseAutomaticWakes,
@@ -10628,7 +10719,11 @@ applyBrandLeadBot({
   },
   applyProfile: botRoutes.applyProfile,
 });
-const liveCall = createLiveCallRoutes({ cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId), settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail });
+const liveCall = createLiveCallRoutes({
+  cfg, store, dataDir: DATA_DIR, taskPacket: taskPacketForWrite, catalog: (instanceId) => registry.get(instanceId),
+  settled: (botId, threadId) => memoryPass.onSettled(botId, threadId), roomTail,
+  allowed: room => teamReports.member() && (!room || (room.kind === "host" ? Boolean(roomById(room.id)) : joinedRoom(room.id)?.status === "joined")),
+});
 const botChatRoutes = createBotChatRoutes({
   cardClaims: liveSync.cardClaims,
   continuations: bus,
@@ -10658,6 +10753,7 @@ const botChatRoutes = createBotChatRoutes({
   paneNoteTurnThreads,
   bumpTurnEpoch,
   dispatchedAt: (threadId) => turnDispatchedAt.get(threadId),
+  dispatchKey: (threadId) => dispatchKeys.get(threadId),
   markThreadInterrupted,
   flushInterruptedTask,
   releaseInterruptedBot,
@@ -10702,7 +10798,7 @@ const threadRoutes = createThreadRoutes({
   DEFAULT_PAGE,
   pageSize,
   clientMessage,
-  slimMessage: (message, threadId) => chatRow(threadId, slimMessage)(message),
+  slimChatRow: threadId => chatRow(threadId, slimMessage),
   messagePage,
   messageWindow,
   answerRequest,
@@ -11019,6 +11115,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const source = commsCallers.resolve(req.headers.authorization);
         if (!source) return json(res, 403, { error: "unknown sender" });
         const body = groupPostSchema.safeParse(await readBody(req));
+        if (body.success && body.data.files?.length && guestStartedTurn(source.botId, source.threadId)) return json(res, 403, fileRefusal(body.data.files[0]!, "someone else started this group turn."));
         if (guestRoomTurn(source.botId, source.threadId)) return json(res, 403, { error: "Only the owner can ask you to post to a group." });
         if (!body.success) return json(res, 400, { error: `post_to_group needs a group name and text up to ${ROOM_TEXT_MAX} characters.` });
         const slot = roomReplies.slot(source.threadId, source.botId);
@@ -11233,8 +11330,11 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         })}\n\n`,
       );
       if (resumed) {
-        for (const buffered of replayBuffer) {
-          if (buffered.seq > since && buffered.frame && wants(client, buffered.kind)) res.write(buffered.frame);
+        const missed = replayBuffer.filter(slot => slot.seq > since && slot.frame && wants(client, slot.kind));
+        const settled = settledReplayQuestions(missed, threadId => store.messagesFor(threadId));
+        for (const { frame, question } of missed) {
+          if (question?.cardId && settled.get(question.threadId)?.has(question.cardId)) continue;
+          res.write(frame!);
         }
         client.replayedThrough = lastSeq;
       } else {
@@ -11293,6 +11393,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       threadSyncPoll.stop();
       threadSyncV2?.stop();
       profileSyncSettings = disconnectSyncFolder(DATA_DIR, profileSyncSettings);
+      hostBotChanged();
       liveSync.recheck();
       return json(res, 200, await profileSyncStatus());
     }
@@ -11919,10 +12020,25 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       usageStats.sent(store.bot(m[1]!)?.threadId, req.headers["user-agent"], isLoopbackHost(req.headers.host));
       return await botChatRoutes.send(req, res, m);
     }
+    m = path.match(/^\/api\/bots\/([\w-]+)\/call\/openai$/);
+    if (m && method === "POST") {
+      const botId = m[1]!;
+      const trial = await exchangeVoiceOffer(voiceTrial(), await readBody(req, 80 * 1024),
+        () => teamReports.member() && !res.destroyed ? store.bot(botId)?.threadId : undefined, fetch, store.bot(botId)?.name);
+      res.setHeader("Cache-Control", "no-store");
+      return json(res, trial.status, trial.body);
+    }
     m = path.match(/^\/api\/bots\/([\w-]+)\/call\/(token|task-context|lines|end)$/);
     if (m && method === "POST") {
       if (m[2] === "token") botCalls.answered(m[1]!);
       return await liveCall(req, res, m);
+    }
+
+    m = path.match(/^\/api\/bots\/([\w-]+)\/tasks\/([\w-]+)\/([\w.-]+)\/recover-account$/);
+    if (m && method === "POST") {
+      const bot = store.bot(m[1]!);
+      const switched = bot?.threadId === m[2] && await recoverAccount(limitWaits, botAccounts, registry, bot, m[2]!, () => !privateChatBusy(bot.id), m[3]);
+      return json(res, 200, { switched: Boolean(switched) });
     }
 
     m = path.match(/^\/api\/bots\/([\w-]+)\/usage-wait\/([\w-]+)\/cancel$/);

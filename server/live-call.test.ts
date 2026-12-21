@@ -36,7 +36,7 @@ vi.mock("./same-bot-call.ts", async (importOriginal) => {
 const dirs: string[] = [];
 afterEach(() => { closeRoomsDb(); closeJoinedDb(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function harness(opts: { key?: string; reply?: () => Response; liveCall?: AppConfig["liveCall"]; roomTail?: (...args: any[]) => any; settled?: (botId: string, threadId: string) => void; taskPacket?: (threadId: string) => TaskResumePacket | null } = {}) {
+function harness(opts: { allowed?: () => boolean; key?: string; reply?: () => Response; liveCall?: AppConfig["liveCall"]; roomTail?: (...args: any[]) => any; settled?: (botId: string, threadId: string) => void; taskPacket?: (threadId: string) => TaskResumePacket | null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "live-call-")); dirs.push(dir);
   const store = new Store(() => ({ instanceId: "claude", model: "opus", effort: "max" as const }));
   const bot = store.createBot({ name: "Juno" }, { seedMessages: false });
@@ -44,7 +44,11 @@ function harness(opts: { key?: string; reply?: () => Response; liveCall?: AppCon
   store.appendMessage(bot.threadId, { role: "bot", kind: "text", text: "On it." });
   const fetch = vi.fn(async (_url: string, _init: RequestInit) => opts.reply?.() ?? Response.json({ name: "auth_tokens/abc123" }));
   const cfg: AppConfig = { gemini: { apiKey: "key" in opts ? opts.key : KEY }, liveCall: opts.liveCall };
-  const open = (store: Store) => createLiveCallRoutes({ cfg, store, dataDir: dir, fetch: fetch as unknown as typeof globalThis.fetch, taskPacket: opts.taskPacket ?? ((threadId) => store.taskPacket(threadId)), ...{ roomTail: opts.roomTail, settled: opts.settled } });
+  const open = (store: Store) => createLiveCallRoutes({
+    cfg, store, dataDir: dir, allowed: opts.allowed, roomTail: opts.roomTail, settled: opts.settled,
+    fetch: (url, init) => fetch(String(url), init ?? {}),
+    taskPacket: opts.taskPacket ?? ((threadId) => store.taskPacket(threadId)),
+  });
   let routes = open(store);
   const restart = (next = store) => { routes = open(next); };
   async function post(route: "token" | "task-context" | "lines" | "end", body: object = {}, botId = bot.id, relay = false) {
@@ -219,7 +223,8 @@ describe("call token", () => {
       blockers: [{ kind: "login", note: "Session expired" }],
       nextAction: "Rerun tests after sign-in",
     };
-    const { status, data: { taskContext } } = await h.post("task-context", { threadId: "other-thread" });
+    expect((await h.post("task-context", { threadId: "other-thread" })).status).toBe(412);
+    const { status, data: { taskContext } } = await h.post("task-context", { threadId: h.bot.threadId });
     expect(status).toBe(200);
     expect(h.fetch).toHaveBeenCalledTimes(1);
     expect(read).toHaveBeenLastCalledWith(h.bot.threadId);
@@ -279,6 +284,43 @@ describe("call token", () => {
     const answered = answerQuestionAsk(question.asks, "Ship it now?", now, now + 1)!;
     expect(h.store.writeTaskPacket({ ...packet, ...question, asks: answered })).toBeTruthy();
     expect((await h.post("task-context")).data.taskContext).not.toMatch(/unanswered question|Ship it now\?/);
+  });
+
+  it.each(["gemini", "bot"])("rejects stale %s call requests after a task switch", async (mode) => {
+    const h = harness();
+    const { threadId } = h.bot;
+    const { data: { callId } } = await h.post("token", { threadId, mode });
+    const next = h.store.createTask(h.bot.id, "Next")!.threadId;
+    h.restart();
+    const lines = [{ who: "voice", text: "Earlier task" }];
+    expect((await h.post("lines", { callId, lines })).status).toBe(412);
+    expect((await h.post("task-context", { threadId })).status).toBe(412);
+    expect((await h.post("token", { mode, threadId })).status).toBe(412);
+    expect((await h.post("token", { mode, callId, resume: true })).status).toBe(412);
+    expect((await h.post("token", { mode, threadId: next, callId, swap: true })).status).toBe(412);
+    expect(h.fetch).toHaveBeenCalledOnce();
+    expect(h.store.activePath(next).some(row => row.call)).toBe(false);
+    expect((await h.post("token", { mode, threadId: next })).status).toBe(200);
+  });
+
+  it("rejects late tokens and transcripts when membership ends", async () => {
+    let allowed = true;
+    const h = harness({ allowed: () => allowed, reply: () => {
+      allowed = false;
+      return Response.json({ name: "auth_tokens/unused" });
+    } });
+    expect((await h.post("token")).status).toBe(412);
+    expect((await h.post("token")).status).toBe(403);
+    expect((await h.post("lines", { callId: "c-0123456789ab", lines: [{ who: "user", text: "Expired" }] })).status).toBe(403);
+    expect(h.fetch).toHaveBeenCalledOnce();
+  });
+
+  it("withholds the token if the task changes while minting", async () => {
+    const h = harness({ reply: () => {
+      h.store.createTask(h.bot.id, "Next");
+      return Response.json({ name: "auth_tokens/unused" });
+    } });
+    expect((await h.post("token", { threadId: h.bot.threadId })).status).toBe(412);
   });
 
   it("settles saved user lines for Auto Notes, excluding voice-only batches", async () => {
@@ -1018,6 +1060,23 @@ describe("call lines and end", () => {
       { role: "user", kind: "text", text: "로그인 페이지 고쳐줘", call: { id: callId }, engine: undefined },
       { role: "bot", kind: "text", text: "로그인 페이지를 고칠까요?", call: { id: callId, voice: true }, engine: "geminiAgent" },
     ]);
+  });
+
+  it("keeps both sides of a trial call in the chat alone", async () => {
+    const settled = vi.fn();
+    const h = harness({ settled });
+    const callId = "c-0123456789ab";
+    const lines = [{ who: "user", text: "어제 얘기" }, { who: "voice", text: "A private answer" }];
+    const { status } = await h.post("lines", { threadId: h.bot.threadId, callId, recordOnly: true, lines });
+    expect(status).toBe(200);
+    const rows = h.store.activePath(h.bot.threadId);
+    expect(rows.slice(-2)).toMatchObject([
+      { role: "user", text: lines[0]!.text, call: { id: callId, notice: true } },
+      { role: "bot", text: lines[1]!.text, call: { id: callId, voice: true, notice: true } },
+    ]);
+    expect(settled).not.toHaveBeenCalled();
+    expect(callLinesSinceLastUserTurn(rows, new Set())).toEqual([]);
+    expect(await buildBrief(h.bot, rows, "Ed", 0)).not.toMatch(/어제 얘기|A private answer/);
   });
 
   it("K1 an app notice keeps the voice's look but never reaches the bot or the next brief", async () => {

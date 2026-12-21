@@ -4,17 +4,20 @@ import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setSafeTimers } from "vitest/internal/browser";
 
+import { askStates } from "../shared/open-question.ts";
+import { settledAsk } from "./ask-user.ts";
 import type { BotRecord, Message, TaskRecord } from "./store.ts";
+import { DATA_DIR } from "./config.ts";
 import { CONFLICT_NOTICE } from "./thread-sync.ts";
-import { ThreadSyncV2 } from "./thread-sync-v2.ts";
+import { ThreadSyncV2, type SyncMutation } from "./thread-sync-v2.ts";
 import { writeDeviceRecord } from "./device-sync.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 import type { Snapshot, TestArgs, TestResult } from "./testing/thread-sync-v2-pc.ts";
 import { bootRowsNow, testBootReads } from "./testing/boot-rows.ts";
-import { testHome } from "./testing/test-home.ts";
+import { removeTestData, testHome } from "./testing/test-home.ts";
 
 const roots: string[] = [];
 const peers: Array<{ close(): Promise<void> }> = [];
@@ -180,6 +183,10 @@ async function exchange(a: ReturnType<typeof pc>, c: ReturnType<typeof pc>): Pro
   await a.call("pull");
 }
 
+beforeEach(() => {
+  if (existsSync(DATA_DIR)) removeTestData(DATA_DIR);
+});
+
 afterEach(async () => {
   const fakeTimers = vi.isFakeTimers();
   vi.useRealTimers();
@@ -192,7 +199,6 @@ afterEach(async () => {
 
 describe("store delta sync", { timeout: 60_000 }, () => {
   it("does not turn an empty pull into a chat at restart and still imports it when it arrives", async () => {
-    const { DATA_DIR } = await import("./config.ts");
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
     const store = new Store(() => ({ instanceId: "test", model: "test" }));
@@ -221,7 +227,6 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   });
 
   it("reads boot state through an index, never a scan of every message", async () => {
-    const { DATA_DIR } = await import("./config.ts");
     const { Store } = await import("./store.ts");
     const { messageDatabase } = await import("./message-db.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
@@ -245,7 +250,6 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   });
 
   it("flushes without counting the chat's outbox", async () => {
-    const { DATA_DIR } = await import("./config.ts");
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
     const store = new Store(() => ({ instanceId: "test", model: "test" }));
@@ -287,7 +291,6 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   });
 
   it("flushes a task saved at boot as soon as its notice cleanup lands", async () => {
-    const { DATA_DIR } = await import("./config.ts");
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
     const store = new Store(() => ({ instanceId: "test", model: "test" }));
@@ -317,7 +320,6 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   });
 
   it("drops a flush still waiting on boot cleanup when the store closes", async () => {
-    const { DATA_DIR } = await import("./config.ts");
     const { Store } = await import("./store.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
     const store = new Store(() => ({ instanceId: "test", model: "test" }));
@@ -345,7 +347,6 @@ describe("store delta sync", { timeout: 60_000 }, () => {
   });
 
   it("does not note a pulled head after the folder switches while adoption awaits", async () => {
-    const { DATA_DIR } = await import("./config.ts");
     const { Store } = await import("./store.ts");
     const { syncHold } = await import("./sync-hold.ts");
     const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
@@ -1296,6 +1297,337 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     }
   });
 
+  it("does not publish a page whose cursor write aborts, then imports it once", async () => {
+    const folder = temp();
+    const b = pc(folder, "b");
+    const scope = { botSyncId: "bot", threadId: "thread" };
+    const state = async () => {
+      const { rows, disk, leaf, tasks, events, outbox } = await b.snapshot();
+      const bots: BotRecord[] = JSON.parse(readFileSync(join(b.dataDir, "bots.json"), "utf8"));
+      const db = new DatabaseSync(join(b.dataDir, "messages.db"), { readOnly: true });
+      try {
+        return {
+          rows: rows.map((row) => [row.id, row.parentId]), disk: disk.map((row) => [row.id, row.parentId]), leaf,
+          tasks, saved: bots[0].tasks, events: events.map((event) => [event.type, event.importing]), outbox,
+          sql: db.prepare(`SELECT cursor, title, deleted, active_leaf_id AS leaf FROM sync_v2_store
+            LEFT JOIN thread_state ON thread_id = threadId WHERE threadId = ?`).get("thread"),
+        };
+      } finally {
+        db.close();
+      }
+    };
+    await b.call("continuity");
+    await b.snapshot();
+    const prior = await state();
+    const a = new ThreadSyncV2({ folder, dataDir: temp(), deviceId: "a" });
+    try {
+      await a.commit(scope, [
+        { kind: "metadata", value: { title: "Renamed", createdAt: 1 } },
+        { kind: "row", value: { id: "p0", parentId: null, role: "user", kind: "text", at: 2, text: "first" } },
+        { kind: "head", value: "p0" },
+      ]);
+      await a.flush(scope);
+    } finally {
+      await a.close();
+    }
+    await b.call("rejectCursor");
+    try {
+      await expect(b.call("pull")).rejects.toThrow("cursor rejected");
+      expect.soft(await state()).toEqual(prior);
+    } finally {
+      await b.call("allowCursor");
+    }
+    await b.call("pull");
+    const retried = await state();
+    const task = { threadId: "thread", title: "Renamed", resumeCursors: {} };
+    expect.soft(retried).toMatchObject({
+      rows: [["p0", null]], disk: [["p0", null]], leaf: "p0", outbox: 0,
+      sql: { cursor: 3, title: "Renamed", deleted: 0, leaf: "p0" },
+      tasks: expect.arrayContaining([expect.objectContaining(task)]), saved: expect.arrayContaining([expect.objectContaining(task)]),
+      events: [["message", true], ["thread", true], ["bot", true]],
+    });
+    await b.call("pull");
+    expect.soft(await state()).toEqual({ ...retried, events: [] });
+    await b.call("restart");
+    expect(await state()).toEqual({ ...retried, events: [] });
+  });
+
+  async function questionPeers(ask: Message, changes: SyncMutation[]) {
+    const { Store } = await import("./store.ts");
+    const { syncHold } = await import("./sync-hold.ts");
+    const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
+    const folder = temp();
+    const createStore = () => new Store(() => ({ instanceId: "test", model: "test" }));
+    const b = createStore();
+    const bot = b.createBot({}, { seedMessages: false });
+    const threadId = bot.threadId;
+    const target = { botId: bot.id, botSyncId: "bot" };
+    const scope = { threadId, botSyncId: target.botSyncId };
+    const peer = { folder, dataDir: temp(), deviceId: "a" };
+    const a = new ThreadSyncV2(peer);
+    try {
+      for (let i = 0; i < changes.length; i += 128) await a.commit(scope, changes.slice(i, i + 128));
+      await a.flush(scope);
+    } finally {
+      await a.close();
+    }
+
+    let running = false;
+    const start = (store: typeof b) => createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "b", folder: () => folder, enabled: () => true,
+      target: id => id === threadId ? target : null, bots: () => [target], openThread: () => threadId,
+      running: () => running, project: message => message, imported: () => {}, maintenance: () => {},
+    })!;
+    const sync = start(b);
+    b.onChange(event => {
+      if (event.type === "message" && event.message.id === ask.id) running = true;
+    });
+    return { b, threadId, createStore, peer, scope, sync, syncHold, start, resume: () => { running = false; } };
+  }
+
+  it("keeps a settled question closed during a long pull and agrees with its peer after restart", async () => {
+    const { closeMessageDb, messageDatabase, readMessage } = await import("./message-db.ts");
+    const card: Message["card"] = { title: "Choose", subtitle: "Deploy?", options: ["Yes", "No"], askUser: true, staysOpen: true };
+    const ask: Message = { id: "q", parentId: null, role: "bot", kind: "options", card, at: 1 };
+    const changes: SyncMutation[] = [{ kind: "metadata", value: { title: "Chat", createdAt: 1 } },
+      { kind: "row", value: ask }, { kind: "head", value: ask.id }];
+    let parentId = ask.id;
+    for (let i = 0; i < 64; i++) {
+      const id = "tool-" + i;
+      changes.push({ kind: "row", value: { id, parentId, at: 2 + i, role: "bot", kind: "activity", tool: { name: "Read" } } },
+        { kind: "head", value: id });
+      parentId = id;
+    }
+    changes.push({ kind: "row", value: { ...ask, card: { ...card, answered: "Yes" } } },
+      { kind: "row", value: { id: "yes", parentId, at: 70, role: "user", kind: "text", text: "Yes", answersCard: ask.id } },
+      { kind: "head", value: "yes" });
+    const { b, threadId, createStore, peer, scope, sync: first, syncHold, start, resume } = await questionPeers(ask, changes);
+    let sync = first;
+    try {
+      await sync.pull(threadId);
+      const rows = b.messagesFor(threadId);
+      const question = rows.find(row => row.id === ask.id)!;
+      const state = askStates(rows).get(question)?.state;
+      expect.soft(state, "first committed page").toBe("answered");
+      expect.soft(messageDatabase().prepare("SELECT seq FROM sync_v2_progress WHERE thread = ?").get(threadId)?.seq).toBe(128);
+      if (state === "waiting") b.patchMessage(threadId, ask.id, { card: { ...question.card!, dismissed: true } });
+      resume();
+      await sync.pull(threadId);
+      await sync.pull(threadId);
+      await sync.settle(threadId);
+      expect(b.messagesFor(threadId).filter(row => row.answersCard === ask.id).map(row => row.text)).toEqual(["Yes"]);
+      const reopened = new ThreadSyncV2(peer);
+      try {
+        await reopened.pull(scope);
+        const versions = await reopened.variants(scope, "row", ask.id);
+        expect(versions).toHaveLength(1);
+        const winner = versions[0].version.value;
+        expect.soft(winner, "original PC after receiving the dismissal").toMatchObject({ card: { answered: "Yes" } });
+        expect.soft(readMessage(threadId, ask.id), "new PC vs original PC").toEqual(winner);
+        await sync.close();
+        b.flushSaves();
+        closeMessageDb();
+        const restored = createStore();
+        sync = start(restored);
+        await sync.pull(threadId);
+        expect.soft(restored.row(threadId, ask.id), "reopened store vs original PC").toEqual(winner);
+      } finally {
+        await reopened.close();
+      }
+    } finally {
+      await sync.close();
+      syncHold.reset();
+    }
+  });
+
+  it.each(["askedAgain", "plain reply"])("keeps a settled question closed between pages (%s)", async kind => {
+    const card: Message["card"] = { title: "Your bot has a question", subtitle: "Deploy?", options: ["Yes", "No"], askUser: true, staysOpen: true };
+    const changes: SyncMutation[] = [{ kind: "metadata", value: { title: "Chat", createdAt: 1 } }];
+    let parentId: string | null = null;
+    const ask: Message = { id: "q", parentId: "tool-59", role: "bot", kind: "options", card, at: 61 };
+    for (let i = 0; i < 64; i++) {
+      if (i === 60) {
+        changes.push({ kind: "row", value: ask }, { kind: "head", value: ask.id });
+        parentId = ask.id;
+      }
+      const id = "tool-" + i;
+      changes.push({ kind: "row", value: { id, parentId, at: i < 60 ? i + 1 : i + 2, role: "bot", kind: "activity", tool: { name: "Read" } } },
+        { kind: "head", value: id });
+      parentId = id;
+    }
+    if (kind === "askedAgain") {
+      const next = { ...ask, id: "q2", parentId, at: 69 };
+      changes.push({ kind: "row", value: next }, { kind: "head", value: next.id });
+      parentId = next.id;
+    }
+    changes.push(
+      { kind: "row", value: { id: "yes", parentId, at: 70, role: "user", kind: "text", text: "Yes" } },
+      { kind: "head", value: "yes" });
+    const client = "../src/lib/open-question.ts";
+    const { canAnswerCard }: { canAnswerCard(rows: readonly Message[], id: string): boolean } = await import(client);
+    const original = changes.flatMap(change => change.kind === "row" ? [change.value] : []);
+    expect(askStates(original).get(ask)?.state).toBe(kind === "askedAgain" ? "askedAgain" : "answered");
+    expect(canAnswerCard(original, ask.id)).toBe(false);
+    expect(settledAsk(original, ask.id)).not.toBeNull();
+    const { b, threadId, sync, syncHold, resume } = await questionPeers(ask, changes);
+    try {
+      await sync.pull(threadId);
+      const rows = b.messagesFor(threadId);
+      const published = rows.find(row => row.id === ask.id);
+      if (published) {
+        expect.soft(askStates(rows).get(published)?.state, "first published state").not.toBe("waiting");
+        expect.soft(canAnswerCard(rows, ask.id), "client still offers the choices").toBe(false);
+        expect.soft(settledAsk(rows, ask.id), "can still take a stale tap").not.toBeNull();
+      }
+      resume();
+      await sync.pull(threadId);
+      await sync.settle(threadId);
+      const final = b.messagesFor(threadId);
+      expect(final).toEqual(original);
+      expect(askStates(final).get(final.find(row => row.id === ask.id)!)?.state).toBe(kind === "askedAgain" ? "askedAgain" : "answered");
+      expect(final.filter(row => row.text === "Yes")).toHaveLength(1);
+    } finally {
+      await sync.close();
+      syncHold.reset();
+    }
+  });
+
+  it.each([
+    { settlement: "answer", before: 50, gap: 70 },
+    { settlement: "dismissal", before: 0, gap: 64 },
+    { settlement: "dismissal", before: 63, gap: 135 },
+    { settlement: "plain reply", before: 0, gap: 135 },
+  ])("keeps a question closed through $gap messages before its $settlement", async ({ settlement, before, gap }) => {
+    const folder = temp();
+    const a = pc(folder, "a");
+    if (before) await a.call("batch", { count: before });
+    if (before === 63) await a.call("rename", { title: "Renamed" });
+    const card: Message["card"] = { title: "Choose", subtitle: "Ship now?", options: ["Yes", "No"], askUser: true, staysOpen: true };
+    const ask = await a.call<Message>("append", { role: "bot", patch: { kind: "options", card } });
+    await a.call("batch", { count: gap });
+    if (settlement === "dismissal") {
+      await a.call("patch", { id: ask.id, patch: { card: { ...card, dismissed: true } } });
+    } else if (settlement === "answer") {
+      await a.call("patch", { id: ask.id, patch: { card: { ...card, answered: "Yes" } } });
+      await a.call("append", { text: "Yes", patch: { answersCard: ask.id } });
+    } else {
+      await a.call("append", { text: "Yes" });
+    }
+    await a.call("flush");
+
+    const b = pc(folder, "b");
+    await b.call("open");
+    await b.call("pull");
+    const first = await b.snapshot();
+    const added = first.events.flatMap(event => event.type === "message" ? [event.message] : []);
+    expect(added.filter(({ card }) => card?.askUser && !card.answered && !card.dismissed).map(row => row.id)).toEqual([]);
+    const { rows } = await a.snapshot();
+    if (before === 63) {
+      const db = new DatabaseSync(join(b.dataDir, "messages.db"), { readOnly: true });
+      try {
+        expect(db.prepare("SELECT MIN(cursor) AS first FROM sync_v2_changes WHERE row_id = ?").get(ask.id)?.first).toBe(129);
+      } finally { db.close(); }
+    }
+    expect(added.map(row => row.id)).toEqual(rows.map(row => row.id));
+    expect(first.disk).toEqual(rows);
+    expect(first.rows).toEqual(rows);
+    await b.call("restart");
+    expect((await b.snapshot()).rows).toEqual(rows);
+  });
+
+  it("publishes old questions already settled across first pull pages", async () => {
+    const folder = temp();
+    const a = pc(folder, "a");
+    const ids: string[] = [];
+    for (let i = 0; i < 104; i++) {
+      const card: Message["card"] = { title: "Choose", subtitle: `Question ${i}`, options: ["Yes", "No"], askUser: true, staysOpen: true };
+      const ask = await a.call<Message>("append", { role: "bot", patch: { kind: "options", card } });
+      ids.push(ask.id);
+      if (i >= 102) continue;
+      if (i % 2) {
+        await a.call("patch", { id: ask.id, patch: { card: { ...card, dismissed: true } } });
+      } else {
+        await a.call("patch", { id: ask.id, patch: { card: { ...card, answered: "Yes" } } });
+        const reply = await a.call<Message>("append", { text: "Yes", patch: { answersCard: ask.id } });
+        ids.push(reply.id);
+      }
+    }
+    await a.call("flush");
+    const b = pc(folder, "b");
+    await b.call("open");
+    await b.call("pull");
+    const first = await b.snapshot();
+    const added = first.events.flatMap(event => event.type === "message" ? [event.message] : []);
+    expect(added.map(row => row.id)).toEqual(ids);
+    expect(added.filter(({ card }) => card?.askUser && !card.answered && !card.dismissed).map(row => row.id)).toEqual(ids.slice(-2));
+    await b.call("pull");
+    const replay = await b.snapshot();
+    expect(replay.events).toEqual([]);
+    await b.call("restart");
+    for (const state of [first, replay, await b.snapshot()]) {
+      expect(state.rows.map(row => row.id)).toEqual(ids);
+      expect(state.disk).toEqual(state.rows);
+    }
+  });
+
+  it("leaves a page and its hold alone when the target or cursor changes during pull", async () => {
+    const { Store } = await import("./store.ts");
+    const { messageDatabase } = await import("./message-db.ts");
+    const { syncHold } = await import("./sync-hold.ts");
+    const { createThreadSyncV2Store } = await import("./thread-sync-v2-store.ts");
+    const folder = temp();
+    const store = new Store(() => ({ instanceId: "test", model: "test" }));
+    const bot = store.createBot({}, { seedMessages: false });
+    const threadId = bot.threadId;
+    const target = { botId: bot.id, botSyncId: "bot" };
+    const a = pc(folder, "peer");
+    await a.call("seed", { threadId });
+    await a.call("append", { threadId, text: "incoming" });
+    await a.call("flush", { threadId });
+    let present = true;
+    const imported = vi.fn();
+    const sync = createThreadSyncV2Store({
+      store, dataDir: DATA_DIR, bootReads: testBootReads(DATA_DIR), deviceId: "local", folder: () => folder, enabled: () => true,
+      target: (id) => present && id === threadId ? target : null, bots: () => [target],
+      running: () => false, project: (message) => message, imported, maintenance: () => {},
+    })!;
+    const db = messageDatabase();
+    const cursor = () => db.prepare("SELECT cursor FROM sync_v2_store WHERE threadId = ?").get(threadId)?.cursor;
+    const set = (value: number) => db.prepare("UPDATE sync_v2_store SET cursor = ? WHERE threadId = ?").run(value, threadId);
+    const pulled = vi.spyOn(syncHold, "pulled");
+    const events = vi.fn();
+    store.onChange(events);
+    const pull = ThreadSyncV2.prototype.pull;
+    try {
+      vi.spyOn(ThreadSyncV2.prototype, "pull").mockImplementationOnce(async function (this: ThreadSyncV2, scope) {
+        const result = await pull.call(this, scope);
+        present = false;
+        return result;
+      }).mockImplementationOnce(async function (this: ThreadSyncV2, scope) {
+        const result = await pull.call(this, scope);
+        set(99);
+        return result;
+      });
+      await expect(sync.pull(threadId)).rejects.toThrow("target changed");
+      expect(cursor()).toBe(0);
+      present = true;
+      await expect(sync.pull(threadId)).rejects.toThrow("cursor changed");
+      expect(cursor()).toBe(99);
+      expect(store.messagesFor(threadId)).toEqual([]);
+      expect(events).not.toHaveBeenCalled();
+      expect(pulled).not.toHaveBeenCalled();
+      expect(imported).not.toHaveBeenCalled();
+      set(0);
+      await sync.pull(threadId);
+      expect(store.messagesFor(threadId).map((row) => row.text)).toEqual(["incoming"]);
+      expect(imported).toHaveBeenCalledOnce();
+      expect(pulled).toHaveBeenCalledOnce();
+    } finally {
+      await sync.close();
+      syncHold.reset();
+    }
+  });
+
   it("adopts local edits on two PCs, emits events, invalidates cursors and suppresses echo", async () => {
     const folder = temp();
     const a = pc(folder, "a");
@@ -1548,9 +1880,33 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     await a.call("create");
     await a.call("delete");
     await a.call("flush");
+    await b.snapshot();
+    await b.call("rejectCursor");
+    try {
+      await expect(b.call("pull")).rejects.toThrow("cursor rejected");
+      const kept = await b.snapshot();
+      expect(kept.rows).toEqual(kept.disk);
+      expect(kept.rows).toHaveLength(2);
+      expect(kept.tasks.some((task) => task.threadId === "thread")).toBe(true);
+      expect(kept.events).toEqual([]);
+    } finally {
+      await b.call("allowCursor");
+    }
     await b.call("pull");
     await c.call("patch", { id: first.id, patch: { text: "offline edit" } });
     await c.call("flush");
+    await b.snapshot();
+    await b.call("rejectCursor");
+    try {
+      await expect(b.call("poll")).rejects.toThrow("cursor rejected");
+      const removed = await b.snapshot();
+      expect(removed.rows).toEqual([]);
+      expect(removed.disk).toEqual([]);
+      expect(removed.tasks.some((task) => task.threadId === "thread")).toBe(false);
+      expect(removed.events).toEqual([]);
+    } finally {
+      await b.call("allowCursor");
+    }
     await b.call("poll");
     expect((await b.snapshot()).rows.filter((row) => row.kind === "text").map((row) => row.text).sort()).toEqual(["keep this too", "offline edit"]);
   });

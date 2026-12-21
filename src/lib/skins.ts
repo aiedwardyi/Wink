@@ -216,6 +216,8 @@ const TUI_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["tui", "tui-black", "
 export const isTerminalToolSkin = (id: SkinId): boolean => isTerminalSkin(id) || TUI_SKIN_IDS.has(id);
 
 const TOOL_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["logfile", "multiplexer", "modal"]);
+export const usesModelGlyph = (id: SkinId): boolean => id === "terminal" || TOOL_SKIN_IDS.has(id);
+
 export const HUD_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["mono-hud", "servo-gray"]);
 const ARCADE_ART_SKIN_IDS: ReadonlySet<SkinId> = new Set<SkinId>(["precision-arcade", "precision-arcade-light", "messenger"]);
 export const isArcadeSkin = (id: SkinId): boolean => ARCADE_ART_SKIN_IDS.has(id);

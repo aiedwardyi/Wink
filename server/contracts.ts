@@ -8,6 +8,7 @@
 import type { ModelDestinations } from "../shared/local-models.ts";
 import type { ToolDetail } from "../shared/tool-detail.ts";
 import type { TurnTrace, UsageObserver } from "./turn-timing.ts";
+import type { voiceTurn, VoiceTurn } from "./voice-answer.ts";
 
 type DriverKind = string;
 export type InstanceId = string;
@@ -67,6 +68,7 @@ export type InstanceConfigMap = Record<InstanceId, InstanceConfig>;
 // native protocol message when a consumer needs to see behind the
 // normalization.
 interface RuntimeEventBase {
+  [voiceTurn]?: VoiceTurn;
   eventId: string;
   provider: DriverKind;
   providerInstanceId?: InstanceId;
@@ -216,6 +218,7 @@ export type RequestOutcome = "allowed-once" | "rejected" | "answered" | "unavail
 // the first turn (the agentcal per-turn-process model) with resumeCursor
 // carrying the provider-native continuation (e.g. a claude session id).
 export interface SendTurnInput {
+  [voiceTurn]?: VoiceTurn;
   /** Check a claimed continuation again after the Codex handshake, before sending history. */
   canContinue?: () => boolean;
   expectedIdentity?: string;
@@ -365,10 +368,10 @@ export interface ProviderAdapter {
     effortLevels?: readonly EffortLevel[];
     /** True when the driver keeps a live session across turns and can take
      * a user message MID-TURN (delivered before the model's next call —
-     * "steer"). The composer stays open during a turn on such an engine;
-     * others keep the queue-one-and-wait behaviour. Same rule as the other
-     * flags: never show a control the driver cannot honour. */
+     * "steer"). */
     queueing?: boolean;
+    /** Private Send now interrupts the step and drains the queued input. */
+    interruptOnSend?: boolean;
     /** True when `steer` calls its `consumed` callback, so the caller can
      * tell a message the model took in from one a Stop or failure dropped. */
     steerConsumed?: boolean;
@@ -385,7 +388,7 @@ export interface ProviderAdapter {
   sendTurn(input: SendTurnInput): Promise<TurnStartResult>;
   /** What this turn may do, from the same values the driver sets its flags with; the prompt states it. Only the box agent omits it (its box never asks); turn-access.test scans the rest. */
   access?(turn: import("./drivers/turn-access.ts").AccessTurn): import("./drivers/turn-access.ts").TurnAccess;
-  interruptTurn(threadId: ThreadId, turnId?: TurnId): Promise<void>;
+  interruptTurn(threadId: ThreadId, turnId?: TurnId, reason?: "sendNow"): Promise<void>;
   /** End this running turn as a clean finish, through the driver's own
    * interrupt. Absent = the turn runs on to its natural end. */
   endTurn?(threadId: ThreadId, turnId: TurnId): Promise<void>;
@@ -558,6 +561,7 @@ export interface ProviderInstance {
   signingIn?(): Promise<(succeeded: boolean) => void>;
   /** Fresh subscription login proof for a wait, bounded by the existing auth check. */
   subscriptionIdentity?(): Promise<string | undefined>;
+  canRecoverSignOut?(): boolean;
   /** Runs `work` alone on this login right after a sign-in check that ends after the call, with that check's answer; a check asked meanwhile starts after `work`.
    * Where checks and the logout share one line (Claude), a sign-out compares and logs out in `work`. */
   afterSignInCheck?<T>(work: (answer: Pick<ProviderSnapshot, "authenticated" | "account" | "accountIdentity" | "accountAuthenticated">) => Promise<T>, opts?: { fresh?: boolean; signal?: AbortSignal }): Promise<T>;

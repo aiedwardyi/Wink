@@ -12,11 +12,18 @@ import { TASK_RESUME_PROMPT } from "./turn-context.ts";
 const MINUTE = 60_000;
 const PROBES = [5, 15, 30, 60, 120, 240];
 const MARGIN = 30_000;
+const WAIT_LIFETIME = 8 * 24 * 60 * MINUTE;
 export type WaitScope = { threadId?: string; origin?: LimitWait["origin"] };
 export type ReleaseDetail = { exhausted?: boolean; resetsAt?: number | null };
 const immediate = (row: Pick<LimitWait, "origin">) => Boolean(row.origin.routineRunId || row.origin.roomLimitId);
 type Current = { threadId: string; controlKey: string; requestKey?: string; busy: boolean };
-type Tracked = { botId: string; threadId: string; selection: ModelSelection; controlKey: string; requestKey?: string; ownerDeviceId: string; origin: LimitWait["origin"]; waitId?: string; loginKey?: string; generation?: number; effectiveModel?: string; modelCap?: boolean; turnId?: string; failure?: Pick<LimitWait, "refusedAt" | "resetsAt" | "messageId" | "requiredWindows" | "loginKey" | "refused"> };
+type Tracked = {
+  botId: string; threadId: string; selection: ModelSelection; controlKey: string; requestKey?: string; ownerDeviceId: string;
+  origin: LimitWait["origin"]; waitId?: string; loginKey?: string; generation?: number; effectiveModel?: string; modelCap?: boolean; turnId?: string;
+  failure?: Pick<LimitWait, "refusedAt" | "resetsAt" | "messageId" | "requiredWindows" | "loginKey" | "refused">;
+  rejection?: { messageId: string; saved?: Promise<void> };
+};
+type Recovery = { valid(): boolean; resume: boolean; switched: boolean };
 type Handoff = { selection: ModelSelection; loginKey: string; controlKey: string; activate(): void };
 type Scan = { sameEngine?: boolean; modelCap?: boolean; first?: boolean; follow?: boolean };
 type Deps = {
@@ -26,7 +33,7 @@ type Deps = {
   /** undefined for engines without a binding, null for an unverified login. */
   loginKey?(instanceId: string): string | null | undefined;
   rotation?: Rotation;
-  handoff?(row: LimitWait, slots: Login[]): Handoff | undefined;
+  handoff?(row: LimitWait, slots: Login[], refresh?: boolean): Handoff | undefined;
   usage(row: LimitWait, binding?: { identity: string; valid(): boolean }): Promise<{ report?: RateLimitsReport; error?: string; retryAt: number; stored?: RateLimitsReport }>;
   dispatch(row: LimitWait, prompt: string): Promise<void>;
   changed?(row: LimitWait, view?: UsageWaitView): void;
@@ -43,6 +50,7 @@ export class LimitWaits {
   private readonly faulted = new Map<string, string>();
   private readonly chains = new Map<string, Chain>();
   private readonly scans = new Map<string, Promise<void>>();
+  private readonly recoveries = new Map<string, { botId: string; work: Promise<boolean> }>();
   private pulse?: Promise<void>;
 
   constructor(deps: Deps) {
@@ -109,9 +117,14 @@ export class LimitWaits {
     }
   }
 
-  signedOut(threadId: string, turnId: string | undefined, instanceId: string) {
+  signedOut(threadId: string, turnId: string | undefined, instanceId: string, messageId?: string, saved?: Promise<void>) {
     const turn = this.turns.get(threadId);
-    if (!turn?.waitId || turn.turnId !== turnId || this.terminal(turn.waitId)) return;
+    if (!turn || turn.turnId !== turnId || turn.selection.instanceId !== instanceId) return;
+    if (!turn.waitId) {
+      if (messageId && !immediate(turn)) turn.rejection = { messageId, saved };
+      return;
+    }
+    if (this.terminal(turn.waitId)) return;
     const chain = this.chains.get(turn.waitId);
     const slot = chain?.destination?.slot;
     const row = this.store.get(turn.waitId);
@@ -121,10 +134,47 @@ export class LimitWaits {
     if (requestKey) chain.rejected = { slot, requestKey };
   }
 
-  settled(threadId: string, turnId: string | undefined, ok: boolean, interrupted = false): void {
+  recover(botId: string, threadId: string, selection: ModelSelection, valid = () => true, turn?: Tracked, resume = false): Promise<boolean> {
+    const pending = this.recoveries.get(threadId);
+    if (pending) return pending.work;
+    const rotation = this.deps.rotation;
+    const ownerDeviceId = this.deps.deviceId();
+    const run = async () => {
+      if (turn?.rejection?.saved) await turn.rejection.saved;
+      const source = rotation?.signedOut?.(selection.instanceId);
+      if (!rotation || !source || rotation.main(source.base) !== source.id ||
+          (turn && (turn.ownerDeviceId !== ownerDeviceId || turn.generation !== source.generation))) return false;
+      const current = this.currentFor(botId, source.base, { threadId });
+      if (current?.threadId !== threadId) return false;
+      const now = this.now();
+      const row: LimitWait = { id: randomUUID(), botId, threadId, selection, ownerDeviceId, origin: turn?.origin ?? {},
+        turnId: turn?.turnId ?? "", messageId: turn?.rejection?.messageId ?? "", effectiveModel: turn?.effectiveModel,
+        controlKey: current.controlKey, requestKey: current.requestKey, state: "dispatching", createdAt: now, expiresAt: now + WAIT_LIFETIME,
+        attempts: 0, probe: 0, nextCheckAt: 0, weekly: false, resetsAt: null, requiredWindows: [] };
+      const chain: Chain = { slots: rotation.snapshot(undefined, source), attempted: new Set(), visited: new Set() };
+      const recovery: Recovery = { switched: false, resume, valid: () => {
+        const live = this.currentFor(botId, source.base, row);
+        return this.recoveries.get(threadId)?.work === work && valid() && this.deps.deviceId() === ownerDeviceId &&
+          live?.threadId === threadId && live.requestKey === row.requestKey && !this.held(botId);
+      } };
+      await this.serialize(source.base, () => this.advance(row, chain, {}, recovery));
+      return recovery.switched;
+    };
+    const work: Promise<boolean> = Promise.resolve().then(run).catch(() => false).finally(() => {
+      if (this.recoveries.get(threadId)?.work === work) this.recoveries.delete(threadId);
+    });
+    this.recoveries.set(threadId, { botId, work });
+    return work;
+  }
+
+  settled(threadId: string, turnId: string | undefined, ok: boolean, interrupted = false, promptAccepted = false): void {
     const turn = this.turns.get(threadId);
     if (!turn || turn.turnId !== turnId) return;
     this.turns.delete(threadId);
+    if (turn.rejection && !ok && !interrupted) {
+      void this.recover(turn.botId, threadId, turn.selection, () => !this.currentFor(turn.botId, undefined, turn)?.busy, turn, !promptAccepted);
+      return;
+    }
     const previous = turn.waitId ? this.store.get(turn.waitId) : undefined;
     if (previous && previous.state !== "dispatching") return;
     if (previous && this.terminal(previous.id) && (ok || interrupted || !turn.failure?.refused)) {
@@ -132,7 +182,7 @@ export class LimitWaits {
       return;
     }
     const chain = previous && this.chains.get(previous.id);
-    if (previous && chain?.rejected && !ok && !interrupted) {
+    if (previous && chain?.rejected && !ok && !interrupted && !promptAccepted) {
       this.scan(previous, {}, chain);
       return;
     }
@@ -147,7 +197,7 @@ export class LimitWaits {
     const row: LimitWait = { botId: turn.botId, threadId, selection: turn.selection, controlKey: turn.controlKey,
       requestKey: current.requestKey, generation: turn.generation, effectiveModel: turn.effectiveModel,
       ownerDeviceId: turn.ownerDeviceId, origin: turn.origin, ...turn.failure, turnId: turnId ?? "", id: previous?.id ?? randomUUID(),
-      createdAt: previous?.createdAt ?? now, expiresAt: previous?.expiresAt ?? now + 8 * 24 * 60 * MINUTE,
+      createdAt: previous?.createdAt ?? now, expiresAt: previous?.expiresAt ?? now + WAIT_LIFETIME,
       attempts: previous?.attempts ?? 0, probe: previous?.probe ?? 0, weekly: reset !== null && reset - now > 5 * 60 * MINUTE,
       state: (previous?.attempts ?? 0) >= 3 ? "manual" : "waiting",
       nextCheckAt: reset === null ? now + PROBES[0]! * MINUTE : reset + MARGIN,
@@ -210,15 +260,19 @@ export class LimitWaits {
       const resetsAt = foldReset(chain.earliestReset, futureReset(row.resetsAt, now) ?? resetFromWindows(this.deps.rotation?.stored?.(row.selection.instanceId)?.windows, row.selection.model, now), now);
       return this.dispatchFailed(row.id, undefined, immediate(row) ? { exhausted: true, resetsAt } : undefined);
     }
-    // Serialize only the scan and Main change. A continued turn can run for hours.
-    const work = (this.scans.get(base) ?? Promise.resolve())
-      .then(() => this.advance(row, chain, options))
-      .catch(() => this.dispatchFailed(row.id))
-      .finally(() => { if (this.scans.get(base) === work) this.scans.delete(base); });
-    this.scans.set(base, work);
+    void this.serialize(base, () => this.advance(row, chain, options)).catch(() => this.dispatchFailed(row.id));
   }
 
-  private async advance(row: LimitWait, chain: Chain, { modelCap, first, follow, sameEngine = true }: Scan) {
+  private serialize(base: string, scan: () => Promise<void>) {
+    // Serialize only the scan and Main change. A continued turn can run for hours.
+    const work = (this.scans.get(base) ?? Promise.resolve())
+      .then(scan, scan)
+      .finally(() => { if (this.scans.get(base) === work) this.scans.delete(base); });
+    this.scans.set(base, work);
+    return work;
+  }
+
+  private async advance(row: LimitWait, chain: Chain, { modelCap, first, follow, sameEngine = true }: Scan, recovery?: Recovery) {
     const rotation = this.deps.rotation!;
     const id = row.id;
     const initial = chain.slots.find(slot => slot.id === row.selection.instanceId);
@@ -228,8 +282,9 @@ export class LimitWaits {
       return this.dispatchFailed(id, undefined, immediate(row) ? { exhausted: true, resetsAt } : undefined);
     }
     let source = initial;
-    const rejected = chain.rejected?.slot === source;
+    const rejected = !!recovery || chain.rejected?.slot === source;
     const wait = () => {
+      if (recovery) return;
       if (rejected || row.refused || immediate(row)) {
         return this.dispatchFailed(id, undefined, immediate(row) ? { exhausted: true, resetsAt: futureReset(chain.earliestReset, this.now()) } : undefined);
       }
@@ -237,13 +292,15 @@ export class LimitWaits {
       if (current) this.save({ ...row, state: "waiting", controlKey: current.controlKey });
       else this.dispatchFailed(id);
     };
-    const unchanged = (slot: Login) => rotation.allowed(slot) &&
+    const unchanged = (slot: Login) => recovery && slot === source ? sameLogin(slot, rotation.signedOut?.(slot.id)) : rotation.allowed(slot) &&
       (rejected && slot === source ? rotation.stopped?.(slot) === true : sameLogin(slot, rotation.login(slot.id, slot.id === row.refused)));
-    const active = () => this.store.get(id) === row && !this.faulted.has(id) && this.valid(row)
+    let committed: string | undefined;
+    const active = () => recovery ? recovery.valid() && unchanged(source) && rotation.main(source.base) === (committed ?? source.id)
+      : this.store.get(id) === row && !this.faulted.has(id) && this.valid(row)
       && !this.currentFor(row.botId, undefined, row)?.busy && unchanged(source)
       && (rejected && rotation.main(source.base) === source.id || rotation.current(row, rotation.main(source.base)));
     const stop = () => { if (this.store.get(id) === row) this.dispatchFailed(id); };
-    if (this.store.get(id) !== row) return;
+    if (!recovery && this.store.get(id) !== row) return;
     if (follow && this.valid(row) && this.sameLogin(row) && !rotation.current(row, rotation.main(source.base))) {
       wait();
       return;
@@ -294,7 +351,7 @@ export class LimitWaits {
         for (const login of chain.slots) login.mainId = rotation.main(login.base);
         const others = nextEngines(chain, source);
         const readyOthers = others.filter(ready);
-        handoff = this.deps.handoff?.(row, readyOthers);
+        handoff = this.deps.handoff?.(row, readyOthers, !!recovery);
         if (handoff) {
           const { instanceId } = handoff.selection;
           candidate = others.find(slot => slot.id === instanceId);
@@ -319,10 +376,14 @@ export class LimitWaits {
       selection = handoff?.selection ?? { ...row.selection, instanceId: target.id };
       const before = rotation.main(target.base);
       chain.attempted.add(alias(target));
-      if (!await rotation.verify(target) || !guard(target)) return stop();
+      if (!await rotation.verify(target)) {
+        if (recovery) continue;
+        return stop();
+      }
+      if (!guard(target)) return stop();
       const windows = () => modelWindows(rotation.stored?.(target.id), selection.model);
       const unspent = () => !exhaustedWindow(windows(), this.now());
-      available = target.engine === "claude" || target.engine === "codex"
+      available = recovery || target.engine === "claude" || target.engine === "codex"
         ? await checkCapacity(target, selection) : unspent() ? unspent : undefined;
       if (!guard(target)) return stop();
       if (!available) {
@@ -359,6 +420,7 @@ export class LimitWaits {
             }
             return true;
           });
+          if (recovery && !handoff) committed = target.id;
         } catch (error) {
           if (spent && guard(target) && !available()) continue;
           if (!superseded) throw error;
@@ -373,7 +435,15 @@ export class LimitWaits {
     const to: LimitWait = { ...row, selection, loginKey: target.loginKey, generation: target.generation,
       controlKey: handoff?.controlKey ?? rotation.control(row, target), effectiveModel: handoff ? undefined : row.effectiveModel,
       requiredWindows: [], probe: 0, resetsAt: null, weekly: false, nextCheckAt: 0 };
-    if (handoff) {
+    if (recovery) {
+      handoff?.activate();
+      recovery.switched = true;
+      this.deps.changed?.(to, { id, ownerDeviceId: row.ownerDeviceId, state: "finished", weekly: false, resumesAt: null,
+        cancelable: false, signedOut: true, account: rotation.label(target, row) });
+      if (!recovery.resume) return;
+      this.chains.set(id, chain);
+      if (!this.save(to)) return;
+    } else if (handoff) {
       // The bot patch broadcasts synchronously. Persist its exact destination first.
       const priorControlKey = this.currentFor(row.botId, target.id, row)?.controlKey;
       if (!priorControlKey) return stop();
@@ -413,6 +483,7 @@ export class LimitWaits {
   }
 
   cancel(botId: string, waitId?: string, preserveTurn = false, match?: (row: Pick<LimitWait, "origin">) => boolean): void {
+    if (!waitId) for (const [thread, pending] of this.recoveries) if (pending.botId === botId) this.recoveries.delete(thread);
     const target = waitId ? this.store.all().find((row) => row.id === waitId && row.botId === botId && row.ownerDeviceId === this.deps.deviceId()) : undefined;
     if (waitId && !target) return;
     for (const [id, bot] of this.faulted) {

@@ -2,20 +2,62 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
-## [1.0.349] - 2026-12-21
+## [1.0.350] - 2026-12-22
+
+### Added
+- You can ask your bot to attach files to a group message, even from another PC.
+- You can remove your own bots from a group on any of your PCs.
+- Drag a pinned bot or group into a sidebar section to unpin it.
+- The sidebar scrolls when you drag a bot or group near the top or bottom.
 
 ### Changed
+- Group bots attach files only when their owner asks.
+- A group post doesn’t go out if one of its files looks like a secret or holds Wink’s private data.
+- Wink shows at most one update or storage card when it opens, with updates first.
+- The Update button spins during installs and reopens the progress list.
+- You can close the Clean up card while cleanup continues.
 - After an AI installs, setup says it is installed and points to Sign in as the next step, on Windows and Mac.
+- Sign-in and usage notices sit above the message box and close without losing your draft.
+- When a chat switches accounts at a usage limit, one line tells you which account took over.
+- If your main account signs out, Wink tries another account for the same AI before switching AIs.
+- A Pinned heading separates your pinned chats from Wink in the sidebar.
+- The chat timer counts from the bot’s latest step.
+- The Workers list shows Working while helpers run and Waiting when a worker needs help.
+- Each TUI theme has its own font.
+- Terminal, Logfile, Multiplexer and Modal show the AI’s icon while a bot replies.
+- Wink opens faster when your last chat is long.
+- Long chats stay more responsive as you browse media, answer questions or let Wink take notes.
 
 ### Fixed
+- A synced bot counts as one group member and can post from any of your PCs once they have this update.
+- Bots respond to mentions in group text messages your bot posts from another PC.
+- Groups reopen at the newest reply without making you scroll to see it.
+- Answered group questions no longer light up or send another notification after sync.
+- On a new PC, answered or dismissed questions stay closed during the first sync, even if a bot asked again.
+- Saved chats open while another chat is still syncing.
+- If a chat stops syncing partway through, retrying brings each message in once.
+- Queued messages go to the model you sent them to, even if you switch models.
+- While Gemini or Muse is working, Enter queues your message and Send now interrupts the reply.
+- Send now works on your phone while you wait for the model and interrupts only the reply you see.
+- After a reconnect, a bot that finished replying no longer looks busy.
+- Usage keeps the Main label beside Sign In until another account takes over.
+- Bots report separate limits for Gemini models and for Claude and GPT models in the same account.
 - After Claude installs on a Mac, setup checks the sign-in again instead of showing Claude as ready too early.
 - Update all includes every AI with an update, a closed update list stays closed, and updating one more AI shows only its own card.
+- The Update button shows late updates and still offers Restart after you choose Later.
 - Settings opens on the first click while Wink is still starting.
 - Wink and the windows for your other PCs open in your theme, without a flash of another color.
 - The connection notice follows the connection when you switch chats, so one chat no longer shows Updating on its own.
 - The welcome screen no longer shows a language as chosen before you pick one.
 - Bot avatars in the sidebar stay clear of the line above your profile while the list scrolls.
+- Storage leaves protected folders and folders with no owner out of the cleanup total.
+- Dropping a file from Folders into chat puts the cursor in the message box.
+- On Windows, the Alt + right click question box opens beside the pointer even with window snapping on.
+- Timeline wraps long answers and moves quotes below them when you narrow the pane.
 - Timeline picks stay in their lane and clear of search, with pictures apart and text choices readable in narrow panes.
+- Voice calls read the bot’s answer to your question without mixing in progress updates or other replies.
+- Ending a call can send your unanswered request to the same chat, and never accepts an open offer.
+- The microphone stays off while you enter a key for voice calls.
 
 ## [1.0.348] - 2026-12-20
 

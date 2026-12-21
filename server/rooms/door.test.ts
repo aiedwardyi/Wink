@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import { PHONE_RELAY_OFF } from "../../shared/relay-protocol.ts";
 import { DATA_DIR } from "../config.ts";
+import { groupEdits } from "../group-routes.ts";
 import { PhoneAccess } from "../phone-access.ts";
 import { requestCredentials, roomDoorPath } from "../phone-auth.ts";
 import { isRelayRequest, markRelaySocket } from "../phone-relay/via.ts";
@@ -22,9 +23,9 @@ import * as roomDoor from "./door.ts";
 import { broadcastDoorDeleted, broadcastDoorEntry, ENDED_FLUSH_MS, endDoorPerson, goLive, HEARTBEAT_MS, MAX_BACKLOG_BYTES, openDoorStream, writeFrame, type DoorFrame } from "./door-streams.ts";
 import { deleteRoomFile } from "./files.ts";
 import { hostedRoomView } from "./guards.ts";
-import { closeInvitesDb, createInvite, revokeGuestKeys, roomCode, roomInvites, shortRoomCode } from "./invites.ts";
+import { closeInvitesDb, createInvite, joinRoom, ownerRoomCode, revokeGuestKeys, roomCode, roomInvites, shortRoomCode } from "./invites.ts";
 import { writeRoomEntry } from "./mirror.ts";
-import { createPeopleOnlyRoom } from "./people-only.ts";
+import { createPeopleOnlyRoom, peopleOnlyRoom } from "./people-only.ts";
 import { hostedSend } from "./send.ts";
 import { removeTestData } from "../testing/test-home.ts";
 
@@ -833,6 +834,54 @@ describe("snapshot and stream", () => {
       await shut(next);
     }
     expect((await call(`/room/v1/rooms/${group.hosted.roomId}/stream?after=0`, { key })).body).toEqual({ error: "rate-limited" });
+  });
+
+  it("keeps a host bot's sync id and the right to post as it off a teammate's seat", async () => {
+    const bot = store.createBot();
+    const roomId = createRoom("Team").id;
+    const group = { ...store.createGroup("Team", [bot.id], false, undefined, undefined, { roomId }), hosted: { roomId } };
+    const syncId = "private-sync-id";
+    configureRoomDoor({ store, hostName: () => "Edward", botSyncId: () => syncId });
+    const guest = await joined(group, "Mina");
+    const path = `/room/v1/rooms/${roomId}`;
+    const snapshot = await call(path + "/snapshot", guest);
+    expect(snapshot.body.state.bots).toMatchObject([{ id: bot.id }]);
+    expect(JSON.stringify(snapshot.body)).not.toContain(syncId);
+    const stream = await openStream(roomId, guest.key, 0);
+    await stream.until((frames) => frames.length >= 2);
+    store.patchGroup(group.id, { name: "Updated" });
+    const frames = await stream.until((rows) => rows.length >= 3);
+    expect(JSON.stringify(frames)).not.toContain(syncId);
+    expect(await post(path + "/bot-send", { botId: bot.id, syncId, text: "Hi" }, guest)).toMatchObject({ status: 403, body: { error: "forbidden" } });
+    expect(recentRoomEntries(roomId, 1)).toEqual([]);
+    stream.close();
+  });
+
+  it("lets the owner's other PC remove the host's bot for every seat", async () => {
+    const edits = groupEdits({ store, checkedMemberIds: vi.fn() }, vi.fn());
+    configureRoomDoor({ store, hostName: () => "Edward", removeMember: edits.removeMember });
+    const bot = store.createBot();
+    const roomId = createRoom("Team").id;
+    const group = { ...store.createGroup("Team", [bot.id], false, undefined, undefined, { roomId }), hosted: { roomId } };
+    const guest = await joined(group, "Mina");
+    const device = "pc-owner-0123456789abcdef";
+    const { id, secret } = ownerRoomCode(roomId, device);
+    const owner = joinRoom(id, secret, [], { name: "Edward", device });
+    if (!owner.ok) throw new Error(owner.error);
+    const path = `/room/v1/rooms/${roomId}/bots/${bot.id}/remove`;
+    const streams = await Promise.all([guest.key, owner.key].map((key) => openStream(roomId, key, 0)));
+    for (const stream of streams) await stream.until((frames) => frames.length >= 2);
+    expect((await post(path, {}, guest)).status).toBe(404);
+    expect(store.group(group.id)?.memberIds).toEqual([bot.id]);
+    expect(await post(path, {}, { key: owner.key })).toMatchObject({ status: 200, body: { ok: true } });
+    expect(store.group(group.id)?.memberIds).toEqual([]);
+    expect(peopleOnlyRoom(roomId)).toBe(true);
+    expect(store.bot(bot.id)).toBeDefined();
+    for (const stream of streams) {
+      const frames = await stream.until((rows) => rows.some((frame) => frame.kind === "state" && !frame.state.bots.length));
+      expect(frames[0]).toMatchObject({ kind: "state", state: { bots: [{ id: bot.id }], hostSeats: [owner.person.id] } });
+      stream.close();
+    }
   });
 
   it("a room change reaches open streams as full state with a higher version, with no message", async () => {

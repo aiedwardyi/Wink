@@ -37,6 +37,7 @@ import { RoomOwnName } from "./RoomOwnName";
 import { JoinedAddBot } from "./RoomTeamBots";
 import { trackScreen } from "@/lib/usage-stats";
 import { shortcutLabel } from "@/lib/shortcuts";
+import { workerPaneStatus } from "./worker-pane-status";
 
 // `ink` is the number on a count badge filled with `dot`. "" only where a .bg-x rule in styles.css already sets the color (it beats a text-x utility): bg-accent and bg-danger.
 export const WORKER_STATUS = {
@@ -87,12 +88,15 @@ function WorkerStatusMark({ state }: { state: WorkerShownState }) {
 }
 
 export function WorkerStatus({ state, label, tag = false }: { state: WorkerShownState; label?: string; tag?: boolean }) {
-  const { t } = useI18n();
-  const status = WORKER_STATUS[state];
+  const { t, locale } = useI18n();
+  const tags = tag ? workerPaneStatus(t, locale) : undefined;
+  const mark = tags?.[state].state ?? state;
+  const status = WORKER_STATUS[mark];
+  const tagFit = tags && Object.values(tags).map(entry => entry.label).join("\n");
   return (
-    <span data-worker-state={state} data-tag-fit={tag ? Object.values(WORKER_STATUS).map(({ key }) => t(key)).join("\n") : undefined} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
-      <WorkerStatusMark state={state} />
-      {label ?? t(status.key)}
+    <span data-worker-state={mark} data-tag-fit={tagFit} className={cn("flex shrink-0 items-center gap-1 text-[12.5px]", status.text)}>
+      <WorkerStatusMark state={mark} />
+      {label ?? tags?.[state].label ?? t(status.key)}
     </span>
   );
 }

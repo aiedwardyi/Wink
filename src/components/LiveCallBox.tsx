@@ -89,13 +89,13 @@ function Controls({ bot, live, closing }: { bot: Bot; live: Live; closing: boole
             </>}
         </p>}
         <span className="ml-auto" />
-        <CallGear bot={bot} />
-        {call.interrupt && snap.status === "speaking" && (
+        {!live.trial && <CallGear bot={bot} />}
+        {call.interrupt && (live.trial ? talking : snap.status === "speaking") && (
           <button type="button" data-call-stop="" aria-label={t("callMenu.stop")} title={t("callMenu.stop")} onClick={() => call.interrupt?.()} className={cn(icon, "text-ink-secondary hover:bg-control hover:text-ink")}>
             <Square size={14} className="fill-current" />
           </button>
         )}
-        {talking && (
+        {(talking || (live.trial && snap.status === "paused")) && (
           <button type="button" aria-pressed={snap.muted} aria-label={snap.muted ? words.unmute : words.mute} title={snap.muted ? words.unmute : words.mute} onClick={() => call.mute(!snap.muted)} className={cn(icon, snap.muted ? "bg-control text-ink" : "text-ink-secondary hover:bg-control hover:text-ink")}>
             {snap.muted ? <MicOff size={17} /> : <Mic size={17} />}
           </button>

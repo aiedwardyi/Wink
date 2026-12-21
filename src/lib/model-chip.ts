@@ -1,3 +1,4 @@
+import type { ModelSelection } from "../../server/contracts.ts";
 import type { MessageKey } from "./i18n-catalog.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
 import { replacedModelLabel, savedModel } from "../../shared/replaced-models.ts";
@@ -41,6 +42,17 @@ export function modelChipText(
   return displayedChipEffort(input.instance, input.model, input.effort)
     ? stripTierParen(raw)
     : raw;
+}
+
+export function queuedModelLabel(
+  saved: ModelSelection | undefined,
+  picked: ModelSelection,
+  instances: readonly (ModelLabelSource & { instanceId: string; displayName: string })[],
+  t: Translate,
+) {
+  if (!saved || (saved.instanceId === picked.instanceId && saved.model === picked.model)) return;
+  const instance = instances.find(item => item.instanceId === saved.instanceId);
+  return modelChipText({ instance, model: saved.model, effort: saved.effort }, t);
 }
 
 type CatalogRef =

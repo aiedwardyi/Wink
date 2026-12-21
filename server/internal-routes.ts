@@ -73,6 +73,7 @@ type InternalRouteDeps = {
   taskPacketForWrite: (threadId: string) => TaskResumePacket | null;
   persistTaskPacket: (packet: TaskResumePacket, opts?: { staged?: boolean }, seen?: readonly TaskAsk[]) => TaskResumePacket | null;
   readOnlyTurn: (botId: string, threadId: string) => boolean;
+  guestTurn?: (botId: string, threadId: string) => boolean;
   /** The user line a running room turn was dispatched to answer. */
   planTurn?: (threadId: string, botId: string) => { lineId?: string; guest?: { id: string; send: () => void } } | undefined;
   answeredLine: (threadId: string, botId: string) => string | undefined;
@@ -547,7 +548,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
           ? json(res, 200, { ok: true })
           : json(res, 404, { error: `No pending wake ${body.cancel}. list_routines shows your wakes.` });
       }
-      const result = setWake(routines, { botId: from.id, threadId: fromThreadId, at: body.at, note: body.note, webhook: source.webhook });
+      const result = setWake(routines, { botId: from.id, threadId: fromThreadId, at: body.at, note: body.note, webhook: source.webhook, guest: deps.guestTurn?.(from.id, fromThreadId) });
       return result.ok ? json(res, 200, result) : json(res, 400, { error: result.error });
     },
     setKeepGoing: async (req: IncomingMessage, res: ServerResponse) => {
@@ -576,7 +577,11 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
             const run = routines?.activeRunForBot(bot.id);
             return (run?.threadId === threadId && routineSourceThread(run)) || threadId;
           },
-          notifyQuestion: (bot, target, question) => notify(buildNotification("question", bot, target, question)),
+          notifyQuestion: (bot, target, question, cardId) => {
+            const alert = buildNotification("question", bot, target, question);
+            if (alert && cardId) alert.cardId = cardId;
+            notify(alert);
+          },
           whenSettled: (botId, threadId, post, question, forum) => askHold.whenSettled(botId, threadId, post, question, forum),
           forum: (botId, threadId, question, choices) => deps.boardCalls?.ask(botId, threadId, question, choices) ?? "",
           turnText: (botId, threadId) => deps.turnText?.(botId, threadId),

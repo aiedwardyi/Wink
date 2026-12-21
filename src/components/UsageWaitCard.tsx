@@ -1,5 +1,5 @@
 // The quota subview of a chat error row: wait state, limit reason and a link to Usage.
-import { Fragment } from "react";
+import { useLayoutEffect, type ReactNode } from "react";
 import { ChevronRight, Gauge, RefreshCw } from "lucide-react";
 import type { UsageWaitView } from "../../server/limit-wait-store";
 import { retryAtFromText } from "../../shared/usage-limits";
@@ -7,6 +7,8 @@ import { api, useOptionalStoreDispatch } from "@/state/store";
 import { useI18n, type LocaleId, type Translate } from "@/lib/i18n";
 import { safeProviderText } from "@/lib/safe-provider-text";
 import { providerReset, usageLimitReset } from "@/lib/usage";
+import { ChatNoticeBar } from "./ChatNoticeBar";
+import { ENGINE_GUIDE_BUTTON } from "./EngineGuide";
 import { ErrorDetails } from "./ErrorDetails";
 import { useNow } from "./PlanUsageBar";
 import { ProviderBrandMark } from "./ProviderIcons";
@@ -40,7 +42,7 @@ function limitReason(details: string, reported: ReturnType<typeof providerReset>
   return reset ? `${reason} · ${reset}` : reason;
 }
 
-export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWait, driverKind, otherPc, onRetry, retryDisabled, identities = [] }: {
+export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWait, limitHandoff, driverKind, otherPc, onRetry, retryDisabled, identities = [], onDismiss, chooser, dismissed }: {
   message: string;
   receivedAt?: number;
   /** Every known account identity, scrubbed from the engine's words with any email shape. */
@@ -48,11 +50,15 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   botId: string;
   usageLimit: { resetsAt: number | null; model?: boolean };
   usageWait?: UsageWaitView;
+  limitHandoff?: boolean;
   driverKind?: string;
   /** Another of the owner's PCs this row is about. */
   otherPc?: { name?: string };
   onRetry?: () => void;
   retryDisabled?: boolean;
+  onDismiss?: () => void;
+  chooser?: ReactNode;
+  dismissed?: boolean;
 }) {
   const { t, locale } = useI18n();
   const dispatch = useOptionalStoreDispatch();
@@ -61,29 +67,27 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   const safe = safeProviderText(message.replace(/\s*(?:\((?:https?:\/\/|www\.)[^\s)]*\)|(?:https?:\/\/|www\.)[^\s)]*[^\s).,;:!?])/gi, ""), identities);
   const reported = providerReset(safe, receivedAt ?? now);
   const at = reported ? reported.at : retryAtFromText(safe, receivedAt ?? now) ?? usageLimit.resetsAt;
+  const expired = !usageWait && at != null && at <= now;
+  useLayoutEffect(() => { if (expired) onDismiss?.(); }, [expired, onDismiss]);
   const reset = !usageWait ? usageLimitReset(at, now) : null;
   const waiting = usageWait?.state === "waiting" || usageWait?.scanning === true;
   const time = usageWait?.resumesAt == null ? "" : new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit", ...(usageWait.weekly ? { weekday: "short" } : {}) }).format(usageWait.resumesAt);
   const where = otherPc && `${otherPc.name ? t("chat.usageOnPc", { pc: otherPc.name }) : t("chat.usageOnOtherPc")} `;
   if (usageWait?.account) {
-    const parts = t("chat.usageContinuing").split("{account}");
+    const [before, after] = t(usageWait.signedOut ? "chat.signedOutSwitch" : limitHandoff ? "chat.usageLimitContinuing" : "chat.usageContinuing").split("{account}");
     return (
       <div data-usage-wait="" role="status" className="flex min-w-0 items-center gap-2 py-0.5 text-[12px] leading-4 text-ink-secondary">
         <span aria-hidden="true" data-usage-wait-rule="left" className="h-px min-w-3 flex-1" />
         <span className="inline-flex min-w-0 max-w-full items-center justify-center gap-1.5 rounded-full border border-hairline/68 bg-app px-3 py-1">
           {driverKind && (
-            <span data-handoff-provider={driverKind} aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center">
-              <ProviderBrandMark driverKind={driverKind} size={14} className="fill-current" />
+            <span data-handoff-provider={driverKind} aria-hidden="true" className="inline-flex size-3.5 shrink-0 items-center justify-center empty:hidden">
+              <ProviderBrandMark driverKind={driverKind} size={14} className="fill-current" fallback={false} />
             </span>
           )}
-          <span className="min-w-0 text-center [overflow-wrap:anywhere]">
-            {where}
-            {parts.map((part, index) => (
-              <Fragment key={index}>
-                {index > 0 && <strong className="font-medium text-ink">{usageWait.account}</strong>}
-                {part}
-              </Fragment>
-            ))}
+          <span className={limitHandoff ? "flex min-w-0 whitespace-pre [&_strong]:truncate" : "min-w-0 text-center [overflow-wrap:anywhere]"}>
+            {where}{before}
+            <strong className="font-medium text-ink" title={limitHandoff ? usageWait.account : undefined}>{usageWait.account}</strong>
+            {after}
           </span>
         </span>
         <span aria-hidden="true" data-usage-wait-rule="right" className="h-px min-w-3 flex-1" />
@@ -93,6 +97,29 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
   const detailText = !usageWait && locale === "en" ? safeProviderText(message, identities) : safe;
   const details = limitReason(detailText, reported, usageWait, locale, t, at, usageLimit.model);
   const plan = planLine(t, locale, driverKind, at, now, /\bweekly limit\b/i.test(safe));
+  const openUsage = () => dispatch?.({ type: "toggleAppSettings", open: true, section: "usage" });
+  if (dismissed || (onDismiss && driverKind)) {
+    const controls = (
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] leading-5 text-ink-secondary [&_details]:mt-0 [&_details[open]]:w-full">
+        <ErrorDetails raw={details} data-engine-details-body="" />
+        {!usageWait && onRetry && <button type="button" className="hover:text-ink hover:underline" onClick={onRetry} disabled={retryDisabled}>{t("composer.retry")}</button>}
+        {(dismissed || chooser) && <button type="button" data-all-usage="" onClick={openUsage} className="hover:text-ink hover:underline">{t("usage.wait.allUsage")}</button>}
+      </div>
+    );
+    if (!onDismiss || !driverKind) return controls;
+    const engine = ENGINE.get(driverKind) ?? t("limitNotice.thisAi");
+    const reason = usageWait ? t("chat.usageWaitManual")
+      : usageLimit.model ? t("limitNotice.model", { engine })
+      : plan.back ? plan.text : t("limitNotice.plan", { engine });
+    return (
+      <ChatNoticeBar driverKind={driverKind} onDismiss={onDismiss}
+        action={chooser || <button type="button" data-all-usage="" className={ENGINE_GUIDE_BUTTON} onClick={openUsage}>{t("usage.wait.allUsage")}</button>}>
+        {reason}
+        {(usageWait || usageLimit.model) && at != null && at > now && <> {t("usage.desk.resetsAt", { time: clockFormat(locale).format(at) })}</>}
+        {controls}
+      </ChatNoticeBar>
+    );
+  }
   return (
     <div className="animate-fade-in flex justify-start">
       <div data-usage-wait="" className="w-fit max-w-[min(42rem,78%)] rounded-xl border border-hairline/50 bg-inset px-3.5 py-2.5 text-[13.5px] text-ink">
@@ -115,7 +142,7 @@ export function UsageWaitCard({ message, receivedAt, botId, usageLimit, usageWai
             </button>
           )}
           {dispatch && (
-            <button type="button" data-all-usage="" onClick={() => dispatch({ type: "toggleAppSettings", open: true, section: "usage" })}
+            <button type="button" data-all-usage="" onClick={openUsage}
               className="inline-flex items-center gap-0.5 hover:text-ink [@media(pointer:coarse)]:-my-[13px] [@media(pointer:coarse)]:py-[13px]">
               {t("usage.wait.allUsage")}<ChevronRight size={13} aria-hidden="true" />
             </button>

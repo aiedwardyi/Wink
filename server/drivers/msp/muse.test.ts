@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
+import { recordEvents } from "../../testing/events.ts";
 import { MspMuseAgentDriver, MSP_MUSE_EFFORT_LEVELS, MSP_MUSE_MODELS, museDirectHost, museServeArgs } from "./muse.ts";
 import { classifyMuseError, museDefaultCli } from "../acp/muse.ts";
 import { setWslGateForTests } from "../../wsl-gate.ts";
@@ -24,6 +26,34 @@ describe("classifyMuseError MSP turn errors", () => {
     expect(classifyMuseError({ code: "QUOTA_EXCEEDED" })).toBe("quota_or_region_restriction");
     expect(classifyMuseError({ code: -32601 })).toBeUndefined();
   });
+});
+
+it("reports Muse's explicit login expiry to account recovery even with a saved token", async () => {
+  const file = join(testHome(), "muse-auth.json");
+  writeFileSync(file, JSON.stringify({ providers: { meta: { user_email: "a@example.com", access_token: "expired-test-token" } } }));
+  vi.stubEnv("META_API_KEY", undefined);
+  vi.stubEnv("MUSE_AUTH_PATH", file);
+  vi.stubEnv("FAKE_MSP_MODE", "auth-failure");
+  const cli = fileURLToPath(new URL("../../testing/fake-msp-cli.ts", import.meta.url));
+  const instance = await MspMuseAgentDriver.create({
+    instanceId: "muse", displayName: "Muse", enabled: true,
+    config: { cli, fullAuto: false }, environment: { MUSE_AUTH_PATH: file },
+  });
+  const events = recordEvents(instance.adapter);
+  try {
+    expect(await instance.snapshot()).toMatchObject({ state: "available", authenticated: true });
+    await instance.adapter.sendTurn({ threadId: "t-authfail", text: "hi" });
+    const error = await events.until(event => event.type === "runtime.error");
+    expect(error).toMatchObject({ message: "login expired", signIn: true });
+    expect(await events.until(event => event.type === "turn.completed")).toMatchObject({ ok: false, stopReason: "auth_required" });
+    const after = await instance.snapshot({ refresh: true });
+    expect(error.type === "runtime.error" && (error.signedOut || after.authenticated === false),
+      "either the rejection event or a fresh check must reach recovery").toBe(true);
+  } finally {
+    vi.unstubAllEnvs();
+    events.stop();
+    await instance.dispose();
+  }
 });
 
 describe("museServeArgs", () => {

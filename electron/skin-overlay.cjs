@@ -241,12 +241,24 @@ function readPersistedFont(userDataDir, skin) {
 }
 
 const NATIVE_FONT_SCHEME = "wink-font";
-const bundledFonts = new Map([
+const variableFonts = [
   "Atkinson Hyperlegible Next", "Geist", "IBM Plex Sans", "JetBrains Mono", "Lexend",
   "Literata", "Manrope", "Nunito", "Space Grotesk",
-].map((family) => [family, `${family.replaceAll(" ", "")}-Variable.woff2`]));
+];
+const bundledFonts = [
+  ...variableFonts.map((family) => [family, `${family.replaceAll(" ", "")}-Variable.woff2`, "1 1000"]),
+  ["Inconsolata", "Inconsolata-Var.ttf", "200 900"],
+  ["Ubuntu Mono", "UbuntuMono-Regular.ttf", "400"],
+  ["Ubuntu Mono", "UbuntuMono-Bold.ttf", "700"],
+  ["Share Tech Mono", "ShareTechMono-Regular.ttf", "400"],
+  ["M PLUS 1 Code", "MPLUS1Code-Variable.ttf", "100 700"],
+  ["Anonymous Pro", "AnonymousPro-Regular.ttf", "400"],
+  ["Anonymous Pro", "AnonymousPro-Bold.ttf", "700"],
+  ["NanumGothicCoding", "NanumGothicCoding-Regular.ttf", "400"],
+  ["NanumGothicCoding", "NanumGothicCoding-Bold.ttf", "700"],
+];
 const fontUrl = (file) => `${NATIVE_FONT_SCHEME}://bundle/${file}`;
-const fontFiles = new Map([...bundledFonts.values()].map((file) => [fontUrl(file), file]));
+const fontFiles = new Map(bundledFonts.map(([, file]) => [fontUrl(file), file]));
 const fontBytes = new Map();
 
 // Both window sessions can fetch the shipped faces from their opaque data: pages.
@@ -259,7 +271,8 @@ function serveNativeFonts(protocol, fontsDir) {
     if (!fontBytes.has(fullPath)) fontBytes.set(fullPath, fs.promises.readFile(fullPath).catch(() => null));
     const bytes = await fontBytes.get(fullPath);
     if (!bytes) return new Response(null, { status: 404 });
-    return new Response(bytes, { headers: { "Content-Type": "font/woff2", "Access-Control-Allow-Origin": "*" } });
+    const type = file.endsWith(".ttf") ? "font/ttf" : "font/woff2";
+    return new Response(bytes, { headers: { "Content-Type": type, "Access-Control-Allow-Origin": "*" } });
   });
 }
 
@@ -283,19 +296,19 @@ function readableDanger(danger, { color, symbolColor }) {
  * ink, the face list the app shows, and a <style> with that face and the app's dialog heading (20px semibold).
  */
 function nativePageLook(skin, font, danger) {
-  const faces = font
-    .split(",")
-    .map((family) => family.trim().replace(/^'(.*)'$/, "$1"))
-    .filter((family) => bundledFonts.has(family))
-    .map((family) => `@font-face{font-family:'${family}';src:url(${fontUrl(bundledFonts.get(family))}) format('woff2');font-weight:1 1000;font-display:swap}`)
+  const families = font.split(",").map((family) => family.trim().replace(/^'(.*)'$/, "$1"));
+  const faces = bundledFonts
+    .filter(([family]) => families.includes(family))
+    .map(([family, file, weight]) => `@font-face{font-family:'${family}';src:url(${fontUrl(file)}) format('${file.endsWith(".ttf") ? "truetype" : "woff2"}');font-weight:${weight};font-display:swap}`)
     .join("");
+  const type = skin === "tui" ? ';font-weight:500;font-variation-settings:"wdth" 106' : skin === "tui-ice" ? ";font-weight:450" : "";
   const chrome = skinChrome(skin);
   return {
     ...chrome,
     dangerColor: readableDanger(danger, chrome),
     scheme: skinThemeSource(skin),
     font,
-    style: `<style>${faces}body{font-family:${font}}h2{font-size:20px;font-weight:600;letter-spacing:-0.02em;overflow-wrap:anywhere}</style>`,
+    style: `<style>${faces}body{font-family:${font}${type}}h2{font-size:20px;font-weight:600;letter-spacing:-0.02em;overflow-wrap:anywhere}</style>`,
   };
 }
 

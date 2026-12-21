@@ -7,11 +7,13 @@ import { AI_DONE_CARD_MS, checkAiUpdate, resetAiUpdates } from "@/lib/ai-updates
 import * as stats from "@/lib/usage-stats";
 import { HEADS_UP_GAP_MS } from "@/lib/heads-up-gap";
 import { I18nProvider, persistPreference } from "@/lib/i18n";
-import { readStorageSnooze } from "@/lib/storage-headsup";
+import { publishStorageReport, readStorageSnooze } from "@/lib/storage-headsup";
 import type { UpdaterState } from "@/lib/updater";
 import { StoreProvider, useStore, type InstanceInfo } from "@/state/store";
 
+import { UpdateButton } from "./Sidebar";
 import { StorageHeadsUp } from "./StorageHeadsUp";
+import { StorageRow } from "./StorageRow";
 
 const GB = 1024 ** 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -141,11 +143,12 @@ async function unmount() {
   const current = root;
   root = null;
   await act(async () => current.unmount());
+  resetAiUpdates();
 }
 
 beforeEach(() => {
   phone = false;
-  winkState = { status: "idle" };
+  winkState = { status: "idle", checked: true };
   pushUpdater = () => {};
   onStorageGet = () => Response.json(okReport);
   onStorageClean = () => Response.json(cleanedEmpty);
@@ -168,6 +171,7 @@ beforeEach(() => {
     fetchCalls.push({ url, method });
     if (url === "/api/storage" && method === "GET") return onStorageGet();
     if (url === "/api/storage/clean" && method === "POST") return onStorageClean();
+    if (url === "/api/instances") return Response.json({ instances: [] });
     if (url === "/api/instances/claudeAgent-main/update") return Response.json({ update: method === "POST" ? { ...aiOffer, status: aiPostStatus } : aiOffer });
     return Response.json({ error: `no route ${url}` }, { status: 404 });
   });
@@ -237,7 +241,7 @@ it("snoozes the almost-full card with only X when there is nothing to clean", as
   await act(async () => { await checkAiUpdate(claude); });
   expect(updateCard()).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(HEADS_UP_GAP_MS));
-  expect(updateCard()).not.toBeNull();
+  expect(updateCard()).toBeNull();
 });
 
 it("renders Korean copy matching the drawing", async () => {
@@ -314,7 +318,7 @@ it("stays quiet on phones and non-desktop browsers", async () => {
 const updateCard = () => host.querySelector("[data-ai-update], img[data-update-logo]");
 const laterOnUpdateCard = () => [...host.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === "Later" && !b.closest("[data-storage-card]"))!;
 
-it("shows one card at a time with an update card: update first, then storage an hour after Later", async () => {
+it("shows one card at a time with an update card: update first, no storage after Later", async () => {
   vi.useFakeTimers();
   winkState = { status: "available", version: "1.0.347" };
   onStorageGet = () => Response.json(bigReport);
@@ -328,7 +332,7 @@ it("shows one card at a time with an update card: update first, then storage an 
   await act(async () => vi.advanceTimersByTimeAsync(HEADS_UP_GAP_MS - 1));
   expect(host.querySelector("[data-storage-card]")).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(1));
-  expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Old bot work is using 42 GB");
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
 });
 
 it("the storage card waiting behind an update round stays hidden for the hour after the done card closes itself", async () => {
@@ -345,7 +349,7 @@ it("the storage card waiting behind an update round stays hidden for the hour af
   expect(updateCard()).toBeNull();
   expect(host.querySelector("[data-storage-card]")).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(HEADS_UP_GAP_MS));
-  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("big");
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
 });
 
 it("closing the storage card keeps an AI update found right after it quiet for the hour", async () => {
@@ -357,7 +361,7 @@ it("closing the storage card keeps an AI update found right after it quiet for t
   await act(async () => { await checkAiUpdate(claude); });
   expect(updateCard()).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(HEADS_UP_GAP_MS));
-  expect(host.querySelector("[data-ai-update]")?.getAttribute("data-ai-update")).toBe("available");
+  expect(updateCard()).toBeNull();
 });
 
 it("does not replace an active Wink download or restart card", async () => {
@@ -384,12 +388,12 @@ for (const [kind, report] of [["big", bigReport], ["full", fullReport]] as const
 
       await act(async () => laterOnUpdateCard().click());
       expect(updateCard()).toBeNull();
-      expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe(kind === "full" ? kind : undefined);
+      expect(host.querySelector("[data-storage-card]")).toBeNull();
     });
   }
 }
 
-it("an AI update offer shows before the storage card; the storage card follows its Later", async () => {
+it("an AI update offer shows before the storage card; Later leaves the corner clear", async () => {
   await checkAiUpdate(claude);
   onStorageGet = () => Response.json(fullReport);
   await mount();
@@ -398,10 +402,10 @@ it("an AI update offer shows before the storage card; the storage card follows i
 
   await act(async () => laterOnUpdateCard().click());
   expect(updateCard()).toBeNull();
-  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("full");
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
 });
 
-it("an AI update that didn't finish keeps the spot until its Later, then the almost-full storage card shows", async () => {
+it("an AI update that didn't finish keeps the spot until its Later, without revealing almost-full storage", async () => {
   await checkAiUpdate(claude);
   onStorageGet = () => Response.json(fullReport);
   await mount();
@@ -413,15 +417,15 @@ it("an AI update that didn't finish keeps the spot until its Later, then the alm
 
   await act(async () => laterOnUpdateCard().click());
   expect(updateCard()).toBeNull();
-  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("full");
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
 });
 
-it("an update error shows before the storage card, and the storage card shows once nothing is left to show", async () => {
+it("a failed check has no update to displace the storage warning", async () => {
   winkState = { status: "error", message: "net::ERR_INTERNET_DISCONNECTED" };
   onStorageGet = () => Response.json(bigReport);
   await mount();
-  expect(host.querySelector("[data-storage-card]")).toBeNull();
-  expect(updateCard()).not.toBeNull();
+  expect(corner()).toBe("big");
+  expect(updateCard()).toBeNull();
 
   await act(async () => pushUpdater({ status: "checking" }));
   expect(updateCard()).toBeNull();
@@ -429,26 +433,24 @@ it("an update error shows before the storage card, and the storage card shows on
 });
 
 for (const state of ["cleaning", "done"]) {
-  it.each(["Wink", "AI"])(`shows the %s update before the ${state} card and brings it back after Later`, async (kind) => {
+  it.each(["Wink", "AI"])(`keeps the ${state} card when a %s update arrives`, async (kind) => {
     let report = bigReport;
     onStorageGet = () => Response.json(report);
     onStorageClean = () => {
       report = state === "cleaning" ? { ...bigReport, cleaning: true } : cleanedEmpty;
       return Response.json(report);
     };
-    await mount();
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(I18nProvider, null, createElement(StorageHeadsUp), createElement(UpdateButton))));
     await cleanUp();
     const storage = () => host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card");
     expect(storage()).toBe(state);
 
     if (kind === "Wink") await act(async () => pushUpdater({ status: "downloaded", version: "1.0.347" }));
     else await act(async () => { await checkAiUpdate(claude); });
-    expect(host.textContent).toContain(kind === "Wink" ? "1.0.347" : "Claude");
-    expect(storage()).toBeUndefined();
-
-    await act(async () => laterOnUpdateCard().click());
     expect(updateCard()).toBeNull();
     expect(storage()).toBe(state);
+    expect(host.querySelector("[data-update-pill]")?.getAttribute("title")).toContain(kind === "Wink" ? "1.0.347" : "Claude");
   });
 }
 
@@ -490,7 +492,148 @@ it("asks before cleaning and shows old work, not free space, on an almost-full d
   }
 });
 
-it("Clean up shows the progress bar with no buttons or X, then Freed with X", async () => {
+async function closeProgress() {
+  const card = host.querySelector('[data-storage-card="cleaning"]');
+  expect(card).not.toBeNull();
+  const close = card!.querySelector<HTMLButtonElement>('button[title="Close"]');
+  expect(close).not.toBeNull();
+  expect(close!.disabled).toBe(false);
+  await act(async () => close!.click());
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(readStorageSnooze()).toBeNull();
+}
+
+async function renderStorage(settingsOpen: boolean) {
+  root ??= createRoot(host);
+  await act(async () => root!.render(createElement(I18nProvider, null,
+    createElement(StoreProvider, null, createElement(StorageHeadsUp), settingsOpen && createElement(StorageRow)))));
+}
+
+it.each(["finished", "failed", "dismissed"])("follows a cleanup started in Settings after Settings closes (%s)", async (outcome) => {
+  vi.useFakeTimers();
+  let report = bigReport;
+  onStorageGet = () => Response.json(report);
+  onStorageClean = () => {
+    report = { ...report, cleaning: true };
+    return Response.json(report);
+  };
+  const button = () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!;
+  const progress = () => host.querySelector('[data-storage-card="cleaning"] .animate-pulse');
+  await renderStorage(false);
+  await renderStorage(true);
+  await act(async () => button().click());
+  expect(document.activeElement?.textContent).toBe("Cancel");
+  expect(storageCalls().some((call) => call.method === "POST")).toBe(false);
+  await act(async () => document.querySelector<HTMLButtonElement>('[role="dialog"] button:last-child')!.click());
+  expect([button().textContent, button().disabled]).toEqual(["Cleaning up…", true]);
+  const bar = progress();
+  expect(bar).not.toBeNull();
+  await renderStorage(false);
+  expect(progress()).toBe(bar);
+  if (outcome === "dismissed") await closeProgress();
+
+  const reads = storageCalls().length;
+  onStorageGet = () => Response.error();
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(storageCalls().slice(reads).map((call) => call.method)).toEqual(["GET"]);
+  expect(progress()).toBe(outcome === "dismissed" ? null : bar);
+
+  report = outcome === "failed" ? { ...bigReport, failed: true, at: 2 } : { ...cleanedKept, at: 2 };
+  onStorageGet = () => Response.json(report);
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => publishStorageReport({ ...bigReport, cleaning: true, failed: false }));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(storageCalls().slice(reads).map((call) => call.method)).toEqual(["GET", "GET"]);
+  await renderStorage(true);
+  expect([button().textContent, button().disabled]).toEqual(["Clean up", false]);
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  if (outcome === "failed") {
+    expect(host.textContent).toContain("Couldn't measure leftover bot folders.");
+    expect(host.querySelector("[data-storage-cleaned]")).toBeNull();
+  } else {
+    expect(host.querySelector("[data-storage-cleaned]")?.textContent).toContain("Freed 38.0 GB.");
+  }
+  expect(storageCalls().filter((call) => call.method === "POST")).toHaveLength(1);
+});
+
+it("does not restore an old card result when Settings finishes a later cleanup", async () => {
+  vi.useFakeTimers();
+  let report = bigReport;
+  onStorageGet = () => Response.json(report);
+  await renderStorage(false);
+  await cleanUp();
+  expect(host.querySelector('[data-storage-card="done"]')?.textContent).toContain("Freed 38 GB");
+
+  report = { ...bigReport, at: 3, cleaning: true, cleaned: cleanedEmpty.cleaned };
+  await renderStorage(true);
+  await renderStorage(false);
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  report = { ...okReport, at: 4, cleaned: { at: 4, freed: 34 * GB, removed: 2, kept: [] } };
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await renderStorage(true);
+  expect(host.querySelector("[data-storage-cleaned]")?.textContent).toBe("Freed 34.0 GB.");
+  expect(storageCalls().filter((call) => call.method === "POST")).toHaveLength(1);
+});
+
+it.each(["success", "error"])("closing during the cleanup request stays closed after a late %s and refresh", async (outcome) => {
+  vi.useFakeTimers();
+  let report = bigReport;
+  onStorageGet = () => Response.json(report);
+  let finish!: (response: Response) => void;
+  onStorageClean = () => new Promise<Response>((resolve) => { finish = resolve; });
+  await mount();
+  await cleanUp();
+  await closeProgress();
+  expect(storageCalls().map((call) => call.method)).toEqual(["GET", "POST"]);
+
+  report = { ...bigReport, cleaning: true };
+  await act(async () => finish(outcome === "success" ? Response.json(report) : Response.error()));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  report = outcome === "success" ? cleanedKept : bigReport;
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => publishStorageReport({ ...report, failed: false }));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => publishStorageReport({ ...fullReport, cleaning: true, failed: false }));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(storageCalls().filter((call) => call.method === "POST")).toHaveLength(1);
+
+  report = fullReport;
+  await act(async () => vi.advanceTimersByTimeAsync(30 * 60_000));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await tick(30 * 60_000);
+  expect(corner()).toBe("full");
+});
+
+it("does not replay cleanup already running on the desktop", async () => {
+  vi.useFakeTimers();
+  const running = { ...bigReport, cleaning: true, failed: false };
+  let report: StubReport = running;
+  onStorageGet = () => Response.json(report);
+  await mount();
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  report = { ...cleanedEmpty, at: 3 };
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  await act(async () => publishStorageReport(running));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(storageCalls().map((call) => call.method)).toEqual(["GET", "GET", "GET"]);
+  await act(async () => vi.advanceTimersByTimeAsync(HEADS_UP_GAP_MS));
+  await act(async () => publishStorageReport({ ...bigReport, failed: false }));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  report = { ...bigReport, at: 4 };
+  await act(async () => vi.advanceTimersByTimeAsync(30 * 60_000));
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
+});
+
+it("Clean up shows the progress bar with only X, then Freed with X", async () => {
   vi.useFakeTimers();
   let state: StubReport = bigReport;
   onStorageGet = () => Response.json(state);
@@ -507,7 +650,9 @@ it("Clean up shows the progress bar with no buttons or X, then Freed with X", as
   const cleaning = host.querySelector("[data-storage-card]")!;
   expect(cleaning.getAttribute("data-storage-card")).toBe("cleaning");
   expect(cleaning.textContent).toContain("Cleaning up…");
-  expect(cleaning.querySelectorAll("button")).toHaveLength(0);
+  expect(cleaning.querySelectorAll("button")).toHaveLength(1);
+  expect(cleaning.querySelector("button")?.title).toBe("Close");
+  expect(cleaning.querySelector("button svg.lucide-x")).not.toBeNull();
   expect(cleaning.querySelector(".animate-pulse")).not.toBeNull();
 
   state = cleanedEmpty;
@@ -552,7 +697,7 @@ it("comes back once when the drive gets almost full after Close, and a second Cl
   expect(card()?.getAttribute("data-storage-card")).toBe("full");
 });
 
-it.each(["Later", "X"])("after %s the almost-full card returns at the first half-hour check inside the quiet hour", async (label) => {
+it.each(["Later", "X"])("after %s the almost-full card waits for the first check after the quiet hour", async (label) => {
   vi.useFakeTimers();
   let state: StubReport = { ...bigReport, drive: { free: 70 * GB, total: 500 * GB } };
   onStorageGet = () => Response.json(state);
@@ -566,8 +711,10 @@ it.each(["Later", "X"])("after %s the almost-full card returns at the first half
   expect(card()).toBeNull();
   expect(storageCalls()).toHaveLength(1);
   await act(async () => vi.advanceTimersByTimeAsync(1));
-  expect(card()?.getAttribute("data-storage-card")).toBe("full");
+  expect(card()).toBeNull();
   expect(storageCalls()).toHaveLength(2);
+  await tick(30 * 60_000);
+  expect(card()?.getAttribute("data-storage-card")).toBe("full");
   await act(async () => card()!.querySelector<HTMLButtonElement>('button[title="Later"]')!.click());
   await act(async () => vi.advanceTimersByTimeAsync(90 * 60_000));
   expect(card()).toBeNull();
@@ -583,7 +730,7 @@ it("Later checks unchanged 14% free every half hour and stays quiet for seven da
   expect(host.querySelector("[data-storage-card]")).toBeNull();
   expect(storageCalls()).toHaveLength(7 * 48);
   await act(async () => vi.advanceTimersByTimeAsync(1));
-  expect(host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")).toBe("big");
+  expect(host.querySelector("[data-storage-card]")).toBeNull();
 });
 
 it("X keeps an unchanged big warning hidden past the quiet hour", async () => {
@@ -625,7 +772,7 @@ it("X on the big card closes it and it comes back once when the drive gets almos
   expect(card()).toBeNull();
 });
 
-it("closing a Clean up result while the drive is almost full keeps the unchanged card closed", async () => {
+it("closing a Clean up result while the drive is almost full allows one reminder after an hour", async () => {
   vi.useFakeTimers();
   let state: StubReport = fullReport;
   onStorageGet = () => Response.json(state);
@@ -643,11 +790,10 @@ it("closing a Clean up result while the drive is almost full keeps the unchanged
   await act(async () => close.click());
   expect(host.querySelector("[data-storage-card]")).toBeNull();
 
-  // The drive is still almost full on the next report: the unchanged card stays closed.
   await act(async () => vi.advanceTimersByTimeAsync(30 * 60_000));
   expect(host.querySelector("[data-storage-card]")).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(30 * 60_000));
-  expect(host.querySelector("[data-storage-card]")).toBeNull();
+  expect(corner()).toBe("full");
 });
 
 it("shows Nothing to clean and the kept folders when cleanup frees no space", async () => {
@@ -720,4 +866,215 @@ it("polls while the initial storage measure is running before deciding to show",
   expect(host.querySelector("[data-storage-card]")).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(1500));
   expect(host.querySelector("[data-storage-card]")?.textContent).toContain("Old bot work is using 42 GB");
+});
+
+const tick = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+const ready = { status: "downloaded", version: "1.0.351", background: true } as const;
+const corner = () => host.querySelector("[data-storage-card]")?.getAttribute("data-storage-card")
+  ?? host.querySelector("[data-ai-update]")?.getAttribute("data-ai-update")
+  ?? (updateCard() ? "wink" : "empty");
+
+it("offers a restart when the startup download finishes after the first checks", async () => {
+  vi.useFakeTimers();
+  winkState = { status: "idle" };
+  await mount();
+  await tick(15_000);
+  await act(async () => pushUpdater({ status: "checking", background: true }));
+  await act(async () => pushUpdater({ status: "available", version: ready.version, background: true }));
+  await act(async () => pushUpdater({ status: "downloading", version: ready.version, percent: 35, background: true }));
+  await tick(5_000);
+  expect(host.textContent).toBe("");
+  await tick(5_000);
+  await act(async () => pushUpdater(ready));
+  expect(host.textContent).toContain("Wink 1.0.351 is ready");
+  expect(host.textContent).toContain("Restart to update");
+});
+
+it("offers a restart when a release downloads hours after an up-to-date check", async () => {
+  vi.useFakeTimers();
+  winkState = { status: "idle" };
+  await mount();
+  await tick(15_500);
+  await act(async () => pushUpdater({ status: "idle", checked: true }));
+  expect(host.textContent).toBe("");
+  await tick(6 * 60 * 60 * 1000);
+  await act(async () => pushUpdater(ready));
+  expect(host.textContent).toContain("Wink 1.0.351 is ready");
+  expect(host.textContent).toContain("Restart to update");
+});
+
+it("shows an AI update found hours after a quiet startup", async () => {
+  vi.useFakeTimers();
+  await mount();
+  expect(corner()).toBe("empty");
+  await tick(6 * 60 * 60 * 1000);
+  await act(async () => checkAiUpdate(claude));
+  expect(host.textContent).toContain("Claude 2.1.204 is available");
+  await act(async () => pushUpdater(ready));
+  expect(corner()).toBe("available");
+  await act(async () => laterOnUpdateCard().click());
+  await tick(HEADS_UP_GAP_MS);
+  expect(corner()).toBe("empty");
+});
+
+it("a drive that fills after a quiet startup waits for the hour before reminding", async () => {
+  vi.useFakeTimers();
+  await mount();
+  onStorageGet = () => Response.json(fullReport);
+  await tick(HEADS_UP_GAP_MS - 1);
+  expect(corner()).toBe("empty");
+  await tick(1);
+  expect(corner()).toBe("full");
+});
+
+it("A: no clicks, the first card is the complete list and stays put", async () => {
+  winkState = { status: "idle" };
+  vi.useFakeTimers();
+  onStorageGet = () => Response.json(fullReport);
+  await mount();
+  await tick(1500);
+  await act(async () => checkAiUpdate(claude));
+  const frames = [corner()];
+  await tick(15500);
+  await act(async () => pushUpdater(ready));
+  frames.push(corner());
+  expect([...host.querySelectorAll("li")].map((row) => row.dataset.updateRow)).toEqual(["wink", "claudeAgent"]);
+  await tick(163000);
+  expect([...frames, corner()]).toEqual(["empty", "list", "list"]);
+});
+
+it("B: X on arrival leaves no drive card at 18 seconds or three minutes", async () => {
+  winkState = { status: "idle" };
+  vi.useFakeTimers();
+  onStorageGet = () => Response.json(fullReport);
+  await checkAiUpdate(claude);
+  await mount();
+  await tick(17000);
+  await act(async () => pushUpdater(ready));
+  expect(corner()).toBe("list");
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-ai-update] button[title]")!.click());
+  await tick(1000);
+  const after = corner();
+  await tick(162000);
+  expect([after, corner()]).toEqual(["empty", "empty"]);
+});
+
+it("C: restarting to update carries the choice once, an ordinary launch is fresh", async () => {
+  vi.useFakeTimers();
+  winkState = ready;
+  await mount();
+  expect(corner()).toBe("wink");
+  await act(async () => pushUpdater({ status: "installing" }));
+  await unmount();
+  resetAiUpdates();
+  Object.assign(window.ogb!, { statsSource: "update-restart" });
+  winkState = { status: "idle", checked: true };
+  onStorageGet = () => Response.json(fullReport);
+  await checkAiUpdate(claude);
+  await mount();
+  await tick(180000);
+  expect(corner()).toBe("empty");
+  await unmount();
+  resetAiUpdates();
+  stubDesktop();
+  await mount();
+  expect(corner()).toBe("full");
+});
+
+it("D: X after the AI list settles keeps a late Wink offer on the button", async () => {
+  winkState = { status: "idle" };
+  vi.useFakeTimers();
+  await checkAiUpdate(claude);
+  await mount();
+  await tick(20000);
+  expect(corner()).toBe("available");
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-ai-update] button[title]")!.click());
+  await act(async () => pushUpdater(ready));
+  await tick(160000);
+  expect(corner()).toBe("empty");
+});
+
+it("storage answering first waits for the Wink check, even during a quiet download", async () => {
+  winkState = { status: "idle" };
+  vi.useFakeTimers();
+  onStorageGet = () => Response.json(bigReport);
+  await mount();
+  const first = corner();
+  await act(async () => pushUpdater({ status: "downloading", background: true }));
+  await tick(19999);
+  expect([first, corner()]).toEqual(["empty", "empty"]);
+  await tick(1);
+  expect(corner()).toBe("big");
+  await act(async () => pushUpdater(ready));
+  expect(corner()).toBe("big");
+});
+
+it("the drive reminder waits a full hour and a fresh storage check after X", async () => {
+  vi.useFakeTimers();
+  winkState = ready;
+  onStorageGet = () => Response.json(fullReport);
+  await mount();
+  await tick(1000);
+  await act(async () => host.querySelector<HTMLButtonElement>("button[title]")!.click());
+  await tick(HEADS_UP_GAP_MS);
+  const beforeCheck = corner();
+  await tick(30 * 60000 - 1000);
+  expect([beforeCheck, corner()]).toEqual(["empty", "full"]);
+  await act(async () => host.querySelector<HTMLButtonElement>("button[title]")!.click());
+  await tick(HEADS_UP_GAP_MS);
+  expect(corner()).toBe("empty");
+});
+
+it("the success timeout cannot close the restart step of Update all", async () => {
+  vi.useFakeTimers();
+  winkState = ready;
+  aiPostStatus = "updated";
+  await checkAiUpdate(claude);
+  await mount();
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-ai-update] button:not([title])")!.click());
+  expect(corner()).toBe("wink");
+  await tick(AI_DONE_CARD_MS);
+  expect(corner()).toBe("wink");
+});
+
+it("at the deadline an unfinished AI batch contributes no rows, even if a previous check found one", async () => {
+  vi.useFakeTimers();
+  winkState = ready;
+  await checkAiUpdate(claude);
+  root = createRoot(host);
+  const render = (aiChecked: boolean) => act(async () => root!.render(createElement(StorageHeadsUp, { aiChecked })));
+  await render(false);
+  await tick(19999);
+  expect(corner()).toBe("empty");
+  await tick(1);
+  expect(corner()).toBe("wink");
+  await render(true);
+  expect(corner()).toBe("wink");
+});
+
+it("a failed recheck cannot remind from an old drive reading", async () => {
+  vi.useFakeTimers();
+  winkState = ready;
+  onStorageGet = () => Response.json(fullReport);
+  await mount();
+  await act(async () => laterOnUpdateCard().click());
+  onStorageGet = () => Response.error();
+  await tick(HEADS_UP_GAP_MS);
+  expect(corner()).toBe("empty");
+  onStorageGet = () => Response.json(fullReport);
+  await tick(30 * 60000);
+  expect(corner()).toBe("full");
+});
+
+it("a fresh drive check cannot replace an open folder warning", async () => {
+  vi.useFakeTimers();
+  onStorageGet = () => Response.json(bigReport);
+  await mount();
+  expect(corner()).toBe("big");
+  onStorageGet = () => Response.json({ ...bigReport, drive: fullReport.drive });
+  await tick(HEADS_UP_GAP_MS);
+  expect(corner()).toBe("big");
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-card] button[title]")!.click());
+  await tick(HEADS_UP_GAP_MS);
+  expect(corner()).toBe("full");
 });

@@ -78,6 +78,8 @@ beforeAll(async () => {
   dump = join(home, "dump.json");
   mkdirSync(holds, { recursive: true });
   mkdirSync(join(home, ".orbit"), { recursive: true });
+  mkdirSync(join(home, ".grok"), { recursive: true });
+  writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ account: { key: "test-key" } }));
   const fixture = (name: string, text: string) => {
     const path = join(home, `${name}.json`);
     writeFileSync(path, JSON.stringify([

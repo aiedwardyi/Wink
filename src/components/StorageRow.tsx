@@ -40,7 +40,7 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
   const last = useRef<StorageReport | null>(null);
   const rowRef = useRef<HTMLDivElement>(null);
   const revealed = useRef(false);
-  const show = (next: StorageReport) => { last.current = next; setReport(next); publishStorageReport(next); };
+  const show = (next: StorageReport, confirmed = false) => { last.current = next; setReport(next); publishStorageReport(next, confirmed); };
   const cleaning = report?.cleaning ?? false;
   const waiting = !report || (report.measuring && (report.at === null || report.failed));
   // A read that failed, or a measure the desktop could not finish, shows as an error rather than "Measuring…".
@@ -81,7 +81,7 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
     const result = cleanResult.current;
     cleanResult.current = null;
     try {
-      show(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" })));
+      show(storageReportSchema.parse(await api("/api/storage/clean", { method: "POST" })), true);
       result?.("ok");
     } catch { result?.("error"); }
     setAsked((count) => count + 1);

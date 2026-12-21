@@ -8,7 +8,7 @@ import { EVENTS_DIR, NATIVE_DIR, type AppConfig } from "./config.ts";
 import { paneNoteText } from "./context-compaction.ts";
 import type { ProviderInstance, RequestOutcome } from "./contracts.ts";
 import { json, readBody } from "./http-helpers.ts";
-import { coldLoad, coldPageBefore, coldPath, findInChat } from "./cold-thread.ts";
+import { coldLoad, coldMediaPath, coldMessagePage, coldPageBefore, findInChat } from "./cold-thread.ts";
 import { createMediaIndex } from "./media-index.ts";
 import { searchHaystack, searchMessages, searchSnippet, type SearchHit } from "./message-db.ts";
 import { resolvePeerComms, type ApprovalBus } from "./peer-approval.ts";
@@ -31,7 +31,7 @@ type ThreadRouteDeps = {
   DEFAULT_PAGE: number;
   pageSize: (raw: string | null) => number | null | undefined;
   clientMessage: (message: Message) => Message;
-  slimMessage: (message: Message, threadId: string) => Message | Record<string, unknown>;
+  slimChatRow: (threadId: string) => (message: Message) => Message | Record<string, unknown>;
   messagePage: (threadId: string, limit: number | undefined, before?: string | null) => { messages: unknown[]; hasMore?: boolean };
   messageWindow: (threadId: string, messageId: string, limit: number) => { messages: unknown[]; hasMore: boolean } | null;
   answerRequest: (threadId: string, instanceId: string, requestId: string, behavior: "allow" | "deny" | "answer", message?: string, decidedFor?: { id: string; name: string }) => Promise<RequestOutcome>;
@@ -50,7 +50,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
     DEFAULT_PAGE,
     pageSize,
     clientMessage,
-    slimMessage,
+    slimChatRow,
     messagePage,
     messageWindow,
     answerRequest,
@@ -62,11 +62,24 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
   let openThread = readOpenThread(openPath);
   let openTimer: ReturnType<typeof setTimeout> | undefined;
   let mediaIndex: ReturnType<typeof createMediaIndex> | undefined;
+  const refreshing = new Map<string, Promise<void>>();
+  function refresh(threadId: string) {
+    let pull = refreshing.get(threadId);
+    if (!pull) {
+      pull = Promise.resolve(pullSyncedThread(threadId))
+        .catch(error => console.warn("chat sync v2: pull failed", error))
+        .finally(() => refreshing.delete(threadId));
+      refreshing.set(threadId, pull);
+    }
+    return pull;
+  }
   return {
     openThread: () => openThread,
     listMessages: async (res: ServerResponse, m: RegExpMatchArray, url: URL) => {
       const threadId = m[1];
-      if (!store.botByThread(threadId) && !store.groupByThread(threadId)) {
+      const owner = () => store.botByThread(threadId) ?? store.groupByThread(threadId);
+      const chat = owner();
+      if (!chat) {
         return json(res, 404, { error: "no such conversation" });
       }
       const limit = pageSize(url.searchParams.get("limit"));
@@ -80,27 +93,37 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
         }, 1_000);
         openTimer.unref?.();
       }
-      if (threadSyncGate.enabled) await pullSyncedThread(threadId);
-      else pullSyncedThread(threadId);
       const before = url.searchParams.get("before");
       const around = url.searchParams.get("around");
       const pages = Number(url.searchParams.get("pages") ?? 1);
       if (before && around) return json(res, 400, { error: "before and around cannot be combined" });
       if (!Number.isInteger(pages) || pages < 1 || pages > 5 || (pages > 1 && !before)) return json(res, 400, { error: "invalid page count" });
+      const v2 = threadSyncGate.enabled;
+      if (!v2) pullSyncedThread(threadId);
+      else {
+        const pull = refresh(threadId);
+        const head = store.loaded(threadId) ? store.activeLeaf(threadId) : store.findHead(threadId);
+        if (around || !head) await pull;
+      }
       if (around) {
+        if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
         const window = messageWindow(threadId, around, limit ?? DEFAULT_PAGE);
         if (!window) return json(res, 404, { error: "no such message" });
         return json(res, 200, window);
       }
       // an unloaded chat pages off disk: loading a 234k-row chat for one page held this answer 5-7 s
-      const cold = before ? await coldPageBefore(store, threadId, before, (limit ?? DEFAULT_PAGE) * pages) : null;
-      if (cold) return json(res, 200, { messages: cold.messages.map(row => slimMessage(row, threadId)), hasMore: cold.hasMore });
+      const count = (limit ?? DEFAULT_PAGE) * pages;
+      const cold = v2 ? await coldMessagePage(store, threadId, before, count)
+        : before ? await coldPageBefore(store, threadId, before, count) : null;
+      if (owner()?.id !== chat.id) return json(res, 404, { error: "no such conversation" });
+      if (cold === "missing") return json(res, 404, { error: "no such message" });
+      if (cold) return json(res, 200, { messages: cold.messages.map(slimChatRow(threadId)), hasMore: cold.hasMore });
       // An unknown cursor must not silently answer with the newest page -
       // the client would paginate in a circle and never reach the top.
       if (before && !store.messagesFor(threadId).some((msg) => msg.id === before)) {
         return json(res, 404, { error: "no such message" });
       }
-      return json(res, 200, messagePage(threadId, (limit ?? DEFAULT_PAGE) * pages, before));
+      return json(res, 200, messagePage(threadId, count, before));
     },
     turns: async (res: ServerResponse, m: RegExpMatchArray) => {
       const threadId = m[1];
@@ -117,7 +140,7 @@ export function createThreadRoutes(deps: ThreadRouteDeps) {
       if (threadSyncGate.enabled) await pullSyncedThread(threadId);
       else pullSyncedThread(threadId);
       // the side pane asks ahead as a long chat opens: a whole-chat read here held every other request, and a load evicted the chat in use
-      mediaIndex ??= createMediaIndex(store, (id) => coldPath(store, id));
+      mediaIndex ??= createMediaIndex(store, (id) => coldMediaPath(store, id));
       return json(res, 200, await mediaIndex(threadId, url.searchParams.get("v")));
     },
     messageImage: async (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray) => {

@@ -976,7 +976,7 @@ describe("trusted worker accounts", () => {
       store: { botByThread: () => bot, bot: () => bot, setActivity: noop }, turnStartClaims: new Set(),
       registry: { get: (id: string) => id === f.third.id ? live : null }, providerReload: { started: (_thread: string, id: string) => id === f.third.id ? live : null },
       workerTurns: f.turns, turnRegistry: { start: noop }, isUnattended: () => false, rootForStart: () => null, dispatchedThreads: new Map(), liveTurnIdByThread: new Map(),
-      turnDispatchedAt: new Map(), tickTurnClock: () => 1, turnStartedAtMs: new Map(), watchdog: { watch: noop },
+      dispatchKeys: new Map(), turnDispatchedAt: new Map(), tickTurnClock: () => 1, turnStartedAtMs: new Map(), watchdog: { watch: noop },
       paneNoteTurnThreads: new Set(), disownedTurnIds: new Set(), onRoomLane: () => false,
     });
     expect(await prepare(f.input)).toMatchObject({ kind: "managed", account: { id: f.third.id, generation: f.third.generation },

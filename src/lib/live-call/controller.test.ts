@@ -747,19 +747,108 @@ describe("LiveCall", () => {
     expect(engine().contexts).toEqual([]);
   });
 
-  it("speaks the final voice-order report after typed steering", async () => {
-    const { call, engine } = await started();
+  it("settles a voice order after typed steering with only a chat notice", async () => {
+    const { call, engine, posts } = await started();
     engine().events.toolCall([{ id: "t1", name: "propose_work", args: { order: "Find the login bug." } }]);
     await call.answer(true);
-    const rows = [orderRow("o", "Find the login bug."), botRow("c", "Checking the login flow.")];
+    const rows = [orderRow("o", "Find the login bug.")];
+    call.observe({ busy: false, messages: [] });
+    rows.push(userRow("u", "Private update", { parentId: "o", steered: true }));
     call.observe({ busy: true, messages: rows });
-    rows.push(userRow("u", "Focus on expired sessions.", { steered: true }), botRow("r", "Expired sessions cause the login bug."));
+    rows.push(botRow("r", "Private result", { parentId: "u", replyTurnId: "turn", replySource: "final_answer" }));
     call.observe({ busy: false, messages: rows });
     call.observe({ busy: false, messages: rows });
     await flush();
-    expect(engine().texts.filter((t) => t.includes("replied"))).toEqual(["[Wink] Nova replied: Expired sessions cause the login bug."]);
-    expect(engine().contexts.filter((t) => t.startsWith("[Wink] Typed"))).toEqual([]);
+    expect(engine().texts.filter((t) => t.includes("There is a reply in the selected chat"))).toHaveLength(1);
     expect(call.state().status).toBe("listening");
+    engine().events.turnDone();
+    engine().events.heard("Read me the last message.");
+    engine().events.answering();
+    await flush();
+    expect(posts.filter((post) => post.path.endsWith("/prepare"))).toEqual([]);
+    expect([...engine().texts, ...engine().contexts].join(" ")).not.toContain("Private");
+  });
+
+  it.each(["host", "joined"] as const)("never offers a mixed result to the %s room", async (kind) => {
+    const { call, engine, posts } = await roomCall(kind);
+    const rows = [orderRow("o", "Find the bug."), botRow("c", "Checking."), userRow("u", "More detail", { steered: true }), botRow("r", "Mixed result")];
+    call.observe({ busy: false, messages: rows });
+    await flush();
+    expect(roomOffer(call)).toBeUndefined();
+    expect(posts.some((post) => post.path.endsWith("/prepare"))).toBe(false);
+    expect(engine().texts.join(" ")).toContain("There is a reply in the selected chat");
+  });
+
+  it.each([true, false])("keeps a mixed ask in chat, then reads the next typed turn (voice first %s)", async (first) => {
+    const { call, engine, posts } = await started();
+    const ask = askRow("a", "What changed?", { steered: !first });
+    const typed = userRow("u", "Private update", { steered: first });
+    const rows = [...(first ? [ask, typed] : [typed, ask]), botRow("r", "Mixed result", { replySource: "answer" })];
+    call.observe({ busy: false, messages: rows });
+    await flush();
+    engine().events.turnDone();
+    rows.push(userRow("t", "What time is it?"), botRow("time", "Noon.", { replySource: "final_answer" }));
+    call.observe({ busy: false, messages: rows });
+    await flush();
+    expect(posts.filter((post) => post.path.endsWith("/prepare")).map((post) => post.body.text)).toEqual(["Noon."]);
+    expect(engine().texts.join(" ")).toContain("There is a reply in the selected chat");
+  });
+
+  it("skips commentary and peer turns without losing the direct answer", async () => {
+    const { call, engine, posts } = await started();
+    const rows = [orderRow("o", "Check it."), botRow("c", "Working.", { replySource: "commentary" })];
+    call.observe({ busy: false, messages: rows });
+    rows.push(botRow("p", "Peer.", { replyTurnId: "peer", comm: { groupId: "g", withBotId: "b2", withName: "Peer", withColor: "white" } }),
+      botRow("p2", "More.", { replyTurnId: "peer", replySource: "final_answer" }));
+    call.observe({ busy: false, messages: rows });
+    rows.push(botRow("r", "Done.", { replySource: "answer" }), botRow("s", "Summary.", { summarized: true }));
+    call.observe({ busy: false, messages: rows });
+    await flush();
+    expect(posts.filter((post) => post.path.endsWith("/prepare")).map((post) => post.body.text)).toEqual(["Done."]);
+    expect(engine().texts.filter((t) => t.includes("replied"))).toEqual(["[Wink] Nova replied: Done."]);
+  });
+
+  it("reads a typed-only turn once even when the final is repeated on a new row", async () => {
+    const { call, posts } = await started();
+    const answer = botRow("r", "Noon.", { replySource: "final_answer", replyTurnId: "t" });
+    const messages = [userRow("u", "What time?"), userRow("s", "Local time.", { steered: true }), answer];
+    call.observe({ busy: false, messages });
+    call.observe({ busy: false, messages: [...messages, { ...answer, id: "again" }] });
+    await flush();
+    expect(posts.filter((post) => post.path.endsWith("/prepare")).map((post) => post.body.text)).toEqual(["Noon."]);
+  });
+
+  it.each([
+    { name: "absent send", id: undefined, text: "Check the build.", speak: false },
+    { name: "different send", id: "send-other", text: "Check the build.", speak: false },
+    { name: "changed question", id: "send-1", text: "Something else", speak: false },
+    { name: "accepted request", id: "send-1", text: "Check the build.", speak: true },
+  ])("checks the current call request before speaking a tagged final ($name)", async ({ id, text, speak }) => {
+    const { call, engine, posts } = await started({ "/messages": { status: 202, data: { ok: true } } });
+    engine().events.toolCall([{ id: "t1", name: "propose_work", args: { order: "Check the build." } }]);
+    await call.answer(true);
+    const order = { ...orderRow("o", text), sendId: id };
+    const final = botRow("r", "Build result", { parentId: "o", replyTurnId: "turn", replySource: "final_answer" });
+    call.observe({ busy: false, messages: [order, final] });
+    await flush();
+    const prepared = posts.filter(post => post.path.endsWith("/prepare")).map(post => post.body.text);
+    expect(prepared).toEqual(speak ? ["Build result"] : []);
+    if (!speak) {
+      engine().events.turnDone();
+      engine().events.heard("Read the latest message.");
+      engine().events.answering();
+      await flush();
+      expect([...engine().texts, ...engine().contexts].join(" ")).not.toContain("Build result");
+    }
+  });
+
+  it("keeps a final linked to a different request in chat", async () => {
+    const { call, engine, posts } = await started();
+    const messages = [orderRow("o", "Check it."), botRow("r", "Unrelated.", { replySource: "final_answer", replyToId: "other" })];
+    call.observe({ busy: false, messages });
+    await flush();
+    expect(posts.some((post) => post.path.endsWith("/prepare"))).toBe(false);
+    expect(engine().texts.join(" ")).toContain("There is a reply in the selected chat");
   });
 
   it("settles two voice orders sharing one completed turn", async () => {
@@ -1992,6 +2081,17 @@ describe("VOICE-SEND: cards", () => {
 });
 
 describe("VOICE-SEND: replies", () => {
+  it("keeps a quick answer covering typed input out of the call", async () => {
+    const { call, engine, posts } = await started();
+    const quick = { state: "answer", askId: "a", covers: ["u"] } as const;
+    const messages = [userRow("u", "Private update"), askRow("a", "Ready?", { quick: { state: "asked" } }), botRow("r", "Mixed result", { quick })];
+    call.observe({ busy: true, messages });
+    call.observe({ busy: false, messages });
+    await flush();
+    expect(posts.some((post) => post.path.endsWith("/prepare"))).toBe(false);
+    expect(engine().texts.filter((t) => t.includes("There is a reply in the selected chat"))).toHaveLength(1);
+  });
+
   it("D12 speaks a quick answer to this call's ask, busy or idle, once", async () => {
     const { call, engine } = await started();
     const rows = [askRow("a1", "Does voice use Opus tokens?", { quick: { state: "asked" } }), botRow("r1", "No, talking is all Gemini.", { quick: { state: "answer", askId: "a1" } })];

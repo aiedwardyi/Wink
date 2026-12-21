@@ -389,7 +389,7 @@ type SignInCapture = { url?: string; code?: string; inputGeneration?: number };
 // A phone or another PC's window cannot finish a sign-in whose browser opened on the PC, so it offers Sign In instead.
 const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
 
-export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void, requireFresh = false) {
+export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void, { requireFresh = false, rejected = false }: { requireFresh?: boolean; rejected?: boolean } = {}) {
   const [current, setCurrent] = useState(instance);
   const [waiting, setWaiting] = useState(joinable(instance));
   const { t } = useI18n();
@@ -401,7 +401,8 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   const signInResult = useRef<ReturnType<typeof trackButton> | null>(null);
   const [loginCode, setLoginCode] = useState("");
   const { device, computerOnly, deviceFlow } = engineSignInFlow(instance.install?.login);
-  const connected = current.loginState !== "pending" && accountReady(current);
+  const signedIn = (row: InstanceInfo) => !rejected && row.loginState !== "pending" && accountReady(row);
+  const connected = signedIn(current);
   const path = `/api/instances/${encodeURIComponent(instance.instanceId)}/sign-in`;
   // Shared rows never carry a sign-in's link, code or paste prompt: the server hands them only to the tab that started it.
   const loadCapture = () => {
@@ -429,7 +430,9 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
       setWaiting(true);
       loadCapture();
     }
-    if ((instance.loginState !== "pending" && accountReady(instance)) || (instance.loginState === "pending" && !joinable(instance))) {
+    const ended = rejected && current.loginState === "pending" && (instance.loginState === "failed" || instance.loginState === "cancelled");
+    if (ended) setFailed(instance.loginState === "failed" && loginFailure(instance));
+    if (ended || signedIn(instance) || (instance.loginState === "pending" && !joinable(instance))) {
       setWaiting(false);
       setCapture({});
     }
@@ -444,7 +447,7 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
     if (joinable(next)) loadCapture();
     else setCapture({});
     onUpdated?.(next);
-    if (next.loginState !== "pending" && accountReady(next)) { setWaiting(false); setFailed(false); }
+    if (signedIn(next)) { setWaiting(false); setFailed(false); }
     else if (!joinable(next) && next.snapshot.state !== "checking") { setWaiting(false); setFailed(next.loginState !== "pending" && next.loginState !== "cancelled" && loginFailure(next)); }
   });
 
@@ -523,9 +526,9 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
 }
 
-export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onStart?: () => void; onUpdated?: (instance: InstanceInfo) => void; requireFresh?: boolean; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
+export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, rejected, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onStart?: () => void; onUpdated?: (instance: InstanceInfo) => void; requireFresh?: boolean; rejected?: boolean; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
   const { t } = useI18n();
-  const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated, requireFresh);
+  const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated, { requireFresh, rejected });
   const connectedLine = <span className="text-[12px] text-ink-secondary">{t("connections.connected")}</span>;
   if (connected) return row ? row(connectedLine) : connectedLine;
   if (!forceSignIn && loading) return null;

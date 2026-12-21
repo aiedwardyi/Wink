@@ -42,6 +42,7 @@ async function dispatch(request: SyncRequest & { id: number }): Promise<void> {
       case "variants": value = engine.variants(...request.args); break;
       case "state": value = engine.state(...request.args); break;
       case "changes": value = engine.changes(...request.args); break;
+      case "settledQuestions": value = engine.settledQuestions(...request.args); break;
       case "threads": value = engine.threads(...request.args); break;
       case "onPath": value = onActivePath(messageDatabase(), ...request.args); break;
       case "notices": value = noticesOf(...request.args); break;

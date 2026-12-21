@@ -36,7 +36,7 @@ export function JoinedAddBot({ room, draft, className }: { room: JoinedView; dra
 
   if (room.status !== "joined" || !room.state?.teamBots) return null;
   const mine = room.myBots ?? [];
-  const choices = state.bots.filter((bot) => !bot.hidden && !mine.some((added) => added.botId === bot.id));
+  const choices = state.bots.filter((bot) => !bot.hidden && !room.syncedBotIds?.includes(bot.id) && !mine.some((added) => added.botId === bot.id));
   const onProblem = (cause?: unknown) =>
     setProblem(serverWords(cause) === "someone in this room already has that name" ? "teamRoom.botNameTaken" : "errors.request");
   // one at a time, so a failure keeps only the bots not yet in ticked for Add again

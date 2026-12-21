@@ -213,6 +213,7 @@ describe("Store", () => {
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
     expect(source).toContain('kind: "message", threadId: change.threadId, message: chatRow(change.threadId, clientMessage)(change.message)');
     expect(source).toContain('kind: "message.patch", threadId: change.threadId, message: chatRow(change.threadId, clientMessage)(change.message)');
+    expect(source).toContain("return workerRows(threadId, project,");
     expect(source).toContain("return flagShownImage(redactBotAuthored(message));");
   });
 

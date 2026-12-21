@@ -134,7 +134,9 @@ export interface Message {
   takenHome?: true;
   /** The engine replaced a longer mid-turn note with this short text. */
   summarized?: boolean;
+  replySource?: "summary" | "commentary" | "partial_answer" | "final_answer" | "answer";
   replyTurnId?: string;
+  webhook?: true;
   /** The turn ended before this reply finished. */
   stopped?: true;
   /** The new-bot offer reply that carries the Import Memory prompt. */
@@ -185,7 +187,7 @@ export interface Message {
   /** emoji reactions; by = "user" or a member botId. */
   reactions?: Array<{ emoji: string; by: string }>;
   /** comm chips: "Messaged @X" linking to the bot⇄bot channel. */
-  comm?: { groupId: string; withBotId: string; withName: string; withColor: MausColor; peer?: "message" | "reply" | "from" };
+  comm?: { groupId: string; withBotId: string; withName: string; withColor: MausColor; peer?: "message" | "reply" | "from"; wake?: true };
   /** sent while the bot was mid-turn; auto-sends when the turn settles.
    * Rendered only while the bot is busy, so a flag stranded by a server
    * restart never shows a promise nothing will keep. */
@@ -380,6 +382,7 @@ export interface Bot {
   busy?: boolean;
   /** Thread startTurn is actually running, when busy. Null if idle or unknown. */
   workingThreadId?: string | null;
+  dispatchKey?: string | null;
   /** what the bot is doing, as the harness sees it; busy is derived from it */
   activity?: "working" | "waiting-on-you" | "idle" | "no-signal" | "dead";
   /** The engine running this bot's turns; display reads shownModelSelection. */
@@ -459,7 +462,7 @@ export type UsageOrderStatus = { orders: Record<string, string[]>; seed?: "brows
 export interface ConfigStatus {
   xai?: { configured: boolean };
   gemini?: { configured: boolean; introSeen?: boolean; chatAuth?: "login" | "key" };
-  liveCall?: { voice: LiveVoice; answer?: CallAnswer };
+  liveCall?: { voice: LiveVoice; answer?: CallAnswer; openaiTrial?: boolean };
   openaiCompat?: { configured: boolean };
   composio: { configured: boolean; mode?: "managed" | "self-hosted" | "unavailable" };
   box: { configured: boolean };
@@ -547,6 +550,7 @@ export interface InstanceInfo {
     effortLevels?: readonly EffortLevel[];
     /** the engine keeps a live session and takes a message mid-turn */
     queueing?: boolean;
+    interruptOnSend?: boolean;
     localComputerMcp?: boolean;
     /** false when the engine can never ask before an edit or command */
     askApproval?: boolean;
@@ -647,7 +651,7 @@ export interface AppState {
   } | null;
   /** 1:1 queue-fallback lines waiting for drain; keyed by threadId.
    * Each entry is identified by the server queueId, not by text. */
-  pendingQueued: Record<string, Array<{ queueId: string; text: string; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }>>;
+  pendingQueued: Record<string, Array<{ queueId: string; text: string; turnModel?: ModelSelection; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }>>;
   /** queueIds whose drain frame beat the POST continuation. One-shot and
    * bounded to a short event window so other clients cannot grow it forever. */
   consumedQueueIds: Record<string, true>;
@@ -781,7 +785,7 @@ export type Action =
       /** The send will never run though nothing threw: Stop took it back (stopped), or its turn could not start. */
       onRejected?: (stopped: boolean) => void;
     }
-  | { type: "pendingQueued"; threadId: string; queueId: string; text: string; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }
+  | { type: "pendingQueued"; promoted?: boolean; threadId: string; queueId: string; text: string; turnModel?: ModelSelection; at?: number; sendId?: string; replyToId?: string; reason?: "sync"; waited?: boolean; sendSeq?: number; sentAfterId?: string | null }
   | { type: "sendQueuedNow"; botId: string; threadId: string; queueId: string }
   | { type: "consumePendingQueued"; threadId: string; queueId: string }
   | { type: "cancelQueued"; botId: string; threadId: string; queueId: string }

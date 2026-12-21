@@ -3,8 +3,8 @@ import { existsSync } from "node:fs";
 import { Worker } from "node:worker_threads";
 
 import { offscreenLimit } from "./chat-tail.ts";
-import type { TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
-import { messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadVersion, type FindPlace, type RecallHit, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
+import type { MediaPage, TailRead, TailReply, TailRequest } from "./cold-thread-worker.ts";
+import { lastCursor, messageDatabase, messageDbFile, messageTransactionEnd, onMessageChange, readMessage, rowCursor, rowToMessage, scanThreadRows, searchMessages, storedHead, threadOver, threadPageBeforeOn, threadVersion, type FindPlace, type RecallHit, type RecallRead, type SearchHit, type ThreadRows } from "./message-db.ts";
 import { paneReason, type PaneLine } from "../shared/pane-note.ts";
 import type { Message, Store } from "./store.ts";
 import { rowChars } from "./thread-cache.ts";
@@ -85,20 +85,34 @@ export async function chatListPage(
 
 /** The page messagePage would send before `before`, or null when the store must answer (loaded, an unknown cursor, or the read failed). */
 export async function coldPageBefore(store: Pick<Store, "loaded">, threadId: string, before: string, limit: number): Promise<{ messages: Message[]; hasMore: boolean } | null> {
+  const page = await coldMessagePage(store, threadId, before, limit);
+  return page === "missing" ? null : page;
+}
+
+/** A physical page without the chat list's older options. Only a stored transcript can rule out a cursor. */
+export async function coldMessagePage(store: Pick<Store, "loaded">, threadId: string, before: string | null, limit: number) {
   await committed();
   if (store.loaded(threadId)) return null;
-  const cursor = rowCursor(threadId, before);
-  if (cursor === undefined) return null;
+  const version = threadVersion(threadId);
+  if (version === undefined) return null;
+  const boundary = () => before ? rowCursor(threadId, before) : lastCursor(threadId) + 1;
+  const cursor = boundary();
+  if (cursor === undefined) return "missing";
   let page: Tail;
   try {
     // one row past the page: chained gives the oldest its parent with it
     page = await (reader ??= startReader())({ threadId, before: cursor, count: limit + 1 });
   } catch (error) {
-    console.error("cold older page read failed; the store answers", threadId, error);
+    console.error("cold page read failed; the store answers", threadId, error);
     return null;
   }
-  // a write during the read loaded the chat
   if (store.loaded(threadId)) return null;
+  // Sync can edit or delete a row without loading the chat, even reusing the cursor's rowid.
+  if (threadVersion(threadId) !== version) {
+    const current = boundary();
+    if (current === undefined) return "missing";
+    page = threadPageBeforeOn(messageDatabase(), threadId, current, limit + 1);
+  }
   const { messages } = chained(page, limit + 1);
   const start = Math.max(0, messages.length - limit);
   return { messages: start ? workerPage(messages.slice(start), threadId, page.activeLeafId) : messages, hasMore: start > 0 };
@@ -327,8 +341,48 @@ function readPages(store: Pick<Store, "loaded">, threadId: string): Promise<Cold
   return read;
 }
 
-/** An unloaded chat's active path, read as coldLoad reads it but kept only in spare cache room: a look ahead never pushes out a chat in use. */
-export async function coldPath(store: Pick<Store, "activePath" | "loaded" | "look">, threadId: string): Promise<readonly Message[]> {
+type MediaStore = Pick<Store, "activePath" | "activeLeaf" | "loaded" | "look">;
+const mediaReads = new Map<string, Promise<Message[] | undefined>>();
+
+/** Let other scans run between pages and discard a partial walk if the chat changes. */
+async function scanMedia(store: MediaStore, threadId: string, head: string, version: string) {
+  const read = scans ??= startReader();
+  const messages: Message[] = [];
+  let parent: string | undefined = head;
+  let before = Number.MAX_SAFE_INTEGER;
+  try {
+    for (;;) {
+      const page: MediaPage = await read({ threadId, media: { before, parent } });
+      if (store.loaded(threadId) || reads.has(threadId) || version !== threadVersion(threadId)) return;
+      messages.push(...page.messages);
+      if (page.parent === null || (!page.cursor && page.parent === undefined)) return messages.reverse();
+      // A parent stored after its child needs the full path walk.
+      if (!page.cursor) return;
+      before = page.cursor;
+      parent = page.parent;
+    }
+  } finally {
+    if (scans === read) await read({ threadId, release: true }).catch(() => {});
+  }
+}
+
+export async function coldMediaPath(store: MediaStore, threadId: string): Promise<readonly Message[]> {
+  if (store.loaded(threadId)) return store.activePath(threadId);
+  await committed();
+  if (!reads.has(threadId) && !store.loaded(threadId) && threadOver(threadId, WARM_ROW_CAP)) {
+    const version = threadVersion(threadId);
+    const head = store.activeLeaf(threadId);
+    if (head && version) {
+      const key = JSON.stringify([threadId, head, version]);
+      let read = mediaReads.get(key);
+      if (!read) {
+        read = scanMedia(store, threadId, head, version).finally(() => mediaReads.delete(key));
+        mediaReads.set(key, read);
+      }
+      const path = await read.catch(() => undefined);
+      if (path && !store.loaded(threadId) && version === threadVersion(threadId) && head === store.activeLeaf(threadId)) return path;
+    }
+  }
   if (!store.loaded(threadId)) {
     const read = await readPages(store, threadId).catch((error) => console.error("cold path read failed; the store reads it", threadId, error));
     // a write during the read loaded the chat

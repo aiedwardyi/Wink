@@ -47,7 +47,9 @@ describe("pane-note quiet finish", () => {
   it("alerts a continuation adopted after a note, keeps the note turn quiet", () => {
     const at = index.indexOf("adopt: (botId, threadId, turnId) => {");
     expect(at).toBeGreaterThan(0);
-    expect(index.slice(at, at + 800)).toContain("paneNoteTurnThreads.delete(threadId)");
+    const end = index.indexOf("disown:", at);
+    expect(end).toBeGreaterThan(at);
+    expect(index.slice(at, end)).toContain("paneNoteTurnThreads.delete(threadId)");
     expect(index).toContain("paneNoteTurn: paneNoteTurnThreads.has(event.threadId)");
   });
 });

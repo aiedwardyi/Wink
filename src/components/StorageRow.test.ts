@@ -181,12 +181,19 @@ it("a tap on the phone opens the skip rules in Korean", async () => {
     const info = host.querySelector<HTMLButtonElement>('[aria-label="정리해도 지우지 않는 것"]')!;
     expect(info.hasAttribute("title")).toBe(false);
     await act(async () => info.click());
-    expect(host.querySelector("[data-storage-rules]")?.textContent).toContain("이런 봇 작업 폴더는 지우지 않아요:");
-    expect(host.textContent).toContain("브랜치나 GitHub에 저장 안 된 커밋이 있는 폴더");
-    expect(host.textContent).toContain("브랜치는 지우지 않아요.");
+    expect(host.querySelector("[data-storage-rules]")?.textContent?.split("\n")).toEqual([
+      "이런 봇 작업 폴더는 지우지 않아요:",
+      "- 봇이 아직 쓰고 있는 폴더",
+      "- 커밋 안 한 변경이 있는 폴더",
+      "- 브랜치나 GitHub에 저장 안 된 커밋이 있는 폴더",
+      "- 직접 고정하거나 잠근 폴더",
+      "봇의 스크래치 폴더는 하루 동안 어떤 봇도 쓰지 않으면 커밋 안 한 변경이 있어도 지워요.",
+      "브랜치는 지우지 않아요.",
+    ]);
     expect(host.querySelector("[data-storage-row] > button")?.textContent).toBe("정리");
     request.mockResolvedValue(cleaned);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-storage-row] > button")!.click());
+    expect(document.querySelector('[role="dialog"] p')?.textContent).toContain("아직 쓰고 있거나 저장하지 않은 작업은 그대로 둬요. 정리하면 되돌릴 수 없어요.");
     await confirmClean();
     expect(host.textContent).toContain("브랜치에 저장 안 됨");
   } finally { await unmount(); }

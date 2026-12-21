@@ -1,6 +1,6 @@
 import { basename, join } from "node:path";
 
-import { answerPrefix, askStates } from "../shared/open-question.ts";
+import { answerPrefix, answersQuestion, askStates, isAskUserCard } from "../shared/open-question.ts";
 
 import { LABELED, pickKey, type PickEntry, type Picture } from "./picks.ts";
 import type { Message } from "./store.ts";
@@ -136,44 +136,85 @@ export function cardAnswer(card: Message, reply: Message, before: () => readonly
   return { answer: choice === said ? said : ownWords(said, before), choice };
 }
 
+type QuestionPath = { row: Message; previous?: QuestionPath; previousCard?: QuestionPath };
+
+function chatCards(answer: Message, path: QuestionPath | undefined, replaced: readonly Message[], inferred: Map<Message, string | undefined>): string[] {
+  const text = answer.text ?? "";
+  const closed: string[] = [];
+  const edited: string[] = [];
+  const edits = new Set(replaced.map(row => row.id));
+  for (let at = path; at; at = at.previousCard) {
+    const row = at.row;
+    if (row === answer || !isQuestionCard(row)) continue;
+    if (text.startsWith("Re: “") && text.startsWith(answerPrefix(row))) return [row.id];
+    const by = row.card?.answeredBy ?? "";
+    if (by === answer.id) closed.push(row.id);
+    if (edits.has(by)) edited.push(row.id);
+  }
+  if (closed.length) return closed;
+  if (edited.length) return edited;
+  const tapped = replaced.findLast(row => row.answersCard)?.answersCard;
+  if (tapped) return [tapped];
+  if (!path || !answersQuestion(answer)) return [];
+  if (!inferred.has(answer)) {
+    const branch: Message[] = [];
+    for (let at: QuestionPath | undefined = path; at; at = at.previous) {
+      branch.push(at.row);
+      inferred.set(at.row, undefined);
+    }
+    // Later rows cannot change which reply answered an earlier question.
+    for (const [card, state] of askStates(branch.reverse())) {
+      if (state.state !== "answered" || !state.by || inferred.get(state.by) !== undefined) continue;
+      if (!card.card?.options?.length || card.card.options.includes(state.by.text?.trim() ?? "")) inferred.set(state.by, card.id);
+    }
+  }
+  const card = inferred.get(answer);
+  return card === undefined ? [] : [card];
+}
+
 export function replyTurns(messages: readonly Message[], ids: string[], attachments: string): Map<string, ReplyPictures> {
-  const wanted = new Set(ids);
   const found = new Map<string, ReplyPictures>();
-  const byId = new Map(messages.map(({ id }, i) => [id, i]));
-  const parent = (i: number) => {
-    const id = messages[i]!.parentId;
+  if (!ids.length) return found;
+  const byId = new Map<string, number>();
+  let hasQuestions = false;
+  for (let i = 0; i < messages.length; i++) {
+    const row = messages[i]!;
+    byId.set(row.id, i);
+    hasQuestions ||= isAskUserCard(row);
+  }
+  const parent = (i: number, row = messages[i]!) => {
+    const id = row.parentId;
     const index = id === undefined ? i - 1 : id ? byId.get(id) ?? -1 : -1;
     return index < i ? index : -1;
   };
-  // the chat as the reply's own branch shows it, root first: a card on another branch is never its question
+  const wanted = [...new Set(ids)].map(id => byId.get(id)).filter(i => i !== undefined).sort((a, b) => b - a);
+  const siblings = new Map<number, { index: number; row: Message }[]>();
+  for (const i of wanted) siblings.set(parent(i), []);
+  const paths: (QuestionPath | undefined)[] = [];
+  for (let i = 0; i <= (wanted[0] ?? -1); i++) {
+    const row = messages[i]!;
+    if (sentByPerson(row)) siblings.get(parent(i, row))?.push({ index: i, row });
+    if (!hasQuestions) continue;
+    // Only cards and possible answers affect askStates, and nothing before the first card does.
+    const previous = paths[parent(i, row)];
+    if (isAskUserCard(row) || (previous && answersQuestion(row))) {
+      const previousCard = previous && isQuestionCard(previous.row) ? previous : previous?.previousCard;
+      paths.push({ row, previous, previousCard });
+    } else paths.push(previous);
+  }
+  const inferred = new Map<Message, string | undefined>();
   const pathTo = (i: number) => {
     const path: Message[] = [];
     for (let at = i; at >= 0; at = parent(at)) path.push(messages[at]!);
     return path.reverse();
   };
-  // a reply with no card id answers the newest card on its branch it quotes, answered before or not, else every card the bot closed for it or for a row it edits, else the card a tapped row it edits answered, else a card its branch closes with it: one with no buttons by any words, else by an option's whole text, as a tap sends it
-  const chatCards = (answer: Message, path: readonly Message[], replaced: readonly Message[]): string[] => {
-    const text = answer.text ?? "";
-    const quoted = text.startsWith("Re: “") ? path.findLast((row) => row !== answer && isQuestionCard(row) && text.startsWith(answerPrefix(row))) : undefined;
-    if (quoted) return [quoted.id];
-    // newest first
-    const closedFor = (ids: readonly string[]) => path.filter((row) => row !== answer && isQuestionCard(row) && ids.includes(row.card?.answeredBy ?? "")).map(({ id }) => id).reverse();
-    const closed = closedFor([answer.id]);
-    if (closed.length) return closed;
-    const edited = closedFor(replaced.map(({ id }) => id));
-    if (edited.length) return edited;
-    const tapped = replaced.findLast((row) => row.answersCard)?.answersCard;
-    if (tapped) return [tapped];
-    for (const [card, state] of askStates(path)) if (state.state === "answered" && state.by === answer && (!card.card?.options?.length || card.card.options.includes(text.trim()))) return [card.id];
-    return [];
-  };
-  for (let i = messages.length - 1; i >= 0 && wanted.size; i -= 1) {
+  for (const i of wanted) {
     const answer = messages[i]!;
-    if (!wanted.delete(answer.id)) continue;
     let path: Message[] | undefined;
     const branch = () => (path ??= pathTo(i));
-    // an edit sits on the parent of the user's rows it replaces
-    const replaced = messages.slice(0, i).filter((row, j) => sentByPerson(row) && parent(j) === parent(i));
+    const earlier = siblings.get(parent(i))!;
+    while (earlier.length && earlier.at(-1)!.index >= i) earlier.pop();
+    const replaced = earlier.map(entry => entry.row);
     const replyTo = (cardId: string | undefined) => {
       const card = cardId ? byId.get(cardId) : undefined;
       const answered = card !== undefined && card < i && isQuestionCard(messages[card]!) ? messages[card] : undefined;
@@ -196,7 +237,9 @@ export function replyTurns(messages: readonly Message[], ids: string[], attachme
       if (replaced.length) reply.edits = replaced.reduce((after, row) => Math.max(row.actedAt ?? row.at, after + 1), -Infinity);
       return reply;
     };
-    const [cardId, ...others] = answer.answersCard ? [answer.answersCard] : chatCards(answer, branch(), replaced);
+    // Repeated rows can put the same card object in the replay twice.
+    const answers = byId.size === messages.length ? inferred : new Map<Message, string | undefined>();
+    const [cardId, ...others] = answer.answersCard ? [answer.answersCard] : chatCards(answer, paths[i], replaced, answers);
     const reply = replyTo(cardId);
     const also = others.map(replyTo).filter(({ cardId }) => cardId);
     if (also.length) reply.also = also;

@@ -1,0 +1,325 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import ts from "typescript";
+import { afterEach, expect, it, vi } from "vitest";
+
+import { looksSensitive } from "./auto-approve.ts";
+import { latestBackup, writeBackup } from "./backup.ts";
+import { CommsCallers } from "./comms-caller.ts";
+import { backupSettings, DATA_DIR } from "./config.ts";
+import { fileRefusal } from "./group-post-files.ts";
+import { json, readBody } from "./http-helpers.ts";
+import { createInternalRoutes } from "./internal-routes.ts";
+import { createRoomFixes, groupPostSchema } from "./room-fixes.ts";
+import { roomWorkerWake } from "./room-worker.ts";
+import { askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, hopWorks, hostedTurnRefused, readOnlyAskTurn, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
+import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks } from "./rooms/db.ts";
+import { discardUnpostedRoomFile, listRoomFiles, MAX_MESSAGE_FILES, saveRoomStream, sweepRoomFiles } from "./rooms/files.ts";
+import { roomFilesRoot } from "./rooms/files-folder.ts";
+import type { GuestClient } from "./rooms/guest-client.ts";
+import { closeJoinedDb, nextBotAnswer, saveJoined, saveMyRoomBot, setJoinedState } from "./rooms/joined.ts";
+import { askAnswer, publishTurnAnswer } from "./rooms/multiplayer.ts";
+import { hostedSend } from "./rooms/send.ts";
+import { RoutineManager, routineTriggerIsUnattended } from "./routines.ts";
+import { Store } from "./store.ts";
+import { testHome } from "./testing/test-home.ts";
+import { ensureWorkspace } from "./workspace.ts";
+
+const index = readFileSync(join(import.meta.dirname, "index.ts"), "utf8").replace(/\r\n/g, "\n");
+function section(start: string, end: string) {
+  const a = index.indexOf(start), b = index.indexOf(end, a + 1);
+  if (a < 0 || b < 0) throw Error(start);
+  return index.slice(a, b);
+}
+const functions = (body: string) => `${body}\nreturn { ${[...body.matchAll(/^function (\w+)/gm)].map(match => match[1]).join(", ")} };`;
+function load(body: string, deps: Record<string, unknown>) {
+  const code = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ESNext } }).outputText;
+  return new Function(...Object.keys(deps), code)(...Object.values(deps));
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  configureRoomAsks(null);
+  closeAsksDb();
+  closeJoinedDb();
+  closeRoomsDb();
+});
+
+function setup() {
+  const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+  const bot = store.createBot({ name: "Helper", autoApprove: true }, { seedMessages: false });
+  const roomId = createRoom("Crew").id;
+  const group: HostedGroup = { ...store.createGroup("Crew", [bot.id], false, undefined, undefined, { roomId }), hosted: { roomId } };
+  const { threadId } = group;
+  const person = addPerson(roomId, "Carol", [bot.name]);
+  setPersonWorks(roomId, person.id, true);
+  configureRoomAsks({ store, hostName: () => "Owner", instance: () => null, dispatch: vi.fn(), stopTurn: vi.fn(), endSession: vi.fn() });
+  const commsCallers = new CommsCallers();
+  const joinedGuestThreads = new Set<string>();
+  const guestStartedTurns = new Set<string>();
+  const guards = load(functions(section("function readOnlyRoomTurn(", "/** The caller's live reply")), { store, readOnlyTurnThreads: new Set(), joinedGuestThreads, guestStartedTurns, readOnlyAskTurn, teammateAskTurn });
+  const roomFixes = createRoomFixes({ store, dataDir: DATA_DIR, pane: vi.fn(), gh: vi.fn(), git: vi.fn() });
+  const post = load('return async (req,res) => { const method="POST", path="/api/internal/post-to-group";\n' +
+    section('if (method === "POST" && path === "/api/internal/post-to-group")', "// terminal_spawn, before") + "\n};", {
+    ...guards, commsCallers, groupPostSchema, fileRefusal, json, readBody, roomFixes,
+    roomReplies: { slot: () => threadId }, turnRegistry: { current: () => ({ turnId: "fixture" }), get: () => ({ botId: bot.id, threadId }) },
+    staleTurnEvent: () => false, roomTurnRoots: new Map(), routeGroupPost: vi.fn(),
+  });
+  const run = async (handler: (req: IncomingMessage, res: ServerResponse) => Promise<unknown>, body: object, thread = threadId) => {
+    const req = Readable.from([JSON.stringify(body)]) as IncomingMessage;
+    req.headers = { authorization: "Bearer " + commsCallers.token(bot.id, thread) };
+    let status = 0, reply = "";
+    const res = { writeHead: (s: number) => { status = s; }, getHeader: vi.fn(), setHeader: vi.fn(), end: (data: string) => { reply = String(data); } };
+    await handler(req, res as unknown as ServerResponse);
+    return { status, ...JSON.parse(reply) };
+  };
+  const path = join(testHome(), "checklist.md");
+  writeFileSync(path, "# Fixture");
+  const attach = (thread = threadId) => run(post, { group: group.name, text: "Checklist", files: [path] }, thread);
+  const permission = (chainAsk?: string, authority?: string, guest = false) => load([
+    section("const requestId = authority ??", "if (turnRootId) roomTurnRoots"),
+    section("const riders = authority ? askRiders(", "if ((!works || guestReadOnly)"),
+    "return { works, guestAsked, guestReadOnly };",
+  ].join("\n"), { authority, chainAsk, guest, limitClaim: undefined, bot, botId: bot.id, threadId, guestStartedTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopWorks });
+  const request = () => {
+    const ask = hostedSend(group, { kind: "person", id: person.id }, "@Helper share the checklist in two minutes").ask!;
+    expect(permission(undefined, ask.id)).toEqual({ works: true, guestAsked: true, guestReadOnly: false });
+    expect(startAsk(ask.id)).toBe(true);
+    return ask.id;
+  };
+  const finish = (id: string) => {
+    const since = store.messagesFor(threadId).length;
+    store.appendMessage(threadId, { role: "bot", kind: "text", text: "Checking.", from: { botId: bot.id, name: bot.name, color: "blue" } });
+    expect(publishTurnAnswer(store, group, threadId, bot, since, id)).toBe(true);
+    expect(askById(id)?.state).toBe("done");
+  };
+  return { store, bot, roomId, threadId, group, guards, joinedGuestThreads, permission, request, finish, attach, run, commsCallers };
+}
+
+it("allows an owner request and direct chat but refuses an active hosted guest or joined guest", async () => {
+  const f = setup();
+  expect(await f.attach()).toMatchObject({ status: 200 });
+  expect(await f.attach(f.bot.threadId)).toMatchObject({ status: 200 });
+  f.joinedGuestThreads.add(f.bot.threadId);
+  expect(await f.attach(f.bot.threadId)).toMatchObject({ status: 403 });
+  const id = f.request();
+  expect(await f.attach()).toMatchObject({ status: 403 });
+  f.finish(id);
+});
+
+it.each([
+  ["alarm", "teammate", 403], ["worker report", "teammate", 403],
+  ["alarm", "owner", 200], ["worker report", "owner", 200],
+] as const)("on return via %s, a %s's request attaches files with %i", async (kind, who, status) => {
+  const f = setup();
+  const { bot, threadId, group, store } = f;
+  const id = who === "teammate" ? f.request() : undefined;
+  if (id) expect(await f.attach()).toMatchObject({ status: 403 });
+  else f.permission();
+  let chainAsk: string | undefined;
+  let guest = false;
+  if (kind === "alarm") {
+    let now = Date.now();
+    const guestWakes = new Set<string>();
+    const dispatch = vi.fn(async (..._args: unknown[]) => {
+      guest = guestWakes.has(`${bot.id} ${threadId}`);
+      return true;
+    });
+    const startChatTurn = load(section("function routineSourceOwner(", "function routineSourceThread(") +
+      "\nreturn ({" + section("startChatTurn: async (run, line,", "interruptTurn: interruptRoutineTurn,") + "}).startChatTurn;", {
+      store, botWorking: () => false, threadHasLiveTurn: () => false, routineTriggerIsUnattended, markUnattended: vi.fn(), clearUnattended: vi.fn(),
+      runGroupMemberTurn: dispatch, rootForStart: () => "scheduled", guestWakes,
+    });
+    const manager = new RoutineManager({
+      file: join(testHome(), "alarms.json"), now: () => now, emit: vi.fn(), botState: () => "ready",
+      createTask: vi.fn(), startTurn: vi.fn(), startChatTurn,
+      onRunChanged: () => ({ threadId, messageId: "card" }),
+    });
+    const routes = createInternalRoutes({
+      store, routines: manager, connectorThread: store.conversationForBot.bind(store), readOnlyTurn: f.guards.readOnlyRoomTurn,
+      guestTurn: f.guards.guestStartedTurn, resolveCommsCaller: f.commsCallers.resolve.bind(f.commsCallers),
+    } as unknown as Parameters<typeof createInternalRoutes>[0]);
+    const at = now + 120_000;
+    const note = "Share the checklist in Crew";
+    const result = await f.run(routes.wake, { fromBotId: bot.id, fromThreadId: threadId, at: new Date(at).toISOString(), note });
+    expect(result).toMatchObject({ status: 200, ok: true });
+    if (id) f.finish(id);
+    now = at;
+    await manager.tick();
+    manager.stop();
+    expect(dispatch).toHaveBeenCalledOnce();
+    const args = dispatch.mock.calls[0]!;
+    expect(args.slice(0, 4)).toEqual([group.id, threadId, bot.id, 0]);
+    expect(args[5]).toContain(note);
+    expect([args[11], args[12], args[14]]).toEqual([undefined, undefined, false]);
+    expect(args).toHaveLength(15);
+    expect(guestWakes.size).toBe(0);
+  } else {
+    if (id) f.finish(id);
+    store.appendMessage(threadId, { role: "bot", kind: "note", text: "DONE checklist", roomWorker: { botId: bot.id, ...(id && { ask: id }) } });
+    const wake = roomWorkerWake(store, bot.id, threadId)!;
+    expect(wake).toMatchObject({ groupId: group.id, hop: 0 });
+    expect(wake.chainAsk).toBe(id);
+    expect(await wake.ready()).toBe(true);
+    chainAsk = wake.chainAsk;
+  }
+  expect(hostedTurnRefused(group, threadId, bot.id)).toBe(false);
+  expect(f.permission(chainAsk, undefined, guest)).toMatchObject({ works: true, guestReadOnly: false });
+  const response = await f.attach();
+  const posted = recentRoomEntries(f.roomId, 10).flatMap(entry => entry.files?.map(file => file.name) ?? []);
+  expect({ status: response.status, posted }).toEqual({ status, posted: status === 200 ? ["checklist.md"] : [] });
+  f.permission();
+  expect(await f.attach()).toMatchObject({ status: 200 });
+});
+
+function fixture() {
+  const home = testHome();
+  const store = new Store(() => ({ instanceId: "fake", model: "fake" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const roomId = createRoom("Team").id;
+  addPerson(roomId, "Carol", []);
+  store.createGroup("Team", [bot.id], false, undefined, undefined, { roomId });
+  const fixes = createRoomFixes({ store, dataDir: DATA_DIR, pane: vi.fn(), git: vi.fn(), gh: vi.fn() });
+  const file = (name: string, body: string | Buffer = "fixture only") => {
+    const path = join(home, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, body);
+    return path;
+  };
+  const check = async (label: string, path: string, allowed = false) => {
+    const input = groupPostSchema.parse({ group: "Team", text: label, files: [path] });
+    const result = await fixes.postToGroup(bot.id, input);
+    const entry = recentRoomEntries(roomId, 1)[0];
+    const sent = entry?.text === label && entry.files?.length === 1;
+    const log = [label, looksSensitive(path), sent ? "sent" : "refused", "error" in result ? result.error : entry?.files?.[0]?.type];
+    console.log(log.join(" | "));
+    expect(sent).toBe("text" in result);
+    if (sent) {
+      const attachment = entry.files![0]!;
+      expect(attachment.bytes).toBeGreaterThan(0);
+      expect(readFileSync(join(roomFilesRoot(), roomId, attachment.id))).toEqual(readFileSync(path));
+    }
+    expect.soft(sent, label).toBe(allowed);
+    return "error" in result ? result.error : "";
+  };
+  return { home, store, check, file, desk: ensureWorkspace(bot.id) };
+}
+
+it("keeps credential files out of a shared post, including everyday text formats", async () => {
+  const { check, file } = fixture();
+  for (const name of [".env", ".env.local", "id_rsa", "id_ed25519", ".npmrc", ".netrc", ".aws/credentials",
+    ".claude/.credentials.json", "credentials.json", ".EnV.LoCaL", "Id_Ed25519", ".ssh/other.key"]) {
+    await check(name, file(name));
+  }
+  for (const name of ["private.pem", "private.key", 
+    "Chrome/Default/Login Data", "Chrome/Default/Network/Cookies"]) {
+    const fake = name.endsWith(".pem") || name.endsWith(".key") ? "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----\n" : "fixture only";
+    await check(name + " (text)", file(name, fake));
+  }
+  expect.soft(await check(".git-credentials", file(".git-credentials", "https://fixture:placeholder@example.invalid\n"))).toContain("the name looks like a secret.");
+  expect.soft(await check(".codex/auth.json", file(".codex/auth.json", '{"tokens":{"access_token":"placeholder"}}'))).toContain("the name looks like a secret.");
+  expect.soft(await check("key in notes.txt", file("notes.txt", "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture\n-----END OPENSSH PRIVATE KEY-----\n"))).toContain("private key");
+  for (const [name, body] of [["cert.pem", "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----\n"], ["public.pem", "-----BEGIN PUBLIC KEY-----\nfixture\n-----END PUBLIC KEY-----\n"], ["slides.key", "fixture only"]]) {
+    const path = file(name!, body);
+    expect(looksSensitive(path), name).toBe(false);
+    await check(name!, path, true);
+  }
+  for (const name of ["private.p12", "private.pfx", "private.kdbx", "Chrome/Default/Login Data", "Chrome/Default/Network/Cookies"]) {
+    const bytes = name.includes("Chrome") ? Buffer.from("SQLite format 3\0") :
+      name.endsWith("kdbx") ? Buffer.from("03d9a29a67fb4bb50000", "hex") : Buffer.from("30820010020103", "hex");
+    await check(name + " (binary)", file(name, bytes));
+  }
+});
+
+it("keeps app state, other workspaces, room files and a first backup private", async () => {
+  const { home, store, check, desk, file } = fixture();
+  writeFileSync(join(desk, "brief.md"), "share me");
+  await check("own workspace", join(desk, "brief.md"), true);
+  await check("Wink data", file(".orbit/private.txt"));
+  await check("other workspace", file(".orbit/workspaces/other/MEMORY.md"));
+  writeFileSync(join(roomFilesRoot(), "room.md"), "room only");
+  await check("room store", join(roomFilesRoot(), "room.md"));
+  store.flushSaves();
+  const settings = backupSettings();
+  expect(settings.dir).toBe(join(home, "Wink Backups"));
+  await writeBackup({ dataDir: DATA_DIR, ...settings, syncFolders: [], pauseMs: 0 });
+  const backup = latestBackup(settings.dir)!.path;
+  for (const [label, path] of [["backup memory", join(backup, "bots", "other", "MEMORY.md")], ["backup bots", join(backup, "bots.json")],
+    ["companion", file(".openmausbot-companion/devices.json", "[]")]]) {
+    expect.soft(await check(label!, path!), label).toContain("this is private Wink data.");
+  }
+});
+
+it.runIf(process.platform === "win32")("refuses an alternate data stream", async () => {
+  const { check, file } = fixture();
+  const doc = file("file.txt");
+  writeFileSync(doc + ":stream", "alternate fixture");
+  await check("file.txt:stream", doc + ":stream");
+});
+
+it("does not leave the host a readable first file when a joined bot's second file is refused", async () => {
+  const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const roomId = createRoom("Remote").id;
+  const me = addPerson(roomId, "Member", []);
+  saveJoined(roomId, "abcdefghijklmnop.wink.test", me, "wkg_" + "k".repeat(43));
+  setJoinedState(roomId, {
+    version: 1, roomName: "Remote", instructions: "", host: "Host", me, people: [me], bots: [],
+    teamBots: [{ id: "tb-helper", name: "Helper", color: "teal", owner: me.id }],
+  });
+  saveMyRoomBot(roomId, "tb-helper", bot.id);
+  const botFiles = vi.fn(), botSend = vi.fn();
+  const upload = vi.fn<GuestClient["upload"]>(async (room, body, name, uploadId, length) => {
+    try {
+      const stream = Buffer.isBuffer(body) ? Readable.from(body) : body;
+      return { ok: true, value: await saveRoomStream(stream, Number(length), room, { owner: me.id, name, uploadId }) };
+    } catch (error) {
+      return { ok: false, status: Number(Object(error).status), error: String(Object(error).message) };
+    }
+  });
+  const discard: GuestClient["discard"] = async (room, ids) => {
+    for (const id of ids) discardUnpostedRoomFile(room, id, me.id);
+    return { ok: true, value: { ok: true } };
+  };
+  const post = createRoomFixes({ store, dataDir: DATA_DIR, pane: vi.fn(), git: vi.fn(), gh: vi.fn(),
+    botSend, fileClient: () => ({ upload, botFiles, discard }) });
+  const first = join(testHome(), "draft.md");
+  const second = join(testHome(), "bad.bin");
+  writeFileSync(first, "fixture draft");
+  writeFileSync(second, Buffer.from([0, 1]));
+  const result = await post.postToGroup(bot.id, { group: "Remote", text: "Review", files: [first, second] });
+  expect(result).toMatchObject({ error: expect.stringContaining("bad.bin") });
+  expect(botFiles).not.toHaveBeenCalled();
+  expect(botSend).not.toHaveBeenCalled();
+  expect(nextBotAnswer(roomId)).toBeFalsy();
+  expect(recentRoomEntries(roomId, 10)).toEqual([]);
+  sweepRoomFiles();
+  const { files, used } = listRoomFiles(roomId, "Host");
+  const paths = files.map(file => join(roomFilesRoot(), roomId, String(file.id)));
+  const seen = paths.map(path => readFileSync(path, "utf8"));
+  const after = Date.now() + 25 * 60 * 60_000;
+  vi.spyOn(Date, "now").mockReturnValue(after);
+  sweepRoomFiles();
+  expect(listRoomFiles(roomId, "Host").used).toBe(0);
+  expect(paths.some(path => existsSync(path))).toBe(false);
+  expect({ used, seen }).toEqual({ used: 0, seen: [] });
+  expect(upload).not.toHaveBeenCalled();
+});
+
+it("uses the room's count boundary on a hosted post", async () => {
+  const store = new Store(() => ({ instanceId: "fake", model: "m" }));
+  const bot = store.createBot({}, { seedMessages: false });
+  const roomId = createRoom("Local").id;
+  store.createGroup("Local", [bot.id], false, undefined, undefined, { roomId });
+  const fixes = createRoomFixes({ store, dataDir: DATA_DIR, pane: vi.fn(), git: vi.fn(), gh: vi.fn() });
+  const path = join(testHome(), "card.txt");
+  writeFileSync(path, "test");
+  const post = (count: number) => fixes.postToGroup(bot.id, { group: "Local", text: "Review", files: Array(count).fill(path) });
+  expect(MAX_MESSAGE_FILES).toBe(50);
+  expect(await post(51)).toMatchObject({ error: expect.stringContaining("50") });
+  expect(listRoomFiles(roomId, "Host").used).toBe(0);
+  expect(await post(50)).toHaveProperty("text");
+  expect(recentRoomEntries(roomId, 1)[0]?.files).toHaveLength(50);
+});

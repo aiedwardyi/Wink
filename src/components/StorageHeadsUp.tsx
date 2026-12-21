@@ -3,7 +3,8 @@ import { trackButton } from "@/lib/usage-stats";
 import { BrushCleaning, HardDrive, X } from "lucide-react";
 
 import { cn } from "@/lib/cn";
-import { startHeadsUpGap, useHeadsUpGap } from "@/lib/heads-up-gap";
+import { aiUpdateKey, winkUpdateKey } from "@/lib/ai-updates";
+import { followWinkUpdate, rememberUpdateRestart, remindFullDrive, startHeadsUpGap, useFirstChecks, useHeadsUpGap } from "@/lib/heads-up-gap";
 import { useI18n } from "@/lib/i18n";
 import {
   formatCardSize,
@@ -14,7 +15,6 @@ import {
   storageWarning,
   subscribeStorageReport,
   wholeGb,
-  type StorageWarning,
 } from "@/lib/storage-headsup";
 import { storageReportSchema, type StorageReport } from "@/lib/storage-report";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -37,8 +37,6 @@ function readSnooze() {
     return { until, big: false };
   }
 }
-
-const levelRank = (kind: StorageWarning["kind"] | null) => (kind === "full" ? 2 : kind === "big" ? 1 : 0);
 
 const GOLD = "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-linear-to-b from-warning/25 to-warning/12 py-1.5 text-[13px] font-medium text-warning ring-1 ring-inset ring-warning/35 hover:brightness-110";
 const NEUTRAL = "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-control py-1.5 text-[13px] text-ink hover:bg-raised-hover";
@@ -75,21 +73,17 @@ function BiggestBots({ bots }: { bots: StorageReport["bots"] }) {
   );
 }
 
-/** Desktop-only storage heads-up card; waits while UpdateBanner has a card to show, then holds its spot until closed. */
-export function StorageHeadsUp() {
+export function StorageHeadsUp({ aiChecked = true }: { aiChecked?: boolean }) {
   const { t } = useI18n();
   const dispatch = useOptionalStoreDispatch();
-  const { s: updater, due: updateDue } = useUpdateCard();
-  const gap = useHeadsUpGap();
+  const { s: updater, wink, foreground, waiting, due: updateDue } = useUpdateCard();
   const phone = useIsPhone();
   const desktop = Boolean(window.ogb);
   const [report, setReport] = useState<StorageReport | null>(null);
   const [{ until: snoozedUntil, big: snoozedBig }, setSnooze] = useState(readSnooze);
-  // a first close still watches the drive: the card comes back once only when the warning level gets worse than at the close, and a second close holds for the session
-  const [closed, setClosed] = useState<"once" | "back" | "twice" | null>(null);
-  const dismissedLevel = useRef<StorageWarning["kind"] | null>(null);
-  const dismissed = closed === "once" || closed === "twice";
-  const done = closed === "twice";
+  const [checkedAt, setCheckedAt] = useState(0);
+  const dismissedCleanup = useRef(false);
+  const [settingsCleanup, setSettingsCleanup] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [asking, setAsking] = useState(false);
   const cleanResult = useRef<ReturnType<typeof trackButton> | null>(null);
@@ -101,28 +95,35 @@ export function StorageHeadsUp() {
   const cleanBeforeAt = useRef<number | null>(null);
   const generation = useRef(0);
 
-  const apply = (next: StorageReport, notify = true) => {
+  const apply = (next: StorageReport, notify = true, confirmed = false) => {
+    const previous = last.current;
+    if ((dismissedCleanup.current || next.cleaning) && next.at !== null && previous?.at != null && next.at < previous.at) return;
+    if (!next.cleaning) setSettingsCleanup(false);
+    if (next.cleaning && !previous?.cleaning) setResult(null);
+    if (confirmed && next.cleaning) {
+      dismissedCleanup.current = false;
+      setSettingsCleanup(true);
+      setPollTrigger((n) => n + 1);
+    }
     last.current = next;
+    setCheckedAt(Date.now());
     setReport(next);
     if (notify) publishStorageReport(next);
-    if (levelRank(storageWarning(next)?.kind ?? null) > levelRank(dismissedLevel.current)) {
-      setClosed((was) => (was === "once" ? "back" : was));
-    }
     if (cleaningRef.current && !next.cleaning) {
       cleaningRef.current = false;
       setCleaning(false);
-      if (next.cleaned && next.cleaned.at !== cleanBeforeAt.current) {
+      if (!dismissedCleanup.current && next.cleaned && next.cleaned.at !== cleanBeforeAt.current) {
         setResult(next.cleaned);
       }
     }
   };
 
-  useEffect(() => subscribeStorageReport((next) => {
-    if (next !== last.current) apply(next, false);
+  useEffect(() => subscribeStorageReport((next, confirmed) => {
+    if (next !== last.current) apply(next, false, confirmed);
   }), []);
 
   useEffect(() => {
-    if (!desktop || phone || done) return;
+    if (!desktop || phone) return;
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -141,29 +142,49 @@ export function StorageHeadsUp() {
         else schedule(RECHECK_MS);
       } catch {
         if (!alive || gen !== generation.current) return;
+        if (!last.current) setCheckedAt(Date.now());
         schedule(cleaningRef.current || last.current?.cleaning ? POLL_MS : RECHECK_MS);
       }
     };
 
     const remaining = (snoozedUntil ?? 0) - Date.now();
-    if (!cleaningRef.current && remaining > 0) schedule(Math.min(RECHECK_MS, remaining));
+    if (!cleaningRef.current && last.current?.cleaning) schedule(POLL_MS);
+    else if (!cleaningRef.current && remaining > 0) schedule(Math.min(RECHECK_MS, remaining));
     else void load();
     return () => {
       alive = false;
       clearTimeout(timer);
     };
-  }, [desktop, phone, done, snoozedUntil, pollTrigger]);
+  }, [desktop, phone, snoozedUntil, pollTrigger]);
 
-  const updaterBusy = updater?.status === "downloading" || updater?.status === "installing";
-  const level = desktop && !phone && !dismissed ? storageWarning(report) : null;
+  const gap = useHeadsUpGap();
+  const winkChecked = !window.ogb?.updater || (updater?.status === "idle" ? updater.checked : wink !== null);
   const snoozed = snoozedUntil !== null && Date.now() < snoozedUntil;
-  const warning = !snoozed || (snoozedBig && level?.kind === "full") ? level : null;
-  const active = desktop && !phone && !dismissed && (cleaning || result !== null);
-  // The almost-full card skips the quiet hour after a close.
-  const showing = !updateDue && (active || (!updaterBusy && warning !== null && (!gap || warning.kind === "full")));
+  const measured = !report?.measuring && !report?.cleaning;
+  const level = measured ? storageWarning(report) : null;
+  const eligible = !snoozed || (snoozedBig && level?.kind === "full") ? level : null;
+  const updates = aiChecked ? waiting.map(aiUpdateKey) : [];
+  if (wink && (wink.status !== "error" || (!updates.length && !eligible))) updates.push(winkUpdateKey(wink));
+  const selected = useFirstChecks(desktop && !phone,
+    !!winkChecked && aiChecked && (snoozed || (!!checkedAt && measured)),
+    { updates, storage: updates.length ? undefined : eligible?.kind });
+  const warning = selected?.storage === "big" && eligible?.kind === "full" ? storageWarning(report, true) : eligible;
+
+  useEffect(() => {
+    if (!foreground) return;
+    if (updater?.status === "installing" && updater.version) rememberUpdateRestart(updater.version);
+    followWinkUpdate();
+  }, [foreground, updater?.status, updater?.version]);
+  const active = cleaning || settingsCleanup || result !== null;
+  const showing = desktop && !phone && !updateDue && (active || (!!warning && selected?.storage === warning.kind));
+  useEffect(() => {
+    if (!desktop || phone || gap || showing || updateDue || asking || !measured || !report) return;
+    if (selected?.storage) startHeadsUpGap();
+    else if (warning?.kind === "full") remindFullDrive(checkedAt);
+  }, [desktop, phone, gap, showing, updateDue, asking, measured, report, selected, warning?.kind, checkedAt]);
 
   const kept = result ? keptFolderCount(result) : 0;
-  const state = cleaning
+  const state = cleaning || settingsCleanup
     ? "cleaning"
     : result
       ? (kept > 0 ? "stayed" : "done")
@@ -202,13 +223,14 @@ export function StorageHeadsUp() {
   };
 
   const close = () => {
-    dismissedLevel.current = storageWarning(report)?.kind ?? null;
+    dismissedCleanup.current = state === "cleaning";
+    setSettingsCleanup(false);
+    setCleaning(false);
     if (snoozed && snoozedBig) {
       try { localStorage.removeItem(BIG_SNOOZE); } catch {}
       setSnooze({ until: snoozedUntil, big: false });
     }
     setResult(null);
-    setClosed((was) => (was === null ? "once" : "twice"));
     startHeadsUpGap();
   };
 
@@ -218,7 +240,8 @@ export function StorageHeadsUp() {
   };
 
   const clean = async () => {
-    if (cleaningRef.current) return;
+    if (cleaningRef.current || last.current?.cleaning) return;
+    dismissedCleanup.current = false;
     cleaningRef.current = true;
     cleanBeforeAt.current = last.current?.cleaned?.at ?? null;
     setCleaning(true);
@@ -264,16 +287,14 @@ export function StorageHeadsUp() {
               <div className="text-[13.5px] font-semibold text-ink">{title}</div>
               {note && <div className="mt-0.5 text-pretty text-[12.5px] text-ink-secondary">{note}</div>}
             </div>
-            {state !== "cleaning" && (
-              <button
-                type="button"
-                onClick={ask ? later : close}
-                className={CLOSE}
-                title={t(ask ? "update.later" : "importCard.close")}
-              >
-                <X size={14} />
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={ask ? later : close}
+              className={CLOSE}
+              title={t(ask ? "update.later" : "importCard.close")}
+            >
+              <X size={14} />
+            </button>
           </div>
           {state === "cleaning" && (
             <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-control">
@@ -307,10 +328,10 @@ export function StorageHeadsUp() {
             {report && report.at !== null && !report.failed && report.total > 0 && <>{t("settings.storage.confirmSize", { size: formatCardSize(report.total) })}<br /></>}
             {t("settings.storage.confirmBody")}
           </>}
-          confirmLabel={t("settings.storage.clean")} confirmDisabled={cleaning || leaving}
+          confirmLabel={t("settings.storage.clean")} confirmDisabled={state === "cleaning" || leaving}
           onConfirm={() => { setAsking(false); void clean(); }} onCancel={() => { cleanResult.current?.("cancelled"); setAsking(false); }} />}
       </Presence>
-      <UpdateBanner hidden={showing} />
+      <UpdateBanner hidden={!selected || showing} />
     </>
   );
 }

@@ -92,6 +92,25 @@ async function mount(bots: Bot[] = [bot()], groups: Group[] = [room(null)]) {
 }
 
 describe("GroupView turn origin", () => {
+  it("uses the responding member's provider for the terminal working mark", async () => {
+    await mount([{ ...bot(true), workingThreadId: "gt" }], [room("b1", [line("u1", 90_000)])]);
+    expect(host.querySelector(".term-blink svg")?.getAttribute("viewBox")).toBe("0 0 256 260");
+  });
+
+  it("shows each remote member's own mark when its model is shared", async () => {
+    const peer = { id: "peer", name: "Guest", color: "blue", owner: "guest" };
+    const teamBots = [{ ...peer, model: { kind: "claudeAgent", label: "Sonnet" } }, { ...peer, id: "other", name: "Other" }];
+    await mount([bot()], [{
+      ...room(null),
+      hosted: { roomId: "r1" },
+      room: { name: "Room", people: [], joins: [], teamBots, working: teamBots.map(({ id }) => ({ id, since: Date.now() })) },
+    }]);
+    const marks = host.querySelectorAll(".turn-presence .term-blink");
+    expect(marks).toHaveLength(2);
+    expect(marks[0].querySelector("svg rect")).toBeTruthy();
+    expect(marks[1].textContent).toBe("✽");
+  });
+
   it("a new send never shows the previous line's age", async () => {
     await mount();
     await act(async () => store.dispatch({ type: "sendGroup", groupId: "g1", text: "first", sendId: "s1" }));

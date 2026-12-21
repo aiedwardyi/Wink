@@ -87,6 +87,8 @@ beforeAll(async () => {
   tracker.listen(port + 2, "127.0.0.1");
   await once(tracker, "listening");
   base = "http://127.0.0.1:" + port;
+  mkdirSync(file(".grok"), { recursive: true });
+  writeFileSync(file(".grok/auth.json"), JSON.stringify({ account: { key: "test-key" } }));
   mkdirSync(file(".orbit/about-you"), { recursive: true });
   gate(".orbit/about-you/declined");
   const engine = (id: string, driver: string, cli: string, env = {}) => ({
@@ -303,7 +305,7 @@ it("delivers every queued request once across streamed text, tools and effort ch
         rmSync(file("tool"), { force: true });
       }
     }
-    expected.push(ack(third, last));
+    expected.push(ack(third, next));
     const state = await idle(bot, expected.at(-1));
     expect(state.modelSelection).toMatchObject(last);
     expect(state.pendingModelSelection).toBeFalsy();
@@ -317,7 +319,7 @@ it("delivers every queued request once across streamed text, tools and effort ch
     expect(packet?.asks).toMatchObject([{ id: "A1", ask, status: "open" }]);
     // A resumed session already has the packet. Check each actual handoff,
     // including the return to Claude on subsequent rounds.
-    const route = [claude.instanceId, next.instanceId, last.instanceId];
+    const route = [claude.instanceId, next.instanceId, next.instanceId];
     for (const [i, r] of wire.slice(-3).entries()) {
       if (route[i] === previous) continue;
       previous = route[i];

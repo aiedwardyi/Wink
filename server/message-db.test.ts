@@ -2,7 +2,7 @@
 // import, deletion, and the LIKE search used by /api/search.
 import { existsSync, mkdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync, type SQLOutputValue, type StatementSync } from "node:sqlite";
+import { DatabaseSync, type SQLOutputValue, StatementSync } from "node:sqlite";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "./config.ts";
@@ -58,6 +58,20 @@ describe("message-db", () => {
     const thread = readThread("t1", legacy("t1"));
     expect(thread.messages.map((m) => m.text)).toEqual(["hello, edited", "world"]);
     expect(thread.activeLeafId).toBe("m2");
+  });
+
+  it("loads a chat in order without keeping a second array of raw rows", () => {
+    const messages = [msg("a", "one", { at: 2 }), msg("b", "two", { at: 1 })];
+    replaceThread("warm", messages, "a");
+    const all = vi.spyOn(StatementSync.prototype, "all");
+    try {
+      expect(readThread("warm", legacy("warm"))).toEqual({
+        messages, activeLeafId: "a", chars: messages.reduce((n, row) => n + JSON.stringify(row).length, 0),
+      });
+      expect(all).not.toHaveBeenCalled();
+    } finally {
+      all.mockRestore();
+    }
   });
 
   it.each(["insert", "update", "sync", "replace", "legacy"])("tool detail safety scrubs a %s write before SQLite", (action) => {

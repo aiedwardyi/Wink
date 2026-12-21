@@ -11,6 +11,7 @@ import { gfm } from "micromark-extension-gfm";
 import type { Message } from "@/state/store";
 import { isRetryRow } from "./activity-runs";
 import { t } from "./i18n";
+import { snapshotCoversHello } from "./live-events";
 
 /** Last turn-lifecycle runtime event seen on a thread. Cleared each turn. */
 export type TurnSignal = "preparing" | "started" | "retrying";
@@ -128,6 +129,18 @@ export function hydrationTurnThread(
   if (bot.workingThreadId) return bot.workingThreadId;
   if (bot.id && groups.some((group) => group.busyBotId === bot.id)) return undefined;
   return bot.threadId;
+}
+
+/** An idle snapshot supersedes earlier starts, even when the completion was lost. */
+export function idleSnapshotCoversStart(
+  snapshot: { cursor?: string; bots: readonly { threadId: string; busy?: boolean }[] },
+  threadId: string,
+  seq?: number,
+): boolean {
+  const { cursor, bots } = snapshot;
+  if (!cursor || !Number.isSafeInteger(seq)) return false;
+  return snapshotCoversHello(cursor, `${cursor.slice(0, cursor.lastIndexOf(":"))}:${seq}`) &&
+    bots.some(bot => bot.threadId === threadId && bot.busy === false);
 }
 
 /** Where a busy bot's turn runs when that is not its own open chat. */

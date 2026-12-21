@@ -43,6 +43,8 @@ export function createPointCard({ page, labels, submit, open, close, failed, fro
   if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname)) throw new Error("Local window required");
   const face = faceFile(labels.face);
   const win = new BrowserWindow({
+    // FancyZones would move a regular window to the app's last zone when shown.
+    type: "toolbar",
     show: false, width: 512, height: 420, frame: false, transparent: true, backgroundColor: "#00000000",
     alwaysOnTop: true, skipTaskbar: true, resizable: false, maximizable: false, fullscreenable: false,
     minimizable: false, hasShadow: false, autoHideMenuBar: true,

@@ -75,7 +75,7 @@ describe.each(ENGINE_NAMES)("import_memory closing keeps the warm engine on %s",
     log = join(home, "spawns.ndjson");
     // Grok keeps a session warm only for a signed-in account
     mkdirSync(join(home, ".grok"), { recursive: true });
-    writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ key: "fixture" }));
+    writeFileSync(join(home, ".grok", "auth.json"), JSON.stringify({ account: { key: "test-key" } }));
     const spec = ENGINES[engine];
     chmodSync(fake(spec.cli), 0o755);
     const instances = { [engine]: { driver: spec.driver, environment: spec.env, config: { cli: fake(spec.cli), fullAuto: true } } };

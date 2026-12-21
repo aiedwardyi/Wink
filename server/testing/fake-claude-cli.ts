@@ -108,9 +108,10 @@
 //                      stdin, then creates this file
 //   FAKE_CLAUDE_SPAWN_LOG  path; a session process appends {pid, argv} as a
 //                      JSON line when it starts, before any stdin
-//   FAKE_CLAUDE_HOLD_DIR  path; a prompt whose last hold:<name> is that name
-//                      answers only once <dir>/<name> exists; a partial:<words>
-//                      after it streams first as one text delta, dashes as spaces
+//   FAKE_CLAUDE_HOLD_DIR  path. The last hold:<name> in a prompt writes
+//                      {pid, argv} to <dir>/<name>.argv and waits for <dir>/<name>.
+//                      A partial:<words> after it streams first as one text
+//                      delta, dashes as spaces
 //   FAKE_CLAUDE_HOLD_TOOL  1: bracket a hold with a Read call and its result
 //   FAKE_CLAUDE_SIGNED_OUT  a word; a prompt holding it is answered "Not logged in",
 //                      as auth-recovery is, while the other prompts run as usual
@@ -776,6 +777,9 @@ const playTurn = (prompt: JsonValue, held = false) => {
     const partial = promptText(prompt).slice(holdMatch!.index).match(/\bpartial:([\w-]+)/)?.[1];
     if (partial) out({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text: partial.replaceAll("-", " ") } } });
     const gate = join(process.env.FAKE_CLAUDE_HOLD_DIR!, hold);
+    const record = `${gate}.argv.${process.pid}.tmp`;
+    writeFileSync(record, JSON.stringify({ pid: process.pid, argv }));
+    renameSync(record, gate + ".argv");
     const poll = setInterval(() => {
       if (!existsSync(gate)) return;
       clearInterval(poll);

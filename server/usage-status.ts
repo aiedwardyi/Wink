@@ -1,7 +1,9 @@
 // The usage_status tool: the Usage page's board as text a bot can read.
-import type { UsageBoard, UsageBoardAccount, UsageBoardWindow } from "../src/lib/usage-board.ts";
+import { en } from "../src/lib/i18n-catalog.ts";
+import type { UsageBoard, UsageBoardAccount, UsageBoardEngineId, UsageBoardWindow } from "../src/lib/usage-board.ts";
 
 const ENGINES = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" } as const;
+const GEMINI_POOLS = [["gemini:", en["usage.desk.geminiModels"]], ["3p:", en["usage.desk.claudeGptModels"]]] as const;
 const MIN = 60_000;
 
 const left = (window: UsageBoardWindow) => Math.round(Math.max(0, Math.min(100, 100 - window.usedPercent)));
@@ -43,21 +45,27 @@ function unavailable(account: UsageBoardAccount) {
   return null;
 }
 
-function accountLine(account: UsageBoardAccount, now: number, clock: Intl.DateTimeFormat) {
+function accountLine(engine: UsageBoardEngineId, account: UsageBoardAccount, now: number, clock: Intl.DateTimeFormat) {
   const name = `${account.name}${account.main ? " (Main)" : ""}`;
   const off = unavailable(account);
   if (off) return `- ${name}: ${off}`;
   if (account.credit) return `- ${name}: API credit, no plan limits`;
   if (!account.windows.length) return `- ${name}: no usage report yet`;
   const age = account.observedAt === null ? "" : `; reported ${span(now - account.observedAt)} ago`;
-  return `- ${name}: ${account.windows.map((window) => windowText(window, now, clock)).join("; ")}${age}`;
+  const pools = engine === "gemini" ? account.poolWindows : undefined;
+  const windows = pools?.length
+    ? GEMINI_POOLS.flatMap(([prefix, lane]) => pools
+      .filter(window => window.id.startsWith(prefix))
+      .map(window => `${lane} ${windowText(window, now, clock)}`))
+    : account.windows.map(window => windowText(window, now, clock));
+  return `- ${name}: ${windows.join("; ")}${age}`;
 }
 
 export function usageStatusText(board: UsageBoard, timeZone: string) {
   const clock = new Intl.DateTimeFormat("en-US", { timeZone, weekday: "short", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   if (!board.engines.length) return "No engine accounts on the Usage page yet.";
   const engines = board.engines.map((engine) =>
-    [`${ENGINES[engine.engine] ?? engine.engine}:`, ...engine.accounts.map((account) => accountLine(account, board.at, clock))].join("\n"));
+    [`${ENGINES[engine.engine] ?? engine.engine}:`, ...engine.accounts.map((account) => accountLine(engine.engine, account, board.at, clock))].join("\n"));
   return [`Usage page now (${clock.format(board.at)}, ${timeZone}). Percent is what is LEFT.`, ...engines,
     "Use Main, then the Settings order; switch only when one is out or the user asks."].join("\n");
 }

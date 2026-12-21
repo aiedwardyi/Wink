@@ -428,6 +428,7 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
         data-orbit-transcript
         data-compact-transcript={compactWindow && atEnd.current || behind && visible.length <= TRANSCRIPT_TAIL_SIZE || undefined}
         className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", arcadeBanner && "isolate")}
+        style={{ overflowAnchor: behind ? "auto" : "none" }}
         onWheel={(event) => {
           if (target) setTarget(null);
           reaching.current = event.deltaY < 0 && event.currentTarget.scrollHeight > event.currentTarget.clientHeight;

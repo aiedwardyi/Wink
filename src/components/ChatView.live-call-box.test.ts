@@ -65,6 +65,7 @@ const fetchImpl = async (input: RequestInfo | URL) => {
   posts.push(path);
   if (path === "/api/config") return fakes.config ? fakes.config() : Response.json({ gemini: { configured: false }, features: { voiceCalls: true } });
   if (path.endsWith("/call/token") && fakes.token) return fakes.token();
+  if (path.endsWith("/call/lines")) return Response.json({ ids: [] });
   if (path.endsWith("/call/token")) return Response.json({ callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" });
   if (path.endsWith("/messages")) return fakes.messages?.() ?? Response.json({ ok: true }, { status: 202 });
   if (fakes.key && path.startsWith("/api/bots?")) return Response.json({ bots: [atlas], groups: [], computerControl: {} });
@@ -657,6 +658,51 @@ describe("live call in the message box", () => {
     }
   });
 
+  it.each(["gemini", "bot"])("keeps the mic off during %s key setup", async (answer) => {
+    let finish!: (response: Response) => void;
+    const token = new Promise<Response>((resolve) => { finish = resolve; });
+    fakes.token = () => token;
+    const { host, unmount } = await mount(false, true, answer);
+    try {
+      await act(async () => button(host, "Call Atlas")!.click());
+      await vi.waitFor(() => expect(tokens()).toBe(1));
+      expect(fakes.capture).not.toHaveBeenCalled();
+      await act(async () => finish(Response.json({}, { status: 409 })));
+      await vi.waitFor(() => expect(host.querySelector('[data-live-call="needsKey"]')).not.toBeNull());
+      expect(fakes.capture).not.toHaveBeenCalled();
+      expect(fakes.engines).toHaveLength(0);
+      expect(posts.filter((path) => path.includes("/call/"))).toHaveLength(1);
+    } finally {
+      finish(Response.json({}, { status: 409 }));
+      await unmount();
+    }
+  });
+
+  it.each(["ready", "ended", "deleted", "revoked"])("checks the call before a late key grant when %s", async (state) => {
+    let finish!: (response: Response) => void;
+    const token = new Promise<Response>((resolve) => { finish = resolve; });
+    fakes.token = () => token;
+    const { host, unmount } = await mount();
+    try {
+      await act(async () => button(host, "Call Atlas")!.click());
+      await vi.waitFor(() => expect(tokens()).toBe(1));
+      expect(fakes.capture).not.toHaveBeenCalled();
+      if (state === "ended") await act(async () => button(frame(host), "End")!.click());
+      if (state === "deleted" || state === "revoked") {
+        const change = state === "deleted" ? { kind: "bot.deleted", botId: atlas.id } : { kind: "config", features: { voiceCalls: false } };
+        await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify(change), lastEventId: "qa:3" }));
+      }
+      await act(async () => finish(Response.json({ callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" })));
+      const expected = state === "ready" ? 1 : 0;
+      expect(fakes.capture).toHaveBeenCalledTimes(expected);
+      expect(fakes.engines).toHaveLength(expected);
+      expect(posts.some((path) => path.endsWith("/messages") || path.endsWith("/call/lines"))).toBe(false);
+    } finally {
+      finish(Response.json({}, { status: 409 }));
+      await unmount();
+    }
+  });
+
   it("saving the key does not start the call", async () => {
     fakes.token = () => Response.json({ error: "Add a Gemini key to call." }, { status: 409 });
     const { host, unmount } = await mount();
@@ -667,6 +713,7 @@ describe("live call in the message box", () => {
       await saveKey();
       await vi.waitFor(() => expect(intro()).not.toBeNull());
       expect(tokens()).toBe(1);
+      expect(fakes.capture).not.toHaveBeenCalled();
       expect(fakes.engines).toHaveLength(0);
       expect(frame(host).querySelector("[data-call-box]")).toBeNull();
       await act(async () => pick(intro()!, "Start call").click());
@@ -711,11 +758,10 @@ describe("live call in the message box", () => {
       expect(start).toHaveBeenCalledTimes(1);
       expect(confirm.disabled).toBe(true);
       expect(tokens()).toBe(2);
-      // The mic opens on each tap, beside the token: once for the keyless try, once for this start.
-      expect(fakes.capture).toHaveBeenCalledTimes(2);
+      expect(fakes.capture).toHaveBeenCalledTimes(1);
       await act(async () => finish(Response.json({ callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" })));
       await vi.waitFor(() => expect(fakes.engines).toHaveLength(1));
-      expect(fakes.capture).toHaveBeenCalledTimes(2);
+      expect(fakes.capture).toHaveBeenCalledTimes(1);
     } finally {
       finish?.(Response.json({ callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" }));
       await unmount();

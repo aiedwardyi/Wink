@@ -39,7 +39,7 @@ describe("turn presence", () => {
     vi.setSystemTime(100_000);
     document.documentElement.dataset.skin = skin;
     try {
-      const markup = renderToStaticMarkup(createElement(DockedPresence, { avatar: null, label: "Responding", live, since: 88_000 }));
+      const markup = renderToStaticMarkup(createElement(DockedPresence, { avatar: null, label: "Responding", live, since: () => 88_000 }));
       if (shown) expect(markup).toContain(shown);
       else expect(markup).not.toMatch(/\(\d+s\)/);
     } finally {
@@ -57,7 +57,7 @@ describe("turn presence", () => {
     const root = createRoot(host);
     const timer = () => host.textContent?.match(/\(\d+s\)/)?.[0];
     try {
-      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: true, label: "Thinking", since: 88_000 })));
+      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: true, label: "Thinking", since: () => 88_000 })));
       expect(timer()).toBe("(12s)");
       await act(async () => {
         document.documentElement.setAttribute("data-orbit-idle", "blur");
@@ -71,7 +71,7 @@ describe("turn presence", () => {
         vi.advanceTimersByTime(1_000);
       });
       expect(timer()).toBe("(14s)");
-      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: false, label: "Thinking", since: 88_000 })));
+      await act(async () => root.render(createElement(TurnPresence, { avatar: null, visible: false, label: "Thinking", since: () => 88_000 })));
       expect(timer()).toBeUndefined();
     } finally {
       await act(async () => root.unmount());
@@ -91,7 +91,7 @@ describe("turn presence", () => {
     const root = createRoot(host);
     const timer = () => host.textContent?.match(/\(\d+s\)/)?.[0];
     try {
-      await act(async () => root.render(createElement(DockedPresence, { avatar: null, label: "Responding", live: true, since: 88_000 })));
+      await act(async () => root.render(createElement(DockedPresence, { avatar: null, label: "Responding", live: true, since: () => 88_000 })));
       await act(async () => { vi.advanceTimersByTime(5_000); });
       expect(timer()).toBe("(12s)");
       visibility.mockReturnValue("visible");
@@ -132,7 +132,7 @@ describe("turn presence", () => {
     document.documentElement.dataset.skin = "terminal";
     try {
       const host = document.createElement("div");
-      host.innerHTML = renderToStaticMarkup(createElement(DockedPresence, { avatar: null, label: "Responding", live: true, since: Date.now() }));
+      host.innerHTML = renderToStaticMarkup(createElement(DockedPresence, { avatar: null, label: "Responding", live: true, since: () => Date.now() }));
       const timer = [...host.querySelectorAll("span")].find((el) => /^\(\d+s\)$/.test(el.textContent ?? ""));
       expect(timer?.className).toContain("shrink-0");
     } finally {
@@ -170,7 +170,7 @@ describe("the stage label in a fast tool loop", () => {
   const render = (lastMessage: Message, streaming?: string, visible = true) => {
     const phase = turnPhase({ signal: "started", lastMessage, streaming });
     const label = turnStageLabel(phase, liveActivityLabel(lastMessage));
-    return act(async () => root.render(createElement(TurnPresence, { avatar: null, visible, since: 34_000, label, instant: phase === "responding" })));
+    return act(async () => root.render(createElement(TurnPresence, { avatar: null, visible, since: () => 34_000, label, instant: phase === "responding" })));
   };
   const advance = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
   const label = () => host.querySelector(".thinking-shimmer")?.firstChild?.textContent;
@@ -268,6 +268,41 @@ describe("the stage label in a fast tool loop", () => {
 });
 
 describe("working ring", () => {
+  it("keeps the terminal glyph until the model is known", () => {
+    document.documentElement.dataset.skin = "terminal";
+    try {
+      expect(renderToStaticMarkup(createElement(TurnPresence, { avatar: null, visible: true }))).toContain("✽");
+    } finally {
+      delete document.documentElement.dataset.skin;
+    }
+  });
+
+  it("keeps the provider initial in the same slot as a logo", () => {
+    document.documentElement.dataset.skin = "terminal";
+    try {
+      const row = document.createElement("div");
+      for (const driverKind of ["codex", "customAgent"]) {
+        row.innerHTML = renderToStaticMarkup(createElement(TurnPresence, { avatar: null, driverKind, visible: true }));
+        const slot = row.querySelector(".term-blink > span");
+        expect(slot?.classList.contains("size-[15px]")).toBe(true);
+        expect(slot?.textContent).toBe(driverKind === "codex" ? "" : "C");
+      }
+    } finally {
+      delete document.documentElement.dataset.skin;
+    }
+  });
+
+  it.each(["terminal-gray", "terminal-ice", "terminal-dracula", "paper-tape"])("keeps the %s working glyph", (skin) => {
+    document.documentElement.dataset.skin = skin;
+    try {
+      const props = { avatar: null, driverKind: "codex", label: "Thinking" };
+      expect(renderToStaticMarkup(createElement(TurnPresence, { ...props, visible: true }))).toContain("✽");
+      expect(renderToStaticMarkup(createElement(DockedPresence, { ...props, live: true }))).toContain("✽");
+    } finally {
+      delete document.documentElement.dataset.skin;
+    }
+  });
+
   const rows = {
     row: (avatar: ReactNode) => renderToStaticMarkup(createElement(TurnPresence, { avatar, visible: true, label: "Thinking" })),
     docked: (avatar: ReactNode) => renderToStaticMarkup(createElement(DockedPresence, { avatar, label: "Thinking", live: true })),

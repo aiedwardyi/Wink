@@ -5,6 +5,19 @@ import { cn } from "@/lib/cn";
 import { useI18n } from "@/lib/i18n";
 import { useArrivalGlow } from "@/lib/arrival-glow";
 
+const titleClass = "truncate text-[10px] font-medium uppercase tracking-[0.08em] text-ink-secondary";
+const divider = <span className="h-px flex-1 bg-hairline/40" />;
+
+export function SidebarPinnedHeader() {
+  const { t } = useI18n();
+  return (
+    <h2 className="flex items-center gap-2 px-3 pb-1.5 pt-0.5">
+      <span className={titleClass}>{t("sidebar.pinned")}</span>
+      {divider}
+    </h2>
+  );
+}
+
 export function SidebarSectionHeader({
   name,
   reorderable,
@@ -70,9 +83,7 @@ export function SidebarSectionHeader({
           )}
         />
       )}
-      <span className="truncate text-[10px] font-medium uppercase tracking-[0.08em] text-ink-secondary">
-        {name}
-      </span>
+      <span className={titleClass}>{name}</span>
       {collapsed && hiddenCount > 0 && (
         <span data-sidebar-section-count className="shrink-0 text-[10px] font-medium tabular-nums text-ink-secondary">
           · {hiddenCount}
@@ -86,7 +97,7 @@ export function SidebarSectionHeader({
           {unreadBadge}
         </span>
       )}
-      <span className="h-px flex-1 bg-hairline/40" />
+      {divider}
     </>
   );
   // A drag that ends over its own button may still click it.

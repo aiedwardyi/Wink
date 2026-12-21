@@ -169,7 +169,9 @@ export function QwenMark({ size = 16, className }: IconProps) {
   );
 }
 
-export function ProviderMark({ driverKind, size, className }: IconProps & { driverKind: string }) {
+type ProviderProps = IconProps & { driverKind: string; fallback?: boolean };
+
+export function ProviderMark({ driverKind, size, className, fallback = true }: ProviderProps) {
   switch (driverKind) {
     case "grok":
     case "grokAgent":
@@ -192,6 +194,7 @@ export function ProviderMark({ driverKind, size, className }: IconProps & { driv
     case "boxAgent":
       return <ComputerMark size={size} className={className} />;
     default:
+      if (!fallback) return null;
       return (
         <span className="flex size-full items-center justify-center text-[10px] font-semibold tracking-tight text-ink-secondary">
           {(driverKind.replace(/Agent$/i, "").slice(0, 1) || "?").toUpperCase()}
@@ -210,7 +213,7 @@ export function brandInk(driverKind: string): CSSProperties | undefined {
   return ink ? { "--color-ink": ink } as CSSProperties : undefined;
 }
 
-export function ProviderBrandMark(props: IconProps & { driverKind: string }) {
+export function ProviderBrandMark(props: ProviderProps) {
   const style = brandInk(props.driverKind);
   if (!style) return <ProviderMark {...props} />;
   return <span data-brand-mark="" className="contents" style={style}><ProviderMark {...props} /></span>;

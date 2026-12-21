@@ -10,15 +10,16 @@ export type StorageWarning =
   | { kind: "big"; bytes: number }
   | { kind: "full"; free: number };
 
-const listeners = new Set<(report: StorageReport) => void>();
+const listeners = new Set<(report: StorageReport, confirmed: boolean) => void>();
 
 /** Same threshold for the popup card and Settings > Storage: drive under 10% free, or leftover work past 20 GB. */
-export function storageWarning(report: StorageReport | null | undefined): StorageWarning | null {
+export function storageWarning(report: StorageReport | null | undefined, keepBig = false): StorageWarning | null {
   if (!report || report.at === null || report.failed) return null;
-  if (report.drive && report.drive.total > 0 && report.drive.free * 10 < report.drive.total) {
+  const big = report.total > STORAGE_BIG_BYTES;
+  if (!(keepBig && big) && report.drive && report.drive.total > 0 && report.drive.free * 10 < report.drive.total) {
     return { kind: "full", free: report.drive.free };
   }
-  if (report.total > STORAGE_BIG_BYTES) return { kind: "big", bytes: report.total };
+  if (big) return { kind: "big", bytes: report.total };
   return null;
 }
 
@@ -55,11 +56,11 @@ export function snoozeStorageHeadsUp(now = Date.now()): number {
   return until;
 }
 
-export function publishStorageReport(report: StorageReport): void {
-  for (const listener of listeners) listener(report);
+export function publishStorageReport(report: StorageReport, confirmed = false): void {
+  for (const listener of listeners) listener(report, confirmed);
 }
 
-export function subscribeStorageReport(listener: (report: StorageReport) => void): () => void {
+export function subscribeStorageReport(listener: (report: StorageReport, confirmed: boolean) => void): () => void {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);

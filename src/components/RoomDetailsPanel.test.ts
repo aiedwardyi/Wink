@@ -887,6 +887,16 @@ describe("a joined room", () => {
     expect(peopleRoot().querySelector('[role="checkbox"]')).toBeNull();
   });
 
+  it("leaves a synced member out of Add bot on the owner's other PC", async () => {
+    mock.state.bots = [bot("b1", "Scout"), bot("b2", "Ada")];
+    mock.joined = [{ ...joined, me: { id: "me", name: "Edward", host: true }, syncedBotIds: ["b1"],
+      state: { ...joined.state!, hostSeats: ["me"], bots: [{ id: "home", name: "Scout", color: "blue" }], teamBots: [] } }];
+    await openPeople({ joinedId: "j1" });
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-add-my-bot]")!.click());
+    const picks = [...peopleRoot().querySelectorAll('[role="checkbox"]')];
+    expect(picks.map((each) => each.textContent)).toEqual(["Ada"]);
+  });
+
   it("sends each picked bot once and keeps only a failed one picked to try again", async () => {
     mock.state.bots = [bot("b1", "Mina"), bot("b2", "Ada")];
     mock.joined = [{ ...joined, state: { ...joined.state!, teamBots: [] } }];
@@ -993,7 +1003,10 @@ describe("a joined room", () => {
     mock.state.bots = [bot("b1", "Scout")];
     mock.joined = [{ ...joined, me: { id: "me", name: "Edward", host: true }, state: { ...joined.state!, people: [{ id: "p2", name: "Seo-yeon Park" }], hostSeats: ["me"], bots: [{ id: "h1", name: "EdBot", color: "blue" }], teamBots: [{ id: "tb-A", name: "Scout", color: "teal", owner: "me" }, { id: "tb-B", name: "Mini", color: "", owner: "p2" }] }, myBots: [{ id: "tb-A", botId: "b1" }] }];
     await openPeople({ joinedId: "j1" }, (path) => (path.endsWith("/invites") ? json({ code: CODE }) : json({ removed: true })));
-    expect(button("More actions for EdBot")).toBeUndefined();
+    await clickBotRemove("EdBot");
+    expect(calls).not.toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/h1" });
+    await confirm("Remove");
+    expect(calls).toContainEqual({ method: "DELETE", path: "/api/joined/rooms/j1/bots/h1" });
     await act(async () => host.querySelector<HTMLButtonElement>("[data-group-invite]")!.click());
     await settle();
     expect(calls).toContainEqual({ method: "POST", path: "/api/joined/rooms/j1/invites" });

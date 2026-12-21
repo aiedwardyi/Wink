@@ -1,5 +1,27 @@
 // A quick call: words said while it connects are kept, and words nothing dealt with go to the bot on hang-up.
 import { bareYes } from "./consent";
+import type { Posted } from "./controller";
+
+export function failure(sent: Posted): string | undefined {
+  if (sent.status >= 400) return `not sent: ${String(sent.data.error ?? sent.status)}`;
+  if (sent.data.cancelled) return "not sent: cancelled";
+  if (sent.data.dispatchFailed) return `not sent: ${sent.data.error ?? "dispatch failed"}`;
+}
+
+export type PlainMessage<T = string> = { threadId: T; text: string; sendId: string; call?: never };
+
+// A lost receipt on hang-up is not permission to try again.
+export async function sendPlain<T extends string | undefined>(
+  post: (path: string, body: PlainMessage<T>) => Promise<Posted>, botId: string, threadId: T, text: string, sendId: string,
+) {
+  try {
+    const sent = await post(`/api/bots/${encodeURIComponent(botId)}/messages`, { threadId, text, sendId });
+    if (sent.status >= 500) return `not confirmed: ${sent.data.error ?? sent.status}`;
+    return failure(sent) ?? (sent.data.queued ? "queued" : "sent");
+  } catch (error) {
+    return `not confirmed: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}
 
 // 16 kHz PCM16: the 15 s a socket gets to set up.
 const EARLY_MAX_BYTES = 15 * 16_000 * 2;
@@ -38,8 +60,11 @@ const SMALL = only([
 const BACK = only(["stop(?: it)?|wait|hold on|never ?mind|forget (?:it|that)|cancel(?: (?:it|that))?|no|nope|scratch that", "그만(?:해요?)?|잠깐만?|됐어요?|아니(?:야|요|다)?|취소(?:해요?)?|하지 ?마|신경 ?쓰지 ?마"]);
 const blank = (text: string) => !/[\p{L}\p{N}]/u.test(text);
 
-/** "never mind", "cancel that": a line that only takes back what he said before it. */
-export const takesBack = (text: string) => !blank(text.replace(SMALL, " ")) && blank(text.replace(SMALL, " ").replace(BACK, " "));
+/** A retraction may share a transcript with the words it cancels. */
+export function takesBack(text: string) {
+  const last = text.replace(SMALL, " ").split(/[.!?。！？,，]+/u).findLast(part => !blank(part));
+  return Boolean(last && blank(last.replace(BACK, " ")));
+}
 
 /** His lines that no reply or send has dealt with yet, by line number. */
 export class OpenLines {
@@ -59,13 +84,14 @@ export class OpenLines {
     let kept: string[] = [];
     let real = false;
     for (const { text } of this.lines) {
-      const rest = text.replace(SMALL, " ");
-      if (!blank(rest.replace(BACK, " "))) real = true;
-      else if (!blank(rest)) {
+      if (takesBack(text)) {
         kept = [];
         real = false;
         continue;
-      } else if (!bareYes(text)) continue;
+      }
+      const rest = text.replace(SMALL, " ");
+      if (!blank(rest.replace(BACK, " "))) real = true;
+      else if (!bareYes(text)) continue;
       kept.push(text);
     }
     return real ? kept.join(" ") : "";

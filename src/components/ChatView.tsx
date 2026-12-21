@@ -23,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import { ChatGuide, GUIDE_BUTTON } from "./ChatGuide";
+import { chatErrorActions, useChatNotice, type ChatNoticeRow } from "./ChatNotice";
 import { EngineGuide } from "./EngineGuide";
 import {
   api,
@@ -132,6 +133,7 @@ import { useReplyDraft } from "@/lib/drafts";
 import { useReplyFocus, useReplyTargetInView } from "@/lib/reply-focus";
 import { localeTag, useI18n } from "@/lib/i18n";
 import { usageAccount } from "@/lib/accounts";
+import { queuedModelLabel } from "@/lib/model-chip";
 import { defaultModelSelection } from "@/lib/default-engine";
 import { firstLaunchConnectInstances } from "@/lib/engine-rail";
 import { providerDestination } from "../../shared/local-models";
@@ -226,6 +228,8 @@ export function ErrorRow({
   setupInstance,
   usageLimit,
   usageWait,
+  limitHandoff,
+  dismissedLimit,
   otherPc,
   driverKind,
   signIn,
@@ -243,6 +247,8 @@ export function ErrorRow({
   setupInstance?: InstanceInfo;
   usageLimit?: NonNullable<Message["tool"]>["usageLimit"];
   usageWait?: NonNullable<Message["tool"]>["usageWait"];
+  limitHandoff?: boolean;
+  dismissedLimit?: boolean;
   otherPc?: NonNullable<Message["tool"]>["otherPc"];
   driverKind?: string;
   signIn?: boolean;
@@ -267,7 +273,7 @@ export function ErrorRow({
       </div>
     );
   }
-  if (usageLimit || usageWait?.account) return <UsageWaitCard message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit ?? { resetsAt: null }} usageWait={usageWait} otherPc={otherPc} driverKind={driverKind ?? setupInstance?.driverKind} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} />;
+  if (usageLimit || usageWait?.account) return <UsageWaitCard message={message} receivedAt={receivedAt} botId={botId} usageLimit={usageLimit ?? { resetsAt: null }} usageWait={usageWait} limitHandoff={limitHandoff} otherPc={otherPc} driverKind={driverKind ?? setupInstance?.driverKind} onRetry={onRetry} retryDisabled={retryDisabled} identities={identities} dismissed={dismissedLimit} />;
   const shown = accountRefused ? { text: message, raw: undefined } : chatErrorText(message, botName ?? t("errors.bot"), t);
   if (!setupInstance && !shown) return null;
   if (!setupInstance && shown?.card === "line") return (
@@ -624,6 +630,9 @@ const MessagesList = memo(function MessagesList({
   editingId,
   lastBotTextId,
   canonicalLastMessageId,
+  lastTurnInstanceId,
+  noticeRow,
+  rejectedSignIn,
   streamingMessage: streamingRow,
   streamBefore,
   dock,
@@ -651,6 +660,9 @@ const MessagesList = memo(function MessagesList({
   editingId: string | null;
   lastBotTextId: string | undefined;
   canonicalLastMessageId: string | undefined;
+  lastTurnInstanceId?: string;
+  noticeRow?: ChatNoticeRow;
+  rejectedSignIn?: boolean;
   streamingMessage: Message | null;
   streamBefore?: Message;
   dock: ReplyDock | null;
@@ -790,7 +802,8 @@ const MessagesList = memo(function MessagesList({
         </div>
       )}
       {items.map((item, i) => {
-        const { visible, newDay } = rows[i];
+        const { visible, newDay, limitHandoff } = rows[i];
+        if (limitHandoff === "folded") return null;
         const found = item.kind === "message"
           ? item.message.kind === "activity" && itemMatchesFind(item, findCurrent)
           : itemMatchesFind(item, findCurrent);
@@ -883,11 +896,10 @@ const MessagesList = memo(function MessagesList({
               }
               if (m.tool?.name === CODEX_ASTRA_FALLBACK) return <ChatGuide text={t("chat.codexAstraFallback")} />;
               if (m.tool?.name.startsWith("error:")) {
-                const accountId = m.tool.accountId;
-                const turnInstanceId = m.tool.engineId ?? m.turnModel?.instanceId;
-                const driverKind = turnInstanceId
-                  ? state.instances.find((instance) => instance.instanceId === turnInstanceId)?.driverKind ?? turnInstanceId
-                  : undefined;
+                const current = m.id === canonicalLastMessageId;
+                if (current && noticeRow === "docked") return null;
+                const retry = current && canRetryLast && noticeRow !== "read-only" && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined;
+                const source = m.turnModel?.instanceId ?? (current && (m.tool.usageLimit || m.tool.signIn) ? lastTurnInstanceId : undefined);
                 return (
                   <ErrorRow
                     botId={bot.id}
@@ -895,14 +907,12 @@ const MessagesList = memo(function MessagesList({
                     folder={m.tool.folder}
                     message={m.tool.name.slice(6).trim()}
                     receivedAt={m.at}
-                    onRetry={m.id === canonicalLastMessageId && canRetryLast && !m.tool.name.startsWith(SYNC_NOTICE) ? onRetryLast : undefined}
-                    setupInstance={accountId ? state.instances.find((instance) => instance.instanceId === accountId) : m.tool.setup || (m.tool.signIn && !geminiKeyMode) ? engine : undefined}
-                    bound={Boolean(accountId)}
+                    {...chatErrorActions(m.tool, state.instances, engine, geminiKeyMode, source, retry, current && rejectedSignIn)}
                     usageLimit={m.tool.usageLimit}
                     usageWait={m.tool.usageWait}
+                    limitHandoff={Boolean(limitHandoff)}
+                    dismissedLimit={current && noticeRow === "dismissed"}
                     otherPc={m.tool.otherPc}
-                    driverKind={driverKind}
-                    signIn={m.tool.signIn}
                     accountRefused={m.tool.accountRefused}
                     identities={state.instances.map((instance) => instance.snapshot.account)}
                   />
@@ -959,7 +969,7 @@ const MessagesList = memo(function MessagesList({
         const key = (slot && replyKey(slot, slots, m)) || fallbackKey;
         slots.add(key);
         return (
-          <div key={key} className="contents" data-mid={row ? m.id : undefined} data-settled={i < items.length - 1 ? "" : undefined} data-find-for={item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
+          <div key={key} className="contents" data-mid={row ? m.id : undefined} data-settled={i < items.length - 1 ? "" : undefined} data-find-for={limitHandoff?.earlierIds.join(" ") || item.notices?.map((notice) => notice.message.id).join(" ") || undefined} {...logLine(skin === "logfile", m.at, [m])}>
             {newDay && <DaySeparator at={m.at} />}
             {modelDivider(m.id)}
             {callHere && <CallCard rows={calls.rows.get(callId) ?? [m]} live={calls.live === callId} botName={bot.name} forceOpen={(calls.rows.get(callId) ?? [m]).some((call) => call.id === focusedId || call.id === findCurrent)} />}
@@ -1026,7 +1036,7 @@ export function PinnedBanner({
   );
 }
 
-export const ChatView = memo(function ChatView({ bot, hidden = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
+export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovered = false, focusComposerBlocked = false, findBlocked = false, onOpenTerminal, onOpenTerminalPane }: { bot: Bot; hidden?: boolean; chatCovered?: boolean; focusComposerBlocked?: boolean; findBlocked?: boolean; onOpenTerminal?: () => void; onOpenTerminalPane?: (sessionId: string) => void }) {
   const preview = useChatPreview();
   const peekSettled = useChatPeekSettled();
   const phone = useIsPhone();
@@ -1047,7 +1057,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     focusComposerOnActivation({ composer: composerInputRef.current });
   }, []);
 
-  const since = turnOrigin(bot.threadId);
+  const since = useMemo(() => {
+    const start = turnOrigin(bot.threadId);
+    return start === undefined ? undefined : () => turnOrigin(bot.threadId, true) ?? start;
+  }, [turnOrigin, bot.threadId]);
   const provisioning = state.provisioning[bot.id];
   const activeTask = bot.tasks?.find((task) => task.threadId === bot.threadId);
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
@@ -1123,6 +1136,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const geminiKeyMode = signInEngine?.driverKind === "antigravityAgent" && state.config?.gemini?.chatAuth === "key";
   const keyCardInChat = geminiKeyMode && canonicalMessages.some((row) => isOpenCredentialRequest(row, "geminiApiKey", bot.id, false));
   const canSteer = engine?.capabilities?.queueing === true;
+  const canSendNow = canSteer || engine?.capabilities?.interruptOnSend === true;
   const { messages, streamBefore } = useMemo(
     () => chatSendOrder(withAcceptedMessages(canonicalMessages, accepted, pending), queuedSendIds(accepted, pending, canSteer), turn.replyTurnId),
     [canonicalMessages, accepted, pending, canSteer, turn.replyTurnId],
@@ -1389,11 +1403,11 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   // a held send keeps Send now and Cancel wherever it draws
   const queuedActions = useCallback((queueId: string): MessageMenuTarget["queued"] => ({
     // Send now steers this chat's running turn; a preparing turn, or one in a room, has nothing to steer into.
-    sendNow: turnSignal !== "preparing" && pending?.some((entry) => entry.queueId === queueId && entry.sendId && (entry.reason === "sync" || (canSteer && turnSignal !== undefined)))
+    sendNow: turnSignal !== "preparing" && pending?.some((entry) => entry.queueId === queueId && entry.sendId && (entry.reason === "sync" || (canSendNow && turnSignal !== undefined)))
       ? () => dispatch({ type: "sendQueuedNow", botId: bot.id, threadId: bot.threadId, queueId })
       : undefined,
     cancel: () => dispatch({ type: "cancelQueued", botId: bot.id, threadId: bot.threadId, queueId }),
-  }), [bot.id, bot.threadId, canSteer, dispatch, pending, turnSignal]);
+  }), [bot.id, bot.threadId, canSendNow, dispatch, pending, turnSignal]);
   const toolInFlight = lastMessage?.kind === "activity" && lastMessage.tool?.ok === undefined;
   const phase = turnPhase({ signal: turn.signal, lastMessage, messages: canonicalMessages, streaming: turn.streaming, reasoning: turn.reasoning });
   const noReply = useNoReply(phase === "waiting" ? `${bot.threadId}:${turn.turnId}:${turn.heard}` : null, engine?.driverKind);
@@ -1436,6 +1450,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
   const dock = useMemo<ReplyDock | null>(() => dockSlot ? {
     slot: dockSlot,
     live: dockLive,
+    driverKind: shownEngine?.driverKind,
     label: activityLabel,
     since: noReply ? undefined : since,
     quiet: noReply?.quiet,
@@ -1451,7 +1466,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         trackPointer={false}
       />
     ),
-  } : null, [dockSlot, dockLive, activityLabel, since, bot, toolInFlight, noReply, modelSwitch.active, modelSwitch.open]);
+  } : null, [dockSlot, dockLive, shownEngine?.driverKind, activityLabel, since, bot, toolInFlight, noReply, modelSwitch.active, modelSwitch.open]);
 
   // rerun = fork a user message with the same text — reuses the
   // existing branch machinery, so the old answer stays reachable via ‹ ›
@@ -1465,6 +1480,10 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
     if (lastUserMessage?.text && !bot.busy && !lastMessage?.tool?.folder) trackButton("retry", lastUserMessage.sendId ?? lastUserMessage.id);
     rerun(lastUserMessage);
   }, [rerun, lastUserMessage, bot.busy, lastMessage?.tool?.folder]);
+  const notice = useChatNotice({
+    bot, state, last: lastMessage, question: lastUserMessage, engine: signInEngine, showSignIn: Boolean(showSignIn),
+    keyMode: geminiKeyMode, paused: chatCovered || preview || sendsNext || modelSwitch.active || turnSignal !== undefined, onRetry: retryLast,
+  });
 
   const wakeRuns = useMemo(() => unseenRunsInChat(state.routineRuns, bot.threadId).filter((run) => run.wakeChat),
     [state.routineRuns, bot.threadId]);
@@ -1991,11 +2010,14 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
             editingId={editingId}
             lastBotTextId={lastBotTextId}
             canonicalLastMessageId={lastMessage?.id}
+            lastTurnInstanceId={lastUserMessage?.turnModel?.instanceId}
+            noticeRow={notice.row}
+            rejectedSignIn={notice.rejected}
             streamingMessage={listedStreaming}
             streamBefore={streamBefore}
             dock={dock}
             canRetryLast={!bot.busy && Boolean(lastUserMessage)}
-            engine={engine}
+            engine={signInEngine ?? engine}
             onStartEdit={startEdit}
             onCancelEdit={cancelEdit}
             onSubmitEdit={submitEdit}
@@ -2040,6 +2062,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
                 editing={false}
                 isLastBotText={false}
                 sendsNext={sendsNext && index === 0}
+                queuedModel={queuedModelLabel(m.turnModel, shownModelSelection(bot), state.instances, t)}
                 sendsAfterSync={pending?.some((entry) => entry.queueId === m.id && entry.reason === "sync")}
                 queuedActions={queuedActions(m.id)}
                 onStartEdit={startEdit}
@@ -2053,6 +2076,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
           {/* Keyed by thread: the exit fade must not linger into the next transcript. */}
           <TurnPresence
             key={bot.threadId}
+            driverKind={shownEngine?.driverKind}
             avatar={
               <BotAvatar
                 bot={bot}
@@ -2106,9 +2130,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, focusCompo
         <ChatPeekPart part="composer">
         {calls.bar}
         {!preview && <CallWidgetSlot className="px-3 pb-2 md:hidden" />}
-        <DockCard open={Boolean(signInEngine && !bot.busy && (showSignIn || keyRefusedRow) && !(lastMessage?.tool?.setup || (geminiKeyMode ? keyCardInChat : lastMessage?.tool?.signIn)))}>
-          {signInEngine && <div className="px-5 pb-2">{geminiKeyMode
-            ? <GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? () => rerun(lastUserMessage) : undefined} /> : <SignInCard instance={signInEngine} help={t("chat.signInHelp", { name: bot.name })} />}</div>}
+        {notice.bar}
+        <DockCard open={Boolean(geminiKeyMode && !bot.busy && (showSignIn || keyRefusedRow) && !lastMessage?.tool?.setup && !keyCardInChat)}>
+          <div className="px-5 pb-2"><GeminiKeyCard onSaved={keyRefusedRow && lastUserMessage ? () => rerun(lastUserMessage) : undefined} /></div>
         </DockCard>
         <TaskRecoveryCard
           key={`${bot.id}:${activeTask?.threadId ?? bot.threadId}`}

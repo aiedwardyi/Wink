@@ -1638,7 +1638,7 @@ it("keeps Astra Update available between completed tools", async () => {
   }
 });
 
-describe("agy sign-in error bubble", () => {
+describe("agy sign-in notice", () => {
   it("shows the one-click sign-in button", async () => {
     vi.stubGlobal("EventSource", FakeEventSource);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 404 })));
@@ -1662,6 +1662,8 @@ describe("agy sign-in error bubble", () => {
       const { dispatch } = useStore();
       useEffect(() => {
         dispatch({ type: "instances", instances: [agy] });
+        dispatch({ type: "connected", value: true });
+        dispatch({ type: "hydrate", bots: [bot], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
       }, [dispatch]);
       const bot: Bot = {
         ...botA,
@@ -1715,8 +1717,12 @@ describe("error row Retry", () => {
     };
     function Harness() {
       const { dispatch } = useStore();
-      useEffect(() => { dispatch({ type: "instances", instances: [{ instanceId: driverKind, driverKind, displayName: driverKind,
-        models: { options: [], default: "test" }, snapshot: { state: "available", billing: "subscription" } }] }); }, [dispatch]);
+      useEffect(() => {
+        dispatch({ type: "instances", instances: [{ instanceId: driverKind, driverKind, displayName: driverKind,
+          models: { options: [], default: "test" }, snapshot: { state: "available", billing: "subscription" } }] });
+        dispatch({ type: "connected", value: true });
+        dispatch({ type: "hydrate", bots: [bot], groups: [], sidebarOrder: { sectionOrder: [], itemOrder: {} } });
+      }, [dispatch]);
       return createElement(ChatView, { bot });
     }
     const host = document.createElement("div");

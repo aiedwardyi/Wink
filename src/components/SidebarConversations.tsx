@@ -19,6 +19,7 @@ import { KeepGoingMark, keepGoingMarkState } from "./KeepGoingMark";
 import { type SidebarDensity } from "@/lib/sidebar-preferences";
 import { sidebarPriorityFor } from "@/lib/sidebar-order";
 import { sidebarConversationRowTone } from "@/lib/sidebar-row";
+import { BOT_DRAG_TYPE } from "@/lib/use-sidebar-drag-scroll";
 import { chatNeedsYou } from "@/lib/open-question";
 import { routineRinging, unseenWakeChat } from "@/lib/routine-ring";
 import { formatCollapsedUnreadBadge, groupUnreadCount, unreadReplyCount } from "@/lib/unread";
@@ -510,9 +511,10 @@ function BotListItem({
     ? {
         draggable: true,
         onDragStart: (event: React.DragEvent) => {
+          if (event.target !== event.currentTarget || event.dataTransfer.types?.length) return;
           event.dataTransfer.effectAllowed = "move";
           // a custom type: text fields ignore it, so the row never drops in as text
-          event.dataTransfer.setData("application/x-orbit-bot", bot.id);
+          event.dataTransfer.setData(BOT_DRAG_TYPE, bot.id);
           drag.onStart();
         },
         onDragOver: (event: React.DragEvent) => {

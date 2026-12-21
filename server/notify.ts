@@ -20,6 +20,7 @@ export type NotifyKind = "approval" | "question" | "done" | "routine-failed" | "
 
 export interface Notification {
   kind: NotifyKind;
+  cardId?: string;
   botId: string;
   botName: string;
   threadId: string;

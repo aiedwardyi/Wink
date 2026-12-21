@@ -450,6 +450,7 @@ export const RELEASE_NOTES: Record<string, WhatsNewEntry | WhatsNewNone> = {
   },
   "1.0.348": { tile: "none", reason: "Sync, sign-in, group and setup fixes with two new themes; no feature tile this release." },
   "1.0.349": { tile: "none", reason: "Setup, update card, startup and Timeline fixes; no feature tile this release." },
+  "1.0.350": { tile: "none", reason: "Group files, chat sync and update fixes have no feature tile this release." },
 };
 
 /** The releases with tiles; a no-tile record has nothing to show. */

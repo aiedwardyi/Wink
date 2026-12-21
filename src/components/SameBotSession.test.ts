@@ -80,6 +80,7 @@ const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit) => {
   if (path === "/api/config") return Response.json(current);
   if (path.includes("/tasks/thread-previous")) return Response.json({ bot: older });
   if (path.startsWith("/api/threads/")) return Response.json({ messages: thread, hasMore: false });
+  if (path.endsWith("/call/lines")) return Response.json({ ids: [] });
   if (path.endsWith("/call/token")) return Response.json({ callId: "c-0123456789ab", url: "wss://x", token: "t", model: "m" });
   if (path.endsWith("/messages")) return rejectMessage ? Response.json({ error: "Fixture engine could not start." }, { status: 503 }) : Response.json({ ok: true }, { status: 202 });
   if (path.startsWith("/api/bots?")) return Response.json({ bots: [initialBot], groups: [], computerControl: {} });
@@ -246,8 +247,7 @@ describe("who answers a call", () => {
     });
     await vi.waitFor(() => expect(posts.some(({ path }) => path === "/api/bots/atlas/messages")).toBe(true));
     const { sendId } = posts.find(({ path }) => path === "/api/bots/atlas/messages")!.body;
-    await act(async () => dispatch({ type: "switchTask", botId: atlas.id, threadId: "thread-previous" }));
-    await vi.waitFor(() => expect(host.textContent).toContain("Crocus 918 old only."));
+    await act(async () => fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "bot", cursor: "qa:3", bot: { id: atlas.id, busy: true } }), lastEventId: "qa:3" }));
     await pickAnswer("gemini");
     expect(fakes.engines).toHaveLength(1);
     expect(box()).toBe("working");
@@ -256,7 +256,7 @@ describe("who answers a call", () => {
       { id: "r1", at: 11, role: "bot", kind: "text", text: "The build is green.", parentId: "u1" },
     ];
     await act(async () => {
-      fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "bot", cursor: "qa:3", bot: { id: atlas.id, busy: false } }), lastEventId: "qa:3" });
+      fakes.sse!.onmessage?.({ data: JSON.stringify({ kind: "bot", cursor: "qa:4", bot: { id: atlas.id, busy: false } }), lastEventId: "qa:4" });
       turnCompleted(atlas.threadId);
     });
     await vi.waitFor(() => expect(same.texts).toEqual(["[READ]\nThe build is green."]));
@@ -282,7 +282,7 @@ describe("who answers a call", () => {
     expect(posts.filter(({ path }) => path.endsWith("/messages"))).toHaveLength(0);
   });
 
-  it("Same bot reads the reply to a send made on a task he has left, once that turn ends", async () => {
+  it("a task change ends Same bot without resending or reading pending work", async () => {
     await mount("bot");
     const engine = await call();
     await act(async () => {
@@ -294,16 +294,15 @@ describe("who answers a call", () => {
     const { sendId } = posts.find(({ path }) => path === "/api/bots/atlas/messages")!.body;
     await act(async () => dispatch({ type: "switchTask", botId: atlas.id, threadId: "thread-previous" }));
     await vi.waitFor(() => expect(host.textContent).toContain("Crocus 918 old only."));
-    expect(host.querySelector("[data-call-box]")?.getAttribute("data-call-box")).toBe("working");
+    expect(engine.closed).toBe(true);
     thread = [
       { id: "u1", at: 10, role: "user", kind: "text", text: "what is the build status", sendId },
       { id: "r1", at: 11, role: "bot", kind: "text", text: "The build is green and nothing is waiting.", parentId: "u1" },
     ];
     await act(async () => turnCompleted(atlas.threadId));
-    await vi.waitFor(() => expect(engine.texts).toEqual(["[READ]\nThe build is green and nothing is waiting."]));
-    expect(host.querySelector("[data-call-box]")?.getAttribute("data-call-box")).not.toBe("working");
-    await act(async () => turnCompleted(atlas.threadId));
-    expect(engine.texts).toHaveLength(1);
+    expect(engine.texts).toEqual([]);
+    expect(posts.filter(({ path }) => path === "/api/bots/atlas/messages")).toHaveLength(1);
+    expect(tokens()).toHaveLength(1);
   });
 
   it("Same bot leaves a turn that ends on the task he is looking at to the chat", async () => {

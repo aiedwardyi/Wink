@@ -3,9 +3,9 @@ import { z } from "zod";
 
 import { providerDestination } from "../shared/local-models.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
-import type { AccountService } from "./accounts.ts";
+import { AccountError, type AccountService } from "./accounts.ts";
 import { resolveAutomaticSelection, supportsAutomaticBot, type AutomaticCandidate, type AutomaticCapability } from "./automatic-selection.ts";
-import type { BotAccounts } from "./bot-accounts.ts";
+import { SIGNED_OUT, SIGN_IN_UNCONFIRMED, type BotAccounts } from "./bot-accounts.ts";
 import type { InstanceConfigMap, ModelSelection, ProviderInstance } from "./contracts.ts";
 import { grokSubscription } from "./drivers/acp/grok.ts";
 import { museSubscription } from "./drivers/acp/muse.ts";
@@ -16,8 +16,9 @@ import { exhaustedWindow } from "./drivers/rate-limits.ts";
 import { GEMINI_KEY_ENV, runsOnGeminiKey } from "./gemini-key-mode.ts";
 import type { ProviderRegistry } from "./harness/registry.ts";
 import type { Login } from "./limit-rotation.ts";
-import type { LimitWait } from "./limit-wait-store.ts";
-import type { BotRecord } from "./store.ts";
+import type { LimitWaits } from "./limit-wait.ts";
+import type { LimitWait, UsageWaitView } from "./limit-wait-store.ts";
+import type { BotRecord, Store } from "./store.ts";
 import { usageAccountName } from "./usage-pc.ts";
 
 const terminalEngines = new Map<string, Login["engine"]>([["grokAgent", "grok"], ["antigravityAgent", "gemini"], ["museAgent", "muse"]]);
@@ -30,6 +31,50 @@ export function subscriptionLabel(slot: Login, row: Pick<LimitWait, "origin"> | 
   if (known) return known;
   const names = { claude: "Claude", codex: "Codex", grok: "Grok", gemini: "Gemini", muse: "Muse" };
   return names[slot.engine] + (slot.engine === "gemini" || slot.engine === "muse" ? "" : " " + (name?.number ?? 1));
+}
+
+// A stopped login anchors the Usage order, but must never be a destination.
+export function signedOutLogin(id: string, registry: ProviderRegistry, accounts: AccountService): Login | undefined {
+  const instance = registry.get(id);
+  const added = accounts.get(id);
+  const snapshot = registry.accountSnapshot(id);
+  if (!instance?.enabled || registry.accountChecking(id) || registry.signingOutNow(id) ||
+      registry.logins.state(id) === "pending" || accounts.shownDrain(id) || registry.cliMissing(id)) return;
+  if (instance.canRecoverSignOut?.() === false) return;
+  if (added) {
+    if (added.state !== "stopped" || !added.identity || added.generation !== instance.account?.generation ||
+        !registry.accountStopped(id) || registry.cliMissing(added.of)) return;
+    if (snapshot?.authenticated && snapshot.accountIdentity && snapshot.accountIdentity !== added.identity) return;
+  } else if (instance.account || !accounts.isBase(id) || (!registry.accountStopped(id) &&
+      !(snapshot?.state === "available" && snapshot.authenticated === false && snapshot.authChecked))) return;
+  const engine = instance.driverKind === "claudeAgent" ? "claude" : instance.driverKind === "codex" ? "codex" : terminalEngines.get(instance.driverKind);
+  const identity = added?.identity ?? snapshot?.accountIdentity ?? id;
+  if (engine) return { id, base: added?.of ?? id, engine, generation: added?.generation ?? 0, identity, loginKey: identity };
+}
+
+export function recoverAccount(waits: LimitWaits, bots: BotAccounts, registry: ProviderRegistry, bot: BotRecord, threadId: string,
+  valid: () => boolean, expected?: string) {
+  const choice = bot.modelSelection;
+  const instanceId = bots.catalogInstanceId(choice);
+  const instance = registry.get(instanceId);
+  if (!instance || (expected && instanceId !== expected) || bot.pendingModelSelection ||
+      providerDestination(instance.driverKind, choice.model, instance.models) || !waits.deps.rotation?.signedOut?.(instanceId)) return;
+  const recover = () => waits.recover(bot.id, threadId, { ...choice, instanceId }, valid).then(switched => {
+    if (!expected && !switched && valid() && waits.deps.rotation?.signedOut?.(bots.catalogInstanceId(bot.modelSelection))) {
+      const fresh = choice.mode === "automatic" && !bot.tasks?.some(task => task.lastInstanceId);
+      throw new AccountError(fresh && !registry.accountStopped(instanceId) ? SIGN_IN_UNCONFIRMED : SIGNED_OUT);
+    }
+    return switched;
+  });
+  if (!instance.resolveLocalModel) return recover();
+  return bots.automaticRoute(choice).then(route => route.model === choice.model && valid() && bot.modelSelection === choice && recover());
+}
+
+export function showSignOutSwitch(store: Store, bots: BotAccounts, row: LimitWait, usageWait: UsageWaitView) {
+  const turnModel = bots.messageModel(row.selection);
+  const tool = { name: "error: Signed out", engineId: turnModel.instanceId, usageWait };
+  if (row.messageId) store.patchRow(row.threadId, row.messageId, { tool, turnModel });
+  else store.appendMessage(row.threadId, { role: "bot", kind: "activity", tool, turnModel });
 }
 
 export function subscriptionLogin(id: string, config: InstanceConfigMap[string], registry: ProviderRegistry, accounts: AccountService,

@@ -122,6 +122,16 @@ export function shouldFocusComposerOnTranscriptClick(
   return !blocker || blocker === container;
 }
 
+export function focusComposerIfAllowed(doc: Document, options: FocusComposerOptions): boolean {
+  return !composerNeedsTap(doc) &&
+    !isDialogActive(doc) &&
+    !isSettingsActive(doc, options.settingsOpen) &&
+    !isTerminalActive(doc, options.terminalOpen) &&
+    !isSearchActive(doc) &&
+    !isSidebarNavigationActive(doc, options.activatedElement) &&
+    focusComposer(doc, options.composer);
+}
+
 let scheduledFrame: number | null = null;
 
 export function focusComposerOnActivation(options: FocusComposerOptions = {}): void {
@@ -140,14 +150,6 @@ export function focusComposerOnActivation(options: FocusComposerOptions = {}): v
 
   scheduledFrame = raf(() => {
     scheduledFrame = null;
-    if (
-      composerNeedsTap(doc) ||
-      isDialogActive(doc) ||
-      isSettingsActive(doc, options.settingsOpen) ||
-      isTerminalActive(doc, options.terminalOpen) ||
-      isSearchActive(doc) ||
-      isSidebarNavigationActive(doc, options.activatedElement) ||
-      !focusComposer(doc, options.composer)
-    ) onDeclined?.();
+    if (!focusComposerIfAllowed(doc, options)) onDeclined?.();
   });
 }

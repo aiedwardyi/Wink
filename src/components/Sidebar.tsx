@@ -61,7 +61,7 @@ import { useDesktopCapabilities } from "./DesktopCapabilities";
 import { MIN_QUERY, SearchResults } from "./SearchResults";
 import { TeamLibraryPanel, type TeamImportResult } from "./TeamLibraryPanel";
 import { GroupWizard } from "./GroupWizard";
-import { SidebarGroupListItem as GroupListItem, useSidebarRooms } from "./SidebarRooms";
+import { SidebarGroupListItem as GroupListItem, useSidebarOrder, useSidebarRooms } from "./SidebarRooms";
 import { confirmRoomDelete, TeamRoomDialogs, TeamRoomMenuItems, TeamRoomSidebarActions } from "./TeamRoomMenu";
 import { joinedRoomIdOf } from "@/lib/team-rooms";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -72,12 +72,10 @@ import {
   loadCollapsedSections,
   loadExtraSections,
   loadSidebarCollapsed,
-  loadSidebarOrder,
   loadSidebarWidth,
   saveCollapsedSections,
   saveExtraSections,
   saveSidebarCollapsed,
-  saveSidebarOrder,
   saveSidebarWidth,
   SIDEBAR_COLLAPSED_WIDTH,
   SIDEBAR_INLINE_BREAKPOINT,
@@ -90,6 +88,7 @@ import {
   type SidebarLayout,
 } from "@/lib/sidebar-preferences";
 import {
+  canMoveToSection,
   listedGroups,
   moveSidebarItem,
   moveSidebarItemWithinTier,
@@ -100,18 +99,20 @@ import {
   sidebarPriorityFor,
   sameSidebarOrder,
   sidebarItemKey,
+  sidebarRowDrop,
   UNASSIGNED_SECTION_ID,
   type SidebarPriority,
   type SidebarItemKind,
   type SidebarItemOrder,
   type SidebarOrder,
 } from "@/lib/sidebar-order";
+import { useSidebarDragScroll } from "@/lib/use-sidebar-drag-scroll";
 import { useTouchDrag, type TouchDropMark } from "@/lib/use-touch-drag";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { CREATED_SECTION_LIMIT } from "../../shared/section-names";
 import { Presence, usePresence } from "@/lib/use-presence";
 import { phoneSettingsAction, SidebarPhoneButton } from "./SidebarPhoneButton";
-import { SidebarSectionHeader } from "./SidebarSectionHeader";
+import { SidebarPinnedHeader, SidebarSectionHeader } from "./SidebarSectionHeader";
 import { ArchivedBotsPanel, BotListItem, RecentlyDeletedPanel, type MenuState, type SidebarRowDrag, type TrashedBot } from "./SidebarConversations";
 import { anyChatNeedsYou } from "@/lib/open-question";
 import { anyRoutineRinging, routineChatOnScreen } from "@/lib/routine-ring";
@@ -162,79 +163,63 @@ export function UpdateButton({ iconOnly = false }: { iconOnly?: boolean }) {
 function DesktopUpdateButton({ iconOnly }: { iconOnly: boolean }) {
   const { t } = useI18n();
   const s = useUpdaterState(true);
-  const { updates, round } = useAiUpdates();
+  const { updates, hidden, round } = useAiUpdates();
   const status = s?.status ?? "idle";
   // Main reports download and install status asynchronously.
   const [pending, setPending] = useState(false);
   useEffect(() => setPending(false), [status]);
-  const ai = updates.filter((each) => each.phase === "available" || (each.phase === "failed" && !round?.kinds.includes(each.kind)));
   const ready = s?.status === "downloaded" ? s : null;
-  if (ready || ai.length) {
-    const only = !ready && ai.length === 1 ? ai[0] : null;
-    const title = only ? t("engines.updateVersion", { name: only.name, version: only.to })
+  const ai = updates.filter((each) => each.phase === "available" ||
+    (each.phase === "failed" && !round?.kinds.includes(each.kind) && !(ready && hidden.has(aiUpdateKey(each)))));
+  const running = updates.filter((each) => each.phase === "updating");
+  const winkBusy = s?.status === "installing" || (s?.status === "downloading" && !s.background);
+  const busy = winkBusy || running.length > 0;
+  const spin = busy ? "motion-safe:animate-spin" : undefined;
+  if (ready || ai.length || busy) {
+    const only = !ready && !winkBusy && ai.length + running.length === 1 ? ai[0] ?? running[0] : null;
+    const title = busy ? t("engines.update") : only ? t("engines.updateVersion", { name: only.name, version: only.to })
       : ready && !ai.length ? t("update.restartTitle", { version: ready.version ?? "" })
         : t("update.many", { count: ai.length + (ready ? 1 : 0) });
     return (
       <button
         type="button"
         data-update-pill={only?.kind ?? "wink"}
-        onClick={() => showUpdates([...(ready ? [winkUpdateKey(ready)] : []), ...ai.map(aiUpdateKey)])}
+        onClick={() => showUpdates([...(s && (ready || winkBusy) ? [winkUpdateKey(s)] : []), ...ai.map(aiUpdateKey)])}
         title={title}
         aria-label={title}
         className={cn("inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-accent/15 text-[12px] font-medium text-accent hover:bg-accent/25", iconOnly ? "px-2" : "mr-1 px-2.5")}
       >
-        {only ? <ProviderBrandMark driverKind={only.kind} size={13} /> : <RefreshCw size={13} aria-hidden="true" />}
+        {only ? <ProviderBrandMark driverKind={only.kind} size={13} className={spin} /> : <RefreshCw className={spin} size={13} aria-hidden="true" />}
         {!iconOnly && t("engines.update")}
       </button>
     );
   }
   // Wink finding and downloading a release by itself stays quiet until it is ready.
   if (s?.background && (status === "available" || status === "downloading")) return null;
-  if (!s || !["available", "downloading", "downloaded", "installing", "error"].includes(status)) return null;
+  if (!s || (status !== "available" && status !== "error")) return null;
   const updater = updaterActions();
-
-  const working =
-    pending || status === "downloading" || status === "installing";
-  const label =
-    status === "available"
-      ? t("update.versionAvailable", { version: s?.version ?? "" })
-      : status === "downloading"
-        ? s?.percent == null
-          ? t("update.startingDownload")
-          : t("update.downloadingPercent", { percent: Math.round(s.percent) })
-        : status === "downloaded"
-          ? t("update.versionReady", { version: s?.version ?? "" })
-          : status === "installing"
-            ? t("update.restarting")
-            : t("settings.updates.check");
+  const label = status === "available" ? t("update.versionAvailable", { version: s.version ?? "" }) : t("settings.updates.check");
 
   return (
     <button
       onClick={() => {
-        if (status === "downloaded") {
-          setPending(true);
-          return void updater.install();
-        }
         if (status === "available") {
           setPending(true);
           return void updater.download();
         }
         void updater.check();
       }}
-      disabled={working}
+      disabled={pending}
       title={label}
       aria-label={label}
       className="relative flex size-10 items-center justify-center rounded-md text-accent hover:bg-raised disabled:opacity-60"
     >
-      {working ? (
-        <Loader2 size={18} className="animate-spin" />
+      {pending ? (
+        <Loader2 size={18} className="motion-safe:animate-spin" />
       ) : status === "available" ? (
         <ArrowDownToLine size={18} />
       ) : (
         <RefreshCw size={18} />
-      )}
-      {status === "downloaded" && (
-        <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-accent" />
       )}
     </button>
   );
@@ -642,7 +627,7 @@ export function Sidebar({
   onUnfold?: () => void;
 }) {
   const { t } = useI18n();
-  const { state, dispatch } = useSidebarRooms();
+  const { state, dispatch, moveToSection, flushBotPatches } = useSidebarRooms();
   const profile = shownProfile(state);
   const { capabilities } = useDesktopCapabilities();
   const showPhone = showSidebarPhone() && phoneSettingsAvailable(capabilities.host);
@@ -651,9 +636,7 @@ export function Sidebar({
   const [deleteTarget, setDeleteTarget] = useState<Bot | null>(null);
   const [drag, setDrag] = useState<{ kind: SidebarItemKind; from: string; over: string | null } | null>(null);
   const [itemSectionDropTarget, setItemSectionDropTarget] = useState<string | null>(null);
-  const [sidebarOrder, setSidebarOrder] = useState<SidebarOrder>(() => loadSidebarOrder());
-  const sidebarOrderRef = useRef(sidebarOrder);
-  sidebarOrderRef.current = sidebarOrder;
+  const { sidebarOrder, sidebarOrderRef, saveOrder } = useSidebarOrder(state);
   const [draggingSectionId, setDraggingSectionId] = useState<string | null>(null);
   const [sectionDropTarget, setSectionDropTarget] = useState<{ id: string; place: SectionDropPlace } | null>(null);
   const [reorderAnnouncement, setReorderAnnouncement] = useState("");
@@ -1045,18 +1028,17 @@ export function Sidebar({
     persistSidebarLayout(next);
   };
 
-  // Esc closes the drawer, mirroring ApiKeys.tsx:75-85. Bound only while the
-  // drawer is open — on mobile, exactly when a bot/room context menu or the
-  // New Room panel can be open on top of it, so the same Escape press closes
-  // them together. Fine, since both directions are "get me out of here."
+  // Escape cancels a drag before it closes the drawer.
   useEffect(() => {
-    if (!open) return;
+    if (!open && !drag) return;
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape") return;
+      if (drag) resetRowDrag();
+      else onClose();
     };
     document.addEventListener("keydown", closeOnEscape);
     return () => document.removeEventListener("keydown", closeOnEscape);
-  }, [open, onClose]);
+  }, [open, onClose, drag]);
 
   useEffect(() => {
     return window.ogb?.onPackageInstall?.((url) => {
@@ -1289,12 +1271,11 @@ export function Sidebar({
     );
   }
   const draggingItem = drag ? itemByKey.get(drag.from) : undefined;
-  const showEmptyUnassignedDropTarget = q.length === 0 && Boolean(drag) && !(
-    draggingItem && priorityByKey[draggingItem.key]
-  );
+  const draggingPriority = draggingItem && priorityByKey[draggingItem.key];
+  const showEmptyDropTarget = q.length === 0 && draggingItem && draggingPriority !== "chief";
   const sectionIds = sectionOrder.filter((id) =>
     (orderedItemsBySection.get(id)?.length ?? 0) > 0 ||
-    (id === UNASSIGNED_SECTION_ID && showEmptyUnassignedDropTarget) ||
+    (showEmptyDropTarget && (id === UNASSIGNED_SECTION_ID || id === draggingItem.sectionId)) ||
     (q.length === 0 && extraSectionIds.includes(id)),
   );
   const sectionsReorderable = density !== "icons" && q.length === 0 && sectionIds.length > 1;
@@ -1334,12 +1315,11 @@ export function Sidebar({
     candidate: SidebarOrder,
     presentItems: Readonly<Record<string, readonly string[]>> = naturalItemsBySection,
     presentSections: readonly string[] = allSectionIds,
+    pin?: SidebarItem,
   ) => {
     const next = normalizeSidebarOrder(candidate, presentSections, presentItems);
     if (sameSidebarOrder(next, sidebarOrderRef.current)) return;
-    sidebarOrderRef.current = next;
-    setSidebarOrder(next);
-    saveSidebarOrder(next);
+    saveOrder(next, pin);
   };
   const createSection = (rawName: string) => {
     const name = rawName.trim();
@@ -1423,63 +1403,27 @@ export function Sidebar({
     resetSectionDrag();
   };
   const itemDropOrder = (toKey: string) => {
-    if (!rowsReorderable || !drag) return null;
-    const from = itemByKey.get(drag.from);
+    if (!rowsReorderable || !draggingItem) return null;
     const to = itemByKey.get(toKey);
-    if (!from || !to || from.key === to.key) return null;
-    const fromPriority = priorityByKey[from.key];
-    const toPriority = priorityByKey[to.key];
-    if (fromPriority !== toPriority || (fromPriority && from.sectionId !== to.sectionId)) return null;
-    const itemOrder = currentItemOrder();
-    const targetKeys = itemOrder[to.sectionId] ?? [];
-    const targetIndex = targetKeys.indexOf(to.key);
-    if (targetIndex < 0) return null;
-    const sourceIndex = targetKeys.indexOf(from.key);
-    const place = from.sectionId === to.sectionId && sourceIndex >= 0 && sourceIndex < targetIndex ? "after" : "before";
-    const nextItemOrder = fromPriority
-      ? moveSidebarItemWithinTier(
-          itemOrder,
-          from.sectionId,
-          from.key,
-          to.key,
-          targetKeys.filter((key) => priorityByKey[key] === fromPriority),
-          place,
-        )
-      : moveSidebarItem(itemOrder, from.sectionId, to.sectionId, from.key, to.key, place);
-    const nextTarget = nextItemOrder[to.sectionId] ?? [];
-    return {
-      from,
-      to,
-      itemOrder: nextItemOrder,
-      targetSectionId: to.sectionId,
-      edge: nextTarget.indexOf(to.key) < nextTarget.indexOf(from.key) ? "bottom" as const : "top" as const,
-    };
+    if (!to || to === draggingItem) return null;
+    const drop = sidebarRowDrop(currentItemOrder(), draggingItem, to, priorityByKey);
+    return drop && { from: draggingItem, ...drop };
   };
-  const applyItemDrop = (
-    drop: ReturnType<typeof itemDropOrder> | { from: SidebarItem; to?: SidebarItem; itemOrder: SidebarItemOrder; targetSectionId: string } | null,
-    fromKey: string,
-  ) => {
-    const from = itemByKey.get(fromKey);
+  const applyItemDrop = (drop: { from: SidebarItem; itemOrder: SidebarItemOrder; targetSectionId?: string } | null) => {
     resetRowDrag();
-    if (!drop || !from) return;
-    const presentItems = Object.fromEntries(
-      Object.entries(naturalItemsBySection).map(([id, keys]) => [id, [...keys]]),
-    );
-    if (from.sectionId !== drop.targetSectionId) {
-      presentItems[from.sectionId] = (presentItems[from.sectionId] ?? []).filter((key) => key !== from.key);
-      presentItems[drop.targetSectionId] = [...(presentItems[drop.targetSectionId] ?? []), from.key];
+    if (!drop) return;
+    const { from, itemOrder, targetSectionId } = drop;
+    if (targetSectionId) {
+      if (!moveToSection(from.kind, from.id, userSectionName(targetSectionId) ?? "")) return;
+      setReorderAnnouncement(`${from.name} moved to ${sectionLabel(targetSectionId)}`);
     }
-    commitSidebarOrder({ ...sidebarOrderRef.current, itemOrder: drop.itemOrder }, presentItems);
-    if (from.sectionId === drop.targetSectionId) return;
-    const section = drop.targetSectionId === UNASSIGNED_SECTION_ID ? "" : userSectionName(drop.targetSectionId) ?? "";
-    if (from.kind === "bot") dispatch({ type: "updateBot", botId: from.id, patch: { section } });
-    else dispatch({ type: "patchGroup", groupId: from.id, patch: { section } });
-    setReorderAnnouncement(`${from.name} moved to ${sectionLabel(drop.targetSectionId)}`);
+    const pin = targetSectionId && priorityByKey[from.key] === "pinned" ? from : undefined;
+    commitSidebarOrder({ ...sidebarOrderRef.current, itemOrder }, itemOrder, allSectionIds, pin);
+    if (pin?.kind === "bot") void flushBotPatches(pin.id);
   };
   const canDropItemInSection = (id: string) => {
-    if (!rowsReorderable || !drag) return false;
-    const from = itemByKey.get(drag.from);
-    return Boolean(from && from.sectionId !== id && !priorityByKey[from.key]);
+    return rowsReorderable && draggingItem && sectionIds.includes(id)
+      && canMoveToSection(priorityByKey[draggingItem.key], draggingItem.sectionId, id);
   };
   const aimItemSection = (id: string) => {
     if (!drag || !canDropItemInSection(id)) return false;
@@ -1498,17 +1442,10 @@ export function Sidebar({
     dropItemInSectionId(id);
   };
   const dropItemInSectionId = (id: string) => {
-    if (!drag) {
-      resetRowDrag();
-      return;
-    }
-    const from = itemByKey.get(drag.from);
-    if (!from || from.sectionId === id || priorityByKey[from.key]) {
-      resetRowDrag();
-      return;
-    }
+    const from = draggingItem;
+    if (!from || !canDropItemInSection(id)) return resetRowDrag();
     const itemOrder = moveSidebarItem(currentItemOrder(), from.sectionId, id, from.key, undefined, "end");
-    applyItemDrop({ from, itemOrder, targetSectionId: id }, from.key);
+    applyItemDrop({ from, itemOrder, targetSectionId: id });
   };
   const isSidebarRowEvent = (event: React.DragEvent<HTMLDivElement>) => {
     const target = event.target;
@@ -1522,6 +1459,7 @@ export function Sidebar({
     updateSectionDropTarget(event, id);
   };
   const sectionDrop = (event: React.DragEvent<HTMLDivElement>, id: string) => {
+    if (event.defaultPrevented) return;
     if (drag) {
       if (!isSidebarRowEvent(event)) dropItemInSection(event, id);
       return;
@@ -1545,12 +1483,10 @@ export function Sidebar({
       const place = direction < 0 ? "before" : "after";
       applyItemDrop({
         from: item,
-        to: itemByKey.get(targetKey),
         itemOrder: priority
           ? moveSidebarItemWithinTier(itemOrder, item.sectionId, key, targetKey, keys, place)
           : moveSidebarItem(itemOrder, item.sectionId, item.sectionId, key, targetKey, place),
-        targetSectionId: item.sectionId,
-      }, key);
+      });
       return;
     }
     if (priority) return;
@@ -1561,10 +1497,9 @@ export function Sidebar({
     const targetKey = direction > 0 ? targetKeys[0] : undefined;
     applyItemDrop({
       from: item,
-      to: targetKey ? itemByKey.get(targetKey) : undefined,
       itemOrder: moveSidebarItem(itemOrder, item.sectionId, targetSectionId, key, targetKey, direction > 0 ? "before" : "end"),
       targetSectionId,
-    }, key);
+    });
   };
   const rowDrag = (item: SidebarItem): SidebarRowDrag => {
     const order = drag?.over === item.key ? itemDropOrder(item.key) : null;
@@ -1582,22 +1517,26 @@ export function Sidebar({
         return over !== null;
       },
       onLeave: () => setDrag((current) => (current?.over === item.key ? { ...current, over: null } : current)),
-      onDrop: () => {
-        const fromKey = drag?.from ?? item.key;
-        applyItemDrop(itemDropOrder(item.key), fromKey);
-      },
+      onDrop: () => applyItemDrop(itemDropOrder(item.key)),
       onEnd: resetRowDrag,
       onMove: (direction) => moveItemByKeyboard(item.key, direction),
     };
   };
-  const touchRowItem = (target: Element | null) => {
+  const rowAt = (target: Element | null) => {
     const row = target?.closest("[data-sidebar-row]");
     const kind = row?.getAttribute("data-sidebar-row-kind");
     const id = row?.getAttribute("data-sidebar-row-id");
     return kind === "bot" || kind === "group" ? itemByKey.get(sidebarItemKey(kind, id ?? "")) : undefined;
   };
-  const touchSectionId = (target: Element | null) =>
+  const sectionAt = (target: Element | null) =>
     target?.closest("[data-sidebar-item-drop-zone]")?.getAttribute("data-sidebar-item-drop-zone") ?? null;
+  const dropRowAt = (target: Element | null) => {
+    const item = rowAt(target);
+    const id = sectionAt(target);
+    if (item) rowDrag(item).onDrop();
+    else if (id) dropItemInSectionId(id);
+    else resetRowDrag();
+  };
   const aimTouchSection = (target: Element | null, y: number): [HTMLElement, TouchDropMark] | null => {
     const section = target?.closest<HTMLElement>("[data-sidebar-item-drop-zone]");
     const id = section?.getAttribute("data-sidebar-item-drop-zone");
@@ -1610,7 +1549,7 @@ export function Sidebar({
   const touchListRef = useTouchDrag("[data-sidebar-row], [data-sidebar-section-handle]", "[data-sidebar-row], [data-sidebar-item-drop-zone]", {
     holdMenu: {
       open: (pressed, x, y) => {
-        const item = touchRowItem(pressed);
+        const item = rowAt(pressed);
         if (!item) return false;
         if (item.kind === "bot") setMenu({ botId: item.id, x, y });
         else setRoomMenu({ groupId: item.id, x, y });
@@ -1623,13 +1562,13 @@ export function Sidebar({
     },
     lift: (pressed) => {
       touchEdgeRef.current = null;
-      const item = touchRowItem(pressed);
+      const item = rowAt(pressed);
       if (item) {
         if (!rowsReorderable) return null;
         rowDrag(item).onStart();
         return pressed;
       }
-      const id = touchSectionId(pressed);
+      const id = sectionAt(pressed);
       if (!id || !sectionsReorderable) return null;
       sectionDragRef.current = { from: id, over: null };
       setDraggingSectionId(id);
@@ -1637,7 +1576,7 @@ export function Sidebar({
     },
     over: (target, y) => {
       if (!drag) return aimTouchSection(target, y);
-      const item = touchRowItem(target);
+      const item = rowAt(target);
       if (item) {
         if (touchEdgeRef.current?.key !== item.key) touchEdgeRef.current = { key: item.key, edge: itemDropOrder(item.key)?.edge };
         const edge = touchEdgeRef.current.edge;
@@ -1647,14 +1586,7 @@ export function Sidebar({
       return section && canDropItemInSection(section.getAttribute("data-sidebar-item-drop-zone")!) ? [section, "into"] : null;
     },
     drop: (target, y) => {
-      if (drag) {
-        const item = touchRowItem(target);
-        const id = touchSectionId(target);
-        if (item) rowDrag(item).onDrop();
-        else if (id) dropItemInSectionId(id);
-        resetRowDrag();
-        return;
-      }
+      if (drag) return dropRowAt(target);
       if (aimTouchSection(target, y)) placeSectionFrom(sectionDragRef.current.from);
       else resetSectionDrag();
     },
@@ -1663,6 +1595,14 @@ export function Sidebar({
       resetSectionDrag();
     },
   });
+  const listRef = useSidebarDragScroll(touchListRef, rowsReorderable && draggingItem?.kind === "bot", (target) => {
+    const item = rowAt(target);
+    if (item && rowDrag(item).onOver()) return;
+    const id = sectionAt(target);
+    if (!item && id && aimItemSection(id)) return;
+    setItemSectionDropTarget(null);
+    setDrag((current) => current?.over ? { ...current, over: null } : current);
+  }, dropRowAt);
   const pendingTeamUndo = toast.value?.undo;
   const pendingRestore = toast.value?.restoreBotId;
   // Rows render in sidebar order, so this count is the Ctrl+number App's handler reads off the same rows.
@@ -1983,8 +1923,13 @@ export function Sidebar({
       )}
 
       {/* Bot list */}
-      <div ref={touchListRef} data-sidebar-list className={cn("min-w-0 flex-1 overflow-x-hidden overflow-y-auto", density === "icons" ? "px-0" : "px-2")}>
-        <div className="flex flex-col gap-0.5">
+      <div ref={listRef} data-sidebar-list className={cn("min-w-0 flex-1 overflow-x-hidden overflow-y-auto", density === "icons" ? "px-0" : "px-2")}>
+        <div className="flex flex-col gap-0.5" onDropCapture={(event) => {
+          if (!drag || !(event.dataTransfer.types?.includes("Files") || event.dataTransfer.files?.length)) return;
+          event.preventDefault();
+          event.stopPropagation();
+          resetRowDrag();
+        }}>
           {matchingBots.length === 0 && visibleGroups.length === 0 && q && q.length < MIN_QUERY && (
             <div className="px-3 py-6 text-center text-[13px] text-ink-secondary">{t("palette.noMatch", { query })}</div>
           )}
@@ -1993,6 +1938,7 @@ export function Sidebar({
             if (priorityItems.length === 0) return null;
             return (
               <div key={tier} data-sidebar-priority-tier={tier} className="flex flex-col gap-0.5">
+                {tier === "pinned" && density !== "icons" && <SidebarPinnedHeader />}
                 {priorityItems.map(renderItem)}
               </div>
             );
@@ -2148,7 +2094,7 @@ export function Sidebar({
           anchor={sectionPickerPresence.value}
           closing={sectionPickerPresence.closing}
           onClose={() => setSectionPicker(null)}
-          onAssign={(section) => sectionPicker && dispatch({ type: "updateBot", botId: sectionPicker.botId, patch: { section } })}
+          onAssign={(section) => sectionPicker && moveToSection("bot", sectionPicker.botId, section)}
         />
       )}
       {roomMenuPresence.value && (
@@ -2167,9 +2113,7 @@ export function Sidebar({
           anchor={roomSectionPickerPresence.value}
           closing={roomSectionPickerPresence.closing}
           onClose={() => setRoomSectionPicker(null)}
-          onAssign={(section) =>
-            roomSectionPicker && dispatch({ type: "patchGroup", groupId: roomSectionPicker.groupId, patch: { section } })
-          }
+          onAssign={(section) => roomSectionPicker && moveToSection("group", roomSectionPicker.groupId, section)}
         />
       )}
       {wizardPresence.value && (

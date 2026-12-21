@@ -57,6 +57,7 @@ export interface JoinedState {
   host: string;
   me: { id: string; name: string; host?: true; pinned?: boolean };
   hostSeats?: string[];
+  botSyncIds?: Record<string, string>;
   /** Settings photo versions; absent from an older host. */
   hostPhoto?: string;
   /** `works` is the host's "Can make bots work" switch; absent from an older host. */
@@ -531,7 +532,7 @@ export function setJoinedState(roomId: string, state: JoinedState): boolean {
     const previous = held?.me.host && held.me.id === state.me.id ? held.me.pinned : undefined;
     let pinned = state.me.host ? state.me.pinned ?? previous : undefined;
     if (held && row.version === state.version) {
-      const fillsRoster = !held.bots || (!held.teamBots && state.teamBots);
+      const fillsRoster = !held.bots || (!held.teamBots && state.teamBots) || (!held.botSyncIds && state.botSyncIds);
       const fillsPin = held.me.host && previous === undefined && pinned !== undefined;
       if (!fillsRoster && !fillsPin) return false;
       if (!fillsRoster) state = held;
@@ -611,21 +612,37 @@ export interface JoinedBotGroup {
   roomId: string;
   name: string;
   roomBotId: string;
+  syncId?: string;
   status: JoinedStatus;
 }
 
 /** Joined rooms this PC's `botId` belongs to, active and read-only, by the host's room name and bot id. */
-export function joinedBotGroups(botId: string): JoinedBotGroup[] {
+export function joinedBotGroups(botId: string, localBotId?: (syncId: string) => string | undefined): JoinedBotGroup[] {
   if (!existsSync(DB_FILE())) return [];
   const out: JoinedBotGroup[] = [];
   for (const room of joinedRooms()) {
     const name = room.state?.roomName?.trim();
     if (!name) continue;
+    const member = syncedRoomBots(room, localBotId).find((bot) => bot.botId === botId);
+    if (member) {
+      out.push({ roomId: room.roomId, name, roomBotId: member.id, syncId: member.syncId, status: room.status });
+      continue;
+    }
     const listed = new Set(room.state?.teamBots?.filter((bot) => bot.owner === room.me.id).map((bot) => bot.id));
     const own = myRoomBots(room.roomId).find((bot) => bot.botId === botId && listed.has(bot.id));
     if (own) out.push({ roomId: room.roomId, name, roomBotId: own.id, status: room.status });
   }
   return out;
+}
+
+export function syncedRoomBots(room: JoinedRoom, localBotId?: (syncId: string) => string | undefined) {
+  const ids = room.state?.botSyncIds;
+  if (!ids || !localBotId || !room.me.host || !room.state?.hostSeats?.includes(room.me.id)) return [];
+  return room.state.bots.flatMap(({ id }) => {
+    const syncId = ids[id];
+    const botId = syncId && localBotId(syncId);
+    return botId ? [{ id, botId, syncId }] : [];
+  });
 }
 
 export function myRoomBots(roomId: string): MyRoomBot[] {

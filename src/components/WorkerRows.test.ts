@@ -319,6 +319,42 @@ describe("WorkerPage", () => {
     return { host, unmount: () => act(async () => root.unmount()) };
   };
 
+  it.each([
+    ["en", "Working", "Waiting", "Failed", "Done", "Ended"],
+    ["ko", "작업 중", "대기 중", "실패", "완료", "종료됨"],
+  ] as const)("shows the worker words and marks in %s without widening the status column", async (locale, working, waiting, failed, done, ended) => {
+    applyLocale(locale);
+    const states = ["waiting", "blocked", "failed", "helpers", "working", "done", "ended"] as const;
+    const { host, unmount } = await page(states.map((state, i) => shown(state, state, `s-${i}`, i)));
+    try {
+      const tags = [...host.querySelectorAll<HTMLElement>("[data-worker-state]")];
+      const words = [waiting, waiting, failed, working, working, done, ended];
+      expect(tags.map(tag => tag.textContent)).toEqual(words);
+      expect(new Set(tags[0]!.dataset.tagFit!.split("\n"))).toEqual(new Set(words));
+      const marks = [".bg-current", ".bg-current", ".lucide-triangle-alert", ".bg-accent", ".bg-accent", ".lucide-check", ".border-current"];
+      const tones = ["text-warning", "text-warning", "text-danger", "text-accent", "text-accent", "text-success", "text-ink-secondary"];
+      for (const [i, tag] of tags.entries()) {
+        expect(tag.querySelector(`[data-worker-mark] ${marks[i]}`)).not.toBeNull();
+        expect(tag.classList.contains(tones[i]!)).toBe(true);
+      }
+    } finally {
+      await unmount();
+    }
+  });
+
+  it.each([["en", "Queued", "Unknown"], ["ko", "대기열", "확인 불가"]] as const)("keeps pending and unreachable group receipts separate in %s", (locale, queued, unknown) => {
+    applyLocale(locale);
+    const job = { botId: "b", bot: "Scout", since: 1 };
+    const source: WorkerSource = { name: "Crew", runs: [], helpers: [
+      { ...job, id: "helper:build", state: "queued" },
+      { ...job, id: "helper:check", state: "unreachable" },
+    ] };
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(WorkerPage, { source, maximized: false, onClose() {} }));
+    expect([...host.querySelectorAll("[data-group-job] [data-worker-state]")].map(tag => tag.textContent)).toEqual([queued, unknown]);
+    expect(host.querySelector("[data-tag-fit], .lucide-check")).toBeNull();
+  });
+
   it.each(["en", "ko"] as const)("fits every status tag to the same labels in %s, so the tags line up", async (locale) => {
     applyLocale(locale);
     const { host, unmount } = await page([shown("MOCHI", "waiting", "s-1", 1), shown("NOVA", "failed", "s-2", 2), shown("PIXEL", "working", "s-3", 3), shown("COMET", "done", "s-4", 4)]);

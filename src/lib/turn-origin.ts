@@ -1,4 +1,39 @@
 import type { Message } from "@/state/store";
+import { sendClock } from "../../shared/send-clock";
+
+type StepEvent = { threadId: string; eventId?: string; createdAt?: string };
+type Step = { since: number; eventId?: string };
+
+export class TurnSteps {
+  private readonly steps = new Map<string, Step>();
+
+  since(threadId: string, origin?: number) {
+    return origin === undefined ? undefined : this.steps.get(threadId)?.since ?? origin;
+  }
+
+  clear(threadId: string) {
+    this.steps.delete(threadId);
+  }
+
+  note(event: StepEvent, receivedAt: number, replayed: boolean) {
+    const at = event.createdAt ? Date.parse(event.createdAt) : NaN;
+    if (replayed && !Number.isFinite(at)) return;
+    this.record(event.threadId, at, receivedAt, event.eventId);
+  }
+
+  hydrate(threadId: string, messages: readonly Message[], prompt?: Message) {
+    const step = messages.findLast(row => row === prompt || (row.role === "bot" && (row.kind === "activity" || row.kind === "text")));
+    if (step && Number.isFinite(step.at)) this.record(threadId, step.at, Date.now(), step.id);
+  }
+
+  private record(threadId: string, at: number, receivedAt: number, eventId?: string) {
+    const previous = this.steps.get(threadId);
+    if (eventId && previous?.eventId === eventId) return;
+    // Convert server time to this window's clock, even for frames held behind hydration.
+    const since = Number.isFinite(at) ? Math.min(receivedAt, Date.now() - (sendClock() - at)) : receivedAt;
+    if (!previous || since > previous.since) this.steps.set(threadId, { since, eventId });
+  }
+}
 
 type TurnOrigin = { turnKey: string; originMs: number; source: "dispatch" | "row" | "observed" };
 export type TurnOriginState = {

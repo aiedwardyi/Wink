@@ -232,7 +232,7 @@ process.stdin.on("data", (chunk) => {
         break;
       }
       case "thread/resume":
-        if (mode === "resume") {
+        if (mode === "resume" || mode === "steer-resume") {
           selectedModel = msg.params?.model;
           out({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: msg.params?.threadId } } });
           if (process.env.FAKE_CODEX_USAGE_REPLAY) {
@@ -271,6 +271,11 @@ process.stdin.on("data", (chunk) => {
         out(process.env.FAKE_CODEX_NO_INJECT
           ? { jsonrpc: "2.0", id: msg.id, error: { code: Number(process.env.FAKE_CODEX_NO_INJECT) < 0 ? Number(process.env.FAKE_CODEX_NO_INJECT) : -32601, message: "injection failed" } }
           : { jsonrpc: "2.0", id: msg.id, result: {} });
+        break;
+      case "turn/interrupt":
+        dump();
+        if (mode !== "steer-no-completion") notify("turn/completed", { turn: { id: "native-turn-1", status: "interrupted" } });
+        out({ jsonrpc: "2.0", id: msg.id, result: {} });
         break;
       case "turn/steer": {
         if (mode === "steer-reject" || msg.params.expectedTurnId !== "native-turn-1") {
@@ -399,8 +404,14 @@ process.stdin.on("data", (chunk) => {
             break;
           }
         }
+        if (mode === "steer-resume" && calls.some(call => call.method === "thread/resume")) {
+          notify("item/completed", { item: { type: "agentMessage", text: "reply to " + prompt } });
+          notify("turn/completed", { turn: { status: "completed" } });
+          break;
+        }
         if (mode.startsWith("steer")) {
           nameRead({ text: prompt });
+          if (mode === "steer-compacting") notify("item/started", { turnId: "native-turn-1", item: { type: "contextCompaction", id: "compact" } });
           if (mode === "steer-quiet") {
             notify("thread/tokenUsage/updated", { tokenUsage: { total: { inputTokens: 7, outputTokens: 0 } } });
             break;

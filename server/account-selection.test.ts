@@ -8,6 +8,7 @@ import { hasExplicitProvider, resolveAutomaticSelection, supportsAutomaticBot } 
 import type { AccountService } from "./accounts.ts";
 import { BotAccounts, SIGN_IN_UNCONFIRMED } from "./bot-accounts.ts";
 import { modelWindows } from "./limit-rotation.ts";
+import { automaticContinuity, usageMovePatch } from "./pending-model.ts";
 import { mergeSyncedModelSelection } from "./profile-sync.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
 import { currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, savedModel } from "../shared/replaced-models.ts";
@@ -53,7 +54,7 @@ function fixture(useDefault = true) {
   interface FixtureCfg { gemini?: { apiKey?: string; chatAuth?: "login" | "key" } }
   const cfg: FixtureCfg = {};
   const globals = { accounts, botAccounts, registry, cfg, geminiChatAuth, geminiKeyRuns, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED,
-    automaticAvailability: availability, rateLimitsByInstance: rates, modelWindows, resolveAutomaticSelection,
+    automaticAvailability: availability, rateLimitsByInstance: rates, modelWindows, resolveAutomaticSelection, automaticContinuity,
     hasExplicitProvider, supportsAutomaticBot, SIGN_IN_UNCONFIRMED,
     providerSnapshots: { get: (id: string) => ({ state: "available", authenticated: !signedOut.has(id) }) },
     store: { bot: () => bot, patchBot: patch, appendMessage: append }, currentModel, offeredModel, replacedModelLine, savedModel, sameModelSelection, rememberAutomaticAvailability: () => {},
@@ -71,6 +72,14 @@ function fixture(useDefault = true) {
 }
 
 describe("server account selection paths", () => {
+  it("honors a sign-out switch on the recovered task without changing another task's continuity", async () => {
+    const f = fixture(false);
+    const task = { threadId: "here", lastInstanceId: "claude", lastModel: "picked" };
+    Object.assign(f.bot, usageMovePatch(f.bot, { instanceId: "codex", model: "picked", mode: "automatic" }, task.threadId));
+    expect((await f.resolvedBotSelection(f.bot, { ...task, threadId: "there" })).instanceId).toBe("claude");
+    expect((await f.resolvedBotSelection(f.bot, task)).instanceId).toBe("codex");
+  });
+
   it.each(["automatic", "pinned"] as const)("invalidates a running %s summary when routing changes or becomes unavailable", async mode => {
     const f = fixture();
     f.bot.modelSelection.mode = mode;

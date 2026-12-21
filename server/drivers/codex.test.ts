@@ -1727,6 +1727,21 @@ describe("CodexDriver turns (fake app-server)", () => {
     expect(instance.adapter.hasSession("t-dying-stop")).toBe(false);
   });
 
+  it.each(["steer-quiet", "steer-no-completion"])("Send now interrupts the native turn once and frees the thread (%s)", async (mode) => {
+    const dump = join(scratch, "interrupt.json");
+    await create({ mode, environment: { FAKE_CODEX_DUMP: dump } });
+    const { adapter } = instance;
+    await adapter.sendTurn({ threadId: "chat", text: "work" });
+    await recorder.until(e => e.type === "content.delta" || e.type === "thread.token-usage.updated");
+    await adapter.interruptTurn("chat", undefined, "sendNow");
+    await recorder.until(e => e.type === "turn.completed", 2000);
+    expect(adapter.hasSession("chat")).toBe(false);
+    expect(recorder.events.filter(e => e.type === "turn.completed")).toMatchObject([{ ok: false, stopReason: "interrupted" }]);
+    expect(sentCalls(dump).filter(call => call.method.startsWith("turn/")).slice(1)).toEqual([
+      { method: "turn/interrupt", params: { threadId: "codex-thread-1", turnId: "native-turn-1" } },
+    ]);
+  });
+
   it("settles a mid-turn Stop as interrupted with no error chip", async () => {
     await create({ mode: "steer" });
     await instance.adapter.sendTurn({ threadId: "t-stop-mid-turn", text: "hi" });

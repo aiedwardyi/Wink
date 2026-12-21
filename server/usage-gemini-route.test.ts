@@ -203,7 +203,10 @@ describe("Gemini usage follows the login, not a restart", () => {
       expect(allowed.account).toMatchObject({ signIn: "ready", windows: [{ id: "five_hour" }, { id: "seven_day" }] });
       expect(allowed.account?.poolWindows?.map(window => window.id)).toEqual(["gemini:five_hour", "gemini:seven_day", "3p:five_hour", "3p:seven_day"]);
       expect(allowed.account?.verifyUrl).toBeUndefined();
-      expect(allowed.text).toContain("- Gemini 1 (Main): 5h 70% left");
+      expect(allowed.text).toContain("- Gemini 1 (Main): Gemini Models 5h 70% left");
+      expect(allowed.text).toContain("; Gemini Models 7d 91% left");
+      expect(allowed.text).toContain("; Claude and GPT models 5h 100% left");
+      expect(allowed.text).toContain("; Claude and GPT models 7d 100% left");
       setMode("signedout");
       await refresh();
     }

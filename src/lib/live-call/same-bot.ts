@@ -4,9 +4,10 @@ import { SAME_BOT_SEND_PREFIX, callPace, isVoiceLine, spokenText, type CallPrefs
 import { activeLocale } from "@/lib/i18n";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
-import { MAX_RECONNECTS, MIC_ERRORS, READY_MS, VOICE_OUT, type CallAudioPort, type CallState, type Posted } from "./controller";
+import { IN_FLIGHT_MS, MAX_RECONNECTS, MIC_ERRORS, MIC_MISSING, openCall, READY_MS, VOICE_OUT, type CallAudioPort, type CallEntry, type CallState, type Posted } from "./controller";
 import type { LiveEngine, LiveEvents, LiveSession } from "./engine";
 import { afterNods, echoOf, readOn, readTo } from "./guard";
+import { takesBack } from "./quick";
 import type { SpeechGate } from "./speech-gate";
 
 const QUOTA = /quota|resource.?exhausted/i;
@@ -20,6 +21,7 @@ function loud(pcm: ArrayBuffer): boolean {
 }
 
 type Deps = {
+  entry?: CallEntry;
   botId: string;
   engine: () => LiveEngine;
   audio: CallAudioPort;
@@ -81,6 +83,7 @@ export class SameBotCall {
   private endedThrough = 0;
   private quiet = false;
   private captionFinished?: boolean;
+  private draining?: LiveEngine;
   private loudAt = 0;
   private spokeAt = 0;
   private captions = 0;
@@ -97,6 +100,7 @@ export class SameBotCall {
         this.readNext();
       };
     }
+    deps.audio.onMicEnded = () => this.revoke(MIC_MISSING);
     deps.audio.onStart = () => {
       if (this.spokeAt) this.firstWordMs.push(this.now() - this.spokeAt);
       this.spokeAt = 0;
@@ -135,17 +139,23 @@ export class SameBotCall {
     if (next !== status) this.set({ status: next });
   }
 
-  async start() {
-    const attempt = ++this.attempts;
-    this.set({ status: "starting", error: undefined });
-    const mic = this.deps.audio.capture((pcm) => this.frame(pcm)).then((played) => {
+  private capture() {
+    return this.deps.audio.capture((pcm) => this.frame(pcm)).then((played) => {
       if (played === false) {
         this.stalled = true;
         this.set({ noSound: true });
       }
       return null;
     }, (error) => error ?? new Error("mic failed"));
-    const granted = await this.token();
+  }
+
+  async start() {
+    if (this.ended) return;
+    const attempt = ++this.attempts;
+    this.set({ status: "starting", error: undefined });
+    const opened = await openCall(this, this.deps.entry, () => this.token(), () => this.capture());
+    if (!opened) return;
+    const { session: granted, mic } = opened;
     if (!granted) {
       void mic.then(() => { if (attempt === this.attempts && !this.connected) this.deps.audio.stopMic(); });
       return;
@@ -171,6 +181,7 @@ export class SameBotCall {
     } catch (error) {
       return lose(error instanceof Error ? error.message : String(error));
     }
+    if (this.ended) return null;
     if (posted.status === 409 && !this.callId) {
       this.set({ status: "needsKey" });
       return null;
@@ -249,6 +260,7 @@ export class SameBotCall {
   private events(engine: LiveEngine): LiveEvents {
     const mine = () => this.engine === engine && !this.ended;
     const turnDone = () => {
+      if (this.draining === engine && this.captionFinished !== false && this.heard) return this.finishEnd(true);
       if (!mine()) return;
       if (this.turn === "read") {
         this.deps.audio.endTurn();
@@ -286,6 +298,10 @@ export class SameBotCall {
         this.deps.audio.play(pcm);
       },
       heard: (text) => {
+        if (this.draining === engine) {
+          this.heard += text;
+          return;
+        }
         if (!mine()) return;
         if (this.speaking || this.overSound) return this.overlap(text);
         this.dropHeld();
@@ -293,6 +309,11 @@ export class SameBotCall {
         this.caption("user", this.heard);
       },
       transcription: (finished) => {
+        if (this.draining === engine) {
+          this.captionFinished = finished;
+          if (finished) this.finishEnd(true);
+          return;
+        }
         if (!mine() || !this.heard || this.speaking || this.overSound) return;
         this.captionFinished = finished;
         if (finished && this.quiet && this.loudThrough <= this.endedThrough) this.finishSpeech();
@@ -330,6 +351,7 @@ export class SameBotCall {
       goAway: () => { if (mine()) void this.reconnect(); },
       usage: () => {},
       closed: (_code, reason) => {
+        if (this.draining === engine) return this.finishEnd(false);
         if (this.engine !== engine || this.ended) return;
         if (QUOTA.test(reason)) return this.fail(VOICE_OUT);
         void this.reconnect();
@@ -547,27 +569,50 @@ export class SameBotCall {
     this.set({ status: "failed", error });
   }
 
+  revoke(error?: string) {
+    if (this.draining) return this.finishEnd(false);
+    if (this.ended) return;
+    this.teardown(true);
+    this.set(error ? { status: "failed", error } : { status: "ended" });
+  }
+
   end() {
     if (this.snapshot.status === "ended") return;
     if (this.snapshot.status !== "failed") {
-      this.commit();
+      const inFlight = this.loudThrough > this.endedThrough || this.quiet || this.speechStart > 0;
+      if (this.engine && this.connected && !this.snapshot.muted && !this.speaking && !this.overSound && inFlight && !this.captionFinished) {
+        this.draining = this.engine;
+      } else if (this.connected && this.captionFinished !== false && !takesBack(this.heard)) this.commit();
       if (this.connected && !this.snapshot.muted) this.deps.audio.boop();
       this.teardown();
     }
     this.set({ status: "ended" });
   }
 
-  private teardown() {
+  private finishEnd(send: boolean) {
+    const engine = this.draining;
+    if (!engine) return;
+    this.draining = undefined;
+    clearTimeout(this.readyTimer);
+    engine.close();
+    if (send && !takesBack(this.heard)) this.commit();
+  }
+
+  private teardown(revoked = false) {
     const engine = this.engine;
     this.engine = null;
     this.connected = false;
     this.reads = [];
     clearTimeout(this.readyTimer);
-    engine?.close();
     this.deps.audio.close();
     this.deps.gate?.close();
+    if (this.draining) {
+      // Only a final caption or completed turn can send. Bound the socket lifetime.
+      this.readyTimer = setTimeout(() => this.finishEnd(false), IN_FLIGHT_MS);
+      this.draining.audioPaused();
+    } else engine?.close();
     const started = this.snapshot.startedAt;
-    if (this.callId && started !== undefined) {
+    if (!revoked && this.callId && started !== undefined) {
       const sorted = [...this.firstWordMs].sort((a, b) => a - b);
       const at = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]! : null);
       void this.deps.post(`/api/bots/${encodeURIComponent(this.deps.botId)}/call/end`, { callId: this.callId, stats: { ms: Math.max(0, this.now() - started), ttfaMs: { p50: at(0.5), p90: at(0.9) } } }).catch(() => {});

@@ -10,7 +10,7 @@ import type { LiveEvents } from "@/lib/live-call/engine";
 import { CallHostSlot, CallWidgetSlot } from "./CallSlots";
 import { CallSettings } from "./CallSettings";
 import { ChatView } from "./ChatView";
-import { failedText } from "./LiveCallBar";
+import { failedText, OrderCard, type Live } from "./LiveCallBar";
 
 const fakes = vi.hoisted(() => ({ engines: [] as Array<{ events: LiveEvents; closed: boolean }>, sse: undefined as { onmessage: ((event: { data: string; lastEventId: string }) => void) | null } | undefined, puts: [] as unknown[], clips: [] as Array<{ src: string; paused: boolean; onended: (() => void) | null }> }));
 vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code}</code></pre>` }));
@@ -146,6 +146,44 @@ afterEach(async () => {
 });
 
 describe("call follows you", () => {
+  it.each([true, false])("never mounts a trial approval card or timer (narrow %s)", async narrow => {
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    const pending = { order: "Draft a reply", expiresAt: Date.now() + 30_000 };
+    const state = { status: "listening" as const, muted: false, pending };
+    const live: Live = {
+      call: { state: () => state, subscribe: () => () => {}, resume() {}, end() {}, mute() {} },
+      level: () => 0, trial: true,
+    };
+    await act(async () => root.render(createElement(OrderCard, { live, bot: atlas, narrow })));
+    expect(host.querySelector("[data-live-call-order]")).toBeNull();
+    expect(host.querySelector("button")).toBeNull();
+  });
+
+  it.each(["delete", "task", "access", "key"])("cuts a background call on %s and allows a fresh call", async loss => {
+    await mount(atlas);
+    const first = await call();
+    await render(juno);
+    const frame = <T extends { kind: string }>(event: T, cursor: string) => act(async () => {
+      fakes.sse!.onmessage?.({ data: JSON.stringify({ ...event, cursor }), lastEventId: cursor });
+    });
+    await frame({ kind: "bot.deleted", botId: "other" }, "qa:3");
+    expect(first.closed).toBe(false);
+    await act(async () => first.events.heard("Check the report."));
+    await frame(loss === "delete" ? { kind: "bot.deleted", botId: atlas.id }
+      : loss === "task" ? { kind: "bot", bot: { ...atlas, threadId: "next" } }
+      : loss === "key" ? { kind: "config", ...CONFIG, gemini: { configured: false } }
+      : { kind: "config", ...CONFIG, features: { voiceCalls: false } }, "qa:4");
+    expect(first.closed).toBe(true);
+    await act(async () => first.events.turnDone());
+    await frame({ kind: "config", ...CONFIG }, "qa:5");
+    expect(posts.some(path => path.endsWith("/call/lines") || path.endsWith("/messages"))).toBe(false);
+    expect(fakes.engines).toHaveLength(1);
+    await act(async () => button(host, "Call Juno")!.click());
+    await vi.waitFor(() => expect(fakes.engines).toHaveLength(2));
+  });
+
   it("survives a chat switch and a room, with the widget only outside the call's chat", async () => {
     await mount(atlas);
     const engine = await call();

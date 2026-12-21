@@ -4,7 +4,7 @@ import type { Bot } from "@/state/store";
 export const ROW_TYPE = "application/x-wink-folder-row";
 type Row = { path: string; entry: FolderEntry };
 type Attach = (row: Row) => boolean;
-let dragged: { botId: string; row: Row } | undefined;
+let dragged: { botId: string; row: Row; target?: Attach } | undefined;
 const targets = new Map<string, Attach>();
 
 export function projectFolder(bot: Bot | undefined, threadId = bot?.threadId) {
@@ -22,7 +22,7 @@ export function addFolderFile(botId: string, row: Row): boolean {
 }
 
 export function startRow(transfer: DataTransfer, botId: string, row: Row) {
-  dragged = { botId, row };
+  dragged = { botId, row, target: targets.get(botId) };
   transfer.effectAllowed = "copyMove";
   transfer.setData(ROW_TYPE, row.path);
 }
@@ -31,7 +31,7 @@ export function endRow() {
   dragged = undefined;
 }
 
-export function folderRowDrop(main: HTMLElement, botId: string, cover: (show: boolean) => void, attach: Attach) {
+export function folderRowDrop(main: HTMLElement, botId: string, cover: (show: boolean) => void, attach: Attach, onDrop?: () => void) {
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };
   let showing = false;
@@ -42,7 +42,7 @@ export function folderRowDrop(main: HTMLElement, botId: string, cover: (show: bo
   }
   function take(event: DragEvent) {
     const transfer = event.dataTransfer;
-    if (!transfer?.types.includes(ROW_TYPE) || dragged?.botId !== botId) return;
+    if (!transfer?.types.includes(ROW_TYPE) || dragged?.botId !== botId || dragged.target !== attach) return;
     event.preventDefault();
     event.stopPropagation();
     const { row } = dragged;
@@ -54,7 +54,7 @@ export function folderRowDrop(main: HTMLElement, botId: string, cover: (show: bo
     if (event.type === "drop") {
       hide();
       endRow();
-      if (transfer.getData(ROW_TYPE) === row.path) attach(row);
+      if (transfer.getData(ROW_TYPE) === row.path && attach(row)) onDrop?.();
     } else if (!showing) {
       showing = true;
       cover(true);

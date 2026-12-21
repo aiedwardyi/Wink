@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { z } from "zod";
 
 import { spawnHarness as spawn, harnessFetch as fetch, runTestNode } from "../testing/harness-auth.ts";
 import { createFixtureHome, removeTestData } from "../testing/test-home.ts";
@@ -137,8 +138,9 @@ async function progressPost(tag: string, hosted: boolean, mode: "everyone" | "on
   expect((await api("POST", path + "/messages", { text })).status).toBe(202);
   const progress = "Draft ready, @" + editor + ".";
   try {
-    await waitFor(async () => spawns().length > before, "the writer to start");
-    const { argv } = JSON.parse(spawns().at(-1)!) as { argv: string[] };
+    const held = join(home, release + ".argv");
+    await waitFor(async () => existsSync(held), "the writer to start");
+    const { argv } = z.object({ argv: z.array(z.string()) }).parse(JSON.parse(readFileSync(held, "utf8")));
     const config = JSON.parse(readFileSync(argv[argv.indexOf("--mcp-config") + 1]!, "utf8"));
     const post = async (text: string) => {
       const response = await fetch(BASE + "/api/internal/post-to-group", {

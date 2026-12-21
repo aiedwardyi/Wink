@@ -53,6 +53,12 @@ async function mountComposer(props: Parameters<typeof Composer>[0] = {}) {
 
 const image = () => new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
 
+function dropImage() {
+  const event = new Event("drop", { cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [image()] } });
+  window.dispatchEvent(event);
+}
+
 const intakes: Array<[string, (host: HTMLElement) => void]> = [
   ["paste", (host) => {
     const event = new Event("paste", { bubbles: true, cancelable: true });
@@ -64,11 +70,7 @@ const intakes: Array<[string, (host: HTMLElement) => void]> = [
     Object.defineProperty(input, "files", { value: [image()], configurable: true });
     input.dispatchEvent(new Event("change", { bubbles: true }));
   }],
-  ["drop", () => {
-    const event = new Event("drop", { cancelable: true });
-    Object.defineProperty(event, "dataTransfer", { value: { types: ["Files"], files: [image()] } });
-    window.dispatchEvent(event);
-  }],
+  ["drop", dropImage],
 ];
 
 describe("update reload during an upload", () => {
@@ -91,6 +93,21 @@ describe("update reload during an upload", () => {
 
 describe("picture still uploading", () => {
   const draft = () => getDraftAttachments(localStorage, "bot::");
+
+  it("focuses the composer on drop and leaves later keyboard navigation alone", async () => {
+    const { host, answer, uploads } = await mountComposer();
+    const row = host.appendChild(document.createElement("aside")).appendChild(document.createElement("button"));
+    row.focus();
+    await act(async () => {
+      dropImage();
+      expect(document.activeElement).toBe(host.querySelector("textarea"));
+      row.focus();
+    });
+    await vi.waitFor(() => expect(uploads()).toBe(1));
+    await act(async () => answer());
+    await vi.waitFor(() => expect(draft()).toEqual([expect.objectContaining({ path: "/tmp/shot.png" })]));
+    expect(document.activeElement).toBe(row);
+  });
 
   it.each(intakes)("%s shows its chip at once and Send waits for it", async (_name, intake) => {
     const { host, answer, uploads } = await mountComposer();
