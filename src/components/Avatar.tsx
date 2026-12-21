@@ -280,7 +280,7 @@ export function RoomBotAvatar({ bot, ...props }: Omit<BotAvatarProps, "bot"> & {
   return <BotAvatar {...props} bot={{ ...bot, color: (bot.color || DEFAULT_MAUS_COLOR) as MausColor }} />;
 }
 
-/** "Milind Soni" → "MS", "milind" → "M", "you@x.dev" → "Y", unset → "" (InitialsAvatar draws a person icon) */
+/** "first last" → "FL", "first" → "F", email starting with "y" → "Y", unset → "" (InitialsAvatar draws a person icon) */
 export function profileInitials(profile?: { name?: string; email?: string }): string {
   const name = profile?.name?.trim();
   if (name) {
