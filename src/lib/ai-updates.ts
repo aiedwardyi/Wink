@@ -21,7 +21,9 @@ export interface AiUpdate {
 /** The AIs one Update or Update all started: one card from start to end, unless closed. */
 interface AiUpdateRound {
   kinds: string[];
-  closed: boolean;
+  all?: boolean;
+  // After X only updates the user starts again get a card.
+  card?: string[];
 }
 
 interface AiUpdates {
@@ -73,10 +75,6 @@ export function showUpdates(keys: string[]) {
   endHeadsUpGap();
 }
 
-function clearAiUpdate(kind: string) {
-  publish({ updates: current.updates.filter((each) => each.kind !== kind) });
-}
-
 function put(update: AiUpdate) {
   const rest = current.updates.filter((each) => each.kind !== update.kind);
   publish({ updates: [...rest, update] });
@@ -98,24 +96,27 @@ function dropRound(round: AiUpdateRound) {
 export function closeRound() {
   const round = current.round;
   if (!round) return;
-  if (isRunning(round)) publish({ round: { ...round, closed: true } });
+  if (isRunning(round)) publish({ round: { ...round, card: [] } });
   else dropRound(round);
   startHeadsUpGap();
 }
 
-function endRound() {
+function endRound(finished: string) {
   const round = current.round;
-  if (!round || isRunning(round)) return;
-  if (round.closed || round.kinds.some((kind) => phaseOf(kind) !== "done")) {
+  if (!round) return;
+  const card = round.card ?? round.kinds;
+  if (!isRunning(round) && (!card.length || round.kinds.some((kind) => phaseOf(kind) !== "done"))) {
     dropRound(round);
     return;
   }
+  if (round.card && !card.includes(finished)) return;
+  if (!card.every((kind) => phaseOf(kind) === "done")) return;
   // Closes the one done card unless a newer offer has replaced an AI's result meanwhile.
   setTimeout(() => {
-    if (current.round !== round) return;
-    const shown = round.kinds.every((kind) => phaseOf(kind) === "done");
-    dropRound(round);
-    if (shown) startHeadsUpGap();
+    const live = current.round;
+    if (!live || (live.card ?? live.kinds) !== card) return;
+    if (card.every((kind) => phaseOf(kind) === "done")) closeRound();
+    else if (!isRunning(live)) dropRound(live);
   }, AI_DONE_CARD_MS);
 }
 
@@ -129,18 +130,56 @@ function updatableInstances(instances: InstanceInfo[]) {
   });
 }
 
-export async function checkAiUpdate(instance: InstanceInfo) {
+async function check(instance: InstanceInfo, known?: AiUpdate): Promise<AiUpdate | null | undefined> {
+  const kind = instance.driverKind;
   const { update }: { update: ProviderUpdate | null } = await api(updatePath(instance.instanceId));
-  const known = current.updates.find((each) => each.kind === instance.driverKind);
   const from = update?.status === "available" ? update.installed : null;
   const to = from ? update?.latest : undefined;
   // A background check can overlap the round's own refresh.
-  if (current.round?.kinds.includes(instance.driverKind) && isRunning(current.round)) return;
+  if (current.round?.kinds.includes(kind) && isRunning(current.round)) return;
   if (known?.phase === "failed" && !current.hidden.has(aiUpdateKey(known))) return;
-  if (known?.phase === "done" && !current.round?.kinds.includes(known.kind) && !to) return clearAiUpdate(known.kind);
+  if (known?.phase === "done" && !current.round?.kinds.includes(kind) && !to) return null;
   if (known && known.phase !== "available" && (!to || to === known.to)) return;
-  if (from && to) put({ kind: instance.driverKind, instance, name: instance.displayName, from, to, phase: "available" });
-  else if (known) clearAiUpdate(instance.driverKind);
+  if (from && to) return { kind, instance, name: instance.displayName, from, to, phase: "available" };
+  if (known) return null;
+}
+
+async function checkUpdates(instances: InstanceInfo[], active = () => true) {
+  const before = new Map(current.updates.map((each) => [each.kind, each]));
+  const unchanged = (kind: string) => before.get(kind) === current.updates.find((each) => each.kind === kind);
+  const results = await Promise.all(instances.map(async (instance) => {
+    const kind = instance.driverKind;
+    const offer = await check(instance, before.get(kind)).catch(() => undefined);
+    if (!active() || offer === undefined || !unchanged(kind)) return;
+    // An install can finish before the slowest check answers.
+    if (offer && joinUpdateAll(offer)) return;
+    return { kind, offer };
+  }));
+  if (!active()) return;
+  const changes = new Map<string, AiUpdate | null>();
+  for (const result of results) {
+    if (!result || !unchanged(result.kind)) continue;
+    const { kind, offer } = result;
+    if (offer && joinUpdateAll(offer)) continue;
+    changes.set(kind, offer);
+  }
+  if (changes.size) {
+    const updates = current.updates.filter((each) => !changes.has(each.kind));
+    for (const offer of changes.values()) if (offer) updates.push(offer);
+    publish({ updates });
+  }
+}
+
+export function checkAiUpdate(instance: InstanceInfo) {
+  return checkUpdates([instance]);
+}
+
+function joinUpdateAll(offer: AiUpdate) {
+  const round = current.round;
+  if (!round?.all || !isRunning(round) || current.hidden.has(aiUpdateKey(offer))) return false;
+  if (current.updates.some((each) => each.kind === offer.kind && each.to === offer.to)) return false;
+  void runAiUpdates([offer], "join");
+  return true;
 }
 
 /** Re-probes the AIs' versions after an update. */
@@ -170,15 +209,19 @@ export async function updateOutcome(instanceId: string, answer: ProviderUpdate |
 }
 
 /** Starts each update in the background as one round; the server joins one already running. */
-export function runAiUpdates(updates: AiUpdate[]) {
+export function runAiUpdates(updates: AiUpdate[], action: "update" | "all" | "join" = "update") {
   const starting = updates.filter((update) => phaseOf(update.kind) !== "updating");
   if (starting.length) {
-    const running = current.round?.kinds.filter((kind) => phaseOf(kind) === "updating") ?? [];
-    if (current.round) dropRound(current.round);
-    publish({ round: { kinds: [...running, ...starting.map((update) => update.kind)], closed: false } });
+    if (current.round && !isRunning(current.round)) dropRound(current.round);
+    const live = current.round;
+    const added = starting.map((update) => update.kind);
+    const kinds = [...new Set([...(live?.kinds ?? []), ...added])];
+    const card = live?.card && action !== "join" ? added : live?.card;
+    const rest = current.updates.filter((each) => !added.includes(each.kind));
+    const installing = starting.map((each) => ({ ...each, phase: "updating" as const }));
+    publish({ round: { kinds, card, all: live?.all || action === "all" }, updates: [...rest, ...installing] });
   }
   return Promise.all(starting.map(async (update) => {
-    setPhase(update.kind, "updating");
     let phase: AiUpdatePhase = "failed";
     try {
       const { update: answer }: { update: ProviderUpdate | null } = await api(updatePath(update.instance.instanceId), { method: "POST" });
@@ -187,7 +230,7 @@ export function runAiUpdates(updates: AiUpdate[]) {
       // Offline or refused: the card offers Try again.
     }
     setPhase(update.kind, phase);
-    endRound();
+    endRound(update.kind);
   }));
 }
 
@@ -200,7 +243,7 @@ export function startExternalUpdate(update: AiUpdate) {
   const live = current.round;
   if (live) {
     if (!live.kinds.includes(update.kind)) publish({ round: { ...live, kinds: [...live.kinds, update.kind] } });
-  } else publish({ round: { kinds: [update.kind], closed: true } });
+  } else publish({ round: { kinds: [update.kind], card: [] } });
 
   // Only the request that started the install can finish it.
   return (result: ProviderUpdate | null) => {
@@ -213,7 +256,7 @@ export function startExternalUpdate(update: AiUpdate) {
         publish({ round: kinds.length ? { ...round, kinds } : null });
       }
     }
-    endRound();
+    endRound(update.kind);
   };
 }
 
@@ -229,14 +272,17 @@ export function useAiUpdateChecks(instances: InstanceInfo[], refresh: (probe: tr
   const versions = installed.map((each) => `${each.instanceId}@${each.snapshot.version}`).join(",");
   useEffect(() => {
     if (!window.ogb) return;
+    let runId = 0;
     const run = () => {
+      const id = ++runId;
       const kinds = new Set(latest.current.map((each) => each.driverKind));
-      for (const gone of current.updates.filter((each) => !kinds.has(each.kind) && each.phase === "available")) clearAiUpdate(gone.kind);
-      for (const instance of latest.current) void checkAiUpdate(instance).catch(() => { /* Offline checks leave the card alone. */ });
+      const updates = current.updates.filter((each) => kinds.has(each.kind) || each.phase !== "available");
+      if (updates.length !== current.updates.length) publish({ updates });
+      void checkUpdates(latest.current, () => id === runId);
     };
     run();
     const timer = setInterval(run, AI_UPDATE_CHECK_MS);
-    return () => clearInterval(timer);
+    return () => { runId++; clearInterval(timer); };
   }, [versions]);
 }
 

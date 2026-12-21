@@ -805,8 +805,10 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
   const zoomAt = useCallback((x: number, y: number, factor: number, at = view.current!) => {
     const scale = Math.min(ZOOM.max, Math.max(ZOOM.min, at.scale * factor));
     const ratio = scale / at.scale;
-    show({ scale, x: x - (x - at.x) * ratio, y: y - (y - at.y) * ratio });
-  }, [show]);
+    // Keep the fitted Picks edge in view until the user pans across to Tries.
+    const left = sideBySide && at.x === PAD.x ? PAD.x : x - (x - at.x) * ratio;
+    show({ scale, x: left, y: y - (y - at.y) * ratio });
+  }, [show, sideBySide]);
 
   // A resize can land after React detached the sheet, so the refs may be gone.
   const redraw = useCallback((knownWidth?: number, knownHeight?: number) => {
@@ -1089,6 +1091,7 @@ function Canvas({ days, needle, botId, threadId, you, closing, kept, lanes }: { 
     <div
       ref={frame}
       className="timeline-canvas"
+      style={{ "--timeline-top": `${top}px` } as React.CSSProperties}
       data-no-swipe
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -1222,7 +1225,7 @@ function Pick({ entry, threadId: viewing, you, chips, replaced, old = false, slo
           {old ? replacedAt && <time>{t("timeline.replacedAt", { when: replacedAt })}</time> : at && <time>{at}</time>}
           {chips}
         </div>
-        <div className="timeline-options">{options}</div>
+        <div className="timeline-options" data-quoted={entry.picked === entry.said || undefined}>{options}</div>
       </div>
       <div className="timeline-notes">
         {entry.said !== undefined && <div className="timeline-note"><p className="timeline-said"><q>{entry.said}</q><span>{you}{at && ` · ${at}`}</span></p></div>}
@@ -1254,7 +1257,7 @@ function Option({ label, picture, threadId, won = false }: { label: string; pict
     <div className="timeline-option" data-won={won || undefined} data-timeline-out={won ? undefined : ""}>
       {shown
         ? <span className="timeline-pic"><Img path={picture.path} threadId={threadId} onFail={() => setFailed(true)} viewable /></span>
-        : <span className="timeline-pic" data-text>{won ? label : <s>{label}</s>}</span>}
+        : <span className="timeline-pic" data-text>{won ? <span>{label}</span> : <s>{label}</s>}</span>}
       {shown && <span className="timeline-caption">{won ? label : <s>{label}</s>}</span>}
     </div>
   );

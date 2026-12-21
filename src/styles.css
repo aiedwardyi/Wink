@@ -5881,6 +5881,12 @@ button:disabled.bg-danger {
   padding-block: 6px;
 }
 
+/* Leave 2px between scrolled avatars and the 4px focus ring in the footer's 8px top padding. */
+[data-sidebar-list]:has(+ [data-sidebar-footer] [data-sidebar-profile-row] :focus-visible) {
+  margin-block-end: -2px;
+  padding-block-end: 2px;
+}
+
 /* One in-and-out of the needs-you ring and glow when a live reply lands.
    It ends at opacity 0, so removing the class on animation end changes
    nothing on screen. Never combined with .needs-you-glow. */

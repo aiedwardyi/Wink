@@ -362,6 +362,20 @@ describe("TimelinePane viewport windowing", () => {
     }
   });
 
+  it("keeps Picks at the fitted left edge through zoom until the user pans to Tries", async () => {
+    boxW = 680;
+    entriesData = makePicks(8);
+    problemsData = triesByProblem([makeTry(0, 0, 90)]);
+    await renderPane();
+    const left = parseTransform(sheet().style.transform).x;
+    await wheel(-500, { ctrlKey: true, clientX: boxW / 2 });
+    expect(parseTransform(sheet().style.transform)).toMatchObject({ x: left, scale: 2.5 });
+    await pointer("pointerdown", 500, 400);
+    await pointer("pointermove", 200, 400);
+    await pointer("pointerup", 200, 400);
+    expect(parseTransform(sheet().style.transform).x).toBeLessThan(0);
+  });
+
   it("keeps rows on screen when scrolling a wide pick out of a panned window at 62%", async () => {
     boxW = 870;
     boxH = 1330;

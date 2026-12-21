@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { inflateSync } from "node:zlib";
 import { Window } from "happy-dom";
 import { describe, expect, it } from "vitest";
@@ -133,6 +134,26 @@ describe("home-screen app shell", () => {
     for (const [x, y] of points) {
       expect(png.pixelAt(Math.round(x), Math.round(y)), `(${x}, ${y})`).toBe(bg);
     }
+  });
+
+  it("sets the saved or system skin before the app bundle loads", async () => {
+    const script = html.split("</head>")[0].match(/<script>([\s\S]*?)<\/script>/)![1];
+    const browser = new Window({ settings: { disableCSSFileLoading: true } });
+    const { document } = browser;
+    const firstSkin = (light: boolean, saved: string | null | undefined) => {
+      delete document.documentElement.dataset.skin;
+      runInNewContext(script, {
+        document,
+        localStorage: saved === undefined ? undefined : { getItem: (key: string) => key === "omb-skin" ? saved : null },
+        matchMedia: (q: string) => ({ matches: light && q === "(prefers-color-scheme: light)" }),
+      });
+      return document.documentElement.dataset.skin;
+    };
+    expect(firstSkin(true, null)).toBe("precision-arcade-light");
+    expect(firstSkin(false, null)).toBe("precision-arcade");
+    expect(firstSkin(true, undefined)).toBe("precision-arcade-light");
+    for (const id of SKIN_IDS) expect(firstSkin(true, id), id).toBe(id);
+    await browser.close();
   });
 
   it("preloads the webfont of every skin whose effective UI font stack starts with one", async () => {

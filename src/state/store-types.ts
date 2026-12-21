@@ -527,6 +527,7 @@ export interface InstanceInfo {
     reason?: string;
     authenticated?: boolean;
     authChecked?: boolean;
+    retainedSignIn?: boolean;
     /** email or account name of the sign-in, when the CLI names one */
     account?: string;
     accountIdentity?: string;

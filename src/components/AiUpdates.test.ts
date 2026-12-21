@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from "react";
+import { act, createElement, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as stats from "@/lib/usage-stats";
@@ -667,6 +667,154 @@ function Checks({ instances }: { instances: InstanceInfo[] }) {
   useAiUpdateChecks(instances, refresh);
   return null;
 }
+
+const pill = () => host.querySelector<HTMLElement>("[data-update-pill]");
+const dismiss = () => click(card()?.querySelector("button[title]"));
+
+it("the card and pill wait for the last check, so Update all leaves no lone offer after X", async () => {
+  desktop();
+  offers.codex = "0.148.0";
+  offers.geminiAgent = "0.31.0";
+  let answer!: (response: Response) => void;
+  fetch.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+  posts.codex = () => new Promise(() => {});
+  await show(createElement(Checks, { instances: [claude, codex, gemini] }), createElement(UpdateBanner), createElement(UpdateButton));
+  await settle();
+  expect.soft(card()?.dataset.aiUpdate).toBeUndefined();
+  expect.soft(pill()?.title).toBeUndefined();
+  await act(async () => answer(reply({ status: "available", installed: "2.1.200", latest: "2.1.204" })));
+  await settle();
+  expect(pill()?.title).toBe("3 updates available");
+  expect(card()?.querySelectorAll("li")).toHaveLength(3);
+  await click(button("Update all"));
+  await dismiss();
+  expect(posted()).toHaveLength(3);
+  expect(pill()).toBeNull();
+  expect(card()).toBeNull();
+});
+
+it.each(["Update", "Try again"])("%s from the pill after X shows only the AI brought back from Later", async (action) => {
+  desktop();
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner), createElement(UpdateButton));
+  vi.useFakeTimers();
+  try {
+    if (action === "Try again") {
+      posts.claudeAgent = async () => ({ status: "failed", installed: "2.1.200", latest: "2.1.204" });
+      await click(button("Update"));
+      await settle();
+    }
+    await click(button("Later"));
+    offers.codex = "0.148.0";
+    offers.geminiAgent = "0.31.0";
+    posts.codex = () => new Promise(() => {});
+    await act(async () => {
+      await checkAiUpdate(codex);
+      await checkAiUpdate(gemini);
+      vi.advanceTimersByTime(HEADS_UP_GAP_MS);
+    });
+    await click(button("Update all"));
+    await dismiss();
+    await act(async () => checkAiUpdate(claude));
+    expect(card()).toBeNull();
+    expect(pill()?.dataset.updatePill).toBe("claudeAgent");
+    await click(pill());
+    let finish!: (value: Update) => void;
+    posts.claudeAgent = () => new Promise((resolve) => { finish = resolve; });
+    await click(button(action));
+    expect(text()).toContain("Updating Claude to 2.1.204");
+    expect(pill()).toBeNull();
+    if (action === "Update") {
+      await act(async () => finish({ status: "failed", installed: "2.1.200", latest: "2.1.204" }));
+      await settle();
+      expect(text()).toContain("Claude didn't update");
+      expect(pill()).toBeNull();
+      await click(button("Try again"));
+      expect(text()).toContain("Updating Claude to 2.1.204");
+    }
+    await act(async () => finish(updated("2.1.204")));
+    await settle();
+    expect(text()).toContain("Claude is up to date");
+    await act(async () => vi.advanceTimersByTime(AI_DONE_CARD_MS));
+    expect(card()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("a single Update leaves another AI found meanwhile for the user", async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  posts.claudeAgent = () => new Promise(() => {});
+  await show(createElement(UpdateBanner), createElement(UpdateButton));
+  await click(button("Update"));
+  await dismiss();
+  offers.codex = "0.148.0";
+  await act(async () => checkAiUpdate(codex));
+  expect(posted()).toHaveLength(1);
+  expect(pill()?.dataset.updatePill).toBe("codex");
+  await click(pill());
+  expect(text()).toContain("Codex 0.148.0 is available");
+});
+
+it("Update all with Wink picks up a new AI before the last check answers and waits for it to restart", async () => {
+  desktop();
+  winkState = { status: "downloaded", version: "1.0.347", background: true };
+  await checkAiUpdate(claude);
+  let finish!: (value: Update) => void;
+  let finishCodex!: (value: Update) => void;
+  posts.claudeAgent = () => new Promise((resolve) => { finish = resolve; });
+  posts.codex = () => new Promise((resolve) => { finishCodex = resolve; });
+  await show(createElement(UpdateBanner), createElement(UpdateButton));
+  await click(button("Update all"));
+  await dismiss();
+  offers.codex = "0.148.0";
+  let answer!: (response: Response) => void;
+  fetch.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+  await act(async () => root!.render(createElement(I18nProvider, null,
+    createElement(UpdateBanner), createElement(UpdateButton), createElement(Checks, { instances: [claude, codex] }))));
+  await settle();
+  expect(posted()).toHaveLength(2);
+  await act(async () => finish(updated("2.1.204")));
+  await act(async () => answer(reply(null)));
+  await settle();
+  expect(button("Restart to update")).toBeUndefined();
+  expect(card()).toBeNull();
+  await act(async () => finishCodex(updated("0.148.0")));
+  await settle();
+  expect(button("Restart to update")).toBeDefined();
+});
+
+it.each([false, true])("Update all includes an AI found on re-probe, closed: %s", async (closed) => {
+  desktop();
+  offers = { claudeAgent: null, codex: "0.148.0", geminiAgent: "0.31.0" };
+  let finish!: (value: Update) => void;
+  posts.codex = () => new Promise((resolve) => { finish = resolve; });
+  posts.geminiAgent = async () => {
+    offers.claudeAgent = "2.1.204";
+    offers.geminiAgent = null;
+    return updated("0.31.0");
+  };
+  posts.claudeAgent = async () => ({ status: "failed", installed: "2.1.200", latest: "2.1.204" });
+  function Reprobe() {
+    const [version, setVersion] = useState("0.30.0");
+    useAiUpdateChecks([claude, codex, instance("geminiAgent", "Gemini", version)], async () => setVersion("0.31.0"));
+    return null;
+  }
+  await show(createElement(Reprobe), createElement(UpdateBanner), createElement(UpdateButton));
+  await settle();
+  await click(button("Update all"));
+  if (closed) await dismiss();
+  await settle();
+  expect.soft(pill()?.title).toBeUndefined();
+  expect(posted()).toContain("/api/instances/claudeAgent-main/update");
+  if (closed) expect(card()).toBeNull();
+  else expect(card()?.querySelectorAll("li")).toHaveLength(3);
+  await act(async () => finish(updated("0.148.0")));
+  await settle();
+  expect(text()).toContain("Claude didn't update");
+  expect(pill()?.dataset.updatePill).toBe("claudeAgent");
+});
 
 it("checks installed AIs once each, never extra accounts, when Wink opens", async () => {
   desktop();

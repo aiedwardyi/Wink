@@ -39,7 +39,12 @@ async function mount(cached = false) {
     ? new Promise<Response>((resolve) => requests.push(resolve))
     : Promise.resolve(Response.json({ instances: [], routines: [], runs: [] })));
   vi.stubGlobal("fetch", fetchMock);
-  function Probe() { store = useStore(); stream = useStreaming(); return createElement(ReconnectingCue); }
+  function Probe() {
+    store = useStore();
+    stream = useStreaming();
+    const id = store.state.selectedId;
+    return id ? createElement(ReconnectingCue, { key: id }) : null;
+  }
   host = document.createElement("div"); document.body.append(host);
   root = createRoot(host);
   await act(async () => root.render(createElement(StoreProvider, null, createElement(Probe))));
@@ -123,6 +128,34 @@ describe("phone cold open", () => {
     expect(botsCalls()[0]![0]).toBe("/api/bots?messages=200");
     await act(async () => FakeEventSource.last.onopen?.());
     expect(botsCalls()).toHaveLength(1);
+  });
+
+  it("counts the wait before a first chat mounts on HTTP fallback", async () => {
+    await mount();
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    await finish(0, "s:1");
+    expect(host.textContent).toBe("Reconnecting");
+    await act(async () => vi.advanceTimersByTimeAsync(2100));
+    expect(host.textContent).toBe("Reconnecting");
+  });
+
+  it("keeps a first connection's deadlines when switching chats remounts the cue", async () => {
+    const group = { id: "g1", threadId: "tg1", memberIds: ["b1"], messages: [] };
+    localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({ bots: [bot()], groups: [group], selectedId: "b1" }));
+    await mount();
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    expect(host.textContent).toBe("Updating");
+    await act(async () => store.dispatch({ type: "select", id: "g1" }));
+    expect(host.textContent).toBe("Updating");
+    await act(async () => vi.advanceTimersByTimeAsync(7000));
+    await act(async () => requests[0]!(Response.json({ bots: [bot()], groups: [group], cursor: "s:1" })));
+    expect(host.textContent).toBe("Reconnecting");
+    await act(async () => store.dispatch({ type: "select", id: "b1" }));
+    expect(host.textContent).toBe("Reconnecting");
+    await act(async () => vi.advanceTimersByTimeAsync(2100));
+    expect(host.textContent).toBe("Reconnecting");
+    await act(async () => FakeEventSource.last.onopen?.());
+    expect(host.textContent).toBe("");
   });
 
   it("refetches an old snapshot and applies buffered messages once in order", async () => {

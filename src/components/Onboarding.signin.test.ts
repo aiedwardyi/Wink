@@ -91,6 +91,12 @@ describe("Onboarding engine check", () => {
     expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/instances");
   });
 
+  it("focuses the link field when the desktop check replaces Welcome with sign-in", async () => {
+    vi.stubGlobal("ogb", { platform: "win32" });
+    const host = await renderWith(401);
+    expect(document.activeElement).toBe(host.querySelector("input"));
+  });
+
   it("waits for the browser's bot check without flashing Welcome", async () => {
     let answer!: (response: Response) => void;
     const bots = new Promise<Response>((resolve) => { answer = resolve; });
@@ -400,6 +406,17 @@ describe("first-run gate", () => {
     await act(async () => button(authenticated === null ? (locale === "en" ? "Connect an AI" : "AI를 연결하세요") : locale === "en" ? "Continue" : "계속")!.click());
     return { host, onDone, button };
   };
+
+  it.each(["en", "ko"])("keeps initial focus on the welcome dialog through engine updates in %s", async (locale) => {
+    localStorage.setItem("omb-locale", locale);
+    vi.stubGlobal("ogb", { platform: "win32" });
+    const host = await renderWith(200, vi.fn(), { instances: [claude(true)] });
+    const dialog = host.querySelector('[role="dialog"]');
+    expect(document.activeElement).toBe(dialog);
+    expect(host.querySelector('[aria-pressed="true"]')?.getAttribute("lang")).toBe(locale);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    expect(document.activeElement).toBe(dialog);
+  });
 
   it.each(["en", "ko"] as const)("grays Continue with no AI installed and offers Skip for now in %s", async (locale) => {
     const { button } = await setup(null, locale);

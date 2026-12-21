@@ -13,9 +13,7 @@ import { startStatsJourney, startUsageStats } from "./lib/usage-stats";
 import { statsUi } from "./lib/usage-stats-ui";
 import "./styles.css";
 
-// Before the first paint, not inside a component: stamping the skin during
-// render would show one frame of the default palette first.
-// Locale first: the skin sends the window the face it resolves to, and Korean drops Geist.
+// Resolve the locale before sending the skin font to the window. Korean drops Geist.
 applyLocale(resolveLocale(readPreference(), readOsLocaleTag()));
 applySkin(readSkin());
 applyGeometry(readGeometry());

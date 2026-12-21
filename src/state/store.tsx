@@ -43,6 +43,7 @@ import { canPrefetchChat, chatFrameAfterSnapshot, createChatSnapshotLoad, firstC
 import { readSnapshotCache, writeSnapshotCache } from "./snapshot-cache";
 import { keepFaces, retryAvatars } from "@/lib/avatar-keep";
 import { botFace } from "@/components/Avatar";
+import { ReconnectingCueProvider } from "@/components/ReconnectingCue";
 import { completedReopenDismissals } from "@/lib/task-recovery";
 import { markUnreadReadAt } from "@/lib/unread";
 import { groupPresencePrediction, withGroupResponder } from "@/lib/group-routing";
@@ -3254,7 +3255,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     <StoreContext.Provider value={value}>
       <DispatchContext.Provider value={dispatch}>
         <StreamSourceContext.Provider value={streamSource}>
-          <StreamContext.Provider value={peerPreviews.shown}>{children}</StreamContext.Provider>
+          <StreamContext.Provider value={peerPreviews.shown}>
+            <ReconnectingCueProvider connected={state.connected} hasConnected={state.hasConnected} chatOpen={Boolean(shownChat)}>
+              {children}
+            </ReconnectingCueProvider>
+          </StreamContext.Provider>
         </StreamSourceContext.Provider>
       </DispatchContext.Provider>
     </StoreContext.Provider>

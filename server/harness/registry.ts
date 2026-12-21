@@ -51,6 +51,7 @@ const PROBE_REVISION = 4;
 /** The part of a describe() row that costs process launches. */
 interface Probe {
   snapshot: ProviderSnapshot;
+  retainedSignIn?: boolean;
   cliCandidates: string[];
   models?: ModelCatalog;
 }
@@ -59,10 +60,14 @@ interface Probe {
 // Only rows read it; a sign-out compares a fresh answer. Cleared with the probe, so a new account starts unconfirmed.
 class Probes extends Map<InstanceId, Probe> {
   private confirmed = new Map<InstanceId, Pick<ProviderSnapshot, "authenticated" | "account">>();
-  override set(id: InstanceId, probe: Probe) {
+  override set(id: InstanceId, probe: Probe, restored = false) {
     const { state, authenticated, account } = probe.snapshot;
+    if (!restored) delete probe.retainedSignIn;
     if (authenticated !== undefined) this.confirmed.set(id, { authenticated, account });
-    else if (state === "available" && this.confirmed.has(id)) probe.snapshot = { ...probe.snapshot, ...this.confirmed.get(id) };
+    else if (state === "available" && this.confirmed.has(id)) {
+      probe.snapshot = { ...probe.snapshot, ...this.confirmed.get(id) };
+      if (probe.snapshot.authenticated) probe.retainedSignIn = true;
+    }
     return super.set(id, probe);
   }
   override delete(id: InstanceId) { this.confirmed.delete(id); return super.delete(id); }
@@ -76,6 +81,7 @@ const BLOCKED: Probe = { snapshot: { state: "unavailable", authChecked: true }, 
 
 const savedProbeSchema = z.object({
   key: z.string(),
+  retainedSignIn: z.boolean().optional(),
   snapshot: z.object({
     state: z.enum(["available", "unavailable"]), reason: z.string().optional(),
     authenticated: z.boolean().optional(), authChecked: z.boolean().optional(), account: z.string().optional(), version: z.string().nullable().optional(), cliMissing: z.boolean().optional(),
@@ -250,7 +256,7 @@ export class ProviderRegistry {
         ])).digest("hex");
         this.cacheKeys.set(result.entry.instanceId, key);
         const probe = savedProbeSchema.safeParse(saved?.[result.entry.instanceId]);
-        if (!this.accounts.has(result.entry.instanceId) && probe.success && probe.data.key === key) this.probed.set(result.entry.instanceId, probe.data);
+        if (!this.accounts.has(result.entry.instanceId) && probe.success && probe.data.key === key) this.probed.set(result.entry.instanceId, probe.data, true);
       }
       if (live?.modelsReady) {
         const ready = live.modelsReady
@@ -389,7 +395,8 @@ export class ProviderRegistry {
   private signInChanged(id: InstanceId, live: ProviderInstance, { authenticated, account }: Pick<ProviderSnapshot, "authenticated" | "account">) {
     const probe = this.probed.get(id);
     if (this.get(id) !== live || this.accounts.has(id) || this.logins.verifying(id) || !probe) return;
-    if (probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
+    const retained = live.driverKind === "claudeAgent" && probe.retainedSignIn;
+    if (!retained && probe.snapshot.authenticated === authenticated && probe.snapshot.account === account) return;
     this.probed.set(id, { ...probe, snapshot: { ...probe.snapshot, authenticated, account } });
     this.probeVersion += 1;
     for (const listener of this.probedListeners) listener(id);
@@ -969,6 +976,7 @@ export class ProviderRegistry {
     const snapshot = { ...probe.snapshot };
     delete snapshot.accountIdentity;
     delete snapshot.accountAuthenticated;
+    if (driver?.driverKind === "claudeAgent" && probe.retainedSignIn) snapshot.retainedSignIn = true;
     // Every row shows the last confirmed sign-in, whatever this check found of the CLI.
     const confirmed = probe === this.probed.get(entry.instanceId) ? this.probed.signedIn(entry.instanceId) : undefined;
     if (snapshot.authenticated === undefined && confirmed !== undefined) snapshot.authenticated = confirmed;

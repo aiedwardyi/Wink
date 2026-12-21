@@ -48,19 +48,20 @@ export function useUpdateCard() {
   const waiting = gap ? [] : shown.filter((each) => each.phase === "available");
   const inRound = round ? updates.filter((each) => round.kinds.includes(each.kind)) : [];
   const running = inRound.some((each) => each.phase === "updating");
-  // With Wink's update waiting, a round's result shows only when it failed, and only once the round has ended.
-  const allDone = !winkRow && inRound.length > 0 && inRound.every((each) => each.phase === "done");
-  const roundCard = round && !round.closed && (running || allDone) ? inRound : [];
-  const failed = shown.filter((each) => each.phase === "failed" && !(running && round?.kinds.includes(each.kind)));
+  const card = round?.card ? inRound.filter((each) => round.card?.includes(each.kind)) : inRound;
+  const cardRunning = card.some((each) => each.phase === "updating");
+  const allDone = (!winkRow || running) && card.every((each) => each.phase === "done");
+  const roundCard = cardRunning || allDone ? card : [];
+  const failed = shown.filter((each) => each.phase === "failed" && (!running || !round?.kinds.includes(each.kind) || round.card?.includes(each.kind)));
   // Wink's own card waits while AIs update, even once their card is closed, unless it is downloading or restarting.
   const winkDue = wink !== null && (!running || wink.status === "downloading" || wink.status === "installing");
   const due = winkDue || roundCard.length + waiting.length + failed.length > 0;
-  return { s, wink, winkRow, waiting, roundCard, running, failed, due };
+  return { s, wink, winkRow, waiting, roundCard, cardRunning, running, failed, due };
 }
 
 export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean }) {
   const { t } = useI18n();
-  const { s, wink, winkRow, waiting, roundCard, running, failed } = useUpdateCard();
+  const { s, wink, winkRow, waiting, roundCard, cardRunning, running, failed } = useUpdateCard();
   // A click has to go renderer → main → broadcast before the real status
   // arrives. Latch the pressed button as busy on the same frame so it greys
   // out immediately; the incoming status clears the latch.
@@ -72,7 +73,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
   // Wink's download or restart owns the card; otherwise AI updates come before Wink's error or lone row.
   if (wink?.status !== "downloading" && wink?.status !== "installing") {
     // A round's card stays put until the round ends, ahead of offers found meanwhile.
-    if (roundCard.length > 1) return running ? <UpdateListCard updates={roundCard} busy onUpdateAll={() => {}} onLater={closeRound} /> : <UpdatesEndCard updates={roundCard} />;
+    if (roundCard.length > 1) return cardRunning ? <UpdateListCard updates={roundCard} busy onUpdateAll={() => {}} onLater={closeRound} /> : <UpdatesEndCard updates={roundCard} />;
     if (roundCard.length) return <AiUpdateCard update={roundCard[0]} />;
     if (failed.length > 1) return <UpdatesEndCard updates={failed} />;
     if (failed.length) return <AiUpdateCard update={failed[0]} />;
@@ -83,7 +84,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
           wink={winkRow?.version ?? undefined}
           onUpdateAll={() => {
             // AIs update in the background; Wink's download or restart step follows in this card.
-            void runAiUpdates(waiting);
+            void runAiUpdates(waiting, "all");
             if (winkRow?.status === "available") {
               trackUpdate("clicked", winkRow.version);
               void updaterActions().download();

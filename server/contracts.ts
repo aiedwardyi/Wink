@@ -440,6 +440,7 @@ export interface ProviderSnapshot {
   cliMissing?: boolean;
   authenticated?: boolean;
   authChecked?: boolean;
+  retainedSignIn?: boolean;
   /** Email or account name of the sign-in, read from the CLI's own status or auth file. */
   account?: string;
   accountIdentity?: string;

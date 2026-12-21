@@ -3,11 +3,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const store = vi.hoisted(() => ({ state: { connected: false, hasConnected: true } }));
-vi.mock("@/state/store", () => ({ useStore: () => store }));
-
 import { applyLocale, I18nProvider } from "@/lib/i18n";
-import { ReconnectingCue } from "./ReconnectingCue";
+import { ReconnectingCue, ReconnectingCueProvider } from "./ReconnectingCue";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -16,11 +13,17 @@ const SINCE = Date.UTC(2026, 11, 1, 21, 30);
 let root: Root;
 let host: HTMLDivElement;
 
+const renderChat = (id: string | null) => act(async () => {
+  const cue = id ? createElement(ReconnectingCue, { key: id }) : null;
+  const connection = { connected: false, hasConnected: true, chatOpen: Boolean(id) };
+  root.render(createElement(I18nProvider, null, createElement(ReconnectingCueProvider, connection, cue)));
+});
+
 const mount = async (url: string, status: { online: boolean; since?: number } = { online: false, since: SINCE }) => {
   window.location.href = url;
   const fetchMock = vi.fn(async () => Response.json(status));
   vi.stubGlobal("fetch", fetchMock);
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(ReconnectingCue))));
+  await renderChat("bot");
   await act(async () => { await vi.advanceTimersByTimeAsync(10_500); });
   return fetchMock;
 };
@@ -47,6 +50,19 @@ it("says the PC is asleep once a relay phone has waited out the reconnect", asyn
   const time = new Date(SINCE).toLocaleTimeString("en", { hour: "2-digit", minute: "2-digit" });
   expect(host.textContent).toContain("Reconnecting");
   expect(host.textContent).toContain(`Your PC is asleep or Wink is closed (since ${time}). Wake it and this reconnects.`);
+});
+
+it("shares the PC check across chats and stops polling outside chat", async () => {
+  const fetchMock = await mount(RELAY);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await renderChat("group");
+  expect(host.textContent).toContain("Your PC is asleep");
+  expect(fetchMock).toHaveBeenCalledOnce();
+  await act(async () => vi.advanceTimersByTimeAsync(9000));
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  await renderChat(null);
+  await act(async () => vi.advanceTimersByTimeAsync(20_000));
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it("says it in Korean too", async () => {

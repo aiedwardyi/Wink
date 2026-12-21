@@ -456,6 +456,12 @@ describe("Sidebar unread count", () => {
       const margin = Number(gutter.match(/margin-block:\s*(-?[\d.]+)px/)?.[1] ?? 0);
       expect(padding + 2).toBeGreaterThanOrEqual(8);
       expect(padding + margin).toBe(0);
+      // A partially scrolled row must not paint in the profile's focus ring.
+      const profile = "+ [data-sidebar-footer] [data-sidebar-profile-row]";
+      expect(host.querySelector(`[data-sidebar-list] ${profile} button`)).not.toBeNull();
+      const focused = css.split(`[data-sidebar-list]:has(${profile} :focus-visible)`)[1]?.split("}")[0] ?? "";
+      expect(focused).toContain("margin-block-end: -2px");
+      expect(focused).toContain("padding-block-end: 2px");
     } finally {
       await unmount();
     }

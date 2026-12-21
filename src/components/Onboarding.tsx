@@ -6,6 +6,7 @@ import { OrbitMark } from "./OrbitMark";
 import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
 import { EngineConnect } from "./EngineConnect";
 import { engineReady } from "./EngineSetup";
+import { useClaudeInstall } from "@/lib/use-claude-install";
 import { OnboardingFinish } from "./OnboardingFinish";
 import { PcLinkSignIn } from "./PcLinkSignIn";
 import { useI18n } from "@/lib/i18n";
@@ -21,10 +22,11 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const browser = !window.ogb;
   const refreshInstancesRef = useRef<() => Promise<void>>(async () => {});
   const dialogRef = useRef<HTMLDivElement>(null);
-  const focusedStep = useRef<number | undefined>(undefined);
+  const focusedStep = useRef<number | "welcome" | undefined>(undefined);
   const verifiedVersion = useRef(0);
   const welcomed = useRef(false);
-  const hasReadyEngine = instances?.some((row) =>
+  const claudeInstall = useClaudeInstall(instances);
+  const hasReadyEngine = instances?.map(claudeInstall.check).some((row) =>
     supportedForSetup(row) && !isRetiredEngineKind(row.driverKind) && (!row.accountOf || row.accountOf === row.instanceId) &&
     engineReady({ ...row, snapshot: row.pickerSnapshot ?? row.snapshot })) ?? false;
 
@@ -87,11 +89,12 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
       'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
     )];
     const focused = document.activeElement;
-    if (focusedStep.current !== step || !dialog.contains(focused) || focused?.matches(":disabled")) {
+    const focusStep = step === 0 && !signedOut ? "welcome" : step;
+    if (focusedStep.current !== focusStep || !dialog.contains(focused) || focused?.matches(":disabled")) {
       const primary = step === 1 && hasReadyEngine ? dialog.querySelector<HTMLElement>("[data-engine-connect-primary]:not([disabled])") : null;
       // The last step takes focus itself, so a held Enter cannot skip it.
-      (step === 2 ? dialog : primary ?? controls()[0])?.focus();
-      focusedStep.current = step;
+      (focusStep === "welcome" || step === 2 ? dialog : primary ?? controls()[0])?.focus();
+      focusedStep.current = focusStep;
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Tab") return;
@@ -229,7 +232,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
               {checkError}
               {instances ? (
                 <>
-                  <EngineConnect instances={instances} onRefresh={retryInstances} onVerified={updateVerified} recheckOnFocus={false} tiles
+                  <EngineConnect instances={instances} claudeInstall={claudeInstall} onRefresh={retryInstances} onVerified={updateVerified} recheckOnFocus={false} tiles
                     footer={{ back, open: () => { trackButton("setup-continue", "engine", "ok"); finish(); }, label: "onboarding.continue", skip: hasReadyEngine ? undefined : skip }} />
                   {!emptyConnect && <p className="px-1 pt-1 text-[11px] text-ink-secondary/70">{t("onboarding.moreInSettings")}</p>}
                 </>

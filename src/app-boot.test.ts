@@ -43,7 +43,7 @@ describe("first-chat boot keeps off-screen panels out of the initial module grap
   });
 
   it("fetches app settings on desktop before boot API calls can hold every connection", () => {
-    expect(app).toMatch(/useEffect\(\(\) => \{\s*if \(window\.ogb\) void import\("@\/components\/SettingsModal"\)\.catch\(\(\) => \{\}\);\s*\}, \[\]\);/);
+    expect(app).toContain("useLayoutEffect(() => warmDesktopSettings(SettingsModal.preload), []);");
   });
 
   it("does not prefetch connected-apps on the first chat paint", () => {

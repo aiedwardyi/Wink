@@ -70,7 +70,7 @@ import { BackNavigation, backDepth, followSelection, trailTarget, type BackLayer
 import { SKINS, applySkin, nextSkin, readSkin, type SkinId } from "@/lib/skins";
 import { Presence, usePresence } from "@/lib/use-presence";
 import { lazyView, useStaleBuildReload } from "@/lib/stale-build";
-import { warmViews } from "@/lib/warm-views";
+import { warmDesktopSettings, warmViews } from "@/lib/warm-views";
 import { noteBackStack, watchDeadTaps } from "@/lib/chat-switch-diag";
 import { markColdOpen, noteCacheShown, noteChatShown, noteTerminalOpened, startWarmOpenTiming } from "@/lib/cold-open-timing";
 import { startIdleMotion } from "@/lib/idle-motion";
@@ -547,10 +547,8 @@ function Shell({ onboardingOpen }: { onboardingOpen: boolean }) {
     window.ogb?.setUnreadCount?.(unreadCount);
   }, [unreadCount]);
 
-  // Desktop boot parks API calls on every free connection until the server is up, so a gear click could not fetch this.
-  useEffect(() => {
-    if (window.ogb) void import("@/components/SettingsModal").catch(() => {});
-  }, []);
+  // Start the chunk before child effects can fill every connection with boot requests.
+  useLayoutEffect(() => warmDesktopSettings(SettingsModal.preload), []);
 
   useEffect(() => {
     if (state.hydrated) return warmViews([SettingsPanel.preload, SettingsModal.preload], [CreateBotSheet.preload, ShowPane.preload, warmCallSlots, warmCallViews, RoomDetailsPanel.preload]);

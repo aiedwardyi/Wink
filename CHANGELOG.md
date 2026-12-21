@@ -2,6 +2,21 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.349] - 2026-12-21
+
+### Changed
+- After an AI installs, setup says it is installed and points to Sign in as the next step, on Windows and Mac.
+
+### Fixed
+- After Claude installs on a Mac, setup checks the sign-in again instead of showing Claude as ready too early.
+- Update all includes every AI with an update, a closed update list stays closed, and updating one more AI shows only its own card.
+- Settings opens on the first click while Wink is still starting.
+- Wink and the windows for your other PCs open in your theme, without a flash of another color.
+- The connection notice follows the connection when you switch chats, so one chat no longer shows Updating on its own.
+- The welcome screen no longer shows a language as chosen before you pick one.
+- Bot avatars in the sidebar stay clear of the line above your profile while the list scrolls.
+- Timeline picks stay in their lane and clear of search, with pictures apart and text choices readable in narrow panes.
+
 ## [1.0.348] - 2026-12-20
 
 ### Added

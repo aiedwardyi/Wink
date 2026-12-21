@@ -318,7 +318,8 @@ export function stampSkin(id: SkinId): void {
 }
 
 export function applySkin(id: SkinId, via?: "hotkey"): void {
-  trackSetting("skin", document.documentElement.dataset.skin, id, via, KEY);
+  const previous = document.documentElement.dataset.skin;
+  if (isSkinId(previous)) trackSetting("skin", previous, id, via, KEY);
   stampSkin(id);
   // A phone paints its status bar from this tag, not from the page.
   const bar = document.head.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
@@ -347,7 +348,7 @@ function subscribeSkin(onChange: () => void) {
   return () => window.removeEventListener(SKIN_CHANGE_EVENT, onChange);
 }
 
-// SAFETY: applySkin() is the only writer of the attribute, and it writes a SkinId.
+// SAFETY: applySkin(readSkin()) validates the initial CSS hint before React mounts.
 const activeSkin = (): SkinId =>
   (typeof document !== "undefined" && (document.documentElement.dataset.skin as SkinId)) || readSkin();
 

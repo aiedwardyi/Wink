@@ -3,11 +3,11 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import App from "./App";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import { SIDEBAR_COLLAPSED_KEY } from "@/lib/sidebar-preferences";
 import { SNAPSHOT_CACHE_KEY } from "@/state/snapshot-cache";
 
+let App: typeof import("./App").default;
 let host: HTMLDivElement;
 let root: Root;
 
@@ -22,6 +22,9 @@ const settingsDialog = () => document.querySelector('[aria-labelledby="app-setti
 const detailsPanel = () => document.querySelector("[data-settings-panel]");
 
 beforeEach(async () => {
+  // Each new window starts with an empty lazy view cache.
+  vi.resetModules();
+  App = (await import("./App")).default;
   localStorage.setItem("omb-onboarding-done", "true");
   localStorage.setItem(SNAPSHOT_CACHE_KEY, JSON.stringify({
     bots: [{ id: "b1", threadId: "t1", name: "Scout", messages: [], modelSelection: { instanceId: "inst", model: "m" } }],
@@ -33,17 +36,36 @@ beforeEach(async () => {
   vi.stubGlobal("EventSource", class { onmessage = null; close = vi.fn(); });
   host = document.body.appendChild(document.createElement("div"));
   root = createRoot(host);
-  await act(async () => root.render(createElement(App)));
 });
 
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
   vi.unstubAllGlobals();
+  Reflect.deleteProperty(navigator, "connection");
   localStorage.clear();
 });
 
+it.each([
+  { bridge: "ogb", saveData: false },
+  { bridge: "pointDevice", saveData: false },
+  { bridge: "pointDevice", saveData: true },
+])("first Settings click while boot requests are pending ($bridge, Save-Data $saveData)", async ({ bridge, saveData }) => {
+  vi.stubGlobal(bridge, { platform: "win32", pointTarget: vi.fn(), deviceWindow: {} });
+  Object.defineProperty(navigator, "connection", { value: { saveData }, configurable: true });
+  await act(async () => root.render(createElement(App)));
+  await act(async () => vi.dynamicImportSettled());
+
+  act(() => button("App settings")!.click());
+  expect(Boolean(settingsDialog())).toBe(!saveData);
+  expect(Boolean(document.querySelector("[data-overlay-cover]"))).toBe(saveData);
+  await act(async () => vi.dynamicImportSettled());
+  expect(settingsDialog()?.getAttribute("role")).toBe("dialog");
+});
+
 describe("Settings fade", () => {
+  beforeEach(async () => { await act(async () => root.render(createElement(App))); });
+
   it("keeps app Settings mounted and inert while it fades out, then unmounts", async () => {
     const opener = host.querySelector<HTMLButtonElement>('[data-sidebar-profile-row] button[aria-label="App settings"]')!;
     opener.focus();

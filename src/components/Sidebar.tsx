@@ -162,12 +162,12 @@ export function UpdateButton({ iconOnly = false }: { iconOnly?: boolean }) {
 function DesktopUpdateButton({ iconOnly }: { iconOnly: boolean }) {
   const { t } = useI18n();
   const s = useUpdaterState(true);
-  const { updates } = useAiUpdates();
+  const { updates, round } = useAiUpdates();
   const status = s?.status ?? "idle";
   // Main reports download and install status asynchronously.
   const [pending, setPending] = useState(false);
   useEffect(() => setPending(false), [status]);
-  const ai = updates.filter((each) => each.phase === "available" || each.phase === "failed");
+  const ai = updates.filter((each) => each.phase === "available" || (each.phase === "failed" && !round?.kinds.includes(each.kind)));
   const ready = s?.status === "downloaded" ? s : null;
   if (ready || ai.length) {
     const only = !ready && ai.length === 1 ? ai[0] : null;

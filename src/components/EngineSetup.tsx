@@ -224,7 +224,7 @@ export function setupErrorAction(
   return "retry";
 }
 
-function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, instance, installOnly, signsIn, docsUrl, quiet = false, showMacInstallNote = true }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; instance: InstanceInfo; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean; showMacInstallNote?: boolean }) {
+function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId, instance, installOnly, signsIn, docsUrl, quiet = false, showMacInstallNote = true, onInstall }: { command: string; actionLabel: string; signInInstanceId?: string; installInstanceId?: string; instance: InstanceInfo; installOnly?: boolean; signsIn?: boolean; docsUrl?: string; quiet?: boolean; showMacInstallNote?: boolean; onInstall?: () => void }) {
   const { t } = useI18n();
   const pasteId = useId();
   const pasteOwner = useInstallPasteOwner();
@@ -273,7 +273,9 @@ function CommandRow({ command, actionLabel, signInInstanceId, installInstanceId,
         return;
       }
       if (installInstanceId) {
-        settle(await openEngineInstallOrCopy(installInstanceId, command, installOnly, pasteId));
+        const result = await openEngineInstallOrCopy(installInstanceId, command, installOnly, pasteId);
+        settle(result);
+        if (macInstall || result === "opened" || (result === "running" && !signsIn)) onInstall?.();
         return;
       }
       settle(
@@ -387,7 +389,7 @@ type SignInCapture = { url?: string; code?: string; inputGeneration?: number };
 // A phone or another PC's window cannot finish a sign-in whose browser opened on the PC, so it offers Sign In instead.
 const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
 
-export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void) {
+export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void, requireFresh = false) {
   const [current, setCurrent] = useState(instance);
   const [waiting, setWaiting] = useState(joinable(instance));
   const { t } = useI18n();
@@ -435,8 +437,9 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
 
   useEngineLoginRefresh(waiting, (instances) => {
     if (cancelled.current) return;
-    const next = instances.find((row) => row.instanceId === instance.instanceId);
-    if (!next) return;
+    const found = instances.find((row) => row.instanceId === instance.instanceId);
+    if (!found) return;
+    const next = requireFresh && found.snapshot.retainedSignIn ? { ...found, snapshot: { ...found.snapshot, authenticated: undefined } } : found;
     setCurrent(next);
     if (joinable(next)) loadCapture();
     else setCapture({});
@@ -520,9 +523,9 @@ export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: I
   return { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode };
 }
 
-export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onUpdated?: (instance: InstanceInfo) => void; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
+export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, buttonLabel, buttonClassName, forceSignIn = false, lineInTitle = false, row, note }: { instance: InstanceInfo; onStart?: () => void; onUpdated?: (instance: InstanceInfo) => void; requireFresh?: boolean; buttonLabel?: ReactNode; buttonClassName?: string; forceSignIn?: boolean; lineInTitle?: boolean; row?: (end: ReactNode) => ReactNode; note?: ReactNode }) {
   const { t } = useI18n();
-  const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated);
+  const { connected, loading, computerOnly, deviceFlow, waiting, failed, capture, busy, loginCode, setLoginCode, start, cancel, submitCode } = useEngineSignIn(instance, onUpdated, requireFresh);
   const connectedLine = <span className="text-[12px] text-ink-secondary">{t("connections.connected")}</span>;
   if (connected) return row ? row(connectedLine) : connectedLine;
   if (!forceSignIn && loading) return null;
@@ -548,7 +551,7 @@ export function EngineSignIn({ instance, onUpdated, buttonLabel, buttonClassName
           {openLink}
           {cancelButton}
         </div>}
-      </> : <button type="button" data-sign-in="" disabled={busy} onClick={() => void start()} className={buttonClassName ?? "rounded-lg bg-control px-3 py-2 font-medium text-ink hover:bg-raised-hover"}>{buttonLabel ?? t("engines.signIn")}</button>}
+      </> : <button type="button" data-sign-in="" disabled={busy} onClick={() => { onStart?.(); void start(); }} className={buttonClassName ?? "rounded-lg bg-control px-3 py-2 font-medium text-ink hover:bg-raised-hover"}>{buttonLabel ?? t("engines.signIn")}</button>}
       {failed && <span>{failed}</span>}
       {!waiting && note}
     </div>
@@ -561,6 +564,7 @@ export function EngineSetup({
   intent = "cloud",
   signIn = false,
   showMacInstallNote = true,
+  onInstall,
 }: {
   instance: InstanceInfo;
   className?: string;
@@ -569,6 +573,7 @@ export function EngineSetup({
   /** Force the sign-in card when the snapshot has no `authenticated` field. */
   signIn?: boolean;
   showMacInstallNote?: boolean;
+  onInstall?: () => void;
 }) {
   const { t } = useI18n();
   const install = instance.install;
@@ -618,7 +623,7 @@ export function EngineSetup({
       {oneClick ? (
         <div className="mt-3 flex justify-end"><EngineSignIn instance={instance} forceSignIn={signIn} /></div>
       ) : command ? (
-        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} instance={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} showMacInstallNote={showMacInstallNote} />
+        <CommandRow command={command} signInInstanceId={signInOnly ? instance.instanceId : undefined} installInstanceId={signInOnly ? undefined : instance.instanceId} instance={instance} installOnly={intent === "inject"} signsIn={intent !== "inject" && installSignsIn(install)} docsUrl={install.docsUrl} actionLabel={signInOnly ? t("engine.openSignIn") : t("engine.openInstall")} showMacInstallNote={showMacInstallNote} onInstall={onInstall} />
       ) : (
         <p className="mt-3 rounded-lg bg-inset px-2.5 py-2 text-[12px] leading-relaxed text-ink-secondary">
           {t("engine.noInstaller")}

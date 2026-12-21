@@ -1030,7 +1030,7 @@ describe("account lifecycle", () => {
     }
     await restored;
     await vi.advanceTimersByTimeAsync(180_000);
-    expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toEqual(answered);
+    expect((await f.registry.describeKnown()).find((row) => row.instanceId === account.id)?.snapshot).toEqual({ ...answered, retainedSignIn: true });
     expect(f.registry.accountAvailable(account.id)).toBe(false);
     expect(f.providers.started("unverified", account.id)).toBeNull();
     expect(f.accounts.get(account.id)).toEqual(account);
