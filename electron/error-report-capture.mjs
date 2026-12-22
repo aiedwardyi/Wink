@@ -72,8 +72,11 @@ export async function handleServerErrorReport(req, res, token, reports) {
         chunks.push(chunk);
       }
       const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      if (Object.keys(input).length === 2 && input.code === "SERVER_RUNTIME_FAILURE" && [ERROR_SITES.serverRuntime, ERROR_SITES.chatRace, ERROR_SITES.usageRefresh, ERROR_SITES.chatQueue].includes(input.site)) {
-        reports.capture({ process: "server", code: input.code, site: input.site });
+      const { exitCode } = input;
+      // Only an AI's installer has an exit code to tell.
+      const known = exitCode === undefined || (input.site === ERROR_SITES.aiUpdate && Number.isSafeInteger(exitCode));
+      if (known && Object.keys(input).length === (exitCode === undefined ? 2 : 3) && input.code === "SERVER_RUNTIME_FAILURE" && [ERROR_SITES.serverRuntime, ERROR_SITES.chatRace, ERROR_SITES.usageRefresh, ERROR_SITES.chatQueue, ERROR_SITES.aiUpdate].includes(input.site)) {
+        reports.capture({ process: "server", code: input.code, site: input.site, ...(exitCode !== undefined && { exitCode }) });
         status = 204;
       } else if (Object.keys(input).length === 1 && input.consent === false) {
         reports.setConsent(false);

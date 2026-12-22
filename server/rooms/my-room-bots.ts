@@ -4,7 +4,7 @@
 import { readFile } from "node:fs/promises";
 
 import { botChain, CHAIN_LINES, handoffTarget, republishWhenLapsed, type ChainLapses } from "../../shared/bot-chain.ts";
-import { roomResponders, typedText } from "../../shared/room-routing.ts";
+import { ROOM_LINE_WAKES_MS, roomResponders, typedText } from "../../shared/room-routing.ts";
 import { asIs, inert, PromptText } from "../replies.ts";
 import type { Message } from "../store.ts";
 import type { GuestClient } from "./guest-client.ts";
@@ -36,8 +36,6 @@ type Waiting = { roomId: string; id: string; botId: string; after: number; entry
 type Running = Waiting & { since: number; pictureAbort: AbortController; starterLimited: boolean };
 
 const refused = (status: number, error: string) => Object.assign(new Error(error), { status });
-
-const DAY = 24 * 60 * 60 * 1000;
 
 const lineOf = (entry: JoinedEntry) => `${entry.author.name}: ${entry.text}`;
 const senderId = (entry: JoinedEntry) => entry.seat ?? entry.author.id;
@@ -109,7 +107,7 @@ export class MyRoomBotTurns {
   heard(roomId: string, entry: JoinedEntry): void {
     const room = joinedRoom(roomId);
     const state = room?.state;
-    if (Date.now() - entry.at > DAY) return;
+    if (Date.now() - entry.at > ROOM_LINE_WAKES_MS) return;
     if (entry.author.kind !== "bot") return senderId(entry) === room?.me.id ? undefined : this.memberLine(roomId, entry);
     if (room?.status !== "joined" || !state?.teamBots || this.halted(roomId, entry.seq)) return;
     const hit = handoffTarget(entry, [...state.bots, ...state.teamBots], [state.host, ...state.people.map((person) => person.name)]);
@@ -298,7 +296,7 @@ export class MyRoomBotTurns {
       const said = (line: JoinedEntry, text: string) => (ours(line) ? asIs(text) : text);
       const lines: PromptText[] = [
         inert`(You are in the team room ${JSON.stringify(state.roomName)} on ${JSON.stringify(state.host)}'s Wink, as ${JSON.stringify(roomName)}. Your answer is posted there for everyone in the room. ${me} runs you${trusted.length ? `; ${trusted.join(", ")} may also make you work` : ""}; everyone else here is read-only.${hostWorks} ${collabLine(`${room.me.name} has to turn this on for you.`)}${others.length
-          ? inert` Bots here: ${others.join(", ")}. ${asIs(REACH_LINE)} @ another bot only to hand it real work, never just to thank or confirm; when the job is done, say so and tag no bot.`
+          ? inert` Bots here: ${others.join(", ")}. ${asIs(REACH_LINE)} A name without @ reaches nobody. @ another bot only to hand it real work, never just to thank or confirm; when the job is done, say so and tag no bot.`
           : ""})`,
         ...(state.instructions.trim() ? [inert`Room bulletin (shared instructions for everyone):\n${state.instructions.trim()}`] : []),
         ...(window.length ? [inert`Room lines since your last answer:`, ...window.map((line) => inert`${said(line, lineOf(line))}`)] : []),
@@ -333,6 +331,12 @@ export class MyRoomBotTurns {
       out.push(got.ok ? inert`${file.name}: ${asIs(got.value.path)}` : inert`${file.name}: (could not download)`);
     }
     return out;
+  }
+
+  /** The room and the host's id of the bot whose turn runs on this thread. */
+  seat(threadId: string) {
+    const run = this.running.get(threadId);
+    return run && { roomId: run.roomId, id: run.id };
   }
 
   planOwner(threadId: string, botId: string) {

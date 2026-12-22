@@ -1506,8 +1506,9 @@ function paneFixture() {
   const readBot = vi.fn(async () => snapshot);
   const close = vi.fn(async () => {});
   const write = vi.fn(async () => {});
+  const watch = vi.fn(async (_id: string | null) => {});
   const bot = mountBridge({
-    open, readBot, close, write, appearance: vi.fn(async () => null), resize: vi.fn(async () => {}),
+    open, readBot, close, write, watch, appearance: vi.fn(async () => null), resize: vi.fn(async () => {}),
     onData: (cb) => { receive = cb; return vi.fn(); },
     onExit: (cb) => { exits.push(cb); return vi.fn(); },
     onClosed: (cb) => { closed = cb; return vi.fn(); },
@@ -1517,7 +1518,7 @@ function paneFixture() {
   const render = (next = props) => act(async () => root.render(createElement(TerminalWorkspace, next)));
   const names = async () => (await paneRows()).map((row) => row.nick);
   const select = (nick: string | null) => (nick === null ? pickMain() : pickPane(nick));
-  return { props, render, names, select, open, readBot, close, write, snapshot,
+  return { props, render, names, select, open, readBot, close, write, watch, snapshot,
     receive: (event: Parameters<typeof receive>[0]) => receive(event),
     exit: (event: Parameters<Parameters<TerminalBridge["onExit"]>[0]>[0]) => { for (const cb of exits) cb(event); },
     closed: (event: Parameters<typeof closed>[0]) => closed(event),
@@ -1699,6 +1700,33 @@ it("keeps an exited pane listed as an ended row that still opens until the host 
   await act(async () => { f.closed({ botId: "bot-1", id: "pane-one" }); });
   expect(await f.names()).toEqual(["two"]);
   expect(shownPane()).toBe("Desk");
+});
+
+it("says which worker's terminal is on screen, and none while the window is hidden or the chat is in front", async () => {
+  const f = paneFixture();
+  let hidden = false;
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => hidden ? "hidden" : "visible");
+  const flip = async (to: boolean) => { hidden = to; await act(async () => { document.dispatchEvent(new Event("visibilitychange")); }); };
+  const now = () => f.watch.mock.calls.at(-1)?.[0] ?? null;
+  await f.render();
+  expect(now()).toBeNull();
+  await f.select("one");
+  expect(now()).toBe("pane-one");
+  await f.select("two");
+  expect(now()).toBe("pane-two");
+  await flip(true);
+  expect(now()).toBeNull();
+  await flip(false);
+  expect(now()).toBe("pane-two");
+  await f.render({ ...f.props, visible: false });
+  expect(now()).toBeNull();
+  await flip(true);
+  await flip(false);
+  expect(now()).toBeNull();
+  await f.render();
+  expect(now()).toBe("pane-two");
+  await f.select(null);
+  expect(now()).toBeNull();
 });
 
 it("removes host-closed panes and ignores events for other bots", async () => {

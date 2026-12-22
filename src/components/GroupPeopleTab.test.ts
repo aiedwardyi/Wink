@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { retryPortrait } from "@/lib/room-portraits";
-import { roomAlertsOff } from "@/lib/room-alerts";
+import { roomAlertsOn } from "@/lib/room-alerts";
 import { closeShow } from "@/lib/show-pane";
 import { PHONE_QUERY } from "@/lib/phone-swipe";
 import type { useStore } from "@/state/store";
@@ -422,14 +422,14 @@ describe("Group alerts", () => {
     await boot({ groups: [sharedGroup(), hostedTeamRoom()], joinedRooms: [joinedRoomView(true)], reducedMotion: true });
     await act(async () => store.dispatch!({ type: "select", id }));
     const details = await openGroupDetails();
-    expect(document.querySelectorAll('[aria-label="Turn off alerts for this group"]')).toHaveLength(1);
+    expect(document.querySelectorAll('[aria-label="Turn on alerts for this group"]')).toHaveLength(1);
     const alerts = details.querySelector('[role=switch]');
     await click(alerts);
-    expect(alerts?.getAttribute("aria-checked")).toBe("false");
-    expect(roomAlertsOff()).toEqual([id]);
-    await click(alerts);
     expect(alerts?.getAttribute("aria-checked")).toBe("true");
-    expect(roomAlertsOff()).toEqual([]);
+    expect(roomAlertsOn()).toEqual([id]);
+    await click(alerts);
+    expect(alerts?.getAttribute("aria-checked")).toBe("false");
+    expect(roomAlertsOn()).toEqual([]);
   });
 });
 

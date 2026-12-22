@@ -72,7 +72,7 @@ describe("desktop notifications", () => {
     vi.stubGlobal("window", {});
     showNotification(reply, vi.fn());
     expect(notices).toHaveLength(0);
-    storage.set("openmausbot.roomAlertsOff.v1", JSON.stringify(["group-1"]));
+    storage.set("openmausbot.roomAlertsOn.v1", JSON.stringify(["group-2"]));
     storage.set("omb-all-notifications", "on");
     showNotification(reply, vi.fn(), null, "group-1");
     showNotification(reply, vi.fn(), null, "group-2");
@@ -219,11 +219,11 @@ describe("desktop notifications", () => {
     expect(notices).toHaveLength(0);
   });
 
-  it("keeps a room quiet on this device once its bell is off", async () => {
+  it("keeps a room quiet on this device until its bell is on", async () => {
     installNotification("granted");
     const showNative = vi.fn();
     vi.stubGlobal("window", { focus: vi.fn(), ogb: { showNotification: showNative } });
-    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOff.v1" ? JSON.stringify(["group-1"]) : null) });
+    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOn.v1" ? JSON.stringify(["group-2"]) : null) });
     const room = (chat: string): NotifyFrame => ({ kind: "room", botId: chat, botName: "Launch", threadId: `thread-${chat}`, title: "Launch", body: "Mina: hi", icon: "" });
 
     showNotification(room("group-1"), vi.fn());
@@ -233,11 +233,11 @@ describe("desktop notifications", () => {
     expect(showNative.mock.calls.map(([payload]) => payload.botId)).toEqual(["group-2"]);
   });
 
-  it("keeps a bot's reply quiet in a group whose bell is off", async () => {
+  it("keeps a bot's reply quiet in a group whose bell is not on", async () => {
     installNotification("granted");
     const showNative = vi.fn();
     vi.stubGlobal("window", { focus: vi.fn(), ogb: { showNotification: showNative } });
-    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOff.v1" ? JSON.stringify(["group-1"]) : null) });
+    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "openmausbot.roomAlertsOn.v1" ? JSON.stringify(["group-2"]) : null) });
 
     showNotification(frame, vi.fn(), null, "group-1");
     showNotification({ ...frame, threadId: "thread-2" }, vi.fn(), null, "group-2");

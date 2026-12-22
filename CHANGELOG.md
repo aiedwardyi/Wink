@@ -2,6 +2,47 @@
 
 All notable changes to Wink, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Earlier releases are on [GitHub Releases](https://github.com/aiedwardyi/orbit-releases/releases).
 
+## [1.0.351] - 2026-12-23
+
+### Added
+- Group details has Auto translate, off at first, which translates new Korean or English messages into your language.
+- A shared group says when a teammate's bot is offline, and that it will answer once their PC is back.
+
+### Changed
+- Group alerts now start off for everyone, so switch them on for the groups you want.
+- Translations in shared groups, and Show original, stay as you left them after you switch chats, reload or restart.
+- The group Plan shows each step as a circle that closes when the step ends, and shows what a waiting bot asks.
+- The group History matches the Plan and shows the pictures and files a bot posts.
+- A bot that answers another of your bots can now post in a group, set an alarm and use more of its tools.
+- Model scores are refreshed, Muse Ember 1.1 has High and XHigh scores, and Model Index zooms smoothly with the mouse wheel.
+- Import Memory in Settings is now the same card as in a new chat, and every Settings tab opens at the top.
+- Settings > Devices shows this PC's CPU and memory, and Add a Device is one button that opens the QR code.
+- The working timer counts from the bot's latest step instead of sitting at 0s, also in groups.
+- On a phone, side pane tabs are evenly spaced, and holding one opens Close, Close others and Close all.
+
+### Fixed
+- Sign In shows up on the first check after an AI finishes installing.
+- A slow Claude update no longer stops halfway, and a failed AI update says why when it can.
+- Signing in and out keeps your place and says what it is doing, and an accepted account no longer vanishes.
+- An idle helper no longer blocks Sign Out, except on Gemini's own account.
+- A chat no longer pulls you down while you scroll up slowly, or falls behind after a brush of the wheel, a sideways swipe or PageUp.
+- Chats open at their newest message, and keep the one you were reading after a lost connection.
+- Groups you joined keep up with many replies, and a small scroll up no longer jumps to older messages.
+- A file from your bot's folders that it links in a shared group now opens on your phone.
+- A bot in a group can message your other bots again after its helper reports.
+- A bot that tags another bot in bold, or tags it again with a new request, now reaches it.
+- Translate in shared groups shows a real translation, and asks another AI if the first one can't.
+- Animated themes stay on screen when you open another chat, and Sky Palace no longer shows a white strip under replies.
+- Copying part of a reply keeps the numbers of its numbered lists.
+- Dates at the start of a line read as you typed them, and some replies no longer show as raw text.
+- The Workers list keeps showing Working while a finished helper carries on.
+- Pinned bots and groups stay in the order you drag them to.
+- The Code tab shows the current change at once, also in a long list.
+- The notice about changes on another PC now shows only when messages really clash.
+- Settings rows load again when their PC is back, without a red error while it is away.
+- A video in view when a chat opens shows its first frame.
+- Labels on pages your bot makes keep their size when you point at them.
+
 ## [1.0.350] - 2026-12-22
 
 ### Added

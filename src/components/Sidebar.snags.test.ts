@@ -165,6 +165,25 @@ it("keeps joined pin and section local through remount, then unpins in its saved
   expect(calls.filter((call) => call.path.includes("joined:r9"))).toEqual([]);
 });
 
+it("keeps a joined room dragged above another pinned group through a remount", async () => {
+  saveJoinedRoomLayout({ r9: { section: "Studio" } });
+  saveJoinedRoomPin("r9", "me", true);
+  await mount();
+  await choose(await context("host"), "Pin to top");
+  const pins = () => [...document.querySelectorAll('[data-sidebar-priority-tier="pinned"] [data-sidebar-row-id]')].map((item) => item.getAttribute("data-sidebar-row-id"));
+  expect(pins()).toEqual(["host", "joined:r9"]);
+  await act(async () => fireDrag(row("joined:r9"), "dragstart"));
+  await act(async () => fireDrag(row("host"), "dragover"));
+  await act(async () => fireDrag(row("host"), "drop"));
+  expect(pins()).toEqual(["joined:r9", "host"]);
+  await act(async () => root!.unmount());
+  root = null;
+  document.body.replaceChildren();
+  await mount();
+  await choose(await context("host"), "Pin to top");
+  expect(pins()).toEqual(["joined:r9", "host"]);
+});
+
 it.each(["drop", "menu"])("saves both parts of a joined room move by %s for the next mount", async (method) => {
   saveJoinedRoomLayout({ r9: { section: "Studio" } });
   saveJoinedRoomPin("r9", "me", true);

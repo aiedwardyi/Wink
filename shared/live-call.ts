@@ -52,6 +52,15 @@ export type VoiceAnswer = {
   turnId: string;
   answerIds: string[];
   answerHash: string;
+  /** Proven by the turn itself, for an engine that does not mark its final text. */
+  byTurn?: true;
+  /** Where the final step starts in a row that also holds the lines said before it. */
+  answerFrom?: number;
+};
+
+/** What a spoken request came to when its answer is not read out. `moving`: another account or AI is taking it over, or its question card is about to appear, so the outcome is still to come. */
+export type VoiceOutcome = Pick<VoiceAnswer, "botId" | "threadId" | "callId" | "sendId"> & {
+  outcome: "chat" | "question" | "failed" | "stopped" | "limit" | "moving";
 };
 
 export function voiceAnswerContent(sendId: string, parts: readonly string[]) {
@@ -64,11 +73,11 @@ export const CALL_ID = /^c-[0-9a-f]{12}$/;
 export const CALL_ANSWERS = ["gemini", "bot"] as const;
 export type CallAnswer = (typeof CALL_ANSWERS)[number];
 
-/** `voice` marks the voice's speech, `notice` the app's own line in the voice's place (never sent to the bot), `order` a confirmed work order, `ask` a quick ask. A call's first row gets `ms` on hang-up, and `summary` when one came back. */
-export type CallTag = { id: string; voice?: true; notice?: true; unheard?: true; order?: true; ask?: true; ms?: number; summary?: string };
+/** `voice` marks the voice's speech, `notice` the app's own line in the voice's place (never sent to the bot), `quiet` its reason for ending a quiet call, `order` a confirmed work order, `ask` a quick ask. A call's first row gets `ms` on hang-up, and `summary` when one came back. */
+export type CallTag = { id: string; voice?: true; notice?: true; quiet?: true; unheard?: true; order?: true; ask?: true; ms?: number; summary?: string };
 export type CallRoom = { id: string; kind: "host" | "joined" };
 /** `unheard`: a voice line the phone would not sound. */
-export type CallLine = { who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true };
+export type CallLine = { who: "user" | "voice" | "notice"; text: string; at?: number; unheard?: true; quiet?: true };
 const OPEN_MARKERS = ["no speech", "pause", "silence", "noise", "instruction"];
 
 /** Model markers are never speech, including a marker left open at the end of a chunk. */

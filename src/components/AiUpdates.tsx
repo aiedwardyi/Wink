@@ -1,12 +1,13 @@
 // AI app update cards in Wink's own update popup spot (UpdateBanner), and the
 // Connections Update button for Settings > Usage.
 import type { ReactNode } from "react";
-import { ArrowDownToLine, Loader2, X } from "lucide-react";
+import { ArrowDownToLine, Check, Loader2, X } from "lucide-react";
+import type { UpdateFailure } from "../../shared/provider-update";
 import { aiUpdateKey, closeRound, hideUpdates, reloadAfterUpdate, runAiUpdates, useAiUpdates, type AiUpdate } from "@/lib/ai-updates";
 import { trackButton } from "@/lib/usage-stats";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
 import { cn } from "@/lib/cn";
-import { localeTag, useI18n } from "@/lib/i18n";
+import { localeTag, useI18n, type MessageKey, type Translate } from "@/lib/i18n";
 import { useBarTip } from "./BarTip";
 import { OrbitMark } from "./OrbitRing";
 import { ProviderBrandMark } from "./ProviderIcons";
@@ -37,6 +38,37 @@ function Head({ icon, title, subtitle, onClose }: { icon?: ReactNode; title: str
   );
 }
 
+/** An update's bar: its percent, or without one a stretch that keeps passing by, over a full bar once the download is in. */
+export function UpdateBar({ percent, full }: { percent?: number | null; full?: boolean }) {
+  const moving = full || percent == null;
+  return (
+    <div
+      role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={moving ? undefined : Math.round(percent)}
+      className={cn("mt-2.5 h-1 overflow-hidden rounded-full", full ? "bg-accent/40" : "bg-control")}
+    >
+      {moving ? (
+        // Without motion a dimmed full bar, beside words that say it is working; a still part of a bar reads as stuck.
+        <div className="h-full w-2/5 animate-bar-sweep rounded-full bg-accent motion-reduce:w-full motion-reduce:animate-none motion-reduce:opacity-50" />
+      ) : (
+        <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${Math.min(100, Math.max(0, percent))}%` }} />
+      )}
+    </div>
+  );
+}
+
+const REASONS = {
+  space: "update.ai.noSpace", offline: "update.ai.offline", stopped: "update.ai.stopped", blocked: "update.ai.blocked",
+} as const satisfies Record<UpdateFailure, MessageKey>;
+
+/** Why it failed when known, then that the version in use still works. */
+const failedNote = (t: Translate, reason: UpdateFailure | undefined, note: string) => (reason ? `${t(REASONS[reason])} ${note}` : note);
+
+function progressText(t: Translate, { stage, percent }: AiUpdate) {
+  if (stage === "install") return t("update.ai.installing");
+  if (percent !== undefined) return `${Math.round(percent)}%`;
+  return stage === "download" ? t("update.startingDownload") : t("engines.updating");
+}
+
 /** One AI's update: available, updating, done or failed. */
 export function AiUpdateCard({ update }: { update: AiUpdate }) {
   const { t } = useI18n();
@@ -44,9 +76,9 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
   const later = () => hideUpdates([aiUpdateKey(update)]);
   const [title, subtitle] =
     phase === "available" ? [t("update.ai.available", { name, version: to }), t("update.ai.availableNote")]
-      : phase === "updating" ? [t("update.ai.updating", { name, version: to }), t("update.ai.updatingNote")]
+      : phase === "updating" ? [t("update.ai.updating", { name, version: to }), progressText(t, update)]
         : phase === "done" ? [t("update.ai.done", { name }), t("update.ai.doneNote", { version: to })]
-          : [t("update.ai.failed", { name }), t("update.ai.failedNote", { name, version: from })];
+          : [t("update.ai.failed", { name }), failedNote(t, update.reason, t("update.ai.failedNote", { name, version: from }))];
   return (
     <div data-ai-update={phase} className={UPDATE_CARD}>
       <Head
@@ -56,9 +88,10 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
         onClose={phase === "updating" || phase === "done" ? closeRound : later}
       />
       {phase === "updating" && (
-        <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-control">
-          <div className="h-full w-1/4 animate-pulse rounded-full bg-accent" />
-        </div>
+        <>
+          <UpdateBar percent={update.percent} full={update.stage === "install"} />
+          <div className="mt-2 text-[12px] text-ink-secondary">{t("update.ai.updatingNote")}</div>
+        </>
       )}
       {(phase === "available" || phase === "failed") && (
         <div className="mt-2.5 flex gap-2">
@@ -77,19 +110,24 @@ export function AiUpdateCard({ update }: { update: AiUpdate }) {
 }
 
 function UpdateIcons({ updates, wink }: { updates: AiUpdate[]; wink?: string }) {
+  const { t } = useI18n();
   const tip = useBarTip();
-  const items = wink ? [{ kind: "wink", name: "Wink", to: wink, phase: "available" }, ...updates] : updates;
+  const states = updates.map((each) => ({
+    ...each, percent: each.stage === "install" ? undefined : each.percent,
+    state: each.phase === "updating" ? progressText(t, each) : each.phase === "failed" && each.reason ? t(REASONS[each.reason]) : "",
+  }));
+  const items = wink ? [{ kind: "wink", name: "Wink", to: wink, phase: "available", percent: undefined, state: "" }, ...states] : states;
   return (
     <ul className="mt-2.5 flex gap-2">
-      {items.map(({ kind, name, to, phase }) => {
-        const label = `${name} ${to}`;
+      {items.map(({ kind, name, to, phase, percent, state }) => {
+        const label = state ? `${name} ${to}: ${state}` : `${name} ${to}`;
         const icon = (
           <span className="flex size-8 items-center justify-center rounded-full bg-control">
             {kind === "wink" ? <img src="/app-icon.svg?v=2" alt="" width={18} height={18} draggable={false} /> : <ProviderBrandMark driverKind={kind} size={18} />}
           </span>
         );
         return (
-          <li key={kind}>
+          <li key={kind} className="flex flex-col items-center gap-1">
             <span
               role="img" tabIndex={0} aria-label={label} aria-busy={phase === "updating"}
               className="relative flex rounded-full motion-reduce:aria-busy:ring-2 motion-reduce:aria-busy:ring-accent"
@@ -97,7 +135,9 @@ function UpdateIcons({ updates, wink }: { updates: AiUpdate[]; wink?: string }) 
             >
               {phase === "updating" ? <OrbitMark>{icon}</OrbitMark> : icon}
               {phase === "failed" && <span className="absolute right-0 top-0 size-2 rounded-full bg-danger ring-2 ring-panel" />}
+              {phase === "done" && <span className="absolute -right-0.5 -top-0.5 flex size-3 items-center justify-center rounded-full bg-success text-panel ring-2 ring-panel"><Check size={9} strokeWidth={3} aria-hidden="true" /></span>}
             </span>
+            {phase === "updating" && percent !== undefined && <span aria-hidden="true" className="text-[11px] tabular-nums text-ink-secondary">{Math.round(percent)}%</span>}
           </li>
         );
       })}
@@ -139,7 +179,8 @@ export function UpdatesEndCard({ updates }: { updates: AiUpdate[] }) {
   }
   const later = () => hideUpdates(failed.map(aiUpdateKey));
   const names = new Intl.ListFormat(localeTag(locale), { type: "conjunction" }).format(failed.map((each) => each.name));
-  const note = failed.length === 1 ? t("update.ai.failedNote", { name: names, version: failed[0].from }) : t("update.manyFailedNote");
+  const reason = failed.every((each) => each.reason === failed[0].reason) ? failed[0].reason : undefined;
+  const note = failedNote(t, reason, failed.length === 1 ? t("update.ai.failedNote", { name: names, version: failed[0].from }) : t("update.manyFailedNote"));
   return (
     <div data-ai-update="failed" className={UPDATE_CARD}>
       <Head title={t("update.ai.failed", { name: names })} subtitle={note} onClose={later} />

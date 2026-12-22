@@ -33,6 +33,7 @@ import { unwrapUserTags } from "../../shared/user-tags";
 import { decodeHref, fileTarget, isRelativeHref, localFilePath, WINDOWS_PATH } from "../../shared/markdown-file-target";
 import { savedPictureName } from "../../shared/markdown-pictures";
 import { windowsPathLinks } from "../../shared/windows-path-links";
+import { remarkDateLines } from "@/lib/date-lines";
 import { remarkWebLinks } from "@/lib/web-links";
 
 export { isRelativeHref, resolveRelativePath } from "../../shared/markdown-file-target";
@@ -240,7 +241,7 @@ export function streamBlocks(text: string): string[] {
   return blocks;
 }
 
-const REMARK = [remarkGfm, remarkWindowsPaths, remarkCardParens, remarkInlineFiles, remarkWebLinks];
+const REMARK = [remarkGfm, remarkWindowsPaths, remarkDateLines, remarkCardParens, remarkInlineFiles, remarkWebLinks];
 
 /** Parses a scrap at idle, so the first reply doesn't pay the parser's compile. */
 export function warmMarkdown() {

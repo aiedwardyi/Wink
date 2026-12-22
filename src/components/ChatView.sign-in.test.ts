@@ -604,7 +604,10 @@ describe("ChatView Gemini key card", () => {
       tool: { name: "error: Google did not accept the saved Gemini API key.", ok: false, signIn: true },
     }] };
     // a fresh instance after restart reads the saved key as signed in
-    const view = await render(refused, [{ ...agy, snapshot: { state: "available", authenticated: true, authChecked: true } }]);
+    const fresh: InstanceInfo = { ...agy, snapshot: { state: "available", authenticated: true, authChecked: true } };
+    // The check this chat starts on open ends (engine probes are time-limited); one that never ends would hold Save's own check behind it.
+    const opened = vi.fn(async (url: RequestInfo | URL) => String(url).startsWith("/api/instances") ? Response.json({ instances: [fresh] }) : new Promise<Response>(() => {}));
+    const view = await render(refused, [fresh], opened);
     await act(async () => view.dispatch({ type: "configStatus", config: { gemini: { configured: true, chatAuth: "key" } } as never }));
     expect(view.host.querySelectorAll("[data-gemini-key]")).toHaveLength(1);
     expect(view.host.querySelector("[data-sign-in-card]")).toBeNull();

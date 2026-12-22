@@ -249,7 +249,9 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
         const engine = parsed.searchParams.get("engine") ?? accountId;
         if (!/^[\w.-]{1,128}$/.test(accountId) || !/^[\w.-]{1,128}$/.test(engine)) return json(res, 400, { error: "Invalid account" });
         try {
-          const panes = await host.livePanesForAccount?.(accountId, engine);
+          const working = parsed.searchParams.get("working") === "1";
+          if (working) await host.readTurns?.();
+          const panes = await host.livePanesForAccount?.(accountId, engine, { working });
           if (panes) return json(res, 200, panes);
         } catch {}
         return json(res, 503, { count: 0, unknown: 1, generations: {} });
@@ -302,6 +304,7 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
           if (sessionId) options.sessionId = sessionId;
           if (parsed.searchParams.get("panes") === "1") options.panesOnly = true;
           if (parsed.searchParams.get("observe") === "1") options.observe = true;
+          if (parsed.searchParams.get("viewed") === "1") options.viewed = true;
           if (waitFor) options.waitFor = waitFor;
           if (waitFor && timeoutParam) options.timeoutMs = Number(timeoutParam);
           return json(res, 200, await host.readBot(botId, options));
@@ -356,14 +359,14 @@ export function createTerminalBridge({ host, updater, errorReports, saveCredenti
           const input = await readJson(req);
           // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Terminal text is untyped HTTP request input.
           if (input && typeof input === "object" && typeof input.text === "string") input.text = normalizeTerminalText(input.text);
-          await host.sendBot(botId, input, { person: sendOnly });
-          return json(res, 200, host.readBot(botId, input?.sessionId ? { sessionId: input.sessionId, observe: true } : undefined));
+          const sent = await host.sendBot(botId, input, { person: sendOnly });
+          return json(res, 200, host.readBot(botId, input?.sessionId ? { sessionId: sent?.sessionId ?? input.sessionId, observe: true } : undefined));
         }
         return json(res, 405, { error: "Method not allowed" });
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const status = error?.status === 413 ? 413 : /stale|No active|exited|Unknown terminal/i.test(message) ? 409 : /Invalid|unavailable/i.test(message) ? 400 : 500;
-        return json(res, status, notDispatched ? { error: message, notDispatched } : { error: message });
+        return json(res, status, { error: message, ...(notDispatched && { notDispatched }), ...(error?.reopens === true && { reopens: true }) });
       }
     });
     server.once("error", reject);

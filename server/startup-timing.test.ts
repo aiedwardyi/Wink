@@ -15,6 +15,7 @@ import { DATA_DIR } from "./config.ts";
 import { ClaudeDriver } from "./drivers/claude.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import * as procs from "./procs.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 
 afterEach(() => vi.useRealTimers());
 
@@ -381,12 +382,13 @@ describe("startup timing", () => {
     const dispatch = vi.fn();
     const claims = new Set<string>();
     const startTurn = runInNewContext(`${ts.transpile(turn.getText(source), { target: ts.ScriptTarget.ES2022 })}
-      async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); } startTurn`, {
+      async function startClaimedTurn(botId, text, opts, lane = false) { ${body} dispatch(botId, text, opts); return {}; } startTurn`, {
       startupTiming, applyPendingModel, currentTurnTrace, traceClaimedTurn, currentTurnEpoch: () => 0, queueMark, dispatch, isSendCancelled,
       store: { bot: () => ({ threadId: task.threadId }), taskByThread: () => task, activeLeaf: () => null }, turnStartClaims: claims,
       tryClaimTurnStart: (id: string) => { if (claims.has(id)) return false; claims.add(id); return true; },
       takeStartingHold: () => () => {},
       busyRejection: (message: string) => new Error(message), queueMicrotask() {}, laneKey, roomLanes: createRoomLanes(),
+      voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
     }) as (botId: string, text: string, opts: object) => Promise<void>;
     const pending = startTurn("b1", "queued", opts);
     expect(dispatch).not.toHaveBeenCalled();

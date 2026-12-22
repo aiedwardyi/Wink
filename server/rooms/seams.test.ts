@@ -1,13 +1,18 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import ts from "typescript";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DATA_DIR } from "../config.ts";
 import { groupPlans } from "../group-steps.ts";
+import { ownChat, serveLinkedFile, serveLinkedFolder } from "../linked-files.ts";
+import { linkedRows } from "../linked-rows.ts";
 import { Store, type GroupRecord } from "../store.ts";
-import { closeRoomsDb } from "./db.ts";
-import { hostedRoomView, isHostedThread, linkedFilesClosed } from "./guards.ts";
+import { closeRoomsDb, createRoom, type RoomAuthor } from "./db.ts";
+import * as guards from "./guards.ts";
+import { linkRoomEntry, writeRoomEntry } from "./mirror.ts";
 import { removeTestData } from "../testing/test-home.ts";
 import { turnCompletionDisposition } from "../task-recovery-flush.ts";
 import { viewTaskState } from "../task-view.ts";
@@ -87,7 +92,7 @@ describe("team rooms on the phone", () => {
       relay, store, json, traceOpenBots: () => {}, pageSize: () => undefined, OPEN_CHAT_HEADER: "x-open-chat", offscreenLimit: () => 0,
       publicBotRecord: (bot: unknown) => bot, messagePage: () => ({}), publicGroupState: (group: GroupRecord) => group,
       computerControl: { snapshot: () => ({ held: false }) }, waitingSends: () => ({}), STREAM_ID: "s", lastSeq: 0,
-      createdSections: [],
+      createdSections: [], liveTurnSteps: new Map(),
     });
     const run = (relay: boolean) => routeBlock('path === "/api/bots"', deps(relay))({ headers: {} }, {}, "/api/bots", "GET", new URL("http://x/api/bots"));
     expect((await run(true)).body.groups.map((g: GroupRecord) => g.id)).toEqual([hosted.id, plain.id]);
@@ -113,18 +118,104 @@ describe("team rooms on the phone", () => {
   });
 });
 
-describe("hosted thread seams", () => {
-  it("serves no linked file or folder from a hosted thread", async () => {
-    const serveLinkedFile = vi.fn();
-    const serveLinkedFolder = vi.fn();
-    const invoke = routeBlock(": serveLinkedFile)(", { store, json, serveLinkedFile, serveLinkedFolder, credentials: {}, linkedFilesClosed });
-    for (const kind of ["file", "folder"]) {
-      const path = `/api/threads/${hosted.threadId}/linked-${kind}`;
-      expect(await invoke({}, {}, path, "GET", new URL(`http://x${path}`), ["", hosted.threadId, kind])).toEqual({ status: 404, body: { error: "no such conversation" } });
-    }
-    expect(serveLinkedFile).not.toHaveBeenCalled();
-    expect(serveLinkedFolder).not.toHaveBeenCalled();
+const { hostedRoomView, isHostedThread } = guards;
+
+describe("files linked in a shared group's current chat", () => {
+  let folder: string;
+  let elsewhere: string;
+  let group: GroupRecord & { hosted: { roomId: string } };
+  let botId: string;
+  let close = async () => {};
+
+  beforeEach(() => {
+    folder = mkdtempSync(join(tmpdir(), "shared-links-bot-"));
+    elsewhere = mkdtempSync(join(tmpdir(), "shared-links-pc-"));
+    botId = store.patchBot(store.createBot().id, { cwd: folder })!.id;
+    const roomId = createRoom("Crew").id;
+    group = { ...store.createGroup("Crew", [botId], false, undefined, undefined, { roomId }), hosted: { roomId } };
   });
+  afterEach(async () => {
+    await close();
+    close = async () => {};
+    for (const dir of [folder, elsewhere]) rmSync(dir, { recursive: true, force: true });
+  });
+
+  const put = (path: string) => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "bytes");
+    return path;
+  };
+  const link = (path: string) => `[file](<${path}>)`;
+  const botSays = (text: string) => linkRoomEntry(store, group, store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId, name: "Bot", color: "white" } }));
+
+  /** Asks the real route, as this PC's signed-in owner. */
+  async function asks(from = store) {
+    const reply = (res: ServerResponse, status: number, body: { error: string }) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    const invoke = routeBlock(": serveLinkedFile)(", {
+      ...guards, store: from, json: reply, serveLinkedFile, serveLinkedFolder, ownChat, credentials: { bearerOk: true }, phone: undefined,
+      linkedMessages: linkedRows(from), profileSyncSettings: { deviceId: "home" }, joinedRoomThreads: new Set(), threadSyncGate: { enabled: false },
+      messageWriter: () => null, DATA_DIR, botOutputRoots: load("botOutputRoots", { store: from, workspaceDir: () => join(folder, "workspace") }),
+    });
+    const server = createServer((req, res) => {
+      const url = new URL(req.url!, "http://x");
+      void invoke(req, res, url.pathname, "GET", url, /^\/api\/threads\/([\w-]+)\/linked-(file(?:\/.*)?|folder)$/.exec(url.pathname));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    await close();
+    close = () => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); });
+    // SAFETY: a TCP server's address is an object with its port.
+    const { port } = server.address() as { port: number };
+    return (path: string, kind = "file") => fetch(`http://127.0.0.1:${port}/api/threads/${group.threadId}/linked-${kind}?path=${encodeURIComponent(path)}`);
+  }
+
+  it("opens what this PC's own bot linked, from its loaded and its stored rows", async () => {
+    const files = ["song.mp4", "voice.mp3", "cover.png", "page.html", "report.pdf", "notes.md"].map((name) => put(join(folder, name)));
+    const shots = dirname(put(join(folder, "shots", "one.png")));
+    botSays([...files, shots].map(link).join("\n"));
+    for (const from of [store, new Store(() => ({ instanceId: "fake", model: "m" }))]) {
+      const ask = await asks(from);
+      for (const path of files) {
+        const res = await ask(path);
+        expect([res.status, await res.text()], path).toEqual([200, "bytes"]);
+      }
+      const listed = await ask(shots, "folder");
+      expect([listed.status, await listed.json()]).toMatchObject([200, { files: [{ name: "one.png" }], more: 0 }]);
+    }
+  });
+
+  it("opens nothing outside the bot's folders and says that, never that the file is gone", async () => {
+    const outside = ["clip.mp4", "photo.png", "notes.md"].map((name) => put(join(elsewhere, name)));
+    botSays([...outside, elsewhere].map(link).join("\n"));
+    const ask = await asks();
+    for (const path of outside) {
+      const res = await ask(path);
+      expect([res.status, await res.json()], path).toEqual([404, { error: "not found", reason: "outside" }]);
+    }
+    expect((await ask(elsewhere, "folder")).status).toBe(404);
+  });
+
+  it("opens nothing a person, a teammate's bot or a guest linked, even under a local bot's own id and name", async () => {
+    const inside = put(join(folder, "secret.png"));
+    const outside = put(join(elsewhere, "secret.mp4"));
+    const authors: RoomAuthor[] = [
+      { kind: "person", id: "p1", name: "Teammate" },
+      { kind: "person", id: botId, name: "Bot" },
+      { kind: "bot", id: "tb-1", name: "Bot", owner: "p1" },
+      { kind: "bot", id: botId, name: "Bot", owner: "p1" },
+    ];
+    for (const author of authors) writeRoomEntry(store, group, { author, text: [inside, outside, folder].map(link).join("\n") });
+    for (const from of [store, new Store(() => ({ instanceId: "fake", model: "m" }))]) {
+      const ask = await asks(from);
+      for (const path of [inside, outside]) expect((await ask(path)).status, path).toBe(404);
+      expect((await ask(folder, "folder")).status).toBe(404);
+    }
+    // the same file opens once this PC's own bot links it
+    botSays(link(inside));
+    expect((await (await asks())(inside)).status).toBe(200);
+  });
+});
+
+describe("hosted thread seams", () => {
 
   it("continues a card in a shared group like any group", () => {
     const groupTaskResumes = new Map();

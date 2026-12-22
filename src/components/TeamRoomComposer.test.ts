@@ -19,7 +19,10 @@ import { roomResponder } from "../../shared/room-routing";
 import type { Bot } from "@/state/store-types";
 
 const joined = vi.hoisted(() => ({ view: null as (JoinedView & { entries: [] }) | null, dispatched: [] as unknown[] }));
-vi.mock("@/lib/joined-rooms", () => ({ useJoinedRoom: () => joined.view }));
+vi.mock("@/lib/joined-rooms", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/joined-rooms")>()),
+  useJoinedRoom: () => joined.view,
+}));
 vi.mock("@/lib/room-files-state", () => ({ useRoomFilesState: () => ({ deleted: [], error: null }) }));
 vi.mock("@/lib/room-translate", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/room-translate")>(),
@@ -483,7 +486,9 @@ describe("room mentions", () => {
   });
 
   it("offers teammate bots in a host room with no local bots", async () => {
-    await act(async () => root.render(createElement(TeamRoomView, { group: { ...group, room: { people: peers, teamBots } } as TeamRoom })));
+    // SAFETY: `group` is already a TeamRoom; only its room is replaced, with the fields the view reads.
+    const hosted = { ...group, room: { people: peers, teamBots, online: ["p2"] } } as TeamRoom;
+    await act(async () => root.render(createElement(TeamRoomView, { group: hosted })));
     expect((await openMentions()).map((option) => option.textContent)).toEqual(["Sora Coder · Sora'sAgent", "SoraPerson"]);
   });
 

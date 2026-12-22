@@ -3,6 +3,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Languages, MessageSquareReply } from "lucide-react";
 
 import { cn } from "@/lib/cn";
+import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { captureTranscriptAnchor, captureTranscriptScroll, restoreTranscriptAnchor, restoreTranscriptScroll, shouldResumeBottomFollow, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
@@ -88,9 +89,9 @@ type LineTranslation = ReturnType<typeof useRoomTranslation>;
 /** Hands a host row its translation, or null when the line can't be translated; the rows render in a loop. */
 export function RoomLineTranslation({ base, entryId, text, canTranslate, children }: { base: string; entryId?: string; text: string; canTranslate: boolean; children: (translation: LineTranslation | null) => ReactNode }) {
   const { locale } = useI18n();
-  const translation = useRoomTranslation(base, entryId ?? "", locale, text);
-  const show = Boolean(entryId) && canTranslate && Boolean(text.trim()) && !alreadyInLanguage(text, locale);
-  return <>{children(show ? translation : null)}</>;
+  const foreign = Boolean(entryId) && Boolean(text.trim()) && !alreadyInLanguage(text, locale);
+  const translation = useRoomTranslation(base, entryId ?? "", locale, text, foreign);
+  return <>{children(foreign && (canTranslate || translation.text) ? translation : null)}</>;
 }
 
 export function RoomTranslateButton({ translation }: { translation: LineTranslation }) {
@@ -142,8 +143,9 @@ export function TeamRoomRow({ threadId, line, mine, named, newDay = false, settl
   notice?: RoomNoticeControl; reactionNames?: ReadonlyMap<string, string>; onReact?: (message: Message, emoji: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const translation = useRoomTranslation(base, line.entryId ?? line.id, locale);
-  const showTranslate = !mine && canTranslate && Boolean(line.text.trim()) && !alreadyInLanguage(line.text, locale);
+  const foreign = !mine && Boolean(line.text.trim()) && !alreadyInLanguage(line.text, locale);
+  const translation = useRoomTranslation(base, line.entryId ?? line.id, locale, line.text, foreign);
+  const showTranslate = foreign && (canTranslate || Boolean(translation.text));
   const pictures = roomPictures(base, line.files);
   const files = line.files.filter((file) => !file.deleted && !isRoomPicture(file));
   const rowRef = useRef<HTMLDivElement>(null);
@@ -179,7 +181,7 @@ export function TeamRoomRow({ threadId, line, mine, named, newDay = false, settl
           event.preventDefault();
           event.stopPropagation();
           const point = { x: event.clientX, y: event.clientY, opener: event.currentTarget };
-          onMenu(kind === "selection" ? { kind, ...point, text: window.getSelection()?.toString() ?? "" } : { kind, ...point, target });
+          onMenu(kind === "selection" ? { kind, ...point, text: selectedText() } : { kind, ...point, target });
         }}
         onKeyDown={(event) => {
           if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
@@ -248,12 +250,14 @@ export interface RoomEmpty {
 }
 
 /** Follows the newest line while the reader is at the bottom, or just sent one. */
-export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, presence, jumpRef }: {
+export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading = false, hasMore = false, loadOlder, people = [], hostName, onReply, onReact, reactionNames, notice, empty, presence, jumpRef, atEndRef }: {
   threadId?: string;
   lines: RoomLine[]; mine: (line: RoomLine) => boolean; base: string; label: string; loading?: boolean; hasMore?: boolean; loadOlder?: (beforeCommit: () => void, onFail?: () => void) => void; people?: JoinedPerson[]; hostName?: string; onReply: (message: Message) => void;
   onReact?: (message: Message, emoji: string) => void; reactionNames?: ReadonlyMap<string, string>; notice?: RoomNoticeControl; empty?: RoomEmpty; presence?: ReactNode;
   /** Set to this transcript's jump, for a line tapped outside it. */
   jumpRef?: RefObject<((id: string | null) => void) | null>;
+  /** Tells whoever loads the lines whether the reader follows the newest one. */
+  atEndRef?: RefObject<boolean>;
 }) {
   const preview = useChatPreview();
   const shownRows = useChatPeekRows();
@@ -271,7 +275,8 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
   const canTranslate = useTranslationAvailable(base);
   const scrollRef = useRef<HTMLDivElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
-  const atEnd = useRef(true);
+  const ownEnd = useRef(true);
+  const atEnd = atEndRef ?? ownEnd;
   const [behind, setBehind] = useState(false);
   const media = useMemo(() => lines.map((line) => {
     const message = roomMessage(line);
@@ -426,7 +431,8 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
         ref={scrollRef}
         data-team-room-transcript
         data-orbit-transcript
-        data-compact-transcript={compactWindow && atEnd.current || behind && visible.length <= TRANSCRIPT_TAIL_SIZE || undefined}
+        // Only a jump's own window is measured: doing it when a reader leaves the bottom grew the rows above and moved the view.
+        data-compact-transcript={compactWindow && atEnd.current || laterCount > 0 && visible.length <= TRANSCRIPT_TAIL_SIZE || undefined}
         className={cn("min-h-0 flex-1 overflow-x-hidden overflow-y-auto", arcadeBanner && "isolate")}
         style={{ overflowAnchor: behind ? "auto" : "none" }}
         onWheel={(event) => {
@@ -453,6 +459,7 @@ export function TeamRoomTranscript({ threadId, lines, mine, base, label, loading
           if (!shouldFocusComposerOnTranscriptClick(e.target, e, window.getSelection()?.isCollapsed ?? true, e.currentTarget)) return;
           focusComposerOnActivation();
         }}
+        onCopy={copyNumbered}
         onScroll={(e) => {
           const el = e.currentTarget;
           const up = el.scrollTop < previousTop.current;

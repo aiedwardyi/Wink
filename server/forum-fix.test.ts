@@ -1308,6 +1308,7 @@ return build;
     turnStartClaims,
     joinedRoomThreads: opts.joinedRoomThreads ?? new Set<string>(),
     guestRoomTurn: opts.guestRoomTurn ?? (() => false),
+    guestStartedTurn: opts.guestRoomTurn ?? (() => false),
     readOnlyRoomTurn: opts.readOnlyRoomTurn ?? (() => false),
     findDelegationReceipt: () => undefined,
     updateReceipt: () => {},

@@ -61,6 +61,7 @@ import { liveActivityLabel } from "@/lib/live-activity";
 import { warmMedia } from "@/lib/media-index";
 import { useNoReply } from "@/lib/no-reply";
 import { useNoReplySwitch } from "@/lib/no-reply-switch";
+import { stepClock } from "@/lib/turn-origin";
 import { hydrationTurnThread, turnPhase, turnStageLabel } from "@/lib/turn-stage";
 import { useLiveReply, useThreadTurn } from "@/lib/thread-stream";
 import { Bubble, bubbleBot, versionProps } from "./ChatBubble";
@@ -98,6 +99,7 @@ import { ChatScene, sceneOf } from "./ChatScene";
 import { PromptBanner } from "./PromptBanner";
 import { CHAT_IMAGE } from "@/lib/chat-image";
 import { cn } from "@/lib/cn";
+import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { trackButton } from "@/lib/usage-stats";
 import { usePresence } from "@/lib/use-presence";
 import { useFindCurrentId, useSearchFindSeed } from "@/lib/chat-find";
@@ -114,7 +116,7 @@ import { PeerMessageBody, commLabel } from "./PeerMessage";
 import { ActivityRun, ActivityStep, CommsNotice, approvalHover } from "./ActivityRun";
 import { pinPreview } from "@/lib/pin-preview";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptAnchor, captureTranscriptScroll, holdFollowForTouch, isBottomFollowScroll, newestBelowView, onStopFollow, restoreTranscriptAnchor, restoreTranscriptScroll, scrollToFollowBottom, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptAnchor, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -1057,10 +1059,7 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     focusComposerOnActivation({ composer: composerInputRef.current });
   }, []);
 
-  const since = useMemo(() => {
-    const start = turnOrigin(bot.threadId);
-    return start === undefined ? undefined : () => turnOrigin(bot.threadId, true) ?? start;
-  }, [turnOrigin, bot.threadId]);
+  const since = useMemo(() => stepClock(turnOrigin, bot.threadId), [turnOrigin, bot.threadId]);
   const provisioning = state.provisioning[bot.id];
   const activeTask = bot.tasks?.find((task) => task.threadId === bot.threadId);
   const engine = state.instances.find((i) => i.instanceId === bot.modelSelection.instanceId);
@@ -1235,6 +1234,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   const windowAnchor = useRef<{ id?: string; index: number }>({ index: 0 });
   const [seenSnapshot, setSeenSnapshot] = useState(state.snapshots);
   const [reanchor, setReanchor] = useState<string | null>(null);
+  const heldPlace = useRef<TranscriptAnchor | null>(null);
+  const [follow, setFollow] = useState(true);
   const rehydrated = seenSnapshot !== state.snapshots;
   if (rehydrated) setSeenSnapshot(state.snapshots);
   const head = shown[0]?.id;
@@ -1253,15 +1254,23 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
       const { id, index } = windowAnchor.current;
       const at = id ? shown.findIndex((message) => message.id === id) : -1;
       if (at >= 0) setTranscriptWindow((w) => shiftForPrepend(w, at - index, false));
-      // a plain tail's first row is not where the reader is; only scrollback they asked for re-anchors
-      else if (rehydrated && id && transcriptWindow.key === transcriptKey && (transcriptWindow.expanded || transcriptWindow.end !== null)) {
-        // the reader's row is older than the new snapshot: reopen around it
-        setReanchor(id);
-        setTranscriptWindow({ key: transcriptKey, start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null });
+      else if (rehydrated && !follow && transcriptWindow.key === transcriptKey) {
+        // the window's first row can be dozens of messages above the one being read: hold that one
+        const reading = captureTranscriptAnchor(scrollRef.current);
+        const target = reading ? shown.findIndex((message) => reading.id === message.id || reading.id.endsWith(`:${message.id}`)) : -1;
+        const plain = { start: tailWindowStart(messages.length, TRANSCRIPT_TAIL_SIZE, renders), end: null };
+        if (target >= 0) {
+          heldPlace.current = reading;
+          const next = focusWindow(plain, shown.length, target, TRANSCRIPT_WINDOW_SIZE, earlier.renders);
+          setTranscriptWindow({ key: transcriptKey, ...next, expanded: next !== plain && next.end === null });
+        } else if (reading || (id && (transcriptWindow.expanded || transcriptWindow.end !== null))) {
+          // the reader's row is older than the new snapshot: reopen around it
+          setReanchor(reading?.id.split(":").at(-1) ?? id!);
+          setTranscriptWindow({ key: transcriptKey, ...plain });
+        }
       }
     }
   }
-  const [follow, setFollow] = useState(true);
   const {
     visible: windowedMessages,
     hiddenCount,
@@ -1627,7 +1636,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     // a growing composer shrinks the viewport; re-pin before paint
     if (scrollRef.current) observer.observe(scrollRef.current);
     return () => observer.disconnect();
-  }, [measure, pinBottom]);
+    // a new observer for each chat: one that stays is silent when the next chat is exactly as tall
+  }, [measure, pinBottom, transcriptKey]);
 
   // A plain tail too short to scroll pages older rows in until it fills or the thread runs out.
   // A widening window still to commit is not short of rows.
@@ -1671,6 +1681,13 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
     // downward user scroll
     previousScrollTop.current = el.scrollTop;
   }, [transcriptWindow.start, head]);
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!heldPlace.current || !el) return;
+    if (!followRef.current) restoreTranscriptAnchor(el, heldPlace.current);
+    heldPlace.current = null;
+    previousScrollTop.current = el.scrollTop;
+  }, [head]);
   // After commit and after the restore above: the height read is the committed
   // layout, and the widened window's commit runs the restore.
   useLayoutEffect(() => {
@@ -1702,7 +1719,8 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (preview) return;
-      if (e.key === "PageUp" || (e.key === "Home" && !(e.target instanceof HTMLTextAreaElement))) {
+      // in the message box both move the caret, not the chat
+      if ((e.key === "PageUp" || e.key === "Home") && !(e.target instanceof HTMLTextAreaElement)) {
         setBottomFollow(false);
       }
     };
@@ -1935,7 +1953,9 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
         data-rail-bar={railShown || undefined}
         className="isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         style={{ overflowAnchor: follow ? "none" : "auto" }}
-        onWheel={(e) => followWheel(e.deltaY)}
+        onWheel={(e) => {
+          if (e.deltaY >= 0 || wheelLeavesBottom(e.currentTarget, e.nativeEvent)) followWheel(e.deltaY);
+        }}
         onTouchStart={(e) => {
           holdFollowForTouch(e.currentTarget, e.nativeEvent, pinBottom);
           touchY.current = e.touches[0]?.clientY ?? 0;
@@ -1975,12 +1995,13 @@ export const ChatView = memo(function ChatView({ bot, hidden = false, chatCovere
           if (!shouldFocusComposerOnTranscriptClick(e.target, e, window.getSelection()?.isCollapsed ?? true, e.currentTarget)) return;
           focusComposer();
         }}
+        onCopy={copyNumbered}
         onContextMenu={(e) => {
           // rows above open their own menu; this catches a selection in the gaps
           if (e.defaultPrevented || isTouchPrimary() || !(e.target instanceof Element)) return;
           if (contextClickKind(e.target, e.clientX, e.clientY) !== "selection") return;
           e.preventDefault();
-          setMenu({ kind: "selection", x: e.clientX, y: e.clientY, opener: e.currentTarget, text: window.getSelection()?.toString() ?? "" });
+          setMenu({ kind: "selection", x: e.clientX, y: e.clientY, opener: e.currentTarget, text: selectedText() });
         }}
       >
         <div

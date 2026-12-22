@@ -10,6 +10,7 @@ import type { ToolStep } from "../../shared/tool-step.ts";
 import type { RoomModel } from "../../shared/room-model.ts";
 import type { RoomNotice } from "../store.ts";
 import type { RoomAuthor, RoomEntry, RoomFile } from "./db.ts";
+import { RoomSteps } from "./steps.ts";
 
 /** The relay cuts a socket idle for 10 minutes. */
 export const HEARTBEAT_MS = 15_000;
@@ -76,6 +77,8 @@ export interface RoomWorking {
 export type DoorFrame =
   | { kind: "steps"; plan?: GroupPlan }
   | { kind: "status"; working: RoomWorking[]; online: string[]; waiting?: string[]; helpers?: HelperStatus[]; offset?: number; more?: boolean }
+  /** How long ago each bot's latest step was; null once its turn is over. */
+  | { kind: "clock"; steps: Array<{ id: string; ago: number | null }> }
   | { kind: "entry"; entry: DoorEntry }
   | { kind: "state"; state: DoorState }
   | { kind: "reactions"; reset?: true; lines: LineReactions[] }
@@ -263,12 +266,30 @@ export function broadcastDoorStatus(roomId: string, status: RoomStatus): void {
   for (const stream of roomStreams(roomId)) for (const frame of frames) deliver(stream, frame);
 }
 
+let stepTold: ((roomId: string, id: string, at: number | null) => void) | null = null;
+
+/** Called when a bot in a hosted room moves to a new step, for the host's own windows. */
+export function onHostStep(listener: typeof stepTold): void {
+  stepTold = listener;
+}
+
+/** The latest step of every bot answering in a hosted room, on this PC or a teammate's. */
+export const hostSteps = new RoomSteps((roomId, id, at) => {
+  const ago = at === null ? null : Math.max(0, Date.now() - at);
+  for (const stream of roomStreams(roomId)) deliver(stream, { kind: "clock", steps: [{ id, ago }] });
+  stepTold?.(roomId, id, at);
+});
+
 const teamWorking = new Map<string, Map<string, { owner: string; since: number }>>();
 
 /** An owner's PC says which of its bots answer now; a bot keeps the time it was first seen. */
 export function setTeamBotsWorking(roomId: string, owner: string, ids: readonly string[]): void {
   const room = teamWorking.get(roomId) ?? new Map<string, { owner: string; since: number }>();
-  for (const [id, bot] of room) if (bot.owner === owner && !ids.includes(id)) room.delete(id);
+  for (const [id, bot] of room) {
+    if (bot.owner !== owner || ids.includes(id)) continue;
+    room.delete(id);
+    hostSteps.clear(roomId, id);
+  }
   for (const id of ids) if (!room.has(id)) room.set(id, { owner, since: Date.now() });
   if (room.size) teamWorking.set(roomId, room);
   else teamWorking.delete(roomId);

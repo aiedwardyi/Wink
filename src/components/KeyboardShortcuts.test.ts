@@ -16,10 +16,10 @@ describe("KeyboardShortcuts", () => {
   });
 
   it.each([
-    ["en", "Point at the screen and ask", "Right click"],
-    ["en", "Mark an area", "Hold right button and drag"],
-    ["ko", "화면을 가리켜 질문하기", "마우스 오른쪽 클릭"],
-    ["ko", "영역 표시하기", "마우스 오른쪽 버튼을 누르고 드래그"],
+    ["en", "Ask about your screen", "Right click"],
+    ["en", "Screenshot an area", "Hold right click and drag"],
+    ["ko", "화면에 대해 질문하기", "마우스 오른쪽 클릭"],
+    ["ko", "영역 캡처하기", "마우스 오른쪽 클릭한 채 드래그"],
   ] as const)("lists Alt and the mouse gesture only on Windows in %s for %s", (locale, label, gesture) => {
     persistPreference(locale);
     const render = () => renderToStaticMarkup(createElement(I18nProvider, null, createElement(KeyboardShortcuts)));
@@ -34,7 +34,7 @@ describe("KeyboardShortcuts", () => {
     expect(render()).not.toContain(label);
   });
 
-  it.each([["shortcuts.pointAsk", "Point at the screen and ask"], [null, null]] as const)("scrolls to the row it was opened for: %s", (reveal, label) => {
+  it.each([["shortcuts.pointAsk", "Ask about your screen"], [null, null]] as const)("scrolls to the row it was opened for: %s", (reveal, label) => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("ogb", { platform: "win32" });
     const scrolled: Element[] = [];

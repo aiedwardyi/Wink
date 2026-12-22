@@ -20,6 +20,7 @@ vi.mock("@/state/store", async (importOriginal) => {
 });
 
 import { applyLocale, I18nProvider } from "@/lib/i18n";
+import { forgetTranslations } from "@/lib/room-translate";
 import { lastShown } from "@/lib/show-pane";
 import { Transcript } from "./GroupView";
 
@@ -33,7 +34,10 @@ const group = { id: "room-1", name: "Room", threadId: "t1", memberIds: [], messa
 
 let root: ReturnType<typeof createRoot> | null = null;
 
-beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  forgetTranslations();
+});
 
 afterEach(async () => {
   vi.unstubAllGlobals();

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyLocale, I18nProvider, persistPreference } from "@/lib/i18n";
 import { StoreProvider, type InstanceInfo } from "@/state/store";
 import { EngineSignIn } from "./EngineSetup";
+import { stubSetupFetch } from "./Onboarding.test-store";
 import * as stats from "@/lib/usage-stats";
 import { EngineRow as EngineRowView } from "./EnginesSettings";
 import { ProviderRegistry } from "../../server/harness/registry.ts";
@@ -90,6 +91,17 @@ describe("engine sign-in row", () => {
     expect(fetchMock).toHaveBeenCalledWith("/api/instances/antigravity/sign-in", expect.objectContaining({ method: "POST" }));
     expect(window.ogb!.openEngineSignIn).not.toHaveBeenCalled();
     expect(host.querySelector("code")).toBeNull();
+  });
+
+  it.each([
+    ["checking", { state: "checking" }], ["unavailable", { state: "unavailable" }], ["signed in", { state: "available", authenticated: true }],
+  ] as const)("keeps a waiting sign-in's link, code box and Cancel while its engine reads as %s", async (_, snapshot) => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => json(url.endsWith("/sign-in") ? { url: "https://auth.example/sign-in", inputGeneration: 7 } : { instances: [] })));
+    const row = instance("antigravityAgent", { loginState: "pending", snapshot: { ...snapshot } });
+    await render(createElement(EngineRow, { instance: row }));
+    expect(host.querySelector("a")?.href).toBe("https://auth.example/sign-in");
+    expect(host.querySelector('input[type="password"]')).not.toBeNull();
+    expect(host.textContent).toContain("Cancel");
   });
 
   it("keeps Windows Muse blank until its authentication probe answers", async () => {
@@ -286,6 +298,7 @@ describe("engine sign-in row", () => {
     expect(host.querySelector("a")?.textContent).toBe("Open Link");
     expect(host.querySelector("a")?.href).toBe("https://auth.example/sign-in");
     const input = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+    expect([...input.classList]).toEqual(expect.arrayContaining(["text-[12px]", "max-md:text-[16px]"]));
     await act(async () => {
       input.value = " returned-code#state ";
       input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -376,8 +389,8 @@ describe("engine sign-in row", () => {
     const fetchMock = vi.fn(async (url: string) => url.endsWith("/sign-out")
       ? new Response(JSON.stringify({ error: "Sign-out failed" }), { status: 502 })
       : json({ instances: [row], candidates: [] }));
-    vi.stubGlobal("fetch", fetchMock);
-    await render(createElement(EngineRowView, { instance: row }));
+    stubSetupFetch(fetchMock);
+    await render(createElement(EngineRow, { instance: row }));
     await click("Sign Out");
     expect([...host.querySelectorAll("button")].map((node) => node.textContent)).toEqual(["Sign Out"]);
     expect(host.textContent).toContain("Couldn't sign out");

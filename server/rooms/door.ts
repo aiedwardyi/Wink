@@ -30,7 +30,9 @@ import {
   doorStreamCount,
   endDoorRoom,
   goLive,
+  hostSteps,
   onDoorStreamsChanged,
+  onHostStep,
   onlinePeople,
   openDoorStream,
   sendDoorState,
@@ -92,6 +94,8 @@ export interface RoomDoorDeps {
   /** The bot answering on a thread now, and the line it answers. */
   turnLine?(threadId: string): { from: { botId: string }; turnLineId?: string } | undefined;
   onPeopleChanged?(group: HostedGroup): void;
+  /** A teammate's bot moved to a new step; `at` is null once its turn is over. */
+  onStep?(roomId: string, id: string, at: number | null): void;
   /** A short code from the relay, null while it can't mint one. */
   mintRoomCode?(): Promise<{ code: string; exp: number } | null>;
 }
@@ -133,7 +137,7 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
     snapshots: new RateLimiter(30, MINUTE, now),
     connects: new RateLimiter(10, MINUTE, now),
     names: new RateLimiter(10, MINUTE, now),
-    // Each helper sends two pulses a minute, plus reservations, starts and exits.
+    // Each helper sends two pulses a minute, plus reservations, starts and exits; a working bot sends its step once a second.
     helperUpdates: new RateLimiter(1_200, MINUTE, now),
     reacts: new RateLimiter(60, MINUTE, now),
     notices: new RateLimiter(10, MINUTE, now),
@@ -169,6 +173,10 @@ export function configureRoomDoor(deps: RoomDoorDeps | null): void {
       door!.watched.delete(change.groupId);
     }),
   };
+  onHostStep((roomId, id, at) => {
+    // the host's windows hear their own bots' turns directly
+    if (!doorGroup(roomId)?.memberIds.includes(id)) deps.onStep?.(roomId, id, at);
+  });
   onDoorStreamsChanged((roomId, personId) => {
     // a PC that went away takes its bots' working line with it
     if (!doorStreamCount(roomId, personId)) setTeamBotsWorking(roomId, personId, []);
@@ -546,11 +554,14 @@ const helperUpdate = z.union([
   z.object({ botId: helperId, run: z.string().uuid(), pane: z.string().regex(/^[a-f0-9]{64}$/), event: z.enum(["start", "pulse", "exit"]), code: z.number().int().optional() }).strict(),
 ]);
 
+const stepUpdate = z.object({ id: helperId, ago: z.number().int().nonnegative() }).strict();
+
 async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: string, person: RoomPerson): Promise<void> {
   const body = await readJson(req, JOIN_BODY_BYTES);
   if (!body.ok) return bodyError(res, body.status);
   const helper = record(body.value)?.helper;
-  const budget = helper === undefined ? door!.statuses : door!.helperUpdates;
+  const clock = record(body.value)?.clock;
+  const budget = helper === undefined && clock === undefined ? door!.statuses : door!.helperUpdates;
   if (!budget.take(person.id)) return send(res, 429, { error: "rate-limited" });
   const still = guestByKey(bearerOf(req) ?? "");
   if (!doorGroup(roomId) || still?.roomId !== roomId || still.person.id !== person.id) return send(res, 401, { error: "unauthorized" });
@@ -576,6 +587,14 @@ async function botsWorking(req: IncomingMessage, res: ServerResponse, roomId: st
     const claimed = jobs.take(owner, update.jobId, run);
     pushRoomStatus(roomId);
     return send(res, 200, claimed ? { run } : { helpers: jobs.read(owner, update.jobId) });
+  }
+  if (clock !== undefined) {
+    const step = stepUpdate.safeParse(clock).data;
+    if (!step) return send(res, 400, { error: "bad request" });
+    if (teamBot(roomId, step.id)?.owner !== person.id) return send(res, 403, { error: "forbidden" });
+    // one that lands after the bot finished changes nothing
+    if (teamBotsWorking(roomId).some((bot) => bot.id === step.id)) hostSteps.note(roomId, step.id, Date.now() - step.ago);
+    return send(res, 200, { ok: true });
   }
   const working = record(body.value)?.working;
   if (!Array.isArray(working) || working.length > 50 || !working.every((id) => typeof id === "string")) return send(res, 400, { error: "bad request" });
@@ -854,7 +873,7 @@ async function stream(res: ServerResponse, url: URL, group: HostedGroup, person:
   if (!door!.connects.take(person.id)) return send(res, 429, { error: "rate-limited" });
   if (doorStreamCount(roomId, person.id) >= MAX_STREAMS) return send(res, 429, { error: "too many streams" });
   const after = Number(raw);
-  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-orbit-helper-names": "1" });
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-orbit-helper-names": "1", "x-orbit-bot-steps": "1" });
   door!.watched.set(group.id, roomId);
   // versioned before the open, whose online change reaches the host and must not push this state again
   const state = doorState(group, person);
@@ -865,6 +884,8 @@ async function stream(res: ServerResponse, url: URL, group: HostedGroup, person:
   const frames: DoorFrame[] = [{ kind: "state", state }, ...(told ? [] : statusFrames(roomStatus(group))), ...reactionFrames(group)];
   // One plan per frame keeps even a full roster within the stream limit.
   const members = new Set([...state.bots, ...state.teamBots].map(bot => bot.id));
+  const steps = hostSteps.ages(roomId);
+  if (steps.length) frames.push({ kind: "clock", steps });
   frames.push({ kind: "steps" });
   for (const plan of groupPlans(group.threadId)) {
     if (members.has(plan.botId)) frames.push({ kind: "steps", plan: sharedPlan(plan) });

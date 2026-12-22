@@ -11,6 +11,7 @@ import { cleanRoomText, ROOM_TEXT_MAX, roomTextTooLong } from "../../shared/room
 import { DATA_DIR } from "../config.ts";
 import { newId } from "../contracts.ts";
 import { checkedRoomName, joinerName } from "./names.ts";
+import { createTranslationTables, translationStore } from "./translation-store.ts";
 
 export type RoomGrant = "words" | "work";
 
@@ -119,16 +120,6 @@ function open(): DatabaseSync {
       host_name TEXT NOT NULL,
       PRIMARY KEY (room_id, person_id)
     );
-    CREATE TABLE IF NOT EXISTS translations (
-      room_id TEXT NOT NULL,
-      entry_id TEXT NOT NULL,
-      lang TEXT NOT NULL,
-      text TEXT NOT NULL,
-      at INTEGER NOT NULL,
-      PRIMARY KEY (room_id, entry_id, lang)
-    );
-    CREATE TRIGGER IF NOT EXISTS room_translations_delete AFTER DELETE ON rooms
-    BEGIN DELETE FROM translations WHERE room_id = OLD.id; END;
     CREATE TABLE IF NOT EXISTS log (
       room_id TEXT NOT NULL,
       seq INTEGER NOT NULL,
@@ -155,6 +146,7 @@ function open(): DatabaseSync {
     CREATE TRIGGER IF NOT EXISTS log_no_delete BEFORE DELETE ON log
     BEGIN SELECT RAISE(ABORT, 'the room log is append-only'); END;
   `);
+  createTranslationTables(db, "rooms", "id");
   const columns = (db.prepare("PRAGMA table_info(log)").all() as Array<{ name: string }>).map((column) => column.name);
   if (!columns.includes("files")) db.exec("ALTER TABLE log ADD COLUMN files TEXT");
   if (!columns.includes("author_owner")) db.exec("ALTER TABLE log ADD COLUMN author_owner TEXT");
@@ -332,15 +324,7 @@ const NOTICE_CHARS = 300;
 export const noticeText = (text: string): string =>
   text.length > NOTICE_CHARS ? `${text.slice(0, NOTICE_CHARS).replace(/[\uD800-\uDBFF]$/, "")}…` : text;
 
-export function roomTranslation(roomId: string, entryId: string, lang: string): string | undefined {
-  return (db().prepare("SELECT text FROM translations WHERE room_id = ? AND entry_id = ? AND lang = ?")
-    .get(roomId, entryId, lang) as { text: string } | undefined)?.text;
-}
-
-export function saveRoomTranslation(roomId: string, entryId: string, lang: string, text: string): void {
-  db().prepare("INSERT OR IGNORE INTO translations (room_id, entry_id, lang, text, at) VALUES (?, ?, ?, ?, ?)")
-    .run(roomId, entryId, lang, text, Date.now());
-}
+export const roomTranslations = translationStore(db);
 
 /** The newest `limit` entries, oldest first. */
 export function recentRoomEntries(roomId: string, limit: number, before = Number.MAX_SAFE_INTEGER): RoomEntry[] {

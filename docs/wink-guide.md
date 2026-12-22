@@ -89,7 +89,7 @@
 - Sync is under Settings > Account, in the desktop app. Google Sign-in syncs through a folder in the user's own Google Drive. Without Google: Drive Folder > Choose Drive Folder, then pick the same shared folder (one the user's own sync app copies between PCs) on each PC.
 - What syncs: bot profiles, sections and their order, chats, memory and chat pictures. Project folders, computer permissions, routines, keys and engine sign-ins stay on each PC.
 - If a chat changed on two PCs at once, Wink keeps both and the chat says "This chat also changed on another PC. Both versions were kept." A memory file edited on two PCs keeps the other copy beside it as `memory/<name>.conflict-<hash>.md`.
-- The phone's browser reaches a PC running Wink and that PC's chats. On the PC, turn on Settings > Devices > Let my devices use this PC (needs Google sign-in), then scan the QR with the phone and sign in with the same Google account. On another computer, open app.getwink.dev in a browser.
+- The phone's browser reaches a PC running Wink and that PC's chats. On the PC, turn on Settings > Devices > Let my devices use this PC (needs Google sign-in), then scan the QR with the phone and sign in with the same Google account. Once a device has signed in, press Add a Device there to see the QR again. On another computer, open app.getwink.dev in a browser.
 - Other ways to connect: Type a code instead (at app.getwink.dev), Someone without your Google account > Get Code, or Tailscale > Set Up for guided steps. A phone not yet set up shows "Scan the code on your PC". With sync on, the phone can switch between reachable PCs.
 
 ## Keyboard shortcuts
@@ -101,7 +101,7 @@ See Settings > Shortcuts on desktop. On a Mac, Alt is Option and Ctrl is Cmd.
 - Alt+I: Toggle Model Index. Alt+Shift+I: Cycle Model Index Tab.
 - Alt+M: Open Model Picker.
 - Alt+W: Toggle Workers. Alt+F: Toggle Folders.
-- On Windows, Alt + right click opens a question at the pointer. Enter sends the current bot your question and a picture of the window you clicked (the whole screen when you click the desktop). Drag to mark an area instead. The last Wink window you used picks the bot, including a connected PC. Esc closes the box. After you ask, its top bar moves it, and what you type in the app shows there too.
-  Windows에서 Alt + 마우스 오른쪽 클릭으로 포인터 위치에 질문 창을 여세요. Enter로 현재 봇에게 질문과 클릭한 창의 스크린샷을 보냅니다(바탕화면을 클릭하면 전체 화면). 드래그하면 영역을 지정할 수 있어요. 연결된 PC를 포함해 마지막으로 사용한 Wink 창의 봇이 답합니다. Esc로 닫으세요. 질문한 뒤에는 위쪽 바를 끌어 창을 옮길 수 있고, 앱에서 보낸 메시지도 창에 함께 표시됩니다.
+- On Windows, Alt + right click opens a question at the pointer. Enter sends the current bot your question and a picture of the window you clicked (the whole screen when you click the desktop). Hold right click and drag to screenshot an area instead. The last Wink window you used picks the bot, including a connected PC. Esc closes the box. After you ask, its top bar moves it, and what you type in the app shows there too.
+  Windows에서 Alt + 마우스 오른쪽 클릭으로 포인터 위치에 질문 창을 여세요. Enter로 현재 봇에게 질문과 클릭한 창의 스크린샷을 보냅니다(바탕화면을 클릭하면 전체 화면). 마우스 오른쪽 클릭한 채 드래그하면 영역을 캡처할 수 있어요. 연결된 PC를 포함해 마지막으로 사용한 Wink 창의 봇이 답합니다. Esc로 닫으세요. 질문한 뒤에는 위쪽 바를 끌어 창을 옮길 수 있고, 앱에서 보낸 메시지도 창에 함께 표시됩니다.
 - Ctrl+`: Toggle Terminal.
 - Ctrl+Enter: Queue Message (sends after the running turn).

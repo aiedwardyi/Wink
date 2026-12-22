@@ -13,7 +13,7 @@ import { Store, type GroupRecord, type Message } from "../store.ts";
 import type { HostedGroup } from "./asks.ts";
 import { closeRoomsDb, recentRoomEntries } from "./db.ts";
 import { goLive, openDoorStream } from "./door-streams.ts";
-import { hostedRoomView, linkedFilesClosed } from "./guards.ts";
+import { hostedRoomView, linkedFilesInFolders } from "./guards.ts";
 import { closeInvitesDb, roomCode } from "./invites.ts";
 import { writeRoomEntry } from "./mirror.ts";
 import { createPeopleOnlyRoom, peopleOnlyRoom } from "./people-only.ts";
@@ -237,15 +237,15 @@ describe("sharing a bot group", () => {
     expect(store.group(group.id)!.hosted).toEqual({ roomId: shared.roomId });
   });
 
-  it("keeps the owner's file links on old tasks, not on the shared one", () => {
+  it("keeps the shared chat's file links to the bot's folders, and old tasks as they were", () => {
     const group = crew();
     const old = group.threadId;
     store.createGroupTask(group.id);
-    expect(linkedFilesClosed(store.group(group.id)!, old)).toBe(false);
+    expect(linkedFilesInFolders(store.group(group.id)!, old)).toBe(false);
     shareGroup(deps(), group.id);
     const shared = store.group(group.id)!;
-    expect(linkedFilesClosed(shared, old)).toBe(false);
-    expect(linkedFilesClosed(shared, shared.threadId)).toBe(true);
+    expect(linkedFilesInFolders(shared, old)).toBe(false);
+    expect(linkedFilesInFolders(shared, shared.threadId)).toBe(true);
   });
 });
 

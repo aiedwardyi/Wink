@@ -233,6 +233,21 @@ describe("DeviceSwitcher", () => {
     expect(store.api.mock.calls.every(([path]) => path === "/api/devices")).toBe(true);
   });
 
+  it("keeps the menu free of the numbers Settings shows", async () => {
+    vi.useFakeTimers();
+    setDesktop();
+    const devices = [device("home", { current: true }), device("work")];
+    const load = { cpu: 34, memUsed: 57, memTotal: 100 };
+    const { host } = await renderView(devices, vi.fn(), DeviceSwitcher, false, undefined, false, { home: load, work: load });
+    const settings = document.body.appendChild(document.createElement("div"));
+    await act(async () => renderRoot(settings).render(createElement(I18nProvider, null, createElement(YourDevices, { alone: false }))));
+    await act(async () => click(host.querySelector("button[aria-expanded]")!));
+    await tick(31_000);
+    expect(settings.querySelectorAll("[data-pc-load]")).toHaveLength(2);
+    expect([...host.querySelectorAll("[data-device-id]")].map((row) => row.textContent)).toEqual(["homeThis PC", "work"]);
+    expect(host.querySelector("[data-pc-load], [data-load-room]")).toBeNull();
+  });
+
   it.each([false, true])("saves this PC with the rename check (phone %s)", async (phone) => {
     if (phone) setPhone(true); else setDesktop();
     const { host } = await renderView([device("home", { current: true }), device("work")], vi.fn(), DeviceSwitcher, phone);

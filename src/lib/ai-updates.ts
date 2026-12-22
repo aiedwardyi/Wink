@@ -2,20 +2,22 @@
 // Settings > Usage. Found through the same per-AI route as the Connections
 // Update button; Later hides a version (Wink's too) until Wink restarts.
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { providerVersion, type ProviderUpdate } from "../../shared/provider-update";
-import { endHeadsUpGap, includeInUpdateList, startHeadsUpGap } from "@/lib/heads-up-gap";
+import { providerVersion, type ProviderUpdate, type UpdateFailure, type UpdateProgress } from "../../shared/provider-update";
+import { endHeadsUpGap, includeInUpdateList, resumeHeadsUp, startHeadsUpGap } from "@/lib/heads-up-gap";
 import type { UpdaterState } from "@/lib/updater";
-import { api, type InstanceInfo } from "@/state/store";
+import { api, lastEngineCheck, type InstanceInfo } from "@/state/store";
 
 export type AiUpdatePhase = "available" | "updating" | "done" | "failed";
 
-export interface AiUpdate {
+export interface AiUpdate extends UpdateProgress {
   kind: string;
   instance: InstanceInfo;
   name: string;
   from: string;
   to: string;
   phase: AiUpdatePhase;
+  /** Why it failed, when that is known. */
+  reason?: UpdateFailure;
 }
 
 /** The AIs one Update or Update all started: one card from start to end, unless closed. */
@@ -36,12 +38,17 @@ interface AiUpdates {
 /** Wink's own updater checks on the same 10-minute timer (electron/updater.mjs). */
 const AI_UPDATE_CHECK_MS = 10 * 60 * 1000;
 
+/** How often a running install's progress is read. */
+export const AI_PROGRESS_MS = 1000;
+/** A server restarting mid-install is asked again this many times before the card gives up on it. */
+const PROGRESS_MISSES = 30;
+
 /** A finished round's "up to date" card closes by itself after this, like a toast. */
 export const AI_DONE_CARD_MS = 5000;
 
 let current: AiUpdates = { updates: [], hidden: new Set(), round: null };
 const listeners = new Set<() => void>();
-let reload: () => Promise<void> = async () => {};
+let reload: () => Promise<unknown> = async () => {};
 
 function publish(next: Partial<AiUpdates>) {
   current = { ...current, ...next };
@@ -64,6 +71,10 @@ export function useAiUpdates(): AiUpdates {
 
 /** Later: these versions stay out of the popup until Wink restarts. */
 export function hideUpdates(keys: string[]) {
+  // The server keeps a failed update until the person puts it off.
+  for (const each of current.updates) {
+    if (each.phase === "failed" && keys.includes(aiUpdateKey(each))) void api(updatePath(each.instance.instanceId), { method: "DELETE" }).catch(() => {});
+  }
   finishBeforeRestart();
   publish({ hidden: new Set([...current.hidden, ...keys]), failedRound: undefined });
   startHeadsUpGap();
@@ -85,8 +96,66 @@ function put(update: AiUpdate) {
   publish({ updates: [...rest, update] });
 }
 
-function setPhase(kind: string, phase: AiUpdatePhase) {
-  publish({ updates: current.updates.map((each) => (each.kind === kind ? { ...each, phase } : each)) });
+function setPhase(kind: string, phase: AiUpdatePhase, reason?: UpdateFailure) {
+  publish({ updates: current.updates.map((each) => (each.kind === kind ? { ...each, phase, reason, stage: undefined, percent: undefined } : each)) });
+}
+
+/** The bar only ever moves on: never back from a percent, nor from installing to downloading. */
+function setProgress(kind: string, { stage, percent }: UpdateProgress) {
+  const live = current.updates.find((each) => each.kind === kind);
+  if (live?.phase !== "updating" || live.stage === "install") return;
+  const next = percent === undefined ? live.percent : Math.max(live.percent ?? 0, percent);
+  if (stage === live.stage && next === live.percent) return;
+  publish({ updates: current.updates.map((each) => (each === live ? { ...live, stage, percent: next } : each)) });
+}
+
+/** Reads a running install's progress: until it ends, or for as long as `during` holds. */
+async function follow({ kind, instance }: AiUpdate, during?: () => boolean): Promise<ProviderUpdate | null> {
+  for (let misses = 0; ;) {
+    await new Promise((resolve) => setTimeout(resolve, AI_PROGRESS_MS));
+    if (during && !during()) return null;
+    try {
+      const { update }: { update: ProviderUpdate | null } = await api(updatePath(instance.instanceId));
+      misses = 0;
+      if (update?.status === "updating") setProgress(kind, update);
+      else if (!during) return update;
+    } catch (error) {
+      if (!during && ++misses >= PROGRESS_MISSES) throw error;
+    }
+  }
+}
+
+/** Installs, or joins the install already running. An answer lost on the way does not end an install that goes on. */
+async function install(update: AiUpdate): Promise<ProviderUpdate | null> {
+  const path = updatePath(update.instance.instanceId);
+  let waiting = true;
+  void follow(update, () => waiting);
+  try {
+    const { update: answer }: { update: ProviderUpdate | null } = await api(path, { method: "POST" });
+    return answer;
+  } catch (error) {
+    const { update: now }: { update: ProviderUpdate | null } = await api(path);
+    if (now?.status === "updating") return await follow(update);
+    if (now?.status === "failed" || now?.status === "updated") return now;
+    throw error;
+  } finally {
+    waiting = false;
+  }
+}
+
+/** An install this page did not start, such as before a window reload: the same card, until it ends. */
+async function adopt(update: AiUpdate) {
+  let phase: AiUpdatePhase = "failed";
+  let reason: UpdateFailure | undefined;
+  try {
+    const outcome = await updateOutcome(update.instance.instanceId, await follow(update), update.to, reload);
+    if (outcome.status !== "failed") phase = "done";
+    else reason = outcome.reason;
+  } catch {
+    // Wink's server went away: the card offers Try again.
+  }
+  setPhase(update.kind, phase, reason);
+  endRound(update.kind);
 }
 
 const phaseOf = (kind: string) => current.updates.find((each) => each.kind === kind)?.phase;
@@ -153,6 +222,13 @@ async function check(instance: InstanceInfo, known?: AiUpdate): Promise<AiUpdate
   const to = from ? update?.latest : undefined;
   // A background check can overlap the round's own refresh.
   if (current.round?.kinds.includes(kind) && isRunning(current.round)) return;
+  if (update && (update.status === "updating" || update.status === "failed")) {
+    if (known?.phase === "updating" || known?.phase === "failed") return;
+    const { status: phase, latest, stage, percent, reason } = update;
+    return { kind, instance, name: instance.displayName, from: update.installed ?? instance.snapshot.version ?? "", to: latest, phase, stage, percent, reason };
+  }
+  const version = providerVersion(instance.snapshot.version);
+  if (known?.phase === "failed" && !update && version && !newer(known.to, version)) return null;
   if (known?.phase === "failed" && !current.hidden.has(aiUpdateKey(known))) return;
   if (known?.phase === "done" && !current.round?.kinds.includes(kind) && !to) return null;
   if (known && known.phase !== "available" && (!to || to === known.to)) return;
@@ -168,7 +244,7 @@ async function checkUpdates(instances: InstanceInfo[], active = () => true) {
     const offer = await check(instance, before.get(kind)).catch(() => undefined);
     if (!active() || offer === undefined || !unchanged(kind)) return;
     // An install can finish before the slowest check answers.
-    if (offer && joinUpdateAll(offer)) return;
+    if (offer?.phase === "available" && joinUpdateAll(offer)) return;
     return { kind, offer };
   }));
   if (!active()) return;
@@ -176,13 +252,23 @@ async function checkUpdates(instances: InstanceInfo[], active = () => true) {
   for (const result of results) {
     if (!result || !unchanged(result.kind)) continue;
     const { kind, offer } = result;
-    if (offer && joinUpdateAll(offer)) continue;
+    if (offer?.phase === "available" && joinUpdateAll(offer)) continue;
     changes.set(kind, offer);
   }
   if (changes.size) {
     const updates = current.updates.filter((each) => !changes.has(each.kind));
-    for (const offer of changes.values()) if (offer) updates.push(offer);
-    publish({ updates });
+    const found = [...changes.values()].filter((offer) => offer !== null);
+    const running = found.filter((offer) => offer.phase === "updating");
+    if (running.length && current.round && !isRunning(current.round)) dropRound(current.round);
+    const live = current.round;
+    const kinds = running.map((offer) => offer.kind);
+    publish({
+      updates: [...updates, ...found],
+      ...(running.length && { round: { ...live, kinds: [...(live?.kinds ?? []), ...kinds], card: live?.card && [...live.card, ...kinds] } }),
+    });
+    // The person started these, so their card does not wait for a quiet moment.
+    if (found.some((offer) => offer.phase !== "available")) resumeHeadsUp(found.map(aiUpdateKey));
+    for (const offer of running) void adopt(offer);
   }
 }
 
@@ -215,11 +301,11 @@ function newer(latest: string, installed: string) {
 }
 
 /** Re-probes the AI, then reads a POST answer: only "updated" and "current" are done; null (also an unreadable feed or a missing AI) only once the AI answers with `latest` or newer. */
-export async function updateOutcome(instanceId: string, answer: ProviderUpdate | null, latest: string, reprobe: () => Promise<void>): Promise<ProviderUpdate> {
+export async function updateOutcome(instanceId: string, answer: ProviderUpdate | null, latest: string, reprobe: () => Promise<unknown>): Promise<ProviderUpdate> {
   await reprobe().catch(() => {});
   if (answer) return answer.status === "updated" || answer.status === "current" ? answer : { ...answer, status: "failed" };
   // A plain GET answers from the probe just run.
-  const { instances }: { instances: InstanceInfo[] } = await api("/api/instances");
+  const instances = await lastEngineCheck();
   const snapshot = instances.find((each) => each.instanceId === instanceId)?.snapshot;
   const installed = snapshot?.state === "available" ? providerVersion(snapshot.version) : null;
   return { installed, latest, status: installed && !newer(latest, installed) ? "updated" : "failed" };
@@ -235,18 +321,20 @@ export function runAiUpdates(updates: AiUpdate[], action: "update" | "all" | "jo
     const kinds = [...new Set([...(live?.kinds ?? []), ...added])];
     const card = live?.card && action !== "join" ? added : live?.card;
     const rest = current.updates.filter((each) => !added.includes(each.kind));
-    const installing = starting.map((each) => ({ ...each, phase: "updating" as const }));
+    const installing = starting.map((each) => ({ ...each, phase: "updating" as const, stage: undefined, percent: undefined, reason: undefined }));
     publish({ round: { kinds, card, all: live?.all || action === "all" }, updates: [...rest, ...installing] });
   }
   return Promise.all(starting.map(async (update) => {
     let phase: AiUpdatePhase = "failed";
+    let reason: UpdateFailure | undefined;
     try {
-      const { update: answer }: { update: ProviderUpdate | null } = await api(updatePath(update.instance.instanceId), { method: "POST" });
-      if ((await updateOutcome(update.instance.instanceId, answer, update.to, reload)).status !== "failed") phase = "done";
+      const outcome = await updateOutcome(update.instance.instanceId, await install(update), update.to, reload);
+      if (outcome.status !== "failed") phase = "done";
+      else reason = outcome.reason;
     } catch {
       // Offline or refused: the card offers Try again.
     }
-    setPhase(update.kind, phase);
+    setPhase(update.kind, phase, reason);
     endRound(update.kind);
   }));
 }
@@ -256,7 +344,10 @@ export function startExternalUpdate(update: AiUpdate) {
   if (phaseOf(update.kind) === "updating") return;
   const round = current.round;
   if (round && !isRunning(round)) dropRound(round);
-  put({ ...update, phase: "updating" });
+  const running = { ...update, phase: "updating" as const };
+  put(running);
+  let waiting = true;
+  void follow(running, () => waiting);
   const live = current.round;
   if (live) {
     if (!live.kinds.includes(update.kind)) publish({ round: { ...live, kinds: [...live.kinds, update.kind] } });
@@ -264,7 +355,8 @@ export function startExternalUpdate(update: AiUpdate) {
 
   // Only the request that started the install can finish it.
   return (result: ProviderUpdate | null) => {
-    if (!result || result.status === "failed") setPhase(update.kind, "failed");
+    waiting = false;
+    if (!result || result.status === "failed") setPhase(update.kind, "failed", result?.reason);
     else {
       put({ ...update, phase: "done", to: result.installed ?? update.to });
       const round = current.round;
@@ -278,7 +370,7 @@ export function startExternalUpdate(update: AiUpdate) {
 }
 
 /** Checks when Wink opens, when an AI's version changes and on Wink's update timer. Desktop app only. */
-export function useAiUpdateChecks(instances: InstanceInfo[], refresh: (probe: true) => Promise<void>) {
+export function useAiUpdateChecks(instances: InstanceInfo[], refresh: (probe: true) => Promise<unknown>) {
   const [checked, setChecked] = useState<string>();
   const installed = updatableInstances(instances);
   const latest = useRef(installed);

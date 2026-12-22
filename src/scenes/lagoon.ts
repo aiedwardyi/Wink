@@ -2,7 +2,7 @@
 // uniforms. Send drops a ripple from the chat box, the reply a smaller one
 // from its bubble, the newest bubble keeps rippling while the bot works, and
 // at night the ripple lights plankton.
-import type { SceneApi, SceneModule } from "./scene-host";
+import type { ChatSceneModule, SceneApi } from "./scene-host";
 
 const SPEED = 260;
 const RIPPLE_LIFE = 4.6;
@@ -95,7 +95,7 @@ type Ripple = { x: number; y: number; age: number; s: number };
 function create(api: SceneApi) {
   const canvas = document.createElement("canvas");
   api.layer.append(canvas);
-  const main = api.layer.parentElement;
+  let main = api.layer.parentElement;
   const pal = (): Palette => PALETTE[api.skin() as keyof typeof PALETTE] ?? PALETTE["lagoon-night"];
   const veil = () => main?.style.setProperty("--scene-veil", pal().veil);
   let width = 0;
@@ -248,6 +248,20 @@ function create(api: SceneApi) {
         ripple(r.x + 36, r.y + 18, 0.85);
       }
     },
+    leave: () => sizes.disconnect(),
+    enter(working) {
+      if (!ready || gl?.isContextLost()) return false;
+      main = api.layer.parentElement;
+      veil();
+      busy = false;
+      ripples = [];
+      burstUntil = -1;
+      flowTarget = 0;
+      flowUntil = -1;
+      if (!working) flow = 0;
+      sizes.observe(api.layer);
+      return true;
+    },
     dispose() {
       sizes.disconnect();
       main?.style.removeProperty("--scene-veil");
@@ -255,8 +269,8 @@ function create(api: SceneApi) {
       canvas.remove();
       api.layer.style.background = "";
     },
-  } satisfies ReturnType<SceneModule["create"]>;
+  } satisfies ReturnType<ChatSceneModule["create"]>;
 }
 
-const lagoon: SceneModule = { pauseOnBlur: false, create };
+const lagoon: ChatSceneModule = { pauseOnBlur: false, create };
 export default lagoon;

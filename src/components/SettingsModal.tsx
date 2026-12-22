@@ -22,6 +22,7 @@ import { TeamSection, type TeamView } from "./TeamSection";
 import { useTeamToday } from "@/lib/team-today";
 import { ModelIndexSection } from "./ModelIndexSection";
 import { SkinPicker } from "./SkinPicker";
+import { TabScroll } from "./TabScroll";
 import { GeometryPicker } from "./GeometryPicker";
 import { TerminalAppearanceRow } from "./TerminalAppearanceRow";
 import { KeyboardShortcuts } from "./KeyboardShortcuts";
@@ -653,7 +654,7 @@ export function SettingsModal({
           </div>
           {phone && section === "themes" && <div className="flex justify-end px-5 pb-3"><GeometryPicker /></div>}
 
-          <div className={cn("flex flex-1 flex-col gap-4 overflow-y-auto px-5 pb-5", fill && section === "models-index" && "px-4 pb-0")}>
+          <TabScroll tab={section} className={cn("flex flex-col gap-4 px-5 pb-5", fill && section === "models-index" && "px-4 pb-0")}>
             {section === "account" && (
               <>
                 <Card>
@@ -746,7 +747,7 @@ export function SettingsModal({
             )}
             {section === "models-index" && <ModelIndexSection />}
             {section === "shortcuts" && <KeyboardShortcuts reveal={state.appSettingsShortcut} />}
-          </div>
+          </TabScroll>
         </div>
         )}
       </div>

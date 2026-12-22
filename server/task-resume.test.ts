@@ -23,6 +23,7 @@ import {
 } from "./steer-queue.ts";
 import type { BotRecord, Message } from "./store.ts";
 import { traceClaimedTurn } from "./turn-timing.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 import { evalSlice } from "./testing/source-slice.ts";
 
 // Windows CI checks out CRLF; the slice markers below are written with \n.
@@ -90,7 +91,7 @@ function interruptRig() {
   const interruptedTurnIds = new Set<string>();
   const liveTurnIdByThread = new Map<string, string>();
   const pendingInterruptThreads = load("pendingInterruptThreads", { PendingTurnInterrupts: recovery.PendingTurnInterrupts, interruptedTurnIds });
-  const deps = { roomReplies: new Map(), roomLimits: { cancelSlot() {} }, interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} }, forumTurnWatcher: { turnStopped() {} } };
+  const deps = { roomReplies: new Map(), roomLimits: { cancelSlot() {} }, interruptedTurnIds, liveTurnIdByThread, runningTurnIdByThread: new Map(), pendingInterruptThreads, turnInterruptedAt: new Map(), tickTurnClock: () => 1, importGate: { stop() {} }, forumTurnWatcher: { turnStopped() {} }, voiceRequests: new VoiceRequests(() => {}) };
   return {
     interruptedTurnIds,
     liveTurnIdByThread,
@@ -143,6 +144,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     patchMessage: () => null,
   };
   const busyRejection = (message: string) => Object.assign(new Error(message), { status: 409, code: "BOT_BUSY" });
+  const isBusyRejection = (error: { code?: string }) => error?.code === "BOT_BUSY";
   const botHasActiveTurn = () => claims.size > 0 || bot.busy || live;
   let drainQueuedSends = () => {};
   const paneWake = { settled: vi.fn() };
@@ -156,13 +158,13 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
       claims.set(botId, threadId);
       return true;
     },
-    busyRejection,
+    busyRejection, isBusyRejection, voiceRequests: new VoiceRequests(() => {}),
     startClaimedTurn: async (_botId: string, text: string) => {
       const turnEpoch = epoch;
       if (text === "original") {
         await preparation;
         summarized = true;
-        if (turnEpoch !== epoch) return;
+        if (turnEpoch !== epoch) return { cancelled: true };
       }
       if (rejectBusy) {
         rejectBusy = false;
@@ -174,6 +176,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
       bot.busy = true;
       interrupts.started(bot.threadId, bot.id, turnEpoch);
       interrupts.bind(bot.threadId, `turn-${starts.length}`, bot.id, turnEpoch);
+      return {};
     },
     turnStartClaims: claims,
     takeStartingHold: () => () => {},
@@ -196,7 +199,7 @@ function rig(options: { preparing?: boolean; live?: boolean; error?: Error; reje
     startTurn,
     resumePaneWakes: noop, cancelUsageWait: noop,
     TASK_RESUME_PROMPT: "resume",
-    isBusyRejection: (error: { code?: string }) => error?.code === "BOT_BUSY",
+    isBusyRejection,
     broadcast: (frame: Record<string, unknown>) => frames.push(frame),
     queueMicrotask,
     drainQueuedSends: () => drainQueuedSends(),

@@ -119,6 +119,123 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
+const pinnedIds = (host: HTMLElement) => [...host.querySelectorAll(`${pinned} [data-sidebar-row]`)].map((r) => r.getAttribute("data-sidebar-row-id"));
+const altArrow = (target: Element, key: "ArrowUp" | "ArrowDown") => act(async () => void target.querySelector("button, [role=button]")!
+  .dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key, altKey: true })));
+
+describe("the person's own pinned order", () => {
+  const groups = () => [group("team", true), group("crew", true, "Other")];
+  const bots = () => [bot("one", "Work", true), bot("regular"), bot("two", "Other", true)];
+  const order = { "section:Work": ["group:team", "bot:regular", "bot:one"], "section:Other": ["group:crew", "bot:two"] };
+  const save = (extra = {}) => localStorage.setItem(SIDEBAR_ORDER_KEY, JSON.stringify({ sectionOrder: Object.keys(order), itemOrder: order, ...extra }));
+  const reload = async (nextGroups = groups(), nextBots = bots()) => {
+    await act(async () => root!.unmount());
+    document.body.replaceChildren();
+    vi.useRealTimers();
+    return mount(nextGroups, nextBots);
+  };
+
+  it("starts in the order it had before and saves nothing by itself", async () => {
+    save();
+    const before = localStorage.getItem(SIDEBAR_ORDER_KEY);
+    const { host } = await mount(groups(), bots());
+    expect(pinnedIds(host)).toEqual(["team", "one", "crew", "two"]);
+    expect(localStorage.getItem(SIDEBAR_ORDER_KEY)).toBe(before);
+  });
+
+  it("drags a group below a bot from another section and back up, and keeps it after a reload", async () => {
+    save();
+    const { host, row, calls } = await mount(groups(), bots());
+    await dragTo(row("team"), row("two"));
+    expect(pinnedIds(host)).toEqual(["one", "crew", "two", "team"]);
+    await dragTo(row("two"), row("one"));
+    expect(pinnedIds(host)).toEqual(["two", "one", "crew", "team"]);
+    expect(calls).toEqual([]);
+    const again = await reload();
+    expect(pinnedIds(again.host)).toEqual(["two", "one", "crew", "team"]);
+  });
+
+  it("marks the edge the row will land on", async () => {
+    const { host, row } = await mount(groups(), bots());
+    const first = pinnedIds(host)[0]!;
+    const last = pinnedIds(host).at(-1)!;
+    await act(async () => fireDrag(row(first), "dragstart"));
+    await act(async () => fireDrag(row(last), "dragover"));
+    expect(row(last).querySelector(".-bottom-0\\.5")).not.toBeNull();
+    await act(async () => fireDrag(row(first), "dragend"));
+    await act(async () => fireDrag(row(last), "dragstart"));
+    await act(async () => fireDrag(row(first), "dragover"));
+    expect(row(first).querySelector(".-top-0\\.5")).not.toBeNull();
+  });
+
+  it("moves a pin one row at a time by keyboard through every section", async () => {
+    save();
+    const { host, row } = await mount(groups(), bots());
+    for (const expected of [["one", "team", "crew", "two"], ["one", "crew", "team", "two"], ["one", "crew", "two", "team"], ["one", "crew", "two", "team"]]) {
+      await altArrow(row("team"), "ArrowDown");
+      expect(pinnedIds(host)).toEqual(expected);
+    }
+    await altArrow(row("team"), "ArrowUp");
+    expect(pinnedIds(host)).toEqual(["one", "crew", "team", "two"]);
+  });
+
+  it("drops a held group below a bot from another section on the phone", async () => {
+    setTestViewport(390, 844);
+    save();
+    const { host, row } = await mount(groups(), bots());
+    vi.spyOn(host.querySelector("[data-sidebar-list]")!, "getBoundingClientRect").mockReturnValue(new window.DOMRect(0, 0, 320, 600));
+    vi.spyOn(row("two"), "getBoundingClientRect").mockReturnValue(new window.DOMRect(0, 200, 320, 50));
+    const source = row("team");
+    await act(async () => touch(source, "touchstart"));
+    await act(async () => void vi.advanceTimersByTime(LONG_PRESS_MS));
+    await act(async () => touch(source, "touchmove", 220));
+    await act(async () => touch(source, "touchend"));
+    expect(pinnedIds(host)).toEqual(["one", "crew", "two", "team"]);
+  });
+
+  it("keeps the place of a renamed group and closes up after a removed bot and a group the person left", async () => {
+    save({ pinnedOrder: ["bot:two", "group:team", "bot:one", "group:crew"] });
+    const renamed = groups().map((each) => each.id === "team" ? { ...each, name: "New name" } : each);
+    const { host } = await mount(renamed, bots());
+    expect(pinnedIds(host)).toEqual(["two", "team", "one", "crew"]);
+    const without = await reload(renamed.slice(0, 1), bots().slice(1));
+    expect(pinnedIds(without.host)).toEqual(["two", "team"]);
+    await dragTo(without.row("team"), without.row("two"));
+    expect(pinnedIds(without.host)).toEqual(["team", "two"]);
+  });
+
+  it("puts an unpinned row back at its place in its section, whatever its place among the pins", async () => {
+    save({ pinnedOrder: ["bot:two", "bot:one", "group:crew", "group:team"] });
+    const { host, menu } = await mount(groups(), bots());
+    await clickMenu(await menu("team"), "Unpin");
+    expect(pinnedIds(host)).toEqual(["two", "one", "crew"]);
+    expect([...host.querySelectorAll('[data-sidebar-section-id="section:Work"] [data-sidebar-row]')].map((r) => r.getAttribute("data-sidebar-row-id"))).toEqual(["team", "regular"]);
+  });
+
+  it.each(["drag", "menu"])("pins a row again by its section after it left the pins by %s", async (way) => {
+    save({ pinnedOrder: ["bot:two", "group:crew", "bot:one", "group:team"] });
+    const { host, row, menu } = await mount(groups(), bots());
+    if (way === "drag") await dragTo(row("two"), row("regular"));
+    else {
+      await clickMenu(await menu("two"), "Move to section");
+      await clickMenu(document.querySelector("[data-section-picker]")!, "Work");
+    }
+    expect(pinnedIds(host)).toEqual(["crew", "one", "team"]);
+    await clickMenu(await menu("two"), "Pin to top");
+    // By drag it sits between the group and the bot of its section, by menu after both.
+    expect(pinnedIds(host)).toEqual(way === "drag" ? ["crew", "one", "team", "two"] : ["crew", "one", "two", "team"]);
+  });
+
+  it("leaves the pins alone when a section moves", async () => {
+    save({ pinnedOrder: ["bot:two", "group:team", "bot:one", "group:crew"] });
+    const { host } = await mount([...groups(), group("extra", false, "Other")], bots());
+    const handle = host.querySelector('[data-sidebar-section-id="section:Other"] [data-sidebar-section-header]')!;
+    await act(async () => void (handle.querySelector("[data-sidebar-section-handle]") ?? handle).dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowUp", altKey: true })));
+    expect(JSON.parse(localStorage.getItem(SIDEBAR_ORDER_KEY)!).sectionOrder.indexOf("section:Other")).toBeLessThan(JSON.parse(localStorage.getItem(SIDEBAR_ORDER_KEY)!).sectionOrder.indexOf("section:Work"));
+    expect(pinnedIds(host)).toEqual(["two", "team", "one", "crew"]);
+  });
+});
+
 describe("group pins in the sidebar", () => {
   it.each([
     ["en", false, "Pin to top"], ["en", true, "Unpin"], ["ko", false, "상단에 고정"], ["ko", true, "고정 해제"],
@@ -262,7 +379,6 @@ describe("group pins in the sidebar", () => {
     await act(async () => fireDrag(row("other"), "drop"));
     await dragTo(row("team"), target, ["Files"]);
     await dragTo(row("team"), row("other"), ["Files"]);
-    await dragTo(row("team"), row("pin"));
     await dragTo(row("team"), row("chief"));
     await dragTo(row("chief"), target);
     await flushTimers();

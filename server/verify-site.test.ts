@@ -286,12 +286,24 @@ describe("verify_site caller", () => {
     expect(store.activePath(other.threadId).some((m) => m.verify)).toBe(false);
   });
 
-  it("refuses an unknown bearer, a call with no turn, and a peer turn", async () => {
+  it("runs on a turn that answers another bot", async () => {
+    turnRegistry.settle("turn-1");
+    turnRegistry.start("turn-2", { botId, threadId, owner: "peer", depth: 1 });
+    bridge!.states = finalStates(result());
+    expect((await tool({ entry: "site" })).body.status).toBe("completed");
+  });
+
+  it("refuses a turn that answers another bot for a guest or a webhook", async () => {
+    turnRegistry.settle("turn-1");
+    turnRegistry.start("turn-2", { botId, threadId, owner: "peer", depth: 1, limited: true });
+    expect((await tool({ entry: "site" })).status).toBe(403);
+    expect(bridge!.starts).toEqual([]);
+  });
+
+  it("refuses an unknown bearer and a call with no turn", async () => {
     expect((await tool({ entry: "site" }, { auth: "Bearer nope" })).status).toBe(403);
     turnRegistry.settle("turn-1");
     expect((await tool({ entry: "site" })).status).toBe(409);
-    turnRegistry.start("turn-2", { botId, threadId, owner: "peer", depth: 1 });
-    expect((await tool({ entry: "site" })).status).toBe(403);
     expect(bridge!.starts).toEqual([]);
   });
 });

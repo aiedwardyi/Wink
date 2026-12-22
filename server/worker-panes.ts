@@ -20,7 +20,7 @@ const inputSchema = z.object({
   botId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/), label: z.string().max(40).optional(),
   command: z.string().max(64 * 1024), environment: z.record(z.string(), z.string()), mode: z.literal("send").optional(), unrouted: z.literal(true).optional(), wait: z.literal(true).optional(),
   resume: z.object({ ...savedWorker, nativeId: z.string().uuid(), movable: z.literal(true).optional(),
-    unrouted: z.literal(true).optional(), blocked: z.string().max(2000).optional() }).optional(),
+    unrouted: z.literal(true).optional(), blocked: z.string().max(2000).optional(), asked: z.string().max(2000).optional() }).optional(),
   move: z.object({ ...savedWorker, engine: savedWorker.engine.or(z.literal("agy")), nativeId: z.string().uuid().nullable(), auto: z.boolean().optional(), model: z.string().nullable(),
     transcriptPath: z.string().max(4096).nullish(), left: z.object({ at: z.number(), ids: z.array(z.string()) }).optional(), fresh: z.literal(true).optional() }).optional(),
 });
@@ -77,12 +77,13 @@ export async function workerLaunchResponse<T>(access: TerminalBridgeAccess | nul
   }
 }
 
-export async function livePanesForAccount(access: TerminalBridgeAccess | null, accountId: string, engine: string, fetchImpl: typeof fetch = fetch) {
+/** `working` leaves out helpers that are open but idle; a host that does not know the filter counts every open one. */
+export async function livePanesForAccount(access: TerminalBridgeAccess | null, accountId: string, engine: string, fetchImpl: typeof fetch = fetch, working = false) {
   // Bot panes open only through the bridge: without one, as in the browser-only launch, there are none.
   if (!access) return { count: 0, unknown: 0, generations: {} };
   if (!isInstanceId(accountId) || !isInstanceId(engine)) return null;
   try {
-    const response = await fetchImpl(`${access.url}/v1/terminal/account-panes?accountId=${encodeURIComponent(accountId)}&engine=${encodeURIComponent(engine)}`, {
+    const response = await fetchImpl(`${access.url}/v1/terminal/account-panes?accountId=${encodeURIComponent(accountId)}&engine=${encodeURIComponent(engine)}${working ? "&working=1" : ""}`, {
       headers: { authorization: `Bearer ${terminalPaneCountsGrant(access.token)}` }, redirect: "error", signal: AbortSignal.timeout(5_000),
     });
     const parsed = countSchema.safeParse(await response.json());

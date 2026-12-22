@@ -51,7 +51,7 @@ export function useInstallSignIns(instances: readonly InstanceInfo[]): string[] 
 
 export function useEngineInstall(
   instances: InstanceInfo[],
-  refresh: () => void | Promise<void>,
+  refresh: () => unknown,
   focus = true,
   ready = (row: InstanceInfo) => row.snapshot.state === "available",
 ) {
@@ -66,13 +66,6 @@ export function useEngineInstall(
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [focus]);
-
-  // The Windows install window reports its finish itself; refresh now instead of leaving the row on its next probe.
-  useEffect(() => {
-    const subscribe = window.ogb?.onEngineInstallDone;
-    if (!subscribe) return;
-    return subscribe(() => { void Promise.resolve().then(() => latest.current.refresh()).catch(() => {}); });
-  }, []);
 
   useEffect(() => {
     const installed = instances.filter((row) => ready(row) && attempts[row.instanceId]);

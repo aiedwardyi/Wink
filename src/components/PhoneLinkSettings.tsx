@@ -71,7 +71,7 @@ export function PhoneLinkSettings() {
   const tailscale = useRef<HTMLDivElement>(null);
   const remote = !onThisPc();
   const mobile = mobileDevices(useIsPhone());
-  const roster = useDevices(remote, mobile, !mobile, false);
+  const roster = useDevices(remote, mobile, !mobile, mobile ? "others" : "none");
   const current = roster[0].find((device) => device.current);
   const name = current?.name || t(mobile ? "settings.devices.currentPc" : "settings.devices.thisPc");
   const mobilePc = mobile ? { name, pc: current?.name ? t("settings.devices.namedPc", { name }) : name } : undefined;

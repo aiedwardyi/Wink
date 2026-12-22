@@ -407,6 +407,26 @@ test("rejects a stale generation with 409", async () => {
   await bridge.close();
 });
 
+test("a send that opened a closed pane again answers with the new pane, and a closed pane says a line reopens it", async (t) => {
+  const reads = [];
+  const bridge = createTerminalBridge({ host: {
+    readBot: (_botId, options) => {
+      reads.push(options.sessionId);
+      if (options.sessionId === "old") throw Object.assign(new Error("Unknown terminal: closed"), { reopens: true });
+      return { sessionId: options.sessionId };
+    },
+    sendBot: async () => ({ sessionId: "new", generation: 7 }),
+  } });
+  t.after(() => bridge.close());
+  const connection = await bridge.start();
+  const read = await fetch(`${connection.url}/v1/bots/bot-1/terminal?sessionId=old`, { headers: { authorization: `Bearer ${terminalReadGrant(connection.token, "bot-1")}` } });
+  assert.equal(read.status, 409);
+  assert.deepEqual(await read.json(), { error: "Unknown terminal: closed", reopens: true });
+  const sent = await sendRequest(connection, { body: JSON.stringify({ sessionId: "old", generation: 2, text: "more\r" }) });
+  assert.deepEqual(await sent.json(), { sessionId: "new" });
+  assert.deepEqual(reads, ["old", "new"]);
+});
+
 test("only POST reaches the send route", async () => {
   const { bridge, calls } = sendFixture();
   const connection = await bridge.start();
@@ -894,6 +914,17 @@ test("a main-only stream waits for the main shell even when workers are running"
   const main = await f.host.open({ sender: f.owner }, { botId: "bot-1", cols: 80, rows: 24 });
   const stream = await streamRequest(access, read, "?main=1");
   assert.equal((await readLines(stream.body)()).sessionId, main.id);
+});
+
+test("a read a phone makes for its screen says so, and any other read does not", async (t) => {
+  const f = liveFixture(t);
+  const { access, pane } = await openLive(f);
+  const reads = [];
+  const { readBot } = f.host;
+  f.host.readBot = (botId, options) => { reads.push(options); return readBot.call(f.host, botId, options); };
+  const headers = { authorization: `Bearer ${terminalReadGrant(access.token, "bot-1")}` };
+  for (const query of ["&viewed=1", ""]) assert.equal((await fetch(`${access.url}/v1/bots/bot-1/terminal?sessionId=${pane.id}${query}`, { headers })).status, 200);
+  assert.deepEqual(reads, [{ sessionId: pane.id, viewed: true }, { sessionId: pane.id }]);
 });
 
 test("streams the snapshot first, then chunks in seq order", async (t) => {

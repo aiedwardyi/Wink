@@ -55,7 +55,7 @@ const CALL_LINES_HEAD ="[Said on a voice call in this chat since your last turn.
 
 type LiveCallDeps = {
   cfg: AppConfig;
-  store: Pick<Store, "bot" | "activePath" | "ensureSecretCard" | "appendMessage" | "patchMessage">;
+  store: Pick<Store, "bot" | "botByThread" | "activePath" | "ensureSecretCard" | "appendMessage" | "patchMessage">;
   dataDir: string;
   taskPacket: (threadId: string) => TaskResumePacket | null;
   allowed?: (room?: CallRoom) => boolean;
@@ -71,10 +71,12 @@ type ModelCatalogLookup = (instanceId: string) => { models: { options: readonly 
 const requestSchema = z.looseObject({ callId: z.string().regex(CALL_ID).optional(), threadId: z.string().optional() });
 type CallRequest = z.infer<typeof requestSchema>;
 
-const lineSchema = z.object({ who: z.enum(["user", "voice", "notice"]), text: z.string(), at: z.number().finite().optional(), unheard: z.literal(true).optional() });
-const linesSchema = z.object({ recordOnly: z.literal(true).optional(), callId: z.string().regex(CALL_ID), lines: z.array(lineSchema).min(1).max(LINES_MAX) });
+const lineSchema = z.object({ who: z.enum(["user", "voice", "notice"]), text: z.string(), at: z.number().finite().optional(), unheard: z.literal(true).optional(), quiet: z.literal(true).optional() });
 const count = z.number().int().nonnegative();
 const ms = z.number().finite().nonnegative();
+/** A call that only records sends its length with its last lines, or alone. */
+const linesSchema = z.object({ recordOnly: z.literal(true).optional(), callId: z.string().regex(CALL_ID), lines: z.array(lineSchema).max(LINES_MAX), ms: ms.optional() })
+  .refine((body) => body.lines.length > 0 || (body.recordOnly && body.ms !== undefined));
 const statsSchema = z.object({
   device: z.enum(["phone", "desktop"]),
   ms,
@@ -359,7 +361,11 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
   const lines = (body: CallRequest, res: ServerResponse, bot: BotRecord) => {
     const parsed = linesSchema.safeParse(body);
     if (!parsed.success) return json(res, 400, { error: "callId and 1-50 lines required" });
-    const { callId, lines: said, recordOnly } = parsed.data;
+    const { callId, lines: said, recordOnly, ms: length } = parsed.data;
+    // A recorded call may end after the bot moved to another chat. Its lines belong to the chat it was in.
+    const threadId = (recordOnly && body.threadId) || bot.threadId;
+    // A line whose receipt was lost comes again.
+    const kept = recordOnly ? store.activePath(threadId).filter((row) => row.call?.id === callId) : [];
     const ids: string[] = [];
     let user = false;
     for (const line of said) {
@@ -369,16 +375,21 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
       const call: CallTag = { id: callId };
       if (recordOnly || line.who === "notice") call.notice = true;
       if (line.who !== "user") call.voice = true;
+      if (line.who === "notice" && line.quiet) call.quiet = true;
       if (line.who === "voice" && line.unheard) call.unheard = true;
       const content = { text, call, kind: "text" as const };
       const at = line.at !== undefined ? Math.min(line.at, now()) : undefined;
       const stamp = at ? { ...content, at } : content;
-      const row = store.appendMessage(bot.threadId, line.who === "user"
+      const role = line.who === "user" ? "user" : "bot";
+      if (at && kept.some((row) => row.at === at && row.role === role && row.text === text)) continue;
+      const row = store.appendMessage(threadId, line.who === "user"
         ? { ...stamp, role: "user" }
         : { ...stamp, role: "bot", engine: "geminiAgent" });
       ids.push(row.id);
       if (line.who === "user") user = true;
     }
+    const first = recordOnly && length !== undefined ? store.activePath(threadId).find((row) => row.call?.id === callId) : undefined;
+    if (first?.call && first.call.ms === undefined) store.patchMessage(threadId, first.id, { call: { ...first.call, ms: Math.round(length!) } });
     if (user && !recordOnly) deps.settled?.(bot.id, bot.threadId);
     return json(res, 200, { ids });
   };
@@ -429,7 +440,8 @@ export function createLiveCallRoutes(deps: LiveCallDeps) {
     const body = parsed.data;
     const bot = store.bot(m[1]!);
     if (!bot) return json(res, 404, { error: "no such bot" });
-    if (body.threadId !== undefined && body.threadId !== bot.threadId) return stale(res);
+    const recorded = m[2] === "lines" && body.recordOnly === true && body.threadId !== undefined && store.botByThread(body.threadId)?.id === bot.id;
+    if (body.threadId !== undefined && body.threadId !== bot.threadId && !recorded) return stale(res);
     const key = cfg.gemini?.apiKey?.trim();
     if (m[2] === "token" && !key) return json(res, 409, { error: "Add a Gemini key to call.", cardId: keyCard(bot) });
     if (deps.allowed?.() === false) return json(res, 403, { error: "Voice calls unavailable." });

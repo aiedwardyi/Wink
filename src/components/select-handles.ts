@@ -1,5 +1,6 @@
 // Drag handles and Copy for the phone's Select text: phones draw neither for a
 // selection a script made, so these stand in for them.
+import { selectedText } from "@/lib/selected-text";
 
 const EDGE = 8;
 /** Touch box width in styles.css. */
@@ -127,7 +128,7 @@ export function showSelectHandles(row: Element, content: Element, copyLabel: str
   layer.addEventListener("mousedown", (e) => e.preventDefault());
   copy.addEventListener("click", () => {
     // nothing copied keeps the selection for the phone's own copy
-    void copied(window.getSelection()?.toString() ?? "").then((ok) => { if (ok) onCopy(); });
+    void copied(selectedText()).then((ok) => { if (ok) onCopy(); });
   });
   document.addEventListener("selectionchange", place);
   document.addEventListener("scroll", place, true);

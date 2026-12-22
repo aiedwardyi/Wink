@@ -5,6 +5,8 @@ export interface MapFile {
   binary?: boolean;
   deleted?: boolean;
   ranges?: [number, number][];
+  /** Moves when the file or the commit it is compared against does, so a reader re-reads only the diffs that changed. */
+  stamp?: string;
 }
 
 export interface MapWorker {

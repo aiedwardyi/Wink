@@ -220,7 +220,8 @@ export function clearSendRunning(botId: string): void {
 }
 
 export interface RoomDrain {
-  post?: { attended: boolean };
+  /** `entryId`: the shared group's log entry of the post that tagged the bot. */
+  post?: { attended: boolean; entryId?: string };
   groupId: string;
   hop: number;
   rootId?: string;

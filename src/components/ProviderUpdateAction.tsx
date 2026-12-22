@@ -6,7 +6,7 @@ import { useI18n } from "@/lib/i18n";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 
 /** One action for the engine, including when multiple accounts share its CLI. */
-export function ProviderUpdateAction({ instance, reload }: { instance: InstanceInfo; reload: () => Promise<void> }) {
+export function ProviderUpdateAction({ instance, reload }: { instance: InstanceInfo; reload: () => Promise<unknown> }) {
   const { t } = useI18n();
   const { instanceId, snapshot } = instance;
   const path = `/api/instances/${encodeURIComponent(instanceId)}/update`;
@@ -14,6 +14,7 @@ export function ProviderUpdateAction({ instance, reload }: { instance: InstanceI
   const [pending, setPending] = useState(false);
   const running = useRef(false);
   const checkId = useRef(0);
+  const [asked, setAsked] = useState(0);
 
   useEffect(() => {
     if (!window.ogb || snapshot.state !== "available" || !snapshot.version || running.current) return;
@@ -23,7 +24,14 @@ export function ProviderUpdateAction({ instance, reload }: { instance: InstanceI
         (last?.installed && providerVersion(snapshot.version) === last.installed && (last.status === "updated" || last.status === "current") ? last : null));
     }).catch(() => { /* Offline checks leave the row alone. */ });
     return () => { checkId.current++; };
-  }, [path, snapshot.state, snapshot.version]);
+  }, [path, snapshot.state, snapshot.version, asked]);
+  // Started elsewhere, such as from the update card: ask until it ends.
+  const elsewhere = offer?.status === "updating";
+  useEffect(() => {
+    if (!elsewhere) return;
+    const timer = setInterval(() => setAsked((count) => count + 1), 2000);
+    return () => clearInterval(timer);
+  }, [elsewhere]);
 
   if (!offer || snapshot.state !== "available") return null;
   if (offer.status === "updated" || offer.status === "current") return <span role="status">v{offer.installed}</span>;
@@ -50,11 +58,12 @@ export function ProviderUpdateAction({ instance, reload }: { instance: InstanceI
       setPending(false);
     }
   };
-  const message = !pending && offer.status === "failed" ? t("engines.updateError") : null;
+  const busy = pending || elsewhere;
+  const message = !busy && offer.status === "failed" ? t("engines.updateError") : null;
   const title = t("engines.updateVersion", { name: instance.displayName, version: offer.latest });
   return <span className="flex min-w-0 flex-wrap items-center gap-x-2">
-    <button type="button" className={ROW_BUTTON} onClick={() => void apply()} disabled={pending} title={title} aria-label={title}>
-      {t(pending ? "engines.updating" : "engines.update")}
+    <button type="button" className={ROW_BUTTON} onClick={() => void apply()} disabled={busy} title={title} aria-label={title}>
+      {t(busy ? "engines.updating" : "engines.update")}
     </button>
     {message && <span role="status" className="whitespace-normal">{message}</span>}
   </span>;

@@ -10,9 +10,9 @@ import { Presence } from "@/lib/use-presence";
 import { api } from "@/state/store";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { StepMark } from "./DeviceSetupParts";
-import { DeviceIcon, useDevices, type DeviceItem } from "./DeviceSwitcher";
+import { DeviceIcon, loadOf, useDevices, type DeviceItem } from "./DeviceSwitcher";
 import { Fold } from "./Fold";
-import { PcLoadBars } from "./PcLoadBars";
+import { PcLoadBars, type PcLoad } from "./PcLoadBars";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { AccountGroup } from "./UsageDesk";
 
@@ -58,8 +58,23 @@ export function DeviceRow({ icon, name, sub, control, ready, quiet, children }: 
   );
 }
 
+/** A whole row that is one button and opens what sits right under it. Folded, it takes its box's bottom corners, so the last row of a card fills to its edge. */
+export function RowButton({ icon, open, controls, disabled, onPress, children }: { icon: ReactNode; open: boolean; controls: string; disabled?: boolean; onPress: () => void; children: ReactNode }) {
+  return (
+    <button type="button" data-row-button="" disabled={disabled} aria-expanded={open} aria-controls={controls} onClick={onPress}
+      className="relative flex w-full items-center gap-3 border-hairline/70 px-3 py-2.5 text-[13px] font-medium leading-5 text-ink-secondary not-first:border-t not-disabled:hover:bg-raised/50 not-disabled:hover:text-ink disabled:opacity-50 aria-[expanded=false]:rounded-b-[inherit]">
+      {icon}
+      {children}
+    </button>
+  );
+}
+
 /** A blank row the height of a device row, held until a list first answers. */
-export const PendingRow = ({ sub }: { sub?: boolean }) => <DeviceRow name={"\u00a0"} sub={sub ? "\u00a0" : undefined} control={<span />} />;
+export const PendingRow = ({ sub, children }: { sub?: boolean; children?: ReactNode }) => <DeviceRow name={"\u00a0"} sub={sub ? "\u00a0" : undefined} control={<span />}>{children}</DeviceRow>;
+
+/** A row's CPU and memory lines, or their room until the numbers arrive. */
+const LoadLines = ({ load, open = true, instant }: { load?: PcLoad; open?: boolean; instant?: boolean }) =>
+  <Fold open={open} instant={instant} className="max-sm:col-span-full!">{load ? <PcLoadBars load={load} /> : <div data-load-room="" className="h-11" />}</Fold>;
 
 type ComputerList = {
   alone?: boolean;
@@ -67,7 +82,7 @@ type ComputerList = {
 };
 
 export function YourDevices(props: ComputerList) {
-  return <PcList roster={useDevices(true, true, true, false)} {...props} />;
+  return <PcList roster={useDevices(true, true, true, "all")} {...props} />;
 }
 
 const pcOrder = (device: DeviceItem) => device.offline ? 2 : device.checking ? 1 : 0;
@@ -131,10 +146,11 @@ export function PcList({ roster, mobile = false, alone = false, header }: Comput
           onConfirm={() => removing && remove(removing.deviceId, removing.name)} onCancel={() => setAsking(false)} />}
       </Presence>
     }>
-      {mobile ? null : known ? <DeviceRow icon={<DeviceIcon device={here} className={ROW_ICON} />} name={here?.name ?? thisPc} sub={here && thisPc} /> : <PendingRow sub />}
+      {/* This PC is always online, so its lines always have room. */}
+      {mobile ? null : known ? <DeviceRow icon={<DeviceIcon device={here} className={ROW_ICON} />} name={here?.name ?? thisPc} sub={here && thisPc}><LoadLines load={loadOf(loads, here)} /></DeviceRow> : <PendingRow sub><LoadLines /></PendingRow>}
       {rows.map((device) => {
         if (!device) return message;
-        const load = loads.get(device.deviceId)?.value;
+        const load = loadOf(loads, device);
         const online = !device.offline && !device.checking;
         const sub = device.checking ? t("chrome.deviceChecking") : device.offline ? t("chrome.deviceOffline") : mobile ? undefined : <span className="text-success">{t("settings.devices.online")}</span>;
         return <DeviceRow key={device.deviceId} icon={mobile ? undefined : <DeviceIcon device={device} className={cn(ROW_ICON, device.offline && "opacity-60")} />} name={device.name} quiet={!mobile && device.offline} sub={sub} ready={mobile && online ? t("settings.devices.online") : undefined}
@@ -143,7 +159,7 @@ export function PcList({ roster, mobile = false, alone = false, header }: Comput
               setRemoving(device);
               setAsking(true);
             }} aria-label={t("settings.phoneAccess.removeAria", { name: device.name })} className={ROW_BUTTON}>{t("settings.phoneAccess.remove")}</button> : null}>
-          <Fold open={!device.offline && Boolean(load || (online && device.measured))} instant={mobile} className="max-sm:col-span-full!">{load ? <PcLoadBars load={load} /> : <div data-load-room="" className="h-11" />}</Fold>
+          <LoadLines load={load} open={!device.offline && Boolean(load || (online && device.measured))} instant={mobile} />
           {notice?.deviceId === device.deviceId && message}
         </DeviceRow>;
       })}

@@ -111,6 +111,7 @@ const tokenMismatch = (claimed: { botId: string; threadId: string } | undefined,
 
 export const PLAN_HINT = "This plan is big: write a card and hand it to a helper (terminal_playbook) before the first edit.";
 
+const OWNER_ASKS_BOTS = "Only the owner can ask you to message other bots.";
 const readOnlyRefusal = (tool: string) => `${tool} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`;
 const roomRefusal = (e: unknown) => ({ status: (e as { status?: number }).status ?? 500, error: `the room refused it: ${(e as Error).message}` });
 
@@ -125,6 +126,8 @@ async function publishRoomPicture(picture: RoomPicture, path: string, name: stri
 export function createInternalRoutes(deps: InternalRouteDeps) {
   const caller = (req: IncomingMessage | undefined, botId: string, threadId: string): CommsSource | undefined => deps.resolveCommsCaller
     ? deps.resolveCommsCaller(req?.headers?.authorization) : { botId, threadId };
+  // a turn someone else had a part in reaches the owner's other bots only on the owner's own request
+  const guestGroupTurn = (botId: string, threadId: string, rootId?: string | null) => Boolean(!rootId && deps.guestTurn?.(botId, threadId) && deps.store.groupByThread(threadId));
   const {
     cfg,
     utilityParentPort,
@@ -387,6 +390,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
       const reader = body.reader === true;
       const depth = snapshot?.depth ?? 0;
       if (source.readOnly || deps.readOnlyTurn(fromBotId, source.threadId)) return json(res, 403, { error: readOnlyRefusal("ask_bot") });
+      if (!reader && guestGroupTurn(fromBotId, source.threadId, snapshot?.rootId)) return json(res, 403, { error: OWNER_ASKS_BOTS });
       if (!requestedId || !message) return json(res, 400, { error: "toBotId and message required" });
       if (requestedId === fromBotId) return json(res, 400, { error: "a bot cannot message itself" });
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });
@@ -773,6 +777,7 @@ export function createInternalRoutes(deps: InternalRouteDeps) {
         return json(res, 403, { error: "source thread does not belong to sender" });
       }
       if (source.readOnly || deps.readOnlyTurn(from.id, fromThreadId)) return json(res, 403, { error: readOnlyRefusal("delegate_bot") });
+      if (guestGroupTurn(from.id, fromThreadId, snapshot?.rootId)) return json(res, 403, { error: OWNER_ASKS_BOTS });
       const active = snapshot && turnRegistry.get(snapshot.turnId);
       if (!snapshot || !active) return json(res, 200, { error: "This turn has ended, so it can't message teammates." });
       if (depth >= MAX_COMMS_DEPTH) return json(res, 200, { error: "message chains are limited to one hop" });

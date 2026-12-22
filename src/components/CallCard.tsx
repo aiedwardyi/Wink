@@ -16,10 +16,12 @@ export function CallCard({ rows, live, botName, forceOpen = false }: { rows: Mes
     if (forceOpen) setOpen(true);
   }, [forceOpen]);
   const first = rows[0]!;
-  const said = useMemo(() => rows.filter((row) => isVoiceLine(row) && row.text?.trim()), [rows]);
+  const talk = useMemo(() => rows.filter((row) => !row.call?.quiet), [rows]);
+  const ended = rows.find((row) => row.call?.quiet)?.text;
+  const said = useMemo(() => talk.filter((row) => isVoiceLine(row) && row.text?.trim()), [talk]);
   const time = formatTime((live ? first : said.at(-1) ?? first).at, localeTag(locale));
-  const stripe = useMemo(() => callStripe(rows), [rows]);
-  const summary = callSummary(rows);
+  const stripe = useMemo(() => callStripe(talk), [talk]);
+  const summary = callSummary(talk);
   const [shownFirst] = useState(summary);
   const ms = first.call?.ms ?? (said.length ? said.at(-1)!.at - said[0]!.at : 0);
   return (
@@ -46,7 +48,8 @@ export function CallCard({ rows, live, botName, forceOpen = false }: { rows: Mes
                 ))}
               </div>
             )}
-            <p key={summary} className={cn("mt-2 line-clamp-2 min-h-[2lh] text-[14px] leading-snug", summary !== shownFirst && "animate-fade-in")}>{summary}</p>
+            {(summary || !ended) && <p key={summary} className={cn("mt-2 line-clamp-2 min-h-[2lh] text-[14px] leading-snug", summary !== shownFirst && "animate-fade-in")}>{summary}</p>}
+            {ended && <p data-call-ended className="mt-1 text-[13px] leading-snug text-ink-secondary">{ended}</p>}
             {said.length > 0 && (
               <button
                 type="button"

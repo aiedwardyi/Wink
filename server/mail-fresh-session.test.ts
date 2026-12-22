@@ -23,6 +23,8 @@ import { asksNudge } from "./task-asks.ts";
 import * as turns from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
 import { removeTestData } from "./testing/test-home.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
+import { voiceTurn } from "./voice-answer.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 function section(from: string, to: string): string {
@@ -105,7 +107,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       store, bot: sender, threadId, task, instanceId, model, instance,
       requestedModel: model, astra: false,
       text, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
-      compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
+      finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: sender.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
@@ -124,7 +126,7 @@ it.each([false, true])("delivers a full reply once after session recycle (arrive
       graceInputs: {}, summaryGrace: {}, summarySkipped: false, codexHistory: false, logSummaryWait: () => {},
       seed: {}, systemSeed: undefined, systemSeeds: { set: () => ({}) },
       pendingInterruptThreads: { started: () => {} }, effort: undefined, leanStartup: false, webhook: false, session: undefined, isUnattended: () => false, turnCwdByThread: new Map(),
-      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, readOnly: false, keyModelMoves: new Map(),
+      joinRunningTurn, guestTurnInput, runningTurnIdByThread: new Map(), wordlessReply: { dispatched() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, readOnly: false, keyModelMoves: new Map(),
     });
     store.markTaskDispatched(sender.id, threadId, instanceId, model);
     expect(capture).toHaveBeenCalledTimes(1);

@@ -64,6 +64,14 @@ it("marks only an open question the reader can answer", () => {
   expect(tasks({ ...input, needs: new Set() })?.next[0]?.waiting).toBeFalsy();
 });
 
+it("shows the words a bot asked, not the card's own title", () => {
+  const questions = new Map([["a", { id: "q", at: 2, card: { title: "Your bot has a question", subtitle: "Piano or guitar?", askUser: true } }]]);
+  const rows = tasks({ plans: [{ botId: "a", updatedAt: 2, plan }], needs: new Set(["a"]), questions })!;
+  expect(rows.next[0]?.detail).toBe("Piano or guitar?");
+  const busy = tasks({ plans: [{ botId: "a", updatedAt: 2, plan }], needs: new Set(["a"]), questions, working: [{ id: "a" }] })!;
+  expect(busy.current[0]).toMatchObject({ state: "ask", detail: "Piano or guitar?" });
+});
+
 it("uses old bot plans only at home and never uses seeded steps or goals", () => {
   const taskState = { botId: "a", goal: "Old", updatedAt: 1, plan };
   const read = (extra: object) => tasks(localActivity({ name: "Video", messages: [], taskState, ...extra } as unknown as Group, room, ""));
@@ -72,4 +80,36 @@ it("uses old bot plans only at home and never uses seeded steps or goals", () =>
   expect(read({ taskState: { ...taskState, instructionStep: "Write" } })).toBeUndefined();
   expect(read({ hosted: { roomId: "shared" } })).toBeUndefined();
   expect(read({ plans: [{ botId: "a", updatedAt: 3, plan: [] }] })).toBeUndefined();
+});
+
+it("keeps a step's key and place while it starts, ends and other bots save", () => {
+  const read = (status: "pending" | "active" | "done", saved: [number, number], working: GroupJobsInput["working"] = []) => {
+    const rows = tasks({ working, plans: [
+      { botId: "b", updatedAt: saved[1], plan: [{ step: "Print", status: "pending" }] },
+      { botId: "a", goal: "Film", goalAt: 1, updatedAt: saved[0], plan: [{ step: "Write", status }, { step: "Cut", status: "pending" }] },
+    ] })!;
+    return [...rows.current, ...rows.next, ...rows.done].sort((x, y) => x.place - y.place).map(row => `${row.place} ${row.key} ${row.state}`);
+  };
+  expect(read("pending", [2, 1])).toEqual(["0 write todo", "1 cut todo", "2 print todo"]);
+  expect(read("active", [2, 3])).toEqual(["0 write begun", "1 cut todo", "2 print todo"]);
+  expect(read("active", [4, 3], [{ id: "a" }])).toEqual(["0 write run", "1 cut todo", "2 print todo"]);
+  expect(read("done", [4, 5])).toEqual(["0 write done", "1 cut todo", "2 print todo"]);
+});
+
+it("says a step runs only while its own bot works, and names the app's own word for it", () => {
+  const plans = [{ botId: "a", updatedAt: 1, plan }];
+  const first = (input: Partial<GroupJobsInput>) => tasks({ plans, ...input })!.current[0];
+  expect(first({ working: [{ id: "a", label: "Reading a file" }] })).toMatchObject({ state: "run", step: "readingFile" });
+  expect(first({ working: [{ id: "a", step: "searchingWeb" }] })).toMatchObject({ state: "run", step: "searchingWeb" });
+  expect(first({ working: [{ id: "a", label: "Thinking" }] })?.step).toBeUndefined();
+  expect(first({ queued: ["a"] })).toMatchObject({ state: "queued" });
+  expect(first({ working: [{ id: "a" }], bots: [{ ...a, owner: "p" }, b], online: [] })).toMatchObject({ state: "queued" });
+});
+
+it("gives a step one title, without its owner's name, before, while and after its bot works on it", () => {
+  const read = (status: "pending" | "active" | "done", working: GroupJobsInput["working"] = []) => {
+    const rows = tasks({ working, plans: [{ botId: "a", updatedAt: 1, plan: [{ step: "One: Cut the film", status }, { step: "Print", status: "pending" }] }] })!;
+    return [...rows.current, ...rows.next, ...rows.done].find(row => row.key === "one: cut the film")?.title;
+  };
+  expect([read("pending"), read("active"), read("active", [{ id: "a" }]), read("done")]).toEqual(Array(4).fill("Cut the film"));
 });

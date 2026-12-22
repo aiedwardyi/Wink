@@ -38,6 +38,8 @@ type Deps = {
   dispatch(row: LimitWait, prompt: string): Promise<void>;
   changed?(row: LimitWait, view?: UsageWaitView): void;
   released?(row: LimitWait, detail?: ReleaseDetail): void;
+  /** A signed-out turn found no other account to go on with. */
+  stayed?(threadId: string): void;
 };
 
 export class LimitWaits {
@@ -81,6 +83,16 @@ export class LimitWaits {
   pendingFailure(threadId: string, turnId: string | undefined): boolean {
     const turn = this.turns.get(threadId);
     return Boolean(turn && turn.turnId === turnId && (turn.failure || (turn.waitId && this.chains.get(turn.waitId)?.rejected)));
+  }
+
+  /** The ended turn's work may still go on under another account or AI, or after a reset. */
+  unsettled(threadId: string, turnId: string | undefined): boolean {
+    return this.pendingFailure(threadId, turnId) || Boolean(this.turns.get(threadId)?.turnId === turnId && this.turns.get(threadId)?.rejection);
+  }
+
+  /** The work is on its way to another account or AI, not waiting for a reset. */
+  moving(threadId: string): boolean {
+    return this.recoveries.has(threadId) || this.store.all().some(row => row.threadId === threadId && row.state === "dispatching" && !this.faulted.has(row.id));
   }
 
   continuation(id?: string) {
@@ -172,7 +184,8 @@ export class LimitWaits {
     if (!turn || turn.turnId !== turnId) return;
     this.turns.delete(threadId);
     if (turn.rejection && !ok && !interrupted) {
-      void this.recover(turn.botId, threadId, turn.selection, () => !this.currentFor(turn.botId, undefined, turn)?.busy, turn, !promptAccepted);
+      void this.recover(turn.botId, threadId, turn.selection, () => !this.currentFor(turn.botId, undefined, turn)?.busy, turn, !promptAccepted)
+        .then(() => { if (!this.moving(threadId)) this.deps.stayed?.(threadId); });
       return;
     }
     const previous = turn.waitId ? this.store.get(turn.waitId) : undefined;

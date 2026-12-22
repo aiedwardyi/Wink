@@ -222,6 +222,8 @@ if (argAfter("--output-format") === "json") {
     ? [{ type: "system", subtype: "init", model: "claude-haiku-5-5" }, { type: "assistant", message: { content: [{ type: "text", text: "fake generated text" }] } }, result]
     : result;
   process.stdout.write(`${JSON.stringify(reply)}\n`);
+  // A CLI that has answered and is still closing: stays until it is killed.
+  if (process.env.FAKE_CLAUDE_GENERATE_LINGER === "1") await new Promise(() => setInterval(() => {}, 60_000));
   process.exit(0);
 }
 

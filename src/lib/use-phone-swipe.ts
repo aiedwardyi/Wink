@@ -35,18 +35,30 @@ type Drag = {
 const TAP_ENTER_PX = 32;
 const FLICK_STILL_MS = 100;
 
+/** Over an animated theme only a tapped chat's parts fade in: the painting is up already, and fading it would show the bare page.
+ *  They do not slide, because the scene calms itself under the text column where it stands in this frame. */
+function partsOverScene(stage: HTMLElement): Element[] | undefined {
+  const scene = stage.querySelector("main[data-scene] > [data-chat-scene]");
+  return scene ? [...scene.parentElement!.children].filter((part) => part !== scene) : undefined;
+}
+
 function settle(stages: (HTMLElement | null | undefined)[], from: number, to: number, opacity = 1) {
   const animations: Animation[] = [];
   for (const stage of stages) {
     if (!stage) continue;
     stage.style.transform = to ? `translateX(${to}px)` : "";
-    if (reducedMotion() || typeof stage.animate !== "function") continue;
-    animations.push(stage.animate(
-      [{ transform: `translateX(${from}px)`, opacity }, { transform: `translateX(${to}px)`, opacity: 1 }],
-      { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING },
-    ));
+    const animation = slide(stage, from, to, opacity);
+    if (animation) animations.push(animation);
   }
   return animations;
+}
+
+function slide(node: Element, from: number, to: number, opacity: number) {
+  if (reducedMotion() || !("animate" in node)) return;
+  return node.animate(
+    [{ transform: `translateX(${from}px)`, opacity }, { transform: `translateX(${to}px)`, opacity: 1 }],
+    { duration: SWIPE_MOTION_MS, easing: SWIPE_SPRING },
+  );
 }
 
 export type PhoneSwipePeek = { from: string; id: string; step: SwipeStep };
@@ -90,7 +102,14 @@ export function usePhoneSwipe(
     }
     const ids = latest.current.order();
     const dir = Math.sign(ids.indexOf(botId) - ids.indexOf(from));
-    settle([el, rider?.current], ids.includes(from) && ids.includes(botId) ? dir * TAP_ENTER_PX : 0, 0, 0);
+    const parts = partsOverScene(el);
+    if (!parts) {
+      settle([el, rider?.current], ids.includes(from) && ids.includes(botId) ? dir * TAP_ENTER_PX : 0, 0, 0);
+      return;
+    }
+    settle([rider?.current], 0, 0, 0);
+    el.style.transform = "";
+    for (const part of parts) slide(part, 0, 0, 0);
   }, [botId, el, rider]);
 
   const hasBot = Boolean(botId);

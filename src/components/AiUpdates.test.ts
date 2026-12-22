@@ -4,11 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as stats from "@/lib/usage-stats";
 
-import { AI_DONE_CARD_MS, checkAiUpdate, resetAiUpdates, showUpdates, useAiUpdateChecks, useAiUpdates } from "@/lib/ai-updates";
+import { AI_DONE_CARD_MS, AI_PROGRESS_MS, checkAiUpdate, resetAiUpdates, showUpdates, useAiUpdateChecks, useAiUpdates } from "@/lib/ai-updates";
 import { HEADS_UP_GAP_MS } from "@/lib/heads-up-gap";
 import { applyLocale, I18nProvider } from "@/lib/i18n";
 import type { UpdaterState } from "@/lib/updater";
 import type { InstanceInfo } from "@/state/store";
+import type { ProviderUpdate } from "../../shared/provider-update";
 
 import { UsageUpdateAction } from "./AiUpdates";
 import { UpdateButton } from "./Sidebar";
@@ -25,11 +26,13 @@ function instance(driverKind: string, displayName: string, version: string, extr
 const claude = instance("claudeAgent", "Claude", "2.1.200");
 const codex = instance("codex", "Codex", "0.147.0");
 const gemini = instance("geminiAgent", "Gemini", "0.30.0");
-type Update = { status: "available" | "current" | "updated" | "failed"; installed: string | null; latest: string };
+type Update = Pick<ProviderUpdate, "status" | "installed" | "latest"> & Partial<ProviderUpdate>;
 type Offers = { claudeAgent: string | null; codex: string | null; geminiAgent: string | null };
 // What GET /api/instances/:id/update offers, and what a POST answers, per AI.
 let offers: Offers = { claudeAgent: null, codex: null, geminiAgent: null };
 let posts: Partial<Record<keyof Offers, () => Promise<Update | null>>> = {};
+// What a GET says instead of an offer while an update runs, or once it failed, per AI.
+let states: Partial<Record<keyof Offers, Update | null>> = {};
 // The version Claude answers with when the AIs are probed again; null: it no longer reads as installed.
 let probed: string | null = null;
 const updated = (version: string): Update => ({ status: "updated", installed: version, latest: version });
@@ -43,6 +46,9 @@ const fetch = vi.fn(async (path: string, init?: RequestInit) => {
   const kind: keyof Offers = path.includes("codex") ? "codex" : path.includes("gemini") ? "geminiAgent" : "claudeAgent";
   const latest = offers[kind];
   if (init?.method === "POST") return reply(await (posts[kind]?.() ?? Promise.resolve(updated(latest ?? ""))));
+  const state = states[kind];
+  if (init?.method === "DELETE") return reply(null);
+  if (state !== undefined) return reply(state);
   const installed = { claudeAgent: claude, codex, geminiAgent: gemini }[kind].snapshot.version ?? null;
   return reply(latest ? { status: "available", installed, latest } : null);
 });
@@ -82,6 +88,7 @@ beforeEach(() => {
   applyLocale("en");
   offers = { claudeAgent: "2.1.204", codex: null, geminiAgent: null };
   posts = {};
+  states = {};
   probed = claude.snapshot.version ?? null;
   winkState = { status: "idle" };
   fetch.mockClear();
@@ -921,4 +928,164 @@ it.each([false, true])("after X the spinning Update button restores AI progress 
   await click(pill());
   expect(card()?.dataset.aiUpdate).toBe("updating");
   expect(posted()).toHaveLength(1);
+});
+
+const bar = () => card()?.querySelector<HTMLElement>('[role="progressbar"]');
+const fill = () => bar()?.querySelector<HTMLElement>("div");
+const updating = (more: Partial<ProviderUpdate> = {}): Update => ({ status: "updating", installed: "2.1.200", latest: "2.1.204", ...more });
+const failure = (more: Partial<ProviderUpdate> = {}): Update => ({ status: "failed", installed: "2.1.200", latest: "2.1.204", ...more });
+/** Lets the page read a running update's progress once more. */
+const tick = async () => {
+  await act(async () => { await vi.advanceTimersByTimeAsync(AI_PROGRESS_MS); });
+  await settle();
+};
+async function whileTimed(run: () => Promise<void>) {
+  vi.useFakeTimers();
+  try { await run(); } finally { vi.useRealTimers(); }
+}
+
+it("shows the real download like Wink's own card, never going back, then the install", () => whileTimed(async () => {
+  desktop();
+  let finish: (value: Update) => void = () => {};
+  posts.claudeAgent = () => new Promise<Update>((resolve) => { finish = resolve; });
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  const percent = async (value: number) => {
+    states.claudeAgent = updating({ stage: "download", percent: value });
+    await tick();
+    return [fill()?.style.width, bar()?.getAttribute("aria-valuenow")];
+  };
+  states.claudeAgent = updating({ stage: "download" });
+  await tick();
+  expect(text()).toContain("Starting download…");
+  expect(await percent(12)).toEqual(["12%", "12"]);
+  expect(text()).toContain("12%");
+  expect(await percent(42)).toEqual(["42%", "42"]);
+  expect(text()).toContain("42%");
+  expect(text()).toContain("You can close this. Updates keep going.");
+  expect(await percent(30)).toEqual(["42%", "42"]);
+  states.claudeAgent = updating({ stage: "install" });
+  await tick();
+  expect(text()).toContain("Installing…");
+  expect(text()).not.toContain("%");
+  expect(fill()?.className).toContain("animate-bar-sweep");
+  expect(await percent(50)).toEqual(["", null]);
+  await act(async () => finish(updated("2.1.204")));
+  await settle();
+  expect(text()).toContain("Claude is up to date");
+}));
+
+it("without a published size the bar keeps moving, and with reduced motion it fills instead of standing still at a part", async () => {
+  desktop();
+  posts.claudeAgent = () => new Promise(() => {});
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  expect(text()).toContain("Updating…");
+  expect(fill()?.className).toContain("animate-bar-sweep");
+  expect(fill()?.className).not.toContain("w-1/4");
+  expect(fill()?.className).toContain("motion-reduce:w-full");
+});
+
+it("after a window reload shows the running update, not a new offer, until it ends", () => whileTimed(async () => {
+  desktop();
+  states.claudeAgent = updating({ stage: "download", percent: 42 });
+  await show(createElement(Checks, { instances: [claude] }), createElement(UpdateBanner));
+  await settle();
+  expect(card()?.dataset.aiUpdate).toBe("updating");
+  expect(text()).toContain("42%");
+  expect(button("Update")).toBeUndefined();
+  states.claudeAgent = updating({ stage: "download", percent: 77 });
+  await tick();
+  expect(text()).toContain("77%");
+  probed = "2.1.204";
+  states.claudeAgent = null;
+  await tick();
+  expect(text()).toContain("Claude is up to date");
+  expect(posted()).toEqual([]);
+}));
+
+it.each([
+  ["en", "space", "This computer has no space left."], ["en", "offline", "There's no internet connection."],
+  ["en", "stopped", "The download stopped before it finished."], ["en", "blocked", "This computer blocked the installer."],
+  ["ko", "space", "이 컴퓨터에 남은 공간이 없어요."], ["ko", "stopped", "다운로드가 끝나기 전에 멈췄어요."],
+] as const)("a failed update says why (%s, %s) and stays through checks and a reload", async (locale, reason, words) => {
+  localStorage.setItem("omb-locale", locale);
+  desktop();
+  states.claudeAgent = failure({ reason });
+  try {
+    for (let reload = 0; reload < 2; reload++) {
+      await show(createElement(Checks, { instances: [claude] }), createElement(UpdateBanner));
+      await settle();
+      await act(async () => checkAiUpdate(claude));
+      expect(card()?.dataset.aiUpdate).toBe("failed");
+      expect(text()).toContain(words);
+      expect(text()).toContain("2.1.200");
+      await act(async () => root?.unmount());
+      resetAiUpdates();
+    }
+  } finally {
+    localStorage.removeItem("omb-locale");
+  }
+});
+
+it("says why a pressed update failed, and Later tells Wink to let it go", async () => {
+  desktop();
+  posts.claudeAgent = async () => failure({ reason: "stopped" });
+  await checkAiUpdate(claude);
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  await settle();
+  states.claudeAgent = failure({ reason: "stopped" });
+  await act(async () => checkAiUpdate(claude));
+  expect(text()).toContain("Claude didn't update");
+  expect(text()).toContain("The download stopped before it finished. Claude 2.1.200 still works.");
+  await click(button("Later"));
+  expect(card()).toBeNull();
+  expect(fetch.mock.calls.filter(([, init]) => init?.method === "DELETE").map(([path]) => path)).toEqual(["/api/instances/claudeAgent-main/update"]);
+});
+
+it("keeps following an install whose answer was lost", () => whileTimed(async () => {
+  desktop();
+  await checkAiUpdate(claude);
+  posts.claudeAgent = async () => { throw new TypeError("network"); };
+  states.claudeAgent = updating({ stage: "download", percent: 60 });
+  await show(createElement(UpdateBanner));
+  await click(button("Update"));
+  await settle();
+  await tick();
+  expect(card()?.dataset.aiUpdate).toBe("updating");
+  expect(text()).toContain("60%");
+  states.claudeAgent = failure({ reason: "offline" });
+  await tick();
+  expect(text()).toContain("There's no internet connection.");
+}));
+
+it("Update all shows each AI's own state", () => whileTimed(async () => {
+  desktop();
+  offers.codex = "0.148.0";
+  offers.geminiAgent = "0.31.0";
+  posts.claudeAgent = posts.codex = () => new Promise(() => {});
+  posts.geminiAgent = async () => failure({ latest: "0.31.0", reason: "blocked" });
+  for (const each of [claude, codex, gemini]) await checkAiUpdate(each);
+  await show(createElement(UpdateBanner));
+  await click(button("Update all"));
+  states.claudeAgent = updating({ stage: "download", percent: 42 });
+  states.codex = { status: "updating", installed: "0.147.0", latest: "0.148.0" };
+  await tick();
+  expect(iconLabels()).toEqual(expect.arrayContaining(["Claude 2.1.204: 42%", "Codex 0.148.0: Updating…", "Gemini 0.31.0: This computer blocked the installer."]));
+  expect(card()?.querySelector("ul")?.textContent).toBe("42%");
+}));
+
+it("Settings shows an update already running elsewhere as busy, not as an offer", async () => {
+  desktop();
+  states.claudeAgent = updating({ stage: "download", percent: 42 });
+  await checkAiUpdate(claude);
+  await show(createElement(UsageUpdateAction, { kind: "claudeAgent" }));
+  await settle();
+  const action = host.querySelector<HTMLButtonElement>("[data-usage-update] button");
+  expect(action?.disabled).toBe(true);
+  expect(action?.textContent).toBe("Updating…");
+  expect(posted()).toEqual([]);
 });

@@ -21,7 +21,7 @@ import { ordered, reorderable, useUsageDrag } from "@/lib/use-usage-drag";
 import { AccountNameEditor, type SavedAccountName } from "./AccountNameEditor";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Fold } from "./Fold";
-import { engineChecking, useEngineSignIn } from "./EngineSetup";
+import { engineChecking, joinable, useEngineSignIn } from "./EngineSetup";
 import { ProviderBrandMark } from "./ProviderIcons";
 import { ROW_BUTTON } from "./SettingsPrimitives";
 import { ACCOUNT_ROW, AccountGroup, OrderFailed } from "./UsageDesk";
@@ -89,7 +89,7 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
     {waiting && capture.inputGeneration && <form className="flex flex-wrap items-center gap-x-3 gap-y-2" onSubmit={(event) => { event.preventDefault(); void submitCode(); }}>
       <input type="password" value={loginCode} onInput={(event) => setLoginCode(event.currentTarget.value)}
         aria-label={t("accounts.loginCode")} placeholder={t("accounts.loginCode")} autoComplete="off" maxLength={4096}
-        className="h-8 min-w-0 flex-1 basis-56 rounded border border-hairline bg-control px-2 text-ink [@media(pointer:coarse)]:h-11" />
+        className="h-8 min-w-0 flex-1 basis-56 rounded border border-hairline bg-control px-2 text-[12px] text-ink max-md:text-[16px] [@media(pointer:coarse)]:h-11" />
       <button type="submit" disabled={busy || !loginCode} className={cn(STRONG_BUTTON, "ml-auto")}>{t("accounts.submitCode")}</button>
     </form>}
     {waiting && failed && <span>{failed}</span>}
@@ -97,7 +97,7 @@ export function SignInRow({ instance, mark, name, after, head, onUpdated, extra,
   if (head) return (
     <div aria-live="polite">
       {head(actions, line)}
-      <Fold open={Boolean(detail)} keep><div className="flex min-w-0 flex-col items-stretch gap-2 pt-2">{detail}</div></Fold>
+      <Fold open={Boolean(detail)} keep><div className="flex min-w-0 flex-col items-stretch gap-2 pt-2 text-[12px] text-ink-secondary">{detail}</div></Fold>
     </div>
   );
   return (
@@ -119,7 +119,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
   /** Remove clears this row: another account of the engine stays listed, or it is an added account. */
   removable: boolean;
   signOut: () => void;
-  reload: () => Promise<void>;
+  reload: () => Promise<unknown>;
   reorder: boolean;
 }) {
   const { t } = useI18n();
@@ -156,9 +156,12 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
   }, [editing, phone]);
   const closeEditor = () => { restoreFocus.current = true; setEditing(false); };
   const draining = account.drain && account.drain.phase !== "failed";
+  // A sign-in started here keeps its steps until it ends, also on an account that reads as signed in.
+  const signingIn = joinable(account) && !account.drain;
   // Its first check has not answered: neither signed in nor signed out yet.
-  const checking = !ready && !account.drain && engineChecking(account);
-  const signInRow = !ready && !account.drain && !checking;
+  const checking = !ready && !account.drain && !signingIn && engineChecking(account);
+  const signInRow = signingIn || (!ready && !account.drain && !checking);
+  const clearable = removable && !ready;
   // A signed-out row is cleared through the same sign-out: the server marks it and Usage and Connections drop it.
   const remove = <button type="button" data-remove-account="" disabled={busy || disabled} onClick={() => { setMenu(false); signOut(); }}
     className={ROW_BUTTON}>{t("accounts.remove")}</button>;
@@ -167,7 +170,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
       onClick={() => { inlineEditor.current = false; setMenu(false); setEditing(true); }}>{t("accounts.name.edit")}</button>}
     {(ready || account.drain?.phase === "failed") && <button type="button" disabled={busy || disabled} onClick={() => { setMenu(false); signOut(); }}
       className={ROW_BUTTON}>{t(account.drain ? "accounts.retrySignOut" : "engines.signOut")}</button>}
-    {signInRow && removable && remove}
+    {signInRow && clearable && remove}
   </>;
   const toggleMenu = () => afterFold(`${id}-actions`, () => setMenu(!menu));
   const more = <button ref={menuButton} type="button" data-connection-menu="" aria-label={t("connections.actions")} aria-expanded={menu} aria-controls={`${id}-actions`}
@@ -183,7 +186,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
   return (
     <div data-connection-account={account.instanceId} data-account-row={account.instanceId} tabIndex={-1} {...(reorder && reorderable(t("usage.desk.reorder", { name: name?.name ?? account.displayName })))} className={ACCOUNT_ROW}>
       {/* A signed-out row keeps a signed-in row's shape: its status where the address goes, Sign In beside Remove (desktop) or the menu (phone). */}
-      {signInRow ? <SignInRow instance={account} onUpdated={() => void reload()} head={name ? (signIn, status) => head(<>{!phone && removable && remove}{signIn}{phone && (canName || removable) && more}</>, status) : undefined} />
+      {signInRow ? <SignInRow instance={account} name={ready ? label : undefined} onUpdated={() => void reload()} head={name ? (signIn, status) => head(<>{!phone && clearable && remove}{signIn}{phone && (canName || removable) && more}</>, ready ? label : status) : undefined} />
         : head(control, !checking && label)}
       {named?.codexPromo && <p className="pb-2 text-[12px] text-ink-secondary">{t("usage.desk.codexPromo")}</p>}
       <Fold open={menu} id={`${id}-actions`} onOpened={() => revealOnOpen(actions.current)}>
@@ -200,7 +203,7 @@ function ConnectionAccount({ account, label, named, emailName, revision, busy, d
  * even when the failed row was retired while Connections was closed: the server keeps that result. */
 const pendingAdds = new Map<string, string>();
 
-export function AccountConnections({ accounts, reload, update }: { accounts: UsageAccount[]; reload: () => Promise<void>; update?: ReactNode }) {
+export function AccountConnections({ accounts, reload, update }: { accounts: UsageAccount[]; reload: () => Promise<unknown>; update?: ReactNode }) {
   const { t } = useI18n();
   const { state } = useStore();
   const { board } = useUsageBoard();

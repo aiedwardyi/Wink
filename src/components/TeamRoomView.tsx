@@ -11,7 +11,7 @@ import { useSkin } from "@/lib/skins";
 import { hostActivity } from "@/lib/activity-pages";
 import { useOfflineJobs } from "@/lib/use-offline-jobs";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
-import { helperJobs, type GroupJobsInput } from "@/lib/group-jobs";
+import { helperJobs, roomAway, type GroupJobsInput } from "@/lib/group-jobs";
 import { hostLines, hostRoomBase, reactionNames, roomHostSeats, roomMentionPeople, roomNoticeText, roomPeople, roomPhotoBase, roomPictureUrl, roomTeamBots, setHostNotice, type TeamRoom } from "@/lib/team-rooms";
 import { useStore } from "@/state/store";
 
@@ -68,8 +68,9 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
     working: room?.working ?? [],
     online,
   }), [teamBots, room, hostName, online]);
+  const away = useMemo(() => roomAway({ ...readMembers(), answers: group.defaultResponder, heard: group.messages.at(-1)?.at }, () => hostActivity(group.threadId, group.messages, hostName).lines), [readMembers, group.defaultResponder, group.threadId, group.messages, hostName]);
   const readJobs = useCallback((): GroupJobsInput => ({
-    ...hostActivity(group.threadId, group.messages, hostName, group.hasMore),
+    ...hostActivity(group.threadId, group.messages, hostName, group.hasMore, group.hosted.roomId),
     ...readMembers(),
     name: group.name,
     plans: group.plans,
@@ -132,7 +133,7 @@ export function TeamRoomView({ group, hidden = false }: { group: TeamRoom; hidde
         empty={missing ? undefined : { name: group.name, members: [state.config?.profile?.name ?? "", ...roomPeople(group).map((person) => person.name)].filter(Boolean), picture: roomPictureUrl(base, group.picture) }}
       />
       <div className={cn("w-full shrink-0", CHAT_COLUMN_CLASS)}>
-        {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} base={base} draftId={group.id} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} mentionRef={mentionRef} />}
+        {missing ? <TeamRoomStatus text={t("teamRoom.unavailable")} /> : <TeamRoomComposer key={group.id} name={group.name} base={base} draftId={group.id} people={composerPeople} bots={teamBots} replyTo={replyTo} onClearReply={clearReply} onConsumeReply={consumeReply} onRestoreReply={restoreReply} onSend={() => { jumpRef.current?.(null); sceneSend.current?.(); }} chain={group.botChain} onStop={group.botChain ? () => dispatch({ type: "interruptGroup", groupId: group.id }) : undefined} call={call} mentionRef={mentionRef} away={away} />}
       </div>
     </main>
   );

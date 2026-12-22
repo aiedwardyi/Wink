@@ -139,7 +139,10 @@ export function CallFailure({ note }: { note: CallNote }) {
 }
 
 export async function post(path: string, body: object): Promise<Posted> {
-  const res = await fetchResponse(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const text = JSON.stringify(body);
+  // The lines of an OpenAI call are also saved as the page goes away. The browser refuses a keepalive body over 64 KB.
+  const keepalive = "recordOnly" in body && new TextEncoder().encode(text).length <= 64 * 1024;
+  const res = await fetchResponse(path, { method: "POST", headers: { "content-type": "application/json" }, body: text, keepalive });
   return { status: res.status, data: ((await responseBody(res)) ?? {}) as Record<string, any> };
 }
 
@@ -273,7 +276,7 @@ function Session({ active, bot }: { active: ActiveCall; bot: Bot }) {
       prefs: bot.call,
       room: active.room && { id: active.room.id, kind: active.room.kind },
     });
-    if (active.handoff?.muted) call.mute(true);
+    if (active.handoff?.muted || active.muted) call.mute(true);
     return { call, audio, level: (mic: boolean) => audio.level(mic) };
   });
   const { call } = live;

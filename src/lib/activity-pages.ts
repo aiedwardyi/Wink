@@ -3,22 +3,23 @@ import { needsYou, openRequests } from "./open-question";
 import { request } from "./api-request";
 import { hostJobLines, joinedJobLines, type GroupJobsInput, type JobPage } from "./group-jobs";
 import { fetchOlderPage } from "./message-pages";
-import type { JoinedEntry } from "./team-rooms";
+import { messageMedia } from "./show-media";
+import { isRoomPicture, roomFileUrl, type JoinedEntry } from "./team-rooms";
 
-export function hostActivity(threadId: string, messages: readonly Message[], host: string, more = false, end = messages.length): JobPage {
+export function hostActivity(threadId: string, messages: readonly Message[], host: string, more = false, roomId?: string, end = messages.length): JobPage {
   const start = Math.max(0, end - MESSAGE_PAGE);
   const page = messages.slice(start, end);
   const before = page[0]?.id;
   const older = async () => {
-    if (start) return hostActivity(threadId, messages, host, more, start);
+    if (start) return hostActivity(threadId, messages, host, more, roomId, start);
     const next = await fetchOlderPage(threadId, before!);
-    return hostActivity(threadId, next.messages, host, next.hasMore);
+    return hostActivity(threadId, next.messages, host, next.hasMore, roomId);
   };
-  return { lines: hostJobLines(page, host), ids: page.map(row => row.id), older: before && (start || more) ? older : undefined };
+  return { lines: hostJobLines(page, host, message => messageMedia(threadId, message, roomId)), ids: page.map(row => row.id), older: before && (start || more) ? older : undefined };
 }
 
 export function localActivity(group: Group, room: Omit<GroupJobsInput, "lines">, label: string): GroupJobsInput {
-  const page = hostActivity(group.threadId, group.messages, room.host, group.hasMore);
+  const page = hostActivity(group.threadId, group.messages, room.host, group.hasMore, group.hosted?.roomId);
   const open = needsYou(group);
   const questions = [...open.questions, ...(open.request ? openRequests(group.messages) : [])];
   const pending = new Map(questions.flatMap(row => row.from ? [[row.from.botId, row] as const] : []));
@@ -62,7 +63,11 @@ export function joinedActivity(base: string, entries: readonly JoinedEntry[], mo
     const cut = rows.findIndex(row => row.seq >= before!);
     return joinedActivity(base, rows, room.hasMore, cut < 0 ? rows.length : cut);
   };
-  return { lines: joinedJobLines(page), ids: page.map(row => row.id), older: before && (start || more) ? older : undefined };
+  const files = (entry: JoinedEntry) => (entry.files ?? []).filter(file => !file.deleted).map(file => {
+    const image = isRoomPicture(file);
+    return { name: file.name, src: roomFileUrl(base, file, image), image, video: file.type.startsWith("video/") };
+  });
+  return { lines: joinedJobLines(page, files), ids: page.map(row => row.id), older: before && (start || more) ? older : undefined };
 }
 
 // Keep this list's own older cursor. Chat can prepend pages, replace the tail or finish a row in place.

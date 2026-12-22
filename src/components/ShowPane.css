@@ -5,10 +5,10 @@
 /* The row starts 4px in, clear of the frame's round corner, and gives them back on its right: its tabs keep the room the drag measures and + stays put. */
 .show-pane-row { position: relative; display: flex; align-self: flex-start; min-width: 0; margin: -5px -4px 0 4px; }
 /* A tab keeps room for its close x, so the x showing on hover never moves the row. */
-.show-pane-tab { --tab-label-inset: 10px; position: relative; display: flex; flex-shrink: 0; align-items: center; height: 36px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.show-pane-tab { position: relative; display: flex; flex-shrink: 0; align-items: center; height: 36px; border-radius: 6px; color: var(--color-ink-secondary); font-size: 12px; white-space: nowrap; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 @media (hover: hover) { .show-pane-tab:hover { color: var(--color-ink); } }
 .show-pane-tab[data-selected] { background: var(--color-raised); color: var(--color-ink); font-weight: 500; box-shadow: 0 1px 2px rgb(0 0 0 / .2); }
-.show-pane-tab > [role="tab"] { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 168px; height: 100%; padding: 0 2px 0 var(--tab-label-inset); outline-offset: -2px; cursor: default; }
+.show-pane-tab > [role="tab"] { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 168px; height: 100%; padding: 0 2px 0 10px; outline-offset: -2px; cursor: default; }
 .show-pane-tab > [role="tab"] > span { overflow: hidden; text-overflow: ellipsis; }
 .show-pane-tab-close { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; width: 18px; height: 18px; margin-right: 4px; border-radius: 4px; color: var(--color-ink-secondary); opacity: var(--tab-close-visible, 0); cursor: default; }
 .show-pane-tab:focus-within { --tab-close-visible: 1; }
@@ -66,8 +66,8 @@
 .show-media [data-media-grid] { position: relative; margin: 6px 0; }
 .show-media [data-media-grid] > section { position: absolute; left: 0; right: 0; }
 .show-media-month { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; height: 34px; padding: 0 4px; background: var(--color-panel); color: var(--color-ink-secondary); font-size: 12px; font-weight: 500; }
-.show-media [data-media-grid] :is(img, video) { opacity: 0; transition: opacity var(--motion-moderate) var(--ease-standard); }
-.show-media [data-media-grid] :is(img, video)[data-loaded] { opacity: 1; }
+.show-media [data-media-grid] :is(img, video), .activity-shot img { opacity: 0; transition: opacity var(--motion-moderate) var(--ease-standard); }
+.show-media [data-media-grid] :is(img, video)[data-loaded], .activity-shot img[data-loaded] { opacity: 1; }
 .show-media [data-media-file] { position: absolute; height: 52px; }
 .show-media-rail { position: absolute; top: 0; right: 0; bottom: 0; width: 20px; pointer-events: none; }
 .show-media-thumb { position: absolute; top: 0; right: 0; width: 100%; pointer-events: auto; touch-action: none; }
@@ -79,27 +79,27 @@
 /* A phone has no side room: the pane is a full-screen sheet over the chat. */
 @media (max-width: 767px) {
   .verify-watch.show-pane { position: fixed; inset: 0; z-index: 50; width: 100%; margin: 0; padding-top: env(safe-area-inset-top); border-left-width: 0; box-shadow: none; }
-  .show-pane-head { height: auto; padding: 6px 0 0 12px; }
-  .show-pane-row { margin: 2px 0 -2px 4px; }
-  .show-pane-tab { --tab-label-inset: 11px; height: 40px; }
+  /* Every part of the row is 36px tall on one line, so a word, its x, + and the pane's x share one middle. */
+  .show-pane-head { align-items: flex-start; gap: 0; height: auto; padding: 8px 0 0 4px; }
+  .show-pane-head .verify-watch-icon { height: 36px; }
+  .show-pane-head .verify-watch-icon::after { content: ""; position: absolute; inset: -8px 0 0; }
+  .show-pane-row { margin: 0 0 -1px; }
+  /* The room past the last tab runs under +, for the open tab's curve; the room above takes a tap meant for the tab below it. */
+  .show-pane-tabs { gap: 4px; margin: -8px -8px 0 0; padding: 8px 8px 1px 0; }
+  .show-pane-tab { max-width: calc(100vw - 140px); height: 36px; font-size: 13px; }
   .show-media-kinds button { height: 32px; }
-  .show-pane-tab > [role="tab"] { position: relative; max-width: none; }
+  .show-pane-tab > [role="tab"] { position: relative; flex: 1; max-width: none; padding: 0 0 0 13px; line-height: 19px; }
+  .show-pane-tab > [role="tab"]::after { content: ""; position: absolute; inset: -8px 0 0; }
   .show-pane-tab > [role="tab"] > svg { display: none; }
-  .show-pane-tab > [role="tab"] > span { overflow: visible; text-overflow: clip; white-space: nowrap; }
-  /* The label's tap area runs under its hidden x, so a tap there opens the tab. */
-  .show-pane-tab > [role="tab"]::after { content: ""; position: absolute; inset: -6px -24px -6px 0; }
-  /* No hover on touch, so the open tab keeps its x. */
+  /* A name longer than the row scrolls inside its tab. The fade lies on the side room, so a name that fits stays solid. */
+  .show-pane-tab > [role="tab"] > span { position: relative; z-index: 1; padding-right: 13px; overflow: auto hidden; text-overflow: clip; scrollbar-width: none; -webkit-mask-image: linear-gradient(to left, transparent, black 13px); mask-image: linear-gradient(to left, transparent, black 13px); }
+  /* No hover on touch, so the open tab keeps its x: 32px that start where the word ends. */
   .show-pane-tab[data-selected] { --tab-close-visible: 1; }
+  .show-pane-tab > .show-pane-tab-close { position: relative; z-index: 1; width: 32px; height: 36px; margin: 0 0 0 -13px; }
+  .show-pane-tab > .show-pane-tab-close::after { content: ""; position: absolute; inset: -8px 0 0; }
   /* A tap focuses its tab first, and focus-within would show the x under the finger: only the open tab's x takes a tap. */
-  .show-pane-tab:not([data-selected]) .show-pane-tab-close { pointer-events: none; }
-  .show-pane-tab-close { position: relative; margin-right: 6px; }
-  /* Pin the x across the strip's 2px padding so the filename scrolls behind it. */
-  :where(.show-pane-tab[data-selected]) > .show-pane-tab-close { position: sticky; inset-inline-end: -2px; background: var(--color-raised); }
-  .show-pane-tab-close::after { content: ""; position: absolute; inset: -7px -4px; }
-  /* On narrow strips a closed tab gives the label the space reserved for its hidden x. */
-  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"] { padding-inline: 9px; }
-  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) > [role="tab"]::after { inset-inline-end: 0; }
-  .show-pane-tab:not([data-selected], :has(.show-pane-tab-close:focus-visible)) .show-pane-tab-close { position: absolute; inset-inline-end: 0; opacity: 0; }
+  .show-pane-tab:not([data-selected]) > .show-pane-tab-close { position: absolute; right: 0; opacity: 0; pointer-events: none; }
+  .show-pane-tab:not([data-selected]) > .show-pane-tab-close:focus-visible { opacity: 1; background: var(--color-raised); }
   .show-pane > .verify-watch-frame { margin: 0 4px; max-height: none; min-height: 0; flex: 1; border-bottom-width: 0; }
   /* The sheet also covers a narrow desktop window, where the native buttons sit over its top right. */
   html[data-orbit-caption="win32"] .verify-watch.show-pane { top: var(--orbit-caption-height); }

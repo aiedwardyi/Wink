@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 
-import { api, useOptionalStoreDispatch, useStore, type ConfigStatus, type InstanceInfo } from "@/state/store";
+import { api, useStore, type ConfigStatus, type InstanceInfo } from "@/state/store";
 import { EngineMark } from "./EngineMark";
 import { AccountConnections, AccountHead, ConnectionRow, SignInRow } from "./AccountConnections";
 import { ROW_BUTTON } from "./SettingsPrimitives";
@@ -11,7 +11,7 @@ import { revealOnOpen } from "@/lib/reveal-on-open";
 import { serverWords } from "@/lib/server-error-text";
 import { isDriveFull } from "@/lib/error-text";
 import { DriveFull } from "./DriveFull";
-import { HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
+import { joinable, HOST_OS_NAME, engineChecking, installCommandFor, installSignsIn, needsCli, openEngineInstallOrCopy, useInstallPasteOwner } from "./EngineSetup";
 import { EngineGuide, ENGINE_GUIDE_BUTTON, macInstallGuide } from "./EngineGuide";
 import { isFriendsCliEngine, orderFriendsEngines } from "@/lib/engine-rail";
 import { useI18n } from "@/lib/i18n";
@@ -34,7 +34,7 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
   const pasteId = useId();
   const pasteOwner = useInstallPasteOwner();
   const phone = useIsPhone();
-  const dispatch = useOptionalStoreDispatch();
+  const { dispatch, refreshInstances } = useStore();
   const terminal = isTerminalSkin(useSkin());
   const [current, setCurrent] = useState(instance);
   const [busy, setBusy] = useState(false);
@@ -43,6 +43,8 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
   const [installError, setInstallError] = useState<string | null>(null);
   const [addingKey, setAddingKey] = useState(false);
   const gemini = current.driverKind === "antigravityAgent";
+  // A sign-in started here keeps its steps until it ends, whatever the engine's check says.
+  const signingIn = joinable(current);
   useEffect(() => { setCurrent(instance); }, [instance]);
   const signOut = async () => {
     if (busy) return;
@@ -62,9 +64,9 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
         return;
       }
       // After a failure, so the row shows what the sign-out left behind.
-      const { instances } = await api("/api/instances?refresh=1");
-      dispatch?.({ type: "instances", instances, preserveRateLimits: true });
-      const next = (instances as InstanceInfo[]).find((row) => row.instanceId === instance.instanceId);
+      const rows = await refreshInstances("passive");
+      if (!Array.isArray(rows)) return setError(t("engines.signOutFailed"));
+      const next = rows.find((row) => row.instanceId === instance.instanceId);
       if (next) { setCurrent(next); onUpdated?.(next); }
       // Another client changed this sign-in since the row was drawn: the row redraws, nothing was signed out.
       if (!changed) setError(signOutRefusal(code, current.displayName, t) ?? t("engines.signOutFailed"));
@@ -77,7 +79,7 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
     setError(false);
     try {
       const config: ConfigStatus = await api("/api/config", { method: "PUT", body: JSON.stringify({ gemini: { chatAuth } }) });
-      dispatch?.({ type: "configStatus", config });
+      dispatch({ type: "configStatus", config });
       return true;
     } catch {
       setError(true);
@@ -125,7 +127,7 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
     {update}</>;
   return (
     <div data-engine-row={current.instanceId} className="min-w-0">
-      {engineChecking(current) ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.checking")}</span>} />
+      {engineChecking(current) && !signingIn ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.checking")}</span>} />
       : needsCli(current) ? (
         <>
           <ConnectionRow mark={mark} label={name} actions={
@@ -149,8 +151,8 @@ export function EngineRow({ instance, update, onConnected, onUpdated, onInstallA
             <ErrorDetails raw={[installCommand, installError].filter(Boolean).join("\n") || undefined} />
           )}
         </>
-      ) : current.snapshot.state !== "available" ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.unavailable")}</span>} />
-      : isEngineConnected(current) ? <>
+      ) : current.snapshot.state !== "available" && !signingIn ? <ConnectionRow mark={mark} label={name} actions={<span aria-live="polite">{t("engines.unavailable")}</span>} />
+      : isEngineConnected(current) && !signingIn ? <>
         <ConnectionRow mark={mark} label={name} />
         <AccountGroup label={current.displayName} terminal={terminal}>
           <div data-account-row={current.instanceId} data-key-wrap={phone && keyMode ? "" : undefined} className={ACCOUNT_ROW}>

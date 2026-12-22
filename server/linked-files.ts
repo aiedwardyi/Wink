@@ -9,6 +9,7 @@ import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
 
 import { cardFile } from "../shared/file-cards.ts";
+import { fromTeammate } from "../shared/room-routing.ts";
 import { windowsPathLinks } from "../shared/windows-path-links.ts";
 import { byteRange } from "./byte-range.ts";
 import { PAGE_KIT_MAX, withPageKit } from "./page-kit.ts";
@@ -53,6 +54,8 @@ export interface LinkedMessage {
   role?: string;
   text?: string;
   fromBotId?: string;
+  /** Who a shared group's line is by; its link opens nothing here when that is not this PC. */
+  author?: { kind: string; owner?: string };
 }
 
 export interface ServeLinkedFileOptions {
@@ -70,6 +73,8 @@ export interface ServeLinkedFileOptions {
   rootsFor(message: LinkedMessage): readonly string[];
   /** The owner's own chat, where any file a bot links or its person attached opens; a room's turns can come from other people's text, so it keeps the folder limit. */
   own?: boolean;
+  /** Not even media opens outside the roots: a shared group's current chat. */
+  inFolders?: boolean;
 }
 
 /** A room turn, hosted or joined, keeps the folder limit; `live` loses joined rooms on a restart, so their saved threads count too. */
@@ -284,6 +289,7 @@ function linkingMessages(options: ServeLinkedFileOptions, target: string, folder
   const hits: { id: string; roots: readonly string[] }[] = [];
   const attached = !folder && (options.own || mediaType(target)?.startsWith("image/"));
   for (const message of options.messages(target)) {
+    if (fromTeammate(message.author)) continue;
     // A picture the user attached by path shows on its own file chip.
     if (attached && message.role === "user" && attachedFiles(message.text ?? "").some((path) => samePath(path, target))) {
       hits.push({ id: message.id, roots: [] });
@@ -427,7 +433,7 @@ export function serveLinkedFile(req: IncomingMessage, res: ServerResponse, optio
     }
   }
   const inRoot = insideRoot(real, roots);
-  if (!inRoot && !options.own && !outsideMedia(real)) {
+  if (!inRoot && !options.own && (options.inFolders || !outsideMedia(real))) {
     let file = false;
     try { file = statSync(real).isFile(); } catch { /* file disappeared */ }
     sendJson(res, 404, file ? { error: "not found", reason: "outside" } : { error: "not found" });

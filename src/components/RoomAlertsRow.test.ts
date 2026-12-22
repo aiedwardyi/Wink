@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { I18nProvider, persistPreference } from "@/lib/i18n";
 import * as usageStats from "@/lib/usage-stats";
-import { ROOM_ALERTS_OFF_KEY, roomAlertsOff, setRoomAlerts } from "@/lib/room-alerts";
+import { ROOM_ALERTS_ON_KEY, roomAlertsOn, setRoomAlerts } from "@/lib/room-alerts";
 import type { WebPushState } from "@/lib/web-push";
 import { AlertsRow } from "./RoomAlertsRow";
 
@@ -83,11 +83,11 @@ it.each(["off", "blocked"] as const)("shows on immediately while push is %s, the
   await act(async () => request.resolve("on"));
   await settle();
   expect(on()).toBe("on");
-  expect(roomAlertsOff()).not.toContain("room");
+  expect(roomAlertsOn()).toContain("room");
   await tap();
   expect(on()).toBe("off");
   expect(button().getAttribute("aria-checked")).toBe("false");
-  expect(roomAlertsOff()).toContain("room");
+  expect(roomAlertsOn()).not.toContain("room");
   expect(mock.enable).toHaveBeenCalledOnce();
 });
 
@@ -102,7 +102,7 @@ it.each(["en", "ko"] as const)("paints an immediately blocked attempt before rev
   expect(on()).toBe("on");
   await paint();
   expect(on()).toBe("off");
-  expect(roomAlertsOff()).toContain("room");
+  expect(roomAlertsOn()).not.toContain("room");
   expect(mock.dispatch).toHaveBeenCalledWith({ type: "error", message: locale === "en"
     ? "Notifications are off for Wink in this browser. You can turn them on in the browser's settings."
     : "이 브라우저에서 Wink 알림이 꺼져 있어요. 브라우저 설정에서 켤 수 있어요." });
@@ -117,7 +117,7 @@ it.each(["off", "unsupported", "error"] as const)("reverts a %s result with the 
   await act(async () => result === "error" ? request.reject(new Error("subscription failed")) : request.resolve(result));
   await settle();
   expect(on()).toBe("off");
-  expect(roomAlertsOff()).toContain("room");
+  expect(roomAlertsOn()).not.toContain("room");
   expect(mock.dispatch).toHaveBeenCalledWith({ type: "error", message: result === "unsupported"
     ? "Open Wink in your phone's browser to turn these on."
     : "Could not turn on phone notifications." });
@@ -134,7 +134,7 @@ it.each(["on", "blocked"] as const)("keeps a later off tap when the pending requ
   await act(async () => request.resolve(result));
   await settle();
   expect(on()).toBe("off");
-  expect(roomAlertsOff()).toContain("room");
+  expect(roomAlertsOn()).not.toContain("room");
   expect(mock.dispatch).not.toHaveBeenCalled();
 });
 
@@ -155,11 +155,11 @@ it("shares the pending permission request across rapid on/off/on taps", async ()
 it("toggles an existing push subscription without requesting permission again", async () => {
   mock.read.mockResolvedValue("on");
   await render();
-  expect(on()).toBe("on");
-  await tap();
   expect(on()).toBe("off");
   await tap();
   expect(on()).toBe("on");
+  await tap();
+  expect(on()).toBe("off");
   expect(mock.enable).not.toHaveBeenCalled();
   expect(mock.sync).toHaveBeenCalledTimes(2);
 });
@@ -184,7 +184,7 @@ it("does not apply a failed attempt to a different room", async () => {
   await act(async () => request.resolve("blocked"));
   await settle();
   expect(mock.dispatch).not.toHaveBeenCalled();
-  expect(roomAlertsOff()).not.toContain("other");
+  expect(roomAlertsOn()).not.toContain("other");
 });
 
 it("ignores a failed permission request after unmount", async () => {
@@ -202,12 +202,12 @@ it.each([false, true])("toggles local alerts without push when desktop is %s", a
   mock.phone = !desktop;
   mock.supported = desktop;
   await render();
+  expect(on()).toBe("off");
+  await tap();
   expect(on()).toBe("on");
+  expect(JSON.parse(localStorage.getItem(ROOM_ALERTS_ON_KEY)!)).toEqual(["room"]);
   await tap();
   expect(on()).toBe("off");
-  expect(JSON.parse(localStorage.getItem(ROOM_ALERTS_OFF_KEY)!)).toEqual(["room"]);
-  await tap();
-  expect(on()).toBe("on");
   expect(mock.enable).not.toHaveBeenCalled();
   expect(mock.sync).not.toHaveBeenCalled();
 });
@@ -233,7 +233,23 @@ it("does not toggle the desktop switch on mouse down", async () => {
   const event = new Event("pointerdown", { bubbles: true });
   Object.defineProperty(event, "pointerType", { value: "mouse" });
   await act(async () => button().dispatchEvent(event));
-  expect(button().getAttribute("aria-label")).toBe("Turn off alerts for this group");
+  expect(button().getAttribute("aria-label")).toBe("Turn on alerts for this group");
+});
+
+it.each([true, false])("starts off for a group never touched, also with the old switched-off list (phone: %s)", async (phone) => {
+  mock.phone = phone;
+  mock.read.mockResolvedValue("on");
+  localStorage.setItem("openmausbot.roomAlertsOff.v1", JSON.stringify(["quiet"]));
+  for (const chat of ["quiet", "never-touched"]) {
+    await render(chat);
+    expect(on()).toBe("off");
+  }
+  await tap();
+  await act(async () => root.render(null));
+  await render("never-touched");
+  expect(on()).toBe("on");
+  await render("quiet");
+  expect(on()).toBe("off");
 });
 
 it.each([false, true])("clears its refusal on retry while preserving an unrelated error: %s", async (unrelated) => {

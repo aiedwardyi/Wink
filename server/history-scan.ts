@@ -192,14 +192,16 @@ function read(path: string, engine: Engine, prior: Entry | undefined, cutoff: nu
 
 function paneKeys(userData?: string): string[] {
   if (!userData) return [];
-  try {
-    const runs = z.array(z.object({ session: z.object({ nativeId: z.string().nullish() }).nullish() }))
-      .parse(JSON.parse(readFileSync(join(userData, "pane-runs.json"), "utf8")));
-    return runs.flatMap(run => run.session?.nativeId ? [sessionKey(run.session.nativeId)] : []);
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
-    throw error;
-  }
+  return ["pane-runs.json", "closed-pane-runs.json"].flatMap(name => {
+    try {
+      const runs = z.array(z.object({ session: z.object({ nativeId: z.string().nullish() }).nullish() }))
+        .parse(JSON.parse(readFileSync(join(userData, name), "utf8")));
+      return runs.flatMap(run => run.session?.nativeId ? [sessionKey(run.session.nativeId)] : []);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+      throw error;
+    }
+  });
 }
 
 export function scanHistory(input: ScanInput): EarlierReplies[] {

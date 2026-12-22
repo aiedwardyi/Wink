@@ -288,15 +288,17 @@ function readDeadlineMs(route: { waitFor?: string; timeoutMs?: number }): number
 }
 
 class LaunchRejected extends Error {}
+/** Wink closed this finished pane; a line sent to it opens its conversation again. */
+class ClosedPane extends Error {}
 
-async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: TerminalConfig, route: { send?: SendInput; spawn?: SpawnInput; close?: { sessionId: string; keep?: boolean }; sessionId?: string; waitFor?: string; timeoutMs?: number; observe?: boolean } = {}): Promise<T> {
+async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: TerminalConfig, route: { send?: SendInput; reopen?: boolean; spawn?: SpawnInput; close?: { sessionId: string; keep?: boolean }; sessionId?: string; waitFor?: string; timeoutMs?: number; observe?: boolean } = {}): Promise<T> {
   const host = config.host ?? HOST;
   const token = config.token ?? TOKEN;
   const botId = config.botId ?? BOT_ID;
   if (!host || !token || !botId) throw new LaunchRejected("the shared terminal is not enabled for this bot");
   const url = `${host}/v1/bots/${encodeURIComponent(botId)}/terminal`;
   const post = route.send ? { path: "send", body: route.send } : route.spawn ? { path: "open", body: route.spawn } : route.close ? { path: "close", body: route.close } : null;
-  const signal = AbortSignal.timeout(route.spawn ? SPAWN_TIMEOUT_MS : post ? REQUEST_TIMEOUT_MS : readDeadlineMs(route));
+  const signal = AbortSignal.timeout(route.spawn || route.reopen ? SPAWN_TIMEOUT_MS : post ? REQUEST_TIMEOUT_MS : readDeadlineMs(route));
   const query = new URLSearchParams();
   if (route.sessionId) query.set("sessionId", route.sessionId);
   if (route.waitFor) query.set("waitFor", route.waitFor);
@@ -319,6 +321,8 @@ async function terminalRequest<T = Snapshot>(fetchImpl: typeof fetch, config: Te
       ? (payload as { error: string }).error
       : `terminal host: HTTP ${response.status}`;
     if (route.spawn && payload && typeof payload === "object" && "notDispatched" in payload && payload.notDispatched === true) throw new LaunchRejected(message);
+    // oxlint-disable-next-line anti-slop/no-runtime-typeof -- The error body is untyped HTTP input.
+    if (payload && typeof payload === "object" && "reopens" in payload && payload.reopens === true) throw new ClosedPane(message);
     throw new Error(message);
   }
   // oxlint-disable-next-line anti-slop/require-safety-comment-for-type-assertion -- The proxy accepts the documented terminal envelopes.
@@ -381,6 +385,12 @@ function onePaneSend<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
 }
 
 // oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
+const openForLine = (args: Record<string, unknown>) => (error: Error): null => {
+  if (error instanceof ClosedPane && lineSubmitted(args)) return null;
+  throw error;
+};
+
+// oxlint-disable-next-line anti-slop/no-unsafe-dictionary-type -- Tool arguments are untyped JSON-RPC input validated here.
 async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, config: TerminalConfig = {}, onWritten?: (before: Snapshot, submittedAgo: number) => void): Promise<Snapshot> {
   const { text, key, sessionId, generation } = args;
   // oxlint-disable-next-line anti-slop/no-runtime-typeof, anti-slop/require-safety-comment-for-type-assertion -- key is checked as an own TERMINAL_KEYS name before the lookup.
@@ -395,7 +405,12 @@ async function sendTerminalText(args: Record<string, unknown>, fetchImpl: typeof
   const write = (data: string) => terminalRequest(fetchImpl, config, { send: { sessionId, generation, text: data } });
   const read = () => readTerminalSnapshot(fetchImpl, config, sessionId);
   // A prefix and the full id name one pane, so both queue on the full id.
-  const before = await read();
+  const before = await read().catch(openForLine(args));
+  if (!before) {
+    const opened = await onePaneSend(sessionId, () => terminalRequest(fetchImpl, config, { send: { sessionId, generation, text: typed! }, reopen: true }));
+    onWritten?.(opened, 0);
+    return opened;
+  }
   const pane = before.sessionId ?? sessionId;
   return onePaneSend(pane, () => typeIntoPane(key, keyText, typed, read, write, (submittedAgo) => onWritten?.(before, submittedAgo)));
 }
@@ -593,8 +608,8 @@ export async function callTool(
     if (name === "terminal_send") {
       // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Tool arguments are untyped model input.
       if (typeof args.text === "string" && typeof args.sessionId === "string" && args.sessionId.trim() && launchLine(args.text)) {
-        const pane = await readTerminalSnapshot(fetchImpl, config, args.sessionId);
-        const { hold } = barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
+        const pane = await readTerminalSnapshot(fetchImpl, config, args.sessionId).catch(openForLine(args));
+        const { hold } = pane && barePane(pane) ? await launchCheck(fetchImpl, config, { command: args.text, cwd: pane.cwd }) : {};
         if (hold) return { content: [{ type: "text", text: hold }] };
       }
       const snapshot = await sendTerminalText(args, fetchImpl, config, (before, submittedAgo) => {

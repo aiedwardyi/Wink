@@ -8,6 +8,7 @@ import * as usageStats from "@/lib/usage-stats";
 import { PRESENCE_EXIT_MS } from "@/lib/use-presence";
 import type { InstanceInfo } from "@/state/store";
 import { Onboarding } from "./Onboarding";
+import { inStore, stubSetupFetch } from "./Onboarding.test-store";
 import { NoEngines } from "./NoEngines";
 import { EngineConnect } from "./EngineConnect";
 import { PRIMARY_BUTTON } from "@/lib/button-style";
@@ -26,12 +27,15 @@ import { makeFakeDriver } from "../../server/testing/fake-driver.ts";
 let instances: InstanceInfo[];
 let host: HTMLDivElement;
 let root: Root | undefined;
-let fetchMock: ReturnType<typeof vi.fn>;
+let fetchMock: ReturnType<typeof vi.fn<(url: string, init?: RequestInit) => Promise<Response>>>;
 const refreshInstances = vi.fn(async (_mode?: boolean | "passive") => {});
-vi.mock("@/state/store", async (original) => ({
-  ...await original<typeof import("@/state/store")>(),
-  useStore: () => ({ state: { instances }, refreshInstances }),
-}));
+// Setup runs in the real store; a screen rendered on its own gets this one.
+vi.mock("@/state/store", async (original) => {
+  const actual = await original<typeof import("@/state/store")>();
+  return { ...actual, useStore: () => {
+    try { return actual.useStore(); } catch { return { state: { instances }, refreshInstances }; }
+  } };
+});
 
 const fleet = () => [
   ["claude", "claudeAgent", "Claude"], ["codex", "codex", "Codex"],
@@ -45,7 +49,7 @@ const fleet = () => [
 
 async function render(view: ReactElement = createElement(Onboarding, { onDone: vi.fn() })) {
   root ??= createRoot(host);
-  await act(async () => root!.render(createElement(I18nProvider, null, view)));
+  await act(async () => root!.render(createElement(I18nProvider, null, view.type === Onboarding ? inStore(view) : view)));
 }
 
 async function click(label: string, scope: ParentNode = host) {
@@ -80,7 +84,7 @@ beforeEach(() => {
     openEngineSignIn: vi.fn(async () => "running") } });
   vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
   fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(url === "/api/bots?messages=0" ? { bots: [] } : { instances })));
-  vi.stubGlobal("fetch", fetchMock);
+  stubSetupFetch((...args) => fetchMock(...args));
   refreshInstances.mockClear();
 });
 
@@ -909,6 +913,28 @@ describe("first engine connection", () => {
     expect(row().querySelector("[data-sign-in]")).not.toBeNull();
   });
 
+  it("shows Sign In on the one check an installer finish starts, with the app's own Connect screen behind setup", async () => {
+    instances[0]!.install = { ...instances[0]!.install!, login: { args: ["auth", "login"] } };
+    const listeners = new Set<() => void>();
+    Object.assign(window.ogb!, { onEngineInstallDone: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; } });
+    await render(inStore(createElement(NoEngines, { key: "app" }), createElement(Onboarding, { key: "setup", onDone: vi.fn() })));
+    const setup = host.querySelector('[role="dialog"]')!;
+    await click("Connect an AI", setup);
+    await click("ClaudeInstall", setup);
+    const row = () => setup.querySelector('[data-engine-connect="claude"]')!;
+    expect(row().textContent).toContain("Open Again");
+    const answers: ((response: Response) => void)[] = [];
+    const checks: string[] = [];
+    fetchMock.mockImplementation((url: string) => new Promise<Response>((resolve) => { checks.push(url); answers.push(resolve); }));
+    await act(async () => { for (const done of listeners) done(); });
+    expect.soft(checks, "one check for both screens").toEqual(["/api/instances?refresh=1"]);
+    instances = instances.map((instance) => instance.instanceId === "claude" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await act(async () => answers[0]!(Response.json({ instances })));
+    expect.soft(row().querySelector("[data-sign-in]"), "the visible row takes the first answer").not.toBeNull();
+    expect.soft(row().textContent).not.toContain("Open Again");
+    expect(checks, "and no second check follows").toHaveLength(1);
+  });
+
   it.each([1, 3])("runs one fresh check right after the one in flight when the installer reports done %i times", async (reports) => {
     instances[0]!.install = { ...instances[0]!.install!, login: { args: ["auth", "login"] } };
     let installerDone: (() => void) | undefined;
@@ -931,20 +957,43 @@ describe("first engine connection", () => {
     expect(row().querySelector("[data-sign-in]")).not.toBeNull();
   });
 
-  it("drops the queued check when setup closes first", async () => {
+  it("still runs the queued check for the app's own screen when setup closes first", async () => {
     let installerDone: (() => void) | undefined;
     Object.assign(window.ogb!, { onEngineInstallDone: (cb: () => void) => { installerDone = cb; return () => {}; } });
-    await connect();
-    await click("ClaudeInstall");
+    const app = createElement(NoEngines, { key: "app" });
+    await render(inStore(app, createElement(Onboarding, { key: "setup", onDone: vi.fn() })));
+    const setup = host.querySelector('[role="dialog"]')!;
+    await click("Connect an AI", setup);
+    await click("ClaudeInstall", setup);
     let answer!: (response: Response) => void;
     fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
     await advance(5000);
     const checks = fetchMock.mock.calls.length;
     await act(async () => installerDone!());
-    await act(async () => root!.unmount());
-    root = undefined;
-    await act(async () => answer(Response.json({ instances })));
-    expect(fetchMock).toHaveBeenCalledTimes(checks);
+    await render(inStore(app));
+    const before = Response.json({ instances });
+    instances = instances.map((instance) => instance.instanceId === "claude" ? { ...instance, snapshot: { state: "available", authenticated: false } } : instance);
+    await act(async () => answer(before));
+    expect(fetchMock).toHaveBeenCalledTimes(checks + 1);
+    expect(host.querySelector('[data-engine-connect="claude"] [data-sign-in]')).not.toBeNull();
+  });
+
+  it("keeps a finished sign-in when a check from before it answers late", async () => {
+    instances[0] = { ...instances[0]!, snapshot: { state: "available", authenticated: false } };
+    await render();
+    await click("Continue");
+    await press(host.querySelector('[data-engine-connect="claude"]')!);
+    const before = Response.json({ instances });
+    let answer!: (response: Response) => void;
+    fetchMock.mockImplementationOnce(() => new Promise<Response>((resolve) => { answer = resolve; }));
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    instances[0] = { ...instances[0]!, loginState: "complete", snapshot: { state: "available", authenticated: true } };
+    await advance(2000);
+    const primary = host.querySelector<HTMLButtonElement>("[data-engine-connect-primary]")!;
+    expect(primary.disabled).toBe(false);
+    await act(async () => answer(before));
+    expect(primary.disabled).toBe(false);
+    expect(host.textContent).toContain("Claude is ready");
   });
 
   it.each([true, false])("rechecks when the install window exits without a marker (CLI present %s)", async (installed) => {

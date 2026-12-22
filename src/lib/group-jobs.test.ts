@@ -7,7 +7,7 @@ import { stoppedReplies, turnEndStamp, type GroupTurn } from "../../server/stopp
 import { turnUnread } from "../../server/turn-reply.ts";
 import { evalSlice } from "../../server/testing/source-slice.ts";
 import { initialState, reducer, type AppState, type Group, type Message } from "@/state/store";
-import { groupJobs, hostJobLines, joinedJobLines, workerJobs, type GroupJob, type GroupJobsInput, type JobLine } from "./group-jobs";
+import { groupJobs, hostJobLines, joinedJobLines, roomAway, workerJobs, type GroupJob, type GroupJobsInput, type JobLine } from "./group-jobs";
 import type { JoinedEntry } from "./team-rooms";
 
 const ada = { kind: "host" as const, id: "host", name: "Ada" };
@@ -472,4 +472,54 @@ it("reports a remote helper successor as queued after its first job finishes", (
     ]);
     expect(workerJobs({ ...snapshot, bots: [mochi] })).toEqual([]);
   }
+});
+
+describe("roomAway: which bots a line waits for while their PC is off", () => {
+  const now = Date.now();
+  const ask = say("a1", now - 3, ada, { text: "@Mochi check the cover" });
+  const away = (lines: JobLine[], more: Partial<GroupJobsInput> = {}) => {
+    const room = input([], { me: { id: "host", host: true }, online: [], heard: lines.at(-1)?.at, ...more });
+    return roomAway(room, () => lines);
+  };
+  const waits = [{ id: "mochi", name: "Mochi", pc: "Ben" }];
+
+  it("names the bot once however many lines wait, until its answer to the newest one", () => {
+    const later = say("a2", now - 2, ada, { text: "@Mochi and the back page" });
+    expect(away([ask])).toEqual({ ids: new Set(["mochi"]), waits });
+    expect(away([ask, later])!.waits).toEqual(waits);
+    expect(away([ask, later, say("r1", now - 1, mochi, { tie: "a1" })])!.waits).toEqual(waits);
+    expect(away([ask, later, say("n1", now - 1, mochi, { tie: "a2", progress: true })])!.waits).toEqual(waits);
+    expect(away([ask, later, say("r2", now, mochi, { tie: "a2" })])!.waits).toEqual([]);
+  });
+
+  it("says nothing for a line another bot answers, or one too old to wake the bot", () => {
+    expect(away([say("a1", now, ada, { text: "@Pixel check the cover" })])!.waits).toEqual([]);
+    expect(away([say("a1", now, ada, { text: "thanks" })])!.waits).toEqual([]);
+    expect(away([say("a1", now - 25 * 3_600_000, ada, { text: "@Mochi check the cover" })])!.waits).toEqual([]);
+  });
+
+  it("calls no bot offline when its PC is on, the host is older, or the bot is here", () => {
+    const unread = () => { throw new Error("lines are read only for a bot whose PC is off"); };
+    const room = input([], { me: { id: "host", host: true } });
+    expect(roomAway({ ...room, online: ["p-ben"] }, unread)).toBeUndefined();
+    expect(roomAway({ ...room, online: undefined }, unread)).toBeUndefined();
+    expect(roomAway({ ...room, me: { id: "p-ben" }, online: ["p-other"] }, unread)).toBeUndefined();
+    expect(roomAway({ ...room, bots: own, online: [] }, unread)).toBeUndefined();
+  });
+
+  it("reads no lines when nothing in the chat is new enough to wait", () => {
+    const unread = () => { throw new Error("nothing here can still wait"); };
+    for (const heard of [undefined, now - 25 * 3_600_000]) {
+      expect(roomAway(input([], { me: { id: "host", host: true }, online: [], heard }), unread)).toEqual({ ids: new Set(["mochi"]), waits: [] });
+    }
+  });
+
+  it("leaves the chat's own words to stand while the host is out of reach", () => {
+    expect(away([ask], { me: { id: "p-kim" }, live: false, online: undefined })).toEqual({ ids: new Set(["pixel", "mochi"]), waits: [] });
+  });
+
+  it("names the group owner for a bot on the owner's other PC", () => {
+    const room = { ...input([], { me: { id: "p-kim" }, people: [], online: ["p-kim"], heard: now }), hostSeats: ["p-ben"] };
+    expect(roomAway(room, () => [ask])!.waits).toEqual([{ id: "mochi", name: "Mochi", pc: "Ada" }]);
+  });
 });

@@ -899,6 +899,34 @@ describe("trusted worker accounts", () => {
     expect(resumeAccount).toHaveBeenCalled();
   });
 
+  it("holds a line for a closed helper while its AI updates, as it holds a new one", async () => {
+    const f = await fixture();
+    const resumeAccount = vi.fn(() => f.third);
+    const prepare = workers!.createWorkerLaunch({ enabled: () => true, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: f.available, usage: vi.fn(async () => ({})), resumeAccount, pendingUpdate: () => new Promise(() => {}) });
+    const held = await prepare({ ...f.input, resume: { engine: "codex", nativeId: "00000000-0000-4000-8000-000000000001", accountId: f.third.id,
+      accountGeneration: f.third.generation, template: { executable: "codex", args: ["task"] }, asked: "And the docs?" } });
+    expect(held).toEqual(await prepare(f.input));
+    expect(held).toMatchObject({ kind: "hold" });
+    expect(resumeAccount).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("saves the options a Codex helper on Auto really used, with added accounts %s", async (enabled) => {
+    const f = await fixture();
+    const prepare = workers!.createWorkerLaunch({ enabled: () => enabled, resolveWorkerTurn: f.turns.resolveWorkerTurn, bases: () => f.bases,
+      available: f.available, usage: vi.fn(async () => ({})), botAuto: () => true });
+    const launch = await prepare({ ...f.input, unrouted: enabled ? undefined : true, command: "codex --yolo -a never -s danger-full-access --model fixture 'task'" });
+    expect(launch).toMatchObject({ session: { template: { executable: "codex", args: ["--model", "fixture", "task"] }, auto: true } });
+    expect(launch).not.toMatchObject({ session: { reopens: false } });
+  });
+
+  it.each([["claude --chrome task", false], ["claude --verbose task", undefined], ["codex --oss-fixture task", false], ["codex --search task", undefined]])("says whether %s could open again", async (command, reopens) => {
+    const f = await fixture();
+    const launch = await f.prepare({ ...f.input, command });
+    if (launch?.kind !== "managed") throw new Error("Expected managed launch");
+    expect(launch.session?.reopens).toBe(reopens);
+  });
+
   it("rechecks resume admission after usage refresh without falling back", async () => {
     const f = await fixture();
     const resumeAccount = vi.fn().mockResolvedValueOnce(f.third).mockResolvedValueOnce(undefined);

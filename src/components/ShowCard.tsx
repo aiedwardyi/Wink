@@ -13,13 +13,14 @@ import { useMediaViewer } from "./MediaViewerProvider";
 
 export const BADGE = "absolute flex size-5 items-center justify-center rounded-full bg-black/55 text-white";
 
-function useSeen(ref: RefObject<HTMLElement | null>, watch: boolean): boolean {
+export function useSeen(ref: RefObject<HTMLElement | null>, watch: boolean): boolean {
   const [seen, setSeen] = useState(false);
   useEffect(() => {
     const node = ref.current;
     if (!watch || seen || !node) return;
     if (typeof IntersectionObserver === "undefined") return setSeen(true);
-    const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) setSeen(true); });
+    // a page that moves in its first frames reports twice at once: off screen, then on it
+    const observer = new IntersectionObserver((entries) => { if (entries.some((entry) => entry.isIntersecting)) setSeen(true); });
     observer.observe(node);
     return () => observer.disconnect();
   }, [ref, watch, seen]);

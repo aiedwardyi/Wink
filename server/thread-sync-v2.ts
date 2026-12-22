@@ -142,7 +142,7 @@ export type SyncRequest =
   | { method: "settledQuestions"; args: [SyncScope, number] }
   | { method: "threads"; args: [string] }
   | { method: "onPath"; args: [string, string[]] }
-  | { method: "notices"; args: [SyncScope] }
+  | { method: "notices"; args: [SyncScope, number, number] }
   | { method: "split"; args: [SyncScope, string, string, string | null] }
   | { method: "merge"; args: [SyncScope, string, string[], string | null] }
   | { method: "legacyThreads"; args: [string] }
@@ -247,9 +247,9 @@ export class ThreadSyncV2 {
     return this.request({ method: "onPath", args: [threadId, ids] });
   }
 
-  /** Whether a chat has conflicting versions, and the conflict notices on its active path. */
-  notices(scope: SyncScope): Promise<SyncNotices> {
-    return this.request({ method: "notices", args: [scope] });
+  /** Whether a row flagged after `after`, up to `through`, still differs, and the conflict notices on the active path. */
+  notices(scope: SyncScope, after: number, through: number): Promise<SyncNotices> {
+    return this.request({ method: "notices", args: [scope, after, through] });
   }
 
   /** The branch `own` ends once `main` hid it; `leaf` is the head this PC will show. */

@@ -16,20 +16,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("syncs the device mute with the existing subscription without changing muted rooms", async () => {
+it("syncs the device mute with the existing subscription without changing the rooms switched on", async () => {
   const post = vi.fn(async (_path: string, _init: RequestInit) => Response.json({ ok: true }));
   vi.stubGlobal("fetch", post);
   const subscription = { toJSON: () => ({ endpoint: "https://push.example/a" }) };
   const pushManager = { getSubscription: async () => subscription };
   vi.stubGlobal("navigator", { serviceWorker: { getRegistration: async () => ({ pushManager }) } });
-  const storage = new Map([["openmausbot.roomAlertsOff.v1", JSON.stringify(["group-1"])]]);
+  const storage = new Map([["openmausbot.roomAlertsOn.v1", JSON.stringify(["group-1"])]]);
   vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null });
   for (const value of ["off", "on"]) {
     storage.set("omb-all-notifications", value);
     await syncWebPushRooms();
     const [path, init] = post.mock.lastCall!;
     expect(path).toBe("/api/web-push/subscribe");
-    expect(JSON.parse(String(init?.body))).toEqual({ ...subscription.toJSON(), off: ["group-1"], muted: value === "off" });
+    expect(JSON.parse(String(init?.body))).toEqual({ ...subscription.toJSON(), on: ["group-1"], muted: value === "off" });
   }
 });
 

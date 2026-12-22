@@ -1,5 +1,5 @@
 // A room joined on someone else's Wink. Only its lines and files reach this screen.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { roomAuthorIsMine } from "../../shared/room-routing";
 
 import { request } from "@/lib/api-request";
@@ -8,16 +8,17 @@ import { useChatPreview } from "@/lib/chat-preview";
 import { cn } from "@/lib/cn";
 import { DRAWER_HEADER_LEFT, DRAWER_HEADER_RIGHT } from "@/lib/drawer-button";
 import { useI18n } from "@/lib/i18n";
-import { useJoinedRoom } from "@/lib/joined-rooms";
+import { PAGE, useJoinedRoom } from "@/lib/joined-rooms";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { useSkin } from "@/lib/skins";
 import { hasRoomPresence, useOfflineJobs } from "@/lib/use-offline-jobs";
 import { useHelperReceipts } from "@/lib/use-helper-receipts";
 import { DEFAULT_MAUS_COLOR, type MausColor } from "@/lib/mascot";
+import { roomStepClock } from "@/lib/turn-origin";
 import { joinedActivity } from "@/lib/activity-pages";
-import { helperJobs, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
-import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, workingLine } from "@/lib/team-rooms";
-import { shouldClearSelectedUnread, useStore } from "@/state/store";
+import { helperJobs, roomAway, roomByName, type GroupJobsInput } from "@/lib/group-jobs";
+import { joinedLines, joinedPhase, joinedRoomBase, joinedSelection, reactInJoinedRoom, reactionNames, roomMentionPeople, roomMessage, roomPhotoBase, roomPictureUrl, setJoinedNotice, workingLine, type JoinedEntry, type RoomLine } from "@/lib/team-rooms";
+import { shouldClearSelectedUnread, useStore, type Message } from "@/state/store";
 
 import { AppErrorBanner } from "./AppErrorBanner";
 import { RoomBotAvatar } from "./Avatar";
@@ -30,9 +31,8 @@ import { buildPeopleRoster, type MentionPeer, type PeopleRosterIdentity, type Sh
 import { TeamRoomComposer, TeamRoomStatus, useTeamRoomReply } from "./TeamRoomComposer";
 import { PlayBar } from "./PlayBar";
 import { TeamRoomTranscript } from "./TeamRoomRow";
-import { TurnPresence, roomTurnDriver, sinceAt } from "./TurnPresence";
+import { TurnPresence, roomTurnDriver } from "./TurnPresence";
 
-const PAGE = 200;
 const NO_RUNS: ShownRun[] = [];
 
 export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hidden?: boolean }) {
@@ -44,8 +44,9 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const [exhausted, setExhausted] = useState<number>();
   const beforeOlder = useRef<(() => void) | null>(null);
   const failedOlder = useRef<(() => void) | null>(null);
-  const paging = useRef<{ first: number; onFail?: () => void } | null>(null);
-  const room = useJoinedRoom(roomId, limit, beforeOlder, failedOlder);
+  const paging = useRef<{ first: number; landed?: boolean; onFail?: () => void } | null>(null);
+  const atEnd = useRef(true);
+  const room = useJoinedRoom(roomId, limit, beforeOlder, failedOlder, atEnd);
   const entries = room?.entries;
   const hostBots = room?.state?.bots;
   const teamBots = room?.state?.teamBots;
@@ -53,18 +54,27 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
   const bots = useMemo(() => (teamBots?.length ? [...(hostBots ?? []), ...teamBots] : hostBots), [hostBots, teamBots]);
   const myBots = room?.myBots;
   const first = entries?.[0]?.seq;
+  const count = entries?.length ?? 0;
+  // A page that landed stays the one asked for until its rows are drawn, so a scroll in between cannot ask for it again.
+  useLayoutEffect(() => {
+    if (paging.current?.landed) paging.current = null;
+  }, [entries]);
   const loadOlder = useCallback((beforeCommit: () => void, onFail?: () => void) => {
     if (first === undefined) return onFail?.();
     if (paging.current?.first === first) {
       if (onFail) paging.current.onFail = onFail;
       return;
     }
-    const page = paging.current = { first, onFail };
+    const page: NonNullable<typeof paging.current> = paging.current = { first, onFail };
     const finish = (loaded: boolean) => {
       if (paging.current !== page) return;
-      paging.current = beforeOlder.current = failedOlder.current = null;
-      if (loaded) beforeCommit();
-      else page.onFail?.();
+      beforeOlder.current = failedOlder.current = null;
+      if (loaded) {
+        page.landed = true;
+        return beforeCommit();
+      }
+      paging.current = null;
+      page.onFail?.();
     };
     void request(`${joinedRoomBase(roomId)}/older`, { method: "POST", body: JSON.stringify({ before: first }) })
       .then(({ more }) => {
@@ -75,18 +85,36 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         }
         beforeOlder.current = () => finish(true);
         failedOlder.current = () => finish(false);
-        setLimit((shown) => shown + PAGE);
+        setLimit((shown) => Math.max(shown, count) + PAGE);
       })
       .catch(() => finish(false));
-  }, [roomId, first]);
+  }, [roomId, first, count]);
   const meId = room?.me.id;
   const meHost = room?.me.host;
   const people = room?.state?.people;
   const host = room?.state?.host;
   const hostSeats = room?.state?.hostSeats;
-  const lines = useMemo(() => joinedLines(entries ?? [], bots, meId, meHost, { host, people, hostSeats }, t, locale), [entries, bots, meId, meHost, host, people, hostSeats, t, locale]);
+  // One line per entry for as long as the entry stays the same, so a new message draws one row.
+  const lineOf = useMemo(() => {
+    const made = new WeakMap<JoinedEntry, RoomLine>();
+    return (entry: JoinedEntry) => {
+      const line = made.get(entry) ?? joinedLines([entry], bots, meId, meHost, { host, people, hostSeats }, t, locale)[0]!;
+      made.set(entry, line);
+      return line;
+    };
+  }, [bots, meId, meHost, host, people, hostSeats, t, locale]);
+  const lines = useMemo(() => (entries ?? []).map(lineOf), [entries, lineOf]);
   const names = useMemo(() => reactionNames(people ?? [], host, bots), [people, host, bots]);
   const notice = room?.state?.notice;
+  const canReact = Boolean(room?.canReact);
+  const noticeText = room?.noticeEntry?.text ?? notice?.text;
+  const noticeControl = useMemo(() => ({
+    entryId: notice?.entryId,
+    text: noticeText,
+    canUnpin: notice?.by === (meHost ? "host" : `person:${meId}`),
+    set: canReact ? (entryId: string | null) => void setJoinedNotice(roomId, entryId).catch(() => {}) : undefined,
+  }), [notice, noticeText, meHost, meId, canReact, roomId]);
+  const onReact = useMemo(() => canReact ? (message: Message, emoji: string) => void reactInJoinedRoom(roomId, message.roomEntryId ?? message.id, emoji).catch(() => {}) : undefined, [canReact, roomId]);
   const base = joinedRoomBase(roomId);
   const draftId = `joined:${roomId}`;
   const messages = useMemo(() => lines.map(roomMessage), [lines]);
@@ -138,6 +166,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
     online,
     live, needs: new Set(room?.waiting),
   }), [bots, people, host, hostSeats, meId, meName, meHost, room?.working, myBots, online, live, room?.waiting]);
+  const answers = room?.state?.answers;
+  const away = useMemo(() => roomAway({ ...readMembers(), answers, heard: entries?.at(-1)?.at }, () => joinedActivity(base, entries ?? []).lines), [readMembers, answers, base, entries]);
   const helpers = useHelperReceipts(room?.helpers, room ? `${room.roomId}:${room.me.id}` : undefined);
   const helperRows = useMemo(() => helpers?.length ? helperJobs({ helpers, bots: bots ?? [], people: people ?? [], host: host ?? "", me: { id: meId ?? "", host: meHost }, here: new Set((myBots ?? []).map((bot) => bot.id)), online, live }) : undefined, [helpers, bots, people, host, meId, meHost, myBots, online, live]);
   const readJobs = useCallback((): GroupJobsInput => ({
@@ -209,6 +239,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
       <TeamRoomTranscript
         key={base}
         jumpRef={jumpRef}
+        atEndRef={atEnd}
         lines={lines}
         loading={room === undefined}
         hasMore={Boolean(room?.hasMore && first !== exhausted)}
@@ -220,13 +251,8 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
         hostName={room?.state?.host}
         onReply={selectReply}
         reactionNames={names}
-        onReact={room?.canReact ? (message, emoji) => void reactInJoinedRoom(roomId, message.roomEntryId ?? message.id, emoji).catch(() => {}) : undefined}
-        notice={{
-          entryId: notice?.entryId,
-          text: room?.noticeEntry?.text ?? notice?.text,
-          canUnpin: notice?.by === (meHost ? "host" : `person:${meId}`),
-          set: room?.canReact ? (entryId) => void setJoinedNotice(roomId, entryId).catch(() => {}) : undefined,
-        }}
+        onReact={onReact}
+        notice={noticeControl}
         empty={entries && room?.state ? { name, members: [room.state.host, ...room.state.people.map((person) => person.name)], picture: roomPictureUrl(base, room.state.picture), retry: room.link } : undefined}
         presence={myTurns.map((bot) => (
           <TurnPresence
@@ -235,7 +261,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
             avatar={<RoomBotAvatar bot={bot.local ?? { name: bot.name, color: bot.color, mascotStyle: bot.mascotStyle, portrait: bot.portrait }} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
             visible={Boolean(bot.working)}
             label={t("teamRoom.botWorking", { name: bot.name })}
-            since={sinceAt(bot.since)}
+            since={roomStepClock(roomId, bot)}
           />
         )).concat(others.map((bot) => (
           <TurnPresence
@@ -244,7 +270,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
             avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
             visible
             label={bot.label}
-            since={sinceAt(bot.since)}
+            since={roomStepClock(roomId, bot)}
           />
         )))}
       />
@@ -272,6 +298,7 @@ export function JoinedRoomView({ roomId, hidden = false }: { roomId: string; hid
               readOnly={readOnly}
               call={call}
               mentionRef={mentionRef}
+              away={away}
             />
           </>
         ) : <TeamRoomStatus text={status ?? ""} />}

@@ -47,6 +47,8 @@ interface WatchedPane {
   running: boolean;
   dirty: boolean;
   path?: string;
+  /** Only git refs moved since the last read. */
+  refsOnly?: boolean;
 }
 
 export interface MapPaneDeps {
@@ -99,7 +101,7 @@ export function createMapPane(deps: MapPaneDeps) {
       res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
       if (res.writableLength > 1024 * 1024) res.destroy();
     };
-    const refresh = async (record: WatchedPane, quiet = false) => {
+    const refresh = async (record: WatchedPane, quiet = false, refsOnly = false) => {
       if (closed || !record.watcher || panes.get(record.pane.sessionId) !== record) return;
       if (record.running) { record.dirty = true; return; }
       record.running = true;
@@ -116,15 +118,18 @@ export function createMapPane(deps: MapPaneDeps) {
         }
         const { pane } = record;
         const fork = pane.self ? await mapTrunkFork(record.root) ?? record.base : await mapFork(record.root, record.base);
+        // A helper's commits and fetches change its diffs only when the commit they are compared against moves.
+        if (refsOnly && fork === record.fork) return;
         const common = [...panes.values()].find(value => value.base)?.base ?? undefined;
         const { files, more, repoRevision } = await mapFiles(record.root, fork, common, pane.self);
         if (closed || !record.watcher) return;
-        const latest = record.path && files.some(file => file.path === record.path)
-          ? { path: record.path, at: Date.now() } : await latestMapFile(record.root, files);
+        const revision = randomUUID();
+        const newest = await latestMapFile(record.root, files, fork, revision);
+        const latest = record.path && files.some(file => file.path === record.path) ? { path: record.path, at: Date.now() } : newest;
         const reason = await deps.reason?.(botId, pane, latest.at);
         if (closed || !record.watcher || record.pane !== pane) return;
         record.fork = fork;
-        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision: randomUUID(), repoRevision, editedAt: latest.at, path: latest.path, reason };
+        record.worker = { ...record.worker, files, more: more || undefined, error: undefined, revision, repoRevision, editedAt: latest.at, path: latest.path, reason };
         record.path = undefined;
         if (!quiet) send();
       } catch {
@@ -136,12 +141,19 @@ export function createMapPane(deps: MapPaneDeps) {
         if (record.dirty && !closed) { record.dirty = false; schedule(record); }
       }
     };
-    const schedule = (record: WatchedPane, path?: string) => {
+    const schedule = (record: WatchedPane, path?: string, refs = false) => {
       if (closed) return;
       if (path) record.path = path;
+      record.refsOnly = refs && record.refsOnly !== false;
       clearTimeout(record.timer);
-      record.timer = setTimeout(() => { record.timer = undefined; void refresh(record); }, 65);
+      record.timer = setTimeout(() => {
+        const { refsOnly } = record;
+        record.timer = record.refsOnly = undefined;
+        void refresh(record, false, refsOnly);
+      }, 65);
     };
+    // The bot's row is measured against the trunk, so its commits, pushes and checkouts change it with no file edit.
+    const scheduleRefs = (record: WatchedPane) => schedule(record, undefined, !record.pane.self);
     const remove = (record: WatchedPane) => { record.watcher?.close(); record.refs?.close(); clearTimeout(record.timer); };
     const fail = (record: WatchedPane) => {
       remove(record);
@@ -207,16 +219,15 @@ export function createMapPane(deps: MapPaneDeps) {
               if (event === "rename" && !existsSync(record.root)) { fail(record); return send(); }
               if (!name) return schedule(record);
               const path = name.toString().replaceAll("\\", "/");
-              // The bot's row is measured against the trunk, so its commits, pushes and checkouts change it with no file edit.
-              if (record.pane.self && /^\.git\/(HEAD|packed-refs|refs\/)/.test(path)) return schedule(record);
+              if (record.base && /^\.git\/(HEAD|packed-refs|refs\/)/.test(path)) return scheduleRefs(record);
               // A folder without git yet still hears its .git: that is how it becomes a repo.
               if (path.split("/").some(part => (part === ".git" && record.base) || part === "node_modules")) return;
               schedule(record, path);
             });
             record.watcher.on("error", () => { fail(record); send(); });
-            const refs = record.pane.self ? mapGitRefs(record.root) : null;
+            const refs = record.base ? mapGitRefs(record.root) : null;
             if (refs) {
-              record.refs = watch(refs.dir, { recursive: true }, (_event, name) => { if (name && refs.match(name.toString().replaceAll("\\", "/"))) schedule(record); });
+              record.refs = watch(refs.dir, { recursive: true }, (_event, name) => { if (name && refs.match(name.toString().replaceAll("\\", "/"))) scheduleRefs(record); });
               record.refs.on("error", () => { fail(record); send(); });
             }
           } catch { fail(record); }

@@ -7,12 +7,11 @@ import { useEffect, useState } from "react";
 import { ArrowDownToLine, Loader2, RefreshCw, X } from "lucide-react";
 import { updaterActions, useUpdaterState } from "@/lib/updater";
 import { aiUpdateKey, closeRound, finishBeforeRestart, hideUpdates, runAiUpdates, useAiUpdates, winkUpdateKey } from "@/lib/ai-updates";
-import { cn } from "@/lib/cn";
 import { useHeadsUpChoice } from "@/lib/heads-up-gap";
 import { useI18n, type Translate } from "@/lib/i18n";
 import { isTransientUpdateError } from "../../shared/update-error.mjs";
 import { trackButton, trackUpdate } from "@/lib/usage-stats";
-import { AiUpdateCard, UPDATE_CARD, UpdateListCard, UpdatesEndCard } from "./AiUpdates";
+import { AiUpdateCard, UPDATE_CARD, UpdateBar, UpdateListCard, UpdatesEndCard } from "./AiUpdates";
 import { ErrorDetails } from "./ErrorDetails";
 
 export { UPDATE_CARD };
@@ -168,19 +167,7 @@ export function UpdateBanner({ hidden: suppressed = false }: { hidden?: boolean 
         )}
       </div>
 
-      {s.status === "downloading" && (
-        <div className="mt-2.5 h-1 overflow-hidden rounded-full bg-control">
-          <div
-            className={cn(
-              "h-full rounded-full bg-accent transition-[width]",
-              // before the first progress report, a sliver that breathes beats
-              // a zero-width bar that looks stalled
-              s.percent == null && "w-1/4 animate-pulse",
-            )}
-            style={s.percent == null ? undefined : { width: `${Math.min(100, Math.max(0, s.percent))}%` }}
-          />
-        </div>
-      )}
+      {s.status === "downloading" && <UpdateBar percent={s.percent} />}
 
       {installing && (
         <div className="mt-2.5 flex gap-2">

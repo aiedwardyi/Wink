@@ -86,8 +86,10 @@ it("vetoes owned sessions, SDK runs, pane sessions, forks, children and managed 
   other("fork", { forked_from_id: "a" });
   other("child", { source: { subagent: {} } });
   other("pane");
+  other("closed-pane");
   input.userData = input.home;
   writeFileSync(join(input.home, "pane-runs.json"), JSON.stringify([{ session: { nativeId: "pane" } }]));
+  writeFileSync(join(input.home, "closed-pane-runs.json"), JSON.stringify([{ session: { nativeId: "closed-pane" } }]));
   input.codexHome = join(input.dataDir, "accounts", "managed");
   save(join(input.codexHome, "archived_sessions", "rollout-managed.jsonl"), meta({ id: "managed" }), ...turn("managed"));
   expect(scan()).toEqual([]);

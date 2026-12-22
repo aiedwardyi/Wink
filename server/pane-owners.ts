@@ -12,13 +12,17 @@ interface PaneDeps {
   resolve: WorkerTurnResolver;
   room(slot: string): string;
   ask?(slot: string): string | undefined;
-  guest?(botId: string, threadId: string): boolean;
+  /** Whether someone else had a part in the bot's turn in this chat. */
+  guest?(botId: string, room: string): boolean;
+  /** Whether this turn runs on the owner's own request. */
+  asked?(botId: string, slot: string): boolean;
 }
 
 function database() {
   const db = messageDatabase();
   db.exec("CREATE TABLE IF NOT EXISTS pane_origins (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, thread TEXT NOT NULL, ask TEXT)");
   db.exec("CREATE TABLE IF NOT EXISTS webhook_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
+  db.exec("CREATE TABLE IF NOT EXISTS own_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL)");
   db.exec("CREATE TABLE IF NOT EXISTS guest_panes (pane TEXT PRIMARY KEY, bot TEXT NOT NULL, at INTEGER NOT NULL)");
   return db;
 }
@@ -27,6 +31,12 @@ function database() {
 export function guestPanes(bot: string, panes: readonly string[]): boolean {
   const query = database().prepare("SELECT 1 FROM guest_panes WHERE pane = ? AND bot = ?");
   return panes.some((pane) => query.get(pane, bot));
+}
+
+/** Whether only the owner's own requests ever gave these panes work. A pane without a row doesn't count. */
+export function ownPanes(bot: string, panes: readonly string[]): boolean {
+  const query = database().prepare("SELECT 1 FROM own_panes WHERE pane = ? AND bot = ?");
+  return panes.every((pane) => query.get(pane, bot));
 }
 
 export function panesReported(bot: string, panes: readonly string[], before: number) {
@@ -85,7 +95,7 @@ export function createPaneOwners(deps: PaneDeps) {
     const launch = paneLaunch(thread, deps.store.activeLeaf(thread), pane);
     if (!launch) return;
     const prior = launch.workerActivity;
-    if (prior && (prior.at > next.at || prior.state === next.state || prior.state === "done" || prior.state === "failed")) return;
+    if (prior && (prior.at > next.at || (prior.state === next.state && (prior.recorded || !next.recorded)) || prior.state === "done" || prior.state === "failed")) return;
     deps.store.patchRow(thread, launch.id, { workerActivity: next });
   }
   return {
@@ -99,6 +109,7 @@ export function createPaneOwners(deps: PaneDeps) {
         const origin = paneOrigin(botId, recoveredFrom);
         if (origin) remember(botId, paneId, origin, paneAsk(botId, recoveredFrom), webhookPane(botId, recoveredFrom));
         database().prepare("INSERT OR REPLACE INTO guest_panes SELECT ?, bot, at FROM guest_panes WHERE pane = ? AND bot = ?").run(paneId, recoveredFrom, botId);
+        database().prepare("INSERT OR REPLACE INTO own_panes SELECT ?, bot FROM own_panes WHERE pane = ? AND bot = ?").run(paneId, recoveredFrom, botId);
         return;
       }
       const source = caller && deps.caller(caller);
@@ -106,8 +117,13 @@ export function createPaneOwners(deps: PaneDeps) {
       if (!source || !turn || turn.readOnly) throw new Error("This chat has no active terminal turn.");
       const owner = writers.get(paneId);
       if (owner && owner !== source.threadId) throw new Error("Your other chat is using this pane, so you can only read it until that turn finishes.");
-      if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, deps.room(source.threadId), deps.ask?.(source.threadId), source.webhook);
-      if (deps.guest?.(botId, source.threadId)) database().prepare("INSERT OR REPLACE INTO guest_panes VALUES (?, ?, ?)").run(paneId, botId, Date.now());
+      const room = deps.room(source.threadId);
+      const guest = deps.guest?.(botId, room);
+      const own = deps.asked?.(botId, source.threadId) && !guest && !source.webhook;
+      if (!own) database().prepare("DELETE FROM own_panes WHERE pane = ? AND bot = ?").run(paneId, botId);
+      else if (!paneOrigin(botId, paneId)) database().prepare("INSERT OR IGNORE INTO own_panes VALUES (?, ?)").run(paneId, botId);
+      if (opening || !paneOrigin(botId, paneId)) remember(botId, paneId, room, deps.ask?.(source.threadId), source.webhook);
+      if (guest) database().prepare("INSERT OR REPLACE INTO guest_panes VALUES (?, ?, ?)").run(paneId, botId, Date.now());
       writers.set(paneId, source.threadId);
       return source.threadId;
     },

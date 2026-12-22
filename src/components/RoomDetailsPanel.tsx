@@ -10,7 +10,7 @@ import { hapticTick } from "@/lib/phone-swipe";
 import { nextRename } from "@/lib/rename";
 import { BULLETIN_LIMIT, heldBulletin, holdBulletin, nextBulletin } from "@/lib/room-bulletin";
 import { useRoomDetailsTarget, type RoomDetailsSection } from "@/lib/room-details";
-import { isTeamRoom, joinedRoomBase, joinedSelection, roomPictureUrl, type JoinedView } from "@/lib/team-rooms";
+import { hostRoomBase, isTeamRoom, joinedRoomBase, joinedSelection, roomPictureUrl, type JoinedView } from "@/lib/team-rooms";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
 import { useSettingsSwipe } from "@/lib/use-settings-swipe";
@@ -19,7 +19,7 @@ import { useStoreDispatch, type Group } from "@/state/store";
 import { DETAILS_BOX, DETAILS_INPUT, DETAILS_ROW, FitTextarea } from "./BotDetailsRows";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { RenameActions } from "./RenameActions";
-import { AlertsRow } from "./RoomAlertsRow";
+import { AlertsRow, AutoTranslateRow } from "./RoomAlertsRow";
 import { RoomWhoAnswers } from "./RoomDetailsBots";
 import { HostInviteCode, JoinedInviteCode } from "./RoomDetailsPeople";
 import { RoomFolderRow, SearchChatRow, WhoAnswersRow } from "./RoomDetailsRows";
@@ -203,6 +203,7 @@ function HostRoom({ group, phone }: { group: Group; phone: boolean }) {
         {!group.dm && group.memberIds.length > 0 && <RoomFolderRow group={group} />}
         {!group.dm && <RoomWhoAnswers group={group} />}
         <AlertsRow chat={group.id} />
+        {group.hosted && <AutoTranslateRow base={hostRoomBase(group.hosted.roomId)} />}
         {phone && !isTeamRoom(group) && <SearchChatRow />}
       </div>
       {!group.dm && <div className="mt-4"><HostInviteCode group={group} /></div>}
@@ -223,6 +224,7 @@ function JoinedRoom({ room }: { room: JoinedView }) {
         <div className={cn(DETAILS_BOX, "mt-4")}>
           <WhoAnswersRow group={{ defaultResponder: state?.answers ?? { kind: "mentions" } }} bots={state?.bots ?? []} />
           <AlertsRow chat={joinedSelection(roomId)} />
+          <AutoTranslateRow base={joinedRoomBase(roomId)} />
         </div>
       )}
     </>

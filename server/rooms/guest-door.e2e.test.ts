@@ -27,7 +27,7 @@ import { Store, type BotRecord, type Message } from "../store.ts";
 import { asksWork, closeAsksDb, configureRoomAsks, readOnlyAskTurn, roomAskDeps, roomAskHooks, roomAsks, startAsk, stopRoomAsks, type HostedGroup, type RoomAsk } from "./asks.ts";
 import { appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, roomEntry, roomPeople, ROOM_TEXT_MAX, setPersonWorks } from "./db.ts";
 import { configureRoomDoor, handleRoomDoor, hostNameChanged, removeRoomPerson, removeRoomTeamBot } from "./door.ts";
-import { ENDED_FLUSH_MS } from "./door-streams.ts";
+import { ENDED_FLUSH_MS, hostSteps } from "./door-streams.ts";
 import { hostedRoomView } from "./guards.ts";
 import { copyRoomFile, listRoomFiles, MAX_MESSAGE_FILES } from "./files.ts";
 import { roomFilesRoot } from "./files-folder.ts";
@@ -1322,6 +1322,42 @@ describe("bots in two homes hand work to each other", () => {
     await until(() => !hosted().working);
     home.c.stop();
     await until(() => !hosted().online);
+  });
+
+  it("tells every PC when each working bot last moved, whatever their clocks say", async () => {
+    const told: Array<[string, number | null]> = [];
+    configureRoomDoor({ store, hostName: () => "Ada", onStep: (_roomId, id, at) => told.push([id, at]) });
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    const home = await homes(() => "", () => "Done.", () => held);
+    const rando = home.group.memberIds[0]!;
+    const starzoom = joinedRoom(home.roomId)!.state!.teamBots![0]!.id;
+    const joined = () => home.c.rooms().find((room) => room.roomId === home.roomId)!;
+    // SAFETY: the room is hosted here, so its view carries the working rows guards.ts builds.
+    const hosted = () => hostedRoomView(home.group.hosted) as { working?: Array<{ id: string; since: number; stepAt?: number }> };
+    store.patchGroup(home.group.id, { busyBotId: rando });
+    const hostStep = Date.now() - 30_000;
+    hostSteps.note(home.roomId, rando, hostStep);
+    await until(() => joined().working?.[0]?.stepAt !== undefined);
+    expect(Math.abs(joined().working[0]!.stepAt! - hostStep)).toBeLessThan(1000);
+    // the host's own windows hear this bot's turn themselves
+    expect(told).toEqual([]);
+    hostSays(home.group, "@스타줌 take a look");
+    await until(() => hosted().working?.some((bot) => bot.id === starzoom) === true);
+    const guestStep = Date.now() - 1;
+    home.c.steps.note(home.roomId, starzoom, guestStep);
+    await until(() => hosted().working?.[0]?.stepAt !== undefined);
+    expect(Math.abs(hosted().working![0]!.stepAt! - guestStep)).toBeLessThan(1000);
+    expect(told).toEqual([[starzoom, hosted().working![0]!.stepAt]]);
+    expect(joined().myBots[0]).toMatchObject({ id: starzoom, stepAt: guestStep });
+    // each keeps its own
+    expect(Math.abs(joined().working[0]!.stepAt! - hostStep)).toBeLessThan(1000);
+    finish();
+    await until(() => !hosted().working);
+    expect(told.at(-1)).toEqual([starzoom, null]);
+    hostSteps.clear(home.roomId, rando);
+    await until(() => joined().working?.[0]?.stepAt === undefined);
+    home.c.stop();
   });
 
   it("tells a teammate's PC which host bot waits on a person, never the question", async () => {

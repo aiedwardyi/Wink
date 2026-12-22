@@ -3,6 +3,7 @@ import { ArrowUp, ArrowUpRight, X } from "lucide-react";
 import { composerEnterIntent } from "@/lib/composer-enter";
 import { useI18n } from "@/lib/i18n";
 import { EASE_STANDARD, MOTION_LARGE_MS } from "@/lib/motion";
+import { copyNumbered } from "@/lib/selected-text";
 import { BotAvatar } from "./Avatar";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { MessageSurface } from "./MessageSurface";
@@ -171,6 +172,7 @@ export function PointCard({ target }: { target: PointTarget }) {
           </header>
           <div
             className="point-history" ref={log} role="log"
+            onCopy={copyNumbered}
             onScroll={event => {
               const list = event.currentTarget;
               pinned.current = list.scrollHeight - list.clientHeight - list.scrollTop < 20;

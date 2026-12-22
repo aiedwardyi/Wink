@@ -231,7 +231,7 @@ export function QuickModelPicker({
   onCloseStyle: () => void;
   onClose: (returnFocus?: "trigger" | "composer" | "none") => void;
   onCommit: (next: ModelSelection) => void;
-  refreshInstances: () => Promise<void>;
+  refreshInstances: () => Promise<unknown>;
   selection: ModelSelection;
 }) {
   const { t } = useI18n();

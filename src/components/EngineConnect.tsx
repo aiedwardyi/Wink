@@ -30,7 +30,7 @@ type InstallSignIn = "browser" | "manual";
 export function EngineConnect({ instances, claudeInstall, onRefresh, onVerified, recheckOnFocus = true, tiles = false, footer }: {
   instances: InstanceInfo[];
   claudeInstall?: ReturnType<typeof useClaudeInstall>;
-  onRefresh: () => void | Promise<void>;
+  onRefresh: () => unknown;
   onVerified?: (instance: InstanceInfo) => void;
   recheckOnFocus?: boolean;
   tiles?: boolean;

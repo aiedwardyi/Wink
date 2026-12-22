@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { act, createElement, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { closeShow, showPane, showWorkers } from "@/lib/show-pane";
 import * as questions from "../shared/open-question";
 import * as groupJobs from "@/lib/group-jobs";
-import * as workerRows from "./components/WorkerRows";
+import type * as workerRows from "./components/WorkerRows";
+import { buildPeopleRoster } from "./components/WorkerRows";
 import type { useStore } from "@/state/store";
 import type { Group, Message } from "@/state/store-types";
 import { EventEmitter } from "node:events";
@@ -17,6 +18,7 @@ import { onDoorStreamsChanged, onlinePeople, openDoorStream, setTeamBotsWorking,
 import { GuestClient } from "../server/rooms/guest-client.ts";
 import { saveJoined } from "../server/rooms/joined.ts";
 import { resetOfflineJobsForTests } from "@/lib/use-offline-jobs";
+import type { JoinedEntry } from "@/lib/team-rooms";
 
 const store = vi.hoisted(() => ({ dispatch: null as ReturnType<typeof useStore>["dispatch"] | null, selectedId: "", groups: [] as Group[] }));
 const renderPeople = vi.hoisted(() => vi.fn());
@@ -163,7 +165,7 @@ afterEach(async () => {
 
 import { groupTabThread as peopleThread } from '@/lib/show-pane'
 const minute=Date.UTC(2026,10,11,9,0)
-  async function joinedWorkers() {
+  async function joinedWorkers(locale: "en" | "ko" = "en") {
     const id = "joined-offline";
     const me = { id: "seat", name: "Member" };
     const bot = { id: "review", name: "Review", color: "blue" };
@@ -189,9 +191,10 @@ const minute=Date.UTC(2026,10,11,9,0)
     await frame({ kind: "entry", entry: ask });
     await frame({ kind: "entry", entry: answer });
     await status({ waiting: [bot.id] });
-    await boot({ route: call => {
+    await boot({ locale, route: call => {
       if (call.path === "/api/joined/rooms") return reply({ rooms: client.rooms() });
-      if (call.path === `/api/joined/rooms/${id}`) return reply({ room: client.room(id) });
+      const [path, query] = call.path.split("?");
+      if (path === `/api/joined/rooms/${id}`) return reply({ room: client.room(id, undefined, Number(new URLSearchParams(query).get("from")) || undefined) });
     } });
     await act(async () => store.dispatch!({ type: "select", id: `joined:${id}` }));
     await found(() => $("[data-mid=answer]"));
@@ -737,7 +740,7 @@ it('host unreachable row counts its last update from when the bot was last heard
  await startHost([{...groupA,messages:[ask,note],room:room(true)}])
  await activityTab()
  await delta({room:room(false)})
- const meta=()=>$('[data-activity-row="live:peer"] .tabular-nums')?.textContent
+ const meta=()=>$('[data-activity-row="live:peer"] .activity-time')?.textContent
  expect(meta()).toBe('5 min')
  await delta({room:room(false),messages:[ask,note,{...line('later',{id:'host',kind:'host',name:'Host'},'Anyone?'),at:Date.now()}]})
  expect(meta()).toBe('5 min')
@@ -805,7 +808,7 @@ it('joined lost teammate bot keeps its last update while others keep talking',as
  onTestFinished(()=>client.stop())
  const now=Date.now()
  const other={id:'other',name:'Peer'}
- const meta=()=>$('[data-activity-row="live:tb"] .tabular-nums')?.textContent
+ const meta=()=>$('[data-activity-row="live:tb"] .activity-time')?.textContent
  await frame({kind:'state',state:{...state,version:2,people:[me,other],teamBots:[{id:'tb',owner:other.id,name:'Team',color:'blue'}]}})
  await frame({kind:'entry',entry:{seq:3,id:'e3',at:now-10*60_000-500,author:{kind:'host',id:'host',name:'Host'},text:'Team, please check'}})
  await status({working:[{id:'tb',since:now-40*60_000}],online:[me.id,other.id]});await joinedFrame(id)
@@ -815,4 +818,110 @@ it('joined lost teammate bot keeps its last update while others keep talking',as
  expect(meta()).toBe('10 min')
  await status({online:[me.id,other.id]});await joinedFrame(id)
  expect(rows()).toEqual([])
+})
+
+const offlineStrip=()=>[...document.querySelectorAll('main [data-room-bot-offline]')].map(el=>el.textContent)
+const atRow=(name:string)=>{
+ const row=[...document.querySelectorAll<HTMLElement>('main [role="option"]')].find(el=>el.textContent?.startsWith(name))
+ return row&&{word:row.lastElementChild!.textContent,dimmed:row.className.includes('opacity-60')}
+}
+/** The strip, the @ list and Members, read from the screen at the same moment. */
+const threePlaces=()=>({strip:offlineStrip(),at:atRow('Remote'),members:labels().at(-1)})
+const offWords={en:{strip:"Remote is offline. It answers when Peer's PC is back.",word:'Offline',agent:'Agent',members:"Can't reach Peer's PC",idle:'Idle'},ko:{strip:'Remote 봇은 오프라인이에요. Peer 님 PC가 연결되면 답해요.',word:'오프라인',agent:'봇',members:'Peer 님 PC 연결 안 됨',idle:'대기 중'}}
+async function sharedRoom(side:'bots'|'people'|'joined',locale:'en'|'ko'='en'){
+ motion()
+ const text='@Remote please check the cover'
+ if(side!=='joined'){
+  const groups=[{...groupA,memberIds:side==='bots'?[nova.id]:[],room:roomWith(true,false)}]
+  await boot({groups,locale,route:call=>call.path==='/api/bots?messages=200'?reply({bots:[nova],groups}):undefined})
+  await sendFrame({kind:'hello',resumed:false,cursor:'c0'})
+  await select('g1')
+  // the host leaves the list out when nobody is on
+  const roomNow=(on:boolean,busy=false)=>({...roomWith(on,busy),online:on?[owner.id]:undefined})
+  let room=roomNow(true)
+  const messages:Message[]=[]
+  return {
+   pc:(on:boolean,busy=false)=>delta({room:room=roomNow(on,busy),messages:[...messages]}),
+   ask:(id:string)=>{messages.push({...line(id,{kind:'host',id:'host',name:'Host'},text),at:Date.now()});return delta({room,messages:[...messages]})},
+   answer:(id:string,to:string)=>{messages.push({id,role:'bot',kind:'text',at:Date.now(),text:'Done.',author:{kind:'bot',id:'peer',name:'Remote',owner:owner.id},replyToId:to,roomEntryId:'e-'+id});return delta({room,messages:[...messages]})},
+  }
+ }
+ const {id,me,client,frame,state,status}=await joinedWorkers(locale)
+ onTestFinished(()=>client.stop())
+ await frame({kind:'state',state:{...state,version:2,people:[me,owner],teamBots:[{id:'peer',owner:owner.id,name:'Remote',color:'blue'}]}})
+ let seq=2
+ const pc=async(on:boolean,busy=false)=>{await status({online:on?[me.id,owner.id]:[me.id],working:busy?[{id:'peer',since:Date.now()}]:[]});await joinedFrame(id)}
+ await pc(true)
+ const entry=async(value:Pick<JoinedEntry,'id'|'author'|'text'|'turnRootId'>)=>{await frame({kind:'entry',entry:{seq:++seq,at:Date.now(),...value}});await joinedFrame(id)}
+ return {
+  pc,
+  ask:(key:string)=>entry({id:key,author:{kind:'host',id:'host',name:'Host'},text}),
+  answer:(key:string,to:string)=>entry({id:key,author:{kind:'bot',id:'peer',name:'Remote',owner:owner.id},text:'Done.',turnRootId:to}),
+ }
+}
+describe.each(['bots','people','joined'] as const)('a teammate bot whose PC is off, %s view',side=>{
+ const {strip,word,agent,members,idle}=offWords.en
+ const on={strip:[],at:{word:agent,dimmed:false},members:idle}
+ const openAll=async()=>{
+  if(!$('[data-side-panel]'))await click($('main [data-show-pane-button]'))
+  await act(async()=>{await vi.dynamicImportSettled()})
+  await peopleTab()
+  await type($<HTMLTextAreaElement>('main textarea'),'@')
+ }
+ it('says it for a line sent while the PC is off and clears when it is back',async()=>{
+  const room=await sharedRoom(side)
+  await openAll()
+  expect(threePlaces()).toEqual(on)
+  await room.pc(false)
+  expect(threePlaces()).toEqual({strip:[],at:{word,dimmed:true},members})
+  await room.ask('one')
+  await room.ask('two')
+  expect(threePlaces()).toEqual({strip:[strip],at:{word,dimmed:true},members})
+  await room.pc(true)
+  expect(threePlaces()).toEqual(on)
+  await room.pc(true,true)
+  expect(threePlaces()).toEqual({...on,members:'Working'})
+  await room.answer('done','one')
+  await room.pc(true)
+  expect(threePlaces()).toEqual(on)
+ })
+ it('says it when the PC goes off before the answer, and not after it',async()=>{
+  const room=await sharedRoom(side)
+  await openAll()
+  await room.ask('one')
+  expect(threePlaces()).toEqual(on)
+  await room.pc(false)
+  expect(threePlaces()).toEqual({strip:[strip],at:{word,dimmed:true},members})
+  await room.pc(true)
+  await room.answer('done','one')
+  await room.pc(false)
+  expect(threePlaces()).toEqual({strip:[],at:{word,dimmed:true},members})
+ })
+ it('still lets the offline bot be picked',async()=>{
+  const room=await sharedRoom(side)
+  await room.pc(false)
+  await type($<HTMLTextAreaElement>('main textarea'),'@Rem')
+  await click([...document.querySelectorAll('main [role="option"]')].find(el=>el.textContent?.startsWith('Remote')))
+  expect($<HTMLTextAreaElement>('main textarea')!.value).toBe('@Remote ')
+ })
+ it('says it in Korean',async()=>{
+  const room=await sharedRoom(side,'ko')
+  await openAll()
+  await room.pc(false)
+  await room.ask('one')
+  expect(threePlaces()).toEqual({strip:[offWords.ko.strip],at:{word:offWords.ko.word,dimmed:true},members:offWords.ko.members})
+ })
+})
+it('Members and the chat call the same bots offline for every kind of room',()=>{
+ const bots=[{id:'mine',name:'Mine'},{id:'peer',name:'Remote',owner:owner.id},{id:'other',name:'Other',owner:'seat'}]
+ const seen=new Set<string>()
+ for(const me of [{id:'host',host:true},{id:'seat'},{id:'p9'}])for(const live of [undefined,true,false])for(const online of [undefined,[],[owner.id],['seat'],[owner.id,'seat']])for(const here of [undefined,new Set(['peer'])]){
+  const room={bots,people:[owner,{id:'seat',name:'Seat'}],host:'Host',me,live,online,here,working:[]}
+  const roster=buildPeopleRoster({name:'Group',directory:[],instances:[],t:(key:string)=>key,room})
+  const members=roster.bots.filter(bot=>bot.unreachablePc!==undefined).map(bot=>bot.id).sort()
+  const chat=[...groupJobs.roomAway(room,()=>[])?.ids??[]].sort()
+  expect(chat).toEqual(members)
+  seen.add(chat.join())
+ }
+ expect(seen.size).toBeGreaterThan(3)
 })

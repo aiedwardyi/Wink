@@ -237,6 +237,24 @@ describe("captured worker account projections", () => {
       assert.equal(f.host.liveAccountRuns()[0].accountId, "claude.fixture");
     }
   });
+
+  for (const [command, base, limit] of [["claude", "claude", "You've hit your limit · resets 3pm (Asia/Seoul)\r\n❯"], ["codex", "codex"], ["grok", "grok"], ["agy", "antigravity"]]) {
+    for (const managed of [true, false]) {
+      test(`counts ${managed ? "an account's" : "an unnamed"} ${command} helper as working only while it works`, async (t) => {
+        let owner;
+        const f = fixture({ owner: () => owner, workerLaunch: async () => managed ? { kind: "managed", executable: command, args: [], account: { id: base, generation: 1 }, environment: {} } : { kind: "unrouted" } });
+        owner = f.owner;
+        t.after(() => f.host.dispose());
+        await f.host.openForBot("bot-1", { label: "builder", command });
+        const held = async (filter) => { const { count, unknown } = await f.host.livePanesForAccount(base, base, filter); return count + unknown; };
+        for (const [text, working] of [["✽ Working… (1s · esc to interrupt)", 1], ["───\r\n❯", 0], ...(limit ? [[limit, 0]] : [])]) {
+          f.children[0].data(`\x1b[2J\x1b[H${f.children[0].writes[0]}\n${text}`);
+          assert.equal(await held({ working: true }), working);
+          assert.equal(await held(), 1);
+        }
+      });
+    }
+  }
 });
 
 function wait(ms) {
@@ -6508,6 +6526,14 @@ test("closing a bot pane stops a 32-bit helper still tagged with the pane after 
   // One pass stops every pid it holds in a single loop, so once the 64-bit helper is gone the pass is over.
   assert.equal(stopped.includes(x86), true);
   await until(() => !alive(x86), 20_000);
+});
+
+test("the process list names each program on Windows", { skip: process.platform !== "win32" }, async () => {
+  const table = await paneProcesses.list();
+  const own = table.find(({ pid }) => pid === process.pid);
+  assert.equal(own.name.toLowerCase(), path.basename(process.execPath).toLowerCase());
+  assert.equal(own.ppid, process.ppid);
+  assert.ok(Math.abs(own.created - (Date.now() - process.uptime() * 1_000)) < 5_000);
 });
 
 // The real close path over this machine's processes; stops are only recorded, and every process a test starts is stopped after it.

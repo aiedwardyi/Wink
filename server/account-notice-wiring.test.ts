@@ -81,7 +81,7 @@ it.each([undefined, false, true])("delivers a pending note once on a room turn w
   const scope = {
     post: attended === undefined ? undefined : { attended }, spoken: new Set(), asked: undefined,
     webhook: false, session: undefined, accountNotices: notices, bot: { id: "atlas", autoApprove: false, leanStartup: false }, threadId: "room-1", hop: 0, text: "Room message", topics: "", roomSystem: "", cwd: undefined, integrations: {},
-    roomThreadId: "room-1", slot: "room-1", member: undefined, chainAsk: undefined, workers: { delivered: () => false }, deliverWake: undefined, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(), keepRoomTurnInstruction: false, roomPauseNotice: () => "",
+    roomThreadId: "room-1", slot: "room-1", member: undefined, chainAsk: undefined, workers: { delivered: () => false }, deliverWake: undefined, releaseStarting: vi.fn(), boardTurnStarted: vi.fn(), keepRoomTurnInstruction: false, finishedNotice: "", roomPauseNotice: () => "",
     cardContinuation: undefined, dispatchedInstructionId: "question-1",
     roomMail: [], selection: { instanceId: "claude" }, isCancelled: () => false, epoch: 1, currentTurnEpoch: () => epoch,
     turnRegistry: { prepare: vi.fn() }, verifyDoc: { fixTurn: () => undefined }, workerTurns: { capture: vi.fn() }, pendingInterruptThreads: { started: vi.fn() },
@@ -109,6 +109,10 @@ it.each([undefined, false, true])("delivers a pending note once on a room turn w
   expect(scope.workerTurns.capture).toHaveBeenLastCalledWith("atlas", "room-1", expect.anything(), scope.access, undefined, undefined);
   expect(attendance).toEqual([attended !== false, attended !== false]);
   expect(sent.at(-1)).toBe(`Room message\n\n${GROUP_REPLY_LINE}`);
+  scope.finishedNotice = "Finished and still open: A.";
+  await runRoom(scope);
+  await settle();
+  expect(sent.at(-1)).toBe(`Room message\n\nFinished and still open: A.\n\n${GROUP_REPLY_LINE}`);
 });
 
 it("adds no await to the send path", () => {

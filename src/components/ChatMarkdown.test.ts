@@ -199,8 +199,118 @@ describe("ChatMarkdown numbered lists", () => {
   });
 });
 
+/** Every list item as it reads: the number drawn in front of it, then its own words. */
+const drawn = (root: Element) =>
+  [...root.querySelectorAll("li")].map((item) => {
+    const list = item.parentElement!;
+    const own = document.createElement("li");
+    own.innerHTML = item.innerHTML;
+    for (const inner of own.querySelectorAll("ul, ol, p ~ p, div")) inner.remove();
+    const text = own.textContent!.trim().replace(/\s+/g, " ");
+    if (list.tagName === "UL") return `• ${text}`.trim();
+    if (item.classList.contains("list-none")) return text;
+    let count = Number(list.getAttribute("start") ?? 1);
+    for (const each of list.children) {
+      if (each.hasAttribute("value")) count = Number(each.getAttribute("value"));
+      if (each === item) break;
+      count += 1;
+    }
+    return `${count}) ${text}`;
+  });
+
+describe("ChatMarkdown date lines", () => {
+  const show = (text: string, reply = false) => {
+    const host = document.createElement("div");
+    host.innerHTML = renderToStaticMarkup(createElement(ChatMarkdown, { text, reply }));
+    return host;
+  };
+
+  it.each([
+    ["a date in a numbered item", "3. 2025. 3. 14. Paid 40 coins", ["3) 2025. 3. 14. Paid 40 coins"]],
+    ["a wrapped date in a numbered item", "1. 2025. 3. 14. Paid\n   more words\n2. Next", ["1) 2025. 3. 14. Paid more words", "2) Next"]],
+    ["dates below each other", "2025. 3. 14. 송금\n2025. 4. 2. 통화\n2025. 5. 1. 접수", ["2025. 3. 14. 송금", "2025. 4. 2. 통화", "2025. 5. 1. 접수"]],
+    ["dates with blank lines between", "2025. 3. 14. a\n\n2025. 4. 2. b", ["2025. 3. 14. a", "2025. 4. 2. b"]],
+    ["dates in a quote", "> 2025. 3. 14. a\n> 2025. 4. 2. b", ["2025. 3. 14. a", "2025. 4. 2. b"]],
+    ["dates behind bullets", "- 2025. 3. 14. a\n- 2025. 4. 2. b", ["•", "2025. 3. 14. a", "•", "2025. 4. 2. b"]],
+    ["a date before real items", "2025. 3. 14. a\n1. b\n2. c", ["2025. 3. 14. a", "1) b", "2) c"]],
+    ["a date between real items", "1. a\n2. b\n2025. 3. 14. c\n3. d\n4. e", ["1) a", "2) b", "2025. 3. 14. c", "3) d", "4) e"]],
+    ["a year and a month", "2025. 3.", ["2025. 3."]],
+    ["a year alone", "2025.", ["2025."]],
+    ["a year and words", "2025. words\n2024. more", ["2025. words", "2024. more"]],
+    ["the first and last year", "1899. a\n1900. b\n2099. c\n2100. d", ["1899) a", "1900. b", "2099. c", "2100) d"]],
+    ["a date with an empty box", "2025. 3. 14. [ ] a", ["2025. 3. 14. [ ] a"]],
+    ["short dates", "12. 22. a\n12. 23. b", ["12) 22. a", "12) 23. b"]],
+    ["a short year", "25. 3. 14. a", ["25) 3. 14. a"]],
+    ["short dates in numbered items", "1. 12. 22. a\n2. 12. 23. b", ["1) 12. 22. a", "2) 12. 23. b"]],
+    ["a number with a bracket", "2025) 3) a", ["2025) 3) a"]],
+  ])("reads %s as typed", (_, text, lines) => {
+    expect(drawn(show(text))).toEqual(lines);
+    expect(drawn(show(text, true))).toEqual(lines);
+  });
+
+  it("keeps bold, links and code after a date, and draws a file there as a plain link", () => {
+    const item = show("2025. 3. 14. **bold** `code` [site](https://example.com) example.org").querySelector("li")!;
+    expect(item.textContent).toBe("2025. 3. 14. bold code site example.org");
+    expect([...item.children].map((child) => child.tagName)).toEqual(["STRONG", "CODE", "A", "A"]);
+    expect(show("2025. 3. 14. [plan.pdf](plan.pdf)").querySelector("li")!.textContent).toBe("2025. 3. 14. plan.pdf");
+  });
+
+  it("keeps what belongs to a date under it", () => {
+    const host = show("2025. 3. 14. a\n      - bullet\n\n      More words.\n\n      ~~~\n      1. code\n      ~~~\n2025. 4. 2. b");
+    expect(drawn(host)).toEqual(["2025. 3. 14. a", "• bullet", "2025. 4. 2. b"]);
+    const [first] = host.querySelectorAll(".chat-md > ol > li");
+    expect([...first.children].map((child) => child.tagName)).toEqual(["P", "UL", "P", "DIV"]);
+    expect(first.querySelector("pre")!.textContent).toBe("1. code");
+  });
+
+  it.each([
+    ["1. a\n2. b"], ["- a\n- b\n  - c"], ["11. a\n12. b"], ["1. a\n1. b\n1. c"], ["- 1. a\n  2. b"], ["1. 1. a\n   2. b\n2. c"], ["- 1. a"],
+    ["1. a\n\n   more\n\n2. b"], ["1. [ ] a\n2. [x] b"], ["`2025. 3. 14.` a"], ["2025.3.14. a"], ["Words\n2025. 3. 14. a"], ["| a |\n|---|\n| 2025. 3. 14. |"],
+    ["1.\n   12. a"],
+  ])("draws %j as before", (text) => {
+    expect(show(text).innerHTML).toMatchSnapshot();
+  });
+
+  it.each(["1. a\n2. b", "# Title\n\n1. **a**\n2. b", "2025. 3. 14. a\n2025. 4. 2. b"])("draws %j the same behind an invisible byte order mark", (text) => {
+    expect(show(`\uFEFF${text}`).innerHTML).toBe(show(text).innerHTML);
+  });
+
+  it("leaves dates in a code block alone", () => {
+    const host = show("~~~\n2025. 3. 14. a\n12. 22. b\n~~~");
+    expect(host.querySelector("pre")!.textContent).toBe("2025. 3. 14. a\n12. 22. b");
+    expect(host.querySelector("li")).toBeNull();
+  });
+
+  it.each([
+    ["live", "English", "Log:\n\n3. 2025. 3. 14. Paid\n\nThen:\n\n2025. 3. 14. Sent\n2025. 4. 2. Called\n\nPlan:\n\n12. 22. Meet\n12. 23. Show"],
+    ["live", "Korean", "기록:\n\n3. 2025. 3. 14. 입금\n\n경과:\n\n2025. 3. 14. 송금\n2025. 4. 2. 통화\n\n일정:\n\n12. 22. 회의\n12. 23. 발표"],
+    ["paragraphs", "English", "Log:\n\n3. 2025. 3. 14. Paid\n\nThen:\n\n2025. 3. 14. Sent\n2025. 4. 2. Called\n\nPlan:\n\n12. 22. Meet\n12. 23. Show"],
+    ["paragraphs", "Korean", "기록:\n\n3. 2025. 3. 14. 입금\n\n경과:\n\n2025. 3. 14. 송금\n2025. 4. 2. 통화\n\n일정:\n\n12. 22. 회의\n12. 23. 발표"],
+  ])("types out with %s replies in %s without a year as a number or a list inside a list", async (style, _, text) => {
+    localStorage.setItem("omb-reply-style", style);
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      for (let at = 1; at <= text.length; at++) {
+        await act(async () => root.render(createElement(ChatMarkdown, { text: text.slice(0, at), streaming: true })));
+        expect.soft(drawn(host).filter((line) => /^\d{4}\)/.test(line)), text.slice(0, at)).toEqual([]);
+        expect.soft(host.querySelectorAll("li li"), text.slice(0, at)).toHaveLength(0);
+      }
+      await act(async () => root.render(createElement(ChatMarkdown, { text })));
+      const blocks = (md: Element) => [...md.querySelector(".chat-md")!.children].map((block) => block.outerHTML);
+      expect(blocks(host)).toEqual(blocks(show(text)));
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+});
+
 describe("ChatMarkdown paragraphs", () => {
   it.each([
+    ["English dates", "2025. 3. 14. Sent\n2025. 4. 2. Called\n1. Wait"],
+    ["Korean dates", "2025. 3. 14. 송금\n2025. 4. 2. 통화\n1. 대기"],
+    ["English dates in a list", "3. 2025. 3. 14. Paid\n4. 12. 22. Meet"],
+    ["Korean dates in a list", "3. 2025. 3. 14. 입금\n4. 12. 22. 회의"],
     ["English loose list", "1. First step\n\n   More detail.\n\n2. Second step"],
     ["Korean loose list", "1. 첫 번째 단계\n\n   추가 설명.\n\n2. 두 번째 단계"],
     ["English nested list", "- First\n\n  - Nested\n\n    More detail.\n\n- Second"],

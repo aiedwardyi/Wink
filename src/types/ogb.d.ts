@@ -97,7 +97,7 @@ declare global {
     modes?: number[];
     resetModes?: number[];
     cursor?: { x: number; y: number; visible: boolean };
-    panes?: { sessionId: string; generation: number; label: string | null; cwd: string; main: boolean; exited: boolean; script?: boolean; changedAt?: number; workerActivity?: import("../lib/worker-state").WorkerActivity }[];
+    panes?: { sessionId: string; generation: number; label: string | null; cwd: string; main: boolean; exited: boolean; script?: boolean; changedAt?: number; workerActivity?: import("../lib/worker-state").WorkerActivity; workerRecorded?: boolean }[];
   }
 
   interface Window {
@@ -136,6 +136,8 @@ declare global {
         prestart?(input: { botId: string; cols: number; rows: number; projectCwd: string | null }): Promise<boolean>;
         write(id: string, data: string): Promise<void>;
         acknowledge?(id: string): Promise<void>;
+        /** The bot terminal on screen, or null for none, so it is not closed while someone reads it. */
+        watch?(id: string | null): Promise<void>;
         resize(id: string, cols: number, rows: number): Promise<void>;
         onData(cb: (event: { id: string; data: string; seq: number }) => void): () => void;
         onExit(cb: (event: { id: string; exitCode: number }) => void): () => void;

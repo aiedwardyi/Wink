@@ -125,9 +125,9 @@ ThreadSyncV2.prototype.flush = function (scope, crash, through) {
   return originalFlush.call(this, scope, crash, through);
 };
 const originalNotices = ThreadSyncV2.prototype.notices;
-ThreadSyncV2.prototype.notices = function (scope) {
+ThreadSyncV2.prototype.notices = function (scope, after, through) {
   noticeChecks++;
-  return originalNotices.call(this, scope);
+  return originalNotices.call(this, scope, after, through);
 };
 const originalPull = ThreadSyncV2.prototype.pull;
 ThreadSyncV2.prototype.pull = function (scope) {

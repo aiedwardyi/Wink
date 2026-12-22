@@ -1,6 +1,7 @@
 import { roomWords } from "../../shared/room-routing";
 import type { GroupPlan } from "../../shared/group-steps";
-import { groupJobs, type GroupJobsInput, type JobBot } from "./group-jobs";
+import { TOOL_STEPS, type ToolStep } from "../../shared/tool-step";
+import { groupJobs, type GroupJobsInput, type JobBot, type JobQuestion } from "./group-jobs";
 import type { Translate } from "./i18n";
 
 export function firstSentence(text: string) {
@@ -8,10 +9,18 @@ export function firstSentence(text: string) {
 }
 
 type Owner = { name: string; bot?: JobBot };
-type Item = GroupPlan["plan"][number] & { botId: string; owner: Owner };
+type Item = GroupPlan["plan"][number] & { key: string; botId: string; owner: Owner };
 
 export interface TaskRow {
   id: string;
+  /** The step itself: the same before a bot starts it, while it works and after it ends. */
+  key: string;
+  /** Where the step stands in the list. */
+  place: number;
+  /** queued: its bot can't start yet. begun: started, but no bot is at work on it. */
+  state: "todo" | "begun" | "queued" | "run" | "ask" | "done";
+  /** What its bot does now, when the app has its own word for it. */
+  step?: ToolStep;
   owner: Owner;
   text: string;
   detail?: string;
@@ -23,6 +32,18 @@ export interface TaskRow {
   since?: number;
   doneAt?: number;
 }
+
+const stepKey = (step: string) => step.trim().replace(/\s+/g, " ").toLowerCase();
+/** The step without its owner's name in front: the row shows the name beside it. */
+function titleOf({ step, owner }: Item) {
+  const prefix = owner.name + ":";
+  return step.startsWith(prefix) ? step.slice(prefix.length).trim() || undefined : undefined;
+}
+/** The step a bot's live words stand for, when the app has its own word for it. */
+export const stepOf = (work: { step?: ToolStep } | undefined, label: string, t: Translate) => work?.step ?? TOOL_STEPS.find(step => t(`activity.${step}`) === label);
+/** What a bot asked, or the title of another card that waits. */
+const asked = (question?: JobQuestion) => question?.card?.askUser && question.card.subtitle || question?.card?.title;
+const goalTime = (plan: GroupPlan) => plan.goal ? plan.goalAt ?? plan.updatedAt : -1;
 
 export function groupTasks(input: GroupJobsInput, t: Translate) {
   if (!input.plans?.length) return;
@@ -43,23 +64,30 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
   for (const plan of [...input.plans].sort((a, b) => a.updatedAt - b.updatedAt)) {
     const bot = bots.get(plan.botId);
     if (!bot) continue;
-    if (plan.goal && (plan.goalAt ?? plan.updatedAt) >= goalAt) {
+    if (plan.goal && goalTime(plan) >= goalAt) {
       goal = plan.goal;
-      goalAt = plan.goalAt ?? plan.updatedAt;
+      goalAt = goalTime(plan);
     }
     for (const item of plan.plan) {
-      const key = item.step.trim().replace(/\s+/g, " ").toLowerCase();
+      const key = stepKey(item.step);
       if (item.status === "skipped") items.delete(key);
-      else items.set(key, { ...item, botId: bot.id, owner: ownerOf(item.step, bot) });
+      else items.set(key, { ...item, key, botId: bot.id, owner: ownerOf(item.step, bot) });
     }
   }
   if (!items.size) return;
+  // Bots save in turn: the list follows the plan with the goal, then each bot, not whoever saved last.
+  const seat = (plan: GroupPlan) => input.bots.findIndex(bot => bot.id === plan.botId);
+  const places = new Map<string, number>();
+  for (const plan of [...input.plans].sort((a, b) => goalTime(b) - goalTime(a) || seat(a) - seat(b))) {
+    for (const item of plan.plan) if (!places.has(stepKey(item.step))) places.set(stepKey(item.step), places.size);
+  }
+  const placeOf = (key: string) => places.get(key) ?? places.size;
 
   const current: TaskRow[] = [], next: TaskRow[] = [], done: TaskRow[] = [];
   const lines = new Map(input.lines.map(line => [line.id, line]));
   const jobs = groupJobs(input);
   const waiting = new Set(input.answerable ?? input.needs);
-  const steps = [...items.values()];
+  const steps = [...items.values()].sort((a, b) => placeOf(a.key) - placeOf(b.key));
   const taken = new Set<Item>();
   for (const job of jobs) {
     if (lines.has(job.id)) break;
@@ -73,17 +101,22 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
     const request = job.askId && lines.get(job.askId);
     const question = input.questions?.get(bot.id);
     const text = active?.step || (request && roomWords(request.text ?? "", members).replace(/^[,:\s]+/, "")) || label;
+    const asks = waiting.delete(bot.id);
+    const key = active?.key ?? job.id;
     current.push({
-      id: job.id, text, owner: { name: bot.name, bot }, detail: question?.card?.title || label,
-      since: question?.at ?? job.since, waiting: waiting.delete(bot.id), target: question?.id ?? job.askId,
+      id: job.id, key, place: placeOf(key), state: asks ? "ask" : job.state === "working" ? "run" : "queued",
+      text, title: active && titleOf(active), owner: { name: bot.name, bot }, detail: asked(question) || label,
+      step: stepOf(work || undefined, label, t),
+      since: question?.at ?? job.since, waiting: asks, target: question?.id ?? job.askId,
     });
   }
   for (const item of steps) {
     if (taken.has(item)) continue;
     const { owner, lineId } = item;
-    const row: TaskRow = { id: item.step, text: item.step, owner, target: lineId && lines.has(lineId) ? lineId : undefined };
-    const prefix = owner.name + ":";
-    if (item.step.startsWith(prefix)) row.title = item.step.slice(prefix.length).trim() || item.step;
+    const row: TaskRow = {
+      id: item.step, key: item.key, place: placeOf(item.key), state: item.status === "done" ? "done" : item.status === "active" ? "begun" : "todo",
+      text: item.step, title: titleOf(item), owner, target: lineId && lines.has(lineId) ? lineId : undefined,
+    };
     if (item.status === "done") {
       row.doneAt = item.doneAt;
       const answers = lineId && owner.bot?.id === item.botId ? input.lines.filter(line =>
@@ -99,9 +132,10 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
         const question = input.questions?.get(id);
         const job = jobs.find(j => j.botId === id && j.state === "waiting");
         row.waiting = true;
+        row.state = "ask";
         row.since = question?.at ?? job?.since;
         row.target = question?.id ?? job?.answerId ?? row.target;
-        row.detail = question?.card?.title ?? (job?.answerId ? lines.get(job.answerId)?.text : undefined);
+        row.detail = asked(question) ?? (job?.answerId ? lines.get(job.answerId)?.text : undefined);
       }
       // Keep an explicit time on the right. Never infer a deadline from chat.
       const title = row.title ?? row.text;
@@ -113,6 +147,6 @@ export function groupTasks(input: GroupJobsInput, t: Translate) {
       next.push(row);
     }
   }
-  done.sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0));
+  done.sort((a, b) => (b.doneAt ?? 0) - (a.doneAt ?? 0) || b.place - a.place);
   return { goal: goal ?? input.name, current, next, done, total: current.length + next.length + done.length };
 }

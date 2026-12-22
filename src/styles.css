@@ -225,14 +225,17 @@
     border-radius: 0;
   }
 
-  /* Skin blocks below set literal or asymmetric radii straight on these four
-     selectors (bubble tails, chips, blockquotes), each with higher selector
-     specificity than this scope. !important is the one override that reaches
+  /* Skin blocks below set literal or asymmetric radii straight on these
+     selectors (bubble tails, chips, blockquotes, glass panes), each with higher
+     selector specificity than this scope. !important is the one override that reaches
      every skin without a per-skin specificity war. */
   [data-orbit-message-content],
   [data-orbit-composer-frame],
   .orbit-message-speaker,
-  .chat-md blockquote {
+  .chat-md blockquote,
+  [data-message-hover-actions],
+  [data-turn-mascot],
+  button.cursor-default.tabular-nums {
     border-radius: 0 !important;
   }
 
@@ -957,31 +960,54 @@ html:lang(ko) {
   filter: none;
 }
 
-[data-skin="sky-palace"] [data-orbit-message] > .tabular-nums {
+[data-skin="sky-palace"] button.cursor-default.tabular-nums {
   color: var(--color-ink-secondary);
-  background: rgb(249 252 255 / 0.95);
+}
+
+/* The status line, the message buttons and the time sit on small panes of the message box's glass. */
+[data-skin="sky-palace"] main[data-scene] :is([data-message-hover-actions], [data-turn-mascot], button.cursor-default.tabular-nums) {
+  --glass: blur(5px) saturate(1.35) brightness(1.1);
+  background: linear-gradient(rgb(255 255 255 / 0.72), rgb(242 249 255 / 0.5));
+  box-shadow: inset 0 0 0 1px rgb(63 114 150 / 0.18), inset 0 0 0 2px rgb(255 255 255 / 0.5), inset 0 2px 0 rgb(255 255 255 / 0.6);
+}
+
+/* Live blur costs a pass on every frame, even at opacity 0, so only the status line and the row showing its buttons get it. The buttons keep it until they have faded out. */
+[data-skin="sky-palace"] main[data-scene] [data-message-hover-actions] {
+  margin-bottom: 2px;
   padding-inline: 4px;
+  transition: opacity var(--motion-fast) var(--ease-standard), backdrop-filter 0s var(--motion-fast);
 }
 
-[data-skin="sky-palace"] main[data-scene] [data-turn-mascot]:not(.turn-mascot-docked) {
-  position: relative;
+[data-skin="sky-palace"] main[data-scene] :is([data-turn-mascot], [data-orbit-message]:focus-within [data-message-hover-actions], [data-message-hover-actions]:has([aria-expanded="true"])) {
+  backdrop-filter: var(--glass);
+  transition-delay: 0s;
 }
 
-[data-skin="sky-palace"] main[data-scene] :is([data-message-hover-actions], [data-turn-mascot]) {
-  isolation: isolate;
+@media (hover: hover) {
+  [data-skin="sky-palace"] main[data-scene] [data-orbit-message]:hover [data-message-hover-actions] {
+    backdrop-filter: var(--glass);
+    transition-delay: 0s;
+  }
 }
 
-[data-skin="sky-palace"] main[data-scene] :is([data-message-hover-actions], [data-turn-mascot])::before {
-  content: "";
-  position: absolute;
-  inset: -1px -4px;
-  z-index: -1;
-  background: rgb(249 252 255 / 0.95);
-  pointer-events: none;
+[data-skin="sky-palace"] main[data-scene] [data-message-hover-actions],
+[data-skin="sky-palace"] main[data-scene] [data-turn-mascot],
+[data-skin="sky-palace"] main[data-scene] button.cursor-default.tabular-nums {
+  border-radius: var(--radius-xl);
 }
 
-[data-skin="sky-palace"]:not([data-shape="boxy"]) main[data-scene] :is([data-message-hover-actions], [data-turn-mascot])::before {
-  clip-path: inset(0 round var(--radius-xl));
+[data-skin="sky-palace"] main[data-scene] [data-turn-mascot] {
+  padding: 4px 12px;
+}
+
+[data-skin="sky-palace"] main[data-scene] .turn-mascot-docked {
+  margin-top: -6px;
+  padding-block: 2px;
+}
+
+[data-skin="sky-palace"] main[data-scene] button.cursor-default.tabular-nums {
+  margin-bottom: 1px;
+  padding-inline: 8px;
 }
 
 [data-skin="sky-palace"] [data-orbit-message="user"] [data-orbit-message-content] {

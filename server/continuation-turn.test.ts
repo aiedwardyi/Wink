@@ -19,6 +19,7 @@ import { turnStartedByUser } from "./turn-context.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
 import { TurnWatchdog } from "./turn-watchdog.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 
 const FAKE_CLI = join(dirname(fileURLToPath(import.meta.url)), "testing", "fake-claude-cli.ts");
 
@@ -333,7 +334,7 @@ describe("joinRunningTurn", () => {
       prepareInput: (): { input: typeof turn; leaf: string } => ({ input: scope.input, leaf: "current" }),
       store: { bot: () => scope.bot, activeLeaf: () => "current", markPaneNotesDelivered: vi.fn() },
       runningTurnIdByThread: new Map([[threadId, turnId]]), disownedTurnIds: new Set([turnId]), interruptedTurnIds: new Set<string>(),
-      turnRegistry: { started: vi.fn() }, limitWaits: { bind: vi.fn() }, keyModelMoves: new Map<string, { turnId?: string }>(),
+      turnRegistry: { started: vi.fn() }, limitWaits: { bind: vi.fn() }, keyModelMoves: new Map<string, { turnId?: string }>(), voiceRequests: new VoiceRequests(() => {}),
     };
     const launch = createWorkerLaunch({ enabled: () => false, resolveWorkerTurn: workerTurns.resolveWorkerTurn,
       bases: () => ({}), available: () => true, usage: vi.fn() });

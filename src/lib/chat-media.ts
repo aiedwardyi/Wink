@@ -2,6 +2,7 @@
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { decodeHref, localFilePath } from "../../shared/markdown-file-target.ts";
 import { markdownPictureTargets, savedPictureName } from "../../shared/markdown-pictures.ts";
+import { fromTeammate } from "../../shared/room-routing.ts";
 
 import { attachmentBasename, attachmentImageUrl, splitAttachedImages } from "./composer-attachments.ts";
 import { isShownMessage } from "./shown-message.ts";
@@ -57,6 +58,8 @@ export interface MediaMessage {
   text?: string;
   image?: string;
   summarized?: boolean;
+  /** a hosted room's line: who wrote it */
+  author?: { kind: string; owner?: string };
   /** what a hosted room keeps for this message */
   roomFiles?: ReadonlyArray<{ id: string; name: string; type: string; bytes: number; deleted?: boolean }>;
 }
@@ -104,7 +107,8 @@ function markdownImages(text: string): Array<[url: string, alt: string]> {
 /** One message's pictures, then its files, in the order the chat shows them. `roomId`: the room a hosted group's messages keep their files in. */
 export function messageRefs(message: MediaMessage, roomId?: string): MediaRef[] {
   if (!isShownMessage(message)) return [];
-  const refs = ownRefs(message);
+  // a path a teammate's bot named is on its own PC
+  const refs = ownRefs(message).filter((ref) => ref.kind !== "l" || !fromTeammate(message.author));
   const files = message.roomFiles?.filter((file) => !file.deleted);
   if (!roomId || !files?.length) return refs;
   const base = hostRoomBase(roomId);

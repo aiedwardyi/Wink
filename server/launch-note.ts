@@ -59,7 +59,7 @@ export async function launchNoteFor(
     const pane = snapshot.body.panes.find(entry => entry?.sessionId === resolved);
     if (pane?.script === true || pane?.script === false) note.script = pane.script;
     const activity = paneActivity.safeParse(pane?.workerActivity);
-    if (!note.activity && activity.success) note.activity = activity.data;
+    if (!note.activity && activity.success) note.activity = pane?.workerRecorded === true ? { ...activity.data, recorded: true } : activity.data;
   }
   return note;
 }

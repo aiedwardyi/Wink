@@ -15,6 +15,10 @@ function blockedNudge(question: string) {
   return `${RESUME_CHECK} You were BLOCKED on: ${asked}${/[.!?]$/.test(asked) ? "" : "."} Wait for an answer; do not continue the card.`;
 }
 
+function askedNudge(text: string) {
+  return `Wink closed this terminal after your report and opened this conversation again. New message: ${text}`;
+}
+
 function movedNudge(label: string, card?: string) {
   return `${card ? `${card} ` : ""}Continuing with the ${label} account. ${card ? "The earlier conversation did not carry over, so read the card's progress file first. " : ""}${STATE_CHECK} Then continue the card.`;
 }
@@ -28,6 +32,8 @@ export interface WorkerResume {
   unrouted?: true;
   /** The question a worker reported BLOCKED on and nobody has answered yet. */
   blocked?: string;
+  /** What the bot wrote to a finished worker whose terminal Wink had closed. */
+  asked?: string;
   /** Its command named no account, so a usage limit may move it. */
   movable?: true;
   /** Whether Codex was started with full access. */
@@ -77,6 +83,16 @@ export const VALUES = new Set(["--model", "-m", "--effort", "--settings", "--set
   "--enable", "--disable", "--image", "-i", "--cd", "-C"]);
 const SWITCHES = new Set(["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--strict-mcp-config", "--verbose", "--debug",
   "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--no-alt-screen", "--no-daemon", "--search", "--disable-slash-commands", "--always-approve", "--trust"]);
+
+/** Whether a helper saved with these options can open its conversation again. */
+export function opensAgain(saved: Pick<WorkerResume, "engine" | "nativeId" | "template">) {
+  try {
+    resumeArgs({ ...saved, accountId: "", accountGeneration: 0 });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function resumeArgs(resume: WorkerResume) {
   if ((!resume.fresh && !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(resume.nativeId))
@@ -129,5 +145,5 @@ export function resumeArgs(resume: WorkerResume) {
   }
   const copy = resume.forkOf ? ["-r", resume.forkOf, "--fork-session", "--session-id", resume.nativeId] : ["-r", resume.nativeId];
   return [...(resume.engine === "codex" ? ["resume", resume.nativeId, ...args] : [...args, ...copy]),
-    resume.moved ? movedNudge(resume.moved) : resume.blocked ? blockedNudge(resume.blocked) : RESUME_NUDGE];
+    resume.moved ? movedNudge(resume.moved) : resume.asked ? askedNudge(resume.asked) : resume.blocked ? blockedNudge(resume.blocked) : RESUME_NUDGE];
 }

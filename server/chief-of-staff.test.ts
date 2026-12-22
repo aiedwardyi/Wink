@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
-import { chiefOfStaffSystemPrompt, peerAgentsSystemPrompt, peerMessagePrompt } from "./chief-of-staff.ts";
+import { peerTurnPrompt, chiefOfStaffSystemPrompt, peerAgentsSystemPrompt, peerMessagePrompt } from "./chief-of-staff.ts";
 import { openMausStatusSystemPrompt } from "./openmaus-status-capsule.ts";
 
 // Two describe blocks below assert on index.ts SOURCE rather than behaviour.
@@ -306,7 +306,7 @@ describe("a turn that answers another bot", () => {
 
   it("says an ask_bot answer goes back to the asking bot", () => {
     const prompt = chiefOfStaffSystemPrompt("chief", bots, false, "", false, false, "ask");
-    expect(prompt).toContain("This turn answers another bot's request, so you can't message bots from it.");
+    expect(prompt).toContain("This turn answers another bot's request, so you can't start another bot from it.");
     expect(prompt).toContain("Your reply goes back as the answer.");
     expect(prompt).not.toContain("delegation-compatible engine");
     expect(prompt).not.toContain("your own chat");
@@ -316,7 +316,7 @@ describe("a turn that answers another bot", () => {
 
   it("says a delegated task replies to its sender", () => {
     const prompt = chiefOfStaffSystemPrompt("chief", bots, false, "", false, false, "delegation");
-    expect(prompt).toContain("This turn is a delegated task, so you can't message bots from it.");
+    expect(prompt).toContain("This turn is a delegated task, so you can't start another bot from it.");
     expect(prompt).toContain("Your reply goes back to the sender.");
     expect(prompt).not.toContain("goes back as the answer");
     expect(prompt).not.toContain("delegation-compatible engine");
@@ -326,7 +326,7 @@ describe("a turn that answers another bot", () => {
   it("names no teammate tools on a room hop that has none", () => {
     const prompt = chiefOfStaffSystemPrompt("chief", bots, false, "", true, true, "room");
     expect(prompt).toContain("You are in a shared room where everyone sees your tool calls.");
-    expect(prompt).toContain("This turn answers another bot in this room, so you can't message bots from it.");
+    expect(prompt).toContain("This turn answers another bot in this room, so you can't start another bot from it.");
     expect(prompt).not.toMatch(/ask_bot|delegate_bot|create_bot|create_channel|list_bots/);
     expect(prompt).not.toContain("goes back as the answer");
     expect(prompt).not.toContain("your own chat");
@@ -338,6 +338,14 @@ describe("a turn that answers another bot", () => {
     expect(prompt).toContain("delegation-compatible engine");
     expect(prompt).not.toContain("answers another bot");
     expect(prompt).not.toContain("your own chat");
+  });
+
+  it("tells a bot that is not the Chief the same, in both turn sites", () => {
+    for (const kind of ["ask", "delegation", "room"] as const) {
+      expect(chiefOfStaffSystemPrompt("chief", bots, false, "", kind === "room", false, kind)).toContain(peerTurnPrompt(kind));
+    }
+    expect(index).toMatch(/turnLimit && integrations\.agents\s*\? peerTurnPrompt\(turnLimit\)/);
+    expect(index).toMatch(/hop >= MAX_COMMS_DEPTH && integrations\.agents\s*\? peerTurnPrompt\("room"\)/);
   });
 
   it("passes the turn kind from both turn sites", () => {

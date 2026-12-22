@@ -25,7 +25,10 @@ const TONED = ".c1,.c2,.c3,.c4,.c5,.c6,.c7,.c8,.good,.warn,.bad";
 const PANEL = ".fill:has(p, ul, ol, table, h1, h2, h3, h4)";
 // Sibling spacing only under plain flow parents: a classed parent may be the bot's grid or flex row.
 const FLOW = ":where(body, main, article, section:not([class]), div:not([class]))";
+// Under the mouse a label that fits keeps its box and a cut-off one opens to its full text. Its parent never sizes it: 100% is a whole flex row or timeline.
 const LABEL = ".fill:not(:has(p, ul, ol, table, h1, h2, h3, h4))";
+// Badges in a line of text are left out: visible overflow gives an inline-block another baseline, and its line jumps.
+const BOXED = `:is(div, li, td, th)${LABEL}`;
 
 const KIT = `
 :root { color-scheme: dark; --bg: #121316; --surface: #23252c; --line: #353944; --ink: #eeeff3; --muted: #a3a7b3; --accent: #929fff; --accent-ink: #121316; ${status(STATUS.dark)}; ${DARK}; --font: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; --radius: 8px; }
@@ -120,7 +123,8 @@ ${FLOW} > :is(.card, .grid, .row):not(:last-child) { margin-bottom: 14px; }
 .fill li::marker { color: inherit; }
 ${LABEL} { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 ${LABEL} > * { overflow: hidden; text-overflow: ellipsis; }
-${LABEL}:hover { position: relative; z-index: 2; overflow: visible; width: max-content; min-width: 100%; box-shadow: 0 4px 14px rgb(0 0 0 / .22); }
+${LABEL}:hover { position: relative; z-index: 2; min-width: max-content; box-shadow: 0 4px 14px rgb(0 0 0 / .22); }
+${BOXED}:hover { overflow: visible; }
 ${PANEL} { padding: 14px 16px; border-radius: calc(var(--radius) + 4px); font-size: inherit; font-weight: inherit; line-height: inherit; }
 @media (max-width: 600px) { body { padding-inline: 14px; } .card { padding: 12px 14px; } }
 @media (max-width: 560px) { table { display: block; overflow-x: auto; } }

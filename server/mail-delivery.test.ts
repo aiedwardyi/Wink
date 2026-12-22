@@ -7,6 +7,8 @@ import { PaneDeliveries } from "./pane-delivery.ts";
 import { PANE_WAKE_DEBOUNCE_MS, PaneWakeScheduler } from "./pane-wake.ts";
 import { Store, type Message } from "./store.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
+import { voiceTurn } from "./voice-answer.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const section = (from: string, to: string) => sliceBetween(source, from, to, "mail delivery");
@@ -43,8 +45,8 @@ it.each(["reply", "question", "room"])("restores a folded %s before retry only i
     const mailParts = mail.mailForTurn(store, threadId, paneNoteIds);
     const scope = {
       ...mail, store, bot, threadId, roomThreadId: threadId, mailParts, roomMail: mailParts, paneNoteIds, deliveryIds: paneNoteIds,
-      paneDeliveries, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { sendTurn: async () => ({ turnId }) } },
-      wordlessReply: { dispatched: vi.fn() }, typed: false, guestTurnInput: () => ({}), roomLimit: undefined, topics: "", text: "", roomPauseNotice: () => "",
+      paneDeliveries, lane: false, voiceRequests: new VoiceRequests(() => {}), voiceTurn, captureWorkerTurn: vi.fn(), pauseTarget: undefined, session: undefined, live: { adapter: { sendTurn: async () => ({ turnId }) } },
+      wordlessReply: { dispatched: vi.fn() }, typed: false, guestTurnInput: () => ({}), roomLimit: undefined, topics: "", text: "", finishedNotice: "", roomPauseNotice: () => "",
       detailedRepliesEnabled: () => true, cfg: {}, member: undefined, roomSystem: "", access: {}, webhook: false, attended: true,
       cwd: undefined, integrations: {}, memberTurnSelection: () => ({}), selection: {},
       accountNote: { commit: vi.fn() }, recycleDeferred: false, seed: {}, systemSeed: undefined, slot: threadId, askPrs: { closing: vi.fn() }, closes: { ids: [] },

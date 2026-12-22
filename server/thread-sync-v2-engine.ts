@@ -1082,25 +1082,20 @@ export function createSyncEngine(input: SyncOptions) {
     }))].sort();
   }
 
-  function conflicted(scope: SyncScope): boolean {
-    const deletes = variants(scope, "delete").filter((item) => !item.version.legacy);
-    const rows = deletes.length ? all(writerSeqSchema,
-      "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete' AND json_extract(json, '$.legacy') IS NULL", scope.threadId) : [];
-    if (deletes.some((item) => rows.some((row) => !saw(item.version, row.writer, row.seq)))) return true;
-    // duplicate keys come from the primary key alone; json is read only for those groups, CROSS JOIN keeps them outer
-    const dupes = all(z.object({ kind: z.string(), row_id: z.string(), json: z.string() }),
-      `SELECT f.kind AS kind, f.row_id AS row_id, f.json AS json FROM (SELECT kind, row_id FROM sync_v2_frontier WHERE thread = ? AND kind != 'head' GROUP BY kind, row_id HAVING COUNT(*) > 1) d
-        CROSS JOIN sync_v2_frontier f ON f.thread = ? AND f.kind = d.kind AND f.row_id = d.row_id
-        WHERE json_extract(f.json, '$.legacy') IS NULL`, scope.threadId, scope.threadId);
-    const hashes = new Map<string, Set<string>>();
-    for (const row of dupes) {
-      const key = `${row.kind}\0${row.row_id}`;
-      let set = hashes.get(key);
-      if (!set) hashes.set(key, (set = new Set()));
-      set.add(contentHash(previewVersion(JSON.parse(row.json))));
-      if (set.size > 1) return true;
-    }
-    return false;
+  /** Whether a row flagged after `after`, up to `through`, still differs; a clash flagged earlier is not asked about again. */
+  function conflicted(scope: SyncScope, after: number, through: number): boolean {
+    const flagged = all(z.object({ kind: z.enum(["row", "metadata", "head", "delete"]), row_id: z.string() }),
+      "SELECT kind, row_id FROM sync_v2_changes WHERE thread = ? AND conflict = 1 AND cursor > ? AND cursor <= ? GROUP BY kind, row_id", scope.threadId, after, through);
+    if (!flagged.length) return false;
+    const deletes = kept(scope, "delete", "").filter((item) => !item.version.legacy);
+    const undeleted = (writer: string, seq: number) => deletes.some((item) => !saw(item.version, writer, seq));
+    return flagged.some(({ kind, row_id }) => {
+      const versions = kept(scope, kind, row_id).filter((item) => !item.version.legacy);
+      if (kind !== "head" && new Set(versions.map((item) => contentHash(item.version))).size > 1) return true;
+      if (kind !== "delete") return versions.some((item) => undeleted(item.writerId, item.version.seq));
+      return all(writerSeqSchema, "SELECT writer, seq FROM sync_v2_frontier WHERE thread = ? AND kind != 'delete' AND json_extract(json, '$.legacy') IS NULL", scope.threadId)
+        .some((row) => undeleted(row.writer, row.seq));
+    });
   }
 
   function hadNativeConflict(scope: SyncScope): boolean {

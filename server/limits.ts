@@ -65,7 +65,7 @@ export const KEPT_LIMITS: Limits = {
   "server/history-scan.ts": { MAX_LINE: "Crash: a transcript without line breaks could exhaust memory while assembling a single record." },
   "server/import-memory-pin.ts": { MAX_PINS: STATE },
   "server/index.ts": {
-    MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard; a peer turn cannot ask or delegate another hop.",
+    MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard; a turn that answers another bot cannot start one (ask, hand off, create a bot or a channel).",
     "voice utterances are limited to": BODY,
   },
   "server/installed-playbooks.ts": { MAX_SELECTED: TOKENS, MAX_RENDERED_CHARS: TOKENS },
@@ -212,6 +212,7 @@ export const NAMED_GUARDS: Limits = {
     chainEdge: "Runaway loop: the room reply-loop guard; each bot-to-bot mention pair runs once per human message.",
     MAX_COMMS_DEPTH: "Runaway loop: the bot-to-bot reply-loop guard.",
   },
+  "server/rooms/chain.ts": { wakes: "Runaway loop: the group-post guard; in a chain of bots waking bots, each pair wakes once per group." },
   "server/comms-root.ts": { ROOT_TURNS: "Runaway loop: bot-to-bot turns after one human message; resets on the next one." },
   "server/web-read.ts": { READ_STOP_TOKENS: "Runaway loop: web text one bot reply pulls in (a bot paging a 2 MB page from cache never meets the site limit); resets on the next reply, and the user can ask it to keep reading." },
   "server/drivers/claude.ts": {

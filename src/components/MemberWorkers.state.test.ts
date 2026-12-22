@@ -121,3 +121,20 @@ it("uses the launch command even when the pane label suggests otherwise", async 
   const input = source([await launch(sessionId, "Loop", true), await launch(other, "Build | script", false)], [sessionId, other]);
   expect(listedFor(input).map(({ run }) => run.nick)).toEqual(["Build"]);
 });
+
+it("shows a group's reported helper at work until its turn ends", async () => {
+  const rows: Message[] = [];
+  await commitLaunchNote({
+    access: { url: "http://fixture", token: "test" }, botId: bot.id, threadId: "room", member: bot, activePath: () => rows,
+    appendMessage: (_, text, workerActivity, fields) => {
+      const row: Message = { id: sessionId, at: 1, role: "bot", kind: "launch", text, workerActivity, ...fields };
+      rows.push(row);
+      return row;
+    },
+  }, sessionId, false, async () => Response.json({ label, sessionId, panes: [{ sessionId, script: false, workerRecorded: true, workerActivity: { state: "working", at: 2 } }] }));
+  rows.push({ id: "report", at: 3, role: "bot", kind: "note", from: { botId: bot.id, name: bot.name, color: bot.color }, workerSessionId: sessionId, text: "[pane aaaaaaaa] DONE BUILD branch=x sha=y dirty=no" });
+  const states = () => activeMemberWorkers(source(rows, [sessionId]))?.runs.map((shown) => shown.state);
+  expect(states()).toEqual(["working"]);
+  rows[0] = { ...rows[0]!, workerActivity: { state: "ended", at: 4, recorded: true } };
+  expect(states()).toEqual(["done"]);
+});

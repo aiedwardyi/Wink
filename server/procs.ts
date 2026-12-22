@@ -22,7 +22,7 @@ import { fileURLToPath, URL } from "node:url";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { isAbsolute, join, resolve, win32 } from "node:path";
-import { cliWords, findCliCandidates, hasCliFile, preferCli, resolveCliSpawn, type ResolvedSpawn } from "./env-path.ts";
+import { cliWords, findCliCandidates, hasCliFile, preferCli, resolveCliSpawn, updatedCli, type ResolvedSpawn } from "./env-path.ts";
 import { accountLaunch, type AccountContext } from "./account-policy.ts";
 import { shareUserSetup } from "./account-shared-setup.ts";
 import { isWslCommand, wslProbeAllowed } from "./wsl-gate.ts";
@@ -273,7 +273,9 @@ export function cliVersion(
     // Two npm shims can both run node.exe; only the whole launch tells them apart.
     const launch = (file: string) => JSON.stringify(resolveCli(file));
     const failed = launch(cli);
-    preferCli(cli, null);
+    // One slow start says nothing against the copy an update installed and checked: an older one may answer now, but not replace it.
+    const keep = timedOut(err) && updatedCli(cli) !== undefined;
+    if (!keep) preferCli(cli, null);
     const rest = findCliCandidates(cli).filter((file) => file !== cli && launch(file) !== failed);
     const misses = [{ cli, err }];
     let slow = timedOut(err);
@@ -281,7 +283,7 @@ export function cliVersion(
       if (i === rest.length) return cb(null, slow, misses);
       execCli(rest[i], ["--version"], execOpts, (err, stdout) => {
         if (!err) {
-          preferCli(cli, rest[i]);
+          if (!keep) preferCli(cli, rest[i]);
           return cb(stdout.trim(), false);
         }
         misses.push({ cli: rest[i], err });

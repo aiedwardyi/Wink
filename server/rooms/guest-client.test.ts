@@ -110,6 +110,27 @@ describe("room codes", () => {
     expect(c.room("r1")?.entries).toHaveLength(200);
   });
 
+  it("answers with the newest page, and with every line since one a reader has open", async () => {
+    saveJoined("r1", HOST, STATE.me, KEY);
+    addJoinedEntries("r1", Array.from({ length: 450 }, (_, index): JoinedEntry => ({ seq: index + 101, id: `e${index}`, at: 1, text: "Hi", author: { kind: "host", id: "host", name: "Edward" } })), 550);
+    const c = guest();
+    vi.spyOn(c, "start").mockImplementation(() => {});
+    const seqs = async (query: string) => {
+      // SAFETY: the room was saved above, so this route answers with it.
+      const { room } = (await joinedRoute("GET", "/api/joined/rooms/r1", c, async () => ({}), new URLSearchParams(query)))!.body as { room: { entries: JoinedEntry[] } };
+      return [room.entries[0]!.seq, room.entries.at(-1)!.seq, room.entries.length];
+    };
+    expect(await seqs("")).toEqual([351, 550, 200]);
+    expect(await seqs("from=140")).toEqual([140, 550, 411]);
+    expect(await seqs("limit=400&from=140")).toEqual([140, 550, 411]);
+    // An older page asks for more than the reader has open.
+    expect(await seqs("limit=420&from=140")).toEqual([131, 550, 420]);
+    // A room that started over holds nothing that old, or nothing that new.
+    expect(await seqs("from=3")).toEqual([101, 550, 450]);
+    expect(await seqs("from=9000")).toEqual([351, 550, 200]);
+    for (const from of ["x", "-Infinity", "1e999", "140.5"]) expect((await seqs(`from=${from}`))[1]).toBe(550);
+  });
+
   it("clears only observed entries through the local read route and broadcasts", async () => {
     saveJoined("r1", HOST, STATE.me, KEY);
     const line = (seq: number): JoinedEntry => ({ seq, id: `e${seq}`, at: seq, text: "Hi", author: { kind: "host", id: "host", name: "Edward" } });

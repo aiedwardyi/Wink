@@ -1,7 +1,8 @@
 import { z } from "zod";
 
-export const paneActivity = z.object({ state: z.enum(["working", "helpers", "waiting", "ended"]), at: z.number().int().nonnegative() });
-export type HelperActivity = z.infer<typeof paneActivity> | (Pick<HelperStatus, "at"> & { state: "done" | "failed" });
+// `recorded`: from the AI's own session record. A state without it is only what the terminal suggests.
+export const paneActivity = z.object({ state: z.enum(["working", "helpers", "waiting", "ended"]), at: z.number().int().nonnegative(), recorded: z.boolean().optional() });
+export type HelperActivity = z.infer<typeof paneActivity> | (Pick<HelperStatus, "at"> & { state: "done" | "failed"; recorded?: undefined });
 
 /** The only helper fields shared with a room. */
 export interface HelperStatus {

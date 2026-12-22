@@ -5,11 +5,12 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { completedVoiceAnswer } from "../../server/testing/voice-answer";
 import { StoreProvider, type Bot } from "@/state/store";
-import { answerCall, answerOnThread, dropCall, placeCall, useActiveCall, useEndCallUnlessAllowed } from "@/lib/live-call/active";
+import { answerCall, answerOnThread, dropCall, placeCall, useActiveCall, useCallNote, useEndCallUnlessAllowed } from "@/lib/live-call/active";
 
 import { callAudio } from "@/lib/live-call/warm-audio";
 import { CallHostSlot } from "./CallSlots";
 import { ChatView } from "./ChatView";
+import { post } from "./LiveCallBar";
 
 // oxlint-disable-next-line anti-slop/no-module-mocking -- Markdown highlighting is not what this test checks.
 vi.mock("shiki", () => ({ codeToHtml: async (code: string) => `<pre><code>${code}</code></pre>` }));
@@ -65,22 +66,82 @@ async function mount(voiceCalls: boolean, openaiTrial = false) {
   return host;
 }
 
-it("asks before a team member's voice trial can capture or transmit audio", async () => {
+it("starts a team member's OpenAI call on the tap, without another question", async () => {
   const host = await mount(true, true);
-  const mic = vi.spyOn(navigator.mediaDevices, "getUserMedia");
+  const mic = vi.spyOn(navigator.mediaDevices, "getUserMedia").mockImplementation(() => new Promise(() => {}));
   const button = await vi.waitFor(() => {
     const call = host.querySelector<HTMLButtonElement>('button[aria-label="Call Atlas"]');
     expect(call).toBeTruthy();
     return call!;
   });
-  await act(async () => button.click());
-  await vi.waitFor(() => expect(document.body.textContent).toContain("OpenAI"));
   expect(mic).not.toHaveBeenCalled();
+  await act(async () => {
+    button.click();
+    await import("./OpenAILiveSession");
+  });
+  await vi.waitFor(() => expect(mic).toHaveBeenCalledOnce());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  // Nothing goes out before the microphone is allowed.
   expect(posts.filter((path) => path.includes("/call/"))).toEqual([]);
-  const cancel = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Cancel");
-  expect(cancel).toBeDefined();
-  await act(async () => cancel!.click());
-  expect(mic).not.toHaveBeenCalled();
+});
+
+it.each([[502, true], [502, false], [409, true]] as const)("a refused OpenAI call goes to the voice this PC had (status %s, Gemini key %s)", async (status, gemini) => {
+  localStorage.removeItem("wink.liveCall.intro");
+  const host = await mount(true, true);
+  const track = { stop: vi.fn(), addEventListener: vi.fn(), enabled: true };
+  Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: {
+    getUserMedia: vi.fn(async () => ({ getAudioTracks: () => [track], getTracks: () => [track] })),
+  } });
+  const close = vi.fn(async () => {});
+  const node = () => ({ connect: vi.fn(), disconnect: vi.fn(), gain: { value: 1, setTargetAtTime: vi.fn() }, fftSize: 16, getFloatTimeDomainData: vi.fn(), stream: { getTracks: () => [] } });
+  vi.stubGlobal("AudioContext", class {
+    resume = async () => {};
+    close = close;
+    createAnalyser = node;
+    createGain = node;
+    createMediaStreamDestination = node;
+    createMediaStreamSource = node;
+  });
+  vi.stubGlobal("Audio", class extends EventTarget { play = async () => {}; pause = vi.fn(); });
+  vi.stubGlobal("RTCPeerConnection", class {
+    createDataChannel = () => ({ close: vi.fn() });
+    addTrack = vi.fn();
+    iceGatheringState = "complete";
+    localDescription = { sdp: "offer" };
+    createOffer = async () => this.localDescription;
+    setLocalDescription = vi.fn();
+    close = vi.fn();
+  });
+  const mountedFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (!String(input).endsWith("/call/openai")) return mountedFetch(input, init);
+    posts.push(String(input));
+    return Response.json({ error: "Voice session unavailable" }, { status });
+  });
+  await act(async () => sse!.onmessage?.({ data: JSON.stringify({ kind: "config", cursor: "qa:2", gemini: { configured: gemini }, features: { voiceCalls: true }, liveCall: { openaiTrial: true } }), lastEventId: "qa:2" }));
+  const button = await vi.waitFor(() => {
+    const entry = host.querySelector<HTMLButtonElement>('button[aria-label="Call Atlas"]');
+    expect(entry).not.toBeNull();
+    return entry!;
+  });
+  await act(async () => {
+    button.click();
+    await import("./OpenAILiveSession");
+  });
+  await vi.waitFor(() => expect(track.stop).toHaveBeenCalledOnce());
+  if (gemini && status === 502) {
+    const start = await vi.waitFor(() => {
+      expect(document.querySelector("[data-call-intro]")).not.toBeNull();
+      return Array.from(document.querySelectorAll("button")).find(b => b.textContent === "Start call")!;
+    });
+    expect(close).not.toHaveBeenCalled();
+    await act(async () => start.click());
+    await vi.waitFor(() => expect(posts.filter(path => path.includes("/call/")).map(path => path.split("/").at(-1))).toEqual(["openai", "token"]));
+  } else {
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Check the OpenAI voice connection"));
+    expect(document.querySelector("[data-call-intro]")).toBeNull();
+    expect(posts.filter(path => path.includes("/call/"))).toHaveLength(1);
+  }
 });
 
 it.each(["bot", "thread", "team", "trial"])("ends a starting trial on loss of the %s", async (loss) => {
@@ -142,9 +203,11 @@ it.each(["idle first", "proof first", "late row", "access lost", "edit before pr
   });
   const { threadId, id: botId } = atlas;
   const requests: string[] = [];
+  const saved: object[] = [];
   const mountedFetch = globalThis.fetch;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
     if (String(input).endsWith("/call/openai")) return Response.json({ sdp: "answer" });
+    if (String(input).endsWith("/messages?limit=200")) return Response.json({ messages: saved });
     if (!String(input).endsWith("/messages")) return mountedFetch(input, init);
     requests.push(String(init?.body));
     return Response.json({ ok: true, threadId }, { status: 202 });
@@ -165,6 +228,7 @@ it.each(["idle first", "proof first", "late row", "access lost", "edit before pr
     const reply = { id: "reply", role: "bot", kind: "text", text: "아니요. 17%는 추정치입니다.", at: 2,
       parentId: ask.id, replySource: "final_answer", replyTurnId: "turn" } as const;
     const proof = completedVoiceAnswer(botId, ask, reply);
+    saved.push(ask, reply);
     let seq = 1;
     const frame = <T extends { kind: string }>(value: T) => act(async () => {
       const cursor = "qa:" + ++seq;
@@ -172,7 +236,7 @@ it.each(["idle first", "proof first", "late row", "access lost", "edit before pr
     });
     const busy = (busy: boolean) => frame({ kind: "bot", bot: { id: botId, threadId, busy } });
     const patch = () => frame({ kind: "message.patch", threadId, message: { ...reply, text: "Synthetic replacement" } });
-    const commentary = () => sent.map(raw => JSON.parse(raw)).filter(e => e.type === "session.commentary.append");
+    const commentary = () => sent.map(raw => JSON.parse(raw)).filter(e => e.type === "session.commentary.append" && !e.content.startsWith("The request was passed on"));
     if (mode !== "late row") await busy(true);
     await frame({ kind: "message", threadId, message: ask });
     if (mode === "late row") await frame(proof);
@@ -208,7 +272,9 @@ it.each(["idle first", "proof first", "late row", "access lost", "edit before pr
     }
     if (mode === "proof first" || mode === "access lost") await frame(proof);
     if (mode === "access lost" || mode.startsWith("edit")) {
-      expect(commentary()).toEqual([]);
+      // An answer that changed is not read. The call still hears once that a reply is in the chat.
+      if (mode !== "access lost") await vi.waitFor(() => expect(commentary()).toHaveLength(1));
+      expect(commentary().map(e => e.content)).toEqual(mode === "access lost" ? [] : [expect.stringContaining("There is a reply")]);
       expect(sent.join("")).not.toContain(reply.text);
       expect(sent.join("")).not.toContain("Synthetic replacement");
     } else {
@@ -227,7 +293,7 @@ it("a team PC renders the Call entry point", async () => {
   await vi.waitFor(() => expect(host.querySelector('button[aria-label="Call Atlas"]')).not.toBeNull());
 });
 
-it("loads the trial after consent and never falls through to Gemini if the mic is blocked", async () => {
+it("never falls through to Gemini if the mic is blocked", async () => {
   const host = await mount(true, true);
   const denied = new Error("no permission");
   denied.name = "NotAllowedError";
@@ -237,11 +303,8 @@ it("loads the trial after consent and never falls through to Gemini if the mic i
     expect(entry).not.toBeNull();
     return entry!;
   });
-  await act(async () => button.click());
-  const confirm = Array.from(document.querySelectorAll("button")).find((b) => b.textContent === "Start call");
-  expect(confirm).toBeDefined();
   await act(async () => {
-    confirm!.click();
+    button.click();
     await import("./OpenAILiveSession");
   });
   await vi.waitFor(() => expect(mic).toHaveBeenCalledOnce());
@@ -352,4 +415,27 @@ it("confirms before another chat's Call button replaces a live call", async () =
     dropCall(first);
     await act(async () => root.unmount());
   }
+});
+
+it("shows the words an OpenAI call could not send", async () => {
+  vi.stubGlobal("AudioContext", class { state = "running"; resume() { return Promise.resolve(); } close() { return Promise.resolve(); } });
+  let shown: ReturnType<typeof useCallNote> = null;
+  function Note() { shown = useCallNote(atlas); return null; }
+  const root = createRoot(document.createElement("div"));
+  await act(async () => root.render(createElement(Note)));
+  // SAFETY: a call that is only dropped touches no more of its sound.
+  const placed = placeCall(atlas, { ctx: new AudioContext(), voice: new Audio() } as never, undefined, undefined, undefined, true);
+  const notice = { kind: "notSent" as const, text: "Call the bank" };
+  await act(async () => dropCall(placed, { status: "failed", muted: false, error: "OpenAI ended the call.", notice }));
+  expect(shown).toMatchObject({ error: "OpenAI ended the call.", notice });
+  await act(async () => root.unmount());
+});
+
+it("lets the save of a call outlive the page while it is small enough", async () => {
+  const sent: (boolean | undefined)[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => { sent.push(init.keepalive); return Response.json({}); }));
+  await post("/api/bots/atlas/call/lines", { recordOnly: true, lines: ["short"] });
+  await post("/api/bots/atlas/call/lines", { recordOnly: true, lines: ["가".repeat(30_000)] });
+  await post("/api/bots/atlas/messages", { text: "short" });
+  expect(sent).toEqual([true, false, false]);
 });

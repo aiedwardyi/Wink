@@ -46,4 +46,11 @@ describe("page kit", () => {
       for (const parent of parents) expect(parent, `${selector.trim()}: scope it to body, main, article or an unclassed parent`).toMatch(/^(body|main|article|.+:not\(\[class\]\))$/);
     }
   });
+
+  it("never sizes a label under the mouse by its parent", () => {
+    const css = withPageKit(Buffer.from('<html class="wink"></html>'), new URLSearchParams())?.toString() ?? "";
+    const hover = css.split("}").map((rule) => rule.split("{")).filter(([selector]) => /\.fill\b.*:hover/.test(selector));
+    expect(hover.length).toBeGreaterThan(0);
+    for (const [selector, body] of hover) expect(body, `${selector.trim()}: a percent is a whole flex row or timeline there; min-width: max-content opens only a cut-off label`).not.toMatch(/%|(^|[\s;])(width|height)\s*:/);
+  });
 });

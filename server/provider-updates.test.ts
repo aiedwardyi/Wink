@@ -13,10 +13,12 @@ import { ProviderRegistry } from "./harness/registry.ts";
 import * as procs from "./procs.ts";
 import { cliVersion, resolveCli } from "./procs.ts";
 import { providerVersion } from "../shared/provider-update.ts";
-import { ProviderUpdates, latestRelease, probeProvider, waitForInstaller } from "./provider-updates.ts";
+import { PROBE_TIMEOUT, ProviderUpdates, installLines, latestRelease, probeProvider, waitForInstaller, type InstallOutcome } from "./provider-updates.ts";
 import { keepLauncher, keptLaunchers } from "./engine-restore.ts";
 import { createStartupTiming } from "./startup-timing.ts";
+import { fakeEngineInstall } from "./testing/fake-engine-install.ts";
 import { testHome } from "./testing/test-home.ts";
+import { updateNotes } from "./update-notes.ts";
 
 const row = {
   driverKind: "codex", cliDefault: "codex",
@@ -30,8 +32,8 @@ function fixture() {
   const deps = {
     nativeMuse: vi.fn(() => true),
     release, hold: vi.fn(() => release),
-    latest: vi.fn(async () => "0.10.0"), probe: vi.fn(async (_cli: string): Promise<string | null> => version),
-    install: vi.fn(async () => { version = "codex-cli 0.10.0"; }),
+    latest: vi.fn(async () => "0.10.0"), probe: vi.fn(async (_cli: string, _timeout?: number): Promise<string | null | typeof PROBE_TIMEOUT> => version),
+    install: vi.fn(async (): Promise<InstallOutcome | void> => { version = "codex-cli 0.10.0"; }),
   };
   return { ...deps, service: new ProviderUpdates(deps) };
 }
@@ -608,7 +610,7 @@ it.each(["slow", "missing", "nonzero"] as const)("keeps a launcher that answers 
     } else if (mode === "nonzero") {
       writeProbeLauncher(bin, cli, "fail", "process.exit(1);");
     }
-    await new ProviderUpdates({ ...fixture(), probe: (target: string) => probeProvider(target, 150) }).recover(keptLaunchers(data));
+    await new ProviderUpdates({ ...fixture(), probe: (target: string) => probeProvider(target, mode === "slow" ? 150 : undefined) }).recover(keptLaunchers(data));
     expect(existsSync(join(data, "engine-restore")) ? readdirSync(join(data, "engine-restore")) : []).toEqual([]);
     expect(await probeProvider(cli)).toBe(mode === "slow" ? "0.10.0" : "0.9.0");
   } finally {
@@ -739,4 +741,191 @@ it("defers Codex startup catalog spawn until launcher recovery settles", async (
     spawn.mockRestore();
     await instance.dispose();
   }
+});
+
+// ---- the same update offered again and again ----
+
+function savedNotes(name: string) {
+  const dir = join(testHome(), "update-notes-" + name + "-" + Date.now());
+  mkdirSync(dir, { recursive: true });
+  return () => updateNotes(dir);
+}
+
+it("never stops an install that still moves, and stops one where nothing moved for five minutes", async () => {
+  const child = Object.assign(new ChildProcess(), { kill: vi.fn<ChildProcess["kill"]>(() => true) });
+  const stop = vi.spyOn(procs, "killCliTree").mockImplementation(() => {});
+  vi.useFakeTimers();
+  try {
+    let moved = () => {};
+    const unwatch = vi.fn();
+    const ended = vi.fn();
+    waitForInstaller(child, { start: (_pid, call) => { moved = call; return unwatch; } }).catch(ended);
+    for (let minutes = 0; minutes < 40; minutes += 4) {
+      await vi.advanceTimersByTimeAsync(4 * 60_000);
+      moved();
+    }
+    expect(stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(stop).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(ended.mock.calls[0]![0]).toMatchObject({ stalled: true });
+    expect(unwatch).toHaveBeenCalled();
+  } finally {
+    stop.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("ends with the installer's exit code and last lines, also when something it started keeps its output open", async () => {
+  const child = Object.assign(new ChildProcess(), { stdout: new PassThrough(), stderr: new PassThrough() });
+  vi.useFakeTimers();
+  try {
+    const ended = vi.fn();
+    waitForInstaller(child).catch(ended);
+    child.stdout.write("Setting up\n");
+    child.stderr.write("No space left on device\n");
+    await vi.advanceTimersByTimeAsync(0);
+    child.emit("exit", 3);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(ended.mock.calls[0]![0]).toMatchObject({ code: 3, stalled: false, output: "Setting up\nNo space left on device\n" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("answers a reload during the install with the running update and its percent, not a new offer", async () => {
+  const f = fixture();
+  let finish = () => {};
+  f.install.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+  const service = new ProviderUpdates({ ...f, progress: () => ({ stage: "download", percent: 42 }) });
+  const run = service.check(row, true);
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalled());
+  const running = { status: "updating", installed: "0.9.0", latest: "0.10.0", stage: "download", percent: 42 };
+  expect(await service.check(row)).toEqual(running);
+  // The version can read as missing while its files are swapped.
+  expect(await service.check({ ...row, snapshot: { state: "unavailable", version: "" } })).toEqual(running);
+  f.probe.mockResolvedValue("codex-cli 0.10.0");
+  finish();
+  expect(await run).toMatchObject({ status: "updated" });
+  expect(f.install).toHaveBeenCalledOnce();
+});
+
+it("keeps saying an update failed, and why, through a restart until the person puts it off", async () => {
+  const f = fixture();
+  const notes = savedNotes("failed");
+  f.install.mockRejectedValueOnce(Object.assign(new Error("failed"), { code: 1, output: "", reason: "space" }));
+  const failed = { status: "failed", installed: "0.9.0", latest: "0.10.0", reason: "space" };
+  const service = new ProviderUpdates({ ...f, notes: notes() });
+  expect(await service.check(row, true)).toEqual(failed);
+  expect(await service.check(row)).toEqual(failed);
+  const restarted = new ProviderUpdates({ ...f, notes: notes() });
+  expect(await restarted.check(row)).toEqual(failed);
+  f.latest.mockRejectedValueOnce(new Error("offline"));
+  expect(await new ProviderUpdates({ ...f, notes: notes() }).check(row)).toEqual(failed);
+  restarted.dismiss("codex");
+  expect(await new ProviderUpdates({ ...f, notes: notes() }).check(row)).toMatchObject({ status: "available" });
+});
+
+it("says an update stopped when Wink ended during it, unless the new version is there", async () => {
+  const f = fixture();
+  const notes = savedNotes("stopped");
+  f.install.mockImplementationOnce(() => new Promise(() => {}));
+  void new ProviderUpdates({ ...f, notes: notes() }).check(row, true);
+  await vi.waitFor(() => expect(f.install).toHaveBeenCalled());
+  expect(await new ProviderUpdates({ ...f, notes: notes() }).check(row)).toMatchObject({ status: "failed", reason: "stopped", latest: "0.10.0" });
+  const done = { ...row, snapshot: { state: "available", version: "codex-cli 0.10.0" } };
+  expect(await new ProviderUpdates({ ...f, notes: notes() }).check(done)).toBeNull();
+});
+
+it("waits out a slow first start of the new version", async () => {
+  const f = fixture();
+  f.probe.mockResolvedValueOnce("codex-cli 0.9.0").mockResolvedValueOnce(PROBE_TIMEOUT).mockResolvedValueOnce("codex-cli 0.10.0");
+  expect(await f.service.check(row, true)).toMatchObject({ status: "updated", installed: "0.10.0" });
+  expect(f.probe.mock.calls.at(-1)).toEqual(["codex", 120_000]);
+});
+
+it("counts the version that answers, not the installer's exit code", async () => {
+  const f = fixture();
+  f.install.mockImplementationOnce(async () => {
+    f.probe.mockResolvedValue("codex-cli 0.10.0");
+    throw Object.assign(new Error("failed"), { code: 1, output: "could not edit PATH" });
+  });
+  const ended = vi.fn();
+  const service = new ProviderUpdates({ ...f, ended });
+  expect(await service.check(row, true)).toMatchObject({ status: "updated", installed: "0.10.0" });
+  expect(ended).toHaveBeenCalledExactlyOnceWith("codex", "updated", expect.objectContaining({ code: 1, output: "could not edit PATH" }));
+});
+
+it("does not offer an installed version again when an older copy answers, also after a restart, until a newer one is out", async () => {
+  const bin = join(testHome(), "update-again-" + Date.now());
+  mkdirSync(bin, { recursive: true });
+  const cli = "again-cli";
+  const file = join(bin, cli + (process.platform === "win32" ? ".CMD" : ""));
+  writeFileSync(file, "new");
+  chmodSync(file, 0o755);
+  vi.stubEnv("OMB_EXTRA_PATH", bin);
+  resetPathCacheForTests();
+  const f = fixture();
+  const notes = savedNotes("again");
+  const mine = { ...row, cliDefault: cli };
+  expect(await new ProviderUpdates({ ...f, notes: notes() }).check(mine, true)).toMatchObject({ status: "updated" });
+  // The row still reads the old version: its last check was slow, so the older copy answered.
+  const restarted = () => new ProviderUpdates({ ...f, notes: notes() });
+  expect(await restarted().check(mine)).toMatchObject({ status: "updated", installed: "0.10.0" });
+  f.latest.mockResolvedValue("0.11.0");
+  expect(await restarted().check(mine)).toMatchObject({ status: "available", installed: "0.10.0", latest: "0.11.0" });
+  f.latest.mockResolvedValue("0.10.0");
+  writeFileSync(file, "someone put another version here");
+  expect(await restarted().check(mine)).toMatchObject({ status: "available", latest: "0.10.0" });
+});
+
+it("finds the new copy behind an older one on PATH even when its first start is slow", async () => {
+  const root = join(testHome(), "update-slow-copy-" + Date.now());
+  const cli = "slow-copy-cli";
+  const copies = ["npm", "native"].map((name) => {
+    const file = join(root, name, cli + (process.platform === "win32" ? ".CMD" : ""));
+    mkdirSync(join(root, name), { recursive: true });
+    writeFileSync(file, name);
+    chmodSync(file, 0o755);
+    return file;
+  });
+  vi.stubEnv("OMB_EXTRA_PATH", [join(root, "npm"), join(root, "native")].join(delimiter));
+  resetPathCacheForTests();
+  const f = fixture();
+  f.install.mockResolvedValue(undefined);
+  f.probe.mockImplementation(async (file, timeout) => file === copies[1] ? timeout ? "codex-cli 0.10.0" : PROBE_TIMEOUT : "codex-cli 0.9.0");
+  expect(await f.service.check({ ...row, cliDefault: cli }, true)).toMatchObject({ status: "updated", installed: "0.10.0" });
+  expect(cliLauncher(cli)).toBe(copies[1]);
+});
+
+it("updates Claude's own install layout once, with its old version still running", async () => {
+  const engine = fakeEngineInstall("claudeAgent", join(testHome(), "update-claude-" + Date.now()), "2.1.200");
+  const old = engine.run();
+  try {
+    const f = fixture();
+    f.latest.mockResolvedValue("2.1.355");
+    f.probe.mockImplementation(async () => engine.version());
+    f.install.mockImplementation(async () => engine.install("2.1.355"));
+    const claude = { ...row, driverKind: "claudeAgent", cliDefault: "claude", snapshot: { state: "available", version: "2.1.200" } };
+    expect(await f.service.check(claude, true)).toMatchObject({ status: "updated", installed: "2.1.355" });
+    expect(await f.service.check(claude)).toMatchObject({ status: "updated" });
+    expect(await f.service.check(claude, true)).toMatchObject({ status: "updated" });
+    expect(f.install).toHaveBeenCalledOnce();
+    expect(old.exitCode).toBeNull();
+  } finally {
+    old.kill();
+  }
+});
+
+it("logs an installer's last lines without the user's folder, name or keys", () => {
+  const home = testHome();
+  vi.stubEnv("HOME", home);
+  vi.stubEnv("USERPROFILE", home);
+  const wrapped = home.slice(0, -3) + "\r\n" + home.slice(-3);
+  const key = "sk-ant-api03-" + "a1B2".repeat(12);
+  const lines = installLines(`Installing to ${home}\n\n at ${wrapped}\\claude.exe\nkey ${key}\nme@example.com\nexit`);
+  expect(lines).toContain("Installing to ~ |");
+  expect(lines.replaceAll("\\", "/")).toContain("at ~/claude.exe");
+  for (const secret of [home, home.slice(0, -3), key, "me@example.com"]) expect(lines).not.toContain(secret);
+  expect(lines.endsWith("exit")).toBe(true);
 });

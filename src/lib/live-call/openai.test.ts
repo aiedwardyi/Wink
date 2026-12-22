@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { completedVoiceAnswer } from "../../../server/testing/voice-answer";
+import { VoiceSessions } from "../../../server/openai-live";
 import { CALL_ID } from "../../../shared/live-call";
 import { walkVisible } from "@/lib/open-question";
 import type { Message } from "@/state/store-types";
 import type { Posted } from "./controller";
-import { OpenAICall, type VoicePost } from "./openai";
+import { EarlySpeech } from "./openai-early";
+import { OpenAICall, QUIET_MS, type VoicePost } from "./openai";
+import { VoiceTranscript } from "./openai-transcript";
 
 function remoteStream() {
   const track = Object.assign(new EventTarget(), { readyState: "live" });
@@ -12,9 +15,12 @@ function remoteStream() {
 }
 
 const settle = () => vi.advanceTimersByTimeAsync(800);
+/** What the voice was given to say about an answer, without the short line that a request went out or got lost. */
+const spoken = (sent: Record<string, string>[]) => sent.filter(e => e.type === "session.commentary.append" && !/^(?:The request was passed on|Delivery not confirmed)/.test(e.content!));
 
-function rig() {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+function rig(fallBack?: (muted: boolean) => boolean, measured = false, korean = false) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance", ...(measured ? ["setInterval", "clearInterval", "Date"] as const : [])] });
+  const mic = { loud: false, until: -Infinity };
   const sent: Record<string, string>[] = [];
   const track = { enabled: true, stop: vi.fn(), addEventListener: vi.fn() };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
@@ -49,7 +55,12 @@ function rig() {
     decodeAudioData: vi.fn(async () => ({})),
     close: vi.fn(async () => {}), resume: vi.fn(async () => {}),
     createMediaStreamSource: () => ({ connect: vi.fn() }),
-    createAnalyser: () => ({ fftSize: 16, getFloatTimeDomainData: vi.fn() }),
+    createAnalyser: () => ({ fftSize: 16, getFloatTimeDomainData: (samples: Float32Array) => {
+      samples.fill(mic.loud ? 0.2 : 0);
+      const back = Math.round((performance.now() - mic.until) * 48);
+      if (back < samples.length) samples[samples.length - 1 - back] = 0.2;
+    } }),
+    sampleRate: 48_000, state: "running",
   };
   const clip = vi.fn(async (_url: string) => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(1) }));
   vi.stubGlobal("fetch", clip);
@@ -59,7 +70,9 @@ function rig() {
     ? { status: 200, data: { sdp: "answer" } }
     : { status: 202, data: { ok: true, threadId: "original", queued: true } });
   const delivery = vi.fn();
-  const call = new OpenAICall({ botId: "bot-1", threadId: "original", sound: { voice: new Audio(), ctx: new AudioContext() }, post, delivery });
+  const hangUp = vi.fn();
+  const rows = vi.fn(async (): Promise<Message[] | undefined> => undefined);
+  const call = new OpenAICall({ rows, hangUp, botId: "bot-1", threadId: "original", sound: { voice: new Audio(), ctx: new AudioContext() }, post, delivery, fallBack, korean });
   const event = (type: string, data = {}) => channel.onmessage?.({ data: JSON.stringify({ type, event_id: crypto.randomUUID(), ...data }) });
   const fragment = (delta: string, start_ms = 10, end_ms = 420) => event("session.input_transcript.delta", { delta, start_ms, end_ms });
   const output = (delta: string, start_ms: number, end_ms: number) => event("session.output_transcript.delta", { delta, start_ms, end_ms });
@@ -70,7 +83,7 @@ function rig() {
     rtc.ontrack({ streams: [source], track: source.track });
     return source;
   };
-  return { call, channel, sent, post, delivery, rtc, getUserMedia, track, voice, ctx, remote, event, fragment, output, delegate, start, clip };
+  return { call, channel, sent, post, hangUp, rows, delivery, rtc, getUserMedia, track, voice, ctx, remote, event, fragment, output, delegate, start, clip, mic };
 }
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
@@ -312,6 +325,93 @@ describe("OpenAI voice chat", () => {
     expect(during).toEqual([request]);
   });
 
+  // The real service writes one word at a time, without punctuation.
+  const say = (r: ReturnType<typeof rig>, words: string, at: number) =>
+    words.split(/(?= )/).forEach((word, i) => r.fragment(word, at + i * 100, at + i * 100 + 90));
+
+  it.each([
+    [" Wait make it Monday", " Email Alex about Friday Wait make it Monday"],
+    [" Actually send it to Sam", " Email Alex about Friday Actually send it to Sam"],
+    [" 아니 월요일로 바꿔 줘", " Email Alex about Friday 아니 월요일로 바꿔 줘"],
+    [" Wait never mind", undefined],
+    [" Wait never mind open Maps", "open Maps"],
+    [" 아니 됐어 지도 열어 줘", "지도 열어 줘"],
+  ])("hears an edit written word by word (%s)", async (edit, sent) => {
+    const r = rig();
+    await r.start();
+    say(r, " Email Alex about Friday", 10);
+    r.delegate();
+    await vi.advanceTimersByTimeAsync(400);
+    say(r, edit, 550);
+    const fresh = edit.includes("open") || edit.includes("지도");
+    if (fresh) r.delegate("fresh", 1300);
+    else r.output("Okay", 1300, 1500);
+    await vi.advanceTimersByTimeAsync(1000);
+    const live = messages(r);
+    await end(r);
+    const expected = sent ? [sent.trim()] : [];
+    expect({ live, final: messages(r) }).toEqual({ live: expected, final: expected });
+  });
+
+  it.each([" Wait never mind", " 아니 됐어", " Never mind"])("cancels when the words land after the mute (%s)", async edit => {
+    const r = rig();
+    await r.start();
+    say(r, " Email Alex about Friday", 10);
+    r.delegate();
+    await vi.advanceTimersByTimeAsync(400);
+    r.call.mute(true);
+    await vi.advanceTimersByTimeAsync(500);
+    say(r, edit, 550);
+    await settle();
+    expect(messages(r)).toEqual([]);
+    expect(r.call.state().notice).toEqual({ kind: "notSent", text: "Email Alex about Friday" });
+    await end(r);
+    expect(messages(r)).toEqual([]);
+  });
+
+  it("holds back an edit the mute cut in half", async () => {
+    const r = rig();
+    await r.start();
+    say(r, " Email Alex about Friday", 10);
+    r.delegate();
+    say(r, " No wait send it", 550);
+    r.call.mute(true);
+    r.fragment(" to Sam", 950, 1100);
+    await settle();
+    await end(r);
+    expect(messages(r)).toEqual([]);
+  });
+
+  it("never sends the rest of a sentence that began with a not", async () => {
+    const r = rig();
+    await r.start();
+    say(r, " Do not", 10);
+    r.call.mute(true);
+    r.call.mute(false);
+    r.output("Yes?", 400, 500);
+    r.fragment("Publish the note", 900, 1500);
+    r.delegate("later", 1600);
+    await settle();
+    await end(r);
+    expect(messages(r)).toEqual([]);
+  });
+
+  it("keeps a waiting request and a new one after a mute apart", async () => {
+    const r = rig();
+    await r.start();
+    say(r, " Email Alex about Friday", 10);
+    r.delegate();
+    say(r, " Check the", 550);
+    r.call.mute(true);
+    r.call.mute(false);
+    r.fragment("Open Maps", 1200, 1500);
+    r.delegate("fresh", 1600);
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(messages(r)).toEqual(["Email Alex about Friday", "Open Maps"]);
+    await end(r);
+    expect(messages(r)).toEqual(["Email Alex about Friday", "Open Maps"]);
+  });
+
   it("keeps a fresh Korean request on End without a handoff after unmuting", async () => {
     const r = rig();
     await r.start();
@@ -531,7 +631,7 @@ describe("OpenAI request playback", () => {
     const proof = completedVoiceAnswer("bot-1", ask, reply);
     await r.call.observe([ask, reply], false, proof);
     await r.call.observe([ask, reply], false, proof);
-    expect(r.sent.filter(e => e.type === "session.commentary.append")).toEqual([
+    expect(spoken(r.sent)).toEqual([
       expect.objectContaining({ delegation_id: "poster", content: JSON.stringify({ answer: reply.text }) }),
     ]);
     expect(r.ctx.createBufferSource).not.toHaveBeenCalled();
@@ -718,7 +818,7 @@ describe("OpenAI End", () => {
     await vi.waitFor(() => expect(r.post).toHaveBeenCalledTimes(3));
     const text = "Review the draft";
     expect(r.post.mock.calls.slice(1)).toEqual([
-      ["/api/bots/bot-1/call/lines", { threadId: "original", callId: expect.stringMatching(CALL_ID), recordOnly: true, lines: [{ who: "user", text, at: expect.any(Number) }] }],
+      ["/api/bots/bot-1/call/lines", { threadId: "original", callId: expect.stringMatching(CALL_ID), recordOnly: true, lines: [{ who: "user", text, at: expect.any(Number) }], ms: expect.any(Number) }],
       ["/api/bots/bot-1/messages", { threadId: "original", text, sendId: expect.any(String) }],
     ]);
     expect(r.sent.map(e => e.type)).toEqual(transcribing ? ["session.thinking.append", "session.close"] : ["session.close"]);
@@ -815,7 +915,7 @@ describe("OpenAI End", () => {
     const sent = r.post.mock.calls.filter(([path]) => path.endsWith("/messages"));
     expect(sent).toHaveLength(["sent", "refused", "cancelled"].includes(mode) ? 1 : 0);
     const saved = r.post.mock.calls.filter(([path]) => path.endsWith("/call/lines"));
-    expect(saved).toHaveLength(["revoked", "silence", "muted"].includes(mode) ? 0 : 1);
+    expect(saved).toHaveLength(["silence", "muted"].includes(mode) ? 0 : 1);
   });
 
   it("records one Not sent notice only when the message was refused", async () => {
@@ -838,7 +938,7 @@ describe("OpenAI team voice trial", () => {
     await Promise.all([r.call.start(), r.call.start()]);
     expect(r.getUserMedia).toHaveBeenCalledWith({ audio: expect.objectContaining({ echoCancellation: true, noiseSuppression: true }), video: false });
     expect(r.rtc.createDataChannel).toHaveBeenCalledWith("oai-events");
-    expect(r.post.mock.calls).toEqual([["/api/bots/bot-1/call/openai", { threadId: "original", sdp: "complete-offer" }]]);
+    expect(r.post.mock.calls).toEqual([["/api/bots/bot-1/call/openai", { threadId: "original", sdp: "complete-offer", callId: expect.stringMatching(CALL_ID) }]]);
     expect(r.rtc.setRemoteDescription).toHaveBeenCalledWith({ type: "answer", sdp: "answer" });
     r.fragment("write something");
     r.delegate();
@@ -869,7 +969,7 @@ describe("OpenAI team voice trial", () => {
     expect(r.post.mock.calls[1]).toEqual(["/api/bots/bot-1/messages", {
       text: "비교해 줘 May", threadId: "original", sendId: expect.any(String), deliver: "after", call: { id: expect.stringMatching(CALL_ID), order: true },
     }]);
-    expect(r.sent.at(-1)).toMatchObject({ type: "session.thinking.append", delegation_id: "d1", content: expect.stringMatching(/queued/i) });
+    expect(r.sent.at(-1)).toMatchObject({ type: "session.commentary.append", delegation_id: "d1", content: expect.stringMatching(/passed on/i) });
     r.delegate();
     expect(r.post).toHaveBeenCalledTimes(2);
     expect(r.call.state().pending).toBeUndefined();
@@ -877,7 +977,7 @@ describe("OpenAI team voice trial", () => {
     if (!("sendId" in body)) throw new Error("Missing confirmed order");
     const { sendId } = body;
     r.call.cancelled(["some-other-id"]);
-    expect(r.sent.at(-1)?.content).toMatch(/queued/i);
+    expect(r.sent.at(-1)?.content).toMatch(/passed on/i);
     r.call.cancelled([sendId]);
     expect(r.sent.at(-1)?.content).toMatch(/cancel/i);
     r.call.end();
@@ -1219,12 +1319,12 @@ describe("OpenAI team voice trial", () => {
       r.call.observe([row], true);
     }
     expect(r.call.state().notice).toBeUndefined();
-    expect(r.sent.some(e => e.type === "session.commentary.append")).toBe(false);
+    expect(spoken(r.sent)).toEqual([]);
     const reply: Message = { role: "bot", kind: "text", id: "reply", at: 200, text: "private reply" };
     r.call.observe([row, reply], false);
-    expect(r.sent.some(e => e.type === "session.commentary.append")).toBe(false);
+    expect(spoken(r.sent)).toEqual([]);
     r.call.observe([row, { ...reply, replySource: "answer", replyTurnId: "turn" }], false);
-    expect(r.sent.filter(e => e.type === "session.commentary.append")).toHaveLength(1);
+    expect(spoken(r.sent)).toHaveLength(1);
     expect(JSON.stringify(r.sent)).not.toContain("private reply");
     expect(r.post).toHaveBeenCalledTimes(2);
     r.call.end();
@@ -1334,6 +1434,39 @@ describe("OpenAI team voice trial", () => {
     r.event("session.closed");
   });
 
+  it.each(["refused", "offline", "error", "started"])("hands a call that never got going to the other voice, sound and all (%s)", async why => {
+    const fallBack = vi.fn(() => true);
+    const r = rig(fallBack);
+    if (why === "refused") r.post.mockResolvedValueOnce({ status: 502, data: {} });
+    if (why === "offline") r.post.mockRejectedValueOnce(new Error("offline"));
+    r.call.mute(true);
+    await r.call.start();
+    if (why === "started") r.event("session.started");
+    if (why === "error" || why === "started") r.event("session.error");
+    r.event("session.error");
+    expect(fallBack.mock.calls).toEqual([[true]]);
+    expect(r.track.stop).toHaveBeenCalledOnce();
+    expect(r.rtc.close).toHaveBeenCalledOnce();
+    expect(r.ctx.close).not.toHaveBeenCalled();
+    expect(r.call.state().status).not.toBe("failed");
+    r.call.end(false);
+    await vi.runAllTimersAsync();
+    expect(r.post).toHaveBeenCalledOnce();
+  });
+
+  it.each(["talking", "stale", "blocked", "no other voice"])("ends with the notice instead of a second voice (%s)", async why => {
+    const fallBack = vi.fn(() => why !== "no other voice");
+    const r = rig(fallBack);
+    if (why === "stale") r.post.mockResolvedValueOnce({ status: 409, data: {} });
+    if (why === "blocked") r.getUserMedia.mockRejectedValueOnce(Object.assign(new Error("denied"), { name: "NotAllowedError" }));
+    await r.start();
+    if (why === "talking") r.fragment("Hello");
+    r.event("session.error");
+    expect(fallBack).toHaveBeenCalledTimes(why === "no other voice" ? 1 : 0);
+    expect(r.call.state()).toMatchObject({ status: "failed", error: expect.any(String) });
+    expect(r.ctx.close).toHaveBeenCalledOnce();
+  });
+
   it("treats errors as terminal without leaking raw server data or silently switching providers", async () => {
     const r = rig();
     await r.start();
@@ -1348,8 +1481,8 @@ describe("OpenAI team voice trial", () => {
 });
 
 describe("Voice questions and chat replies", () => {
-  async function sentQuestion() {
-    const r = rig();
+  async function sentQuestion(korean = false) {
+    const r = rig(undefined, false, korean);
     await r.start();
     r.fragment("What did you decide and why?");
     r.delegate();
@@ -1366,10 +1499,89 @@ describe("Voice questions and chat replies", () => {
     return { ...r, ask, final, neutral, proof };
   }
 
+  const MINUTE = 60_000;
+  /** The tab's own clock, and timers at most once a minute as in a hidden one. */
+  function hide() {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance", "Date"] });
+    const every = globalThis.setInterval;
+    vi.stubGlobal("document", { hidden: true, visibilityState: "hidden" });
+    vi.stubGlobal("setInterval", (fn: () => void, ms: number) => every(fn, Math.max(ms, MINUTE)));
+  }
+
+  it.each([3, 9, 25])("reads an answer that comes %i minutes later in a hidden tab, and only then starts the quiet minutes", async minutes => {
+    const shown = await sentQuestion();
+    shown.call.revoke();
+    const install = vi.useFakeTimers;
+    vi.spyOn(vi, "useFakeTimers").mockImplementationOnce(() => { hide(); return vi; });
+    const { ask, final, call, sent, proof, post } = await sentQuestion();
+    vi.useFakeTimers = install;
+    const rows = [ask, { ...final, parentId: ask.id }];
+    await call.observe([ask], true);
+    await vi.advanceTimersByTimeAsync(minutes * MINUTE);
+    expect(call.state().status).not.toBe("ended");
+    await call.observe(rows, true, proof);
+    await call.observe(rows, false);
+    expect(spoken(sent).map(e => e.content)).toEqual([JSON.stringify({ answer: final.text })]);
+    await vi.advanceTimersByTimeAsync(QUIET_MS - MINUTE);
+    expect(call.state().status).not.toBe("ended");
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect(call.state().status).toBe("ended");
+    expect(sent.at(-1)?.type).toBe("session.close");
+    expect(post.mock.calls.filter(([, body]) => "lines" in body && body.lines.some(line => line.quiet))).toHaveLength(1);
+  });
+
+  it.each([[false, "Ended after 10 quiet minutes."], [true, "10분 동안 조용해서 통화를 끝냈어요."]] as const)("hangs up after ten quiet minutes and says why (Korean %s)", async (korean, text) => {
+    vi.spyOn(vi, "useFakeTimers").mockImplementationOnce(() => { hide(); return vi; });
+    const r = rig(undefined, false, korean);
+    await r.start();
+    await vi.advanceTimersByTimeAsync(9 * MINUTE);
+    r.output("Still here.", 540_000, 541_000);
+    await vi.advanceTimersByTimeAsync(9 * MINUTE);
+    r.fragment("Good.", 1_080_000, 1_080_400);
+    await vi.advanceTimersByTimeAsync(9 * MINUTE);
+    expect(r.call.state().status).toBe("listening");
+    await vi.advanceTimersByTimeAsync(2 * MINUTE);
+    expect(r.call.state()).toMatchObject({ status: "ended", error: undefined });
+    expect(r.sent.at(-1)?.type).toBe("session.close");
+    expect(r.post.mock.calls.map(([, body]) => body)).toContainEqual(expect.objectContaining({
+      recordOnly: true, lines: [{ who: "notice", text, at: expect.any(Number), quiet: true }],
+    }));
+    const posts = r.post.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(30 * MINUTE);
+    expect(r.post.mock.calls.slice(posts).filter(([, body]) => "lines" in body && body.lines.some(line => line.quiet))).toEqual([]);
+  });
+
+  it("has the server hang up a call that ends before its line is open", async () => {
+    const r = rig();
+    let reply: (value: Posted) => void = () => {};
+    r.post.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    const starting = r.call.start();
+    await vi.waitFor(() => expect(r.post).toHaveBeenCalled());
+    const offer = r.post.mock.calls[0]![1];
+    r.call.end();
+    expect(r.hangUp.mock.calls).toEqual([["callId" in offer && offer.callId]]);
+    reply({ status: 200, data: { sdp: "answer" } });
+    await starting;
+    expect(r.rtc.setRemoteDescription).not.toHaveBeenCalled();
+    expect(r.hangUp).toHaveBeenCalledTimes(2);
+  });
+
+  it("has the server hang up when the page leaves, and lets End wait for the last words", async () => {
+    const gone = rig();
+    await gone.start();
+    gone.call.end(false);
+    expect(gone.hangUp).toHaveBeenCalledOnce();
+    const ended = rig();
+    await ended.start();
+    ended.call.end();
+    expect(ended.sent.at(-1)?.type).toBe("session.close");
+    expect(ended.hangUp).not.toHaveBeenCalled();
+  });
+
   it("gives one neutral notice for an explicitly linked reply without sharing its text", async () => {
     const { ask, final, call, sent } = await sentQuestion();
     const reply = { ...final, parentId: ask.id, replyToId: ask.id };
-    const notices = () => sent.filter(e => e.type === "session.commentary.append");
+    const notices = () => spoken(sent);
     await call.observe([ask, { ...reply, replyToId: "other" }], false);
     await call.observe([ask, reply], true);
     expect(notices()).toHaveLength(0);
@@ -1383,7 +1595,7 @@ describe("Voice questions and chat replies", () => {
   it("waits silently for proof on an unlinked Codex final", async () => {
     const { ask, final, call, sent } = await sentQuestion();
     await call.observe([ask, { ...final, parentId: ask.id }], false);
-    expect(sent.filter(e => e.type === "session.commentary.append")).toHaveLength(0);
+    expect(spoken(sent)).toHaveLength(0);
   });
 
   it("keeps an unrelated continuation neutral even when it looks like a direct answer", async () => {
@@ -1392,7 +1604,7 @@ describe("Voice questions and chat replies", () => {
     call.observe([ask, other], false);
     expect(sent.at(-1)?.content).toContain("There is a reply");
     call.observe([ask, other, final], false);
-    expect(sent.filter(e => e.type === "session.commentary.append")).toHaveLength(1);
+    expect(spoken(sent)).toHaveLength(1);
     expect(JSON.stringify(sent)).not.toContain("private");
   });
 
@@ -1404,7 +1616,7 @@ describe("Voice questions and chat replies", () => {
     const proof = completedVoiceAnswer("bot-1", ask, reply);
     await call.observe(rows, false, proof);
     await call.observe(rows, false, proof);
-    expect(sent.filter(e => e.type === "session.commentary.append")).toEqual([{
+    expect(spoken(sent)).toEqual([{
       type: "session.commentary.append", event_id: expect.any(String), delegation_id: "d1",
       content: JSON.stringify({ answer: text }),
     }]);
@@ -1446,11 +1658,59 @@ describe("Voice questions and chat replies", () => {
     await call.observe(when === "before" ? changed : [ask, first, last], true, proof);
     await call.observe(changed, false);
     await call.observe([ask, first, last], false);
+    expect(sent.slice(before).map(e => [e.type, e.content])).toEqual([["session.commentary.append", expect.stringContaining("There is a reply")]]);
+    expect(JSON.stringify(sent)).not.toContain("Sample");
+  });
+
+  it("reads another engine's proven turn, from its final step", async () => {
+    const { ask, neutral, call, sent } = await sentQuestion();
+    const rows = [ask, { ...neutral, parentId: ask.id, text: "Let me look.Seventeen." }];
+    const parts = JSON.stringify([ask.sendId, "Seventeen."]);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(parts));
+    const answerHash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+    const proof = { botId: "bot-1", threadId: "original", callId: ask.call!.id, sendId: ask.sendId, questionId: ask.id,
+      turnId: "turn", answerIds: ["final"], answerHash, byTurn: true as const, answerFrom: "Let me look.".length };
+    const before = sent.length;
+    await call.observe(rows, true, proof);
+    await call.observe(rows, false);
+    expect(sent.slice(before).map(e => [e.type, e.content])).toEqual([["session.commentary.append", JSON.stringify({ answer: "Seventeen." })]]);
+  });
+
+  it.each([
+    ["chat", "There is a reply", "답은 채팅에 있어요."], ["question", "I have a question for you on the screen.", "화면에 질문을 하나 띄워 뒀어요."],
+    ["failed", "That did not work. The chat says why.", "잘 안 됐어요. 이유는 채팅에 있어요."],
+    ["limit", "My AI's limit is reached. The chat says when it goes on.", "제 AI 사용 한도가 다 찼어요. 언제 다시 되는지는 채팅에 있어요."],
+  ] as const)("says a %s outcome once, in the call's language", async (outcome, english, korean) => {
+    for (const ko of [false, true]) {
+      const { ask, final, neutral, proof, call, sent } = await sentQuestion(ko);
+      const frame = { botId: "bot-1", threadId: "original", callId: ask.call!.id, sendId: ask.sendId, outcome };
+      const before = sent.length;
+      call.outcome({ ...frame, callId: "c-other" });
+      call.outcome({ ...frame, threadId: "other" });
+      expect(sent).toHaveLength(before);
+      call.outcome(frame);
+      call.outcome(frame);
+      await call.observe([ask, { ...neutral, parentId: ask.id }], false);
+      await call.observe([ask, { ...final, parentId: ask.id }], false, proof);
+      expect(sent.slice(before)).toEqual([{ type: "session.commentary.append", event_id: expect.any(String), delegation_id: "d1",
+        content: ko ? korean : expect.stringContaining(english) }]);
+    }
+  });
+
+  it("waits for the outcome while the work moves to another AI", async () => {
+    const { ask, neutral, call, sent } = await sentQuestion();
+    const frame = { botId: "bot-1", threadId: "original", callId: ask.call!.id, sendId: ask.sendId };
+    const before = sent.length;
+    call.outcome({ ...frame, outcome: "moving" });
+    await call.observe([ask, { ...neutral, parentId: ask.id, text: "Work saved so far." }], false);
     expect(sent).toHaveLength(before);
+    call.outcome({ ...frame, outcome: "limit" });
+    expect(sent.slice(before).map(e => e.content)).toEqual([expect.stringContaining("limit is reached")]);
   });
 
   it("waits for the linked blocks even when another turn arrives first", async () => {
-    const { ask, final, call, sent } = await sentQuestion();
+    const { ask, final, call, sent, rows } = await sentQuestion();
+    rows.mockReturnValue(new Promise(() => {}));
     const other = { ...final, id: "other", replyTurnId: "other", parentId: ask.id };
     const first = { ...final, parentId: other.id, text: "Sample A" };
     const last = { ...final, parentId: first.id, id: "last", text: "Sample B" };
@@ -1463,12 +1723,11 @@ describe("Voice questions and chat replies", () => {
     expect(sent.slice(before).map(e => e.content)).toEqual([JSON.stringify({ answer: "Sample A\n\nSample B" })]);
   });
 
-  it.each(["mute", "interrupt", "end", "revoke", "cancel", "busy", "stopped", "edit"] as const)("rechecks the call during verification (%s)", async action => {
+  it.each(["interrupt", "end", "revoke", "cancel", "busy", "stopped", "edit"] as const)("rechecks the call during verification (%s)", async action => {
     const { ask, final, call, sent, proof } = await sentQuestion();
     const row = { ...final, parentId: ask.id };
     const pending = call.observe([ask, row], false, proof);
     if (action === "cancel") call.cancelled([proof.sendId]);
-    else if (action === "mute") call.mute(true);
     else if (action === "busy") await call.observe([ask, row], true);
     else if (action === "stopped") await call.observe([ask, { ...row, stopped: true }], false);
     else if (action === "edit") await call.observe([ask, { ...row, text: "Sample C" }], false);
@@ -1477,11 +1736,10 @@ describe("Voice questions and chat replies", () => {
     expect(JSON.stringify(sent)).not.toMatch(/private answer|Sample C/);
   });
 
-  it.each(["mute", "interrupt", "end", "revoke", "cancel"] as const)("discards a late verified answer after %s", async action => {
+  it.each(["interrupt", "end", "revoke", "cancel"] as const)("discards a late verified answer after %s", async action => {
     const { ask, final, call, sent, proof } = await sentQuestion();
     const rows = [ask, { ...final, parentId: ask.id }];
     if (action === "cancel") call.cancelled([proof.sendId]);
-    else if (action === "mute") call.mute(true);
     else call[action]();
     await call.observe(rows, false, proof);
     call.mute(false);
@@ -1552,8 +1810,8 @@ describe("Voice questions and chat replies", () => {
       threadId: "original", text, sendId: expect.any(String), deliver: "after", call: { id: expect.stringMatching(CALL_ID), order: true },
     }]));
     expect(r.sent).toEqual([
-      ...questions.flatMap((_, index) => ["", "Request queued."].map(content => ({
-        type: "session.thinking.append", event_id: expect.any(String), delegation_id: "question-" + index, content,
+      ...questions.flatMap((_, index) => ["", expect.stringMatching(/^The request was passed on/)].map(content => ({
+        type: content === "" ? "session.thinking.append" : "session.commentary.append", event_id: expect.any(String), delegation_id: "question-" + index, content,
       }))),
       { type: "session.close", event_id: expect.any(String) },
     ]);
@@ -1676,5 +1934,1235 @@ describe("Voice questions and chat replies", () => {
     expect(next.sent.at(-1)?.content).toMatch(/cancelled/);
     next.call.end();
     next.event("session.closed");
+  });
+});
+
+/** A call on a real clock: words arrive 1.7 s after they were said, each with its leading space, while the microphone shows who speaks. */
+function live() {
+  const r = rig(undefined, true);
+  const LAG = 1_700, WORD = 300;
+  let zero = 0;
+  const now = () => performance.now() - zero;
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const pieces = (text: string) => text.split(/(?= )/).flatMap((word, i) => i % 5 === 4 ? [" ", word.trimStart()] : [i ? word : " " + word]);
+  const later = (send: () => void) => { setTimeout(send, LAG); };
+  const say = async (text: string) => {
+    r.mic.loud = true;
+    for (const piece of pieces(text)) {
+      const from = now();
+      await wait(piece === " " ? 20 : WORD);
+      const until = now();
+      later(() => r.fragment(piece, from, until));
+    }
+    r.mic.loud = false;
+    r.mic.until = performance.now();
+  };
+  const speak = async (text: string) => {
+    for (const piece of pieces(text)) {
+      const from = now();
+      r.output(piece, from, from + 200);
+      await wait(200);
+    }
+  };
+  let turn = 0;
+  const handover = () => r.delegate("t" + ++turn, now() - LAG);
+  const start = async () => { await r.start(); zero = performance.now(); };
+  const answer = async (text: string) => {
+    const [, body] = r.post.mock.calls.filter(([path]) => path.endsWith("/messages")).at(-1)!;
+    if (!("sendId" in body)) throw new Error("Nothing was sent");
+    const ask = { ...body, id: "ask-" + turn, role: "user", kind: "text", at: 1 } as const;
+    const final = { id: "final-" + turn, parentId: ask.id, role: "bot", kind: "text", at: 2, text, replyTurnId: "turn-" + turn, replySource: "final_answer" } as const;
+    const rows: Message[] = [ask, final];
+    const proof = completedVoiceAnswer("bot-1", ask, final);
+    await r.call.observe(rows, false, proof);
+    return { rows, proof };
+  };
+  const told = () => r.sent.filter(e => e.type === "session.commentary.append").map(e => e.content!);
+  const saved = () => r.post.mock.calls.flatMap(([, body]) => "lines" in body ? body.lines.map(line => line.text) : []);
+  const hangUp = async () => { r.call.end(); await wait(5_000); };
+  const blockSound = () => {
+    r.remote();
+    r.voice.paused = true;
+    r.voice.dispatchEvent(new Event("pause"));
+    if (!r.call.state().noSound) throw new Error("Still playing");
+  };
+  return { ...r, hungUp: r.hangUp, blockSound, LAG, wait, say, speak, handover, start, answer, told, saved, hangUp, now, sentToBot: () => messages(r) };
+}
+
+const TALK = Array.from({ length: 14 }, (_, i) => `Point ${i + 1} is that the garden list needs one more look before we order the seeds and pots.`);
+
+describe("What the caller says reaches the bot", () => {
+  it.each(["Yes, please. Do that.", "Yes", "Sure", "No", "네", "응 해줘", "The big one", "Cancel it"])("passes on an answer to the bot's question: %s", async reply => {
+    const r = live();
+    await r.start();
+    await r.say("Please look for a room");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.answer("There is a big one and a small one. Shall I book it?");
+    await r.speak("There is a big one and a small one. Shall I book it?");
+    await r.wait(3_000);
+    await r.say(reply);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toEqual(["Please look for a room", reply]);
+    r.call.revoke();
+  });
+
+  it("keeps the words before the voice's own question in the request", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Send the poster to print");
+    await r.wait(1_800);
+    await r.speak("Sure. Which size?");
+    await r.wait(500);
+    await r.say("The big one");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toEqual(["Send the poster to print The big one"]);
+    r.call.revoke();
+  });
+
+  it("keeps a detail that ends in a cancel word with its request", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Water the garden");
+    await r.wait(300);
+    await r.speak("When should it stop?");
+    await r.wait(500);
+    await r.say("When the timer rings, stop.");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toEqual(["Water the garden When the timer rings, stop."]);
+    r.call.revoke();
+  });
+
+  it("tells the voice when a handover passes nothing on", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Hmm");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_950);
+    expect(r.sentToBot()).toEqual([]);
+    expect(r.told()).toEqual([expect.stringMatching(/not passed on.*Never say it was sent/)]);
+    r.call.revoke();
+  });
+
+  it("says so when a mute kept a handover back", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Count the open orders");
+    r.call.mute(true);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_500);
+    expect(r.sentToBot()).toEqual([]);
+    expect(r.told()).toEqual([expect.stringMatching(/not passed on/)]);
+    r.call.revoke();
+  });
+
+  it.each([true, false])("tells the voice what a cancel did (before it was sent: %s)", async before => {
+    const r = live();
+    await r.start();
+    await r.say("Please book the garden room.");
+    if (!before) {
+      await r.wait(1_750);
+      r.handover();
+      await r.wait(3_000);
+    }
+    await r.wait(400);
+    await r.say("Cancel it");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toHaveLength(before ? 0 : 1);
+    expect(r.told().at(-1)).toMatch(before ? /Nothing was sent/ : /press Stop in the chat/);
+    r.call.revoke();
+  });
+
+  it("says one short line within 1.5 s of every handover that went out", async () => {
+    const r = live();
+    await r.start();
+    for (const text of ["Count the open orders", "Then list the late ones", "And who is on duty"]) {
+      await r.say(text);
+      await r.wait(1_750);
+      const lines = r.told().length;
+      r.handover();
+      await r.wait(600);
+      expect(r.told().slice(lines), text).toEqual([expect.stringMatching(/^The request was passed on/)]);
+      await r.speak("On it.");
+      await r.wait(6_000);
+    }
+    expect(r.sentToBot()).toHaveLength(3);
+    r.call.revoke();
+  });
+
+  it("does not repeat a line the voice already said itself", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Count the open orders");
+    await r.wait(1_750);
+    r.handover();
+    r.output("I'll check.", r.now(), r.now() + 200);
+    await r.wait(1_000);
+    expect(r.sentToBot()).toHaveLength(1);
+    expect(r.told()).toEqual([]);
+    r.call.revoke();
+  });
+
+  it("sends a plain request no later than the fixed wait did", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Count the open orders");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(200);
+    expect(r.sentToBot()).toEqual(["Count the open orders"]);
+    r.call.revoke();
+  });
+
+  it("waits for a correction in the same breath", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Please send the invoice to Mina.");
+    await r.wait(1_300);
+    const rest = r.say("No wait, send it to Sam instead.");
+    await r.wait(400);
+    r.handover();
+    await rest;
+    expect(r.sentToBot()).toEqual([]);
+    await r.wait(5_000);
+    expect(r.sentToBot()).toEqual(["Please send the invoice to Mina. No wait, send it to Sam instead."]);
+    r.call.revoke();
+  });
+
+  it("keeps the last words said before End", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Also remind me to call the bank tomorrow");
+    r.call.end();
+    expect(r.call.state().status).toBe("ended");
+    expect(r.track.stop).toHaveBeenCalledOnce();
+    await r.wait(5_000);
+    expect(r.sentToBot()).toEqual(["Also remind me to call the bank tomorrow"]);
+    expect(r.saved()).toEqual(["Also remind me to call the bank tomorrow"]);
+  });
+
+  it.each([
+    ["Hey Tom, did you eat?", 5_000, "Please count the open orders", "Please count the open orders"],
+    ["밥 먹었어요", 5_000, "주문 좀 세어 줘", "주문 좀 세어 줘"],
+    ["저녁은 내가 살게", 5_000, "주문 좀 세어 줘", "주문 좀 세어 줘"],
+    ["Please send the report to", 6_000, "Alex and Mina", "Please send the report to Alex and Mina"],
+    ["보고서를 민아한테", 6_000, "보내 줘", "보고서를 민아한테 보내 줘"],
+  ])("separates %s (%i ms) %s", async (first, pause, second, order) => {
+    const r = live();
+    await r.start();
+    await r.say(first);
+    await r.wait(pause);
+    await r.say(second);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toEqual([order]);
+    r.call.revoke();
+  });
+
+  it("leaves words the voice heard and let go out of the chat at End", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Hey Tom, did you delete the old folder?");
+    await r.wait(6_000);
+    await r.hangUp();
+    expect(r.sentToBot()).toEqual([]);
+    expect(r.saved()).toEqual(["Hey Tom, did you delete the old folder?"]);
+  });
+
+  it.each(["Production.", "Check staging.", "Why?", "왜?", "월요일 회의."])("keeps a short reply once the voice is quiet: %s", async reply => {
+    const r = live();
+    await r.start();
+    await r.speak("I can check staging or production. Why not the Monday one, 월요일 회의 왜 그래요.");
+    await r.wait(4_500);
+    await r.say(reply);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toEqual([reply]);
+    r.call.revoke();
+  });
+
+  it("still drops the voice's own words while it speaks", async () => {
+    const r = live();
+    await r.start();
+    void r.speak("I can check staging or production for you now.");
+    await r.wait(1_900);
+    r.fragment(" staging or production", 1_500, 1_900);
+    r.delegate("echo", 1_900);
+    await r.wait(4_000);
+    expect(r.sentToBot()).toEqual([]);
+    r.call.revoke();
+  });
+});
+
+describe("A long talk", () => {
+  it.each(["handover", "End", "a nod in the middle", "handovers in the pauses"])("arrives whole once (%s)", async mode => {
+    const r = live();
+    await r.start();
+    for (const [i, point] of TALK.entries()) {
+      await r.say(point);
+      if (i === TALK.length - 1) break;
+      await r.wait(2_500);
+      if (mode === "a nod in the middle" && i % 5 === 2) await r.speak("Mm-hm.");
+      if (mode === "handovers in the pauses" && i % 4 === 3) r.handover();
+    }
+    expect(r.now()).toBeGreaterThan(70_000);
+    if (mode !== "End") {
+      await r.wait(1_750);
+      r.handover();
+      await r.wait(3_000);
+    }
+    await r.hangUp();
+    expect(r.sentToBot().join(" ")).toBe(TALK.join(" "));
+    expect(r.saved().join(" ").replace(/ ?Mm-hm\./g, "")).toBe(TALK.join(" "));
+  });
+
+  it("belongs to one request when the caller talks on past the only handover", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Please check the garden list");
+    const rest = r.say("and order the seeds for spring");
+    await r.wait(500);
+    r.handover();
+    await rest;
+    await r.wait(8_000);
+    expect(r.sentToBot().join(" ")).toBe("Please check the garden list and order the seeds for spring");
+    r.call.revoke();
+  });
+
+  it("stays in the chat as Not sent when the line drops", async () => {
+    const r = live();
+    await r.start();
+    for (const point of TALK.slice(0, 6)) {
+      await r.say(point);
+      await r.wait(2_500);
+    }
+    r.channel.onclose();
+    await r.wait(1_000);
+    const said = TALK.slice(0, 6).join(" ");
+    expect(r.sentToBot()).toEqual([]);
+    expect(r.call.state()).toMatchObject({ status: "failed", notice: { kind: "notSent", text: said } });
+    const rows = r.saved();
+    expect(rows.slice(0, -1).join(" ")).toBe(said);
+    expect(rows.at(-1)).toContain("Not sent: " + said);
+  });
+});
+
+describe("A long answer, mute and errors", () => {
+  async function asked() {
+    const r = live();
+    await r.start();
+    await r.say("Tell me about the garden");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    return r;
+  }
+  const LONG = Array.from({ length: 60 }, (_, i) => `Bed ${i + 1} has roses, herbs and a small tree that needs water twice a week.`).join(" ");
+  const read = (told: string[]) => told.flatMap(content => content.startsWith("{") ? [String(JSON.parse(content).answer)] : []);
+
+  it("is read in pieces under OpenAI's limit, in order", async () => {
+    const r = await asked();
+    await r.answer(LONG);
+    const pieces = read(r.told());
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(pieces.join(" ")).toBe(LONG);
+    // About four letters make a token.
+    for (const piece of pieces) expect(piece.length).toBeLessThan(500 * 3);
+    expect(new Set(r.sent.filter(e => e.content?.startsWith("{")).map(e => e.delegation_id)).size).toBe(1);
+    r.call.revoke();
+  });
+
+  it("leaves code and tables in the chat", async () => {
+    const r = await asked();
+    await r.answer("Two beds need water.\n\n```js\nwater(2)\n```\n\n| Bed | Days |\n| --- | --- |\n| Rose | 2 |\n\nShall I plan it?");
+    expect(read(r.told()).join(" ")).toMatch(/^Two beds need water\.\s+Shall I plan it\?$/);
+    expect(r.told().at(-1)).toMatch(/code and tables .* in the chat/);
+    r.call.revoke();
+  });
+
+  it("keeps the call when OpenAI turns one message down", async () => {
+    const r = await asked();
+    await r.answer(LONG);
+    const piece = r.sent.find(e => e.content?.startsWith("{"))!;
+    r.event("error", { error: { type: "invalid_request_error", code: "too_long", message: "x", client_event_id: piece.event_id } });
+    expect(r.call.state().status).not.toBe("failed");
+    expect(r.told().at(-1)).toMatch(/reply in the selected chat/);
+    r.event("error", { error: { type: "invalid_request_error", message: "x", client_event_id: "other" } });
+    expect(r.call.state().status).not.toBe("failed");
+    r.event("session.closed", { reason: "expired" });
+    expect(r.call.state()).toMatchObject({ status: "failed", error: "OpenAI ended the call." });
+  });
+
+  it.each(["during", "after"])("is read %s a mute", async when => {
+    const r = await asked();
+    r.call.mute(true);
+    if (when === "after") r.call.mute(false);
+    await r.answer("The roses are fine.");
+    expect(read(r.told())).toEqual(["The roses are fine."]);
+    r.call.revoke();
+  });
+
+  it("waits for the tap that lets the phone play it", async () => {
+    const r = await asked();
+    r.blockSound();
+    await r.answer("The roses are fine.");
+    expect(read(r.told())).toEqual([]);
+    r.call.resume();
+    await vi.waitFor(() => expect(read(r.told())).toEqual(["The roses are fine."]));
+    r.call.revoke();
+  });
+});
+
+describe("The transcript", () => {
+  it("is saved line by line while the call runs, with what failed first in the next save", async () => {
+    const r = live();
+    await r.start();
+    r.post.mockRejectedValueOnce(new Error("offline"));
+    await r.say("The first line is here.");
+    await r.wait(8_000);
+    expect(r.saved()).toEqual(["The first line is here."]);
+    await r.say("The second line is here.");
+    await r.wait(8_000);
+    expect(r.post.mock.calls.at(-1)![1]).toMatchObject({ threadId: "original", lines: [{ text: "The first line is here." }, { text: "The second line is here." }] });
+    expect(r.post.mock.calls.at(-1)![1]).toMatchObject({ ms: undefined });
+    await r.hangUp();
+    const last = r.post.mock.calls.at(-1)![1];
+    expect(last).toMatchObject({ lines: [], ms: expect.any(Number) });
+    expect("ms" in last && last.ms).toBeGreaterThan(16_000);
+  });
+
+  it("is saved at once when the page goes away or the chat changes", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Keep this line.");
+    await r.wait(1_800);
+    r.call.end(false);
+    expect(r.saved()).toEqual(["Keep this line."]);
+    await r.wait(5_000);
+    expect(r.saved()).toEqual(["Keep this line."]);
+  });
+});
+
+describe("What the bot reports and how the call speaks", () => {
+  const QUESTION = "I have a question for you on the screen.", FAILED = "That did not work. The chat says why.", LIMIT = "My AI's limit is reached. The chat says when it goes on.";
+  const LONG = Array.from({ length: 60 }, (_, i) => `Bed number ${i + 1} needs water, new soil and one small rose before spring.`).join(" ");
+  const read = (told: string[]) => told.flatMap(content => content.startsWith("{") ? [String(JSON.parse(content).answer)] : []);
+
+  async function asked(words = "Please look at the garden plan") {
+    const r = live();
+    await r.start();
+    const ask = async (text: string) => {
+      await r.say(text);
+      await r.wait(1_750);
+      r.handover();
+      await r.wait(1_000);
+      const [, body] = r.post.mock.calls.filter(([path]) => path.endsWith("/messages")).at(-1)!;
+      if (!("sendId" in body) || !("call" in body) || !body.call) throw new Error("Nothing was sent");
+      return { botId: "bot-1", threadId: "original", callId: body.call.id, sendId: body.sendId };
+    };
+    return { ...r, ask, first: await ask(words) };
+  }
+
+  it.each([["question", QUESTION], ["failed", FAILED], ["limit", LIMIT]] as const)("says a %s during a mute", async (outcome, text) => {
+    const r = await asked();
+    r.call.mute(true);
+    r.call.outcome({ ...r.first, outcome });
+    r.call.outcome({ ...r.first, outcome });
+    expect(r.told().filter(content => content === text)).toEqual([text]);
+    r.call.revoke();
+  });
+
+  it("reads an answer that comes after lines of the call were saved", async () => {
+    const r = await asked();
+    const [, body] = r.post.mock.calls.filter(([path]) => path.endsWith("/messages")).at(-1)!;
+    if (!("sendId" in body)) throw new Error("Nothing was sent");
+    const ask = { ...body, id: "ask", role: "user", kind: "text", at: 1 } as const;
+    const line = { id: "line", parentId: "ask", role: "user", kind: "text", at: 2, text: body.text, call: { id: r.first.callId, notice: true } } as const;
+    const final = { id: "final", parentId: "line", role: "bot", kind: "text", at: 3, text: "The roses are fine.", replyTurnId: "turn", replySource: "final_answer" } as const;
+    await r.call.observe([ask, line, final], false, completedVoiceAnswer("bot-1", ask, final));
+    expect(read(r.told())).toEqual(["The roses are fine."]);
+    r.call.revoke();
+  });
+
+  it("keeps a sentence about a request for the tap a phone needs", async () => {
+    const r = await asked();
+    r.blockSound();
+    r.call.outcome({ ...r.first, outcome: "limit" });
+    expect(r.told()).not.toContain(LIMIT);
+    r.call.resume();
+    await vi.waitFor(() => expect(r.told().filter(content => content === LIMIT)).toEqual([LIMIT]));
+    r.call.revoke();
+  });
+
+  it("says one thing about a request the server refused", async () => {
+    const r = await asked();
+    r.post.mockImplementationOnce(async () => ({ status: 202, data: { ok: true, threadId: "original", dispatchFailed: true } }));
+    const before = r.told().length;
+    const second = await r.ask("Count the open orders");
+    r.call.outcome({ ...second, outcome: "failed" });
+    expect(r.told().slice(before)).toEqual([expect.stringContaining("Delivery not confirmed")]);
+    r.call.revoke();
+  });
+
+  it("does not hang up while a long answer is still being read", async () => {
+    const r = await asked();
+    await r.answer(LONG);
+    const pieces = read(r.told());
+    expect(pieces.length).toBeGreaterThan(1);
+    for (let minute = 0; minute < 12; minute++) {
+      await r.wait(60_000);
+      r.output(` Bed number ${minute + 1}`, r.now(), r.now() + 200);
+    }
+    expect(r.call.state().status).toBe("speaking");
+    expect(read(r.told())).toEqual(pieces);
+    await r.wait(QUIET_MS + 20_000);
+    expect(r.call.state().status).toBe("ended");
+  });
+
+  it("hangs up after ten quiet minutes although background noise keeps the early sound playing in", async () => {
+    const early = { left: 5_000, open: vi.fn(), direct: vi.fn(), finish: vi.fn() };
+    // SAFETY: the call touches no other member of its early speech.
+    const hold = vi.spyOn(EarlySpeech, "hold").mockReturnValue(early as never);
+    const r = live();
+    await r.start();
+    hold.mockRestore();
+    await r.wait(QUIET_MS - 60_000);
+    r.fragment(" Hello", 1_000, 1_400);
+    await r.wait(QUIET_MS - 60_000);
+    expect(r.call.state().status).toBe("listening");
+    await r.wait(90_000);
+    expect(r.call.state().status).toBe("ended");
+  });
+
+  it("does not hang up while an answer waits for the tap", async () => {
+    const r = await asked();
+    r.blockSound();
+    await r.answer("The roses are fine.");
+    await r.wait(QUIET_MS * 2);
+    expect(r.call.state().status).not.toBe("ended");
+    r.call.resume();
+    await vi.waitFor(() => expect(read(r.told())).toEqual(["The roses are fine."]));
+    r.call.revoke();
+  });
+
+  it.each(["limit", "failed"] as const)("reads a long answer whole and once when a %s comes in between", async outcome => {
+    const r = await asked();
+    const second = await r.ask("Count the open orders");
+    const { rows, proof } = await answerFirst(r);
+    const pieces = read(r.told());
+    expect(pieces.join(" ")).toBe(LONG);
+    await r.speak("Bed number 1 needs water,");
+    r.call.outcome({ ...second, outcome });
+    r.call.outcome({ ...r.first, outcome });
+    await r.call.observe(rows, true, proof);
+    await r.call.observe(rows, false);
+    expect(read(r.told())).toEqual(pieces);
+    expect(r.told().slice(-1)).toEqual([outcome === "limit" ? LIMIT : FAILED]);
+    expect(r.told().filter(content => content === LIMIT || content === FAILED)).toHaveLength(1);
+    expect(r.sent.some(e => e.type === "session.instructions.append")).toBe(false);
+    r.call.revoke();
+  });
+
+  async function answerFirst(r: Awaited<ReturnType<typeof asked>>) {
+    const [, body] = r.post.mock.calls.find(([path]) => path.endsWith("/messages"))!;
+    if (!("sendId" in body)) throw new Error("Nothing was sent");
+    const ask = { ...body, id: "ask", role: "user", kind: "text", at: 1 } as const;
+    const final = { id: "final", parentId: ask.id, role: "bot", kind: "text", at: 2, text: LONG, replyTurnId: "turn", replySource: "final_answer" } as const;
+    const rows: Message[] = [ask, final];
+    const proof = completedVoiceAnswer("bot-1", ask, final);
+    await r.call.observe(rows, false, proof);
+    return { rows, proof };
+  }
+
+  it.each(["a sentence during a mute", "a long answer", "an answer that waits for the tap", "the quiet hang-up"])("saves the transcript once when the call ends during %s", async state => {
+    const r = await asked();
+    if (state === "a sentence during a mute") {
+      r.call.mute(true);
+      r.call.outcome({ ...r.first, outcome: "limit" });
+      await r.speak(LIMIT);
+    } else if (state === "a long answer") {
+      await r.answer(LONG);
+      await r.speak("Bed number 1 needs water,");
+    } else if (state === "an answer that waits for the tap") {
+      r.blockSound();
+      await r.answer(LONG);
+    } else {
+      await r.answer("The roses are fine.");
+      await r.speak("The roses are fine.");
+      await vi.waitFor(async () => { await r.wait(15_000); expect(r.call.state().status).toBe("ended"); }, { timeout: 5_000, interval: 1 });
+    }
+    await r.hangUp();
+    r.call.end();
+    await r.wait(10_000);
+    const ends = r.post.mock.calls.flatMap(([, body]) => "lines" in body && body.ms !== undefined ? [body.lines] : []);
+    expect(ends).toHaveLength(1);
+    expect(r.saved()[0]).toBe("Please look at the garden plan");
+    expect(new Set(r.saved()).size).toBe(r.saved().length);
+    const quiet = r.post.mock.calls.flatMap(([, body]) => "lines" in body ? body.lines.filter(line => line.quiet) : []);
+    expect(quiet).toHaveLength(state === "the quiet hang-up" ? 1 : 0);
+    expect(r.saved()).toHaveLength(state === "an answer that waits for the tap" ? 1 : state === "the quiet hang-up" ? 3 : 2);
+  });
+
+  it("closes the call at OpenAI and saves its lines when the page goes away right after End", async () => {
+    const page = new EventTarget();
+    vi.stubGlobal("addEventListener", page.addEventListener.bind(page));
+    vi.stubGlobal("removeEventListener", page.removeEventListener.bind(page));
+    const r = live();
+    await r.start();
+    await r.say("Keep this line.");
+    await r.wait(2_500);
+    r.call.end();
+    expect(r.saved()).toEqual([]);
+    page.dispatchEvent(new Event("pagehide"));
+    expect(r.saved()).toEqual(["Keep this line."]);
+    expect(r.hungUp).toHaveBeenCalledOnce();
+    await r.wait(5_000);
+    expect(r.saved()).toEqual(["Keep this line."]);
+  });
+});
+
+describe("A quiet minute in the call", () => {
+  it.each([70_000, 9 * 60_000])("passes on the second request after %i ms of silence", async quiet => {
+    const r = live();
+    await r.start();
+    await r.say("Check the agenda");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.speak("On it.");
+    await r.wait(quiet);
+    await r.say("Add a reminder");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toEqual(["Check the agenda", "Add a reminder"]);
+    r.call.revoke();
+  });
+
+  it.each([12, 15])("passes on %i sentences said in one go after an answer", async count => {
+    const r = live();
+    await r.start();
+    await r.say("Check the list");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.speak("On it.");
+    await r.wait(1_000);
+    const parts = TALK.concat(TALK).slice(0, count);
+    const from = r.now();
+    for (const part of parts) {
+      await r.say(part);
+      await r.wait(1_200);
+    }
+    expect(r.now() - from).toBeGreaterThan(70_000);
+    await r.wait(600);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toEqual(["Check the list", parts.join(" ")]);
+    r.call.revoke();
+  });
+
+  it("sends the request and closes the line when End comes during its handover", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Check the agenda");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.speak("On it.");
+    await r.wait(70_000);
+    await r.say("Add a reminder");
+    await r.wait(1_750);
+    r.handover();
+    r.call.end();
+    let failure: unknown;
+    try { r.event("session.closed"); } catch (error) { failure = error; }
+    await r.wait(5_000);
+    expect(failure).toBeUndefined();
+    expect(r.rtc.close).toHaveBeenCalledOnce();
+    expect(r.sentToBot()).toEqual(["Check the agenda", "Add a reminder"]);
+  });
+
+  it("closes the line even when the words cannot be read", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Check the agenda");
+    vi.spyOn(VoiceTranscript.prototype, "pending").mockImplementation(() => { throw new Error("broken"); });
+    r.call.end();
+    expect(() => r.event("session.closed")).toThrow("broken");
+    vi.restoreAllMocks();
+    expect(r.channel.close).toHaveBeenCalledOnce();
+    expect(r.rtc.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe("A reply to the question on the screen", () => {
+  async function onScreen() {
+    const r = live();
+    await r.start();
+    await r.say("Please look for a room");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    const [, body] = r.post.mock.calls.filter(([path]) => path.endsWith("/messages")).at(-1)!;
+    const [, offer] = r.post.mock.calls[0]!;
+    if (!("sendId" in body) || !("callId" in offer)) throw new Error("Nothing was sent");
+    r.call.outcome({ botId: "bot-1", threadId: "original", callId: offer.callId, sendId: body.sendId, outcome: "question" });
+    return r;
+  }
+  async function reply(r: ReturnType<typeof live>, text: string) {
+    await r.wait(1_500);
+    await r.say(text);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(4_000);
+  }
+
+  it.each(["Yes.", "Yes, please.", "Sure.", "Okay.", "No.", "네.", "응 해줘.", "아니요."])("reaches the bot: %s", async text => {
+    const r = await onScreen();
+    await r.speak("I have a question for you on the screen.");
+    await reply(r, text);
+    expect(r.sentToBot()).toEqual(["Please look for a room", text]);
+    r.call.revoke();
+  });
+
+  it("reaches the bot once when the caller has to say it again", async () => {
+    const r = await onScreen();
+    await r.speak("There's a question for you on the screen.");
+    await reply(r, "Yes.");
+    await r.speak("I did not pass that on. Please say it again.");
+    await reply(r, "Yes.");
+    expect(r.sentToBot()).toEqual(["Please look for a room", "Yes."]);
+    r.call.revoke();
+  });
+
+  it.each(["Yes.", "No.", "네.", "아니요."])("reaches the bot before the voice said a word: %s", async text => {
+    const r = await onScreen();
+    await reply(r, text);
+    expect(r.sentToBot()).toEqual(["Please look for a room", text]);
+    r.call.revoke();
+  });
+
+  it.each(["Yes.", "No.", "네.", "아니요."])("reaches the bot when the voice hands it over just before or just after End: %s", async text => {
+    for (const first of ["handover", "end"]) {
+      const r = await onScreen();
+      await r.speak("I have a question for you on the screen.");
+      await r.wait(500);
+      await r.say(text);
+      if (first === "end") r.call.end();
+      await r.wait(1_750);
+      r.handover();
+      await r.hangUp();
+      expect(r.sentToBot()).toEqual(["Please look for a room", text]);
+    }
+  });
+
+  it.each(["Okay.", "Sure.", "Yes.", "No.", "네.", "아니요."])("at End without a handover leaves the question open on the screen: %s", async text => {
+    for (const line of ["", "I have a question for you on the screen."]) {
+      const r = await onScreen();
+      await r.speak(line);
+      await r.wait(500);
+      await r.say(text);
+      await r.hangUp();
+      expect(r.sentToBot()).toEqual(["Please look for a room"]);
+      expect(r.saved()).toContain(text);
+    }
+  });
+
+  it.each(["Yes. Wait, cancel that.", "네. 잠깐, 취소해 줘."])("stays open when the caller takes it back in the same breath: %s", async text => {
+    const r = await onScreen();
+    await r.speak("I have a question for you on the screen.");
+    await reply(r, text);
+    expect(r.sentToBot()).toEqual(["Please look for a room"]);
+    await reply(r, "Yes.");
+    expect(r.sentToBot()).toEqual(["Please look for a room", "Yes."]);
+    r.call.revoke();
+  });
+
+  it("goes out once although the voice asks to hear it again", async () => {
+    const r = await onScreen();
+    await r.speak("I have a question for you on the screen.");
+    await reply(r, "Yes.");
+    await r.speak("Could you say it again?");
+    await reply(r, "Yes.");
+    await r.hangUp();
+    expect(r.sentToBot()).toEqual(["Please look for a room", "Yes."]);
+  });
+
+  it("at End goes out beside the words that follow it, and a small word from before the question stays out", async () => {
+    const r = await onScreen();
+    await r.wait(500);
+    await r.say("Yes.");
+    await r.wait(1_200);
+    await r.say("Also water the roses.");
+    await r.hangUp();
+    expect(r.sentToBot().join(" ")).toBe("Please look for a room Yes. Also water the roses.");
+    const plain = live();
+    await plain.start();
+    await plain.say("Yes.");
+    await plain.hangUp();
+    expect(plain.sentToBot()).toEqual([]);
+  });
+
+  it("stays out when no question is open", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Please look for a room");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.answer("The garden room is free.");
+    await r.speak("The garden room is free.");
+    await reply(r, "Yes.");
+    expect(r.sentToBot()).toEqual(["Please look for a room"]);
+    r.call.revoke();
+  });
+
+  it.each([["On it. Anything else?", "No."], ["On it.", "Okay, thanks."], ["On it.", "Yeah."], ["네, 보낼게요. 더 필요한 거 있으세요?", "아니요."]])("goes out once: after '%s' the bot does not get '%s'", async (line, text) => {
+    const r = live();
+    await r.start();
+    await r.say("Please draft the note to Sam");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.answer("The note is ready. Shall I send it to Sam?");
+    await r.speak("The note is ready. Shall I send it to Sam?");
+    await reply(r, "Yes.");
+    await r.speak(line);
+    await reply(r, text);
+    expect(r.sentToBot()).toEqual(["Please draft the note to Sam", "Yes."]);
+    r.call.revoke();
+  });
+});
+
+describe("What the caller took back or changed", () => {
+  it.each(["Yes.", "네."])("a yes reaches the bot when its answer asks and then adds a sentence: %s", async reply => {
+    const r = live();
+    await r.start();
+    await r.say("Please draft the note to Sam");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.answer("The note is ready. Shall I send it to Sam? It goes to twelve people.");
+    await r.speak("The note is ready. Shall I send it to Sam? It goes to twelve people.");
+    await r.wait(1_500);
+    await r.say(reply);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot()).toEqual(["Please draft the note to Sam", reply]);
+    r.call.revoke();
+  });
+
+  it("a yes stays out when the question came long before the end of the answer or only offers more", async () => {
+    for (const answer of ["Did you know? The roses are fine. The beds are dry. Water comes on Friday.", "The note is ready. Anything else? Just say so."]) {
+      const r = live();
+      await r.start();
+      await r.say("Please draft the note to Sam");
+      await r.wait(1_750);
+      r.handover();
+      await r.wait(1_000);
+      await r.answer(answer);
+      await r.speak("Here it is.");
+      await r.wait(1_500);
+      await r.say("Yes.");
+      await r.wait(1_750);
+      r.handover();
+      await r.wait(3_000);
+      expect(r.sentToBot()).toEqual(["Please draft the note to Sam"]);
+      r.call.revoke();
+    }
+  });
+
+  /** The first request is on its way while a second one waits behind it. */
+  async function waiting(second: string) {
+    const r = live();
+    let receipt: (value: Posted) => void = () => {};
+    await r.start();
+    r.post.mockImplementationOnce(() => new Promise(resolve => { receipt = resolve; }));
+    await r.say("Check May");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.say(second);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    return { ...r, receipt: () => receipt({ status: 202, data: { ok: true, threadId: "original" } }) };
+  }
+
+  it.each([
+    ["Cancel that.", []], ["No, send it to Sam instead.", ["Send the draft to Mina. No, send it to Sam instead."]],
+    ["Hey Tom, did you lock the gate?", ["Send the draft to Mina."]],
+  ])("End 4 s after '%s' sends what still holds", async (words, rest) => {
+    const r = await waiting("Send the draft to Mina.");
+    await r.say(words);
+    await r.wait(1_700 + 4_000);
+    r.call.end();
+    r.receipt();
+    await r.wait(8_000);
+    expect(r.sentToBot()).toEqual(["Check May", ...rest]);
+  });
+
+  it.each([
+    ["Book it for tomorrow. Wait, never mind.", false], ["내일로 예약해 줘. 아니 취소해 줘.", false],
+    ["Yes. Wait, cancel that.", false], ["네. 잠깐, 취소해 줘.", false], ["Book it for tomorrow. Never mind. Thanks.", false],
+    ["When the timer rings, stop.", true], ["경고가 뜨면, 그만해 주세요.", true], ["Yes. Cancel it.", true], ["Well. No, cancel it.", true],
+    ["No", true], ["Please cancel.", true], ["No. Cancel it.", true], ["No, thanks.", true], ["Yes, please cancel it.", true], ["I don't think so, no.", true], ["Not Friday, no.", true], ["Let's not, no.", true],
+    ["아닌 것 같아요, 아니요.", true], ["금요일 말고요, 아니요.", true], ["Book it for tomorrow. Never mind, no.", false], ["Book it for tomorrow. Not for Friday.", true],
+  ])("an answer in one go: '%s' goes out: %s", async (reply, goes) => {
+    const r = live();
+    await r.start();
+    await r.say("Please look for a room");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    await r.answer("The big one is free. Shall I book it?");
+    await r.speak("The big one is free. Shall I book it?");
+    await r.wait(2_000);
+    await r.say(reply);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(3_000);
+    expect(r.sentToBot().slice(1)).toEqual(goes ? [reply] : []);
+    if (!goes) expect(r.told().at(-1)).toMatch(/took that back/);
+    r.call.revoke();
+  });
+});
+
+describe("One word about one handover", () => {
+  const lines = (r: ReturnType<typeof live>) => r.told().map(text => /not passed on/.test(text) ? "not passed" : /was passed on/.test(text) ? "passed" : text);
+
+  it.each(["the first words of the call", "a request after a quiet spell"])("only says it was passed on when the words land after the handover: %s", async when => {
+    const r = live();
+    await r.start();
+    if (when === "a request after a quiet spell") {
+      await r.say("Check the agenda");
+      await r.wait(1_750);
+      r.handover();
+      await r.wait(3_000);
+    }
+    const before = r.told().length;
+    await r.wait(10_000);
+    const from = r.now();
+    r.mic.loud = true;
+    await r.wait(500);
+    r.mic.loud = false;
+    r.mic.until = performance.now();
+    await r.wait(1_000);
+    r.delegate("late", from + 700);
+    await r.wait(600);
+    r.fragment(" Check May", from, from + 500);
+    await r.wait(3_000);
+    expect(r.sentToBot().at(-1)).toBe("Check May");
+    expect(lines(r).slice(before)).toEqual(["passed"]);
+    r.call.revoke();
+  });
+
+  it.each([
+    ["a microphone too quiet to measure", "running", false], ["a sound that stands still", "suspended", false], ["only a yes so far", "running", true],
+  ] as const)("a request whose words come after the handover still goes out: %s", async (_, state, yes) => {
+    const r = live();
+    await r.start();
+    r.ctx.state = state;
+    await r.wait(10_000);
+    if (yes) r.fragment(" Yes.", 9_000, 9_300);
+    r.delegate("late", 9_900);
+    await r.wait(1_800);
+    r.fragment(" Check May", 9_400, 9_800);
+    await r.wait(810);
+    expect(r.sentToBot()).toEqual([yes ? "Yes. Check May" : "Check May"]);
+    expect(lines(r)).toEqual(["passed"]);
+    r.call.revoke();
+  });
+
+  it("does not hold up the next request while it waits for words that never come", async () => {
+    const r = live();
+    await r.start();
+    await r.wait(10_000);
+    r.delegate("empty", 9_000);
+    await r.wait(900);
+    r.fragment(" Check May", 9_400, 9_800);
+    r.delegate("full", 9_900);
+    await r.wait(810);
+    expect(r.sentToBot()).toEqual(["Check May"]);
+    expect(lines(r)).toEqual(["passed"]);
+    r.call.revoke();
+  });
+
+  it("keeps to it once it said the words were not passed on", async () => {
+    const r = live();
+    await r.start();
+    await r.wait(10_000);
+    r.delegate("late", 9_900);
+    await r.wait(1_890);
+    expect(lines(r)).toEqual([]);
+    await r.wait(20);
+    expect(lines(r)).toEqual(["not passed"]);
+    r.fragment(" Check May", 9_000, 9_500);
+    await r.wait(3_000);
+    expect(lines(r)).toEqual(["not passed"]);
+    expect(r.sentToBot()).toEqual([]);
+    await r.say("Check June");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    expect(r.sentToBot()).toEqual(["Check June"]);
+    expect(lines(r)).toEqual(["not passed", "passed"]);
+    await r.hangUp();
+    expect(r.sentToBot()).toEqual(["Check June"]);
+  });
+
+  it("sends words that are there as soon as before, in steady noise too", async () => {
+    const r = live();
+    await r.start();
+    await r.say("Check the agenda");
+    r.mic.loud = true;
+    await r.wait(2_700);
+    r.handover();
+    await r.wait(1_490);
+    expect(r.sentToBot()).toEqual([]);
+    await r.wait(20);
+    expect(r.sentToBot()).toEqual(["Check the agenda"]);
+    r.call.revoke();
+  });
+});
+
+describe("An answer whose rows are missing after a gap", () => {
+  async function gap() {
+    const r = live();
+    await r.start();
+    await r.say("Please check my list");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    const [, body] = r.post.mock.calls.filter(([path]) => path.endsWith("/messages")).at(-1)!;
+    if (!("sendId" in body)) throw new Error("Nothing was sent");
+    const ask = { ...body, id: "ask", role: "user", kind: "text", at: 1 } as const;
+    const final = { id: "final", parentId: ask.id, role: "bot", kind: "text", at: 2, text: "Seven are open.", replyTurnId: "turn", replySource: "final_answer" } as const;
+    return { ...r, before: r.told().length, ask, final, proof: completedVoiceAnswer("bot-1", ask, final) };
+  }
+
+  it("is read out once the missing rows are fetched", async () => {
+    const r = await gap();
+    r.rows.mockResolvedValue([r.ask, r.final]);
+    await r.call.observe([r.final], false, r.proof);
+    await vi.waitFor(() => expect(r.told().slice(r.before)).toEqual([JSON.stringify({ answer: "Seven are open." })]));
+    await r.call.observe([r.final], false);
+    expect(r.told().slice(r.before)).toHaveLength(1);
+    expect(r.rows).toHaveBeenCalledOnce();
+    r.call.revoke();
+  });
+
+  it.each(["fail", "are still not there", "are of another chat"])("is told once to be in the chat when the rows %s, and the call still ends when nobody speaks", async how => {
+    const r = await gap();
+    if (how === "fail") r.rows.mockRejectedValue(new Error("offline"));
+    if (how === "are of another chat") r.rows.mockResolvedValue([{ ...r.final, id: "other" }]);
+    await r.call.observe([r.final], false, r.proof);
+    await r.wait(100);
+    await r.call.observe([r.final], false);
+    expect(r.told().slice(r.before)).toEqual([expect.stringMatching(/There is a reply in the selected chat/)]);
+    expect(r.rows).toHaveBeenCalledOnce();
+    await r.wait(QUIET_MS + 60_000);
+    expect(r.call.state().status).toBe("ended");
+  });
+
+  it("waits while the bot still works", async () => {
+    const r = await gap();
+    await r.call.observe([r.final], true, r.proof);
+    await r.wait(1_000);
+    expect(r.rows).not.toHaveBeenCalled();
+    await r.call.observe([r.ask, r.final], false);
+    expect(r.told().slice(r.before)).toEqual([JSON.stringify({ answer: "Seven are open." })]);
+    r.call.revoke();
+  });
+});
+
+describe("The call at the server", () => {
+  /** What the server still holds open, and how often it hung up at OpenAI. */
+  function server(r: ReturnType<typeof live>) {
+    const sessions = new VoiceSessions();
+    const closed = vi.fn();
+    r.hungUp.mockImplementation((id: string, over?: boolean) => sessions.end(id, over));
+    const open = () => {
+      const [, offer] = r.post.mock.calls[0]!;
+      if (!("callId" in offer)) throw new Error("No offer");
+      sessions.connecting(offer.callId);
+      sessions.opened(offer.callId, closed);
+      return offer.callId;
+    };
+    return { sessions, closed, open };
+  }
+
+  it.each([true, false])("is over after End, once (OpenAI said goodbye: %s)", async goodbye => {
+    const r = live(), s = server(r);
+    await r.start();
+    const id = s.open();
+    await r.say("Keep this line.");
+    r.call.end();
+    await r.wait(2_000);
+    expect(r.hungUp).not.toHaveBeenCalled();
+    if (goodbye) r.event("session.closed");
+    await r.wait(5_000);
+    expect(r.hungUp).toHaveBeenCalledOnce();
+    expect(s.sessions.has(id)).toBe(false);
+    s.sessions.endAll();
+    expect(s.closed).toHaveBeenCalledTimes(goodbye ? 0 : 1);
+  });
+
+  it.each(["OpenAI ends it", "the line is lost", "it is revoked", "the page goes away"])("is over once when %s", async how => {
+    const r = live(), s = server(r);
+    await r.start();
+    const id = s.open();
+    if (how === "OpenAI ends it") r.event("session.closed");
+    if (how === "the line is lost") r.channel.onclose();
+    if (how === "it is revoked") r.call.revoke();
+    if (how === "the page goes away") r.call.end(false);
+    expect(r.hungUp).toHaveBeenCalledOnce();
+    await r.wait(5_000);
+    expect(r.hungUp).toHaveBeenCalledOnce();
+    expect(s.sessions.has(id)).toBe(false);
+    expect(s.closed).toHaveBeenCalledTimes(how === "OpenAI ends it" ? 0 : 1);
+  });
+
+  it.each([true, false])("hears nothing about a call that was refused (ended first: %s)", async first => {
+    const r = live();
+    let reply: (value: Posted) => void = () => {};
+    r.post.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+    const starting = r.call.start();
+    await vi.waitFor(() => expect(r.post).toHaveBeenCalled());
+    if (first) r.call.end();
+    const before = r.hungUp.mock.calls.length;
+    reply({ status: 409, data: {} });
+    await starting;
+    await r.wait(5_000);
+    expect(before).toBe(first ? 1 : 0);
+    expect(r.hungUp).toHaveBeenCalledTimes(before);
+  });
+});
+
+describe("A request while a card waits for the caller's tap", () => {
+  const card = (extra: { answered?: string } = {}): Message => ({ id: "card", role: "bot", kind: "options", at: 5, card: { title: "Send it?", subtitle: "", options: ["Allow", "Deny"], requestId: "req", ...extra } });
+
+  async function sent() {
+    const r = live();
+    await r.start();
+    await r.say("Please send the note");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    const [, body] = r.post.mock.calls.filter(([path]) => path.endsWith("/messages")).at(-1)!;
+    if (!("sendId" in body)) throw new Error("Nothing was sent");
+    const ask: Message = { ...body, id: "ask", role: "user", kind: "text", at: 1 };
+    return { ...r, ask, before: r.told().length };
+  }
+  async function more(r: ReturnType<typeof live>) {
+    await r.say("Send it to everyone.");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+  }
+
+  it("does not keep an unused call open", async () => {
+    const r = await sent();
+    await r.call.observe([r.ask, card()], true);
+    await r.wait(QUIET_MS + 60_000);
+    expect(r.call.state().status).toBe("ended");
+    expect(r.saved()).toContain("Ended after 10 quiet minutes.");
+  });
+
+  it.each([["answered", { answered: "Allow" }], ["of a turn that is over", {}]])("counts the bot as busy again once the card is %s", async (state, extra) => {
+    const r = await sent();
+    const rows = state === "answered" ? [r.ask, card(extra)] : [card(extra), r.ask];
+    await r.call.observe(rows, true);
+    await r.wait(QUIET_MS + 60_000);
+    expect(r.call.state().status).not.toBe("ended");
+    await more(r);
+    expect(r.told().slice(r.before)).toEqual([expect.stringMatching(/was passed on/)]);
+    r.call.revoke();
+  });
+
+  it("says that the question is still on the screen instead of 'On it'", async () => {
+    const r = await sent();
+    await r.call.observe([r.ask, card()], true);
+    await more(r);
+    expect(r.sentToBot()).toEqual(["Please send the note", "Send it to everyone."]);
+    expect(r.told().slice(r.before)).toEqual(["I have a question for you on the screen."]);
+    await r.wait(QUIET_MS + 60_000);
+    expect(r.call.state().status).toBe("ended");
+  });
+});
+
+it.each([[false, "That request was stopped."], [true, "그 요청은 중단됐어요."]])("does not say that a stopped request failed (Korean: %s)", async (korean, text) => {
+  const r = rig(undefined, true, korean);
+  await r.start();
+  r.fragment("Check the agenda");
+  r.delegate();
+  await settle();
+  const [, offer] = r.post.mock.calls[0]!, [, body] = r.post.mock.calls[1]!;
+  if (!("callId" in offer) || !("sendId" in body)) throw new Error("Nothing was sent");
+  const before = spoken(r.sent).length;
+  r.call.outcome({ botId: "bot-1", threadId: "original", callId: offer.callId, sendId: body.sendId, outcome: "stopped" });
+  expect(spoken(r.sent).slice(before).map(e => e.content)).toEqual([text]);
+  r.call.revoke();
+});
+
+describe("A request that begins with Stop", () => {
+  it.each(["Stop sending reminders to Mina", "Please stop the backup on Friday", "그만 보내라고 민아한테 말해 줘"])("does not silence the rest of the call: %s", async words => {
+    const r = live();
+    await r.start();
+    await r.say(words);
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    expect(r.sentToBot()).toEqual([words]);
+    expect(r.voice.muted).toBe(false);
+    await r.answer("Done, no more reminders.");
+    expect(r.told().at(-1)).toBe(JSON.stringify({ answer: "Done, no more reminders." }));
+    r.call.revoke();
+  });
+
+  it.each(["Stop.", "그만."])("a plain '%s' keeps the voice silent until the tap, also after the next request", async words => {
+    const r = live();
+    await r.start();
+    await r.say(words);
+    await r.wait(3_000);
+    expect(r.voice.muted).toBe(true);
+    await r.wait(4_000);
+    await r.say("How many orders are open?");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    expect(r.sentToBot()).toEqual(["How many orders are open?"]);
+    expect(r.voice.muted).toBe(true);
+    r.call.resume();
+    expect(r.voice.muted).toBe(false);
+    r.call.revoke();
+  });
+
+  it("a silence the caller tapped stays, also when the next request begins with Stop", async () => {
+    const r = live();
+    await r.start();
+    r.call.interrupt();
+    await r.say("Stop sending reminders to Mina");
+    await r.wait(1_750);
+    r.handover();
+    await r.wait(1_000);
+    expect(r.sentToBot()).toEqual(["Stop sending reminders to Mina"]);
+    expect(r.voice.muted).toBe(true);
+    r.call.revoke();
   });
 });

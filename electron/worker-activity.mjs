@@ -1,3 +1,4 @@
+import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { open, lstat } from "node:fs/promises";
 import path from "node:path";
 
@@ -22,6 +23,14 @@ function record(activity, row) {
     } else return;
   } else {
     if (row.isSidechain || row.sessionId !== activity.id || !["user", "assistant"].includes(row.type)) return;
+    // Claude compacts an idle session by itself, which starts no turn.
+    if (row.isCompactSummary) return;
+    activity.failed = !!row.isApiErrorMessage;
+    // An API error ends the turn without end_turn. Before a report, another account may continue it.
+    if (row.isApiErrorMessage && activity.reported) {
+      waits.clear();
+      return setActivity(activity, "ended", at);
+    }
     const content = row.message?.content;
     // oxlint-disable-next-line anti-slop/no-runtime-typeof -- Claude's transcript uses strings for prompts and arrays for tool results.
     if (typeof content === "string" && row.type === "user") waits.clear();
@@ -29,6 +38,10 @@ function record(activity, row) {
       for (const block of content) {
         if (block?.type === "tool_use" && block.id && ["Agent", "Task"].includes(block.name) && !block.input?.run_in_background) waits.add(block.id);
         if (block?.type === "tool_result") waits.delete(block.tool_use_id);
+        if (row.type === "user" && block?.type === "text" && block.text?.startsWith("[Request interrupted by user")) {
+          waits.clear();
+          return setActivity(activity, "ended", at);
+        }
       }
     } else return;
     if (row.message.stop_reason === "end_turn" && !waits.size) return setActivity(activity, "ended", at);
@@ -37,6 +50,7 @@ function record(activity, row) {
 }
 
 function setActivity(activity, state, at) {
+  activity.recorded = true;
   activity.at = at;
   activity.value = { state, at };
 }
@@ -45,13 +59,18 @@ function setActivity(activity, state, at) {
 const MAX_BYTES = 256 * 1024;
 async function refresh(activity) {
   const info = await lstat(activity.file);
+  activity.unread = false;
   if (!info.isFile() || info.size === activity.offset) return;
   const file = await open(activity.file, "r");
   try {
     if (info.size < activity.offset || info.size - activity.offset > MAX_BYTES) {
       activity.offset = Math.max(0, info.size - MAX_BYTES);
       activity.waits.clear();
-      activity.value = undefined;
+      // The rows passed over could say anything. Only an open permission question still stands.
+      if (activity.value && activity.value.state !== "waiting") {
+        activity.value = { state: "working", at: activity.at };
+        activity.recorded = false;
+      }
     }
     const buffer = Buffer.alloc(info.size - activity.offset);
     const { bytesRead } = await file.read(buffer, 0, buffer.length, activity.offset);
@@ -81,6 +100,7 @@ export function workerActivity(session, hook) {
     return;
   }
   const activity = observation(session);
+  activity.reported = session.doneReported;
   const id = hook?.session_id ?? capture.run.nativeId;
   const file = hook ? hook.transcript_path : capture.run.transcriptPath;
   if (id && file && !/^[\\/]{2}/.test(file) && path.isAbsolute(file)) {
@@ -92,13 +112,63 @@ export function workerActivity(session, hook) {
   }
   if (activity.file && !activity.reading) {
     activity.reading = refresh(activity).catch(() => {
+      activity.unread = true;
       activity.value ??= { state: "working", at: activity.at };
     }).finally(() => {
       activity.reading = null;
-      if (activity.value && !session.workerFinished && !session.retired && session.exitCode === null) session.shareActivity?.(activity.value);
+      if (activity.value && !session.workerFinished && !session.retired && session.exitCode === null) session.shareActivity?.({ ...activity.value, recorded: activity.recorded });
     });
   }
   return activity.value ?? { state: "working", at: session.spawnedAt };
+}
+
+/** The session's own record shows a turn begun and not over. One that can't be read, or that stopped on an API error, does not count; a permission question came from the helper itself and always does. */
+export function turnOpen(session) {
+  const activity = session.workerSession?.activity;
+  if (activity?.value?.state === "waiting") return true;
+  return !!activity?.recorded && !!activity.file && !activity.unread && !activity.failed && activity.value.state !== "ended";
+}
+
+/** Whether the AI wrote nothing after `value`. Asks the file itself, since the reads run behind it. */
+export function activityUnchanged(session, value) {
+  if (session.workerFinished) return true;
+  const activity = session.workerSession?.activity;
+  try {
+    return activity.value === value && lstatSync(activity.file).size === activity.offset;
+  } catch {
+    return false;
+  }
+}
+
+/** When the AI first called a tool since `since`: Infinity when it never did, NaN when that cannot be told. */
+export async function firstToolCall(session, since) {
+  let file;
+  try {
+    const { engine, file: transcript } = observation(session);
+    file = openSync(transcript, "r");
+    const buffer = Buffer.alloc(MAX_BYTES);
+    let rest = "";
+    for (;;) {
+      const size = readSync(file, buffer);
+      const lines = (rest + buffer.toString("utf8", 0, size)).split("\n");
+      rest = lines.pop();
+      for (const line of lines) {
+        if (!line.includes(engine === "codex" ? "_call" : "tool_use")) continue;
+        const row = JSON.parse(line);
+        const called = engine === "codex" ? row.type === "response_item" && row.payload?.type?.endsWith("_call")
+          : Array.isArray(row.message?.content) && row.message.content.some((block) => block?.type === "tool_use");
+        const at = Date.parse(row.timestamp);
+        if (called && !(at < since)) return at;
+      }
+      if (size < MAX_BYTES) return Infinity;
+      // A long record must not hold up the window.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  } catch {
+    return NaN;
+  } finally {
+    if (file !== undefined) closeSync(file);
+  }
 }
 
 export function workerModelEvent(session, { source, started }) {
@@ -107,5 +177,5 @@ export function workerModelEvent(session, { source, started }) {
   if (started < activity.at) return;
   if (source !== "permission_prompt") activity.waits.clear();
   setActivity(activity, source === "permission_prompt" ? "waiting" : source === "PreModelRequest" ? "working" : "ended", started);
-  session.shareActivity?.(activity.value);
+  session.shareActivity?.({ ...activity.value, recorded: true });
 }

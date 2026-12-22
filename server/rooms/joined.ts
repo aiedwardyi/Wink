@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { RoomModel } from "../../shared/room-model.ts";
 import type { RoomRule } from "../../shared/room-routing.ts";
 import { DATA_DIR } from "../config.ts";
+import { createTranslationTables, translationStore } from "./translation-store.ts";
 
 export interface JoinedEntry {
   seq: number;
@@ -166,16 +167,6 @@ function open(): DatabaseSync {
     BEGIN DELETE FROM unread_counts WHERE room_id = OLD.room_id; END;
     CREATE TRIGGER IF NOT EXISTS entries_uncount AFTER DELETE ON entries
     BEGIN DELETE FROM unread_counts WHERE room_id = OLD.room_id; END;
-    CREATE TABLE IF NOT EXISTS translations (
-      room_id TEXT NOT NULL,
-      entry_id TEXT NOT NULL,
-      lang TEXT NOT NULL,
-      text TEXT NOT NULL,
-      at INTEGER NOT NULL,
-      PRIMARY KEY (room_id, entry_id, lang)
-    );
-    CREATE TRIGGER IF NOT EXISTS joined_translations_delete AFTER DELETE ON joined
-    BEGIN DELETE FROM translations WHERE room_id = OLD.room_id; END;
     CREATE TABLE IF NOT EXISTS reactions (
       room_id TEXT NOT NULL,
       entry_id TEXT NOT NULL,
@@ -214,6 +205,7 @@ function open(): DatabaseSync {
     -- rooms the user left by hand; kept after Remove, so sync never seats this PC there again
     CREATE TABLE IF NOT EXISTS left_rooms (room_id TEXT PRIMARY KEY);
   `);
+  createTranslationTables(db, "joined", "room_id");
   // Index only references. The entry remains authoritative for deleted files.
   // Install and backfill together so an interrupted upgrade cannot hide pictures.
   if (indexFiles) db.exec(`
@@ -484,15 +476,7 @@ export function joinedBotReplies(roomId: string, botId: string, after: number): 
   return rows.map((row) => JSON.parse(row.body) as JoinedEntry);
 }
 
-export function joinedTranslation(roomId: string, entryId: string, lang: string): string | undefined {
-  return (db().prepare("SELECT text FROM translations WHERE room_id = ? AND entry_id = ? AND lang = ?")
-    .get(roomId, entryId, lang) as { text: string } | undefined)?.text;
-}
-
-export function saveJoinedTranslation(roomId: string, entryId: string, lang: string, text: string): void {
-  db().prepare("INSERT OR IGNORE INTO translations (room_id, entry_id, lang, text, at) VALUES (?, ?, ?, ?, ?)")
-    .run(roomId, entryId, lang, text, Date.now());
-}
+export const joinedTranslations = translationStore(db);
 
 /** A file some held entry of this room carries; nothing else can be fetched. */
 export function joinedFile(roomId: string, fileId: string): JoinedFile | null {

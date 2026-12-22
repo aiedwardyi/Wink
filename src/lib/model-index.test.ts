@@ -308,8 +308,8 @@ describe("sourced data", () => {
     expect(scored.map((e) => [e.index, e.benchmark, e.effort, e.score, e.cost])).toEqual([
       ["coding", "aa-frontiercode", "medium", 25.0184848484849, 15.393462928408267],
       ["coding", "aa-frontiercode", "high", 25.7076262626263, 12.757017218946805],
-      ["general", "aa-gdpval", "medium", 1580.14, 2.283791870228734],
-      ["general", "aa-gdpval", "high", 1636.15, 2.939576259041345],
+      ["general", "aa-gdpval", "medium", 1581.79, 2.283791870228734],
+      ["general", "aa-gdpval", "high", 1639.81, 2.939576259041345],
       ["agentic", "aa-terminal-bench", "medium", 56.0606060606061, 12.849845539973026],
       ["agentic", "aa-terminal-bench", "high", 58.0808080808081, 9.633698334718082],
       ["design", "rams-index", "default", 16, 0.149],

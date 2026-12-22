@@ -1,14 +1,18 @@
 // A group's current turns come from the status frame. Only a posted bot line can add to its history.
-import { roomResponders, type RoomRule } from "../../shared/room-routing";
+import { ROOM_LINE_WAKES_MS, roomResponders, type RoomRule } from "../../shared/room-routing";
 import { askLimitReset, askWhyFits, isAskFailReason, legacyAskEnd, type AskEnd, type AskFailReason } from "../../shared/ask-end";
 import type { BotAvatarCrop } from "../../shared/bot-avatar";
 import type { RoomModel } from "../../shared/room-model";
 import type { ToolStep } from "../../shared/tool-step";
 import type { HelperStatus } from "../../shared/helper-job";
 import type { Message } from "@/state/store";
+import type { MediaFile } from "./show-media";
 import type { JoinedEntry } from "./team-rooms";
 
 export type GroupJobState = "queued" | "working" | "waiting" | "done" | "failed" | "cancelled" | "unreachable";
+
+/** A picture, a clip or a file, as the Media tab keeps it. */
+export type JobFile = Pick<MediaFile, "name" | "src" | "image" | "video" | "retryPicture">;
 
 export interface JobLine {
   id: string;
@@ -18,6 +22,8 @@ export interface JobLine {
   text?: string;
   picture?: boolean;
   file?: string;
+  /** What it brought, read only for a row that shows. */
+  files?: () => readonly JobFile[];
   mentionIds?: string[];
   replyToId?: string;
   error?: boolean;
@@ -52,6 +58,9 @@ export interface JobPage {
   older?: () => Promise<JobPage>;
 }
 
+/** A bot's open question or approval. */
+export interface JobQuestion { id: string; at: number; card?: { title: string; subtitle?: string; askUser?: boolean } }
+
 export interface GroupJobsInput extends JobPage {
   offline?: readonly OfflineJob[];
   helpers?: readonly HelperStatus[];
@@ -59,7 +68,7 @@ export interface GroupJobsInput extends JobPage {
   plans?: readonly import("../../shared/group-steps").GroupPlan[];
   /** A joined bot waiting for a slot needs no answer from the reader. */
   answerable?: ReadonlySet<string>;
-  questions?: ReadonlyMap<string, { id: string; at: number; card?: { title: string } }>;
+  questions?: ReadonlyMap<string, JobQuestion>;
   bots: readonly JobBot[];
   people: ReadonlyArray<{ id: string; name: string }>;
   host: string;
@@ -128,8 +137,11 @@ function roomBotHere(bot: JobBot, { here, me }: Pick<GroupJobsInput, "here" | "m
   return here?.has(bot.id) ?? (me.host ? !bot.owner : bot.owner === me.id);
 }
 
-export function roomBotPc(bot: JobBot, room: Pick<GroupJobsInput, "here" | "me" | "people" | "host">): string | null {
-  return roomBotHere(bot, room) ? null : bot.owner ? room.people.find(person => person.id === bot.owner)?.name ?? "" : room.host;
+export function roomBotPc(bot: JobBot, room: Pick<GroupJobsInput, "here" | "me" | "people" | "host"> & { hostSeats?: readonly string[] }): string | null {
+  if (roomBotHere(bot, room)) return null;
+  // the owner's other PCs join under seats that are not in the people list
+  if (!bot.owner || room.hostSeats?.includes(bot.owner)) return room.host;
+  return room.people.find(person => person.id === bot.owner)?.name ?? "";
 }
 
 export function roomBotReachable(bot: JobBot, room: Pick<GroupJobsInput, "here" | "me" | "live" | "online">): boolean {
@@ -148,6 +160,30 @@ function liveTarget({ id, since, asker, askId }: LiveBot, { lines, bots, people,
     return responders.some(bot => bot.id === id) || Boolean(asker && !responders.length && !reply && !line.text?.includes("@"));
   });
   if (addressed && !lines.some(line => line.author.id === id && line.tie === addressed.id && !line.progress)) return addressed.id;
+}
+
+/** `ids`: bots whose PC is off, as Members shows them. `waits`: the ones among them a person's line still waits for, once each. */
+export interface RoomAway { ids: ReadonlySet<string>; waits: Array<{ id: string; name: string; pc: string }> }
+
+/** What the chat says about bots whose PC is off; undefined when every bot can be reached. `readLines` runs only when one can't and the chat's newest line, `heard`, is recent enough to wait. */
+export function roomAway(
+  room: Pick<GroupJobsInput, "bots" | "people" | "host" | "me" | "here" | "live" | "online" | "answers" | "heard"> & { hostSeats?: readonly string[] },
+  readLines: () => readonly JobLine[],
+): RoomAway | undefined {
+  const away = room.bots.filter((bot) => !bot.hidden && !roomBotReachable(bot, room));
+  if (!away.length) return;
+  const ids = new Set(away.map((bot) => bot.id));
+  // While the host is out of reach the chat says that instead: which other PC is on can't be told.
+  const stale = Date.now() - ROOM_LINE_WAKES_MS;
+  if (room.live === false || !room.heard || room.heard < stale) return { ids, waits: [] };
+  const input = { ...room, lines: readLines(), working: [] };
+  const index = new Map(input.lines.map((line, at) => [line.id, at]));
+  const waits = away.flatMap((bot) => {
+    const at = index.get(liveTarget({ id: bot.id }, input, index) ?? "");
+    if (at === undefined || input.lines[at]!.at < stale) return [];
+    return [{ id: bot.id, name: bot.name, pc: roomBotPc(bot, room) ?? "" }];
+  });
+  return { ids, waits };
 }
 
 export function groupJobs(input: GroupJobsInput): GroupJob[] {
@@ -276,9 +312,9 @@ export function workerJobs(input: GroupJobsInput): GroupJob[] {
 }
 
 /** A joined PC's log lines: a bot entry answers the line it replies to. */
-export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
+export const joinedJobLines = (entries: readonly JoinedEntry[], files?: (entry: JoinedEntry) => readonly JobFile[]): JobLine[] =>
   entries.map((entry) => {
-    const line = { id: entry.id, at: entry.at, author: entry.author, ...content(entry.text, entry.files) };
+    const line = { id: entry.id, at: entry.at, author: entry.author, ...content(entry.text, entry.files), files: files && (() => files(entry)) };
     if (entry.author.kind !== "bot") return entry.replyToId ? { ...line, replyToId: entry.replyToId } : line;
     const tie = entry.turnRootId ?? entry.replyToId;
     const end = entry.askEnd ?? legacyAskEnd(entry.text, entry.author.name);
@@ -286,11 +322,11 @@ export const joinedJobLines = (entries: readonly JoinedEntry[]): JobLine[] =>
   });
 
 /** The host's thread as log lines. A turn's answer is the row it ended on, or posted to the room; its rows before are progress. */
-export function hostJobLines(messages: readonly Message[], hostName: string): JobLine[] {
+export function hostJobLines(messages: readonly Message[], hostName: string, files?: (message: Message) => readonly JobFile[]): JobLine[] {
   const out: JobLine[] = [];
   for (const message of messages) {
     const line = hostJobLine(message, hostName);
-    if (line) out.push(line);
+    if (line) out.push(files ? { ...line, files: () => files(message) } : line);
   }
   return out;
 }
@@ -310,7 +346,7 @@ export function hostJobLine(message: Message, hostName: string): JobLine | undef
   // An interrupted shared ask posts its own end. The partial text has no turn line.
   if (message.stopped && !tied && !ended && !message.askEnd) return;
   if (message.kind === "activity" && message.tool?.name.startsWith("error:")) return { id: message.id, at: message.at, author, ...tie, error: true, end: "failed" };
-  if (message.kind === "screen") return { id: message.id, at: message.at, author, ...tie, picture: true, ...(own && !ended && !message.shown ? { progress: true as const } : {}) };
+  if (message.kind === "screen") return { id: message.id, at: message.at, author, ...tie, text: message.text, picture: true, ...(own && !ended && !message.shown ? { progress: true as const } : {}) };
   const peerAnswer = message.comm?.peer === "reply" && message.turnLineId && message.turnEnd;
   if (message.kind !== "text" || (!message.text?.trim() && !message.roomFiles?.length) || message.placeholder || message.quick || (message.comm && !peerAnswer) || message.summarized) return;
   const end = message.askEnd ?? (message.stopped ? "cancelled" : message.roomEntryId ? legacyAskEnd(message.text ?? "", author.name) : undefined);

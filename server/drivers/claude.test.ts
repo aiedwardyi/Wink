@@ -4627,6 +4627,30 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     }
   });
 
+  it("answers as soon as the reply is there, while the CLI is still closing", async () => {
+    await create(undefined, { FAKE_CLAUDE_GENERATE_LINGER: "1" });
+    const closing = new AbortController();
+    const onUsage = vi.fn();
+    try {
+      await expect(instance.generateText?.("summarize", { onUsage, signal: closing.signal, timeoutMs: 8_000 })).resolves.toBe("fake generated text");
+      expect(onUsage).toHaveBeenCalledOnce();
+    } finally {
+      closing.abort();
+    }
+  }, 20_000);
+
+  it("runs a helper on its caller's own instructions", async () => {
+    await create();
+    const spawn = vi.spyOn(procs, "spawnCli");
+    try {
+      await instance.generateText?.("one message", { ephemeral: true, lean: true, system: "You translate chat messages." });
+      const argv = spawn.mock.calls[0]![1];
+      expect(argv.slice(argv.indexOf("--system-prompt"))).toEqual(["--system-prompt", "You translate chat messages."]);
+    } finally {
+      spawn.mockRestore();
+    }
+  });
+
   it("reads the reply and usage from a verbose CLI's json array", async () => {
     await create(undefined, { FAKE_CLAUDE_VERBOSE: "1" });
     const onUsage = vi.fn();

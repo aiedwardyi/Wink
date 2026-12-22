@@ -1256,7 +1256,7 @@ export function Sidebar({
   for (const item of items) {
     priorityByKey[item.key] = sidebarPriorityFor(item.bot ?? item.group!);
   }
-  const priorityPartition = partitionSidebarItemKeys(sectionOrder, orderedKeysBySection, priorityByKey);
+  const priorityPartition = partitionSidebarItemKeys(sectionOrder, orderedKeysBySection, priorityByKey, currentSidebarOrder.pinnedOrder);
   const priorityItemsByTier: Record<SidebarPriority, SidebarItem[]> = {
     chief: priorityPartition.chief.map((key) => itemByKey.get(key)).filter((item): item is SidebarItem => Boolean(item)),
     pinned: priorityPartition.pinned.map((key) => itemByKey.get(key)).filter((item): item is SidebarItem => Boolean(item)),
@@ -1406,19 +1406,32 @@ export function Sidebar({
     if (!rowsReorderable || !draggingItem) return null;
     const to = itemByKey.get(toKey);
     if (!to || to === draggingItem) return null;
-    const drop = sidebarRowDrop(currentItemOrder(), draggingItem, to, priorityByKey);
+    const drop = sidebarRowDrop(currentItemOrder(), draggingItem, to, priorityByKey, priorityPartition.pinned);
     return drop && { from: draggingItem, ...drop };
   };
-  const applyItemDrop = (drop: { from: SidebarItem; itemOrder: SidebarItemOrder; targetSectionId?: string } | null) => {
+  // A row moved to a section gives up its place among the pins.
+  const pinnedOrderWithout = (key: string) => sidebarOrderRef.current.pinnedOrder?.filter((candidate) => candidate !== key);
+  const assignSection = (kind: SidebarItemKind, id: string, section: string) => {
+    const key = sidebarItemKey(kind, id);
+    if (!moveToSection(kind, id, section) || !sidebarOrderRef.current.pinnedOrder?.includes(key)) return;
+    commitSidebarOrder(
+      { ...sidebarOrderRef.current, pinnedOrder: pinnedOrderWithout(key) },
+      naturalItemsBySection,
+      allSectionIds,
+      priorityByKey[key] === "pinned" ? itemByKey.get(key) : undefined,
+    );
+  };
+  const applyItemDrop = (drop: { from: SidebarItem; itemOrder: SidebarItemOrder; pinnedOrder?: string[]; targetSectionId?: string } | null) => {
     resetRowDrag();
     if (!drop) return;
     const { from, itemOrder, targetSectionId } = drop;
+    const pinnedOrder = targetSectionId ? pinnedOrderWithout(from.key) : drop.pinnedOrder ?? sidebarOrderRef.current.pinnedOrder;
     if (targetSectionId) {
       if (!moveToSection(from.kind, from.id, userSectionName(targetSectionId) ?? "")) return;
       setReorderAnnouncement(`${from.name} moved to ${sectionLabel(targetSectionId)}`);
     }
     const pin = targetSectionId && priorityByKey[from.key] === "pinned" ? from : undefined;
-    commitSidebarOrder({ ...sidebarOrderRef.current, itemOrder }, itemOrder, allSectionIds, pin);
+    commitSidebarOrder({ ...sidebarOrderRef.current, itemOrder, pinnedOrder }, itemOrder, allSectionIds, pin);
     if (pin?.kind === "bot") void flushBotPatches(pin.id);
   };
   const canDropItemInSection = (id: string) => {
@@ -1473,6 +1486,13 @@ export function Sidebar({
     if (!item) return;
     const itemOrder = currentItemOrder();
     const priority = priorityByKey[item.key];
+    if (priority === "pinned") {
+      const { pinned } = priorityPartition;
+      const target = itemByKey.get(pinned[pinned.indexOf(key) + direction] ?? "");
+      const drop = target && sidebarRowDrop(itemOrder, item, target, priorityByKey, pinned);
+      if (drop) applyItemDrop({ from: item, ...drop });
+      return;
+    }
     const keys = (itemOrder[item.sectionId] ?? []).filter((candidateKey) =>
       (priorityByKey[candidateKey] ?? null) === (priority ?? null),
     );
@@ -2094,7 +2114,7 @@ export function Sidebar({
           anchor={sectionPickerPresence.value}
           closing={sectionPickerPresence.closing}
           onClose={() => setSectionPicker(null)}
-          onAssign={(section) => sectionPicker && moveToSection("bot", sectionPicker.botId, section)}
+          onAssign={(section) => sectionPicker && assignSection("bot", sectionPicker.botId, section)}
         />
       )}
       {roomMenuPresence.value && (
@@ -2113,7 +2133,7 @@ export function Sidebar({
           anchor={roomSectionPickerPresence.value}
           closing={roomSectionPickerPresence.closing}
           onClose={() => setRoomSectionPicker(null)}
-          onAssign={(section) => roomSectionPicker && moveToSection("group", roomSectionPicker.groupId, section)}
+          onAssign={(section) => roomSectionPicker && assignSection("group", roomSectionPicker.groupId, section)}
         />
       )}
       {wizardPresence.value && (

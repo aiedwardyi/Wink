@@ -26,3 +26,17 @@ export const QUICK_OUT_EASE = "cubic-bezier(0.16, 1, 0.3, 1)";
 export const QUICK_FLOURISH_MS = 860;
 export const QUICK_FLOURISH_SHEEN_MS = 740;
 export const QUICK_FLOURISH_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+
+// The Plan page: a step's circle closes, its line runs on, then it slides into the pile while the next step opens.
+// The fades start and last as in the drawing, counted from the start of the slide.
+export const PLAN_EASE = "cubic-bezier(.65, 0, .35, 1)";
+export const PLAN_DRAW_EASE = "cubic-bezier(.33, 1, .68, 1)";
+export const PLAN_SLIDE_MS = 500;
+export const PLAN_LEAVE_MS = 206;
+export const PLAN_OUT_MS = 241;
+export const PLAN_IN_DELAY_MS = 211;
+export const PLAN_IN_MS = 105;
+export const PLAN_LAND_DELAY_MS = 241;
+export const PLAN_LAND_MS = 143;
+export const PLAN_DIGIT_DELAY_MS = 222;
+export const PLAN_DIGIT_MS = 111;

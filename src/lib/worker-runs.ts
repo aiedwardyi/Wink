@@ -1,7 +1,7 @@
 import type { Message } from "../../server/store.ts";
 import { parsePaneNote, type PaneNote } from "../../shared/pane-note.ts";
 import { currentModelEffort } from "../../shared/model-effort.ts";
-import { activeWorker, finishedWorker, paneActivities, type WorkerActivity, type WorkerShownState, type WorkerState } from "./worker-state.ts";
+import { activeWorker, finishedWorker, liveTurn, paneActivities, type WorkerActivity, type WorkerShownState, type WorkerState } from "./worker-state.ts";
 
 export type { WorkerShownState, WorkerState } from "./worker-state.ts";
 
@@ -184,7 +184,7 @@ export function listedRuns(runs: readonly ShownLike[], livePanes: ReadonlySet<st
   return listed.filter(({ run }) => !scriptPane(run.sessionId ? labels?.get(run.sessionId) : undefined, run)).sort(byUrgency);
 }
 
-type RosterPane = PaneLabel & { sessionId: string; exited?: boolean; changedAt?: number; workerActivity?: WorkerActivity };
+type RosterPane = PaneLabel & { sessionId: string; exited?: boolean; changedAt?: number; workerActivity?: WorkerActivity; workerRecorded?: boolean };
 
 /** A terminal view's chip input from its own pane roster: exited panes stay listed so their last screen can still open. */
 export function rosterChip(runs: readonly WorkerRun[], panes: readonly RosterPane[]) {
@@ -235,7 +235,11 @@ export function samePaneRun(before: WorkerRun | undefined, after: WorkerRun | un
 }
 
 export function shownState(run: WorkerRun, livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>, lookup?: ReturnType<typeof panePrefixes>): WorkerShownState {
-  if (finishedWorker(run.state)) return run.state;
+  if (finishedWorker(run.state)) {
+    // DONE gives way while the turn it came from, or a later one, goes on in a terminal open here.
+    const id = run.state === "done" && listedSessionId(run, livePanes, lookup);
+    return id && liveTurn(activities?.get(id), run.activity) || run.state;
+  }
   if (run.remote && (!run.sessionId || !livePanes?.has(run.sessionId))) {
     const activity = run.activity;
     if (!activity || activity.at < (run.activitySince ?? 0)) return run.state;
@@ -254,7 +258,15 @@ export function shownState(run: WorkerRun, livePanes: Set<string> | null, activi
 
 export function shownWorkers(runs: readonly WorkerRun[], livePanes: Set<string> | null, activities?: ReadonlyMap<string, WorkerActivity>) {
   const lookup = livePanes ? panePrefixes(livePanes) : undefined;
-  return runs.map(run => ({ run, state: shownState(run, livePanes, activities, lookup) }));
+  // A pane's live turn belongs to its newest job.
+  const newest = new Map<string, WorkerRun>();
+  const pane = (run: WorkerRun) => listedSessionId(run, livePanes, lookup);
+  for (const run of runs) {
+    const id = pane(run);
+    const held = id && newest.get(id);
+    if (id && (!held || newestEvent(held.latest, run.latest) === run.latest)) newest.set(id, run);
+  }
+  return runs.map(run => ({ run, state: run.state === "done" && newest.get(pane(run) ?? "") !== run ? run.state : shownState(run, livePanes, activities, lookup) }));
 }
 
 /** Each run renders at its newest mounted message; null folds its other messages. */
@@ -620,10 +632,8 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
       run.folder ??= folder;
       run.helperId ??= message.helperId;
       if (message.workerScript !== undefined) run.script = message.workerScript;
-      if (message.remoteWorker) {
-        run.remote = true;
-        run.activity = message.workerActivity;
-      }
+      if (message.remoteWorker) run.remote = true;
+      run.activity = message.workerActivity;
       if (resumedAt !== undefined) {
         run.messageIds.push(message.id);
         events.get(run)!.push({ at: resumedAt, index, state: "working", resume: true });
@@ -653,6 +663,7 @@ export function workerRuns(messages: readonly WorkerMessage[], older?: readonly 
     run.helperId ??= previous?.helperId;
     if (waiting) run.permission = true;
     if (message.remoteWorker && sessionId) run.remote = true;
+    else if (!previous?.remote) run.activity ??= previous?.activity;
     if (note.permission && sessionId === null) run.ambiguous = true;
     run.messageIds.push(message.id);
     run.notes.push({ id: message.id, at, note });

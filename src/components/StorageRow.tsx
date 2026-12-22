@@ -9,6 +9,7 @@ import { formatCardSize, publishStorageReport, storageWarning } from "@/lib/stor
 import { storageReportSchema, type StorageReport } from "@/lib/storage-report";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
+import { useWhenBack } from "@/lib/use-when-back";
 import { api, useStore } from "@/state/store";
 
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -62,6 +63,7 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
       try {
         const next = storageReportSchema.parse(await api("/api/storage"));
         if (!alive) return;
+        setMissing(false);
         setFailed(false);
         show(next);
         if (next.measuring || next.cleaning) timer = setTimeout(() => void load(), POLL_MS);
@@ -76,6 +78,7 @@ export function StorageRow({ reveal = false }: { reveal?: boolean }) {
     void load();
     return () => { alive = false; clearTimeout(timer); };
   }, [asked]);
+  useWhenBack(state.connected, () => { if (missing || failed) setAsked((count) => count + 1); });
   const clean = async () => {
     if (busy) return;
     const result = cleanResult.current;

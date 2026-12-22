@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeEvent } from "../../server/contracts";
+import type { LiveStep } from "../../shared/turn-step";
 import { I18nProvider } from "@/lib/i18n";
 import { StoreProvider, useStore, type Bot, type Message } from "@/state/store";
 
@@ -64,9 +65,9 @@ const advance = (ms: number) => act(async () => vi.advanceTimersByTime(ms));
 const elapsed = () => host.textContent?.match(/\(\d+s\)/)?.[0];
 const row = (message: Message) => frame({ kind: "message", threadId: "t1", message });
 
-async function mount(messages: Message[] = [], busy = false, older?: Promise<{ messages: Message[]; hasMore: boolean }>, now?: number) {
+async function mount(messages: Message[] = [], busy = false, older?: Promise<{ messages: Message[]; hasMore: boolean }>, now?: number, turnSteps?: Record<string, LiveStep>) {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => String(url) === "/api/bots?messages=200"
-    ? Response.json({ bots: [{ ...bot(messages, busy), hasMore: Boolean(older) }, { ...bot([], false), id: "b2", threadId: "t2" }], groups: [], computerControl: {} })
+    ? Response.json({ bots: [{ ...bot(messages, busy), hasMore: Boolean(older) }, { ...bot([], false), id: "b2", threadId: "t2" }], groups: [], computerControl: {}, turnSteps })
     : older && String(url).startsWith("/api/threads/t1/messages?")
       ? Response.json(await older)
       : Response.json({}, { status: 404 })));
@@ -129,8 +130,8 @@ describe("ChatView turn origin", () => {
     await row(user);
     await advance(900);
     await row({ ...user, id: "u2", parentId: "u1", at: Date.now(), queueId: "q1", steered: true });
-    await advance(1300);
-    expect(elapsed()).toBe("(2s)");
+    await advance(2300);
+    expect(elapsed()).toBe("(3s)");
   });
 
   it("an accepted steer keeps the elapsed origin", async () => {
@@ -147,10 +148,10 @@ describe("ChatView turn origin", () => {
   it("the count starts at dispatch before the row lands", async () => {
     await mount();
     await dispatch();
-    await advance(2200);
-    expect(elapsed()).toBe("(2s)");
+    await advance(3200);
+    expect(elapsed()).toBe("(3s)");
     await row({ ...user, at: Date.now() });
-    expect(elapsed()).toBe("(2s)");
+    expect(elapsed()).toBe("(3s)");
   });
 
   it("a drained queued message starts a new origin", async () => {
@@ -164,7 +165,9 @@ describe("ChatView turn origin", () => {
     await dispatch();
     await runtime("turn.started", "turn-2");
     await advance(1800);
-    expect(elapsed()).toBe("(1s)");
+    expect(elapsed()).toBeUndefined();
+    await advance(2000);
+    expect(elapsed()).toBe("(3s)");
     expect(store.turnOrigin("t1")).toBe(103_200);
   });
 
@@ -177,7 +180,9 @@ describe("ChatView turn origin", () => {
     await runtime("turn.completed");
     await runtime("turn.started", "turn-2");
     await advance(2000);
-    expect(elapsed()).toBe("(2s)");
+    expect(elapsed()).toBeUndefined();
+    await advance(1000);
+    expect(elapsed()).toBe("(3s)");
   });
 
   it("resets on a replacement start even if the previous completion never arrived", async () => {
@@ -188,15 +193,16 @@ describe("ChatView turn origin", () => {
     await advance(42_000);
     await runtime("turn.started", "turn-2");
     await advance(2000);
-    expect(elapsed()).toBe("(2s)");
+    expect(elapsed()).toBeUndefined();
+    await advance(1000);
+    expect(elapsed()).toBe("(3s)");
   });
 
   it.each([
     { type: "item.started", itemType: "tool" },
     { type: "item.completed", itemType: "tool" },
-    { type: "item.updated", itemType: "reasoning" },
-    { type: "content.delta", streamKind: "reasoning_text", delta: "thinking" },
     { type: "content.delta", streamKind: "assistant_text", delta: "working" },
+    { type: "item.completed", itemType: "assistant_text", text: "working" },
   ])("counts from the latest current turn step $type $streamKind", async (step) => {
     await mount();
     await dispatch();
@@ -208,8 +214,76 @@ describe("ChatView turn origin", () => {
     await advance(2000);
     await send("old-turn");
     await runtime("thread.token-usage.updated");
+    expect(elapsed()).toBeUndefined();
     await advance(1000);
     expect(elapsed()).toBe("(3s)");
+  });
+
+  type Sign = { type: string; itemType?: string; streamKind?: string; itemId?: string; delta?: string; text?: string; ok?: boolean; tokens?: number | null };
+  const event = (value: Sign) => frame({ kind: "runtime", event: { threadId: "t1", turnId: "turn-1", createdAt: new Date().toISOString(), ...value } });
+  const text = { type: "content.delta", streamKind: "assistant_text", delta: "word " };
+
+  it.each([
+    ["thinking pings", { type: "item.updated", itemType: "reasoning", tokens: 50 }],
+    ["thinking text", { type: "content.delta", streamKind: "reasoning_text", delta: "hmm" }],
+    ["tool progress", { type: "item.updated", itemType: "tool", itemId: "cmd", tokens: null }],
+    ["answer text", text],
+  ])("a minute of %s every second never restarts the count", async (_name, sign) => {
+    await mount();
+    await dispatch();
+    await row(user);
+    await runtime("turn.started");
+    await event({ type: "item.started", itemType: "tool", itemId: "cmd" });
+    if (sign === text) await event(sign);
+    const shown: Array<string | undefined> = [];
+    for (let s = 1; s < 60; s++) {
+      await advance(1000);
+      await event(sign);
+      shown.push(elapsed());
+    }
+    expect(shown).toEqual(Array.from({ length: 59 }, (_, at) => at < 2 ? undefined : `(${at + 1}s)`));
+  });
+
+  it("restarts at each real step: a tool's start and end, and each piece of the answer's start and end", async () => {
+    await mount();
+    await dispatch();
+    await row(user);
+    await runtime("turn.started");
+    const restarts = async (value: Sign) => {
+      await advance(5000);
+      await advance(300);
+      expect(elapsed()).toMatch(/^\([45]s\)$/);
+      await event(value);
+      expect(store.turnOrigin("t1", true)).toBe(Date.now());
+      expect(elapsed()).toBeUndefined();
+    };
+    await restarts(text);
+    await restarts({ type: "item.completed", itemType: "assistant_text", text: "word " });
+    await restarts(text);
+    await restarts({ type: "item.started", itemType: "tool", itemId: "cmd" });
+    await restarts({ type: "item.completed", itemType: "tool", itemId: "cmd", ok: true });
+    await restarts(text);
+    // a tool that ends beside the answer is a step; the answer's next word is not
+    await restarts({ type: "item.completed", itemType: "tool", itemId: "background", ok: true });
+    await advance(4000);
+    await event(text);
+    expect(store.turnOrigin("t1", true)).toBe(Date.now() - 4000);
+  });
+
+  it.each([
+    ["the model's wait after a long tool", false],
+    ["the answer", true],
+  ])("a reload in the middle of %s shows that step's real time", async (_name, writing) => {
+    await mount([
+      { ...user, at: 10_000 },
+      { ...user, id: "tool", parentId: "u1", at: 20_000, role: "bot", kind: "activity", tool: { name: "Shell", ok: true } },
+    ], true, undefined, undefined, { t1: { at: 88_000, writing } });
+    expect(elapsed()).toBe("(12s)");
+    await advance(1400);
+    await event(writing ? text : { type: "item.updated", itemType: "reasoning", tokens: 50 });
+    expect(elapsed()).toBe("(13s)");
+    await event(writing ? { type: "item.completed", itemType: "assistant_text", text: "word " } : text);
+    expect(elapsed()).toBeUndefined();
   });
 
   it("remount and chat switch keep the origin until text arrives", async () => {
@@ -217,20 +291,21 @@ describe("ChatView turn origin", () => {
     await dispatch();
     await row(user);
     await runtime("turn.started");
-    await advance(2200);
+    await advance(3200);
     showChat = false;
     await render();
     showChat = true;
     await render();
-    expect(elapsed()).toBe("(2s)");
+    expect(elapsed()).toBe("(3s)");
     await act(async () => store.dispatch({ type: "select", id: "b2" }));
     await advance(1000);
     await act(async () => store.dispatch({ type: "select", id: "b1" }));
-    expect(elapsed()).toBe("(3s)");
+    expect(elapsed()).toBe("(4s)");
     await frame({ kind: "runtime", event: { type: "content.delta", threadId: "t1", turnId: "turn-1", streamKind: "assistant_text", delta: "Checking the preview. " } });
     await advance(500);
     expect(host.querySelector("[data-turn-mascot]")).not.toBeNull();
-    expect(elapsed()).toBe("(0s)");
+    expect(elapsed()).toBeUndefined();
+    expect(store.turnOrigin("t1", true)).toBe(104_200);
     expect(store.turnOrigin("t1")).toBe(100_000);
   });
 
@@ -259,7 +334,9 @@ describe("ChatView turn origin", () => {
     expect(elapsed()).toBe("(41s)");
     await step({ ...tool, type: "item.completed", eventId: "done", createdAt: iso(Date.now() + offset) }, "s:3");
     await advance(1000);
-    expect(elapsed()).toBe("(1s)");
+    expect(elapsed()).toBeUndefined();
+    await advance(2000);
+    expect(elapsed()).toBe("(3s)");
   });
 
   it("keeps the step time when dispatch and provider start also arrive on resume", async () => {
@@ -279,7 +356,7 @@ describe("ChatView turn origin", () => {
     await mount([user], true);
     await runtime("turn.started");
     await advance(45_000);
-    await step({ type: "content.delta", streamKind: "reasoning_text", delta: "checking", createdAt: iso(123_000) }, "s:2");
+    await step({ type: "content.delta", streamKind: "assistant_text", delta: "checking", createdAt: iso(123_000) }, "s:2");
     expect(store.turnOrigin("t1", true)).toBe(123_000);
     await step({ ...tool, createdAt: iso(105_000) }, "s:3");
     await runtime("turn.started");
@@ -301,9 +378,10 @@ describe("ChatView turn origin", () => {
     await advance(2000);
     await step(tool, "s:5");
     expect(store.turnOrigin("t1", true)).toBe(145_000);
-    await step({ ...tool, type: "item.updated", eventId: "update", createdAt: iso(Date.now() + 5000) }, "s:6");
-    await advance(1000);
-    expect(elapsed()).toBe("(1s)");
+    await step({ ...tool, type: "item.completed", eventId: "update", createdAt: iso(Date.now() + 5000) }, "s:6");
+    expect(store.turnOrigin("t1", true)).toBe(147_000);
+    await advance(3000);
+    expect(elapsed()).toBe("(3s)");
   });
 
   it("uses the server clock for a busy snapshot when the phone is behind", async () => {
@@ -318,8 +396,8 @@ describe("ChatView turn origin", () => {
     await mount();
     await dispatch(new Date(Date.now() + 3000).toISOString());
     await row({ ...user, at: Date.now() + 3000 });
-    await advance(1200);
-    expect(elapsed()).toBe("(1s)");
+    await advance(3200);
+    expect(elapsed()).toBe("(3s)");
   });
 
   it("hydration counts from the last tool, ignoring later steers", async () => {
@@ -334,9 +412,9 @@ describe("ChatView turn origin", () => {
 
   it("a reload with a future row starts from its first observation", async () => {
     await mount([{ ...user, at: 103_000 }], true);
-    expect(elapsed()).toBe("(0s)");
-    await advance(1200);
-    expect(elapsed()).toBe("(1s)");
+    expect(elapsed()).toBeUndefined();
+    await advance(3200);
+    expect(elapsed()).toBe("(3s)");
   });
 
   it("recovers the elapsed origin when prompt paging loads an older user row", async () => {
@@ -353,7 +431,7 @@ describe("ChatView turn origin", () => {
     expect(store.state.bots[0].messages[0].id).toBe("u1");
     expect(store.turnOrigin("t1")).toBe(90_000);
     await advance(1000);
-    expect(elapsed()).toBe("(6s)");
+    expect(elapsed()).toBe("(7s)");
   });
 
   it("a send after a finished turn shows no clock until it dispatches", async () => {
@@ -370,7 +448,9 @@ describe("ChatView turn origin", () => {
     expect(host.querySelector("[data-turn-mascot]")).not.toBeNull();
     expect(elapsed()).toBeUndefined();
     await dispatch();
-    expect(elapsed()).toBe("(0s)");
+    expect(elapsed()).toBeUndefined();
+    await advance(3000);
+    expect(elapsed()).toBe("(3s)");
   });
 
   it("noReply shows no timer", async () => {

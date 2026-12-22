@@ -55,7 +55,7 @@ type ModelPickerProps = {
 type PickerStore = {
   state: Pick<ReturnType<typeof useStore>["state"], "instances" | "selectedId"> & Partial<Pick<ReturnType<typeof useStore>["state"], "pendingQueued" | "config">>;
   dispatch: ReturnType<typeof useStore>["dispatch"];
-  refreshInstances: () => Promise<void>;
+  refreshInstances: () => Promise<unknown>;
 };
 
 function EngineBadge({ instances, instance, model, custom }: {

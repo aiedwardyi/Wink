@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { codexConfigArg } from "../electron/codex-pane-env.mjs";
-import type { WorkerResume } from "./worker-resume.ts";
+import { opensAgain, type WorkerResume } from "./worker-resume.ts";
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 export const CODEX_EFFORT_CONFIG = /^(\s*(?:model_reasoning_effort|"model_reasoning_effort"|'model_reasoning_effort')\s*=\s*["']?)([\w-]+)(["']?\s*)$/;
@@ -38,6 +38,9 @@ export function workerSession(engine: string, args: string[], env: NodeJS.Proces
     if (/^(?:hooks|"hooks"|'hooks')(?:[.\s=]|$)/.test(value?.trim() ?? "")) throw new Error("Conflicting worker hook configuration");
   }
   if (engine === "codex" && args.includes("--dangerously-bypass-hook-trust")) throw new Error("Conflicting worker hook trust");
-  return { engine, launchGeneration: randomUUID(), nativeId, model: workerOption(args, "--model", "-m"), effort,
-    template, auto, movable: marks.movable, forkOf: marks.forkOf, left: marks.left };
+  const launchGeneration = randomUUID();
+  // The desktop closes a finished helper by itself unless this says it could not open again.
+  const reopens = template && (engine === "claude" || engine === "codex") && !opensAgain({ engine, nativeId: launchGeneration, template }) ? false : undefined;
+  return { engine, launchGeneration, nativeId, model: workerOption(args, "--model", "-m"), effort,
+    template, reopens, auto, movable: marks.movable, forkOf: marks.forkOf, left: marks.left };
 }

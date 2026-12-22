@@ -497,6 +497,49 @@ it.each(["en", "ko"] as const)("submits a managed Claude browser code without ex
   expect(input.value).toBe("");
 });
 
+it.each([
+  ["signed in", {}], ["being checked", { snapshot: { state: "checking" as const } }], ["stopped", { accountState: "stopped" as const }],
+])("keeps a waiting sign-in's link, code box and Cancel while its account reads as %s", async (_, reads) => {
+  await render();
+  state.instances[1] = { ...engine("account-1", false), loginState: "pending" };
+  request.mockImplementation(async (path: string) => path === "/api/accounts/account-1/sign-in"
+    ? { state: "pending", url: "https://accounts.google.com/o/oauth2/auth", inputGeneration: 7 } : {});
+  await update();
+  await update();
+  state.instances = state.instances.map((account) => account.instanceId === "account-1" ? { ...engine("account-1"), loginState: "pending", ...reads } : account);
+  await update();
+  await update();
+  const row = host.querySelector('[data-connection-account="account-1"]')!;
+  expect(row.querySelector("a")?.getAttribute("href")).toBe("https://accounts.google.com/o/oauth2/auth");
+  expect(row.querySelector('input[type="password"]')).not.toBeNull();
+  expect([...row.querySelectorAll("button")].map((button) => button.textContent)).toContain("Cancel");
+  state.instances = state.instances.map((account) => account.instanceId === "account-1" ? { ...engine("account-1"), loginState: "complete" } : account);
+  await update();
+  expect(host.querySelector('input[type="password"]')).toBeNull();
+  expect(host.querySelector('[data-connection-account="account-1"]')!.textContent).toContain("account-1@example.com");
+});
+
+it("leaves a signed-in row as it is while another device signs it in with its own browser", async () => {
+  await render();
+  Object.assign(window, { ogb: undefined });
+  // SAFETY: the width check reads only these members.
+  vi.spyOn(window, "matchMedia").mockReturnValue(Object.assign(new EventTarget(), { matches: true }) as MediaQueryList);
+  state.instances = state.instances.map((account) => account.instanceId === "account-1" ? { ...engine("account-1"), loginState: "pending", loginOpensBrowser: true } : account);
+  await update();
+  const row = host.querySelector('[data-connection-account="account-1"]')!;
+  expect(row.textContent).toContain("account-1@example.com");
+  expect([...row.querySelectorAll("button")].map((button) => button.textContent)).toContain("Sign Out");
+});
+
+it("writes the code box in its row's text size, and at the size a phone does not zoom into", async () => {
+  await render();
+  state.instances[1] = { ...engine("account-1", false), loginState: "pending" };
+  request.mockImplementation(async (path: string) => path === "/api/accounts/account-1/sign-in" ? { state: "pending", inputGeneration: 7 } : {});
+  await update();
+  await update();
+  expect([...host.querySelector('input[type="password"]')!.classList]).toEqual(expect.arrayContaining(["text-[12px]", "max-md:text-[16px]"]));
+});
+
 it("uses browser login when Claude does not advertise device login", async () => {
   await render(1);
   state.instances[0]!.install = { login: { args: ["auth", "login"] } };

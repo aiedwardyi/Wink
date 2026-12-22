@@ -2,9 +2,11 @@ import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { afterEach, expect, it, vi } from "vitest";
 import { isVoiceLine } from "../shared/live-call.ts";
-import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, rootForStart, type RootStart } from "./comms-root.ts";
+import { _resetCommsRoots, adoptHumanRoot, callerSnapshot, commit, reserve, ROOT_TURNS, rootForStart, type RootStart } from "./comms-root.ts";
 import { webhookWake } from "./webhook-work.ts";
 import { PANE_WAKE_PROMPT, paneWakeStart } from "./pane-wake.ts";
+import { createPaneOwners } from "./pane-owners.ts";
+import { roomWorkerDelivery } from "./room-worker.ts";
 import { Store } from "./store.ts";
 import { _resetSteerQueue, foldQueuedSends, queueMark, queueSteeredMessage } from "./steer-queue.ts";
 import { turnStartedByUser } from "./turn-context.ts";
@@ -106,7 +108,7 @@ it("lists every startTurn caller with its RootStart kind", () => {
 it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
   const starts: Array<{ call: string; kind: RootStart["kind"]; root: string; tail?: string[] }> = [
     { call: "group.id, threadId, botId", kind: "inherit-thread", root: 'rootForStart(threadId, { kind: "inherit-thread" })' },
-    { call: "source.group.id, source.threadId, source.bot.id", kind: "scheduled", root: 'rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id })', tail: ["undefined", "undefined", "undefined", "webhook"] },
+    { call: "source.group.id, source.threadId, source.bot.id", kind: "scheduled", root: 'run.guest ? null : rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id })', tail: ["undefined", "undefined", "undefined", "webhook"] },
     { call: "room.groupId, threadId, botId", kind: "inherit", root: "room.rootId ?? null", tail: ["room.askId", "room.chainAsk", "undefined", "room.webhook", "room.post"] },
     { call: "groupId, threadId, next.id", kind: "inherit", root: "rootId", tail: ["undefined", "asked", "undefined", "webhook"] },
     { call: "groupId, threadId, responder.id", kind: "human", root: "rootId", tail: ["undefined", "undefined", "member"] },
@@ -122,6 +124,46 @@ it("lists every runGroupMemberTurn caller with its RootStart kind", () => {
   const post = nodes(ts.isFunctionDeclaration).find((node) => node.name?.text === "startGroupTurn")!.getText(source);
   expect(post.indexOf('rootForStart(threadId, { kind: "human", messageKey: message.sendId ?? message.id })')).toBeLessThan(post.indexOf("prev.then("));
   expect(post).toContain('rootForStart(threadId, { kind: "human", messageKey: message.sendId ?? message.id })');
+});
+
+it("keeps a group report turn's request through a retry, within the turn and hourly limits", () => {
+  const store = new Store(() => ({ instanceId: "claude", model: "fake" }));
+  const bot = store.createBot();
+  const { threadId } = store.createGroup("Crew", [bot.id]);
+  const panes = createPaneOwners({ caller: () => ({ botId: bot.id, threadId }), resolve: () => ({ instanceId: "claude", driverKind: "claude" }), room: (slot) => slot, asked: () => true });
+  const pane = "7f1d3c52-0c43-4a7e-9a53-1d1c0f6a2b11";
+  panes.claim({ mode: "pane", botId: bot.id, paneId: pane, caller: "host", opening: true });
+  const prepare = nodes(ts.isCallExpression).find((node) => node.expression.getText(source) === "turnRegistry.prepare" && node.arguments[0].getText(source).includes('owner: "room"'))!;
+  const root = (prepare.arguments[0] as ts.ObjectLiteralExpression).properties.find((item) => item.name?.getText(source) === "rootId") as ts.PropertyAssignment;
+  const start = new Function("scope", `with (scope) { return ${root.initializer.getText(source)}; }`);
+  const report = () => store.appendMessage(threadId, { role: "bot", kind: "note", text: "DONE", workerSessionId: pane, roomWorker: { botId: bot.id } });
+  /** One attempt at the waiting reports, as the group turn that delivers them starts. */
+  const attempt = () => {
+    const workers = roomWorkerDelivery(store, threadId, store.activePath(threadId), bot.id);
+    const rootId: string | null = start({ rootForStart, roomThreadId: threadId, rootId: null, deliverWake: workers.delivered, workers, guestChain: false, webhook: false });
+    return { rootId, delivered: workers.delivered };
+  };
+  report();
+  const failed = attempt();
+  const retried = attempt();
+  expect(failed.rootId).toBeTruthy();
+  expect(retried.rootId).toBe(failed.rootId);
+  for (let turn = 0; turn < ROOT_TURNS; turn++) {
+    const credit = reserve(retried.rootId, "ask");
+    if (!credit.ok) throw new Error(`turn ${turn + 1} was refused`);
+    commit(credit.reservation);
+  }
+  expect(reserve(attempt().rootId, "ask")).toEqual({ ok: false, reason: "exhausted" });
+  retried.delivered();
+  const roots = [failed.rootId];
+  for (let wake = 2; wake <= 7; wake++) {
+    report();
+    const next = attempt();
+    roots.push(next.rootId);
+    next.delivered();
+  }
+  expect(new Set(roots.slice(0, 6)).size).toBe(6);
+  expect(roots[6]).toBe(roots[5]);
 });
 
 it("classifies accepted starts using server options and the accepted message key", () => {

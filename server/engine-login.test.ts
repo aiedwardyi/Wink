@@ -36,6 +36,20 @@ it("logs no device code from a failed sign-in in any letter case", async () => {
   expect(JSON.stringify(log.mock.calls)).not.toMatch(/abcd-?efgh/i);
 });
 
+it("counts a sign-in from the CLI's exit while a process it left behind holds its output", async () => {
+  const { manager, cli } = fixture();
+  const file = join(dirs.at(-1)!, "left-behind");
+  await manager.start("added", cli, ["leave", file], {}, [], { ...ME, verify: true });
+  try {
+    await expect.poll(() => manager.verifying("added"), { timeout: 5_000 }).toBe(true);
+    expect(manager.state("added")).toBe("pending");
+    manager.acknowledge("added", true);
+    expect(manager.state("added")).toBe("complete");
+  } finally {
+    process.kill(Number(readFileSync(`${file}.pid`, "utf8")));
+  }
+});
+
 it("does not log a CLI exit for a successful sign-in", async () => {
   const { manager, cli } = fixture();
   const log = vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -100,6 +114,11 @@ function fixture(timeout = 15000, capture = 2500) {
         'setInterval(() => require("node:fs").appendFileSync(process.argv[1], "."), 25)', file], { stdio: 'ignore', windowsHide: true });
       fs.writeFileSync(file + '.pid', String(child.pid));
     }
+    if (mode === 'leave') {
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit', windowsHide: true, detached: true });
+      child.unref();
+      fs.writeFileSync(file + '.pid', String(child.pid));
+    }
     if (mode === 'env') fs.writeFileSync(file, process.env.MUSE_LOGIN || 'missing');
     if (mode === 'credentials') fs.writeFileSync(file, JSON.stringify({
       token: process.env.OMB_COMMS_TOKEN, key: process.env.ANTHROPIC_API_KEY,
@@ -115,7 +134,7 @@ function fixture(timeout = 15000, capture = 2500) {
       process.stdout.write('Co');
       setTimeout(() => process.stdout.write('de: ABCD-EFGH\\n'), 30);
     } else if (mode !== 'unsafe') process.stdout.write('Code: ABCD-EFGH\\n');
-    if (mode === 'exit') setTimeout(() => process.exit(0), 100);
+    if (mode === 'exit' || mode === 'leave') setTimeout(() => process.exit(0), 100);
     else if (mode === 'fail') setTimeout(() => process.exit(1), 100);
     else setInterval(() => {}, 1000);
   `);

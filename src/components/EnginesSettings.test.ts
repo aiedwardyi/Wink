@@ -23,7 +23,7 @@ const { mockInstances, refreshInstances, dispatch } = vi.hoisted(() => {
   });
   return {
     dispatch: vi.fn(),
-    refreshInstances: vi.fn(async () => undefined),
+    refreshInstances: vi.fn(async (): Promise<InstanceInfo[] | undefined> => undefined),
     mockInstances: [
       row("claude", "claudeAgent", "Claude"),
       row("kimi", "kimiAgent", "Kimi"),
@@ -358,6 +358,7 @@ it.each(["museAgent", "antigravityAgent"])("names the login %s showed on Sign Ou
   const replaced = { ...shown, snapshot: { state: "available" as const, authenticated: true, account: "new@example.com" } };
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => init?.method === "POST"
     ? Response.json({ error: "changed", code: "login-changed" }, { status: 409 }) : Response.json({ instances: [replaced] }));
+  refreshInstances.mockResolvedValueOnce([replaced]);
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
@@ -530,6 +531,8 @@ it.each(["en", "ko"] as const)("shows a failed sign-out and allows retry in %s",
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => init?.method === "POST"
     ? new Response(JSON.stringify({ error: "Sign-out failed" }), { status: 502 })
     : new Response(JSON.stringify({ instances: [grok] })));
+  refreshInstances.mockClear();
+  refreshInstances.mockResolvedValue([grok]);
   const onUpdated = vi.fn();
   const host = document.createElement("div");
   const root = createRoot(host);
@@ -539,8 +542,8 @@ it.each(["en", "ko"] as const)("shows a failed sign-out and allows retry in %s",
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(locale === "en" ? "Couldn't sign out. Try again." : "로그아웃하지 못했어요. 다시 시도해 주세요.");
     expect(host.querySelector("button")!.disabled).toBe(false);
     // The row is refreshed after the failure too, with no extra tap.
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(String(fetch.mock.calls[1][0])).toContain("/api/instances?refresh=1");
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
     expect(onUpdated).toHaveBeenCalledExactlyOnceWith(grok);
     await act(async () => host.querySelector("button")!.click());
     const posts = fetch.mock.calls.filter((call) => (call[1] as RequestInit | undefined)?.method === "POST");
@@ -567,6 +570,8 @@ it.each([
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => init?.method === "POST"
     ? new Response(JSON.stringify({ error: "held", code }), { status: code === "sign-out-failed" ? 502 : 409 })
     : new Response(JSON.stringify({ instances: [gemini] })));
+  refreshInstances.mockClear();
+  refreshInstances.mockResolvedValue([gemini]);
   const host = document.createElement("div");
   const root = createRoot(host);
   try {
@@ -574,7 +579,7 @@ it.each([
     await act(async () => host.querySelector("button")!.click());
     expect(host.querySelector('[role="alert"]')?.textContent).toBe(text);
     expect(host.querySelector('[role="alert"]')?.textContent).not.toContain("Antigravity");
-    expect(String(fetch.mock.calls[1][0])).toContain("/api/instances?refresh=1");
+    expect(refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
   } finally {
     await act(async () => root.unmount());
     fetch.mockRestore();
@@ -732,30 +737,6 @@ describe("EnginesSettings friends Connections list", () => {
       mockInstances.find((entry) => entry.instanceId === "codex")!.snapshot = { state: "available", authenticated: false };
       await act(async () => vi.advanceTimersByTime(15000));
       expect(refreshInstances).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-      await act(async () => root.unmount());
-      window.ogb = previous;
-      restore();
-    }
-  });
-
-  it("rechecks at once when the installer reports done, without waiting for the five-second probe", async () => {
-    const restore = stage("codex", { snapshot: { state: "unavailable", cliMissing: true }, install: { command: { win32: "install-codex" }, signInCommand: "codex login", login: { args: ["login"] } } });
-    const previous = window.ogb;
-    let installerDone: (() => void) | undefined;
-    Object.assign(window, { ogb: { platform: "win32", openEngineInstall: vi.fn(async () => "running" as const),
-      onEngineInstallDone: (cb: () => void) => { installerDone = cb; return () => { installerDone = undefined; }; } } });
-    const { host, root, row } = await renderList();
-    vi.useFakeTimers();
-    try {
-      await act(async () => [...host.querySelectorAll("button")].find((node) => node.textContent === "More Engines")!.click());
-      await act(async () => vi.advanceTimersByTime(10000));
-      await act(async () => [...row("codex").querySelectorAll("button")].find((node) => node.textContent === "Install")!.click());
-      expect(installerDone).toBeDefined();
-      refreshInstances.mockClear();
-      await act(async () => installerDone!());
-      expect(refreshInstances).toHaveBeenCalledExactlyOnceWith("passive");
     } finally {
       vi.useRealTimers();
       await act(async () => root.unmount());
@@ -956,6 +937,7 @@ describe("EnginesSettings friends Connections list", () => {
       refreshInstances.mockImplementationOnce(async () => {
         mockInstances.find((row) => row.instanceId === "codex")!.snapshot = { state: "available", authenticated: false };
         root.render(createElement(I18nProvider, null, createElement(EnginesSettings)));
+        return undefined;
       });
       vi.setSystemTime(Date.now() + 6000);
       await act(async () => window.dispatchEvent(new Event("focus")));

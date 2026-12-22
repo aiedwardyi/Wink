@@ -20,6 +20,7 @@ import { FORUM_STUCK_RULE } from "../shared/forum-rule.ts";
 import { WEB_READ_ROUTE, WEB_READ_RULE } from "../shared/web-read.ts";
 import { defaultModelEffort, isEffortOffered } from "../shared/model-effort.ts";
 import { sameModelSelection } from "../shared/model-selection.ts";
+import type { LiveStep } from "../shared/turn-step.ts";
 import { CODEX_ASTRA, currentModel, offeredModel, REPLACED_MODELS, replacedModelLine, replacedModelMoves, savedModel } from "../shared/replaced-models.ts";
 import { CODEX_ASTRA_FALLBACK, CODEX_ASTRA_UPDATE } from "../shared/codex-astra.ts";
 import { canDeleteWhileWorking, runThread } from "../shared/working-thread.ts";
@@ -72,7 +73,8 @@ import { groupTurnCwd } from "./room-cwd.ts";
 import { createCrossChatPause, isPauseInstruction, type CrossChatPause } from "./cross-chat-pause.ts";
 import { createRoomLanes, GROUP_BUSY_LINE, laneKey } from "./room-lane.ts";
 import { accessRules, guestTurnInput, type AccessTurn } from "./drivers/turn-access.ts";
-import { activePeerTurn, hostedRoomView, isHostedThread, linkedFilesClosed, resolveCallerForumScope, resolveForumTurnAccess, sharedTurn, type ForumPeerScope, type PeerForumContext } from "./rooms/guards.ts";
+import { activePeerTurn, hostedRoomView, isHostedThread, linkedFilesInFolders, resolveCallerForumScope, resolveForumTurnAccess, sharedTurn, type ForumPeerScope, type PeerForumContext } from "./rooms/guards.ts";
+import { chainForum, roomChain } from "./rooms/chain.ts";
 import { ASK_DENY_NOTE, askAllowsRequest, askById, askFromHost, askRiders, asksWork, cantWorkLine, configureRoomAsks, endAsk, failInterruptedAsks, failTeammateAskTurn, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAskDeps, settleAsk, startAsk, teammateAsks, teammateAskTurn, type HostedGroup, type RoomAsk } from "./rooms/asks.ts";
 import { askAnswer, askNote, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./rooms/multiplayer.ts";
 import { roomTurnMessages } from "./rooms/turn-images.ts";
@@ -90,6 +92,8 @@ import { ownerRoomCode } from "./rooms/invites.ts";
 import { joinedEntry, joinedRoom, joinedRooms, leftByHand, myRoomBotThreads, roomTaskThreads, seatTaken } from "./rooms/joined.ts";
 import { joinedRoute } from "./rooms/joined-routes.ts";
 import { MyRoomBotTurns } from "./rooms/my-room-bots.ts";
+import { hostSteps } from "./rooms/door-streams.ts";
+import { followTurnSteps, type LiveTurns } from "./rooms/steps.ts";
 import { GuestSessions } from "./rooms/guest-sessions.ts";
 import { hostFileRoute } from "./rooms/file-routes.ts";
 import { roomFile, sweepRoomFiles } from "./rooms/files.ts";
@@ -102,7 +106,7 @@ import * as box from "./box.ts";
 import { vpsAliasChangeError } from "./cloud-backend.ts";
 import * as composio from "./composio.ts";
 import { isUtilityShutdownMessage } from "./utility-parent.ts";
-import { chiefOfStaffSystemPrompt, peerAgentsSystemPrompt } from "./chief-of-staff.ts";
+import { chiefOfStaffSystemPrompt, peerAgentsSystemPrompt, peerTurnPrompt } from "./chief-of-staff.ts";
 import { openMausStatusSystemPrompt } from "./openmaus-status-capsule.ts";
 import {
   containerComputerAction,
@@ -209,6 +213,7 @@ import {
   type PushTarget,
 } from "./web-push.ts";
 import { receiveChatSwitch, receiveColdOpen, traceOpenBots, traceOpenSse } from "./cold-open-diag.ts";
+import { freshCopyLine } from "./fresh-copy-log.ts";
 import { createRequestQuiet, createSignInWarm, oneEngine, warmEngines } from "./engine-warm.ts";
 import { warmPool } from "./drivers/warm-pool.ts";
 import { OPEN_CHAT_HEADER, offscreenLimit } from "./chat-tail.ts";
@@ -239,7 +244,7 @@ import { createQuietTurns, createWordlessReplies } from "./quiet-turn.ts";
 import { reactionSystemGuidance, reactionToolGuidance } from "../shared/reactions.ts";
 import { holdOtherNotes, webhookWake, webhookWork } from "./webhook-work.ts";
 import { webhookSession, WebhookSessions } from "./webhook-sessions.ts";
-import { adoptHumanRoot, commit, release, rootForStart, type Reservation, type RootStart } from "./comms-root.ts";
+import { adoptHumanRoot, callerSnapshot, commit, release, rootForStart, type Reservation, type RootStart } from "./comms-root.ts";
 import { admitPaneWake, handFoldedMail, hasUnreadReplyWake, mailForTurn, markMailRead, markPaneMailRead, settleMail } from "./mail.ts";
 import { groupMentionTargets } from "./group-mentions.ts";
 import { turnRegistry, type LiveTurn } from "./turn-registry.ts";
@@ -273,7 +278,8 @@ import {
 } from "./send-idempotency.ts";
 import { INCOMPLETE_LOG_MESSAGE } from "./harness/bus.ts";
 import { ProviderReload } from "./harness/provider-reload.ts";
-import { ProviderUpdates, installProvider, latestRelease, probeProvider } from "./provider-updates.ts";
+import { ProviderUpdates, installLines, installProgress, installProvider, latestRelease, probeProvider } from "./provider-updates.ts";
+import { updateNotes } from "./update-notes.ts";
 import { ProviderRegistry } from "./harness/registry.ts";
 import { cancelPeerApprovalsFor, cancelPeerApprovalsForThread, dismissStalePeerCards, type ApprovalBus } from "./peer-approval.ts";
 import {
@@ -356,7 +362,7 @@ import { answeredRows, type Leftover, turnLeftovers } from "./turn-leftovers.ts"
 import { ownTurnReply, turnAddedMessage, turnSummaries, turnUnread } from "./turn-reply.ts";
 import { terminalReadGrant } from "./terminal-grant.ts";
 import { updateBridgeResponse, updateStateFromMessage } from "./update-proxy.ts";
-import { botClosedPanes, paneLabel, paneOpen, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
+import { botClosedPanes, finishedPanesNotice, paneLabel, paneOpen, raisePaneAttention, terminalPaneCountsResponse, terminalSendResponse, terminalSnapshotResponse, terminalStartResponse } from "./terminal-snapshot.ts";
 import { storageResponse } from "./storage.ts";
 import { closeBotPanes } from "./terminal-cleanup.ts";
 import { commitLaunchNote, submittedAgo } from "./launch-note.ts";
@@ -577,6 +583,7 @@ import { createWebReader, webReadRoute } from "./web-read.ts";
 import { createVerifyDoc } from "./verify-doc.ts";
 import { LIVE_VERIFY_V0, VERIFY_ROUTES } from "../shared/live-verify.ts";
 import { keepErrorReports, reportServerFailure, turnOffErrorReports } from "./error-reports.ts";
+import { ERROR_SITES } from "../shared/error-report.mjs";
 import { writeChatError, usageError, startQueuedTurn, runtimeErrorTool } from "./chat-error.ts";
 import { clientUsageNote, usageAccountName, usagePc } from "./usage-pc.ts";
 import { requestError, unknownRoute } from "./request-error.ts";
@@ -588,9 +595,10 @@ import { finishRevive, importTrashMarks, publishTrashMarks, type TrashSyncHost }
 import { importRooms, joinTeamRooms, publishRooms, roomEdited, roomRemoved, type RoomSyncHost } from "./room-sync.ts";
 import { createRoomThreads } from "./room-thread-sync.ts";
 import { syncHold } from "./sync-hold.ts";
-import { callLinesSinceLastUserTurn, createLiveCallRoutes, isCallKeyCard } from "./live-call.ts";
-import { exchangeVoiceOffer, voiceTrialSettings } from "./openai-live.ts";
+import { callLinesSinceLastUserTurn, createLiveCallRoutes, isCallKeyCard, parseCallTag } from "./live-call.ts";
+import { exchangeVoiceOffer, VoiceSessions, voiceTrialSettings } from "./openai-live.ts";
 import { bindVoiceTurn, voiceAnswer, voiceTurn } from "./voice-answer.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_MODEL_MOVED, geminiChatAuth, geminiKeyAccepted, geminiKeyRuns, recordGeminiKeyModelUnavailable, runsOnGeminiKey, savedKeyChatAuth } from "./gemini-key-mode.ts";
 import { antigravityMainSignedIn } from "./drivers/antigravity-home.ts";
 import { roomTail } from "./rooms/voice-tail.ts";
@@ -659,7 +667,16 @@ if (!existsSync(join(DATA_DIR, "profile-sync.json"))) {
 }
 const providerUpdates = new ProviderUpdates({
   nativeMuse: (cli) => process.platform !== "win32" || findCliCandidates(cli).length > 0,
-  latest: latestRelease, probe: probeProvider, install: installProvider,
+  latest: latestRelease, probe: probeProvider, install: installProvider, progress: installProgress, notes: updateNotes(DATA_DIR),
+  ended: (kind, status, { code, output, stalled }) => {
+    const result = `${kind} ${status}, ${stalled ? "stopped after nothing moved, " : ""}exit ${code ?? "none"}`;
+    const lines = installLines(output);
+    console.warn(`AI update: ${result}${lines && `: ${lines}`}`);
+    if (status !== "failed") return;
+    void reportServerFailure(terminalBridgeAccess, ERROR_SITES.aiUpdate, code ?? undefined);
+    // Relays check the event's name, so this one goes by a name they know.
+    teamSnags?.record({ event: "stalled", key: `ai-update:${kind}`, label: "AI update", detail: `${result}: ${lines.slice(-220)}` });
+  },
   keep: (cli, kind) => keepLauncher(cliLauncher(cli), { dir: DATA_DIR, kind, cli }),
   // Idle warm children close now; one serving a turn finishes it and is not kept, so the next reply starts the new version.
   hold: (engine) => warmPool.update(engine, "CLI update"),
@@ -1738,7 +1755,7 @@ const limitWaits = new LimitWaits({
     signedOut: id => signedOutLogin(id, registry, accounts),
     snapshot: (refused, source) => orderedLogins(usageRows().flatMap(({ id }) => source?.id === id ? source : waitLogin(id, id === refused) ?? []), cfg.usageOrder?.orders),
     allowed: slot => permitted(DATA_DIR, slot),
-    stopped: slot => registry.accountBlocked(slot.id) && !registry.signingOutNow(slot.id) &&
+    stopped: slot => registry.ownBlock(slot.id) && !registry.signingOutNow(slot.id) &&
       !accounts.shownDrain(slot.id) && (accounts.get(slot.id)?.generation ?? 0) === slot.generation,
     stored: id => rateLimitsByInstance.get(id),
     verify: async slot => {
@@ -1797,6 +1814,7 @@ const limitWaits = new LimitWaits({
     const config = instanceConfigs(cfg, accounts.snapshot)[selection.instanceId];
     return Boolean(instance && config && canRefreshUsage(instance.driverKind, config.environment, undefined, config.account));
   },
+  stayed: (threadId) => voiceRequests.stayed(threadId, "failed"),
   released: (row, detail) => { paneWake.noteArrived(row.botId, row.threadId); routineLimits.released(row); roomLimits.released(row, detail); },
   current: (botId, instanceId, scope) => scope?.origin?.roomLimitId ? roomLimits.current(botId, instanceId, scope) : routineLimits.current(botId, instanceId, scope),
   usage: async (row, binding) => {
@@ -1823,6 +1841,7 @@ const limitWaits = new LimitWaits({
     : row.origin.routineRunId ? routineLimits.dispatch(row, prompt)
       : startTurn(row.botId, prompt, { ...row.origin, threadId: row.threadId, cardContinuation: true, limitWaitId: row.id, rootStart: { kind: "inherit-thread" }, onDispatchError: () => limitWaits.dispatchFailed(row.id, row) }).then(() => undefined),
   changed: (row, usageWait) => {
+    if (!limitWaits.moving(row.threadId)) voiceRequests.stayed(row.threadId, "limit");
     if (!store.taskByThread(row.botId, row.threadId)) return;
     if (usageWait?.signedOut) return showSignOutSwitch(store, botAccounts, row, usageWait);
     const message = store.row(row.threadId, row.messageId);
@@ -2566,6 +2585,10 @@ const groupWithThread = (group: GroupRecord) => ({
   activeLeafId: store.activeLeaf(group.threadId),
 });
 
+const voiceRequests = new VoiceRequests(broadcast);
+// Cards the reviewer may still answer: nobody is asked until it could not.
+const reviewingCards = new Set<string>();
+
 // The store tells us what it wrote; this is the ONE place that turns those
 // into SSE frames. No mutation path can persist without emitting — the
 // property holds by construction, not by every call site remembering to
@@ -2651,6 +2674,15 @@ store.onChange((change) => {
     case "group.deleted":
       broadcast({ kind: "group.deleted", groupId: change.groupId, ...(change.hosted ? { hosted: true } : {}) });
       break;
+  }
+});
+store.onChange((change) => {
+  if (change.type !== "message" || change.imported) return;
+  const { threadId, message } = change;
+  const bot = store.botByThread(threadId);
+  if (bot) voiceRequests.landed(bot.id, threadId, message);
+  if (bot && message.kind === "options" && message.card && !message.card.answered) {
+    queueMicrotask(() => { if (!reviewingCards.has(message.id)) voiceRequests.settle(threadId, "question"); });
   }
 });
 
@@ -4079,7 +4111,7 @@ const callerForumScope = (botId: string, threadId: string): ForumPeerScope => {
   const { peerTurn, peer } = activePeerTurn({ live, pending, liveInterrupted, replaced });
   return resolveCallerForumScope({
     shared: sharedTurn(store, joinedRoomThreads)(threadId),
-    guest: guestRoomTurn(botId, threadId),
+    guest: guestStartedTurn(botId, threadId),
     peerTurn,
     peer,
   });
@@ -4208,6 +4240,7 @@ function markThreadInterrupted(threadId: string, botId: string, epoch: number) {
 
 function bindInterruptedTurn(threadId: string, turnId: string | undefined, botId: string, epoch: number) {
   pendingInterruptThreads.bind(threadId, botId, epoch, turnId);
+  voiceRequests.started(threadId, turnId);
 }
 
 function forgetTurnThread(threadId: string) {
@@ -4396,6 +4429,7 @@ const paneOwners = createPaneOwners({
   resolve: workerTurns.resolveWorkerTurn,
   ask: workerTurns.roomAsk,
   guest: guestStartedTurn,
+  asked: (botId, slot) => Boolean(callerSnapshot(botId, slot)?.rootId) && !turnRegistry.current(slot, botId)?.limited,
   room: slot => roomReplies.room(slot),
 });
 const playbookGate = createPlaybookGate(undefined, undefined, {
@@ -4503,6 +4537,7 @@ const watchdog = new TurnWatchdog({
   stallMs: TURN_STALL_MS,
   checkMs: 60_000,
   onStall: (turn) => {
+    voiceRequests.settle(turn.threadId, "failed");
     repeats.settle(turn.threadId);
     settlePendingToolMessages(turn.threadId);
     const bot = store.bot(turn.botId);
@@ -5047,6 +5082,7 @@ bus.subscribe((event: RuntimeEvent) => {
   if (!worded) return;
   event = worded;
   event = stripStrayUserTags(event);
+  event = voiceRequests.stamp(event, askHold.waiting);
   // saved before the completion frame goes out, so the window swaps its stream for the row without a gap
   let memberDeferredFinish = false;
   if (!member) stoppedReply.observe(event, () => stoppedTurnEnd(event));
@@ -5579,7 +5615,9 @@ bus.subscribe((event: RuntimeEvent) => {
       // auto mode answered took the early return above and never buzzes.
       const notifyHuman = () => {
         const card = store.row(roomThreadId, message.id)?.card;
+        const reviewed = reviewingCards.delete(message.id);
         if (!card || card.answered) return;
+        if (reviewed && bot) voiceRequests.settle(event.threadId, "question");
         routineRun = routines?.requestWaiting(event, routineOwnerId) ?? routineRun;
         if (!asker) return;
         // the bot is not working now — it is waiting on a person
@@ -5609,10 +5647,12 @@ bus.subscribe((event: RuntimeEvent) => {
         // Avoid buzzing the owner for a card the reviewer is about to answer.
         // A deny, failure, or timeout falls back to the normal notification;
         // if the human already answered meanwhile, notifyHuman is a no-op.
+        reviewingCards.add(message.id);
         void reviewTask
           .catch(() => false)
           .then((approved) => {
-            if (!approved) notifyHuman();
+            if (approved) reviewingCards.delete(message.id);
+            else notifyHuman();
           });
       } else {
         // Watch mode notifies immediately, but its background audit must not
@@ -5695,6 +5735,7 @@ bus.subscribe((event: RuntimeEvent) => {
       if (event.message === INCOMPLETE_LOG_MESSAGE) void reportServerFailure(terminalBridgeAccess);
       unreadTurns.start(event.threadId, event.turnId, store.rowMark(roomThreadId));
       const refused = event.paymentDue || event.planSpent;
+      if (refused || event.usageLimit) voiceRequests.limit(event.threadId, event.turnId);
       // Grok also reports a passing throttle as a usage limit, so only these two move on the limit itself.
       const limit = refused ? { resetsAt: event.usageLimit?.resetsAt ?? null, refused } : event.provider === "claudeAgent" || event.provider === "codex" ? event.usageLimit : undefined;
       const tool = runtimeErrorTool(event, (id) => Boolean(accounts.get(id)), profileSyncSettings.deviceId);
@@ -5876,7 +5917,11 @@ bus.subscribe((event: RuntimeEvent) => {
           }
           const finishBoardCalls = boardCalls.takeTurnEnd(event.threadId, event.ok && !interrupted);
           const finishForumTurn = forumTurnWatcher.detachTurnCompleted(bot.id, event.threadId, event.ok && !interrupted, undefined, undefined, event.turnId);
+          voiceRequests.completed(event, {
+            interrupted, waits: movingKeyModel || limitWaits.unsettled(event.threadId, event.turnId), asking: askHold.waiting(event.threadId),
+          });
           limitWaits.settled(event.threadId, event.turnId, event.ok, interrupted, event.promptAccepted);
+          voiceRequests.ended(event.threadId, event.turnId, event.ok, movingKeyModel || limitWaits.moving(event.threadId));
           if (paneNoteTurnThreads.has(event.threadId)) paneWake.completed(bot.id, event.threadId, event, stopped, () => heldPaneNoteWaiting(store, bot.id, event.threadId, row => webhookWork(row) !== !!origin));
           // settled → idle; a setup failure already marked it dead, keep that.
           // A room lane's turn ran beside the bot's own turn: only its lane frees, below.
@@ -5909,7 +5954,7 @@ bus.subscribe((event: RuntimeEvent) => {
                 !store.taskByThread(pendingMove.botId, pendingMove.threadId) ||
                 geminiChatAuth(cfg) !== "key" || geminiKeyRuns(pendingMove.requestedModel, apiKey) ||
                 isSendCancelled(pendingMove.opts.sendId) || isSendCancelled(pendingMove.opts.userMessage?.queueId)
-              ) return;
+              ) return voiceRequests.stayed(pendingMove.threadId, "failed");
               store.setResumeCursor(pendingMove.botId, pendingMove.instanceId, pendingMove.priorCursor, pendingMove.threadId);
               void startTurn(pendingMove.botId, pendingMove.text, pendingMove.opts).catch((error) => {
                 const message = error instanceof Error ? error.message : String(error);
@@ -6705,6 +6750,11 @@ function noteOwnerGroupSend(group: GroupRecord, threadId: string, text: string, 
   for (const responder of responders) noteOwnerGroupMessage(responder.id, group, threadId, text, order, [messageId, entryId]);
 }
 
+/** The owner typed this line on another of their PCs. A line a bot there wrote is not theirs. */
+function ownerLine(ask: RoomAsk) {
+  return askFromHost(ask) && roomEntry(ask.roomId, ask.entryId)?.author.kind === "host";
+}
+
 function noteRoomAsk(ask: RoomAsk) {
   const entry = roomEntry(ask.roomId, ask.entryId);
   if (askFromHost(ask) && entry) {
@@ -6872,12 +6922,19 @@ async function startTurn(botId: string, text: string, opts?: StartTurnOptions) {
     throw busyRejection("the bot is already working - interrupt it first");
   }
   const bot = store.bot(botId);
+  const spokenThread = opts?.threadId ?? bot?.threadId;
+  const spokenRefused = () => { if (spokenThread) voiceRequests.refused(spokenThread, opts?.userMessage?.sendId ?? opts?.sendId); };
   try {
     const selection = opts?.queuedModel;
     if (bot && !bot.busy && selection && !sameModelSelection(selection, bot.modelSelection)) {
       store.patchBot(botId, { modelSelection: selection, pendingModelSelection: bot.pendingModelSelection ?? bot.modelSelection });
     }
-    return await traceClaimedTurn(() => ({ botId, threadId: opts?.threadId, sendId: opts?.sendId ?? opts?.userMessage?.sendId }), () => startClaimedTurn(botId, text, opts));
+    const started = await traceClaimedTurn(() => ({ botId, threadId: opts?.threadId, sendId: opts?.sendId ?? opts?.userMessage?.sendId }), () => startClaimedTurn(botId, text, opts));
+    if (started.cancelled || started.dispatchFailed) spokenRefused();
+    return started;
+  } catch (error) {
+    if (!isBusyRejection(error)) spokenRefused();
+    throw error;
   } finally {
     if (opts?.reservation && !dispatchingReservations.has(opts.reservation)) release(opts.reservation);
     takeStartingHold(botId)();
@@ -7777,6 +7834,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const terminal = terminalIntegration(bot.id, threadId, session?.token);
         if (terminal) integrations.terminal = terminal;
       }
+      const finishedPanes = integrations.terminal ? finishedPanesNotice(terminalBridgeAccess, bot.id) : "";
       const selectedSkills = selectBundledSkills(
         text,
         instance.adapter.capabilities.phoneMcp === true ? ["phoneMcp"] : [],
@@ -8043,6 +8101,10 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       // a teammate bot's ask, a routine or a wake runs here on the same token, so it is refused at the search too; a typed turn's search stops short of its own ask
       grantSearch(bot.id, threadId, integrations.agents?.env.OMB_OWNER_CHATS === "1" && ownerSearchOpen(bot, threadId, notOwnerChats(), turnStartedByUser(opts) || opts?.ownerChats === true, readOnly), userMessage.id);
       const canMessage = !readOnly && Boolean(integrations.agents) && commsDepth < MAX_COMMS_DEPTH;
+      const peerLimited = commsDepth > 0 && (readOnly || webhook || !["private", "room"].includes(opts?.peerForum?.scope ?? ""));
+      if (peerLimited && integrations.agents) integrations.agents.env.OMB_PEER_LIMITED = "1";
+      // A turn that answers another bot has every tool but the ones that start one.
+      const fullTools = !readOnly && Boolean(integrations.agents) && !peerLimited;
       // @mentions in the user's message (the composer's tagging UI) become
       // an explicit delegation nudge — the agent still does the ask_bot call
       // itself, so the harness stays the single owner of turns/permissions
@@ -8068,16 +8130,19 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           )
         : canMessage && sectionPeers.length > 0
           ? peerAgentsSystemPrompt()
-          : "";
-      const credentialPrompt = canMessage ? ` ${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}` : "";
-      const routinePrompt = canMessage
+          : turnLimit && integrations.agents
+            ? peerTurnPrompt(turnLimit)
+            : "";
+      const credentialPrompt = fullTools ? ` ${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}` : "";
+      const routinePrompt = fullTools
         ? ` ${ROUTINE_GUIDANCE} For a one-off later step in this chat, call wake_me instead of a terminal countdown.`
         : "";
       const taskStatePrompt = integrations.agents && !readOnly
         ? ` ${TASK_STATE_GUIDANCE}${opts?.groupReply ? GROUP_PLAN_NOTICE : ""}`
         : "";
-      const reactPrompt = canMessage ? ` ${reactionToolGuidance()}` : "";
-      const showImagePrompt = canMessage ? ` ${slimStaticText(SHOW_IMAGE_GUIDANCE, instance.driverKind)}` : "";
+      const reactPrompt = fullTools ? ` ${reactionToolGuidance()}` : "";
+      const finishedNotice = await finishedPanes;
+      const showImagePrompt = fullTools ? ` ${slimStaticText(SHOW_IMAGE_GUIDANCE, instance.driverKind)}` : "";
 
       checkPreparation();
       // a rewound turn never resumes: its old cursors and seed die here,
@@ -8086,7 +8151,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
       // new cursor with it.
       if (!webhook && rewound) store.clearResumeCursors(bot.id, threadId);
       watch = watchdog.watch(threadId, bot.id);
-      registration = turnRegistry.prepare({ botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", attended: !webhook && !isUnattended(bot.id, threadId), depth: commsDepth, rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen, ...(commsDepth > 0 && { peerForum: opts?.peerForum ?? { scope: undefined } }) });
+      registration = turnRegistry.prepare({ botId: bot.id, threadId, owner: commsDepth ? "peer" : "user", attended: !webhook && !isUnattended(bot.id, threadId), depth: commsDepth, limited: integrations.agents?.env.OMB_PEER_LIMITED === "1", rootId, docFix: verifyDoc.fixTurn(bot.id, threadId, text), helperHint: turnStartedByUser(opts) && Boolean(integrations.terminal), importMemory: importOpen, ...(commsDepth > 0 && { peerForum: opts?.peerForum ?? { scope: undefined } }) });
       const started = await dispatchAdapterTurn(threadId, async () => {
         checkPreparation();
         const live = providerReload.started(threadId, instanceId, seed);
@@ -8125,7 +8190,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         const withLate = (base: string) => {
           const note = pauseTarget ? crossChatPause.noteFor(bot.id, threadId, pauseTarget, turnMessageOrder, turnOpts.userName) : null;
           if (note && note.seq > deliveredPauseSeq) deliveredPauseSeq = note.seq;
-          return [base, ...late, ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : []), ...(pressureNotice ? [pressureNotice] : []), ...(note ? [note.text] : [])].join("\n\n");
+          return [base, ...late, ...(notesNotice ? [notesNotice] : []), ...(memoryNotice ? [memoryNotice] : []), ...(unlandedNotice ? [unlandedNotice] : []), ...(finishedNotice ? [finishedNotice] : []), ...(pressureNotice ? [pressureNotice] : []), ...(note ? [note.text] : [])].join("\n\n");
         };
         const approval = bot.autoApprove && !readOnly ? "auto" : "ask";
         const system =
@@ -8163,7 +8228,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           taskStatePrompt +
           reactPrompt +
           showImagePrompt +
-          (canMessage ? teamReports.prompt() : "") +
+          (fullTools ? teamReports.prompt() : "") +
           (detailedRepliesEnabled(cfg) ? DETAILED_REPLY_INSTRUCTIONS : ALWAYS_REPLY_INSTRUCTIONS) +
           DEFAULT_RULES +
           accessRules(live.adapter.access?.({ approval, ...(readOnly ? { readOnly } : {}), cwd, leanStartup, integrations }), integrations) +
@@ -8396,6 +8461,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         if (joining && !joined && store.activeLeaf(threadId) !== preparedInput.leaf) input = prepareInput().input;
         const deliveryIds = holdNotes ? [] : paneNoteIds;
         if (joined) {
+          voiceRequests.dispatched(threadId);
           captureWorkerTurn();
           if (pauseTarget && turnMessageOrder !== undefined) crossChatPause.noteTurnDispatched(bot.id, threadId, pauseTarget, turnMessageOrder, deliveredPauseSeq);
           store.markPaneNotesDelivered(bot.id, threadId, deliveryIds.at(-1), deliveryIds);
@@ -8419,6 +8485,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
           bindVoiceTurn(input, bot.id, userMessage, initialText, () => ownsSend() && Boolean(voiceTrial() && teamReports.member()));
         }
         return paneDeliveries.dispatch(bot.id, threadId, deliveryIds, () => {
+          if (!lane) voiceRequests.dispatched(threadId, input[voiceTurn]);
           captureWorkerTurn();
           if (pauseTarget && turnMessageOrder !== undefined) crossChatPause.noteTurnDispatched(bot.id, threadId, pauseTarget, turnMessageOrder, deliveredPauseSeq);
           return session ? providerEvents.send(live.adapter, input, session) : live.adapter.sendTurn(input);
@@ -8487,6 +8554,7 @@ async function startClaimedTurn(botId: string, text: string, opts?: StartTurnOpt
         }
       }
       if (currentTurnEpoch(turnKey) !== epoch) return;
+      voiceRequests.settle(threadId, "failed");
       if (!ownsSend() || (opts?.limitWaitId && !limitWaits.canDispatch(opts.limitWaitId, selection, waitClaim))) {
         if (opts?.limitWaitId && !ownsSend()) limitWaits.dispatchFailed(opts.limitWaitId, waitClaim);
         store.setActivity(bot.id, "idle");
@@ -8679,7 +8747,7 @@ routines = new RoutineManager({
         () => routines!.checkCancelled(run.id),
         undefined,
         run.cardMessageId ? new Set([run.cardMessageId]) : undefined,
-        rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id }),
+        run.guest ? null : rootForStart(source.threadId, { kind: "scheduled", fireKey: run.id }),
         undefined, undefined, undefined, webhook,
       ).then((started) => {
         if (!started) onDispatchError("The routine's room is no longer available");
@@ -8917,19 +8985,34 @@ const groupQueues = new Map<string, Promise<void>>();
 const chainEdge = (from: string, to: string) => `${from}>${to}`;
 
 function routeGroupPost(group: GroupRecord, source: LiveTurn, text: string, messageId: string, webhook?: boolean) {
-  if (source.depth >= MAX_COMMS_DEPTH || stoppedSenders.get(group)?.has(source)) return;
+  if (stoppedSenders.get(group)?.has(source)) return;
   if (group.hosted && peopleOnlyRoom(group.hosted.roomId)) return;
   const { threadId } = group;
   const sameRoom = source.threadId === threadId ? source.roomMentionChain : undefined;
   const spoken = sameRoom?.spoken ?? new Set<string>();
+  const from = source.roomMentionChain && roomChain(source.roomMentionChain.spoken);
+  const { wakes } = roomChain(spoken, () => ({
+    wakes: from?.wakes ?? new Set(),
+    guest: Boolean(source.limited || from?.guest || guestStartedTurn(source.botId, source.threadId)),
+    forum: { scope: callerForumScope(source.botId, source.threadId), sourceThreadId: source.peerForum?.sourceThreadId ?? source.threadId },
+  }));
   for (const next of groupMentionTargets(store, group, source, text)) {
     const edge = chainEdge(source.botId, next.id);
+    const wake = `${threadId} ${edge}`;
+    // A bot that answered before this post can hear back from the bot it woke, once per pair in each group.
+    const answered = source.depth > 0 && spoken.has(next.id);
+    let claimed = false;
     void enqueueDrainedRoomTurn(next.id, threadId, {
       groupId: group.id, hop: source.depth + 1, spoken, rootId: source.rootId ?? undefined,
       instructionId: sameRoom ? source.turnLineId : messageId, chainAsk: sameRoom?.chainAsk,
-      post: { attended: source.attended === true }, webhook,
+      post: { attended: source.attended === true, entryId: store.row(threadId, messageId)?.roomEntryId }, webhook,
       // The final reply or an Everyone round gets first claim on the handoff.
-      ready: async () => !spoken.has(edge) && !spoken.has(next.id),
+      ready: async () => {
+        if (spoken.has(edge) || (!answered && spoken.has(next.id))) return false;
+        if (!claimed && source.depth > 0 && wakes.has(wake)) return false;
+        wakes.add(wake);
+        return (claimed = true);
+      },
       onDispatchError: reason => {
         if (reason === "the group was stopped" && store.groupByThread(threadId)) {
           appendDispatchError(next.id, threadId, false, askEndLine("cancelled", next.name), { botId: next.id, name: next.name, color: next.color });
@@ -9085,6 +9168,7 @@ configureRoomAsks({
       groupId: store.groupByThread(ask.threadId)?.id ?? "",
       hop: 0,
       askId: ask.id,
+      rootId: ownerLine(ask) ? rootForStart(ask.threadId, { kind: "human", messageKey: ask.entryId }) ?? undefined : undefined,
       onDispatchError: () => void endAsk(ask.id, "failed", undefined, "start"),
     });
   },
@@ -9096,8 +9180,12 @@ function roomLocalBotId(syncId: string) {
   return profileSyncSettings.syncChats && profileSyncSettings.folder ? localBotIdForGlobal(syncId) : undefined;
 }
 
+/** A bot whose turn this window cannot hear moved on; its working line counts from there. */
+function tellRoomStep(roomId: string, id: string, at: number | null) {
+  broadcast({ kind: "room.step", roomId, id, at });
+}
 configureRoomDoor({ store, botSyncId: (id) => chatSyncBotId(profileSyncSettings, id), removeMember: (...args) => groupRoutes.removeMember(...args),
-  onHelperExit: paneOwners.activity, mintRoomCode: () => phoneAccess.mintRoomCode(true), hostName: () => cfg.profile?.name?.trim() || "The host", hostAvatar: () => cfg.profile?.avatarUrl, turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }) });
+  onHelperExit: paneOwners.activity, mintRoomCode: () => phoneAccess.mintRoomCode(true), hostName: () => cfg.profile?.name?.trim() || "The host", hostAvatar: () => cfg.profile?.avatarUrl, turnLine: (threadId) => roomTurnLines.get(threadId), onPeopleChanged: (group) => broadcast({ kind: "group", group: publicGroupState(group) }), onStep: tellRoomStep });
 sweepRoomFiles(store.groups);
 const myRoomBotTurns: MyRoomBotTurns = new MyRoomBotTurns({
   client: { botSend: (...args) => guestClient.botSend(...args), botPicture: (...args) => guestClient.botPicture(...args), file: (...args) => guestClient.file(...args) },
@@ -9156,8 +9244,22 @@ const guestClient: GuestClient = new GuestClient({
   onStop: (roomId) => myRoomBotTurns.stop(roomId),
   botTurn: (roomId, id) => myRoomBotTurns.turn(roomId, id),
   botChain: (roomId) => myRoomBotTurns.chain(roomId),
+  onStep: tellRoomStep,
   alert: roomAlert,
 });
+const liveTurnSteps: LiveTurns = new Map();
+bus.subscribe(followTurnSteps({
+  turns: liveTurnSteps,
+  stale: staleTurnEvent,
+  seat: (threadId) => {
+    const mine = myRoomBotTurns.seat(threadId);
+    if (mine) return { steps: guestClient.steps, ...mine };
+    const reply = roomReplies.get(threadId);
+    const group = store.groupByThread(reply?.threadId ?? threadId);
+    const id = reply?.bot.id ?? group?.busyBotId;
+    return group?.hosted && id && group.threadId === (reply?.threadId ?? threadId) ? { steps: hostSteps, roomId: group.hosted.roomId, id } : undefined;
+  },
+}));
 bus.subscribe((event: RuntimeEvent) => {
   if (event.type === "turn.completed") void myRoomBotTurns.settled(event.threadId, event.ok);
 });
@@ -9212,7 +9314,8 @@ async function runGroupMemberTurn(
   const turnRootId = group.hosted && entryId ? hostedTurnRoot(group.hosted.roomId, entryId) : undefined;
   const peerAnswered = !hop && !cardContinuation && !group.hosted && !group.dm && instructionId &&
     store.groupAnswer(threadId, instructionId, botId)?.comm?.peer === "reply";
-  if (peerAnswered || (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId))) {
+  const tagId = post?.entryId ?? (typeof chainAsk === "object" ? chainAsk.answerId : undefined);
+  if (peerAnswered || (group.hosted && turnRootId && hostedBotAnswered(group.hosted.roomId, turnRootId, botId, tagId))) {
     if (authority) moveAsk(authority, "queued", "done");
     // a skipped turn may hold the drain's only wakeup for this bot, also while its private chat works
     queueMicrotask(drainQueuedSends);
@@ -9440,7 +9543,10 @@ async function runClaimedGroupMemberTurn(
   const guestAsked = requestId && (!askFromHost(lead) || riders.some((ask) => !askFromHost(ask)));
   // A teammate who may make bots work runs under the host's setting for this bot: Auto as set, else read-only.
   const guestReadOnly = Boolean(guestAsked && (!bot.autoApprove || !works));
-  if (guestAsked || guest || workers.guest) guestStartedTurns.add(`${botId} ${threadId}`);
+  const chain = roomChain(spoken);
+  if (guestAsked || guest || workers.guest) chain.guest = true;
+  const guestChain = chain.guest;
+  if (guestChain) guestStartedTurns.add(`${botId} ${threadId}`);
   else if (!limitClaim) guestStartedTurns.delete(`${botId} ${threadId}`);
   if (typed) wokenTurns.delete(`${botId} ${threadId}`);
   else if (!limitClaim) wokenTurns.add(`${botId} ${threadId}`);
@@ -9454,13 +9560,17 @@ async function runClaimedGroupMemberTurn(
     const terminal = terminalIntegration(bot.id, slot, session?.token);
     if (terminal) integrations.terminal = terminal;
   }
+  const finishedPanes = integrations.terminal ? finishedPanesNotice(terminalBridgeAccess, bot.id) : "";
   const owned = group.dm || requestId ? [] : ownerChats(bot, notOwnerChats());
   const searchable = instance.adapter.capabilities.agentsMcp === true && hasOwnerChat(store, owned);
   if (instance.adapter.capabilities.agentsMcp === true) {
     integrations.agents = agentsIntegration(bot.id, threadId, hop, searchable, !works || guestReadOnly, false, session?.token);
   }
+  const peerLimited = hop > 0 && (!works || guestReadOnly || webhook || guestChain);
+  if (peerLimited && integrations.agents) integrations.agents.env.OMB_PEER_LIMITED = "1";
   grantSearch(bot.id, threadId, searchable);
   const canMessage = works && Boolean(integrations.agents) && hop < MAX_COMMS_DEPTH;
+  const fullTools = works && Boolean(integrations.agents) && !peerLimited;
   const selectedSkills = selectBundledSkills(
     roomContext,
     instance.adapter.capabilities.phoneMcp === true ? ["phoneMcp"] : [],
@@ -9480,6 +9590,7 @@ async function runClaimedGroupMemberTurn(
     onDispatchError?.(message);
     return true;
   }
+  const finishedNotice = await finishedPanes;
   // Connected-app discovery is intentionally awaited before a provider owns
   // the bot. An interrupt during that setup window must still stop the queued
   // room operation before it starts a process.
@@ -9507,6 +9618,7 @@ async function runClaimedGroupMemberTurn(
     unattendedThreads.delete(slot);
     unattendedThreads.delete(threadId);
   }
+  if (guestAsked || !riders.every(ownerLine)) rootId = null;
   const deliverWake = cardContinuation === PANE_WAKE_PROMPT ? workers.delivered : undefined;
   groupSpeakers.set(slot, { botId: bot.id, name: bot.name, color: bot.color, deliverWake });
 
@@ -9532,7 +9644,9 @@ async function runClaimedGroupMemberTurn(
       )
     : canMessage
       ? peerAgentsSystemPrompt(true)
-      : "";
+      : hop >= MAX_COMMS_DEPTH && integrations.agents
+        ? peerTurnPrompt("room")
+        : "";
   const system = [
     `You are ${bot.name}, a bot in the room "${group.name}" in Wink.`,
     bot.title && `Role: ${bot.title}.`,
@@ -9540,16 +9654,16 @@ async function runClaimedGroupMemberTurn(
     `Room members: ${roster}, and ${userName} (the human).`,
     teammatesLine(group),
     group.bulletin.trim() && `Room bulletin (shared instructions for everyone):\n${group.bulletin.trim()}`,
-    `Reply as yourself, ${detailedRepliesEnabled(cfg) ? "" : "briefly and "}conversationally. To bring a teammate in, mention them like @Name — they'll see the conversation and respond.`,
+    `Reply as yourself, ${detailedRepliesEnabled(cfg) ? "" : "briefly and "}conversationally. To get an answer or work from a teammate, write @Name in plain text, not bold. A name without @ reaches nobody. Don't tag just to thank or confirm.`,
     reactionSystemGuidance(),
     coordinationPrompt,
-    canMessage && teamReports.prompt().trimStart(),
-    canMessage && `${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}`,
-    canMessage && ROUTINE_GUIDANCE,
+    fullTools && teamReports.prompt().trimStart(),
+    fullTools && `${CREDENTIAL_PROMPT}${savedKeysPrompt(cfg)}`,
+    fullTools && ROUTINE_GUIDANCE,
     integrations.agents && TASK_STATE_GUIDANCE + (group.dm ? "" : GROUP_PLAN_NOTICE),
     // a read-only teammate turn still mounts react: a reaction is not a write
-    Boolean(integrations.agents) && hop < MAX_COMMS_DEPTH && reactionToolGuidance(),
-    canMessage && SHOW_IMAGE_GUIDANCE,
+    Boolean(integrations.agents) && !peerLimited && reactionToolGuidance(),
+    fullTools && SHOW_IMAGE_GUIDANCE,
   ]
     .filter(Boolean)
     .join("\n");
@@ -9700,10 +9814,11 @@ async function runClaimedGroupMemberTurn(
     };
     const attended = post?.attended !== false && !webhook && !isUnattended(bot.id, threadId);
     turnRegistry.prepare({
-      botId: bot.id, threadId: roomThreadId, owner: "room", depth: hop, attended,
+      botId: bot.id, threadId: roomThreadId, owner: "room", depth: hop, attended, limited: integrations.agents?.env.OMB_PEER_LIMITED === "1",
       roomMentionChain: { spoken, readOnly: Boolean(access.readOnly), chainAsk: asked },
+      ...(hop > 0 && !peerLimited && { peerForum: chainForum(spoken, Boolean(group.hosted), threadId) }),
       turnLineId: cardContinuation ? undefined : dispatchedInstructionId,
-      rootId: rootForStart(roomThreadId, { kind: "inherit", rootId }),
+      rootId: rootForStart(roomThreadId, (deliverWake && !guestChain && !webhook && workers.start) || { kind: "inherit", rootId }),
       docFix: verifyDoc.fixTurn(bot.id, roomThreadId, text),
     }, slot);
     const accountNote = accountNotices.forTurn(bot.id);
@@ -9726,7 +9841,7 @@ async function runClaimedGroupMemberTurn(
       const input = guestTurnInput({
         ...roomLimit?.input,
         threadId,
-        text: [accountNote.text, topics, text, roomPauseNotice(), detailedRepliesEnabled(cfg) ? "" : GROUP_REPLY_LINE, member ? voteInstruction : ""].filter(Boolean).join("\n\n"),
+        text: [accountNote.text, topics, text, finishedNotice, roomPauseNotice(), detailedRepliesEnabled(cfg) ? "" : GROUP_REPLY_LINE, member ? voteInstruction : ""].filter(Boolean).join("\n\n"),
         system: roomSystem,
         hosted: true,
         ...access,
@@ -10419,11 +10534,13 @@ async function perBotLocalVmCountForModeChange(): Promise<number | null> {
 }
 
 let voiceCallsSeen: boolean | null = null;
+const voiceSessions = new VoiceSessions();
 /** Membership follows the relay link, so clients refetch the flag when it flips. */
 function voiceCallsChanged() {
   const now = teamReports.member();
   if (voiceCallsSeen !== null && voiceCallsSeen !== now) broadcast({ kind: "config", ...configStatus() });
   voiceCallsSeen = now;
+  if (!now) voiceSessions.endAll();
 }
 
 function voiceTrial() {
@@ -10792,7 +10909,10 @@ const botChatRoutes = createBotChatRoutes({
   bumpTurnEpoch,
   dispatchedAt: (threadId) => turnDispatchedAt.get(threadId),
   onSendNow: holdDelegationsForSend,
-  onStop: (botId) => discardSendHolds(commsBus, botId),
+  onStop: (botId) => {
+    voiceRequests.stopped(botId);
+    discardSendHolds(commsBus, botId);
+  },
   dispatchKey: (threadId) => dispatchKeys.get(threadId),
   markThreadInterrupted,
   flushInterruptedTask,
@@ -11006,7 +11126,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         const bot = source && store.bot(source.botId);
         if (!source || !bot || source.botId !== url.searchParams.get("self")) return json(res, 403, { error: "unknown sender" });
         const { botId, threadId } = source;
-        if (guestRoomTurn(botId, threadId) || peerTurnSource.has(threadId) || !ownerChats(bot, notOwnerChats()).includes(threadId)) {
+        if (callerForumScope(botId, threadId) !== "private" || turnRegistry.current(threadId, botId)?.limited || !ownerChats(bot, notOwnerChats()).includes(threadId)) {
           return json(res, 403, { error: "PC load is only available in the owner's own chats." });
         }
         const panes = await terminalPaneCountsResponse(terminalBridgeAccess);
@@ -11358,6 +11478,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       // the end, saying so is the only honest answer — a partial replay
       // would leave a permanent hole in its state.
       const resumed = since !== null && since <= lastSeq && since >= replayFloor;
+      if (!resumed) console.log(freshCopyLine(since === null ? null : lastSeq - since, Boolean(req.headers["last-event-id"] ?? url.searchParams.get("since")), relay));
       res.write(
         `data: ${JSON.stringify({
           kind: "hello",
@@ -11381,6 +11502,8 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       } else {
         // a window that opens mid-answer picks up another PC's typing from the text so far
         for (const preview of liveSync.previews()) res.write(`data: ${JSON.stringify(redactSecrets(preview))}\n\n`);
+        // a call that lost its connection for minutes still hears how its requests ended
+        for (const frame of voiceRequests.replay()) res.write(`data: ${JSON.stringify(frame)}\n\n`);
       }
 
       sseClients.add(client);
@@ -11542,7 +11665,9 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const readings = resolveDeviceLoads(picked, now, scope);
       const loads = Object.fromEntries([...readings].map(([id, { cpu, memUsed, memTotal }]) => [id, { cpu, memUsed, memTotal }]));
       const loadTtlMs = Object.fromEntries([...readings].map(([id, { ttlMs }]) => [id, Math.floor(ttlMs)]));
-      return json(res, 200, { devices, ...(readings.size > 0 && { loads, loadTtlMs }) });
+      // A PC with no record in a sync folder is missing from its own list.
+      const own = picked.some((device) => device.current) ? undefined : currentPcLoad(now);
+      return json(res, 200, { devices, ...(readings.size > 0 && { loads, loadTtlMs }), ...(own && { ownLoad: { cpu: own.cpu, memUsed: own.memUsed, memTotal: own.memTotal } }) });
     }
     if (method === "DELETE" && path.startsWith("/api/devices/")) {
       if (!credentials.bearerOk || !isLoopbackHost(req.headers.host)) return json(res, 403, { error: "Manage devices on this PC" });
@@ -11629,6 +11754,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       }
       // taken before the cold pages are read off this thread: an event meanwhile replays, and the client folds repeats by id
       const cursor = `${STREAM_ID}:${lastSeq}`;
+      const turnSteps: Record<string, LiveStep> = Object.fromEntries([...liveTurnSteps].map(([threadId, { at, writing }]) => [threadId, { at, writing }]));
       const sectionNames = createdSections.map(({ name }) => name);
       const [bots, groups] = await Promise.all([
         Promise.all(store.bots.map(async (bot) => {
@@ -11648,6 +11774,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
           }),
         ),
         queued: waitingSends(),
+        turnSteps,
         cursor,
         ...(store.botsFile === "unreadable" ? { botsUnreadable: true } : {}),
       });
@@ -11709,7 +11836,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const threadId = m[1]!;
       const bot = store.botByThread(threadId);
       const group = bot ? undefined : store.groupByThread(threadId);
-      if ((!bot && !group) || linkedFilesClosed(group, threadId)) return json(res, 404, { error: "no such conversation" });
+      if (!bot && !group) return json(res, 404, { error: "no such conversation" });
       return (m[2] === "folder" ? serveLinkedFolder : serveLinkedFile)(req, res, {
         ...credentials,
         holder: phone?.id,
@@ -11717,6 +11844,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
         messages: (target) => linkedMessages(threadId, target),
         deviceId: profileSyncSettings.deviceId,
         own: ownChat(threadId, Boolean(group?.hosted), joinedRoomThreads),
+        inFolders: linkedFilesInFolders(group, threadId),
         writerDeviceId: (messageId) => threadSyncGate.enabled ? threadSyncV2?.messageWriter(threadId, messageId) ?? null : messageWriter(DATA_DIR, threadId, messageId),
         rootsFor: (message) => {
           if (bot) return botOutputRoots(bot, threadId);
@@ -11945,7 +12073,7 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
       const bot = store.bot(m[1]);
       if (!bot) return json(res, 404, { error: "no such bot" });
       traceTerminalRead(bot.id, relay, received, res);
-      const snapshot = await terminalSnapshotResponse(terminalBridgeAccess, bot.id, url.searchParams.get("sessionId"), undefined, { panesOnly: url.searchParams.get("panes") === "1" });
+      const snapshot = await terminalSnapshotResponse(terminalBridgeAccess, bot.id, url.searchParams.get("sessionId"), undefined, { panesOnly: url.searchParams.get("panes") === "1", viewed: true });
       return json(res, snapshot.status, snapshot.body);
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/terminal\/start$/);
@@ -12064,10 +12192,21 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     m = path.match(/^\/api\/bots\/([\w-]+)\/call\/openai$/);
     if (m && method === "POST") {
       const botId = m[1]!;
-      const trial = await exchangeVoiceOffer(voiceTrial(), await readBody(req, 80 * 1024),
-        () => teamReports.member() && !res.destroyed ? store.bot(botId)?.threadId : undefined, fetch, store.bot(botId)?.name);
+      const offer = await readBody(req, 80 * 1024);
+      const call = botId + "/" + (parseCallTag({ id: offer?.callId })?.id ?? randomUUID());
+      voiceSessions.connecting(call);
+      const trial = await exchangeVoiceOffer(voiceTrial(), offer,
+        () => teamReports.member() && !res.destroyed && voiceSessions.has(call) ? store.bot(botId)?.threadId : undefined,
+        fetch, store.bot(botId)?.name, (hangUp) => voiceSessions.opened(call, hangUp));
+      if (trial.status !== 200) voiceSessions.end(call);
       res.setHeader("Cache-Control", "no-store");
       return json(res, trial.status, trial.body);
+    }
+    m = path.match(/^\/api\/bots\/([\w-]+)\/call\/openai\/end$/);
+    if (m && method === "POST") {
+      const ended = await readBody(req);
+      voiceSessions.end(m[1]! + "/" + ended?.callId, ended?.closed === true);
+      return json(res, 200, { ok: true });
     }
     m = path.match(/^\/api\/bots\/([\w-]+)\/call\/(token|task-context|lines|end)$/);
     if (m && method === "POST") {
@@ -12243,10 +12382,14 @@ const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     const engineUpdate = /^\/api\/instances\/([^/]+)\/update$/.exec(path);
-    if (engineUpdate && (method === "GET" || method === "POST")) {
+    if (engineUpdate && (method === "GET" || method === "POST" || method === "DELETE")) {
       if (relay || !credentials.bearerOk || !isLoopbackHost(req.headers.host)) return json(res, 403, { error: "Update engines on this PC" });
       const row = registry.describeSaved().find((entry) => entry.instanceId === engineUpdate[1]);
       if (!row || !registry.get(row.instanceId)) return json(res, 404, { error: "Unknown engine" });
+      if (method === "DELETE") {
+        providerUpdates.dismiss(row.driverKind);
+        return json(res, 200, { update: null });
+      }
       const update = await providerUpdates.check(row, method === "POST");
       return json(res, 200, { update });
     }

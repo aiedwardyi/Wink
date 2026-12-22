@@ -128,6 +128,8 @@ export function saveJoinedRoomLayout(layout: JoinedRoomLayout, unpin?: { roomId:
 export type SidebarOrder = {
   sectionOrder: string[];
   itemOrder: SidebarItemOrder;
+  /** Missing until the person first moves a pin: the pins then follow the sections. */
+  pinnedOrder?: string[];
 };
 
 export type SidebarPriority = "chief" | "pinned";
@@ -187,10 +189,26 @@ export function orderedSidebarItems(present: readonly string[], saved: readonly 
   return result;
 }
 
+/** The saved order of what is present; a newcomer goes next to its neighbour in the natural order. */
+function placeNewcomers(saved: readonly string[], natural: readonly string[]): string[] {
+  const present = new Set(natural);
+  const result = unique(saved).filter((id) => present.has(id));
+  for (const [index, id] of natural.entries()) {
+    if (result.includes(id)) continue;
+    const predecessor = natural.slice(0, index).reverse().find((candidate) => result.includes(candidate));
+    const successor = natural.slice(index + 1).find((candidate) => result.includes(candidate));
+    if (predecessor) result.splice(result.indexOf(predecessor) + 1, 0, id);
+    else if (successor) result.splice(result.indexOf(successor), 0, id);
+    else result.push(id);
+  }
+  return result;
+}
+
 export function partitionSidebarItemKeys(
   sectionOrder: readonly string[],
   itemOrder: Readonly<SidebarItemOrder>,
   priorityByKey: Readonly<Record<string, SidebarPriority | null | undefined>>,
+  pinnedOrder?: readonly string[],
 ): SidebarPriorityPartition {
   const partition: SidebarPriorityPartition = { chief: [], pinned: [], regular: {} };
   const seen = new Set<string>();
@@ -205,6 +223,7 @@ export function partitionSidebarItemKeys(
       else regular.push(key);
     }
   }
+  if (pinnedOrder) partition.pinned = placeNewcomers(pinnedOrder, partition.pinned);
   return partition;
 }
 
@@ -214,22 +233,14 @@ export function normalizeSidebarOrder(
   presentItems: Readonly<Record<string, readonly string[]>>,
 ): SidebarOrder {
   const sections = unique(presentSections);
-  const sectionSet = new Set(sections);
-  const savedSections = unique(order.sectionOrder).filter((id) => sectionSet.has(id));
-  for (const id of sections) {
-    if (savedSections.includes(id)) continue;
-    const naturalIndex = sections.indexOf(id);
-    const predecessor = sections.slice(0, naturalIndex).reverse().find((candidate) => savedSections.includes(candidate));
-    const successor = sections.slice(naturalIndex + 1).find((candidate) => savedSections.includes(candidate));
-    if (predecessor) savedSections.splice(savedSections.indexOf(predecessor) + 1, 0, id);
-    else if (successor) savedSections.splice(savedSections.indexOf(successor), 0, id);
-    else savedSections.push(id);
-  }
   const itemOrder: SidebarItemOrder = {};
   for (const id of sections) {
     itemOrder[id] = orderedSidebarItems(presentItems[id] ?? [], order.itemOrder[id] ?? []);
   }
-  return { sectionOrder: savedSections, itemOrder };
+  const sectionOrder = placeNewcomers(order.sectionOrder, sections);
+  if (!order.pinnedOrder) return { sectionOrder, itemOrder };
+  const present = new Set(Object.values(itemOrder).flat());
+  return { sectionOrder, itemOrder, pinnedOrder: unique(order.pinnedOrder).filter((key) => present.has(key)) };
 }
 
 export type SidebarItemDropPlace = "before" | "after" | "end";
@@ -243,9 +254,26 @@ export function sidebarRowDrop(
   from: { key: string; sectionId: string },
   to: { key: string; sectionId: string },
   priorityByKey: Readonly<Record<string, SidebarPriority | null>>,
+  pinned: readonly string[],
 ) {
   const priority = priorityByKey[from.key];
   const target = priorityByKey[to.key];
+  if (priority === "pinned" && target === "pinned") {
+    const fromIndex = pinned.indexOf(from.key);
+    const toIndex = pinned.indexOf(to.key);
+    if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return null;
+    const pinnedOrder = pinned.filter((key) => key !== from.key);
+    pinnedOrder.splice(toIndex, 0, from.key);
+    // Pins of one section keep sharing its slots in the order they show.
+    const keys = itemOrder[from.sectionId] ?? [];
+    const slots = pinnedOrder.filter((key) => keys.includes(key)).values();
+    return {
+      targetSectionId: undefined,
+      itemOrder: { ...itemOrder, [from.sectionId]: keys.map((key) => pinnedOrder.includes(key) ? slots.next().value! : key) },
+      pinnedOrder,
+      edge: fromIndex < toIndex ? "bottom" as const : "top" as const,
+    };
+  }
   const leavingPins = priority === "pinned" && target === null;
   if (!leavingPins && (priority !== target || (priority && from.sectionId !== to.sectionId))) return null;
   const keys = itemOrder[to.sectionId] ?? [];
@@ -360,7 +388,7 @@ export function sidebarOrderedItems(
   const sections = [UNASSIGNED_SECTION_ID, ...Object.keys(itemsBySection).filter((id) => id !== UNASSIGNED_SECTION_ID)];
   const normalized = normalizeSidebarOrder(order, sections, itemsBySection);
   const priorityByKey = Object.fromEntries(items.map((item) => [item.key, item.priority]));
-  const partition = partitionSidebarItemKeys(normalized.sectionOrder, normalized.itemOrder, priorityByKey);
+  const partition = partitionSidebarItemKeys(normalized.sectionOrder, normalized.itemOrder, priorityByKey, normalized.pinnedOrder);
   return [
     ...partition.chief,
     ...partition.pinned,
@@ -383,6 +411,7 @@ export function preferredStartupSelectionId(
 export function sameSidebarOrder(a: SidebarOrder, b: SidebarOrder): boolean {
   if (a.sectionOrder.length !== b.sectionOrder.length) return false;
   if (a.sectionOrder.some((id, index) => id !== b.sectionOrder[index])) return false;
+  if (a.pinnedOrder?.length !== b.pinnedOrder?.length || a.pinnedOrder?.some((key, index) => key !== b.pinnedOrder?.[index])) return false;
   const ids = new Set([...Object.keys(a.itemOrder), ...Object.keys(b.itemOrder)]);
   for (const id of ids) {
     const left = a.itemOrder[id] ?? [];

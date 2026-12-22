@@ -28,6 +28,7 @@ type RemoteTerminalPane = {
   main: boolean;
   exited?: boolean;
   workerActivity?: WorkerActivity;
+  workerRecorded?: boolean;
 };
 
 type RemoteTerminalSnapshot = {
@@ -262,7 +263,8 @@ export function RemoteTerminalView({
     // The next tick waits for this read, so a slow link never stacks them; a dropped one holds the poll only until the timeout.
     // A read still arriving then runs on and paints: cancelling it would drop a frame that is on its way.
     const tick = async () => {
-      await Promise.race([refresh(), new Promise<void>((done) => window.setTimeout(done, REFRESH_TIMEOUT_MS))]);
+      // A read counts as someone looking, so a page nobody sees makes none.
+      if (document.visibilityState !== "hidden") await Promise.race([refresh(), new Promise<void>((done) => window.setTimeout(done, REFRESH_TIMEOUT_MS))]);
       if (live) timer = window.setTimeout(tick, REFRESH_MS);
     };
     void tick();

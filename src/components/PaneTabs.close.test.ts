@@ -303,3 +303,27 @@ it("opens on desktop right-click and stays closed on touch-primary devices", asy
   await contextMenu(tabByName("a.png"));
   expect(menuEl()).toBeNull();
 });
+
+it("a phone tab held and let go in place opens the menu without opening the tab, and Close others keeps just that tab", async () => {
+  vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("coarse") || query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
+  await seedFour();
+  await render();
+  const open = selectedName();
+  expect(open).not.toBe("a.png");
+  const tab = tabByName("a.png");
+  const point = (type: string) => act(async () => { tab.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, button: 0, pointerId: 2, pointerType: "touch", clientX: 50, clientY: 20 })); });
+  // The browser clicks the tab after a touch ends, unless that touchend is stopped.
+  const lift = async () => { await point("pointerup"); const end = new TouchEvent("touchend", { bubbles: true, cancelable: true }); await act(async () => { tab.dispatchEvent(end); }); return end.defaultPrevented; };
+  await point("pointerdown");
+  expect(await lift()).toBe(false);
+  expect(menuEl()).toBeNull();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await point("pointerdown");
+  await act(async () => { vi.advanceTimersByTime(400); });
+  vi.useRealTimers();
+  expect(await lift()).toBe(true);
+  expect(menuRows().map((row) => row.textContent)).toEqual(["Close", "Close others", "Close all"]);
+  expect(selectedName()).toBe(open);
+  await act(async () => menuRows()[1]!.click());
+  expect(tabNames()).toEqual(["a.png"]);
+});

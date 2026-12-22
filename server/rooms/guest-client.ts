@@ -18,6 +18,7 @@ import { TOOL_STEPS, type ToolStep } from "../../shared/tool-step.ts";
 import { redactSecretsInText } from "../../shared/redact.ts";
 import { ROOM_TEXT_MAX, cleanRoomText, roomAuthorIsMine, roomMentionsHost } from "../../shared/room-routing.ts";
 import { HttpsError, httpsRequest, type HttpsDeps } from "../phone-relay/https.ts";
+import { RoomSteps } from "./steps.ts";
 import { DOCUMENT_MAX_BYTES, IMAGE_MAX_BYTES, MAX_MESSAGE_FILES, ROOM_FILE_TYPES } from "./files.ts";
 import {
   addJoinedEntries,
@@ -151,6 +152,7 @@ const frameSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("ended") }),
   // whose ask and the step are fixed words; anything else drops, so no tool name or path ever shows
   z.object({ kind: z.literal("steps"), plan: groupPlanSchema.optional() }),
+  z.object({ kind: z.literal("clock"), steps: z.array(z.object({ id, ago: z.number().nonnegative().nullable() })).max(1_000) }),
   z.object({ kind: z.literal("status"), working: z.array(z.object({ id, since: z.number(), askId: id.optional().catch(undefined), asker: z.string().regex(/^(?:host|person:[\w-]{1,64})$/).optional().catch(undefined), step: z.enum(TOOL_STEPS).optional().catch(undefined) })), online: z.array(id).max(1_000), waiting: z.array(id).optional(),
     helpers: z.array(helperStatus).max(200).optional(), offset: z.number().int().nonnegative().optional(), more: z.boolean().optional() }),
 ]);
@@ -171,11 +173,11 @@ export interface JoinedView {
   /** Who may make this PC's bots work: "host" or a person id. */
   works: string[];
   /** This PC's own bots the room still lists, by the host's id. */
-  myBots: Array<{ id: string; botId: string; working?: boolean; since?: number; waiting?: boolean; error?: string }>;
+  myBots: Array<{ id: string; botId: string; working?: boolean; since?: number; stepAt?: number; waiting?: boolean; error?: string }>;
   syncedBotIds?: string[];
   plans?: GroupPlan[];
-  /** Other bots answering now, on the host's PC or a teammate's; only while live. */
-  working: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>;
+  /** Other bots answering now, on the host's PC or a teammate's; only while live. `stepAt` is their latest step on this PC's clock. */
+  working: Array<{ id: string; since: number; stepAt?: number; asker?: string; askId?: string; step?: ToolStep }>;
   /** People with the room open now; empty from a host that does not say. */
   online: string[];
   /** Host bots waiting on a person's answer or approval; only while live. */
@@ -207,6 +209,8 @@ export interface GuestClientDeps {
   onStop?(roomId: string): void;
   /** What this PC's bots in the room are doing now. */
   botTurn?(roomId: string, id: string): { working?: boolean; since?: number; waiting?: boolean; error?: string } | undefined;
+  /** A bot in the room moved to a new step; `at` is null once its turn is over. */
+  onStep?(roomId: string, id: string, at: number | null): void;
   botChain?(roomId: string): number;
   alert?(alert: RoomAlert): void;
   https?: HttpsDeps;
@@ -238,6 +242,8 @@ function doorError(status: number, body: Buffer): { ok: false; status: number; e
   return failed(status, "unavailable");
 }
 
+const withStep = <T extends { id: string }>(bot: T, stepAt: number | undefined): T & { stepAt?: number } => (stepAt === undefined ? bot : { ...bot, stepAt });
+
 interface Sync {
   link: JoinedLink;
   req: ClientRequest | null;
@@ -255,6 +261,10 @@ interface Sync {
   plans?: GroupPlan[];
   /** The host's last status frame on this stream. */
   status?: { working: Array<{ id: string; since: number; asker?: string; askId?: string; step?: ToolStep }>; online: string[]; waiting?: string[] };
+  /** The other bots' latest steps, for this live stream. */
+  clock?: Map<string, number>;
+  /** The host takes this PC's bots' steps; an older one does not. */
+  takesSteps?: boolean;
   helpers?: Helper[];
   partialHelpers?: Helper[];
   statusConfirmed?: { stream: ClientRequest; working: string };
@@ -269,6 +279,13 @@ export class GuestClient {
   private readonly oldNames = new Set<string>();
   private readonly syncs = new Map<string, Sync>();
   private readonly statusPosts = new Map<string, Promise<unknown>>();
+  /** This PC's own bots' latest steps. */
+  readonly steps = new RoomSteps((roomId, id, at) => {
+    this.deps.onStep?.(roomId, id, at);
+    if (at !== null) void this.sendStep(roomId, id);
+  });
+  /** Step posts on their way; true when a newer step waits behind one. */
+  private readonly stepPosts = new Map<string, boolean>();
   private readonly sending = new Map<string, Promise<unknown>>();
   private readonly photos = new Map<string, Promise<Buffer | null>>();
   private readonly pending = new Map<string, number>();
@@ -305,13 +322,14 @@ export class GuestClient {
     return joinedRooms().map((room) => this.view(room));
   }
 
-  /** Held rows only, contiguous from the oldest held to the newest, so `hasMore` is the oldest seq past 1. */
-  room(roomId: string, limit = VIEW_ENTRIES): (JoinedView & { entries: JoinedEntry[]; hasMore: boolean; noticeEntry?: JoinedEntry }) | null {
+  /** Held rows only, contiguous from the oldest held to the newest, so `hasMore` is the oldest seq past 1. `from` reaches back to a row a reader has open. */
+  room(roomId: string, limit = VIEW_ENTRIES, from = Infinity): (JoinedView & { entries: JoinedEntry[]; hasMore: boolean; noticeEntry?: JoinedEntry }) | null {
     const room = joinedRoom(roomId);
     if (!room) return null;
     const notice = room.state?.notice && joinedEntry(roomId, room.state.notice.entryId);
-    const count = Math.trunc(limit) || VIEW_ENTRIES;
-    const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? Math.max(1, count) : VIEW_ENTRIES);
+    const open = Math.trunc((joinedEntries(roomId, 1)[0]?.seq ?? 0) - from) + 1;
+    const count = Math.max(1, Math.trunc(limit) || VIEW_ENTRIES, open);
+    const entries = joinedEntries(roomId, Number.isSafeInteger(count) ? count : VIEW_ENTRIES);
     return { ...this.view(room), plans: this.syncs.get(roomId)?.plans, entries, hasMore: (entries[0]?.seq ?? 1) > 1, ...(notice ? { noticeEntry: notice } : {}) };
   }
 
@@ -971,10 +989,10 @@ export class GuestClient {
     const listed = new Set(room.state?.teamBots?.filter((bot) => bot.owner === room.me.id).map((bot) => bot.id));
     const syncedBotIds = syncedRoomBots(room, this.deps.localBotId).map((bot) => bot.botId);
     const myBots = room.status === "joined" && listed.size
-      ? myRoomBots(room.roomId).filter((bot) => listed.has(bot.id)).map(({ id, botId }) => ({ id, botId, ...this.deps.botTurn?.(room.roomId, id) }))
+      ? myRoomBots(room.roomId).filter((bot) => listed.has(bot.id)).map(({ id, botId }) => withStep({ id, botId, ...this.deps.botTurn?.(room.roomId, id) }, this.steps.at(room.roomId, id)))
       : [];
     const status = link === "live" ? sync?.status : undefined;
-    const working = status?.working.filter((bot) => !listed.has(bot.id)) ?? [];
+    const working = status?.working.filter((bot) => !listed.has(bot.id)).map((bot) => withStep(bot, sync?.clock?.get(bot.id))) ?? [];
     const helpers = room.status === "joined" ? sync?.helpers?.map(job => !status && (job.state === "working" || job.state === "queued")
       ? { ...job, state: "unreachable" as const } : job) : undefined;
     const view: JoinedView = {
@@ -1037,6 +1055,7 @@ export class GuestClient {
     if (sync.stopped || sync.link === link) return;
     sync.link = link;
     sync.plans = undefined;
+    sync.clock = undefined;
     sync.partialHelpers = undefined;
     sync.status = undefined;
     sync.statusQueued = undefined;
@@ -1044,11 +1063,13 @@ export class GuestClient {
     // so a POST with no reply keeps the list unknown until a later POST confirms it.
     if (link !== "live") {
       sync.helperNames = false;
+      sync.takesSteps = false;
       this.clearAnswerRetry(sync);
       if (sync.statusConfirmed?.working !== "?") sync.statusConfirmed = undefined;
     }
     if (link === "live") {
       this.botsWorking(roomId);
+      for (const { id } of this.steps.ages(roomId)) void this.sendStep(roomId, id);
       void this.postAnswers(roomId, sync);
     }
     this.changed(roomId);
@@ -1098,6 +1119,27 @@ export class GuestClient {
       sync.statusQueued = undefined;
     });
     this.statusPosts.set(roomId, next);
+  }
+
+  /** Tells the host when this PC's bot last moved, after the list that says it is working. */
+  private async sendStep(roomId: string, id: string): Promise<void> {
+    if (!this.syncs.get(roomId)?.takesSteps) return;
+    const key = `${roomId}\n${id}`;
+    if (this.stepPosts.has(key)) return void this.stepPosts.set(key, true);
+    this.stepPosts.set(key, false);
+    try {
+      await this.statusPosts.get(roomId);
+      const at = this.steps.at(roomId, id);
+      const creds = joinedKey(roomId);
+      if (at === undefined || !creds || !this.syncs.get(roomId)?.takesSteps) return;
+      await this.call(creds.relayHost, "POST", `/room/v1/rooms/${roomId}/status`, creds.key, JSON.stringify({ clock: { id, ago: Math.max(0, Date.now() - at) } }));
+    } catch {
+      // the next step says it again
+    } finally {
+      const newer = this.stepPosts.get(key);
+      this.stepPosts.delete(key);
+      if (newer) void this.sendStep(roomId, id);
+    }
   }
 
   private backoff(tries: number): number {
@@ -1193,6 +1235,7 @@ export class GuestClient {
       if (host !== creds.relayHost) moveJoined(roomId, creds.key, host);
       sync.tries = 0;
       sync.helperNames = res.headers["x-orbit-helper-names"] === "1";
+      sync.takesSteps = res.headers["x-orbit-bot-steps"] === "1";
       this.setLink(roomId, sync, "live");
       if (!sync.stopped) void this.nameChanged(roomId);
       let text = "";
@@ -1260,6 +1303,15 @@ export class GuestClient {
         sync.plans = [...(sync.plans ?? []).filter(p => p.botId !== plan.botId), sharedPlan(plan)];
       }
       this.changed(roomId);
+    } else if (parsed.kind === "clock") {
+      const mine = new Set(myRoomBots(roomId).map((bot) => bot.id));
+      for (const { id, ago } of parsed.steps) {
+        if (mine.has(id)) continue;
+        const at = ago === null ? null : Date.now() - ago;
+        if (at === null) sync.clock?.delete(id);
+        else (sync.clock ??= new Map()).set(id, at);
+        this.deps.onStep?.(roomId, id, at);
+      }
     } else if (parsed.kind === "status") {
       if (parsed.offset === undefined) {
         sync.partialHelpers = undefined;

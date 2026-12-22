@@ -24,6 +24,14 @@ export function panZoom(zoom: ChartZoom, delta: ChartSpot): ChartZoom {
   };
 }
 
+/** Partway from one view to another; a spot both keep in place stays in place all the way. */
+export function zoomBetween(from: ChartZoom, to: ChartZoom, progress: number): ChartZoom {
+  const scale = from.scale * (to.scale / from.scale) ** progress;
+  const span = 1 / from.scale - 1 / to.scale;
+  const along = Math.abs(span) > 1e-9 ? (1 / from.scale - 1 / scale) / span : progress;
+  return { scale, x: from.x + (to.x - from.x) * along, y: from.y + (to.y - from.y) * along };
+}
+
 export function doubleTapZoom(zoom: ChartZoom, anchor: ChartSpot): ChartZoom {
   return zoom.scale > 1 ? FULL_ZOOM : zoomAt(zoom, 2, anchor);
 }

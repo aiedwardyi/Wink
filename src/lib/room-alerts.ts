@@ -1,18 +1,18 @@
-// The rooms this device keeps quiet, by chat id (group id or `joined:<roomId>`).
+// The rooms that alert on this device, by chat id (group id or `joined:<roomId>`): only the ones switched on by hand.
 import { useSyncExternalStore } from "react";
 
-export const ROOM_ALERTS_OFF_KEY = "openmausbot.roomAlertsOff.v1";
+export const ROOM_ALERTS_ON_KEY = "openmausbot.roomAlertsOn.v1";
 const ALL_NOTIFICATIONS_KEY = "omb-all-notifications";
 
 const watchers = new Set<() => void>();
 let cached: { raw: string | null; list: string[] } | null = null;
 
-export function roomAlertsOff(): string[] {
+export function roomAlertsOn(): string[] {
   let raw: string | null = null;
   try {
-    raw = globalThis.localStorage?.getItem(ROOM_ALERTS_OFF_KEY) ?? null;
+    raw = globalThis.localStorage?.getItem(ROOM_ALERTS_ON_KEY) ?? null;
   } catch {
-    // Storage blocked: every room alerts.
+    // Storage blocked: no room alerts.
   }
   if (cached?.raw === raw) return cached.list;
   let list: string[] = [];
@@ -20,16 +20,16 @@ export function roomAlertsOff(): string[] {
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     if (Array.isArray(parsed)) list = parsed.filter((chat): chat is string => typeof chat === "string");
   } catch {
-    // Corrupt: start over with every room on.
+    // Corrupt: start over with every room off.
   }
   cached = { raw, list };
   return list;
 }
 
 export function setRoomAlerts(chat: string, on: boolean): void {
-  const rest = roomAlertsOff().filter((each) => each !== chat);
+  const rest = roomAlertsOn().filter((each) => each !== chat);
   try {
-    globalThis.localStorage?.setItem(ROOM_ALERTS_OFF_KEY, JSON.stringify(on ? rest : [...rest, chat]));
+    globalThis.localStorage?.setItem(ROOM_ALERTS_ON_KEY, JSON.stringify(on ? [...rest, chat] : rest));
   } catch {
     return;
   }
@@ -59,5 +59,5 @@ export function useAllNotificationsOn(): boolean {
 }
 
 export function useRoomAlertsOn(chat: string): boolean {
-  return !useSyncExternalStore(watch, roomAlertsOff).includes(chat);
+  return useSyncExternalStore(watch, roomAlertsOn).includes(chat);
 }

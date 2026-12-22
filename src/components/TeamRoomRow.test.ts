@@ -329,6 +329,27 @@ describe("room transcript reads like a 1:1 chat", () => {
     expect(pane.querySelector('[data-mid="older"]')).not.toBeNull();
   });
 
+  it("measures a short window's rows the same at the bottom and just above it", async () => {
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    const host = await show(Array.from({ length: TRANSCRIPT_TAIL_SIZE }, (_, i) => line(String(i), i)));
+    const pane = host.querySelector<HTMLElement>("[data-team-room-transcript]")!;
+    Object.defineProperties(pane, { scrollHeight: { value: 4000, configurable: true }, clientHeight: { value: 600, configurable: true } });
+    const scroll = (top: number) => act(async () => {
+      pane.dispatchEvent(Object.assign(new Event("wheel", { bubbles: true }), { deltaY: top - pane.scrollTop }));
+      pane.scrollTop = top;
+      pane.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    const measured = () => pane.hasAttribute("data-compact-transcript");
+    await scroll(3400);
+    const following = measured();
+    await scroll(3280);
+    expect(pane.style.overflowAnchor).toBe("auto");
+    expect(measured()).toBe(following);
+    await scroll(3400);
+    expect(pane.style.overflowAnchor).toBe("none");
+    expect(measured()).toBe(following);
+  });
+
   it("opens room pictures in the shared viewer with next", async () => {
     vi.stubGlobal("Image", class { src = ""; });
     const picture = (id: string) => ({ id, name: `${id}.png`, bytes: 10, type: "image/png" });

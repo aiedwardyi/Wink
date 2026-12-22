@@ -512,6 +512,15 @@ it.each([[false, "en"], [true, "ko"]] as const)("gives a signed-out row a signed
   expect(row()).toBeNull();
 });
 
+it("writes a waiting sign-in's steps in its row's text size", async () => {
+  accounts[1] = { ...accounts[1]!, loginState: "pending" };
+  routes[`/api/accounts/${accounts[1]!.instanceId}/sign-in`] = { state: "pending", url: "https://auth.example/sign-in", inputGeneration: 7 };
+  await mount();
+  const row = host.querySelector(`[data-connection-account="${accounts[1]!.instanceId}"]`)!;
+  expect(row.querySelector("[data-account-head]")).not.toBeNull();
+  expect([...row.querySelector("form")!.parentElement!.classList]).toContain("text-[12px]");
+});
+
 it.each([false, true])("offers no Remove on a lone signed-out base, which nothing would clear (phone=%s)", async (phone) => {
   accounts = [Object.assign(accounts[0]!, { accountMain: true, snapshot: { state: "available", authenticated: false } })];
   board.engines[0]!.accounts = board.engines[0]!.accounts.filter((account) => account.id === "claude");

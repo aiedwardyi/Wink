@@ -1,10 +1,12 @@
-// One room's alerts on this device. Desktop toasts need no push; on a phone the first turn-on asks for push permission.
+// One room's own switches: alerts on this device, and Auto translate on this PC and its phones.
+// Alerts: Desktop toasts need no push; on a phone the first turn-on asks for push permission.
 import { useEffect, useRef, useState } from "react";
 import { SwitchRow } from "./BotDetailsRows";
 
 import { useI18n } from "@/lib/i18n";
 import { fallbackError } from "@/lib/error-text";
 import { setRoomAlerts, useRoomAlertsOn } from "@/lib/room-alerts";
+import { useAutoTranslate } from "@/lib/room-translate";
 import { trackScreen } from "@/lib/usage-stats";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { enableWebPush, readWebPushState, syncWebPushRooms, webPushSupported, type WebPushState } from "@/lib/web-push";
@@ -68,4 +70,10 @@ export function AlertsRow({ chat }: { chat: string }) {
   const { t } = useI18n();
   const { on, toggle } = useRoomAlerts(chat);
   return <SwitchRow label={t("room.alerts")} aria={t(on ? "teamRoom.alertsOff" : "teamRoom.alertsOn")} on={on} onToggle={toggle} />;
+}
+
+export function AutoTranslateRow({ base }: { base: string }) {
+  const { t } = useI18n();
+  const { shown, on, toggle } = useAutoTranslate(base);
+  return shown && <SwitchRow label={t("room.autoTranslate")} on={on} onToggle={toggle} />;
 }

@@ -1,14 +1,16 @@
 import { z } from "zod";
-import { OPENAI_SEND_PREFIX, isVoiceLine, voiceAnswerContent, type CallLine, type VoiceAnswer } from "../../../shared/live-call";
-import { isSentByPerson } from "../../../shared/open-question";
+import { OPENAI_SEND_PREFIX, isVoiceLine, voiceAnswerContent, type CallLine, type VoiceAnswer, type VoiceOutcome } from "../../../shared/live-call";
+import { isOpenRequest, isSentByPerson } from "../../../shared/open-question";
 import { isShownMessage } from "@/lib/shown-message";
 import type { Message } from "@/state/store-types";
 import { MIC_ERRORS, reached, told, type CallState, type Posted } from "./controller";
-import { VoiceTranscript, liveEvent } from "./openai-transcript";
+import { EarlySpeech } from "./openai-early";
+import { spokenPieces } from "./openai-spoken";
+import { PAUSE_MS, VoiceTranscript, liveEvent } from "./openai-transcript";
 import { sendPlain, type PlainMessage } from "./quick";
 
-export type VoicePost = { threadId: string; sdp: string } | PlainMessage |
-  { threadId: string; callId: string; recordOnly: true; lines: CallLine[] } |
+export type VoicePost = { threadId: string; sdp: string; callId: string } | PlainMessage |
+  { threadId: string; callId: string; recordOnly: true; lines: CallLine[]; ms?: number } |
   { threadId: string; sendId: string; text: string; deliver: "after"; call: { id: string; order: true } };
 type Update = { delegation_id: string | null; content: string };
 const answerSchema = z.object({ sdp: z.string().min(1) });
@@ -19,15 +21,46 @@ type Setup = {
   post: (path: string, body: VoicePost) => Promise<Posted>;
   delivery?: (sendId: string, notice: CallState["notice"]) => void;
   korean?: boolean;
+  /** Hands a call that never got going to the other voice. False keeps it here, failed. */
+  fallBack?: (muted: boolean) => boolean;
+  /** Has the server end this call at OpenAI, or only forget it when it is already `closed`. Must also get through while the page closes. */
+  hangUp?: (callId: string, closed?: boolean) => void;
+  /** The chat's latest rows, for an answer whose rows a lost connection kept away. */
+  rows?: () => Promise<readonly Message[] | undefined>;
 };
 
-type RequestTurn = { id: string; from: number; through: number; readyAt?: number };
-type Submitted = { id: string; order: string; received?: boolean; settled?: boolean; quiet?: boolean; notice?: CallState["notice"]; proof?: VoiceAnswer };
+type RequestTurn = { id: string; from: number; through: number; at: number; readyAt?: number; told?: true; held?: boolean };
+type Submitted = { id: string; order: string; received?: boolean; settled?: boolean; quiet?: boolean; notice?: CallState["notice"]; proof?: VoiceAnswer; moving?: boolean; fetched?: boolean };
 type Timer = ReturnType<typeof setTimeout>;
 const SETTLE_MS = 800;
+// In the real calls a word arrived at most 1.84 s after it was said.
+const ARRIVE_MS = 1_900;
+// Sound that has brought no word for this long is not speech.
+const NOISE_MS = 2_500;
+// The same loudness that counts as speech in the other calls.
+const LOUD = 0.03;
+const LINES_MAX = 50;
+const NOT_PASSED = "That was not passed on. Say you did not pass it on, or ask the caller to say it again. Never say it was sent.";
+const TAKEN_BACK = "The caller took that back before it was sent. Nothing was sent.";
+const WITH_BOT = "The earlier request was already passed on and is not cancelled. The caller can press Stop in the chat.";
+const SENT_BEFORE = "Those words were already passed on with the request before.";
+const PASSED_ON = "The request was passed on. Say only one short line such as 'On it.' in the caller's language. The outcome is unknown.";
+const LEFT_OUT = "The code and tables of this answer are in the chat. Say only that.";
+/** A call nobody uses ends by itself after this long. */
+export const QUIET_MS = 10 * 60_000;
+// Never the text of a card, an error or the chat. English, then Korean.
+const NOTICES = {
+  chat: ["There is a reply in the selected chat. Do not describe its contents or assume success.", "답은 채팅에 있어요."],
+  question: ["I have a question for you on the screen.", "화면에 질문을 하나 띄워 뒀어요."],
+  failed: ["That did not work. The chat says why.", "잘 안 됐어요. 이유는 채팅에 있어요."],
+  stopped: ["That request was stopped.", "그 요청은 중단됐어요."],
+  limit: ["My AI's limit is reached. The chat says when it goes on.", "제 AI 사용 한도가 다 찼어요. 언제 다시 되는지는 채팅에 있어요."],
+  cancelled: ["That request was cancelled before it ran.", "그 요청은 시작하기 전에 취소됐어요."],
+} as const;
 
 async function answerText(messages: readonly Message[], proof: VoiceAnswer, order: string) {
-  const { questionId, callId, sendId, turnId, answerIds, answerHash } = proof;
+  const { questionId, callId, sendId, turnId, answerIds, answerHash, answerFrom = 0 } = proof;
+  const source = proof.byTurn ? "answer" : "final_answer";
   if (!turnId || !answerHash || !Array.isArray(answerIds) || !answerIds.length) return;
   const missing = new Set(answerIds);
   if (missing.size !== answerIds.length) return;
@@ -46,13 +79,14 @@ async function answerText(messages: readonly Message[], proof: VoiceAnswer, orde
       if (i <= index || row.comm || row.from || row.webhook || row.stopped) return;
       if (row.replySource === "final_answer" && isShownMessage(row) && row.id !== answerIds[parts.length]) return;
     }
-    if (i <= index || parts.length === answerIds.length) continue;
+    // The call's own lines are saved while the bot works.
+    if (i <= index || parts.length === answerIds.length || isVoiceLine(row)) continue;
     if (row.parentId !== messages[i - 1]?.id || row.role === "user" || row.kind === "note" || row.kind === "routine.run" || row.comm?.wake) return;
     if (row.id !== answerIds[parts.length]) continue;
-    if (row.role !== "bot" || row.kind !== "text" || row.replyTurnId !== turnId || row.replySource !== "final_answer" ||
+    if (row.role !== "bot" || row.kind !== "text" || row.replyTurnId !== turnId || row.replySource !== source ||
         !isShownMessage(row) || !row.text?.trim() || row.placeholder || row.queued || row.quick || row.call || row.replyToId ||
         row.author || row.roomEntryId || row.takenHome || row.turnLineId || row.roomReplyId) return;
-    parts.push(row.text);
+    parts.push(row.text.slice(answerFrom));
   }
   if (parts.length !== answerIds.length) return;
   const bytes = new TextEncoder().encode(voiceAnswerContent(sendId, parts));
@@ -88,6 +122,23 @@ function meter(ctx: AudioContext, stream: MediaStream) {
   };
 }
 
+/** When the microphone last heard something as loud as speech. Reads far enough back for a poll to miss nothing. */
+function listen(ctx: AudioContext, stream: MediaStream) {
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 32_768;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  let loudAt: number | undefined;
+  return () => {
+    // A phone can hold the sound back. Then nothing tells whether someone speaks.
+    if (ctx.state === "suspended") return;
+    analyser.getFloatTimeDomainData(samples);
+    const last = samples.findLastIndex(sample => Math.abs(sample) > LOUD);
+    if (last >= 0) loudAt = performance.now() - (samples.length - 1 - last) / ctx.sampleRate * 1000;
+    return loudAt;
+  };
+}
+
 export class OpenAICall {
   private readonly setup: Setup;
   private readonly path: string;
@@ -97,10 +148,13 @@ export class OpenAICall {
   private readonly transcript = new VoiceTranscript();
   private readonly delegated = new Set<string>();
   private readonly submitted = new Map<string, Submitted>();
+  /** Requests whose one outcome the voice has. */
+  private readonly told = new Set<string>();
   private observation = 0;
   private snapshot: CallState = { status: "starting", muted: false };
   private started = false;
   private ready = false;
+  private used = false;
   private rtc?: RTCPeerConnection;
   private events?: RTCDataChannel;
   private mic?: MediaStream;
@@ -114,6 +168,26 @@ export class OpenAICall {
   private handshake?: Timer;
   private closing?: Timer;
   private hangUp = false;
+  private early?: EarlySpeech;
+  private lastLoud?: () => number | undefined;
+  private listening?: ReturnType<typeof setInterval>;
+  private heardAt = 0;
+  private endedAt = 0;
+  private length?: number;
+  private readonly spoken = new Map<string, string>();
+  private chat?: { messages: readonly Message[]; busy: boolean };
+  /** Sentences about a request that wait for the tap a phone needs. */
+  private unheard: [string | null, string][] = [];
+  private outbox: CallLine[] = [];
+  private writing?: Promise<boolean>;
+  private keeping?: Timer;
+  private recorded = false;
+  private parting?: CallLine;
+  private released = false;
+  /** The server may hold this call open. */
+  private offered = false;
+  private goodbye = false;
+  private hushed = "";
 
   constructor(setup: Setup) {
     this.setup = setup;
@@ -178,7 +252,7 @@ export class OpenAICall {
         this.output = meter(ctx, stream);
         if (this.ready) void this.play();
       };
-      rtc.addTrack(track, stream);
+      this.early = EarlySpeech.hold(ctx, stream, rtc.addTrack(track, stream));
       this.handshake = setTimeout(() => this.fail(), 30_000);
       const offer = await rtc.createOffer();
       if (this.ended) return;
@@ -187,14 +261,50 @@ export class OpenAICall {
       if (this.ended) return;
       const sdp = rtc.localDescription?.sdp;
       if (!sdp) return this.fail();
-      const reply = await this.setup.post(this.path + "/call/openai", { threadId: this.setup.threadId, sdp });
-      if (this.ended) return;
+      this.watchQuiet();
+      this.offered = true;
+      const reply = await this.setup.post(this.path + "/call/openai", { threadId: this.setup.threadId, sdp, callId: this.callId });
+      this.offered = reply.status === 200;
+      // The end of the call may have overtaken the offer, so the server never heard it.
+      if (this.ended) return this.leaveServer();
       const answer = answerSchema.safeParse(reply.data);
-      if (reply.status !== 200 || !answer.success) return this.fail();
+      // Lost access or another chat ends the call. Any other refusal is OpenAI's.
+      if (reply.status === 403 || reply.status === 409) this.used = true;
+      if (!this.offered || !answer.success) return this.fail();
       await rtc.setRemoteDescription({ type: "answer", sdp: answer.data.sdp });
     } catch (err) {
       this.fail(err instanceof Error ? MIC_ERRORS[err.name] : undefined);
     }
+  }
+
+  /** Compares clock times, so a hidden tab's slow timers end the call at most one tick late. */
+  private watchQuiet() {
+    let last = Date.now();
+    let { caption } = this.snapshot;
+    const off = this.subscribe(() => {
+      if (this.snapshot.caption === caption) return;
+      caption = this.snapshot.caption;
+      last = Date.now();
+    });
+    const timer = setInterval(() => {
+      const waiting = [...this.submitted.values()].some(job => (this.chat?.busy && !this.asked) || job.proof || job.moving);
+      if (waiting || !this.ready) last = Date.now();
+      else if (Date.now() - last >= QUIET_MS) this.endQuiet();
+    }, 15_000);
+    this.closed.signal.addEventListener("abort", () => { clearInterval(timer); off(); });
+  }
+
+  /** The turn that runs now waits for the caller's tap. The card of a turn that is over has a later request after it. */
+  private get asked() {
+    const last = this.chat?.messages.findLast(row => isOpenRequest(row) || (isSentByPerson(row) && !row.queued && !row.steered && !isVoiceLine(row)));
+    return Boolean(last && isOpenRequest(last));
+  }
+
+  private endQuiet() {
+    const minutes = QUIET_MS / 60_000;
+    const text = this.setup.korean ? `${minutes}분 동안 조용해서 통화를 끝냈어요.` : `Ended after ${minutes} quiet minutes.`;
+    this.parting = { who: "notice", text, at: Date.now(), quiet: true };
+    this.end();
   }
 
   private dropped() {
@@ -218,21 +328,48 @@ export class OpenAICall {
     }
     if (this.ended || voice.muted || run !== this.plays) return;
     const noSound = played ? undefined : true;
-    if (noSound !== this.snapshot.noSound) this.set({ noSound });
+    if (noSound !== this.snapshot.noSound) {
+      this.set({ noSound });
+      if (!noSound) {
+        this.sayUnheard();
+        if (this.chat) void this.observe(this.chat.messages, this.chat.busy);
+      }
+    }
   }
 
   private send(type: string, payload?: Update) {
     if (!this.ready || this.ended || this.events?.readyState !== "open") return;
+    const event_id = crypto.randomUUID();
     try {
-      this.events.send(JSON.stringify({ type, event_id: crypto.randomUUID(), ...payload }));
+      this.events.send(JSON.stringify({ type, event_id, ...payload }));
+      return event_id;
     } catch {
       this.fail();
     }
   }
 
-  private update(id: string, content: string, speak = false) {
+  private update(id: string | null, content: string, speak = false) {
     const audible = speak && !this.setup.sound.voice.muted && !this.snapshot.noSound;
-    this.send(audible ? "session.commentary.append" : "session.thinking.append", { delegation_id: id, content });
+    return this.send(audible ? "session.commentary.append" : "session.thinking.append", { delegation_id: id, content });
+  }
+
+  /** The verified answer, read out in order. */
+  private speak(id: string, answer: string) {
+    this.transcript.answered(answer);
+    const { pieces, left } = spokenPieces(answer);
+    for (const piece of pieces) {
+      const event = this.update(id, JSON.stringify({ answer: piece }), true);
+      if (event) this.spoken.set(event, id);
+    }
+    if (left) this.update(id, LEFT_OUT, true);
+  }
+
+  /** OpenAI turned one message down. The call goes on. */
+  private refused(event: string) {
+    const id = this.spoken.get(event);
+    if (!id) return;
+    for (const [other, owner] of this.spoken) if (owner === id) this.spoken.delete(other);
+    this.say(id, "chat");
   }
 
   private receive(raw: string) {
@@ -241,42 +378,61 @@ export class OpenAICall {
     if (!parsed.success) return;
     const event = parsed.data;
     if (event.type === "session.closed") {
-      if (!this.ended) this.finish();
+      this.goodbye = true;
+      if (!this.ended) this.fail(this.ready ? (this.setup.korean ? "OpenAI가 통화를 끝냈어요." : "OpenAI ended the call.") : undefined);
       this.release();
       return;
     }
-    if (this.ended && (!this.hangUp || event.type !== "session.input_transcript.delta")) return;
-    if (event.type === "session.error" || event.type === "error") return this.fail();
+    // After End the last words still land, and so does the handover that says they are for the bot.
+    const last = event.type === "session.input_transcript.delta" || event.type === "session.delegation.created";
+    if (this.ended && !(this.hangUp && last)) return;
+    if (event.type === "session.error" || (event.type === "error" && !this.ready)) return this.fail();
+    if (event.type === "error") {
+      if (event.error?.client_event_id) this.refused(event.error.client_event_id);
+      return;
+    }
     if (event.type === "session.started" && !this.ready) {
       clearTimeout(this.handshake);
       this.ready = true;
+      if (this.mic) this.lastLoud = listen(this.setup.sound.ctx, this.mic);
+      this.listening = setInterval(() => this.lastLoud?.(), 250);
       this.set({ status: "listening", startedAt: Date.now() });
+      this.early?.open();
       if (this.snapshot.muted) this.mute(true);
       void this.play();
       return;
     }
     if (!this.ready) return;
+    this.used = true;
     if (event.type === "session.delegation.created") {
       const id = event.delegation.id;
       if (this.delegated.has(id)) return;
       this.delegated.add(id);
       this.update(id, "");
-      if (this.ended) return;
+      if (this.released) return;
       const turn = this.transcript.begin(event.offset_ms, this.snapshot.muted);
       if (turn) {
-        this.turns.push({ id, ...turn, readyAt: performance.now() + SETTLE_MS });
+        const at = performance.now();
+        this.turns.push({ id, ...turn, at, readyAt: at + SETTLE_MS });
         void this.settle();
-      }
+      } else this.update(id, this.snapshot.muted ? NOT_PASSED : SENT_BEFORE, this.snapshot.muted);
       return;
     }
     if (!("delta" in event)) return;
     const user = event.type === "session.input_transcript.delta";
     if (user && this.transcript.omit(event.start_ms, event.end_ms, this.snapshot.muted)) {
-      this.turns = this.turns.filter(turn => event.start_ms > turn.through || event.end_ms <= turn.from);
+      const waiting = this.turns.filter(turn => event.start_ms > turn.through || event.end_ms <= turn.from);
+      const text = this.transcript.revokes(event.delta, event.start_ms, waiting) && this.transcript.pending(waiting, false).requests.at(-1)?.text;
+      this.turns = text ? [] : waiting;
+      if (text && !this.ended) this.set({ notice: { kind: "notSent", text } });
+      this.hold();
       void this.settle();
       return;
     }
-    const added = this.transcript.add(event, user ? "user" : "voice");
+    const now = performance.now();
+    if (user) this.heardAt = now;
+    const added = this.transcript.add(event, user ? "user" : "voice", now);
+    if (added) this.keep();
     if (!added || this.ended) return;
     if (user) {
       let turn = this.turns.find(t => event.start_ms > t.from && event.start_ms <= t.through);
@@ -291,10 +447,32 @@ export class OpenAICall {
         void this.settle();
       }
     }
+    if (added.quiet && !this.setup.sound.voice.muted) this.hushed = added.caption.text;
     if (added.quiet) this.interrupt();
     const { caption } = added;
     const status = this.setup.sound.voice.muted ? "paused" : caption.who === "user" ? "listening" : "speaking";
     this.set({ caption, status });
+  }
+
+  /** Words spoken just before a mute land after it. */
+  private hold() {
+    for (const turn of this.turns) if (turn.readyAt !== undefined) turn.readyAt = performance.now() + SETTLE_MS;
+  }
+
+  /** When every word said so far has arrived. It moves on while the caller speaks. Undefined when nothing tells. */
+  private wordsDue() {
+    const loud = this.lastLoud?.();
+    const left = this.early?.left ?? 0;
+    if (left) return performance.now() + left + ARRIVE_MS;
+    return loud === undefined ? undefined : loud + ARRIVE_MS;
+  }
+
+  /** The words are all in. A microphone too quiet to measure gets the fixed wait instead. */
+  private dueAt(turn: RequestTurn, readyAt: number) {
+    const due = this.wordsDue();
+    if (due === undefined || due < this.heardAt) return readyAt;
+    if (!this.transcript.heard(turn)) return Math.max(readyAt, Math.min(due, turn.at + NOISE_MS));
+    return Math.min(due, this.heardAt + NOISE_MS);
   }
 
   // Live has no final transcript event. Let late input settle during the acknowledgment interval.
@@ -305,31 +483,54 @@ export class OpenAICall {
       const index = this.turns.findIndex(t => t.readyAt !== undefined);
       const turn = this.turns[index];
       if (turn?.readyAt === undefined) return;
-      const wait = turn.readyAt - performance.now();
+      const wait = this.dueAt(turn, turn.readyAt) - performance.now();
       if (wait > 0) {
+        turn.held ||= performance.now() + wait > turn.readyAt;
         this.settling = setTimeout(() => this.settle(), Math.ceil(wait));
         return;
       }
       turn.readyAt = undefined;
-      const { requests, withdrawn } = this.transcript.pending(this.turns, false);
-      if (turn.through === withdrawn) {
-        this.turns.splice(0, index + 1);
+      const { requests, withdrawn, cancelled, dropped } = this.transcript.pending(this.turns, false);
+      const request = requests[0];
+      if (request?.through !== turn.through) {
+        if (turn.through === withdrawn) {
+          this.transcript.withdraw(cancelled);
+          this.turns.splice(0, index + 1);
+          this.update(turn.id, dropped ? TAKEN_BACK : this.transcript.anySent ? WITH_BOT : NOT_PASSED, true);
+        } else if (!turn.told) {
+          // A later handover may still speak for this one.
+          const later = withdrawn > turn.through || (request && request.through > turn.through);
+          const before = this.transcript.alreadySent(turn);
+          // Its words may still be on their way, also when the microphone tells nothing.
+          const left = later || before ? 0 : turn.at + ARRIVE_MS - performance.now();
+          if (left > 0) {
+            turn.readyAt = performance.now();
+            this.settling = setTimeout(() => this.settle(), Math.ceil(left));
+            return;
+          }
+          turn.told = true;
+          if (!later) this.update(turn.id, before ? SENT_BEFORE : NOT_PASSED, !before);
+          // The caller is asked to say it again, so words that still land for it stay out.
+          if (!later && !before) this.turns.splice(index, 1);
+        }
         continue;
       }
-      const request = requests[0];
-      if (request?.through !== turn.through) continue;
-      this.transcript.sent(request.correctedThrough ?? turn.through);
+      // Speech that ran on past the handover belongs to it. No second handover is certain to come.
+      const more = turn.held && this.turns.length === 1 && requests[1]?.last !== undefined ? requests[1] : undefined;
+      this.transcript.sent(more?.last ?? request.correctedThrough ?? turn.through);
       this.turns.splice(0, index + 1);
-      this.sending = this.submit(turn.id, request.text);
+      // "Stop" only began this request, it was not meant for the voice.
+      if (/\p{L}$/u.test(this.hushed) && request.text.startsWith(this.hushed + " ")) this.resume();
+      this.sending = this.submit(turn.id, more ? request.text + " " + more.text : request.text, turn.through);
       await this.sending;
       this.sending = undefined;
     }
   }
 
-  private async submit(id: string, text: string) {
+  private async submit(id: string, text: string, through: number) {
     const sendId = OPENAI_SEND_PREFIX + crypto.randomUUID();
     const { threadId } = this.setup;
-    const job: Submitted = { id, order: text, quiet: this.snapshot.muted || this.setup.sound.voice.muted };
+    const job: Submitted = { id, order: text, quiet: this.setup.sound.voice.muted };
     this.submitted.set(sendId, job);
     let refused = false;
     try {
@@ -339,19 +540,26 @@ export class OpenAICall {
       if (job.settled) return;
       refused = data.cancelled === true || data.dispatchFailed === true || (status >= 400 && status < 500);
       if (status === 202 && data.ok === true && data.threadId === threadId && !data.cancelled && !data.dispatchFailed) {
-        this.update(id, data.queued ? "Request queued." : "Request accepted. The outcome is unknown.");
+        // It waits behind a card that only a tap answers.
+        if (data.queued && this.chat?.busy && this.asked) return this.say(id, "question");
+        // The empty message at the handover cancelled OpenAI's own "On it", so this is the one the caller hears.
+        const spoke = this.transcript.spokeSince(through);
+        this.update(id, spoke ? (data.queued ? "Request queued." : "Request accepted. The outcome is unknown.") : PASSED_ON, !spoke);
         return;
       }
     } catch {
       // A lost receipt must not cause a second order.
     }
     if (job.settled || (!refused && job.received)) return;
-    if (refused) this.submitted.delete(sendId);
+    if (refused) {
+      this.submitted.delete(sendId);
+      this.told.add(sendId);
+    }
     job.notice = { kind: refused ? "notSent" : "unconfirmed", text };
     this.setup.delivery?.(sendId, job.notice);
     if (this.ended) return;
     this.set({ notice: job.notice });
-    this.update(id, "Delivery not confirmed. Check the chat before trying again.");
+    this.update(id, "Delivery not confirmed. Check the chat before trying again.", true);
   }
 
   cancelled(ids: string[]) {
@@ -362,16 +570,46 @@ export class OpenAICall {
       this.submitted.delete(sendId);
       if (job.notice) this.setup.delivery?.(sendId, undefined);
       this.set({ notice: { kind: "notSent", text: job.order, why: "cancelled" } });
-      this.update(job.id, "Queued request cancelled before it ran.");
+      this.tell(sendId, job, "cancelled");
     }
   }
 
+  /** The server's word on what became of a request whose answer is not read out. */
+  outcome({ botId, threadId, callId, sendId, outcome }: VoiceOutcome) {
+    if (this.ended || callId !== this.callId || botId !== this.setup.botId || threadId !== this.setup.threadId) return;
+    const job = this.submitted.get(sendId);
+    if (job?.settled || this.told.has(sendId)) return;
+    if (outcome !== "moving") this.tell(sendId, job, outcome);
+    else if (job) job.moving = true;
+  }
+
+  private tell(sendId: string, job: Submitted | undefined, outcome: keyof typeof NOTICES) {
+    this.told.add(sendId);
+    this.submitted.delete(sendId);
+    if (job) job.settled = true;
+    // A request whose receipt was refused has no hand-off left to answer.
+    this.say(job?.id ?? null, outcome, job?.quiet);
+  }
+
+  private say(id: string | null, outcome: keyof typeof NOTICES, quiet = false) {
+    if (outcome === "question") this.transcript.answered("?", "open");
+    const text = NOTICES[outcome][this.setup.korean ? 1 : 0];
+    if (this.snapshot.noSound && !quiet) this.unheard.push([id, text]);
+    else this.update(id, text, !quiet);
+  }
+
+  private sayUnheard() {
+    for (const [id, text] of this.unheard.splice(0)) this.update(id, text, true);
+  }
+
   async observe(messages: readonly Message[], busy: boolean, proof?: VoiceAnswer) {
+    this.chat = { messages, busy };
     if (!this.submitted.size || this.ended) return;
     if (proof) {
       if (proof.callId !== this.callId || proof.botId !== this.setup.botId || proof.threadId !== this.setup.threadId) return;
       const job = this.submitted.get(proof.sendId);
-      if (!job || job.quiet) return;
+      if (!job) return;
+      if (job.quiet) return this.tell(proof.sendId, job, "chat");
       job.proof = proof;
     }
     const observation = ++this.observation;
@@ -422,35 +660,51 @@ export class OpenAICall {
         row.role === "bot" && !row.author && !row.roomEntryId;
       if (row.replySource !== "answer" && !linkedFinal) continue;
       const job = this.submitted.get(ask.sendId);
-      if (!job || job.settled || job.proof) continue;
-      job.settled = true;
-      this.update(job.id, "There is a reply in the selected chat. Do not describe its contents or assume success.", !job.quiet);
+      if (!job || job.settled || job.proof || job.moving) continue;
+      this.tell(ask.sendId, job, "chat");
     }
     if (busy) return;
     for (const [sendId, job] of this.submitted) {
       if (!job.proof) continue;
-      if (job.quiet || this.snapshot.noSound || this.snapshot.muted || this.setup.sound.voice.muted) {
-        job.proof = undefined;
+      if (job.quiet || this.setup.sound.voice.muted) {
+        this.tell(sendId, job, "chat");
         continue;
       }
+      // The answer waits for the tap that lets a phone play it.
+      if (this.snapshot.noSound) continue;
       const answer = await answerText(messages, job.proof, job.order).catch(() => undefined);
       if (this.ended || observation !== this.observation) return;
-      if (answer === null) continue;
-      job.proof = undefined;
-      if (!answer || this.submitted.get(sendId) !== job || job.quiet || this.snapshot.muted ||
-          this.setup.sound.voice.muted || this.snapshot.noSound) continue;
+      if (this.snapshot.noSound || this.submitted.get(sendId) !== job) continue;
+      if (answer === null && !job.fetched) {
+        if (job.fetched === undefined) void this.refetch(job);
+        continue;
+      }
+      if (!answer || job.quiet || this.setup.sound.voice.muted) {
+        this.tell(sendId, job, "chat");
+        continue;
+      }
       job.settled = true;
+      this.told.add(sendId);
       this.submitted.delete(sendId);
-      this.update(job.id, JSON.stringify({ answer }), true);
+      this.speak(job.id, answer);
     }
+  }
+
+  /** Looks once more for the rows a proof needs. Without them the reply is only in the chat. */
+  private async refetch(job: Submitted) {
+    job.fetched = false;
+    const rows = await this.setup.rows?.().catch(() => undefined);
+    job.fetched = true;
+    if (this.chat) await this.observe(rows ?? this.chat.messages, this.chat.busy);
   }
 
   mute(muted: boolean) {
     if (this.ended) return;
     for (const track of this.mic?.getAudioTracks() ?? []) track.enabled = !muted;
     if (muted) {
-      for (const job of this.submitted.values()) job.quiet = true;
+      this.early?.direct();
       this.transcript.mute();
+      this.hold();
     }
     this.set({ muted });
     this.send(muted ? "session.input_audio.mute" : "session.input_audio.unmute");
@@ -461,6 +715,7 @@ export class OpenAICall {
     for (const job of this.submitted.values()) job.quiet = true;
     this.setup.sound.voice.muted = true;
     this.set({ status: "paused", noSound: undefined });
+    this.sayUnheard();
     this.send("session.instructions.append", { delegation_id: null, content: "Stay silent until speech resumes. Discard the interrupted answer." });
   }
 
@@ -469,6 +724,7 @@ export class OpenAICall {
     const { voice, ctx } = this.setup.sound;
     const quiet = voice.muted;
     voice.muted = false;
+    this.hushed = "";
     this.set({ status: "listening" });
     if (quiet) this.send("session.instructions.append", { delegation_id: null, content: "Speech is enabled again. Wait for a new question. Never replay earlier speech." });
     void ctx.resume().catch(() => {});
@@ -477,12 +733,22 @@ export class OpenAICall {
 
   private fail(message?: string) {
     if (this.ended) return;
+    if (!message && !this.used && this.setup.fallBack?.(this.snapshot.muted)) {
+      this.send("session.close");
+      this.stop();
+      this.release();
+      return;
+    }
+    const unsent = this.ready ? this.transcript.pending(this.turns, true, performance.now()).requests.map(request => request.text).join(" ") : "";
+    if (unsent) {
+      this.set({ notice: { kind: "notSent", text: unsent } });
+      this.parting = { who: "notice", text: told("not sent: call ended", unsent), at: Date.now() };
+    }
     this.finish(message ?? (this.setup.korean ? "OpenAI 음성 연결을 확인해 주세요." : "Check the OpenAI voice connection."));
     this.release();
   }
 
   revoke() {
-    this.transcript.clear();
     this.end(false);
     this.hangUp = false;
     this.release();
@@ -492,33 +758,67 @@ export class OpenAICall {
     if (this.ended) return;
     const wait = this.ready && this.events?.readyState === "open";
     if (sendWords && this.ready) this.hangUp = true;
-    if (wait) this.send("session.close");
+    // The last words are still on their way, so the line stays open for them.
+    this.early?.finish();
+    const due = !wait || !sendWords ? 0 :
+      this.setup.sound.ctx.state === "suspended" ? ARRIVE_MS : (this.wordsDue() ?? 0) - performance.now();
+    if (wait && due <= 0) this.send("session.close");
     if (this.ended) return;
     this.finish();
-    if (wait) this.closing = setTimeout(() => this.release(), 1_500);
-    else this.release();
+    if (!sendWords) this.leave();
+    if (!wait || !sendWords) return this.release();
+    // The page may go away while the last words or OpenAI's goodbye are still on their way.
+    globalThis.addEventListener?.("pagehide", this.release);
+    if (due <= 0) return this.closeLater();
+    this.closing = setTimeout(() => {
+      try {
+        this.events?.send(JSON.stringify({ type: "session.close", event_id: crypto.randomUUID() }));
+      } catch {
+        return this.release();
+      }
+      this.closeLater();
+    }, Math.ceil(due));
   }
 
-  private finish(error?: string) {
+  /** The call's one last word to the server. */
+  private leaveServer() {
+    if (!this.offered) return;
+    if (this.goodbye) this.setup.hangUp?.(this.callId, true);
+    else this.setup.hangUp?.(this.callId);
+  }
+
+  private closeLater() {
+    this.closing = setTimeout(this.release, 1_500);
+  }
+
+  private stop() {
     this.closed.abort();
     clearTimeout(this.handshake);
     clearTimeout(this.settling);
+    clearTimeout(this.keeping);
+    clearInterval(this.listening);
+    this.endedAt = performance.now();
+    if (this.snapshot.startedAt !== undefined) this.length = Date.now() - this.snapshot.startedAt;
     this.submitted.clear();
     for (const track of this.mic?.getTracks() ?? []) track.stop();
-    const { ctx, voice } = this.setup.sound;
     this.remote = undefined;
+    this.setup.sound.voice.srcObject = null;
+  }
+
+  private finish(error?: string) {
+    this.stop();
+    const { ctx, voice } = this.setup.sound;
     voice.pause();
-    voice.srcObject = null;
-    void ctx.close().catch(() => {});
+    if (!this.early?.left) void ctx.close().catch(() => {});
     this.set({ status: error ? "failed" : "ended", error, caption: undefined, pending: undefined });
   }
 
-  private release() {
+  private release = () => {
+    if (this.released) return;
+    this.released = true;
     clearTimeout(this.closing);
-    const words = this.hangUp ? this.transcript.pending(this.turns, true).requests.map(request => request.text) : [];
-    this.hangUp = false;
-    this.turns.length = 0;
-    const lines = this.transcript.drain(this.snapshot.startedAt ?? Date.now());
+    globalThis.removeEventListener?.("pagehide", this.release);
+    this.leaveServer();
     const channel = this.events;
     this.events = undefined;
     if (channel) {
@@ -528,23 +828,84 @@ export class OpenAICall {
     }
     this.rtc?.close();
     this.rtc = undefined;
-    if (lines.length) void this.save(lines, words);
+    const { ctx } = this.setup.sound;
+    if (this.early?.left && ctx.state !== "closed") void ctx.close().catch(() => {});
+    const words = this.hangUp ? this.transcript.pending(this.turns, true, this.endedAt).requests.map(request => request.text) : [];
+    this.hangUp = false;
+    this.turns.length = 0;
+    const lines = this.transcript.take(this.snapshot.startedAt ?? Date.now());
+    this.transcript.clear();
+    if (this.parting) lines.push(this.parting);
+    if (lines.length || this.outbox.length || this.length !== undefined) void this.save(lines, words);
+  };
+
+  /** Saves each line once four seconds have passed since its last word. */
+  private keep() {
+    if (this.keeping !== undefined || this.ended) return;
+    this.keeping = setTimeout(() => {
+      this.keeping = undefined;
+      const lines = this.transcript.take(this.snapshot.startedAt ?? Date.now(), performance.now() - PAUSE_MS);
+      if (lines.length) {
+        this.outbox.push(...lines);
+        void this.write();
+      }
+      if (this.transcript.unsaved) this.keep();
+    }, 1_000);
+  }
+
+  /** The page may be gone in a moment, so what is left goes out now. The chat keeps a line it already has once. */
+  private leave() {
+    this.outbox.push(...this.transcript.take(this.snapshot.startedAt ?? Date.now()));
+    const { length } = this;
+    this.length = undefined;
+    if (this.outbox.length || this.recorded) void this.flush(length);
+    this.outbox = [];
+  }
+
+  private write(ms?: number) {
+    const written = this.writing ? this.writing.then(() => this.flush(ms)) : this.flush(ms);
+    this.writing = written;
+    void written.then(() => { if (this.writing === written) this.writing = undefined; });
+    return written;
+  }
+
+  /** What could not be saved stays in front of the next line. False when the chat takes no more lines. */
+  private async flush(ms?: number): Promise<boolean> {
+    let last = false;
+    for (let left = this.outbox; !last; left = left.slice(LINES_MAX)) {
+      const lines = left.slice(0, LINES_MAX);
+      last = lines.length === left.length;
+      if (!lines.length && ms === undefined) return true;
+      this.recorded = true;
+      const saved = await this.setup.post(this.path + "/call/lines", {
+        threadId: this.setup.threadId, callId: this.callId, recordOnly: true, lines, ms: last ? ms : undefined,
+      }).catch(() => undefined);
+      if (saved && [403, 404, 412].includes(saved.status)) {
+        this.outbox = [];
+        return false;
+      }
+      if (!saved || saved.status >= 400) return true;
+      this.outbox = this.outbox.filter(line => !lines.includes(line));
+    }
+    return true;
   }
 
   private async save(lines: CallLine[], words: string[]) {
     const { post, botId, threadId } = this.setup;
-    const write = (batch: CallLine[]) => post(this.path + "/call/lines", {
-      threadId, callId: this.callId, recordOnly: true, lines: batch,
-    }).catch(() => undefined);
-    for (let i = 0; i < lines.length; i += 50) {
-      const saved = await write(lines.slice(i, i + 50));
-      if (saved && [403, 404, 412].includes(saved.status)) return;
-    }
+    this.outbox.push(...lines);
+    const { length } = this;
+    this.length = undefined;
+    if (!this.outbox.length && !this.recorded) return;
+    if (!await this.write(length)) return;
+    // The network took the call and its last lines with it. They are saved once it is back.
+    if (this.outbox.length) globalThis.addEventListener?.("online", () => void this.write(length), { once: true });
     if (this.sending) await this.sending;
     for (const text of words) {
       if (!text) continue;
       const result = await sendPlain(post, botId, threadId, text, crypto.randomUUID());
-      if (!reached(result)) await write([{ who: "notice", text: told(result, text), at: Date.now() }]);
+      if (reached(result)) continue;
+      this.outbox.push({ who: "notice", text: told(result, text), at: Date.now() });
+      await this.write();
     }
   }
 }

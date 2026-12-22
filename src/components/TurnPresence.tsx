@@ -5,6 +5,7 @@ import { cloneElement, Component, isValidElement, useEffect, useState, type Reac
 import { cn } from "@/lib/cn";
 import { isTerminalSkin, useSkin, usesModelGlyph, type SkinId } from "@/lib/skins";
 import { termElapsed } from "@/lib/terminal-skin";
+import { onStep, type StepClock } from "@/lib/turn-origin";
 import { SwitchModelAction } from "@/lib/no-reply-switch";
 import { shownModelSelection } from "@/state/store-transforms";
 import type { Bot, InstanceInfo, Message, TeamBot } from "@/state/store-types";
@@ -40,10 +41,7 @@ export class MessageBoundary extends Component<{ children: ReactNode; fallbackTe
   }
 }
 
-type Since = () => number;
-/** A fixed start time as the presence timer's clock. */
-export const sinceAt = (at: number | undefined): Since | undefined => at === undefined ? undefined : () => at;
-export type ReplyDock = { slot: string; live: boolean; avatar: ReactNode; driverKind?: string; label: string; since?: Since; quiet?: boolean; wrap?: boolean; onSwitch?: () => void };
+export type ReplyDock = { slot: string; live: boolean; avatar: ReactNode; driverKind?: string; label: string; since?: StepClock; quiet?: boolean; wrap?: boolean; onSwitch?: () => void };
 
 export function roomTurnDriver(bot: Bot | TeamBot | Message["from"], instances: InstanceInfo[]) {
   if (!bot) return;
@@ -122,8 +120,8 @@ export function TurnPresence({
   quiet?: boolean;
   /** A second line instead of an ellipsis when the label does not fit. */
   wrap?: boolean;
-  /** Room turn start or the current chat’s latest step. */
-  since?: Since;
+  /** The latest step of the turn this line stands for. */
+  since?: StepClock;
   onSwitch?: () => void;
 }) {
   const skin = useSkin();
@@ -215,20 +213,31 @@ function TermGlyph({ skin, driverKind, ring }: { skin: SkinId; driverKind?: stri
   return <OrbitMark>{mark}</OrbitMark>;
 }
 
-function Elapsed({ since }: { since: Since }) {
+const ELAPSED_FROM_MS = 3000;
+
+/** The time since the latest step. A short step shows no number, only its room, so the line holds still when one comes. */
+function Elapsed({ since }: { since: StepClock }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout>;
+    // Ticks as the step's own seconds turn: a tick of any other phase shows each late, and one that drifts skips some.
     const tick = () => {
-      if (document.visibilityState === "visible") setNow(Date.now());
+      clearTimeout(timer);
+      const at = Date.now();
+      if (document.visibilityState === "visible") setNow(at);
+      timer = setTimeout(tick, 1000 - (Math.max(0, at - since()) % 1000));
     };
-    const timer = setInterval(tick, 1000);
+    tick();
     document.addEventListener("visibilitychange", tick);
+    const stopSteps = onStep(tick);
     return () => {
-      clearInterval(timer);
+      stopSteps();
+      clearTimeout(timer);
       document.removeEventListener("visibilitychange", tick);
     };
-  }, []);
-  return <span className="shrink-0 text-[13px] leading-none whitespace-nowrap text-ink-secondary tabular-nums">({termElapsed(now - since())})</span>;
+  }, [since]);
+  const ms = now - since();
+  return <span className="min-w-[4ch] shrink-0 text-[13px] leading-none whitespace-nowrap text-ink-secondary tabular-nums">{ms >= ELAPSED_FROM_MS ? `(${termElapsed(ms)})` : null}</span>;
 }
 
 const STAGE_HOLD_MS = 1000;

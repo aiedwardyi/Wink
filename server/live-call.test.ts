@@ -1079,6 +1079,35 @@ describe("call lines and end", () => {
     expect(await buildBrief(h.bot, rows, "Ed", 0)).not.toMatch(/어제 얘기|A private answer/);
   });
 
+  it("keeps a recorded line once, in the chat the call was in, and the call's length", async () => {
+    const h = harness();
+    const { threadId } = h.bot;
+    const callId = "c-0123456789ab";
+    const at = Date.now() - 2_000;
+    const first = { who: "user", text: "The first line", at };
+    const second = { who: "voice", text: "The second line", at: at + 1_000 };
+    const save = (lines: object[], extra = {}) => h.post("lines", { threadId, callId, recordOnly: true, lines, ...extra });
+    expect((await save([first])).status).toBe(200);
+    h.store.createTask(h.bot.id, "Next");
+    expect((await save([first, second])).status).toBe(200);
+    expect((await save([], { ms: 61_000 })).status).toBe(200);
+    const rows = h.store.activePath(threadId).filter(row => row.call?.id === callId);
+    expect(rows.map(row => [row.text, row.call?.ms])).toEqual([["The first line", 61_000], ["The second line", undefined]]);
+    expect(h.store.activePath(h.store.bot(h.bot.id)!.threadId).some(row => row.call)).toBe(false);
+    const other = h.store.createBot({ name: "Atlas" }, { seedMessages: false });
+    expect((await h.post("lines", { threadId: other.threadId, callId, recordOnly: true, lines: [first] })).status).toBe(412);
+    expect((await save([])).status).toBe(400);
+  });
+
+  it("marks why a quiet call ended, for its card alone", async () => {
+    const h = harness();
+    const callId = "c-0123456789ab";
+    await h.post("lines", { threadId: h.bot.threadId, callId, recordOnly: true, lines: [{ who: "notice", text: "Ended after 10 quiet minutes.", quiet: true }] });
+    const rows = h.store.activePath(h.bot.threadId);
+    expect(rows.at(-1)).toMatchObject({ role: "bot", call: { id: callId, notice: true, quiet: true } });
+    expect(callLinesSinceLastUserTurn(rows, new Set())).toEqual([]);
+  });
+
   it("K1 an app notice keeps the voice's look but never reaches the bot or the next brief", async () => {
     const h = harness();
     const callId = "c-0123456789ab";

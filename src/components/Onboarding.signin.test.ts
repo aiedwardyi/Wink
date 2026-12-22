@@ -6,11 +6,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n";
 import { trackOnboard } from "@/lib/usage-stats";
 import { Onboarding } from "./Onboarding";
+import { inStore, stubSetupFetch } from "./Onboarding.test-store";
 
 vi.mock("@/lib/usage-stats", async (original) => ({ ...(await original<typeof import("@/lib/usage-stats")>()), trackOnboard: vi.fn() }));
 
 const RETIRED_KINDS = ["grok", "geminiAgent", "kimiAgent", "droidAgent", "cursorAgent", "qwenAgent", "hermesAgent", "openai-compat", "piAgent", "minimax", "opencodeGo"];
 let roots: Root[] = [];
+// What setup asks for; the store's own start-up reads never reach it.
+let fetch = vi.fn(async (_url: string, _init?: RequestInit) => new Response());
+function serve(answer: (url: string, init?: RequestInit) => Promise<Response>) {
+  fetch = vi.fn(answer);
+  stubSetupFetch((url, init) => init ? fetch(url, init) : fetch(url));
+}
 
 afterEach(async () => {
   for (const root of roots) await act(async () => root.unmount());
@@ -23,12 +30,12 @@ afterEach(async () => {
 
 async function renderWith(status: number, onDone = vi.fn(), body: object = { error: "x" }) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(body), { status })));
+  serve(async () => new Response(JSON.stringify(body), { status }));
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
   roots.push(root);
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(Onboarding, { onDone }))));
+  await act(async () => root.render(createElement(I18nProvider, null, inStore(createElement(Onboarding, { onDone })))));
   return host;
 }
 
@@ -67,11 +74,11 @@ describe("Onboarding engine check", () => {
       vi.stubGlobal("ogb", { platform: "win32" });
       const row = (state: string) => ({ instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude", snapshot: { state }, models: { default: "", options: [] } });
       const answers = [row("checking"), row("checking"), row("available")];
-      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ instances: [answers.shift() ?? row("available")] })));
+      serve(async () => Response.json({ instances: [answers.shift() ?? row("available")] }));
       const host = document.createElement("div");
       const root = createRoot(host);
       roots.push(root);
-      await act(async () => root.render(createElement(I18nProvider, null, createElement(Onboarding, { onDone: vi.fn() }))));
+      await act(async () => root.render(createElement(I18nProvider, null, inStore(createElement(Onboarding, { onDone: vi.fn() })))));
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       await act(async () => { await vi.advanceTimersByTimeAsync(500); });
       expect(fetch).toHaveBeenCalledTimes(3);
@@ -100,12 +107,12 @@ describe("Onboarding engine check", () => {
   it("waits for the browser's bot check without flashing Welcome", async () => {
     let answer!: (response: Response) => void;
     const bots = new Promise<Response>((resolve) => { answer = resolve; });
-    vi.stubGlobal("fetch", vi.fn(async (path: string) => path.startsWith("/api/bots") ? bots : Response.json({ instances: [] })));
+    serve(async (path: string) => path.startsWith("/api/bots") ? bots : Response.json({ instances: [] }));
     const host = document.createElement("div");
     const root = createRoot(host);
     roots.push(root);
     const onDone = vi.fn();
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(Onboarding, { onDone }))));
+    await act(async () => root.render(createElement(I18nProvider, null, inStore(createElement(Onboarding, { onDone })))));
     expect(host.textContent).toBe("");
     expect(onDone).not.toHaveBeenCalled();
     await act(async () => answer(Response.json({ bots: [{ id: "existing" }] })));
@@ -255,14 +262,14 @@ describe("Onboarding engine check", () => {
       snapshot: { state: "available", authenticated: false }, models: { default: "", options: [] },
       install: { login: { args: ["auth", "login"] }, logout: ["auth", "logout"] },
     };
-    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    serve(async (url: string) => {
       if (url.endsWith("/sign-out")) authenticated = false;
       return new Response(JSON.stringify({ instances: [{ ...instance, snapshot: { state: "available", authenticated } }] }));
-    }));
+    });
     const host = document.createElement("div");
     const root = createRoot(host);
     roots.push(root);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(Onboarding, { onDone: vi.fn() }))));
+    await act(async () => root.render(createElement(I18nProvider, null, inStore(createElement(Onboarding, { onDone: vi.fn() })))));
     const click = async (label: string) => {
       const button = [...host.querySelectorAll("button")].find((node) => node.textContent === label);
       expect(button, label).toBeDefined();
@@ -311,11 +318,11 @@ describe("Onboarding engine check", () => {
       snapshot: { state: "available", authenticated: false }, models: { default: "", options: [] },
       install: { login: { args: ["auth", "login"] }, signInCommand: "claude auth login" },
     };
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ instances: [instance] }))));
+    serve(async () => new Response(JSON.stringify({ instances: [instance] })));
     const host = document.createElement("div");
     const root = createRoot(host);
     roots.push(root);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(Onboarding, { onDone: vi.fn() }))));
+    await act(async () => root.render(createElement(I18nProvider, null, inStore(createElement(Onboarding, { onDone: vi.fn() })))));
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Continue")!;
     await act(async () => next.click());
     expect(host.textContent).toContain("ClaudeSign In");
@@ -333,12 +340,12 @@ describe("Onboarding engine check", () => {
       instanceId: "claude", driverKind: "claudeAgent", displayName: "Claude",
       snapshot: { state: "unavailable" }, models: { default: "", options: [] }, install: { docsUrl: "https://claude.com" },
     };
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ instances: [...retired, claude] }))));
+    serve(async () => new Response(JSON.stringify({ instances: [...retired, claude] })));
     const onDone = vi.fn();
     const host = document.createElement("div");
     const root = createRoot(host);
     roots.push(root);
-    await act(async () => root.render(createElement(I18nProvider, null, createElement(Onboarding, { onDone }))));
+    await act(async () => root.render(createElement(I18nProvider, null, inStore(createElement(Onboarding, { onDone })))));
     const next = [...host.querySelectorAll("button")].find((button) => button.textContent === "Connect an AI");
     expect(next).toBeDefined();
     await act(async () => next!.click());

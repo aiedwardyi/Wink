@@ -94,7 +94,7 @@ const updated = new Map<string, string>();
 let updatedLoaded = false;
 const updatedFile = () => join(resolveDataDir("server/env-path.ts"), "updated-clis.json");
 
-function updatedCli(name: string): string | undefined {
+export function updatedCli(name: string): string | undefined {
   if (!updatedLoaded) {
     updatedLoaded = true;
     try {

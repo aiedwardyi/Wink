@@ -7,6 +7,9 @@ const fold = (text: string) => text.normalize("NFC").toLowerCase();
 // One limit for every sender. Every joiner build parses entry text up to this; one longer line fails their whole snapshot.
 export const ROOM_TEXT_MAX = 20_000;
 
+/** A teammate's PC that was off still answers a line this old once it is back; an older one wakes no bot there. */
+export const ROOM_LINE_WAKES_MS = 24 * 60 * 60 * 1000;
+
 /** The line as every side counts and stores it: line ends and control characters normalized, edges trimmed, in UTF-16 units. */
 export const cleanRoomText = (text: string) =>
   text.replace(/\r\n?/g, "\n").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim();
@@ -62,11 +65,22 @@ export function roomWords(text: string, members: readonly { name: string; hidden
   const line = text.normalize("NFC");
   let words = "", start = 0;
   if (line.includes("@")) tags(line.replace(nonTyped, block => " ".repeat(block.length)), members, [], [], false, (at, length) => {
+    // cutting a bold tag would leave its marks behind
+    if (/[*_]/.test(line[at - 1] ?? "")) return;
     words += line.slice(start, at);
     start = at + length;
   });
   return (words + line.slice(start)).trim().replace(/\s+/g, " ");
 }
+
+/** A tag starts the line or follows a space, with any bold marks between. */
+function opensTag(line: string, at: number): boolean {
+  while (line[at - 1] === "*" || line[at - 1] === "_") at--;
+  return at === 0 || /\s/.test(line[at - 1]!);
+}
+
+/** Bots copy "@" with the invisible character prompts put after it (inertMentions). */
+const afterAt = (line: string, at: number) => line.slice(at + 1).replace(/^[\u200B\u200D\u2060\uFEFF]+/, "");
 
 function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: string, peers: readonly T[], others: readonly RoomPersonTag[], mentionIds: readonly string[] | undefined, includeArchived = false, onTag?: (at: number, length: number) => void) {
   const picked = mentionIds ?? [];
@@ -85,8 +99,8 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
   let other = false;
   let at = -1;
   while ((at = lower.indexOf("@", at + 1)) !== -1) {
-    if (at > 0 && !/\s/.test(lower[at - 1]!)) continue;
-    const rest = lower.slice(at + 1);
+    if (!opensTag(lower, at)) continue;
+    const rest = afterAt(lower, at);
     const named = candidates.filter(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
     if (broadcastPicked && named.some(({ key }) => key === EVERYONE_MENTION.name)) {
       everyone = true;
@@ -96,7 +110,7 @@ function tags<T extends { name: string; hidden?: boolean; id?: string }>(text: s
     const pickedLive = named[0]?.bot?.hidden && named.find((p) => !p.bot?.hidden && p.id && picked.includes(p.id));
     const first = pickedLive || named[0];
     if (!first) continue;
-    onTag?.(at, first.key.length + 1);
+    onTag?.(at, lower.length - at - rest.length + first.key.length);
     // a repeat of a picked name stays on the picks, so it never falls through to an unpicked namesake;
     // a picked person sorts ahead of a bot with the same name, so the tag stays theirs
     const chosen = named.filter((p) => p.key.length === first.key.length && p.id !== undefined && picked.includes(p.id));
@@ -163,6 +177,9 @@ export function groupLineResponders<T extends { id: string; name: string; hidden
   return roomResponders<T | B>(text, [...members, ...teamBots], rule, replyTo, picked, people);
 }
 
+/** A group line written off this PC: a person's, or a teammate's own bot, whose id and name can equal a local bot's. */
+export const fromTeammate = (author?: { kind: string; owner?: string }): boolean => author?.kind === "person" || Boolean(author?.owner);
+
 export function roomAuthorIsMine(author: { kind: string; id: string }, me?: { id: string; host?: boolean }): boolean {
   return me !== undefined && (me.host ? author.kind === "host" && author.id === "host" : author.kind === "person" && author.id === me.id);
 }
@@ -193,8 +210,8 @@ export function roomResponder<T extends { id: string; name: string }>(
   let at = -1;
   let tagged = false;
   while ((at = lower.indexOf("@", at + 1)) !== -1) {
-    if (at > 0 && !/\s/.test(lower[at - 1]!)) continue;
-    const rest = lower.slice(at + 1);
+    if (!opensTag(lower, at)) continue;
+    const rest = afterAt(lower, at);
     const hit = names.find(({ key }) => rest.startsWith(key) && !/[a-z0-9]/i.test(rest[key.length] ?? ""));
     if (hit?.bot) return hit.bot;
     if (hit) {

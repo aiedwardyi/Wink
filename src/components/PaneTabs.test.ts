@@ -97,6 +97,18 @@ it.each([[-1000, -108], [1000, 8]])("a dragged tab in a row that scrolls stays i
   await point(label("map"), "pointerup", 350 + to);
 });
 
+it("a dragged phone tab's neighbour makes way by the tab and the space after it", async () => {
+  await act(async () => { showMedia("t7"); showMap("t7"); showTimeline("t7"); });
+  await act(async () => root.render(createElement(Strip, { threadId: "t7", onSay() {} })));
+  layOut(0, 312);
+  tabs().forEach((tab, i) => Object.defineProperty(tab, "offsetLeft", { configurable: true, value: i * 104 }));
+  await point(label("media"), "pointerdown", 50);
+  await point(label("media"), "pointermove", 200);
+  expect(tabs().map((tab) => tab.style.translate)).toEqual(["", "-104px 0", ""]);
+  await point(label("media"), "pointerup", 200);
+  expect(paneTabs("t7")).toEqual(["map", "media", "timeline"]);
+});
+
 // The rail stacks 34 px tabs 4 px apart in a column the height it scrolls in.
 const layDown = (clientHeight: number) => {
   tabs().forEach((tab, i) => Object.defineProperties(tab, { offsetTop: { configurable: true, value: i * 38 }, offsetHeight: { configurable: true, value: 34 } }));

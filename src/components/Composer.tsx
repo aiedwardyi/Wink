@@ -116,6 +116,7 @@ import { usePresence } from "@/lib/use-presence";
 import { MOTION_LARGE_MS } from "@/lib/motion";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useCatchingUp } from "@/lib/use-catching-up";
+import type { RoomAway } from "@/lib/group-jobs";
 import { ReplyQuote } from "./ReplyQuote";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Bubble, versionProps } from "./ChatBubble";
@@ -254,6 +255,7 @@ export function Composer({
   callButton,
   callBot,
   heldSlot,
+  away,
 }: {
   bot?: Bot;
   group?: Group;
@@ -280,6 +282,8 @@ export function Composer({
   callBot?: Bot;
   /** The room transcript's tail, where Ctrl+Enter holds show as 1:1 queued bubbles. */
   heldSlot?: HTMLElement | null;
+  /** A shared group's bots whose PC is off. */
+  away?: RoomAway;
 }) {
   const { t } = useI18n();
   const { state, dispatch } = useStore();
@@ -1316,6 +1320,7 @@ export function Composer({
                 className={cn(
                   "flex w-full items-center gap-2.5 px-3 py-2 text-left",
                   i === highlight ? "bg-raised-hover" : "",
+                  away?.ids.has(peer.id) && "[&>*:not(:last-child)]:opacity-60",
                 )}
               >
                 {peer.person ? (
@@ -1343,7 +1348,7 @@ export function Composer({
                   <span className="block truncate text-[14px] font-medium text-ink">{peer.label ?? peer.name}</span>
                   {peer.bot && <BotModelLine bot={peer.bot} />}
                 </span>
-                <span className="shrink-0 text-xs text-ink-secondary">{peer.person ? t("composer.person") : peer.bot || peer.agent ? t("composer.agent") : t("composer.channel")}</span>
+                <span className="shrink-0 text-xs text-ink-secondary">{peer.person ? t("composer.person") : away?.ids.has(peer.id) ? t("chrome.deviceOffline") : peer.bot || peer.agent ? t("composer.agent") : t("composer.channel")}</span>
               </button>
             ))}
           </div>
@@ -1356,6 +1361,11 @@ export function Composer({
         {group?.waitingBotIds?.map((id) => (
           <p key={id} data-room-bot-wait role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
             {t("teamRoom.botBusy", { name: members?.find((member) => member.id === id)?.name ?? t("chrome.aBot") })}
+          </p>
+        ))}
+        {away?.waits.map((bot) => (
+          <p key={bot.id} data-room-bot-offline role="status" className="mb-1.5 px-1 text-[12px] text-ink-secondary">
+            {t("teamRoom.botOffline", { bot: bot.name, name: bot.pc || t("teamRoom.host") })}
           </p>
         ))}
         {chain ? (
@@ -1749,7 +1759,7 @@ export function Composer({
           )}
           {(callButton || onCall) && caller && !hasContent && !locked && !callSlot.mounted && (callButton ?? (
             <>
-              <CallGear bot={caller} className="max-md:-my-1" />
+              <CallGear bot={caller} room={!bot} className="max-md:-my-1" />
               <button
                 type="button"
                 onClick={onCall}

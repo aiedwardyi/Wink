@@ -98,6 +98,50 @@ describe("turn setup", () => {
     expect(evaluate({ agents: {} }, 0, 0, 1, false, true)).toBe(false);
   });
 
+  // The proxy keeps the short tool list exactly when this is true, and the prompt drops the matching guidance.
+  it("limits a 1:1 turn only when it answers another bot for a guest, a webhook, a read-only ask or an unknown asker", () => {
+    const gate = nodes(ts.isVariableDeclaration).filter((node) => node.name.getText(source) === "peerLimited")[0]!;
+    const limited = new Function("commsDepth", "readOnly", "webhook", "opts", `return ${gate.initializer!.getText(source)};`);
+    expect(limited(1, false, false, { peerForum: { scope: "private" } })).toBe(false);
+    expect(limited(1, false, false, { peerForum: { scope: "room" } })).toBe(false);
+    for (const scope of ["guest", "closed", undefined]) expect(limited(1, false, false, { peerForum: { scope } })).toBe(true);
+    expect(limited(1, false, false, {})).toBe(true);
+    expect(limited(1, false, true, { peerForum: { scope: "private" } })).toBe(true);
+    expect(limited(1, true, false, { peerForum: { scope: "private" } })).toBe(true);
+    for (const flag of [false, true]) expect(limited(0, flag, flag, undefined)).toBe(false);
+  });
+
+  it("lets a bot answering another bot read the PC load in the owner's own chats only", () => {
+    const refusal = nodes(ts.isIfStatement).find((node) => node.thenStatement.getText(source).includes("PC load is only available") && node.getText(source).startsWith("if (callerForumScope("))!;
+    const refused = (scope: string, limited: boolean, chats: string[]) => new Function("callerForumScope", "turnRegistry", "ownerChats", "notOwnerChats", "bot", "botId", "threadId", `return ${refusal.expression.getText(source)};`)(
+      () => scope, { current: () => ({ limited }) }, () => chats, () => new Set(), {}, "quill", "chat");
+    expect(refused("private", false, ["chat"])).toBe(false);
+    expect(refused("private", true, ["chat"])).toBe(true);
+    expect(refused("private", false, [])).toBe(true);
+    for (const scope of ["guest", "room", "closed"]) expect(refused(scope, false, ["chat"])).toBe(true);
+  });
+
+  it("gives a room turn that answers another bot its chain's Forum scope, unless it is limited", () => {
+    const spread = nodes(ts.isSpreadAssignment).find((node) => node.getText(source).includes("chainForum("))!;
+    const scope = (hop: number, peerLimited: boolean) => new Function("hop", "peerLimited", "chainForum", "spoken", "group", "threadId", `return { ${spread.getText(source)} };`)(
+      hop, peerLimited, () => ({ scope: "private" }), new Set(), {}, "group");
+    expect(scope(1, false)).toEqual({ peerForum: { scope: "private" } });
+    expect(scope(1, true)).toEqual({});
+    expect(scope(0, false)).toEqual({});
+  });
+
+  it("limits a room turn only when it answers another bot for a guest, a webhook or a read-only ask", () => {
+    const gate = nodes(ts.isVariableDeclaration).filter((node) => node.name.getText(source) === "peerLimited")[1]!;
+    const limited = new Function("hop", "works", "guestReadOnly", "webhook", "guestChain", `return ${gate.initializer!.getText(source)};`);
+    expect(limited(1, true, false, false, false)).toBe(false);
+    expect(limited(2, true, false, false, false)).toBe(false);
+    expect(limited(1, false, false, false, false)).toBe(true);
+    expect(limited(1, true, true, false, false)).toBe(true);
+    expect(limited(1, true, false, true, false)).toBe(true);
+    expect(limited(1, true, false, false, true)).toBe(true);
+    expect(limited(0, false, true, true, true)).toBe(false);
+  });
+
   it("dispatches without waiting for a workspace snapshot", async () => {
     const declarations = nodes(ts.isVariableDeclaration);
     const setupEnd = declarations.find((node) => node.name.getText(source) === "showImagePrompt")!;

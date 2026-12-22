@@ -10,6 +10,7 @@ import { I18nProvider, persistPreference } from "@/lib/i18n";
 import type { InstanceInfo } from "@/state/store";
 import { EngineRow, EnginesSettings } from "./EnginesSettings";
 import { Onboarding } from "./Onboarding";
+import { inStore, stubSetupFetch } from "./Onboarding.test-store";
 import { RoomToolChip } from "./GroupView";
 import { CODEX_ASTRA_UPDATE } from "../../shared/codex-astra";
 import { BUILT_IN_DRIVERS } from "../../server/drivers/builtIn.ts";
@@ -122,10 +123,13 @@ let root: Root;
 let fleet: InstanceInfo[];
 const bots = providers.map(([id]) => ({ id, modelSelection: { instanceId: id } }));
 const refreshInstances = vi.fn(async () => {});
-vi.mock("@/state/store", async (original) => ({
-  ...await original<typeof import("@/state/store")>(),
-  useStore: () => ({ state: { instances: fleet, bots }, refreshInstances }),
-}));
+// Setup runs in the real store; a screen rendered on its own gets this one.
+vi.mock("@/state/store", async (original) => {
+  const actual = await original<typeof import("@/state/store")>();
+  return { ...actual, useStore: () => {
+    try { return actual.useStore(); } catch { return { state: { instances: fleet, bots }, refreshInstances }; }
+  } };
+});
 
 const fetcher = vi.fn(async (_url: string, _options?: RequestInit) => new Response(JSON.stringify({ instances: fleet })));
 beforeEach(() => {
@@ -138,7 +142,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
   fetcher.mockClear();
-  vi.stubGlobal("fetch", fetcher);
+  stubSetupFetch(fetcher);
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -155,7 +159,7 @@ function useBridge(b: ReturnType<typeof bridge>) {
 
 async function onboard(b: ReturnType<typeof bridge>) {
   useBridge(b);
-  await act(async () => root.render(createElement(I18nProvider, null, createElement(Onboarding, { onDone: vi.fn() }))));
+  await act(async () => root.render(createElement(I18nProvider, null, inStore(createElement(Onboarding, { onDone: vi.fn() })))));
   await act(async () => host.querySelector("button")!.click());
 }
 const row = () => host.querySelector<HTMLElement>('[data-engine-connect="claude"]')!;

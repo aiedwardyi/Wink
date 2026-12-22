@@ -143,6 +143,7 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
   const closeMenu = useCallback(() => setMenu(null), []);
   const drag = useRef<Drag | null>(null);
   const settle = useRef<Landing | null>(null);
+  const held = useRef(false);
   const escape = useRef<(event: globalThis.KeyboardEvent) => void>(undefined);
   const order = tabs.map((tab) => tab.key).join("\n");
   const spring = () => ({ duration: reducedMotion() ? 0 : SWIPE_MOTION_MS, easing: SWIPE_SPRING });
@@ -217,7 +218,16 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
     delete el.dataset.slot;
     delete document.documentElement.dataset.paneDragging;
     if (escape.current) window.removeEventListener("keydown", escape.current, true);
-    if (!commit || d.to === d.from) return land(landing);
+    if (!commit || d.to === d.from) {
+      land(landing);
+      // Touch has no right click, so a tab held and let go in place opens its menu.
+      if (commit && !rail && isTouchPrimary() && Math.abs(d.at) < 4) {
+        held.current = true;
+        const box = el.getBoundingClientRect();
+        setMenu({ threadId, key: d.key, x: box.left, y: box.bottom + 6, opener: el.querySelector<HTMLElement>('[role="tab"]') ?? el });
+      }
+      return;
+    }
     settle.current = landing;
     moveTab(threadId, d.key, d.els.filter((_, i) => i !== d.from)[d.to]?.dataset.paneTab ?? null);
     onSay(t("show.tabMoved", { name: tabs[d.from]!.name, position: d.to + 1, count: tabs.length }));
@@ -264,8 +274,8 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
     const starts = els.map((el) => rail ? el.offsetTop : el.offsetLeft);
     const sizes = els.map((el) => rail ? el.offsetHeight : el.offsetWidth);
     const scrolled = rail ? scrollTop : scrollLeft;
-    // Rail tabs stand apart, so a neighbor makes way by the tab and the space after it.
-    const gap = rail && els.length > 1 ? starts[1]! - starts[0]! - sizes[0]! : 0;
+    // Tabs stand apart, so a neighbor makes way by the tab and the space after it.
+    const gap = els.length > 1 ? starts[1]! - starts[0]! - sizes[0]! : 0;
     const d: Drag = { key: tab.key, id: event.pointerId, x0: event.clientX, y0: event.clientY, at: 0, from, to: from, els, starts, sizes, gap, view: [scrolled, scrolled + (rail ? clientHeight : clientWidth)], start: 0 };
     drag.current = d;
     if (event.pointerType === "touch") d.hold = setTimeout(() => {
@@ -336,7 +346,7 @@ export function PaneTabs({ row, threadId, tabs, active, rail = false, onOpen, on
         const Icon = tab.icon;
         const on = tab.key === active;
         return (
-          <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className={rail ? "pane-rail-item" : "show-pane-tab"} onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }} onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }} onAuxClick={(event) => { if (event.button !== 1) return; event.preventDefault(); event.stopPropagation(); setMenu(null); onClose(tab, index); }} onContextMenu={(event) => { if (isTouchPrimary() || drag.current?.ghost) return; event.preventDefault(); event.stopPropagation(); const opener = event.currentTarget.querySelector<HTMLElement>('[role="tab"]') ?? event.currentTarget; setMenu({ threadId, key: tab.key, x: event.clientX, y: event.clientY, opener }); }}>
+          <div key={tab.key} data-pane-tab={tab.key} data-selected={on || undefined} className={rail ? "pane-rail-item" : "show-pane-tab"} onPointerDown={down(tab)} onPointerMove={move} onPointerUp={() => finish(true)} onTouchEnd={(event) => { if (held.current) event.preventDefault(); held.current = false; }} onPointerCancel={() => finish(false)} onPointerLeave={() => { if (!drag.current?.ghost) finish(false); }} onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }} onAuxClick={(event) => { if (event.button !== 1) return; event.preventDefault(); event.stopPropagation(); setMenu(null); onClose(tab, index); }} onContextMenu={(event) => { if (isTouchPrimary() || drag.current?.ghost) return; event.preventDefault(); event.stopPropagation(); const opener = event.currentTarget.querySelector<HTMLElement>('[role="tab"]') ?? event.currentTarget; setMenu({ threadId, key: tab.key, x: event.clientX, y: event.clientY, opener }); }}>
             <button type="button" role="tab" aria-selected={on} title={rail || typeof tab.entry === "string" ? tab.name : tab.entry.path} data-tip-key={typeof tab.entry === "string" ? shortcutLabel(tab.entry) : undefined} onClick={() => onOpen(tab.entry)} onKeyDown={(event) => nudge(event, index)}>
               <Icon size={rail ? 17 : 13} aria-hidden className="shrink-0" />
               <span className={rail ? "sr-only" : undefined}>{tab.name}</span>

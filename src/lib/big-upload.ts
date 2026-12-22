@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { holdReload } from "./reload-hold.js";
 import { shrunkPicture } from "./shrink-image.js";
+import { screenLock } from "./screen-lock.js";
 
 const UPLOAD_CHUNK_BYTES = 8 * 1024 ** 2;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 30000];
@@ -77,41 +78,6 @@ async function fail(response: Response): Promise<never> {
 
 function done(body: Progress, file: UploadFile): UploadDone {
   return { path: body.path ?? "", name: body.name ?? file.name, size: body.size ?? file.size, type: body.type ?? file.type };
-}
-
-/** Keeps the screen on while bytes move; the lock drops whenever the page hides. */
-function screenLock() {
-  let lock: WakeLockSentinel | null = null;
-  let asking = false;
-  let off = false;
-  const take = () => {
-    if (off || asking || (lock && !lock.released)) return;
-    if (!("wakeLock" in navigator) || document.visibilityState !== "visible") return;
-    asking = true;
-    navigator.wakeLock.request("screen").then(
-      (next) => {
-        asking = false;
-        if (off) {
-          void next.release().catch(() => {});
-          return;
-        }
-        if (lock && lock !== next) void lock.release().catch(() => {});
-        lock = next;
-        next.addEventListener("release", () => {
-          if (lock === next) lock = null;
-        });
-      },
-      () => (asking = false),
-    );
-  };
-  take();
-  return {
-    take,
-    release: () => {
-      off = true;
-      void lock?.release().catch(() => {});
-    },
-  };
 }
 
 export function startUpload(file: UploadFile, options: UploadOptions = {}): Promise<UploadDone> {

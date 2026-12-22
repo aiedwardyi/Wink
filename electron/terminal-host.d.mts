@@ -18,6 +18,7 @@ export interface TerminalHost {
   sendBot(
     botId: string,
     input: { sessionId: string; generation: number; text: string; threadId?: string },
+    options?: { person?: boolean; typed?: boolean },
   ): Promise<{ sessionId: string; generation: number }>;
   livePanesForAccount(accountId: string, engine?: string): { count: number; unknown: number; generations: Record<string, number> };
   liveAccountRuns(filter?: { botId?: string; engine?: string }): TerminalHostRun[];

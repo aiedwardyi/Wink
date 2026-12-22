@@ -362,14 +362,14 @@ describe("bot self-reactions", () => {
 
   it("only tells a bot it can react when the agents integration is actually mounted", () => {
     expect(indexSource).toContain("reactionToolGuidance");
-    expect(indexSource).toContain('const reactPrompt = canMessage ? ` ${reactionToolGuidance()}` : "";');
-    expect(indexSource).toContain("Boolean(integrations.agents) && hop < MAX_COMMS_DEPTH && reactionToolGuidance()");
+    expect(indexSource).toContain('const reactPrompt = fullTools ? ` ${reactionToolGuidance()}` : "";');
+    expect(indexSource).toContain("Boolean(integrations.agents) && !peerLimited && reactionToolGuidance()");
   });
 
   it("tells a read-only room turn it can react, since react is mounted there and a reaction is not a write", () => {
     const agentsProxySource = readFileSync(join(here, "drivers/agents-proxy.ts"), "utf8");
     expect(agentsProxySource).toMatch(/READ_ONLY_TOOLS = new Set\([^)]*"react"/);
-    expect(indexSource).not.toContain("canMessage && reactionToolGuidance()");
+    expect(indexSource).not.toMatch(/(canMessage|fullTools) && reactionToolGuidance\(\)/);
   });
 
   it("binds a room's react to the line the turn was dispatched for", () => {

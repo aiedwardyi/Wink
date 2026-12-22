@@ -15,6 +15,8 @@ export interface LiveTurn {
   /** The per-turn rule opened import_memory saving when it was dispatched. */
   importMemory?: boolean;
   turnLineId?: string;
+  /** Answers another bot, and traces back to a guest, a webhook or a read-only ask. */
+  limited?: boolean;
   roomMentionChain?: { spoken: Set<string>; readOnly: boolean; chainAsk?: import("./steer-queue.ts").ChainAsk };
   /** Forum privacy scope carried onto this peer turn; ends with the turn. */
   peerForum?: PeerForumContext;

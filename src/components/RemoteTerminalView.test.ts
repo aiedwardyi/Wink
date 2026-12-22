@@ -332,6 +332,25 @@ describe("RemoteTerminalView", () => {
     await act(async () => root.unmount());
   });
 
+  it("reads nothing while its page is hidden, and again once it shows", async () => {
+    vi.useFakeTimers();
+    store.api.mockResolvedValue({ screenText: "one" });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const { root } = await renderView();
+    try {
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(store.api).toHaveBeenCalledTimes(2);
+      visibility.mockReturnValue("hidden");
+      await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      expect(store.api).toHaveBeenCalledTimes(2);
+      visibility.mockReturnValue("visible");
+      await act(async () => vi.advanceTimersByTimeAsync(1_000));
+      expect(store.api).toHaveBeenCalledTimes(3);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it("spins the refresh icon briefly on tap so the button reads as live", async () => {
     vi.useFakeTimers();
     store.api.mockResolvedValue({ screenText: "one" });

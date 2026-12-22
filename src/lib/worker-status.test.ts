@@ -38,3 +38,12 @@ it("counts an unmatched live pane in the active badge", () => {
   expect(sidebarWorkerStatus([], ["REVIEW"], t)).toBe("1 worker");
   expect(sidebarWorkerStatus([], [], t)).toBe("");
 });
+
+it("counts a reported helper while its turn goes on", () => {
+  const start = (state: "working" | "ended", recorded = true): Message => ({ ...launch("start", 1, "REVIEW", "aaaaaaaa"), workerActivity: { state, at: 2, recorded } });
+  const report = done("done", 3, "aaaaaaaa");
+  expect(sidebarWorkerStatus([start("working"), report], ["REVIEW"], t)).toBe("1 worker");
+  expect(sidebarWorkerStatus([start("ended"), report], ["REVIEW"], t)).toBe("");
+  expect(sidebarWorkerStatus([start("working", false), report], ["REVIEW"], t)).toBe("");
+  expect(sidebarWorkerStatus([{ ...start("working"), remoteWorker: true }, report], ["REVIEW"], t)).toBe("");
+});

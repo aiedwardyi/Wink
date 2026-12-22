@@ -36,6 +36,7 @@ import { runTestNode } from "./testing/harness-auth.ts";
 import { createFixtureHome } from "./testing/test-home.ts";
 import * as turnContext from "./turn-context.ts";
 import { currentTurnTrace, traceClaimedTurn } from "./turn-timing.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 
 // Run the claim through context publication without booting the server.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
@@ -117,7 +118,7 @@ async function fixture(selection: ModelSelection, waits = {}) {
     taskPacketForWrite: store.taskPacket.bind(store), persistTaskPacket: store.writeTaskPacket.bind(store), coldLoad: load,
     roomTaskThreads: () => new Set(), hasPeerWatch: () => false, instanceConfigs: () => ({ claude: { environment: { CLAUDE_CODE_AUTO_COMPACT_WINDOW: "200000" } } }), heldQuestions: new Map(),
     closeMergedAsks: () => ({ shown: (value: unknown) => value }), paneDeliveries: new PaneDeliveries(store), planPaneDelivery,
-    holdOtherNotes, webhookWork,
+    holdOtherNotes, webhookWork, voiceRequests: new VoiceRequests(() => {}), isBusyRejection: () => false,
     isStatusTurn, asksNudge, composeUserTurnPrompt, decodeInjectId: noop, summaryBuild, inlineSummarizer, inlineDeadlineMs,
     summaryInstance, goalsOf: () => [], logSummaryCall: noop, memoryLookup: { ready: recall },
   });

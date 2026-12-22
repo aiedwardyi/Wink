@@ -52,7 +52,8 @@ export function mediaFile(threadId: string, ref: MediaRef, at: number): MediaFil
 
 const seen = new WeakMap<Message, { roomId?: string; files: MediaFile[] }>();
 
-function messageMedia(threadId: string, message: Message, roomId?: string): MediaFile[] {
+/** What one message brought, in the order the chat shows it. */
+export function messageMedia(threadId: string, message: Message, roomId?: string): MediaFile[] {
   let held = seen.get(message);
   if (!held || held.roomId !== roomId) seen.set(message, held = { roomId, files: messageRefs(message, roomId).map((ref) => mediaFile(threadId, ref, message.at)) });
   return held.files;

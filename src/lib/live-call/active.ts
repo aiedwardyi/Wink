@@ -3,15 +3,16 @@ import { pauseReading } from "@/lib/tts/reading";
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 
 import type { AppState, Bot } from "@/state/store-types";
-import type { CallAnswer, CallRoom, VoiceAnswer } from "../../../shared/live-call";
+import type { CallAnswer, CallRoom, VoiceAnswer, VoiceOutcome } from "../../../shared/live-call";
 import type { CallAudio } from "./audio";
 import type { CallState } from "./controller";
 import { holdReloadOpen } from "../reload-hold";
+import { keepScreenOn } from "../screen-lock";
 import { trackScreen } from "../usage-stats";
 import { callAudio, type CallSound } from "./warm-audio";
 
-/** `bot` is the bot as it was when called, including the task the call belongs to; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `handoff` the audio and mute of the session it took over from. */
-export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; handoff?: { audio: CallAudio; muted: boolean } };
+/** `bot` is the bot as it was when called, including the task the call belongs to; `opener` is the blocker a bot call rang about; `room` the team room it was placed from; `answer` who answers; `muted` a mute kept from a voice that could not start; `handoff` the audio and mute of the session it took over from. */
+export type ActiveCall = { id: number; botId: string; bot: Bot; sound: CallSound; opener?: string; room?: CallRoom & { name: string }; answer?: CallAnswer; openaiTrial?: true; muted?: boolean; handoff?: { audio: CallAudio; muted: boolean } };
 
 let calls = 0;
 let call: ActiveCall | null = null;
@@ -21,6 +22,8 @@ let note: CallNote | null = null;
 const deliveries = new Map<string, CallNote>();
 let inView = 0;
 let releaseReload: (() => void) | null = null;
+// Android gives a web page no microphone once the screen is dark, so a call would stop hearing.
+let releaseScreen: (() => void) | null = null;
 const watchers = new Set<() => void>();
 const cancels = new Set<(sendIds: string[]) => void>();
 const answers = new Set<(answer: VoiceAnswer) => void>();
@@ -32,6 +35,17 @@ export function voiceAnswered(answer: VoiceAnswer) {
 export function onVoiceAnswer(fn: (answer: VoiceAnswer) => void) {
   answers.add(fn);
   return () => { answers.delete(fn); };
+}
+
+const outcomes = new Set<(outcome: VoiceOutcome) => void>();
+
+export function voiceSettled(outcome: VoiceOutcome) {
+  for (const fn of outcomes) fn(outcome);
+}
+
+export function onVoiceOutcome(fn: (outcome: VoiceOutcome) => void) {
+  outcomes.add(fn);
+  return () => { outcomes.delete(fn); };
 }
 
 function notify() {
@@ -68,6 +82,7 @@ export function placeCall(bot: Bot, sound: CallSound, opener?: string, room?: Ac
   if (openaiTrial && !room && !opener && answer !== "bot") call.openaiTrial = true;
   session = undefined;
   releaseReload ??= holdReloadOpen();
+  releaseScreen ??= keepScreenOn();
   trackScreen("live-call");
   note = null;
   notify();
@@ -79,6 +94,16 @@ export function switchAnswer(from: ActiveCall, answer: CallAnswer, handoff: NonN
   if (call !== from) return false;
   session = undefined;
   call = { ...from, id: ++calls, opener: undefined, answer, handoff };
+  notify();
+  return true;
+}
+
+/** OpenAI could not start this call, so Gemini answers it on the same tap. */
+export function fallBack(from: ActiveCall, muted: boolean): boolean {
+  if (call !== from) return false;
+  session = undefined;
+  call = { ...from, id: ++calls, muted };
+  delete call.openaiTrial;
   notify();
   return true;
 }
@@ -144,7 +169,9 @@ export function dropCall(ended: ActiveCall, failure?: CallState) {
   call = null;
   releaseReload?.();
   releaseReload = null;
-  if (failure) note = { botId: ended.botId, inChat: inView > 0, error: failure.error, notice: ended.openaiTrial ? undefined : failure.notice };
+  releaseScreen?.();
+  releaseScreen = null;
+  if (failure) note = { botId: ended.botId, inChat: inView > 0, error: failure.error, notice: failure.notice };
   notify();
 }
 

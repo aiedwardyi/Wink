@@ -1273,6 +1273,41 @@ describe("paged transcripts", () => {
     expect(store.state.bots[0]!.messages).toHaveLength(200);
   });
 
+  /** Rows of 10 px in a window of 100 px, so a row has a place on screen. */
+  const layOut = (host: HTMLElement) => {
+    const scroller = host.querySelector<HTMLElement>("[data-orbit-transcript]")!;
+    const box = (top: number, height: number) => ({ top, bottom: top + height, height, left: 0, right: 100, width: 100, x: 0, y: top, toJSON: () => ({}) });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => host.querySelectorAll("[data-mid]").length * 10 });
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => 100 });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+      if (this === scroller) return box(0, 100);
+      const at = [...host.querySelectorAll("[data-mid]")].findIndex((row) => row === this);
+      return at < 0 ? box(0, 0) : box(at * 10 - scroller.scrollTop, 10);
+    });
+    return { scroller, place: (id: string) => host.querySelector(`[data-mid="${id}"]`)?.getBoundingClientRect().top };
+  };
+
+  it.each([["opened scrollback", 2], ["a plain tail", 0]])("holds the row being read, not the first one mounted, when a snapshot drops older rows: %s", async (_, pages) => {
+    const thread = rows(0, 780);
+    const calls = pagedServer("thread-a", thread, { bots: [bot(thread.slice(400, 600), true)], groups: [] });
+    const host = await mount("chat");
+    await vi.waitFor(() => expect(host.textContent).toContain("row 599;"));
+    for (let i = 0; i < pages; i++) await act(async () => button(host, "Show earlier messages")!.click());
+    if (pages) await vi.waitFor(() => expect(store.state.bots[0]!.messages).toHaveLength(400));
+    const { scroller, place } = layOut(host);
+    await act(async () => { scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true })); });
+    await act(async () => {
+      scroller.scrollTop += place("m585")! + 4;
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    expect(place("m585")).toBe(-4);
+    await snapshot([bot(thread.slice(-200), true)]);
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(host.querySelector('[data-mid="m580"]')).not.toBeNull();
+    expect(place("m585")).toBe(-4);
+    expect(calls.filter((call) => call.includes("around="))).toEqual([]);
+  });
+
   it("refetches an open jump window after a snapshot so its reactions stay", async () => {
     const thread = rows(0, 5000);
     const calls = pagedServer("thread-a", thread, { bots: [bot(thread.slice(-200), true)], groups: [] });

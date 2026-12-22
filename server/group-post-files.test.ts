@@ -18,6 +18,7 @@ import { createPaneOwners, paneAsk, paneOrigin } from "./pane-owners.ts";
 import { isWakeNote } from "./pane-wake.ts";
 import { createRoomFixes, groupPostSchema, type RoomFixDeps } from "./room-fixes.ts";
 import { roomWorkerDelivery, roomWorkerWake } from "./room-worker.ts";
+import { roomChain } from "./rooms/chain.ts";
 import { askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, hopWorks, hostedTurnRefused, readOnlyAskTurn, startAsk, teammateAskTurn, type HostedGroup } from "./rooms/asks.ts";
 import { addPerson, closeRoomsDb, createRoom, recentRoomEntries, ROOM_TEXT_MAX, setPersonWorks, type RoomFile } from "./rooms/db.ts";
 import { discardUnpostedRoomFile, listRoomFiles, MAX_MESSAGE_FILES, saveRoomStream, sweepRoomFiles } from "./rooms/files.ts";
@@ -95,7 +96,7 @@ function setup(fixes: Partial<RoomFixDeps> = {}) {
     section("const requestId = authority ??", "if (turnRootId) roomTurnRoots"),
     section("const riders = authority ? askRiders(", "if ((!works || guestReadOnly)"),
     "return { works, guestAsked, guestReadOnly };",
-  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopWorks });
+  ].join("\n"), { authority, chainAsk, guest, workers, limitClaim: undefined, cardContinuation, hop, bot, botId: bot.id, threadId, roomChain, spoken: new Set(), guestStartedTurns, wokenTurns, askById, askAnswer, askFromHost, askRiders, asksWork, hopWorks });
   const start = (thread: string, opts?: object) => load(section("const webhook = opts?.automationSource", "if (!lane && !webhook) {"),
     { opts, botId: bot.id, threadId: thread, wokenTurns, turnStartedByUser });
   const wakeNote = (thread: string, deps: object) => load("return ({" + section("wake: (botId, threadId, admission) => {", "admit: (botId, threadId) => store.groupByThread(threadId)") + "}).wake;", {

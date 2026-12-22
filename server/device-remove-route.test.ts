@@ -388,7 +388,11 @@ describe("GET /api/devices", () => {
     expect((await call(port, "GET", "/api/devices?load=1")).status).toBe(401);
     const empty = await call(port, "GET", "/api/devices?load=1", auth);
     expect(empty.status).toBe(200);
-    expect(empty.body).toBe((await call(port, "GET", "/api/devices", auth)).body);
+    const measured = { cpu: expect.any(Number), memUsed: expect.any(Number), memTotal: expect.any(Number) };
+    // This PC has no record in the folder yet: its own numbers come beside the list, and no peer's do.
+    const unlisted = await call(port, "GET", "/api/devices", auth);
+    expect(unlisted.body).not.toContain('"ownLoad"');
+    expect(JSON.parse(empty.body)).toEqual({ ...JSON.parse(unlisted.body), ownLoad: measured });
     publish("home", now);
     const roster = await call(port, "GET", "/api/devices", auth);
     expect(roster.status).toBe(200);

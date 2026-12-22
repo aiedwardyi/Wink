@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useIsPhone } from "@/lib/use-phone-swipe";
 import { Presence } from "@/lib/use-presence";
-import { api } from "@/state/store";
+import { useWhenBack } from "@/lib/use-when-back";
+import { api, useConnected } from "@/state/store";
 
 import { ConfirmDialog } from "./ConfirmDialog";
 import { Card, ROW_BUTTON } from "./SettingsPrimitives";
@@ -18,14 +19,19 @@ export function RoomFilesFolderRow() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<MessageKey | null>(null);
   const [stranding, setStranding] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const connected = useConnected();
+  useWhenBack(connected, () => { if (!folder) setRefresh((n) => n + 1); });
   useEffect(() => {
     if (!visible) return;
     let alive = true;
     void api("/api/room-files-folder").then((next: Folder) => {
-      if (alive) setFolder(next);
+      if (!alive) return;
+      setFolder(next);
+      setProblem(null);
     }, () => { if (alive) setProblem("teamRoom.folderError"); });
     return () => { alive = false; };
-  }, [visible]);
+  }, [visible, refresh]);
   const change = async () => {
     if (busy || !folder) return;
     setBusy(true);
@@ -48,7 +54,7 @@ export function RoomFilesFolderRow() {
           {t(busy ? "teamRoom.movingFiles" : "teamRoom.changeFolder")}
         </button>
       </div>
-      {(problem || folder?.error) && <p role="alert" className="mt-2 text-[12px] text-danger">{t(problem ?? "teamRoom.folderError")}</p>}
+      {(problem || folder?.error) && (folder || connected) && <p role="alert" className="mt-2 text-[12px] text-danger">{t(problem ?? "teamRoom.folderError")}</p>}
       <Presence open={stranding}>
         {(closing) => (
           <ConfirmDialog

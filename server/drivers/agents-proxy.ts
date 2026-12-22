@@ -42,6 +42,7 @@
 //   OMB_BOT_ID       the calling bot's id (excluded from list_bots; sender)
 //   OMB_COMMS_TOKEN  shared secret for the localhost-only internal endpoints
 //   OMB_TURN_DEPTH   this turn's comms depth (the harness refuses recursion)
+//   OMB_PEER_LIMITED "1" when a turn answering another bot traces back to a guest or a webhook
 import readline from "node:readline";
 import { pathToFileURL } from "node:url";
 import { TEAM_REPORT_TOOL } from "./team-report-tool.ts";
@@ -61,11 +62,15 @@ const TOKEN = process.env.OMB_COMMS_TOKEN ?? "";
 const DEPTH = Number(process.env.OMB_TURN_DEPTH ?? "0") || 0;
 // Machine-wide mounts outside a bot turn have no identity and get no tools.
 const TOOLS_ENABLED = Boolean(BOT_ID && THREAD_ID && TOKEN);
-// Routine inspection and delegation waits stay callable without proactive prompt guidance.
-const PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats"]);
+// A turn that answers another bot starts no other bot: that is what stops two bots from answering each other forever.
+const STARTS_BOT = new Set(["ask_bot", "delegate_bot", "create_bot", "create_channel"]);
+// What stays open when such a turn traces back to a guest, a webhook or a read-only ask.
+const LIMITED_PEER_TOOLS = new Set(["list_bots", "update_task_state", "check_delegation", "wait_delegation", "list_routines", "search_my_chats"]);
 // A room turn asked by someone without "Can make bots work": no saved keys, connected apps, bot asks, Board posts or Agentic Mode.
 export const READ_ONLY_TOOLS = new Set(["list_bots", "check_delegation", "wait_delegation", "react", "usage_status", "list_routines", "board_search", "no_reply_needed", "web_read"]);
 const READ_ONLY = process.env.OMB_READ_ONLY_TURN === "1";
+const LIMITED_PEER = DEPTH > 0 && (READ_ONLY || process.env.OMB_PEER_LIMITED === "1");
+const peerAllows = (name: string) => DEPTH === 0 || (!STARTS_BOT.has(name) && (!LIMITED_PEER || LIMITED_PEER_TOOLS.has(name)));
 // In-flight verify_site and post_to_group calls by JSON-RPC id, so notifications/cancelled can abort exactly one.
 const liveCalls = new Map<unknown, AbortController>();
 
@@ -837,7 +842,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
     return { text: String(r.text ?? ""), ...(r.status === "blocked" ? { isError: true } : {}) };
   }
   if (name === WEB_READ_TOOL.name) {
-    return await webRead(args, api, (toBotId, message) =>
+    return await webRead(args, api, DEPTH > 0 ? undefined : (toBotId, message) =>
       api("/api/internal/ask-bot", { method: "POST", body: JSON.stringify({ fromBotId: BOT_ID, fromThreadId: THREAD_ID, toBotId, message, depth: DEPTH, reader: true }) }), READ_ONLY);
   }
   if (name === "report_issue") {
@@ -1271,7 +1276,7 @@ async function callTool(name: string, args: Json & TaskStateToolArgs, signal?: A
   return { text: `Unknown tool: ${name}`, isError: true };
 }
 
-const eligibleTools = TOOLS_ENABLED ? TOOLS.filter((tool) => (DEPTH === 0 || PEER_TOOLS.has(tool.name)) && (!READ_ONLY || READ_ONLY_TOOLS.has(tool.name))) : [];
+const eligibleTools = TOOLS_ENABLED ? TOOLS.filter((tool) => peerAllows(tool.name) && (!READ_ONLY || READ_ONLY_TOOLS.has(tool.name))) : [];
 const catalog = process.env.OMB_WINK_TOOL_CATALOG === "1" ? createToolCatalog(eligibleTools) : undefined;
 const listedTools = catalog?.tools ?? (process.env.OMB_WINK_TOOL_DEFER === "1" ? deferOptional(eligibleTools) : eligibleTools);
 
@@ -1305,6 +1310,8 @@ export async function handle(msg: Json) {
       let name = params.name as string;
       let args = (params.arguments ?? {}) as Json;
       const gateway = name === "call_wink_tool" && catalog;
+      const wanted = gateway ? String(args.name) : name;
+      if (DEPTH > 0 && STARTS_BOT.has(wanted)) return textResult(id, `${wanted} is off while you answer another bot: write in your reply what you need and from whom, and the bot that asked can arrange it.`, true);
       if (name === "find_wink_tool" && catalog) {
         const result = catalog.find(args);
         return textResult(id, result.text, result.isError);
@@ -1316,7 +1323,7 @@ export async function handle(msg: Json) {
         args = call.arguments as Json;
       }
       if (!TOOLS_ENABLED || !TOOLS.some((t) => t.name === name)) return rpcErr(id, -32602, `Unknown tool: ${name}`);
-      if (DEPTH > 0 && !PEER_TOOLS.has(name)) return textResult(id, `${name} is unavailable in peer turns.`, true);
+      if (!peerAllows(name)) return textResult(id, `${name} is unavailable in peer turns.`, true);
       if (READ_ONLY && !READ_ONLY_TOOLS.has(name)) return textResult(id, `${name} is unavailable: the host has to turn on "Can make bots work" for whoever asked.`, true);
       const live = name === VERIFY_SITE_TOOL.name || name === "post_to_group" ? new AbortController() : null;
       if (live) liveCalls.set(id, live);

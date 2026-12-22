@@ -185,6 +185,13 @@ it("keeps the local revision turn when a progress post and the final reply both 
   expect(result.starts).toBe(2);
 }, 90_000);
 
+it("runs a shared group's writer again for Reporter's later tag, once per pair", async () => {
+  const result = await progressPost("revision-hosted", true, "revision");
+  expect(result.editor).toEqual(["@Copywriter, please revise."]);
+  expect(result.writer).toEqual(["Draft ready, @Reporter.", "@Reporter, please check.", "@Reporter, please check."]);
+  expect(result.starts).toBe(2);
+}, 90_000);
+
 it("keeps a post-only handoff to one hop even when Reporter tags the writer back", async () => {
   const result = await progressPost("post-only", false, "post-only");
   expect(result.editor).toEqual(["@Copywriter, please revise."]);

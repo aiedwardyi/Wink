@@ -9,6 +9,7 @@ import type { MessageKey } from "@/lib/i18n-catalog";
 import { isPhone } from "@/lib/phone-swipe";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { inZoom, zoomRange } from "@/lib/chart-zoom";
+import { cornerPath, linePath, shift } from "@/lib/chart-glide";
 import { useChartZoom } from "@/lib/use-chart-zoom";
 import {
   CHART_PROVIDERS,
@@ -145,11 +146,7 @@ function median(values: number[]) {
   return sorted.length % 2 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-function padPath(spots: Spot[], slots: number) {
-  return Array.from({ length: Math.max(slots, spots.length) }, (_, i) => spots[Math.min(i, spots.length - 1)]!)
-    .map((spot, i) => `${i ? "L" : "M"}${spot.x.toFixed(1)} ${spot.y.toFixed(1)}`)
-    .join("");
-}
+const pad = <T,>(items: T[], slots: number) => Array.from({ length: Math.max(slots, items.length) }, (_, i) => items[Math.min(i, items.length - 1)]!);
 
 let canvas: CanvasRenderingContext2D | null | undefined;
 /** Label width in the live font; server rendering falls back to an estimate. */
@@ -221,6 +218,12 @@ function useLeaving<T extends { key: string }>(items: T[], zoom = ""): T[] {
   return leaving;
 }
 
+/** Live and leaving marks in one steady order: a mark React moves in the page loses its fade and blinks. */
+function inOrder<T extends { key: string; whole: number }>(live: T[], leaving: T[]) {
+  return [...live.map((item) => [item, true] as const), ...leaving.map((item) => [item, false] as const)]
+    .sort(([a], [b]) => a.whole - b.whole || a.key.localeCompare(b.key));
+}
+
 function Shape({ model, provider }: { model?: string; provider?: string }) {
   const paint = provider ? color(provider) : "currentColor";
   return (
@@ -237,8 +240,10 @@ function Swatch({ provider }: { provider: string }) {
 
 /**
  * Greedy, in priority order: eight spots hugging each anchor, then rings farther out
- * on a leader line; a label that fits nowhere is skipped.
+ * on a leader line; a label that fits nowhere is skipped. Names already on the chart go first and keep
+ * their spot beside their mark (`kept`, offsets from it) while it still fits, so zooming does not reshuffle them.
  */
+type Kept = Spot & { led: boolean };
 function placeLabels(
   items: Array<{ id: string; text: string; anchors: Spot[] }>,
   taken: Box[],
@@ -246,14 +251,15 @@ function placeLabels(
   measure: (text: string) => number,
   r = 3,
   paths: Segment[] = [],
+  kept?: Map<string, Kept>,
 ) {
   const placed = [...taken];
   const leaders: Array<[Spot, Spot]> = [];
   const out = new Map<string, Spot & { anchor: Spot; leader?: [Spot, Spot] }>();
-  for (const item of items) {
+  const place = (item: (typeof items)[number], stay: boolean) => {
     const w = measure(item.text) + 2;
     const h = 15;
-    const hug = item.anchors.flatMap((anchor) => {
+    const hug = () => item.anchors.flatMap((anchor) => {
       const { x, y } = anchor;
       const [side, corner] = [r + 6, r + 4];
       return [
@@ -268,7 +274,7 @@ function placeLabels(
       ].map((spot) => ({ ...spot, anchor }));
     });
     const end = item.anchors[0]!;
-    const rings = [r + 14, r + 26, r + 40, r + 56].flatMap((reach) =>
+    const rings = () => [r + 14, r + 26, r + 40, r + 56].flatMap((reach) =>
       [0, -30, 30, -60, 60, -90, 90, -120, 120, -150, 150, 180].map((deg) => {
         const [cos, sin] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)];
         const x = end.x + cos * (reach + (w / 2) * Math.abs(cos)) - w / 2;
@@ -284,28 +290,33 @@ function placeLabels(
       return [{ x: end.x + ((to.x - end.x) / along) * start, y: end.y + ((to.y - end.y) / along) * start }, to];
     };
     const own = (box: Box) => box.x < end.x && box.x + box.w > end.x && box.y < end.y && box.y + box.h > end.y;
-    const spot = [...hug, ...rings].find((c) => {
+    const was = kept?.get(item.id);
+    const same = was ? [{ x: end.x + was.x, y: end.y + was.y, anchor: end, ...(was.led && { from: end }) }] : [];
+    const inside = (c: Spot) => c.x >= bounds.left && c.x + w <= bounds.right && c.y >= bounds.top && c.y + h <= bounds.bottom;
+    const clear = (c: Spot) => inside(c) && !placed.some((other) => overlaps({ x: c.x, y: c.y, w, h }, other));
+    const fits = (c: Spot & { from?: Spot }) => {
       const box = { x: c.x, y: c.y, w, h };
-      const line = "from" in c ? leaderOf(c) : undefined;
-      if ("from" in c && !line) return false;
+      const line = c.from ? leaderOf(c) : undefined;
+      if (c.from && !line) return false;
       return (
-        c.x >= bounds.left &&
-        c.x + w <= bounds.right &&
-        c.y >= bounds.top &&
-        c.y + h <= bounds.bottom &&
-        !placed.some((other) => overlaps(box, other)) &&
+        clear(c) &&
         !items.some((other) => other !== item && other.anchors.some((a) => overlaps(box, { x: a.x - 18, y: a.y - 18, w: 36, h: 36 }))) &&
         !leaders.some(([a, b]) => crosses(a, b, box)) &&
         !paths.some(([a, b]) => crosses(a, b, box)) &&
         !(line && placed.some((other) => !own(other) && crosses(line[0], line[1], other)))
       );
-    });
-    if (!spot) continue;
+    };
+    // A name already showing would rather sit on an effort line than vanish and return a step later.
+    const spot = stay ? same.find(fits) : hug().find(fits) ?? rings().find(fits) ?? same.find(clear) ?? (was && [...hug(), ...rings()].find(clear));
+    if (!spot) return false;
     placed.push({ x: spot.x - 10, y: spot.y - 3, w: w + 20, h: h + 6 });
     const leader = "from" in spot ? leaderOf(spot) : undefined;
     if (leader) leaders.push(leader);
     out.set(item.id, { x: spot.x, y: spot.y + 10, anchor: spot.anchor, leader });
-  }
+    return true;
+  };
+  const moving = items.filter((item) => !kept?.has(item.id) || !place(item, true));
+  for (const item of moving.toSorted((a, b) => Number(kept?.has(b.id) ?? false) - Number(kept?.has(a.id) ?? false))) place(item, false);
   return out;
 }
 
@@ -400,8 +411,8 @@ function Scatter({
   const scores = plotted.map((point) => point.score);
   const lo = scores.length ? Math.min(...scores) : 0;
   const hi = scores.length ? Math.max(...scores) : 100;
-  const pad = (hi - lo) * 0.1 || 1;
-  const baseY = linearTicks(Math.max(0, lo - pad), Math.min(PERCENT.has(index) ? 100 : Infinity, hi + pad), 5);
+  const room = (hi - lo) * 0.1 || 1;
+  const baseY = linearTicks(Math.max(0, lo - room), Math.min(PERCENT.has(index) ? 100 : Infinity, hi + room), 5);
   // Screen-top zoom offsets start at the high end of the score domain.
   const [y0, y1] = zoomRange(baseY.domain, 1 - zoom.y - 1 / zoom.scale, zoom.scale);
   const yTicks = zoom.scale === 1 ? baseY.ticks : linearTicks(y0, y1, 5).ticks.filter((tick) => tick >= y0 && tick <= y1);
@@ -411,11 +422,15 @@ function Scatter({
   const title = t(AXIS_KEY[index], benchmarkVersion(index));
   const dots = useRef(new Map<string, Element>());
   const gradient = `mi-best${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
-  const yItems = yTicks.map((tick) => ({ key: `${unit}:${tick}`, label: formatTick(unit, tick), at: y(tick) }));
-  const xItems = xTicks.map((tick) => ({ key: String(tick), label: formatCostTick(tick), at: x(tick) }));
-  const zoomKey = `${zoom.scale},${zoom.x},${zoom.y}`;
-  const yLeaving = useLeaving(yItems, zoomKey);
-  const xLeaving = useLeaving(xItems, zoomKey);
+  // Where a spot sits on the whole chart, 0 to 1 on each axis, whatever the zoom.
+  const wholeX = (px: number) => zoom.x + (px - left) / (right - left) / zoom.scale;
+  const wholeY = (py: number) => zoom.y + (py - top) / (bottom - top) / zoom.scale;
+  const yItems = yTicks.map((tick) => ({ key: `${unit}:${tick}`, label: formatTick(unit, tick), at: y(tick), whole: wholeY(y(tick)), index }));
+  const xItems = xTicks.map((tick) => ({ key: String(tick), label: formatCostTick(tick), at: x(tick), whole: wholeX(x(tick)), index }));
+  // The mouse zoom carries an outgoing mark along with the picture while it fades; touch drops it.
+  const zoomKey = input === "mouse" ? "" : `${zoom.scale},${zoom.x},${zoom.y}`;
+  const yLeaving = useLeaving(yItems, zoomKey).map((item) => (item.index === index ? { ...item, at: top + (item.whole - zoom.y) * zoom.scale * (bottom - top) } : item));
+  const xLeaving = useLeaving(xItems, zoomKey).map((item) => (item.index === index ? { ...item, at: left + (item.whole - zoom.x) * zoom.scale * (right - left) } : item));
   const titleLeaving = useLeaving([{ key: title }]);
 
   const visible = plotted.filter((point) => inZoom(zoom, { x: (Math.log10(point.cost!) - xBase[0]) / (xBase[1] - xBase[0]), y: 1 - (point.score - baseY.domain[0]) / (baseY.domain[1] - baseY.domain[0]) }));
@@ -443,7 +458,20 @@ function Scatter({
 
   const quad = tops.length >= 3 ? { x: x(10 ** median(tops.map((point) => Math.log10(point.cost!)))), y: y(median(tops.map((point) => point.score))) } : undefined;
   const bestValue = t("modelIndex.bestValue");
-  const frontier = paretoFrontier(tops).map((point) => drawn(point.key));
+  const best = paretoFrontier(tops).map((point) => point.key);
+  const frontier = best.map(drawn);
+  // Spots on a line for the mouse zoom: the measured place, then how far the drawn mark is nudged from it.
+  const track = (keys: string[], slots: number) =>
+    input === "mouse" && keys.length
+      ? pad(keys.map((key) => {
+          const [real, shown] = [allAt.get(key)!, drawn(key)];
+          return `${wholeX(real.x).toFixed(6)} ${wholeY(real.y).toFixed(6)} ${(shown.x - real.x).toFixed(2)} ${(shown.y - real.y).toFixed(2)}`;
+        }), slots).join(" ")
+      : undefined;
+  const placing = useRef<{ zoom: typeof zoom; index: ModelIndexKey; before?: Map<string, Kept>; now: Map<string, Kept> }>(undefined);
+  // One set of spots to keep per zoom step, so a re-render at the same zoom places the same names.
+  const last = placing.current?.index === index ? placing.current : undefined;
+  const kept = input === "mouse" && zoom.scale > 1 ? (last?.zoom === zoom ? last.before : last?.now) : undefined;
   const labels = placeLabels(
     [...badgeAt]
       .sort((a, b) => b.score - a.score)
@@ -460,7 +488,14 @@ function Scatter({
     measurer(11.5),
     BADGE,
     effortSegments(tracks),
+    kept,
   );
+  useLayoutEffect(() => {
+    placing.current = {
+      zoom, index, before: kept,
+      now: new Map([...labels].map(([model, label]) => [model, { x: label.x - label.anchor.x, y: label.y - 10 - label.anchor.y, led: Boolean(label.leader) }])),
+    };
+  });
 
   return (
     <svg
@@ -485,18 +520,21 @@ function Scatter({
         <g data-mi-live-lines={zoomable ? "" : undefined}>
           <path
             data-mi-line
+            data-mi-corner={input === "mouse" && quad ? `${wholeX(quad.x)} ${wholeY(quad.y)}` : undefined}
             fill={`url(#${gradient})`}
-            style={{ d: `path("M${left} ${top}H${quad?.x ?? left}V${quad?.y ?? top}H${left}Z")`, opacity: quad ? 1 : 0 } as React.CSSProperties}
+            style={{ d: cornerPath({ x: left, y: top }, quad ?? { x: left, y: top }), opacity: quad ? 1 : 0 } as React.CSSProperties}
           />
         </g>
       </g>
-      {[...yItems.map((item) => [item, true] as const), ...(full ? [] : yLeaving).map((item) => [item, false] as const)].map(([item, live]) => (
+      {inOrder(yItems, full ? [] : yLeaving).map(([item, live]) => (
         <g
           key={`y${item.key}`}
           data-mi-move
+          data-mi-axis="y"
+          data-mi-tick={input === "mouse" && item.index === index ? item.whole : undefined}
           data-mi-enter
           data-mi-leave={live ? undefined : ""}
-          style={{ transform: `translate(0px, ${item.at}px)`, opacity: live ? 1 : 0 }}
+          style={{ transform: shift(0, item.at), opacity: live ? 1 : 0 }}
         >
           <line x1={left} x2={right} className="stroke-hairline" strokeWidth={1} style={{ opacity: 0.7 }} />
           <text x={left - 8} dy="0.32em" textAnchor="end" className="fill-ink-secondary text-[10.5px] tabular-nums">
@@ -504,13 +542,15 @@ function Scatter({
           </text>
         </g>
       ))}
-      {[...xItems.map((item) => [item, true] as const), ...(full ? [] : xLeaving).map((item) => [item, false] as const)].map(([item, live]) => (
+      {inOrder(xItems, full ? [] : xLeaving).map(([item, live]) => (
         <g
           key={`x${item.key}`}
           data-mi-move
+          data-mi-axis="x"
+          data-mi-tick={input === "mouse" && item.index === index ? item.whole : undefined}
           data-mi-enter
           data-mi-leave={live ? undefined : ""}
-          style={{ transform: `translate(${item.at}px, 0px)`, opacity: live ? 1 : 0 }}
+          style={{ transform: shift(item.at, 0), opacity: live ? 1 : 0 }}
         >
           <line y1={top} y2={bottom} className="stroke-hairline" strokeWidth={1} style={{ opacity: 0.35 }} />
           <text y={bottom + 16} textAnchor="middle" className="fill-ink-secondary text-[10.5px] tabular-nums">
@@ -554,12 +594,13 @@ function Scatter({
         <g data-mi-live-lines={zoomable ? "" : undefined}>
           <path
             data-mi-line
+            data-mi-track={track(best, FRONTIER_SLOTS)}
             fill="none"
             strokeWidth={9}
             strokeLinecap="round"
             strokeLinejoin="round"
             className="stroke-ink"
-            style={{ d: `path("${padPath(frontier.length ? frontier : [{ x: left, y: bottom }], FRONTIER_SLOTS)}")`, opacity: frontier.length > 1 ? 0.08 : 0 } as React.CSSProperties}
+            style={{ d: linePath(pad(frontier.length ? frontier : [{ x: left, y: bottom }], FRONTIER_SLOTS)), opacity: frontier.length > 1 ? 0.08 : 0 } as React.CSSProperties}
           />
           {models.toSorted((a, b) => Number(a.model === active?.model) - Number(b.model === active?.model)).map((mark) => {
             const list = byModel.get(mark.model) ?? [];
@@ -568,6 +609,7 @@ function Scatter({
               <g key={`line-${mark.model}`} data-mi-focus={dim(mark.model)}>
                 <path
                   data-mi-line
+                  data-mi-track={track(list.map((point) => point.key), LINE_SLOTS)}
                   fill="none"
                   data-mi-effort={list.length > 1 ? mark.model : undefined}
                   data-mi-selected={primary && list.length > 1 ? "" : undefined}
@@ -577,7 +619,7 @@ function Scatter({
                   style={{
                     stroke: color(mark.provider),
                     opacity: list.length > 1 ? (primary ? 1 : 0.75) : 0,
-                    d: `path("${padPath(list.length ? list.map((point) => drawn(point.key)) : [rest()], LINE_SLOTS)}")`,
+                    d: linePath(pad(list.length ? list.map((point) => drawn(point.key)) : [rest()], LINE_SLOTS)),
                   } as React.CSSProperties}
                 />
               </g>
@@ -599,12 +641,12 @@ function Scatter({
                 data-mi-x={actual ? zoom.x + (actual.x - left) / (right - left) / zoom.scale : undefined}
                 data-mi-y={actual ? zoom.y + (actual.y - top) / (bottom - top) / zoom.scale : undefined}
                 style={{
-                  transform: `translate(${px}px, ${py}px)`,
+                  transform: shift(px, py),
                   opacity: spot ? 1 : 0,
                   pointerEvents: spot ? undefined : "none",
                 }}
               >
-                <g transform={nudge ? `translate(${nudge.x.toFixed(1)} ${nudge.y.toFixed(1)})` : undefined}>
+                <g data-mi-nudge={input === "mouse" && actual ? (nudge ? `${nudge.x.toFixed(2)} ${nudge.y.toFixed(2)}` : "0 0") : undefined} transform={nudge ? `translate(${nudge.x.toFixed(1)} ${nudge.y.toFixed(1)})` : undefined}>
                   <g data-mi-pop style={{ transform: `scale(${hover === mark.key ? (badges.has(mark.key) ? 1.2 : 1.6) : 1})` }}>
                     <circle
                       data-mi-paint
@@ -652,6 +694,7 @@ function Scatter({
         width={right - left + 28}
         height={bottom - top + 28}
         fill="transparent"
+        style={{ cursor: input === "mouse" && zoom.scale > 1 ? "grab" : undefined }}
         onClick={(e) => {
           if (suppress.current || !(full || input === "mouse")) return;
           const frame = svgRef.current!.getBoundingClientRect();
@@ -675,12 +718,15 @@ function Scatter({
           const current = active?.model === mark.model;
           const { x: lx, y: ly } = label ?? (list ? drawn(list[list.length - 1]!.key) : rest());
           const [from, to] = label?.leader ?? [];
-          const anchor = input === "mouse" && label ? { "data-mi-ax": label.anchor.x, "data-mi-ay": label.anchor.y } : {};
+          // The mouse zoom keeps a name and its leader at their distance from the mark they belong to.
+          const mine = input === "mouse" && list ? allAt.get(tops.find((point) => point.model === mark.model)!.key)! : undefined;
+          const anchor = mine && { "data-mi-ax": mine.x, "data-mi-ay": mine.y };
           return (
             <g key={`label-${mark.model}`} data-mi-focus={dim(mark.model)}>
               <path
                 {...anchor}
                 data-mi-line
+                data-mi-leader={mine && from && to ? `${from.x} ${from.y} ${to.x} ${to.y}` : undefined}
                 data-mi-live-lines={zoomable ? "" : undefined}
                 vectorEffect={zoomable ? "non-scaling-stroke" : undefined}
                 fill="none"
@@ -711,7 +757,7 @@ function Scatter({
                   strokeWidth: 3,
                   strokeLinejoin: "round",
                   paintOrder: "stroke",
-                  transform: `translate(${lx}px, ${ly}px)`,
+                  transform: shift(lx, ly),
                   opacity: label ? 1 : 0,
                 }}
               >

@@ -38,6 +38,8 @@ import { recordTaskCompletion, recordTaskInstruction, seedTaskResumePacket } fro
 import * as turns from "./turn-context.ts";
 import { currentTurnTrace, tracePart } from "./turn-timing.ts";
 import { evalSlice, sliceBetween } from "./testing/source-slice.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
+import { voiceTurn } from "./voice-answer.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const section = (from: string, to: string) => sliceBetween(source, from, to, "server/guest-replay.test.ts");
@@ -250,7 +252,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       store, bot, threadId, task: store.taskByThread(bot.id, threadId)!, instanceId, model, instance,
       requestedModel: model, astra: false,
       text: prompt, userMessage, activeMessages, skipTranscript, transcript: prepared.transcript, prepared,
-      compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
+      finishedNotice: "", compactedThisTurn: false, latestCompactionId: null, sessionPrompt: undefined, nativeAt: null,
       currentTurnEpoch: () => 1, epoch: 1, lane: false, beside: false, turnKey: bot.id, claimMark: queueMark(), isSendCancelled: () => false,
       clearUnattended: () => {}, resumePaneWakes: () => {}, ownerChats: () => [], myRoomBotTurns: { workerAsk: () => undefined },
       crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
@@ -258,7 +260,7 @@ const rig = async (engine: "grok" | "muse" = "grok") => {
       continuation: undefined, registry: { get: () => undefined, accountSnapshot: () => undefined }, opts, GROUP_REPLY_LINE, cfg: {}, reactions: {}, guestSessions: ref.sessions, threadSyncV2: null, accountNotices: { forTurn: () => ({ text: null, commit: () => {} }) }, modelContextWindow: 200_000, closes: { notes: () => [] },
       taskRecord: rec.taskRecord ?? undefined, durableTaskRecordText: rec.durableTaskRecordText,
       providerReload: { started: () => instance }, aboutYouPrompt: () => "", roomTaskThreads: () => new Set([threadId]), notOwnerChats: () => new Set([threadId]), importPins: { forTurn: () => false }, privateWorkspace: false, opensHostFiles: () => false,
-      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, accountKey: () => undefined, runsOnGeminiKey: () => false, keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id,
+      accounts: { snapshot: [] }, workerTurns: { capture() {}, settled() {} }, limitWaits: { track() {} }, voiceRequests: new VoiceRequests(() => {}), voiceTurn, accountKey: () => undefined, runsOnGeminiKey: () => false, keyModelMoves: new Map(), selection: {}, userMessageId: userMessage.id,
       paneNoteTurnThreads: new Set(), routineTurnThreads: new Set(),
       holdNotes: undefined, finalPaneDelivery, paneDeliveries: new PaneDeliveries(store),
       inlineNotes: planPaneDelivery(activeMessages, skipTranscript, store.taskByThread(bot.id, threadId)!, 200_000),

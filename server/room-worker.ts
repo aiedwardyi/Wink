@@ -1,8 +1,8 @@
 import { paneNoteText } from "./context-compaction.ts";
 import { messageDatabase } from "./message-db.ts";
-import { guestPanes, panesReported } from "./pane-owners.ts";
+import { guestPanes, ownPanes, panesReported } from "./pane-owners.ts";
 import { webhookWork } from "./webhook-work.ts";
-import { isWakeNote } from "./pane-wake.ts";
+import { isWakeNote, paneWakeStart } from "./pane-wake.ts";
 import type { Message, Store } from "./store.ts";
 
 type RoomStore = Pick<Store, "activePath" | "patchRow" | "groupByThread">;
@@ -18,6 +18,8 @@ export function roomWorkerDelivery(store: RoomStore, threadId: string, rows: rea
   return {
     text: notes.map(row => row.noteType === "held-spawn" ? row.text! : paneNoteText(row.text!)),
     guest: guestPanes(botId, panes),
+    /** The owner's reports are a request of their own, keyed to the newest one this turn delivers. */
+    start: notes.length > 0 && panes.length === notes.length && ownPanes(botId, panes) ? paneWakeStart(notes) : undefined,
     delivered() {
       for (const row of notes) store.patchRow(threadId, row.id, { roomWorker: { ...row.roomWorker!, delivered: true } });
       panesReported(botId, panes, read);

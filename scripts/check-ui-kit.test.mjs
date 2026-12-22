@@ -39,6 +39,9 @@ describe("ui kit gate", () => {
     ["keys", 'export const A = ({ key }) => <kbd>{`Alt+${key}`}</kbd>;', tsx],
     ["dispatch", "export const A = () => { const { dispatch } = useStore(); return <button onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
     ["dispatch", "export const A = () => <button onClick={() => useStore().dispatch({ type: \"x\" })} />;", tsx],
+    ["engines", 'export const load = () => fetch("/api/instances");', tsx],
+    ["engines", 'export const load = () => api("/api/instances?refresh=1");', tsx],
+    ["engines", "export const load = (query) => api(`/api/instances${query}`);", "src/lib/fixture.ts"],
     ["has", '.pane .tab:not(:has(.close:focus-visible)) > [role="tab"] > * { translate: none; }', css],
     ["has", ".pane:has(.tab[data-open]) :not(.x)::after { opacity: 0; }", css],
     ["has", ".step:has(> details[open]) .step-out > div { white-space: pre-wrap; }", css],
@@ -47,6 +50,8 @@ describe("ui kit gate", () => {
     ["has", `export const A = () => <p className="${"group-has"}-[[data-open]]/card:hidden" />;`, tsx],
     ["has", `export const A = () => <p className="${"peer-has"}-checked:block" />;`, tsx],
     ["has", `export const A = () => <p className="[.card:has([data-open])${"_*"}]:hidden" />;`, tsx],
+    ["tabs", 'export const A = ({ tab }) => <div className="flex-1 overflow-y-auto">{tab === "a" && <One />}{tab === "b" && <Two />}</div>;', tsx],
+    ["tabs", 'export const A = ({ tab, on }) => <div className={cn("overflow-y-auto", on && "pb-0")}>{tab === "a" ? <One /> : null}{tab === "b" && on && <Two />}</div>;', tsx],
   ])("rejects a hand-rolled %s: %s", (rule, source, file) => {
     expect(uiKitHits(file, source).map((hit) => hit.rule)).toEqual([rule]);
   });
@@ -81,12 +86,16 @@ describe("ui kit gate", () => {
     ['export const A = () => <button {...{ "aria-keyshortcuts": "Alt+U" }} />;', tsx],
     ["export const A = () => { const dispatch = useStoreDispatch(); return <button onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
     ["export const A = () => { const { state, dispatch } = useStore(); return <button disabled={state.busy} onClick={() => dispatch({ type: \"x\" })} />; };", tsx],
+    ["export const load = (query) => api(`/api/instances${query}`);", "src/state/store.tsx"],
+    ["export const signOut = (id) => api(`/api/instances/${id}/sign-out`, { method: \"POST\" });", tsx],
     ['.pane:has(.tab[data-open]:first-child) > .frame { border-top-left-radius: 12px; }', css],
     ['.pane .tab:not(:has(.close:focus-visible)) > [role="tab"] { --label-translate: none; }', css],
     [":scope:has(.chart) { background: var(--color-app); }", css],
     [".step:has(> details[open]) .step-out > .step-line { white-space: pre-wrap; }", css],
     ["[data-menu]:is(:has(~ main[data-scene])) > svg.lucide { filter: none; }", css],
     ['export const A = () => <p className="in-[[data-card]:has([data-open])]:hidden has-[[data-open]]:flex-wrap" />;', tsx],
+    ['export const A = ({ tab }) => <TabScroll tab={tab}>{tab === "a" && <One />}{tab === "b" && <Two />}</TabScroll>;', tsx],
+    ['export const A = ({ tab }) => <div className="overflow-y-auto">{tab === "a" && <One />}<Two /></div>;', tsx],
   ])("accepts the shared part: %s", (source, file) => {
     expect(uiKitHits(file, source)).toEqual([]);
   });

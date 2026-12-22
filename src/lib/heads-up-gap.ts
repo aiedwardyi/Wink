@@ -61,6 +61,13 @@ export function includeInUpdateList(key: string) {
   publish(0);
 }
 
+/** Shows these cards now, also in the quiet hour after a restart: they continue what the person started. */
+export function resumeHeadsUp(keys: string[]) {
+  choice = { ...choice, updates: [...new Set([...(choice?.updates ?? []), ...keys])] };
+  reminderAt ||= Date.now() + HEADS_UP_GAP_MS;
+  publish(quietUntil);
+}
+
 export function useHeadsUpChoice() {
   return useSyncExternalStore(subscribe, () => choice, () => null);
 }

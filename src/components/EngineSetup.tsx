@@ -387,7 +387,7 @@ function refusal(error: unknown): MessageKey {
 type SignInCapture = { url?: string; code?: string; inputGeneration?: number };
 
 // A phone or another PC's window cannot finish a sign-in whose browser opened on the PC, so it offers Sign In instead.
-const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
+export const joinable = (instance: InstanceInfo) => instance.loginState === "pending" && !(instance.loginOpensBrowser && signsInElsewhere());
 
 export function useEngineSignIn(instance: InstanceInfo, onUpdated?: (instance: InstanceInfo) => void, { requireFresh = false, rejected = false }: { requireFresh?: boolean; rejected?: boolean } = {}) {
   const [current, setCurrent] = useState(instance);
@@ -547,7 +547,7 @@ export function EngineSignIn({ instance, onStart, onUpdated, requireFresh, rejec
         {capture.inputGeneration && <form className="flex max-w-full flex-wrap justify-end gap-2" onSubmit={(event) => { event.preventDefault(); void submitCode(); }}>
           <input type="password" value={loginCode} onInput={(event) => setLoginCode(event.currentTarget.value)}
             aria-label={t("accounts.loginCode")} placeholder={t("accounts.loginCode")} autoComplete="off" maxLength={4096}
-            className="min-h-11 w-60 min-w-0 max-w-full rounded border border-hairline bg-control px-2 text-ink" />
+            className="min-h-11 w-60 min-w-0 max-w-full rounded border border-hairline bg-control px-2 text-[12px] text-ink max-md:text-[16px]" />
           <button type="submit" disabled={busy || !loginCode} className="min-h-11 text-ink underline disabled:opacity-50">{t("accounts.submitCode")}</button>
         </form>}
         {!row && <div className="flex flex-wrap justify-end gap-3">

@@ -56,7 +56,7 @@ it("ignores an older instances reply after a newer live frame", async () => {
     : url === "/api/instances?refresh=1" ? new Promise<Response>((resolve) => { finish = resolve; }) : new Promise<Response>(() => {}));
   vi.stubGlobal("fetch", fetchMock);
   await mount();
-  let request!: Promise<void>;
+  let request!: Promise<unknown>;
   await act(async () => { request = store.refreshInstances("passive"); });
   await live();
   await act(async () => { finish(Response.json({ instances: [instance(true)] })); await request; });
@@ -84,4 +84,38 @@ it("ignores an older sign-in poll reply after a newer live frame", async () => {
   expect(reads(), "the poll goes on while sign-in waits").toBe(2);
   await act(async () => finish(Response.json({ instances: [instance(false)] })));
   expect(polled, "the next current reply reaches the sign-in callback").toHaveBeenCalledOnce();
+});
+
+/** Every engine read, answered by hand; the store's own first read never comes. */
+async function mountReads() {
+  vi.stubGlobal("requestIdleCallback", () => 1);
+  vi.stubGlobal("cancelIdleCallback", () => {});
+  const reads: { url: string; answer: (instances: InstanceInfo[]) => Promise<void> }[] = [];
+  vi.stubGlobal("fetch", vi.fn((url: string) => url === "/api/bots?messages=200" ? Promise.resolve(Response.json({ bots: [], groups: [], cursor: "stream00:1" }))
+    : ["/api/config", "/api/routines"].includes(url) ? Promise.resolve(Response.json({}))
+    : new Promise<Response>((resolve) => { reads.push({ url, answer: (instances) => act(async () => resolve(Response.json({ instances }))) }); })));
+  await mount();
+  return reads;
+}
+
+it("lands a check's answer when a cached read was asked for while it ran", async () => {
+  const reads = await mountReads();
+  await act(async () => { void store.refreshInstances("passive"); void store.refreshInstances(); });
+  expect(reads.map(({ url }) => url)).toEqual(["/api/instances?refresh=1", "/api/instances"]);
+  await reads[0]!.answer([instance(true)]);
+  expect(store.state.instances[0]?.accountMain).toBe(true);
+  await reads[1]!.answer([instance(false)]);
+  expect(store.state.instances[0]?.accountMain, "the older cached rows stay out").toBe(true);
+});
+
+it("reads the server's rows once when a live frame overtakes a check, so what the check found still shows", async () => {
+  const reads = await mountReads();
+  await act(async () => { void store.refreshInstances("passive"); });
+  await live();
+  await reads[0]!.answer([instance(true)]);
+  expect(reads.map(({ url }) => url)).toEqual(["/api/instances?refresh=1", "/api/instances"]);
+  const found = { ...instance(false), instanceId: "codex", driverKind: "codex" };
+  await reads[1]!.answer([instance(false), found]);
+  expect(store.state.instances.map((row) => row.instanceId)).toEqual(["claude", "codex"]);
+  expect(reads).toHaveLength(2);
 });

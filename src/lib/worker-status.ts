@@ -1,4 +1,4 @@
-import { activeWorker } from "./worker-state.ts";
+import { activeWorker, liveTurn } from "./worker-state.ts";
 import type { MessageKey } from "./i18n-catalog.ts";
 import { parseWorkerLabel, workerRuns, workerProvider, type WorkerShownState } from "./worker-runs.ts";
 
@@ -23,7 +23,7 @@ export function sidebarWorkerStatus(messages: Parameters<typeof workerRuns>[0], 
   const names = new Map<string, WorkerShownState>();
   for (const run of runs) {
     const key = `${run.botId ?? ""}:${run.sessionId ?? run.pane8 ?? run.id}`;
-    const state = panes.get(key) ?? run.state;
+    const state = panes.get(key) ?? (run.state === "done" && !run.remote && liveTurn(undefined, run.activity) || run.state);
     panes.set(key, state);
     if (!names.has(run.nick)) names.set(run.nick, state);
     for (const { note } of run.notes) {

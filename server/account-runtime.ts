@@ -61,7 +61,7 @@ export function createAccountRuntime(deps: {
         }
       }
       if (activeOnly) return false;
-      const { count, unknown } = await accountPanes(deps.terminal(), id, of);
+      const { count, unknown } = await accountPanes(deps.terminal(), id, of, true);
       const panes = count + unknown;
       return panes > 0 && `${panes} live pane${panes === 1 ? "" : "s"}`;
     },
@@ -86,14 +86,14 @@ export function createAccountRuntime(deps: {
 
 const hostUnknown = () => new AccountError("Terminal host is unreachable or account pane state is unknown; try signing out again when the host is available", 409, "host-unknown");
 
-async function accountPanes(terminal: TerminalBridgeAccess | null, id: string, engine: string) {
-  const panes = await livePanesForAccount(terminal, id, engine);
+async function accountPanes(terminal: TerminalBridgeAccess | null, id: string, engine: string, working?: boolean) {
+  const panes = await livePanesForAccount(terminal, id, engine, undefined, working);
   if (!panes) throw hostUnknown();
   return panes;
 }
 
-export async function accountPanesBusy(terminal: TerminalBridgeAccess | null, id: string, engine = id, { activeOnly, signedOut }: PaneCheck = {}): Promise<boolean> {
-  const { count, unknown } = await accountPanes(terminal, id, engine);
+export async function accountPanesBusy(terminal: TerminalBridgeAccess | null, id: string, engine = id, { activeOnly, signedOut, working }: PaneCheck = {}): Promise<boolean> {
+  const { count, unknown } = await accountPanes(terminal, id, engine, working);
   // An unnamed helper can only be using a login that still exists.
   if (unknown && !signedOut) return true;
   if (activeOnly && count > 0) {

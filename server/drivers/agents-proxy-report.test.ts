@@ -54,7 +54,7 @@ it.each([0, 1])("replays recorded agent requests at depth %s", async (depth) => 
     name: "ask_bot", arguments: { bot_id: "helper", message: "hello" },
   } }, handle);
   expect(ask).toMatchObject({ id: 3, result: { isError: depth > 0, content: [{ type: "text", text: depth > 0
-    ? "ask_bot is unavailable in peer turns."
+    ? "ask_bot is off while you answer another bot: write in your reply what you need and from whom, and the bot that asked can arrange it."
     : "Helper replied:\nhi from helper" }] } });
   if (depth > 0) {
     expect(fetch).not.toHaveBeenCalled();

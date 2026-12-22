@@ -254,9 +254,9 @@ function unroutedLaunch(command: ReturnType<typeof workerCommand> | undefined, t
   if (command.driver === "codex") {
     if (command.home) throw new Error("Conflicting worker home override");
     if (!home) throw new Error("Missing worker home");
-    const args = codexWorkerArgs(command.args, turn, home);
+    const { args, used } = codexWorkerArgs(command.args, turn, home);
     const executable = command.executable;
-    const session = workerSession(command.engine, args, {}, { executable: command.engine, args: sandboxedArgs(command.args) }, { movable: true });
+    const session = workerSession(command.engine, args, {}, { executable: command.engine, args: used }, { movable: true });
     return { kind: "unrouted" as const, account: { id: command.base, generation: 0 }, executable, args, session,
       workerSettings: false, command: command.rewritten };
   }
@@ -351,12 +351,14 @@ function codexWorkerArgs(input: string[], turn: WorkerTurn | undefined, unrouted
     if (CODEX_PANE_ENV.includes(value) && !paneSettings.has(value)) paneSettings.add(value);
     else if (/^(?:shell_environment_policy|profiles?)(?:\s*\.|$)/i.test(key) || (!unroutedHome && /home|auth|login|provider|profile/i.test(key))) throw new Error("Conflicting worker account selector");
   }
+  // Every opening adds its own permissions, so what is saved to open again stops here.
+  const used = [...args];
   if (auto) args.push("-c", "approval_policy='never'", "-c", "sandbox_mode='danger-full-access'");
   if (paneSettings.size && paneSettings.size !== CODEX_PANE_ENV.length) throw new Error("Conflicting worker account selector");
   // Current Codex rejects untrusted. Keep Ask read-only and send escalations to the user.
   if (!auto) args.push("-c", "approval_policy='on-request'", "-c", "approvals_reviewer='user'", "-c", "sandbox_mode='read-only'");
   if (!args.includes("--no-daemon")) args.push("--no-daemon");
-  return args;
+  return { args, used };
 }
 
 const ENGINE_UPDATING = "Held: this engine is updating on this PC. Send the spawn again in a minute.";
@@ -410,7 +412,8 @@ export function createWorkerLaunch(options: {
     // An update outlasts the desktop's launch request: a spawn is asked for again, a resume asks again with wait.
     const update = driver ? deps.pendingUpdate?.(driver) : undefined;
     if (update && input.mode === "send") throw new Error(ENGINE_UPDATING);
-    if (update && !input.resume) return { kind: "hold" as const, hold: ENGINE_UPDATING };
+    // Nobody waits for a line this long: its sender has moved on when the update ends.
+    if (update && (!input.resume || input.resume.asked)) return { kind: "hold" as const, hold: ENGINE_UPDATING };
     if (update && !input.wait) return { kind: "updating" as const };
     await update;
     const keyMode = driver === "antigravityAgent" && deps.geminiKeyMode?.();
@@ -500,9 +503,10 @@ export function createWorkerLaunch(options: {
     if (args.includes("--")) throw new Error("Conflicting worker account selector");
     let workerSettings = false;
     if (command.driver === "claudeAgent") ({ args, workerSettings } = withoutWorkerSettings(args));
-    if (command.driver === "codex") args = codexWorkerArgs(args, turn, resume?.unrouted ? account.home : undefined);
+    let used = modelArgs;
+    if (command.driver === "codex") ({ args, used } = codexWorkerArgs(args, turn, resume?.unrouted ? account.home : undefined));
     const source = { ...input.environment, ...base.environment, ...command.environment };
-    const original = resume?.template ?? { executable: command.engine, args: [...modelArgs] };
+    const original = resume?.template ?? { executable: command.engine, args: [...used] };
     const template = command.driver === "codex" ? { ...original, args: sandboxedArgs(original.args) } : original;
     const session = workerSession(command.engine, args, source, template, resume ?? (command.home || geminiKey ? {} : { movable: true }));
     if (session && resume && !resume.fresh) session.nativeId = resume.nativeId;

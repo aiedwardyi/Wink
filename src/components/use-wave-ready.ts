@@ -1,8 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { reducedMotion } from "@/lib/phone-swipe";
 
-// Leave the still in place for the opening paint, even when the shader chunk is cached.
-export function useWaveReady(active: boolean) {
-  const [ready, setReady] = useState(false);
+// Leave the still in place for the opening paint, even when the shader chunk is cached. `warm`: the wave has run already, so it starts at once.
+export function useWaveReady(active: boolean, warm = false) {
+  const [ready, setReady] = useState(() => active && warm && !reducedMotion());
   useEffect(() => {
     if (!active) return;
     const motion = window.matchMedia?.("(prefers-reduced-motion: reduce)");

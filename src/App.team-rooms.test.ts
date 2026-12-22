@@ -1730,7 +1730,9 @@ describe("Group Activity tab", () => {
     expect(targets()).toEqual(["post", "file", "picture", "answer"]);
     expect(entries[0]!.textContent).toContain("Nova posted");
     expect(entries[1]!.textContent).toContain("Plan.pdf");
-    expect(entries[2]!.textContent).toContain("Picture");
+    expect(entries[2]!.querySelector(".activity-shot svg")).toBeTruthy();
+    expect(entries[2]!.textContent).not.toContain("Picture");
+    expect(entries[2]!.getAttribute("aria-label")).toContain("Picture");
     expect(entries[3]!.textContent).toContain("Nova answered you");
     expect(entries[3]!.textContent).toContain("See the report.");
     expect(entries[3]!.textContent).not.toMatch(/alert|@|\*|https/);
@@ -1872,6 +1874,46 @@ describe("Group Activity tab", () => {
     expect(row!.textContent).toContain("Scout is working for Mina");
     expect(row!.textContent).toContain("Reading a file");
     await jumpsTo(row!, "j1");
+  });
+
+  it("counts each bot on a joined PC from its latest step, its own bot's and the host's", async () => {
+    const view = feedbackView([{ id: "scout", since: Date.now() - 300_000, stepAt: Date.now() - 40_000 }]);
+    Object.assign(view, { myBots: [{ id: "mochi", botId: "local-mochi", working: true, since: Date.now() - 200_000 }] });
+    Object.assign(view.state, { teamBots: [mochi] });
+    const entries = [{ seq: 1, id: "j1", at: minute, author: mina, text: "@Scout @Mochi check the deploy logs" }];
+    await boot({ route: ({ path }) => {
+      if (path.startsWith("/api/bots?")) return reply({ bots: [nova], groups: [], computerControl: {} });
+      if (path === "/api/joined/rooms") return reply({ rooms: [view] });
+      return path === `/api/joined/rooms/${view.roomId}` ? reply({ room: { ...view, entries } }) : undefined;
+    } });
+    await sendFrame({ kind: "hello", resumed: false, cursor: "c0" });
+    await act(async () => store.dispatch!({ type: "select", id: `joined:${view.roomId}` }));
+    const seconds = () => Array.from(document.querySelectorAll(".turn-presence"), (row) => {
+      const [, m = "0", s] = row.textContent!.match(/(?:(\d+)m )?(\d+)s/) ?? [];
+      return Number(m) * 60 + Number(s);
+    });
+    await vi.waitFor(() => expect(seconds()).toHaveLength(2));
+    const near = (value: number | undefined, wanted: number) => expect(Math.abs(value! - wanted)).toBeLessThanOrEqual(3);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    // the clocks redraw at once when the page is looked at again, a second later
+    const redraw = () => {
+      vi.setSystemTime(Date.now() + 1000);
+      return act(async () => document.dispatchEvent(new Event("visibilitychange")));
+    };
+    near(seconds()[0], 200);
+    near(seconds()[1], 40);
+    await sendFrame({ kind: "room.step", roomId: view.roomId, id: "mochi", at: Date.now() - 20_000 });
+    await redraw();
+    near(seconds()[0], 20);
+    near(seconds()[1], 40);
+    await sendFrame({ kind: "room.step", roomId: view.roomId, id: "scout", at: Date.now() });
+    await redraw();
+    // a new step shows only its words for the first 3 seconds, then counts from there
+    expect(seconds()[1]).toBeNaN();
+    near(seconds()[0], 20);
+    for (let i = 0; i < 4; i++) await redraw();
+    near(seconds()[1], 5);
+    near(seconds()[0], 25);
   });
 
   it("uses the host's exact ask even when a later request names the same bot", async () => {

@@ -96,7 +96,7 @@ describe("detailed replies", () => {
       const text = runInNewContext(line!, {
         cfg: { features: { detailedReplies: on } }, detailedRepliesEnabled: config.detailedRepliesEnabled,
       });
-      expect(text).toMatch(on ? /^Reply as yourself, conversationally\. To bring/ : /^Reply as yourself, briefly and conversationally\. To bring/);
+      expect(text).toMatch(on ? /^Reply as yourself, conversationally\. To get/ : /^Reply as yourself, briefly and conversationally\. To get/);
     }
   });
 });

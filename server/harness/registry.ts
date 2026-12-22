@@ -131,6 +131,7 @@ export class ProviderRegistry {
   private logouts = new Map<string, Promise<unknown>>();
   private accounts = new Map<string, AccountContext>();
   private blockedAccounts = new Set<string>();
+  private accountHolds = new Map<string, Set<object>>();
   private checkingAccounts = new Set<string>();
   private unverifiedAccounts = new Set<string>();
   private accountIdentity?: (id: string, snapshot: ProviderSnapshot) => Promise<void>;
@@ -245,7 +246,7 @@ export class ProviderRegistry {
       this.retire(result.entry.instanceId);
       if (result.entry.live && result.incarnation) this.incarnations.set(result.entry.instanceId, result.incarnation);
       this.byId.set(result.entry.instanceId, result.entry);
-      result.entry.live?.setAccountBlocked?.(this.blockedAccounts.has(result.entry.instanceId));
+      result.entry.live?.setAccountBlocked?.(this.accountBlocked(result.entry.instanceId));
       const live = result.entry.live;
       if (live) this.trackWork(live);
       const driver = live && this.driversByKind.get(live.driverKind);
@@ -352,9 +353,23 @@ export class ProviderRegistry {
       this.blockedAccounts.delete(id);
       this.blockedChecks.delete(id);
     }
-    this.get(id)?.setAccountBlocked?.(blocked);
+    this.get(id)?.setAccountBlocked?.(this.accountBlocked(id));
   }
-  accountBlocked(id: string) { return this.blockedAccounts.has(id); }
+  /** Keeps new work off an account while one press needs it still. Only the returned release ends this hold, and it never touches the account's own state. */
+  holdAccount(id: string): () => void {
+    const hold = {};
+    const holds = this.accountHolds.get(id) ?? new Set<object>();
+    this.accountHolds.set(id, holds.add(hold));
+    this.get(id)?.setAccountBlocked?.(true);
+    return () => {
+      if (!holds.delete(hold)) return;
+      if (!holds.size) this.accountHolds.delete(id);
+      this.get(id)?.setAccountBlocked?.(this.accountBlocked(id));
+    };
+  }
+  accountBlocked(id: string) { return this.ownBlock(id) || this.accountHolds.has(id); }
+  /** The account's own state, whatever a press holds. */
+  ownBlock(id: string) { return this.blockedAccounts.has(id); }
   /** Blocked like blockAccount until its check answers, but reads as checking: the saved sign-in is not known to be gone. */
   checkAccount(id: string) {
     this.probing.delete(id);
@@ -419,9 +434,11 @@ export class ProviderRegistry {
   }
   // Private admission evidence. Public rows and the on-disk probe cache omit identity.
   accountSnapshot(id: string) { return this.known(id)?.snapshot; }
-  accountAvailable(id: string, confirmed = false) {
+  accountAvailable(id: string, confirmed = false) { return !this.accountHolds.has(id) && this.accountSignedIn(id, confirmed); }
+  /** As accountAvailable, also while a press holds the account. */
+  accountSignedIn(id: string, confirmed = false) {
     const snapshot = this.probed.get(id)?.snapshot;
-    return Boolean(this.get(id)?.enabled) && !this.accountBlocked(id) && snapshot?.state !== "unavailable" &&
+    return Boolean(this.get(id)?.enabled) && !this.ownBlock(id) && snapshot?.state !== "unavailable" &&
       (confirmed ? snapshot?.authenticated === true : snapshot?.authenticated !== false);
   }
   accountBusy(id: string) { return this.accountBusyReason(id) !== undefined; }
@@ -871,7 +888,7 @@ export class ProviderRegistry {
       });
     }
     const recheck = !retryAccount && Boolean(opts?.rescan || opts?.refresh) && this.signedOutBase(id);
-    if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? BLOCKED);
+    if (this.accountBlocked(id) && !retryAccount && !recheck) return this.accountChecking(id) ? Promise.resolve(CHECKING) : this.probing.get(id) ?? Promise.resolve(this.probed.get(id) ?? (this.ownBlock(id) ? BLOCKED : CHECKING));
     const pending: Promise<Probe> = this.probe(entry, candidatesFor, opts).then(async (probe) => {
       if (this.byId.get(id) === entry && this.probing.get(id) === pending) {
         // Identity observation must not count its own completed probe as live work.

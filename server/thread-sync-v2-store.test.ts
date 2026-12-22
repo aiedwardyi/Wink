@@ -660,6 +660,67 @@ describe("store delta sync", { timeout: 60_000 }, () => {
     expect((await b.snapshot()).noticeChecks).toBe(second.noticeChecks);
   });
 
+  it("adds no notice for an old unsettled mail mark when another PC writes during a turn", async () => {
+    const pcs = isolated(["8d000000-0000-4000-8000-000000000000", "ba000000-0000-4000-8000-000000000000", "bf000000-0000-4000-8000-000000000000", "ec000000-0000-4000-8000-000000000000"]);
+    const [home, laptop, work, main] = pcs;
+    let at = Date.now() - 3_600_000;
+    const say = (on: typeof home, text: string, patch?: Partial<Message>) => on.peer.call<Message>("append", { role: "bot", text, at: at += 1_000, patch });
+    const comm: NonNullable<Message["comm"]> = { groupId: "dm", withBotId: "wink", withName: "Wink", withColor: "white" };
+    const mailComm: NonNullable<Message["comm"]> = { ...comm, peer: "reply", state: "done", mailKey: "mail" };
+    const mail = await say(home, "mail", { kind: "activity", comm: mailComm });
+    await home.peer.call("flush");
+    share([laptop], [home]);
+    await laptop.peer.call("pull");
+    // Two PCs each mark the mail read, and nothing ever settles it.
+    for (const on of [home, laptop]) {
+      await on.peer.call("patch", { id: mail.id, patch: { comm: { ...mailComm, read: { state: "read", via: "fold", turnId: on.writer, upto: 4, part: 1, at: at += 1_000 } } } });
+      await on.peer.call("flush");
+    }
+    share(pcs, [home, laptop]);
+    for (const on of [home, work, main]) await on.peer.call("pull");
+    await say(home, "next row");
+    await home.peer.call("flush");
+    share([work, main], [home]);
+    for (const on of [work, main]) await on.peer.call("pull");
+    const before = await main.peer.snapshot();
+    expect(before.rows.filter(isConflictNotice)).toHaveLength(1);
+    expect(before.rows.filter((row) => path(before).includes(row.id) && isConflictNotice(row))).toHaveLength(0);
+
+    // The chat is used only here; what arrives waits for the turn to end.
+    const stream = async () => {
+      await main.peer.call("live", { value: false });
+      await main.peer.call("flush");
+      await main.peer.call("live", { value: true });
+      share([home, work], [main]);
+      for (const [on, other] of [[home, work], [work, home]]) {
+        await on.peer.call("pull");
+        await on.peer.call("flush");
+        share([other], [on]);
+      }
+    };
+    await main.peer.call("append", { text: "question", at: at += 1_000 });
+    await say(main, "tool 1", { kind: "activity", tool: { name: "cmd 1", ok: true } });
+    await stream();
+    await say(home, "message from Wink", { kind: "activity", tool: { name: "Message from Wink" }, comm: { ...comm, peer: "from" } });
+    await home.peer.call("flush");
+    // Home moves this row under its own while the turn finishes it here.
+    const racing = await say(main, "tool 2", { kind: "activity", tool: { name: "cmd 2" } });
+    await stream();
+    await main.peer.call("patch", { id: racing.id, patch: { tool: { name: "cmd 2", ok: true } } });
+    await stream();
+    await say(main, "final reply");
+    await main.peer.call("live", { value: false });
+    await main.peer.call("flush");
+    share([main], [home, work]);
+    await main.peer.call("pull");
+
+    const after = await main.peer.snapshot();
+    expect(after.memo).toBeGreaterThan(before.memo!);
+    expect(path(after).map((id) => after.rows.find((row) => row.id === id)!).filter((row) => !isConflictNotice(row)).map((row) => row.text))
+      .toEqual(["mail", "next row", "question", "tool 1", "message from Wink", "tool 2", "final reply"]);
+    expect(after.rows.filter(isConflictNotice)).toHaveLength(1);
+  });
+
   it("keeps a checked conflict's memo through migration cleanup and never rescans it on boot", async () => {
     const folder = temp();
     const a = pc(folder, "a");

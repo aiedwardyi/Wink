@@ -89,7 +89,7 @@ function Controls({ bot, live, closing }: { bot: Bot; live: Live; closing: boole
             </>}
         </p>}
         <span className="ml-auto" />
-        {!live.trial && <CallGear bot={bot} />}
+        <CallGear bot={bot} />
         {call.interrupt && (live.trial ? talking : snap.status === "speaking") && (
           <button type="button" data-call-stop="" aria-label={t("callMenu.stop")} title={t("callMenu.stop")} onClick={() => call.interrupt?.()} className={cn(icon, "text-ink-secondary hover:bg-control hover:text-ink")}>
             <Square size={14} className="fill-current" />

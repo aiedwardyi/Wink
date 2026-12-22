@@ -451,7 +451,7 @@ describe("PhoneAccessSettings", () => {
     const { host, root } = await renderView();
     try {
       await act(async () => host.querySelector<HTMLButtonElement>('[aria-controls="older-sign-ins"]')!.click());
-      expect(rows(host).slice(1, -1).map((row) => row.querySelector(".usage-email")?.textContent)).toEqual(when.map(line));
+      expect(rows(host).slice(1).map((row) => row.querySelector(".usage-email")?.textContent)).toEqual(when.map(line));
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();
@@ -673,11 +673,11 @@ describe("This PC", () => {
     localStorage.setItem("omb-phone-relay", JSON.stringify({ status: status() }));
     serve({ "GET /api/phone-relay/status": () => new Promise(() => {}), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => new Promise(() => {}) });
     const { host, root } = await renderView();
-    expect(rows(host)).toHaveLength(3);
+    expect(rows(host)).toHaveLength(2);
     expect(rows(host)[1]!.textContent!.trim()).toBe("");
     expect(host.querySelector("[data-your-pcs] .animate-pulse")).toBeNull();
     expect(host.querySelector("[data-relay-qr]")).toBeNull();
-    expect(button(host, "Show QR Code").disabled).toBe(true);
+    expect(button(host, "Add a Device").disabled).toBe(true);
     await act(async () => root.unmount());
   });
 
@@ -1135,8 +1135,8 @@ describe("This PC", () => {
     expect(names(host.querySelector("[data-signed-in]")!)).toEqual(["iPhone", "iPad", "Windows PC", "Add a Device"]);
     expect(names(host)).toEqual(["Desk PC", "Den", "Laptop", "iPhone", "iPad", "Windows PC", "Add a Device"]);
     const icons = ["monitor", "monitor", "laptop", "smartphone", "tablet", "globe"];
-    expect(rows(host).slice(0, -1).map((row, index) => Boolean(row.querySelector(`.lucide-${icons[index]}`)))).toEqual(icons.map(() => true));
-    expect(rows(host).at(-1)?.textContent).toBe("Add a DeviceShow QR Code");
+    expect(rows(host).map((row, index) => Boolean(row.querySelector(`.lucide-${icons[index]}`)))).toEqual(icons.map(() => true));
+    expect(host.querySelector("[data-add-device]")?.textContent).toBe("Add a Device");
     await act(async () => root.unmount());
   });
 
@@ -1188,7 +1188,7 @@ describe("This PC", () => {
     const { host, root } = await renderView();
     const group = host.querySelector("[data-signed-in]")!;
     expect(names(group)).toEqual(["Add a Device"]);
-    expect([...group.querySelectorAll("button")].map((el) => el.textContent)).toEqual(["Show 1 older", "Show QR Code"]);
+    expect([...group.querySelectorAll("button")].map((el) => el.textContent)).toEqual(["Show 1 older", "Add a Device"]);
     expect(group.querySelector("[data-relay-qr]")).toBeNull();
     await act(async () => root.unmount());
   });
@@ -1203,7 +1203,7 @@ describe("This PC", () => {
     await act(async () => root.unmount());
   });
 
-  it("opens the code by itself in the list's last row until the first device signs in, then folds it behind one button", async () => {
+  it("opens the code by itself in the list's last row until the first device signs in, then folds it behind the row", async () => {
     vi.useFakeTimers();
     let phones: object[] = [];
     serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones }) });
@@ -1211,37 +1211,39 @@ describe("This PC", () => {
     const card = host.querySelector("[data-signed-in] [data-add-device]")!;
     const url = () => card.querySelector("[data-relay-qr]")?.getAttribute("data-url");
     try {
-      expect(rows(host).at(-1)?.contains(card.querySelector("[data-relay-qr]"))).toBe(true);
+      expect(host.querySelector('[data-signed-in] [role="group"]')?.lastElementChild).toBe(card);
+      expect(rows(host).at(-1)?.textContent).toBe("Add a Device");
       expect(url()).toBe(`https://${HOST}/`);
       expect([...card.querySelectorAll("li")].map((step) => step.textContent)).toEqual(["1Point your phone's camera at the code.", `2Sign in as ${EMAIL}.`]);
-      expect(button(card, "Show QR Code")).toBeUndefined();
+      expect(button(card, "Add a Device")).toBeUndefined();
       phones = [phone("p1", "iPhone")];
       await act(() => vi.advanceTimersByTimeAsync(3_000));
       await act(() => vi.advanceTimersByTimeAsync(1_000));
       expect(names(host)).toEqual(["This PC", "iPhone", "Add a Device"]);
-      expect(rows(host).at(-1)?.textContent).toBe("Add a DeviceShow QR Code");
+      expect(card.textContent).toBe("Add a Device");
       expect(button(host, "Remove iPhone")).toBeDefined();
-      const show = button(card, "Show QR Code");
+      const show = button(card, "Add a Device");
       expect(show.getAttribute("aria-expanded")).toBe("false");
       await act(async () => click(show));
       expect(document.getElementById(show.getAttribute("aria-controls")!)?.contains(card.querySelector("[data-relay-qr]"))).toBe(true);
       expect(url()).toBe(`https://${HOST}/`);
       expect(button(card, "Copy Link")).toBeDefined();
-      expect(show.textContent).toBe("Hide QR Code");
+      expect(show.textContent).toBe("Add a Device");
+      expect(show.getAttribute("aria-expanded")).toBe("true");
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();
     }
   });
 
-  it.each([["the switch", false], ["Show QR Code", true]])("brings the code into view once %s opened it", async (_name, had) => {
+  it.each([["the switch", false], ["Add a Device", true]])("brings the code into view once %s opened it", async (_name, had) => {
     const reveal = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
     const phones = had ? [{ id: "p1", name: "iPhone", createdAt: Date.UTC(2026, 10, 8), lastSeenAt: Date.UTC(2026, 10, 10) }] : [];
     const before = had ? status() : status({ enabled: false, state: "off", host: null });
     localStorage.setItem("omb-phone-relay", JSON.stringify({ status: before, phones }));
     serve({ "GET /api/phone-relay/status": () => before, "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones }), "PUT /api/phone-relay": () => status() });
     const { host, root } = await renderView();
-    await act(async () => click(button(host, had ? "Show QR Code" : "Let my devices use this PC")));
+    await act(async () => click(button(host, had ? "Add a Device" : "Let my devices use this PC")));
     if (!had) await act(async () => click(button(dialog()!, "Turn On")));
     const opened = Object.assign(new Event("animationend", { bubbles: true }), { animationName: "fold-open" });
     await act(async () => host.querySelector("[data-relay-qr]")!.closest('[data-fold="opening"]')!.dispatchEvent(opened));
@@ -1277,7 +1279,7 @@ describe("This PC", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("true");
     expect(names(host)).toEqual(["This PC", "iPhone", "Add a Device"]);
     expect(host.querySelector("[data-relay-qr], [data-code-pending]")).toBeNull();
-    expect(button(host, "Show QR Code").disabled).toBe(false);
+    expect(button(host, "Add a Device").disabled).toBe(false);
     await act(async () => root.unmount());
   });
 
@@ -1289,8 +1291,69 @@ describe("This PC", () => {
     });
     const { host, root } = await renderView();
     expect(reachRow(host).textContent).toBe("Let my devices use this PCConnecting...");
-    expect(rows(host).at(-1)?.textContent).toBe("Add a DeviceShow QR Code");
-    expect(button(host, "Show QR Code")!.hasAttribute("disabled")).toBe(true);
+    const card = host.querySelector("[data-add-device]")!;
+    expect(card.textContent).toBe("Add a Device");
+    const add = button(card, "Add a Device");
+    expect(add.disabled).toBe(true);
+    await act(async () => add.click());
+    expect(add.getAttribute("aria-expanded")).toBe("false");
+    expect(card.querySelector("[data-relay-qr], [data-code-pending]")).toBeNull();
+    await act(async () => root.unmount());
+  });
+
+  it.each([
+    ["far left, on the plus", (card: Element) => card.querySelector(".lucide-plus")!],
+    ["middle, on the words", (card: Element) => card.querySelector("[data-device-name]")!],
+    ["far right, past the words", (card: Element) => card.firstElementChild!],
+  ])("opens and folds the code from the Add a Device row's %s", async (_name, spot) => {
+    vi.useFakeTimers();
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [phone("p1", "iPhone")] }) });
+    const { host, root } = await renderView();
+    const card = host.querySelector("[data-add-device]")!;
+    const add = button(card, "Add a Device");
+    for (const open of [true, false]) {
+      await act(async () => click(spot(card)));
+      await act(() => vi.advanceTimersByTimeAsync(500));
+      expect(add.getAttribute("aria-expanded")).toBe(String(open));
+      expect(card.querySelector("[data-relay-qr]") !== null).toBe(open);
+    }
+    await act(async () => root.unmount());
+  });
+
+  it("makes Add a Device one more row like Show older: a real button for the keyboard, with nothing beside it", async () => {
+    const old = Date.now() - 8 * 86_400_000;
+    serve({ "GET /api/phone-relay/status": () => status(), "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [phone("p1", "iPhone"), phone("p2", "iPad", old)] }) });
+    const { host, root } = await renderView();
+    const card = host.querySelector("[data-add-device]")!;
+    expect([...card.querySelectorAll("button")]).toEqual([card.firstElementChild]);
+    const add = button(card, "Add a Device");
+    expect(add.type).toBe("button");
+    expect(add.tabIndex).toBe(0);
+    const older = button(host, "Show 1 older");
+    expect(add.className).toBe(older.className);
+    // src/motion.css keeps such a row pressable to its ends.
+    expect([add, older].map((row) => row.hasAttribute("data-row-button"))).toEqual([true, true]);
+    await act(async () => root.unmount());
+  });
+
+  it("holds an open code's place while this PC reconnects, and says it folded once the PC is off the relay", async () => {
+    vi.useFakeTimers();
+    let relay = status();
+    serve({ "GET /api/phone-relay/status": () => relay, "GET /api/google-account": signedIn, "GET /api/phone/devices": () => ({ phones: [phone("p1", "iPhone")] }) });
+    const { host, root } = await renderView();
+    const card = host.querySelector("[data-add-device]")!;
+    const add = button(card, "Add a Device");
+    await act(async () => add.click());
+    expect(add.getAttribute("aria-expanded")).toBe("true");
+    for (const [state, open] of [["reconnecting", true], ["enrolling", false]] as const) {
+      relay = status({ state });
+      await act(() => vi.advanceTimersByTimeAsync(3_000));
+      await act(() => vi.advanceTimersByTimeAsync(1_000));
+      expect(add.disabled).toBe(true);
+      expect(add.getAttribute("aria-expanded")).toBe(String(open));
+      expect(card.querySelector("[data-code-pending]") !== null).toBe(open);
+      expect(card.querySelector("[data-relay-qr]")).toBeNull();
+    }
     await act(async () => root.unmount());
   });
 

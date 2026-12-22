@@ -1,7 +1,7 @@
 // A one-pass shader scene on Neon Grid's motion rule: it rolls while Wink
 // works and glides to a still on reply. The shader gets uT, a clock that only
 // moves with the flow, and uFlow, how fast it moves now.
-import type { SceneApi, SceneModule } from "./scene-host";
+import type { ChatSceneModule, SceneApi } from "./scene-host";
 
 const ROLL_CAP_MS = 30000;
 
@@ -27,14 +27,14 @@ const VERT = "attribute vec2 a; void main() { gl_Position = vec4(a, 0.0, 1.0); }
 const BASE = ["uSize", "uBuf", "uT", "uFlow", "uLaneX", "uLaneW", "uTex", "uTex2"];
 const hex = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
 
-export function flowScene(spec: FlowSpec): SceneModule {
+export function flowScene(spec: FlowSpec): ChatSceneModule {
   // A swipe's peeked chat runs its own scene at the open chat's size: it reuses those plates instead of painting them again.
   let plates: { key: string; paper: HTMLCanvasElement | null; extra: ImageData | null } | null = null;
   let live = 0;
   function create(api: SceneApi) {
     const canvas = document.createElement("canvas");
     api.layer.append(canvas);
-    const main = api.layer.parentElement;
+    let main = api.layer.parentElement;
     let width = 0;
     let height = 0;
     let clock = 0;
@@ -48,9 +48,11 @@ export function flowScene(spec: FlowSpec): SceneModule {
     const gl = canvas.getContext("webgl", { alpha: false, antialias: false, preserveDrawingBuffer: false, powerPreference: "low-power" });
     const U: Record<string, WebGLUniformLocation | null> = {};
     let ready = false;
+    let shown = "";
     let uniforms: ((seconds: number) => void) | undefined;
     const initialize = () => {
       if (!gl) return;
+      shown = "";
       const shader = (type: number, src: string) => {
         const s = gl.createShader(type)!;
         gl.shaderSource(s, src);
@@ -122,9 +124,12 @@ export function flowScene(spec: FlowSpec): SceneModule {
       width = Math.max(1, api.layer.clientWidth);
       height = Math.max(1, api.layer.clientHeight);
       const dpr = spec.density?.(width, height) ?? (spec.sharp || spec.backdrop || spec.extra ? Math.min(2, devicePixelRatio || 1) : 1);
+      const key = `${width}x${height}@${dpr}`;
+      // The next chat is mostly the same size, so its pictures are on the graphics card already.
+      if (ready && key === shown) return render();
+      shown = key;
       canvas.width = Math.max(1, Math.round(width * dpr));
       canvas.height = Math.max(1, Math.round(height * dpr));
-      const key = `${width}x${height}@${dpr}`;
       let current = plates?.key === key ? plates : null;
       if (gl && ready && (spec.backdrop || spec.extra) && !current) {
         let paper: HTMLCanvasElement | null = null;
@@ -219,6 +224,19 @@ export function flowScene(spec: FlowSpec): SceneModule {
           if (spec.bloom) bloom = bloomFrom(event.at);
         }
       },
+      leave: () => sizes?.disconnect(),
+      enter(working) {
+        if (!ready || gl?.isContextLost()) return false;
+        main = api.layer.parentElement;
+        main?.setAttribute("data-scene-painted", "");
+        flowTarget = 0;
+        settleAt = -1;
+        capAt = Infinity;
+        bloom.age = -1;
+        if (!working) flow = 0;
+        sizes?.observe(api.layer);
+        return true;
+      },
       dispose() {
         canvas.removeEventListener("webglcontextlost", lost);
         canvas.removeEventListener("webglcontextrestored", restored);
@@ -229,7 +247,7 @@ export function flowScene(spec: FlowSpec): SceneModule {
         main?.removeAttribute("data-scene-painted");
         api.layer.style.background = "";
       },
-    } satisfies ReturnType<SceneModule["create"]>;
+    } satisfies ReturnType<ChatSceneModule["create"]>;
   }
 
   // A turn can run for minutes, so it also rests while the window is in the background.

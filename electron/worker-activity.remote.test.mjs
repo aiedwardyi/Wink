@@ -46,3 +46,20 @@ it("shares only changes to the owning pane's activity, including the final helpe
     db.close();
   }
 });
+
+it("puts the first state from the AI's own record on the launch row, once", async () => {
+  const store = new Store(() => ({ instanceId: "test", model: "test" }));
+  const { id: botId, threadId } = store.createBot({}, { seedMessages: false });
+  const panes = createPaneOwners({ store, caller: () => ({ botId, threadId }), room: id => id, resolve: () => ({}) });
+  const pane = { mode: "pane", botId, paneId: randomUUID() };
+  panes.claim({ ...pane, caller: "test", opening: true });
+  const launch = store.appendMessage(threadId, { role: "bot", kind: "launch", text: `Launched Build\nSession: ${pane.paneId}`, workerActivity: { state: "working", at: 1 } });
+  const changes = [];
+  store.onChange(change => { if (change.type === "message.patch") changes.push(change.message.workerActivity); });
+  const send = activity => workerLaunchResponse({ url: "http://localhost", token: "host" }, "host", { ...pane, activity }, async () => ({}), panes.claim);
+  await send({ state: "working", at: launch.at + 1, recorded: true });
+  await send({ state: "working", at: launch.at + 2, recorded: true });
+  await send({ state: "working", at: launch.at + 3 });
+  await send({ state: "ended", at: launch.at + 4, recorded: true });
+  expect(changes).toEqual([{ state: "working", at: launch.at + 1, recorded: true }, { state: "ended", at: launch.at + 4, recorded: true }]);
+});

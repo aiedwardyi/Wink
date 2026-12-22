@@ -601,27 +601,47 @@ it("a kept site check stops drawing until its tab is open again", async () => {
   await until(() => frames.mock.calls.length > 2);
 });
 
-it("a phone tap near an unselected tab's x opens the tab: its x takes no tap and the label reaches under it", () => {
+it("a phone tap near an unselected tab's x opens the tab: its x takes no tap and no room, and the label fills the tab", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
-  expect(phone).toMatch(/\.show-pane-tab:not\(\[data-selected\]\) \.show-pane-tab-close \{ pointer-events: none; \}/);
-  expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\]::after \{[^}]*inset: -6px -24px -6px 0/);
+  expect(phone).toMatch(/\.show-pane-tab:not\(\[data-selected\]\) > \.show-pane-tab-close \{[^}]*position: absolute;[^}]*pointer-events: none;/);
+  expect(phone).toMatch(/\.show-pane-tab > \[role="tab"\] \{[^}]*flex: 1;/);
+});
+
+it("every button in the phone's tab row takes a tap 44px high, and the row does not cut that room off", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const px = (rule: RegExp) => Number(phone.match(rule)![1]);
+  const head = px(/\.show-pane-head \{[^}]*padding: (\d+)px/);
+  for (const [height, above] of [
+    [px(/\.show-pane-tab \{[^}]*height: (\d+)px/), px(/\[role="tab"\]::after \{[^}]*inset: -(\d+)px 0 0/)],
+    [px(/\.show-pane-tab > \.show-pane-tab-close \{[^}]*height: (\d+)px/), px(/\.show-pane-tab-close::after \{[^}]*inset: -(\d+)px 0 0/)],
+    [px(/\.show-pane-head \.verify-watch-icon \{[^}]*height: (\d+)px/), px(/\.verify-watch-icon::after \{[^}]*inset: -(\d+)px 0 0/)],
+  ] as const) {
+    expect(height + above).toBeGreaterThanOrEqual(44);
+    expect(above).toBeLessThanOrEqual(head);
+    expect(px(/\.show-pane-tabs \{[^}]*padding: (\d+)px/)).toBeGreaterThanOrEqual(above);
+  }
 });
 
 it("phone tabs show full names on one line at a fixed height", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
-  expect(phone).toMatch(/\.show-pane-tab \{[^}]*; height: 40px;/);
-  expect(phone).not.toMatch(/\.show-pane-tab \{[^}]*max-width:/);
-  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*overflow: visible[^}]*text-overflow: clip/);
-  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*white-space: nowrap/);
+  expect(phone).toMatch(/\.show-pane-tab \{[^}]*; height: 36px;/);
+  // A name too long for the row scrolls inside its tab, so it is never cut to dots.
+  expect(phone).toMatch(/\[role="tab"\] > span \{[^}]*overflow: auto hidden[^}]*text-overflow: clip/);
+  expect(phone).not.toMatch(/white-space: normal/);
+  expect(readFileSync("src/components/ShowPane.css", "utf8")).toMatch(/^\.show-pane-tab \{[^}]*white-space: nowrap/m);
   expect(phone).not.toMatch(/\[role="tab"\][^{}]*> span \{[^}]*display:\s*none/);
   expect(phone).toMatch(/\[role="tab"\] > svg \{ display: none; \}/);
   expect(phone).toMatch(/\.show-pane-tab\[data-selected\] \{ --tab-close-visible: 1; \}/);
 });
 
-it("the open tab's x takes clicks across its whole box: the label moved toward it takes none", () => {
-  const moved = readFileSync("src/components/PaneTray.css", "utf8").match(/\.show-pane \.show-pane-tab > \[role="tab"\] > \* \{[^}]*\}/)![0];
-  expect(moved).toMatch(/translate:/);
-  expect(moved).toMatch(/pointer-events: none;/);
+it("the open tab's x takes taps across its whole box: it lies over the name's side room, never under the name", () => {
+  const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
+  const close = phone.match(/\.show-pane-tab > \.show-pane-tab-close \{[^}]*\}/)![0];
+  const name = phone.match(/\[role="tab"\] > span \{[^}]*\}/)![0];
+  const layer = (rule: string) => Number(rule.match(/z-index: (\d+)/)![1]);
+  expect(close).toMatch(/position: relative/);
+  expect(layer(close)).toBeGreaterThanOrEqual(layer(name));
+  expect(close.match(/margin: 0 0 0 -(\d+)px/)![1]).toBe(name.match(/padding-right: (\d+)px/)![1]);
 });
 
 it("the pane head's buttons point and take focus like the chat header's", () => {
@@ -1740,15 +1760,25 @@ const layTabs = (width: number, scrollWidth = 404) => {
   const scrolled = (to: number) => act(async () => { row.scrollLeft = to; row.dispatchEvent(new Event("scroll")); });
   return { row, under, scrolled, move: (x: number) => fire(x, "pointerover", "pointermove"), click: (x: number) => fire(x, "pointerover", "pointermove", "pointerdown", "pointerup", "click"), tap: (x: number) => fire(x, "pointerdown", "pointerup", "click") };
 };
-it("a phone strip swipes without fading labels or showing an edge hint", async () => {
+it("a phone strip that swipes fades only the ends with more tabs behind them, and rounds the page's corner once the first tab leaves it", async () => {
   vi.stubGlobal("matchMedia", vi.fn((query: string) => ({ matches: query.includes("max-width"), addEventListener() {}, removeEventListener() {} })));
   await openTabs();
   await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
   const row = document.querySelector<HTMLElement>(".show-pane-tabs")!;
   Object.defineProperties(row, { scrollWidth: { value: 600, configurable: true }, clientWidth: { value: 200, configurable: true } });
-  await act(async () => { row.dispatchEvent(new Event("scroll")); });
+  const at = (left: number) => act(async () => { row.scrollLeft = left; row.dispatchEvent(new Event("scroll")); });
+  const ends = () => [row.style.maskImage.includes("to right, transparent"), row.style.maskImage.endsWith(", transparent)"), row.hasAttribute("data-scrolled")];
+  await at(0);
+  expect(ends()).toEqual([false, true, false]);
+  await at(200);
+  expect(ends()).toEqual([true, true, true]);
+  await at(400);
+  expect(ends()).toEqual([true, false, true]);
+  Object.defineProperty(row, "scrollWidth", { value: 200, configurable: true });
+  await at(0);
   expect(row.style.maskImage).toBe("");
   expect(document.querySelector("[data-tab-edge]")).toBeNull();
+  expect(readFileSync("src/components/PaneTray.css", "utf8")).toMatch(/\.show-pane-tabs:not\(\[data-scrolled\]\) \.show-pane-tab\) > \.verify-watch-frame \{ border-top-left-radius: 0; \}/);
 });
 
 it("scrolls the whole selected phone tab into view, including its x", async () => {
@@ -1760,6 +1790,17 @@ it("scrolls the whole selected phone tab into view, including its x", async () =
   await lay.scrolled(186);
   await render({ timeline: true, source, botId: "b1", hidden: false });
   expect(scroll).toHaveBeenCalledWith({ left: 66, behavior: "instant" });
+});
+
+it("keeps the selected phone tab clear of the soft edge where more tabs wait", async () => {
+  phoneMotion();
+  await openTabs();
+  await render({ item: item("C:\\w\\a.png", "image"), source, botId: "b1", hidden: false });
+  const lay = layTabs(410, 500);
+  const scroll = vi.spyOn(lay.row, "scrollBy");
+  await lay.scrolled(0);
+  await render({ timeline: true, source, botId: "b1", hidden: false });
+  expect(scroll).toHaveBeenCalledWith({ left: 147, behavior: "instant" });
 });
 
 it.each([true, false])("keeps observing the same tab list when selection changes (phone: %s)", async (phone) => {
@@ -1786,28 +1827,23 @@ it("starts at the beginning of a selected phone tab wider than the strip", async
   expect(scroll).toHaveBeenCalledWith({ left: 116, behavior: "instant" });
 });
 
-it("keeps the selected phone tab's close button at the visible end of the scroll strip", () => {
+it("keeps the selected phone tab's close button on screen: the widest tab fits the row beside + and the pane's x", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
-  expect(phone).toMatch(/\[data-selected\]\) > \.show-pane-tab-close \{[^}]*position: sticky;[^}]*inset-inline-end: -2px;/);
+  const spare = Number(phone.match(/\.show-pane-tab \{[^}]*max-width: calc\(100vw - (\d+)px\)/)![1]);
+  // 4px on the left, two 44px buttons, and a soft edge on each side.
+  expect(spare).toBeGreaterThanOrEqual(4 + 2 * 44 + 2 * 24);
+  expect(readFileSync("src/components/ShowPane.css", "utf8")).toMatch(/^\.show-pane-tab > \[role="tab"\] \{[^}]*min-width: 0/m);
 });
 
-it("keeps the selected phone tab's close button inside the tab border and matched to the tab face", () => {
+it("keeps the selected phone tab's close button inside the tab border, with the tab's own face behind it", () => {
   const phone = readFileSync("src/components/ShowPane.css", "utf8").split("@media (max-width: 767px)")[1]!;
   const tray = readFileSync("src/components/PaneTray.css", "utf8");
-  const trayPhone = tray.split("@media (max-width: 767px)").slice(1).join("\n");
-  const baseClose = phone.match(/^\s*\.show-pane-tab-close \{([^}]*)\}/m)![1]!;
-  const stickyClose = phone.match(/\[data-selected\]\) > \.show-pane-tab-close \{([^}]*)\}/)![1]!;
-  const marginRight = Number((stickyClose.match(/margin-right:\s*([\d.]+)/) ?? baseClose.match(/margin-right:\s*([\d.]+)/))![1]);
-  const labelInset = Number(phone.match(/\.show-pane-tab \{[^}]*--tab-label-inset:\s*([\d.]+)px/)![1]);
-  const [, rightInset, borderWidth] = tray.match(/\.show-pane \.show-pane-tab::before \{[^}]*inset:\s*\S+\s+([\d.]+)px[^}]*border:\s*([\d.]+)px/)!;
-  const innerRight = Number(rightInset) + Number(borderWidth);
-  const normalLeft = Number(tray.match(/^\.show-pane \.show-pane-tab \{[^}]*--tray-tab-left:\s*([\d.]+)px/m)![1]);
-  const firstLeft = Number(trayPhone.match(/\.show-pane \.show-pane-tab\[data-selected\]:first-child \{[^}]*--tray-tab-left:\s*([\d.]+)px/)![1]);
-  for (const left of [normalLeft, firstLeft]) {
-    const shift = (left + 8 - labelInset) / 2;
-    expect(marginRight - shift).toBeGreaterThanOrEqual(innerRight);
-  }
-  expect(trayPhone).toMatch(/:where\(\.show-pane \.show-pane-tab\[data-selected\]\) > \.show-pane-tab-close \{[^}]*background:\s*var\(--tray-face\)/);
+  const close = phone.match(/\.show-pane-tab > \.show-pane-tab-close \{([^}]*)\}/)![1]!;
+  const [, inset, border] = tray.match(/\.show-pane \.show-pane-tab::before \{[^}]*inset:\s*(\d+);[^}]*border:\s*([\d.]+)px/)!;
+  // The 12px x sits in the middle of its box, clear of the border.
+  expect((Number(close.match(/width:\s*(\d+)px/)![1]) - 12) / 2).toBeGreaterThan(Number(inset) + Number(border));
+  expect(close).not.toMatch(/background/);
+  expect(tray).toMatch(/\.show-pane \.show-pane-tab\[data-selected\]::before \{[^}]*background: var\(--tray-face\)/);
 });
 
 it("grays out a tool in the + menu while its tab is open, and offers it again once the tab closes", async () => {

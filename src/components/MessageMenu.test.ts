@@ -201,7 +201,7 @@ function stubSelection(text: string, inRange: boolean) {
   const node = document.createTextNode(text);
   const like: SelectionLike = {
     isCollapsed: false, rangeCount: 1, anchorNode: node,
-    toString: () => text, getRangeAt: () => ({ isPointInRange: () => inRange }),
+    toString: () => text, getRangeAt: () => Object.assign(document.createRange(), { isPointInRange: () => inRange }),
   };
   // SAFETY: the menu only reads the SelectionLike slice mocked above.
   const sel = like as Selection;

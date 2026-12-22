@@ -25,16 +25,17 @@ import { SAME_BOT_SEND_PREFIX, isVoiceLine } from "../../shared/live-call";
 import { answerText } from "../../shared/open-question";
 import { createCardAnswerGate, updateOpenRequests, walkVisible } from "@/lib/open-question";
 import { usePeerPreviews } from "./peer-preview";
+import { ServerError } from "@/lib/server-error-text";
 import { usageInstances, usageReport } from "./usage-instances";
 import { routineChatOnScreen, unseenRunsInChat, unseenWakeChat, wakeReplyId } from "@/lib/routine-ring";
 import { currentCall, turnCompleted } from "@/lib/call";
-import { queueCancelled, voiceAnswered } from "@/lib/live-call/active";
+import { queueCancelled, voiceAnswered, voiceSettled } from "@/lib/live-call/active";
 import { showNotification, type NotificationTarget } from "@/lib/notify";
 import { speaker } from "@/lib/tts";
 import { preferredStartupSelectionId } from "@/lib/sidebar-order";
 import { loadSidebarOrder } from "@/lib/sidebar-preferences";
 import { loadReplyStyle } from "@/lib/reply-style";
-import { nextTurnOrigins, turnOriginRow, TurnSteps } from "@/lib/turn-origin";
+import { nextTurnOrigins, noteRoomStep, turnOriginRow, TurnSteps } from "@/lib/turn-origin";
 import { appSettingsNavigation } from "@/lib/settings-chrome";
 import { createBotPatchQueue } from "./bot-patch-queue";
 import { setSaveStatus } from "./description-save-status";
@@ -1319,6 +1320,12 @@ export function useStreamSelect<T>(select: (stream: TurnStreamState) => T, equal
 
 const DispatchContext = createContext<React.Dispatch<Action> | null>(null);
 
+/** What an engine check came back with: the current rows, or why there are none. */
+export type EngineCheck = InstanceInfo[] | "signedOut" | "failed";
+
+/** The server's last engine check, for code outside React. Screens use refreshInstances() and state.instances. */
+export const lastEngineCheck = async (): Promise<InstanceInfo[]> => (await api("/api/instances")).instances;
+
 const StoreContext = createContext<{
   state: AppState;
   dispatch: React.Dispatch<Action>;
@@ -1326,9 +1333,11 @@ const StoreContext = createContext<{
   /** Commit any debounced profile edits before an operation reads the bot. */
   flushBotPatches: (botId: string) => Promise<void>;
   /** `passive` re-probes without starting WSL; true allows WSL; default reads the last check. */
-  refreshInstances: (mode?: boolean | "passive") => Promise<void>;
+  refreshInstances: (mode?: boolean | "passive") => Promise<EngineCheck>;
+  /** Raise it when newer rows land another way: a check already out can no longer replace them. */
   instancesVersion: { current: number };
-  turnOrigin: (threadId: string, latestStep?: boolean) => number | undefined;
+  /** `start` stands in for a turn whose own start this window never saw. */
+  turnOrigin: (threadId: string, latestStep?: boolean, start?: number) => number | undefined;
 } | null>(null);
 
 const reducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true;
@@ -1377,7 +1386,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const groupPatchFallback = useRef(new Map<string, Extract<Action, { type: "patchGroup" }>["patch"]>());
   const groupPatchLatestSuccess = useRef(new Map<string, Group>());
   const modelPicks = useRef(new Map<string, { saving?: Promise<void>; taken?: ModelSelection }>());
-  const refreshGeneration = useRef(0);
+  const instanceReads = useRef({ asked: 0, landed: 0 });
   const instancesVersion = useRef(0);
   const taskSwitchGeneration = useRef(0);
   const searchLanding = useRef<{ id: string; threadId: string; request: AbortController } | null>(null);
@@ -1481,8 +1490,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   originsRef.current = origins;
   // Elapsed reads this at its own cadence. A token must not redraw the entire chat.
   const lastStep = useRef(new TurnSteps());
-  const turnOrigin = useCallback((threadId: string, latestStep = false) => {
-    const origin = origins[threadId]?.active ? origins[threadId].origin?.originMs : undefined;
+  const turnOrigin = useCallback((threadId: string, latestStep = false, start?: number) => {
+    const origin = origins[threadId]?.active ? origins[threadId].origin?.originMs : start;
     return latestStep ? lastStep.current.since(threadId, origin) : origin;
   }, [origins]);
   const lastMessageIdFor = (threadId: string): string => {
@@ -2648,7 +2657,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         rehydrateRequested = false;
         if (!snapshot) throw new Error("Chat snapshot unavailable");
         appliedSnapshot = { ...snapshot, groups: snapshot.groups ?? [] };
-        const { bots, groups, queued } = snapshot;
+        const { bots, groups, queued, turnSteps } = snapshot;
         // The snapshot covers every queue, but only the bot's current task has a transcript.
         reconcileTaskCards.current = queued ? ({ threadId, messages, hasMore }) => {
           if (messages) reconcileCards({ threadId, messages, hasMore }, queued[threadId] ?? []);
@@ -2681,8 +2690,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // A call can steer a turn that started with a typed message.
             if (threadId === bot.threadId) {
               for (const row of messages) noteCallSend(threadId, row);
-              lastStep.current.hydrate(threadId, messages, row);
             }
+            lastStep.current.hydrate(threadId, threadId === bot.threadId ? messages : [], row, turnSteps?.[threadId]);
             markTurnSignal(threadId, "hydrated");
             updateOrigin({ threadId, event: { type: "hydrated", turnKey: last ?? threadId, row, now: Date.now() } });
           } else {
@@ -2696,9 +2705,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         for (const group of groups ?? []) {
           noteStreamTail(group.threadId, group.messages?.at(-1)?.id);
-          for (const { slot } of group.replying ?? []) markTurnSignal(slot, "hydrated");
+          const messages = group.messages ?? [];
+          for (const { id, since, slot } of group.replying ?? []) {
+            markTurnSignal(slot, "hydrated");
+            lastStep.current.hydrate(slot, messages.filter((row: Message) => row.from?.botId === id && row.at >= since), undefined, turnSteps?.[slot]);
+          }
+          // Lines from teammates' bots are no step of the bot answering here.
+          if (group.busyBotId) lastStep.current.hydrate(group.threadId, messages.filter((row: Message) => !row.from || group.memberIds.includes(row.from.botId)), turnOriginRow(messages), turnSteps?.[group.threadId]);
+          else lastStep.current.clear(group.threadId);
           updateOrigin({ threadId: group.threadId, event: group.busyBotId
-            ? { type: "hydrated", turnKey: group.messages?.at(-1)?.id ?? group.threadId, row: turnOriginRow(group.messages ?? []), now: Date.now() }
+            ? { type: "hydrated", turnKey: group.messages?.at(-1)?.id ?? group.threadId, row: turnOriginRow(messages), now: Date.now() }
             : { type: "completed" } });
         }
       };
@@ -2797,12 +2813,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "devices":
           window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: frame.reset } }));
           break;
+        case "room.step":
+          noteRoomStep(frame);
+          break;
         case "activity.changed":
           window.dispatchEvent(new Event("orbit:activity-changed"));
           break;
         case "turn.dispatch":
           if (frame.threadId && !idleSnapshotCoversStart(appliedSnapshot, frame.threadId, frame.seq)) {
-            lastStep.current.note(frame, now, frame.replayed);
+            lastStep.current.start(frame, now, frame.replayed);
             liveTurns.current = liveTurnIdAfterDispatch(liveTurns.current, frame.threadId, frame.createdAt);
             updateOrigin({ threadId: frame.threadId, event: { type: "dispatch", turnKey: liveTurns.current[frame.threadId], dispatchKey: frame.createdAt ?? liveTurns.current[frame.threadId], now } });
             clearStream(frame.threadId, "dispatched");
@@ -2946,13 +2965,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         case "runtime": {
           const event = frame.event;
           const current = isCurrentTurnEvent(liveTurns.current, event.threadId, event.turnId);
-          if (event.type !== "content.delta" && current) {
-            if ((event.type === "item.started" || event.type === "item.updated" || event.type === "item.completed") &&
-                (event.itemType === "tool" || event.itemType === "assistant_text" || event.itemType === "reasoning")) {
-              lastStep.current.note(event, now, frame.replayed);
-            }
-            setStream((prev) => heardEngine(prev, event.threadId));
-          }
+          if (current) lastStep.current.hear(event, now, frame.replayed);
+          if (event.type !== "content.delta" && current) setStream((prev) => heardEngine(prev, event.threadId));
           if (event.type === "content.delta") {
             if (!current) break;
             // Batch token deltas per animation frame (t3code-style): a fast
@@ -2960,7 +2974,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             // the app tree re-renders at most ~60x/s while streaming.
             const buf = deltaBuffer.current;
             if (event.streamKind === "assistant_text" || event.streamKind === "reasoning_text") {
-              lastStep.current.note(event, now, frame.replayed);
               const tail = lastMessageIdFor(event.threadId);
               const pending = buf.get(event.threadId);
               const base: PendingDeltas = pending?.tail === tail ? pending : { tail };
@@ -2990,7 +3003,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           } else if (event.type === "turn.started" || event.type === "turn.retrying") {
             if (idleSnapshotCoversStart(appliedSnapshot, event.threadId, frame.seq)) break;
             if (!isReplacementTurnStart(liveTurns.current, event.threadId, event.turnId, event.createdAt)) break;
-            if (event.type === "turn.started" && liveTurns.current[event.threadId] !== event.turnId) lastStep.current.note(event, now, frame.replayed);
+            if (event.type === "turn.started" && liveTurns.current[event.threadId] !== event.turnId) lastStep.current.start(event, now, frame.replayed);
             liveTurns.current = liveTurnIdAfter(liveTurns.current, event.threadId, event);
             const owner = stateRef.current.bots.find((bot) => bot.threadId === event.threadId);
             const messages = owner ? visibleMessages(owner) : stateRef.current.groups.find((group) => group.threadId === event.threadId)?.messages ?? [];
@@ -3020,6 +3033,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           break;
         case "voice.answer":
           voiceAnswered(frame);
+          break;
+        case "voice.outcome":
+          voiceSettled(frame);
           break;
         case "queue.cancelled":
           for (const send of frame.sends ?? []) {
@@ -3157,20 +3173,30 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   // Re-probe the engines on demand. A CLI installed while the app is running
   // is invisible until something asks again — the setup screens expose this
   // as "Check again" so the user isn't told to restart when a refresh will do.
-  const loadInstances = useCallback(async (query: "" | "?refresh=1" | "?rescan=1") => {
-    const generation = ++refreshGeneration.current;
+  const loadInstances = useCallback(async (query: "" | "?refresh=1" | "?rescan=1"): Promise<EngineCheck> => {
+    const reads = instanceReads.current;
+    const read = ++reads.asked;
     const version = instancesVersion.current;
     try {
-      const { instances } = await api(`/api/instances${query}`);
-      if (generation !== refreshGeneration.current || version !== instancesVersion.current) return;
+      const { instances = [] } = await api(`/api/instances${query}`);
+      if (version !== instancesVersion.current) {
+        // The rows that overtook this check may lack what it found; the server's last check has both.
+        if (query) void loadInstances("");
+        return stateRef.current.instances;
+      }
+      // A plain read answers from the last check, so it never replaces a check that landed after it was asked for.
+      if (!query && read <= reads.landed) return stateRef.current.instances;
+      reads.landed = query ? reads.asked : read;
       rawDispatch({ type: "instances", instances, preserveRateLimits: true });
-    } catch {
-      /* offline or server down — the existing list stays */
+      return instances;
+    } catch (error) {
+      // offline or server down: the existing list stays
+      return error instanceof ServerError && error.status === 401 ? "signedOut" : "failed";
     }
   }, []);
   // One engine check at a time: the one in flight may have begun before an install finished,
   // so any asked for meanwhile share a single check right after it.
-  const engineChecks = useRef<{ running?: Promise<void>; next?: Promise<void>; rescan: boolean }>({ rescan: false });
+  const engineChecks = useRef<{ running?: Promise<EngineCheck>; next?: Promise<EngineCheck>; rescan: boolean }>({ rescan: false });
   const refreshInstances = useCallback((mode: boolean | "passive" = false) => {
     if (!mode) return loadInstances("");
     const checks = engineChecks.current;
@@ -3183,6 +3209,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     checks.rescan ||= mode === true;
     return checks.next ?? (checks.running ? checks.next = checks.running.then(run) : run());
   }, [loadInstances]);
+
+  // The Windows install window reports its finish itself. Heard once here: each screen asking for itself
+  // put a second full check in front of the row on top.
+  useEffect(() => window.ogb?.onEngineInstallDone?.(() => { void refreshInstances("passive"); }), [refreshInstances]);
 
   // Installing a CLI or signing one in happens in a terminal, outside this
   // window — so the moment the user comes back is exactly when our engine
@@ -3332,6 +3362,11 @@ export function useStore() {
   const ctx = useContext(StoreContext);
   if (!ctx) throw new Error("useStore outside provider");
   return ctx;
+}
+
+/** Whether the PC being viewed answers now; true for a screen shown outside the store. */
+export function useConnected() {
+  return useContext(StoreContext)?.state.connected ?? true;
 }
 
 export function useEngineLoginRefresh(waiting: boolean, onRefresh: (instances: InstanceInfo[]) => void) {

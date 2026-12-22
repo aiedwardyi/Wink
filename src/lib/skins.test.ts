@@ -2013,6 +2013,16 @@ describe("Lagoon and Snow scene themes", () => {
     for (const [name, value] of Object.entries(palette)) expect(cssToken(id, `--color-${name}`), name).toBe(value);
   });
 
+  it("blurs only the status line and the message showing its buttons in Sky Palace", () => {
+    // A blur costs a pass on every frame even while its row is hidden, and nothing on screen would show the mistake.
+    const blurred = [...css.matchAll(/([^{}]+)\{[^{}]*backdrop-filter:(?!\s*none)[^{}]*\}/g)].map(([, selector]) => selector.trim()).filter((selector) => selector.includes('[data-skin="sky-palace"]'));
+    expect(blurred.length).toBeGreaterThan(0);
+    for (const selector of blurred) {
+      expect(selector).not.toContain("tabular-nums");
+      for (const [, before, after] of selector.matchAll(/(\S*)\s?\[data-message-hover-actions\](\S*)/g)) expect(before + after, selector).toMatch(/:hover|:focus-within|aria-expanded/);
+    }
+  });
+
   it("keeps Glass Waves worker and usage indicators on Precision colors", () => {
     const scoped = css.split('@scope ([data-skin="glass-waves"]) to ([data-skin]) {')[1]?.split("\n}")[0];
     for (const target of ['[data-tab="workers"]', "[data-worker-list]", "[data-worker-state]", ".usage-cells"]) {

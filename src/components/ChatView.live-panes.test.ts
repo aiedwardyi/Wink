@@ -164,6 +164,37 @@ describe("useLivePanes", () => {
     }
   });
 
+  it.each(["desktop", "phone"])("reads a reported helper's state on %s until its turn ends", async (path) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const sessionId = "beefbeef-0000-4000-8000-000000000003";
+    const runs = workerRuns([
+      { id: "l", at: 1, role: "bot", kind: "launch", text: `Launched A | Astra\nSession: ${sessionId}` },
+      { id: "n", at: 2, role: "bot", kind: "note", text: "[pane beefbeef] DONE A branch=x sha=y dirty=no" },
+    ]);
+    let state = "working";
+    const readBot = vi.fn(async () => ({ panes: [{ sessionId, main: false, exited: false, workerRecorded: true, workerActivity: { state, at: 3 } }] }));
+    vi.stubGlobal("ogb", path === "desktop" ? { platform: "win32", terminal: { readBot } } : undefined);
+    if (path === "phone") vi.stubGlobal("fetch", vi.fn(async () => Response.json(await readBot())));
+    const probe = await mountProbe(`reported-${path}`, [], runs);
+    const pass = () => act(async () => { vi.advanceTimersByTime(3_000); });
+    try {
+      // The read that shows the turn goes on starts the regular one.
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      const first = readBot.mock.calls.length;
+      await pass();
+      await vi.waitFor(() => expect(readBot.mock.calls.length).toBeGreaterThan(first));
+      state = "ended";
+      await pass();
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(0));
+      const settled = readBot.mock.calls.length;
+      await pass();
+      await pass();
+      expect(readBot).toHaveBeenCalledTimes(settled);
+    } finally {
+      await probe.unmount();
+    }
+  });
+
   it("uses the per-bot cache on the phone poll path", async () => {
     const polls: Array<(ids: string[]) => void> = [];
     vi.stubGlobal("fetch", vi.fn(async () => {

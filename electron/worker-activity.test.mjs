@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync, appendFileSync } from "node:fs";
+import { mkdtempSync, rmSync, appendFileSync, truncateSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { listedRuns, rosterChip, workerRuns } from "../src/lib/worker-runs.ts";
-import { workerActivity, workerModelEvent } from "./worker-activity.mjs";
+import { turnOpen, workerActivity, workerModelEvent } from "./worker-activity.mjs";
 import { capturedSession, captureWorkerSession, createWorkerSession } from "./worker-session.mjs";
 
 const nativeId = "00000000-0000-4000-8000-000000000000";
@@ -123,4 +123,56 @@ it("keeps parallel foreground Claude agents distinct from background work", asyn
   expect(await result("b")).toBe("helpers");
   expect(await result("c")).toBe("working");
   expect(await write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } })).toBe("ended");
+});
+
+it("keeps a finished Claude turn ended when the idle session is compacted or was stopped by hand", async () => {
+  const { write } = stream("claude");
+  const end = () => write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } });
+  expect(await end()).toBe("ended");
+  expect(await write({ type: "user", isCompactSummary: true, message: { content: "Summary" } }, 3000)).toBe("ended");
+  expect(await write({ type: "user", message: { content: "Next" } }, 4000)).toBe("working");
+  expect(await write({ type: "user", message: { content: [{ type: "text", text: "[Request interrupted by user]" }] } }, 5000)).toBe("ended");
+});
+
+it("ends a reported helper's turn that stops on an API error, not one that may be continued", async () => {
+  const { session, write } = stream("claude");
+  const limit = { type: "assistant", isApiErrorMessage: true, message: { content: [{ type: "text", text: "You've hit your weekly limit" }], stop_reason: "stop_sequence" } };
+  expect(await write({ type: "user", message: { content: "Check" } })).toBe("working");
+  expect(await write(limit, 3000)).toBe("working");
+  session.doneReported = true;
+  expect(await write({ type: "user", message: { content: "Next" } }, 4000)).toBe("working");
+  expect(await write(limit, 5000)).toBe("ended");
+});
+
+it("keeps working through a record too large to read", async () => {
+  const { session, write } = stream("claude");
+  expect(await write({ type: "user", message: { content: "Check" } })).toBe("working");
+  expect(await write({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: "x".repeat(300 * 1024) }] } })).toBe("working");
+  expect(workerActivity(session)).toEqual({ state: "working", at: 2000 });
+});
+
+it("does not call its state the AI's own record after skipping or starting over, until the next row says so", async () => {
+  for (const jump of ["skipped", "emptied"]) {
+    const { session, write } = stream("claude");
+    const shared = [];
+    session.shareActivity = activity => shared.push([activity.state, activity.recorded]);
+    await write({ type: "assistant", message: { content: [], stop_reason: "end_turn" } });
+    if (jump === "emptied") truncateSync(session.workerSession.run.transcriptPath);
+    await write({ type: "user", isCompactSummary: true, message: { content: "x".repeat(300 * 1024) } }, 3000);
+    expect(shared).toEqual([["ended", true], ["working", false]]);
+    expect(turnOpen(session)).toBe(false);
+    await write({ type: "user", message: { content: "Next" } }, 4000);
+    expect(shared.at(-1)).toEqual(["working", true]);
+    expect(turnOpen(session)).toBe(true);
+  }
+});
+
+it("does not call a guess the AI's own record while its session file is missing", async () => {
+  const { session } = stream("claude");
+  const shared = [];
+  session.shareActivity = activity => shared.push(activity);
+  session.workerSession.run.transcriptPath = join(tmpdir(), "missing", nativeId + ".jsonl");
+  expect(workerActivity(session).state).toBe("working");
+  await session.workerSession.activity.reading;
+  expect(shared).toEqual([{ state: "working", at: 1000 }]);
 });

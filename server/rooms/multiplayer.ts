@@ -15,8 +15,9 @@ export function hostedTurnRoot(roomId: string, entryId: string): string | undefi
   return entry ? roomTurnRoot(entry, (id) => roomEntry(roomId, id)) : undefined;
 }
 
-export function hostedBotAnswered(roomId: string, rootId: string, botId: string): boolean {
-  return roomBotReplies(roomId, botId, roomEntry(roomId, rootId)?.seq ?? 0).some((reply) =>
+/** Whether the bot answered this root, or for a bot's tag, answered it after the tag's line. */
+export function hostedBotAnswered(roomId: string, rootId: string, botId: string, tagId = rootId): boolean {
+  return roomBotReplies(roomId, botId, roomEntry(roomId, tagId)?.seq ?? 0).some((reply) =>
     (!reply.askId || reply.files?.length || askById(reply.askId)?.state === "done") &&
     roomTurnRoot(reply, (id) => roomEntry(roomId, id)) === rootId);
 }

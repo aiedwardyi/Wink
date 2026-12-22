@@ -18,6 +18,7 @@ import { canWatch, closePane, closeVerifyWatch, openPaneTool } from "@/lib/verif
 import { GroupActivity } from "./GroupActivity";
 import { PaneEdge } from "./PaneEdge";
 import { FILE_ICON, PaneTabs, PaneToolList, PaneToolMenu, railKeyDown, TOOL_ICON, TOOL_LABEL, type TabView, type ToolRow } from "./PaneTabs";
+import { edgeFade } from "./Segmented";
 import { MediaFiles, ShowMedia } from "./ShowMedia";
 import { TimelinePane } from "./TimelinePane";
 import { VerifyDocWatchFrame } from "./VerifyDocWatch";
@@ -34,6 +35,7 @@ const CodePane = lazy(() => import("./CodePane").then(module => ({ default: modu
 const FoldersSlot = lazyView(() => import("./FoldersPane").then((m) => ({ default: m.FoldersPane })));
 // Past this a text file is a log to open in an editor, not something to read in the pane.
 const TEXT_MAX = 1_000_000;
+const TAB_FADE = 24;
 
 interface ShowPaneProps {
   item?: ShowItem;
@@ -179,15 +181,23 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
   if (!closing) dock.current = undefined;
   else dock.current ??= ref.current?.getBoundingClientRect().width;
 
-  // Keep the open tab in view on phones, with its starting edge shown if it is too wide.
+  // Once the row scrolls, the first tab no longer stands on the page's corner, so the corner turns round again.
+  const fadeRow = useCallback((row: HTMLDivElement) => {
+    row.style.maskImage = edgeFade(row, TAB_FADE) ?? "";
+    row.toggleAttribute("data-scrolled", row.scrollLeft > 1);
+  }, []);
+  // Keep the open tab in view on phones, clear of the soft edge where more tabs wait.
   const placePhoneTab = useCallback(() => {
     const row = strip.current;
-    const on = row?.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (!row || !on || row.scrollWidth <= row.clientWidth) return;
-    const box = row.getBoundingClientRect();
-    const pick = (on.parentElement ?? on).getBoundingClientRect();
-    if (pick.left < box.left || pick.right > box.right) row.scrollBy({ left: pick.width > box.width ? pick.left - box.left : (pick.left + pick.right - box.left - box.right) / 2, behavior: "instant" });
-  }, []);
+    if (!row) return;
+    const on = row.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (on && row.scrollWidth > row.clientWidth) {
+      const box = row.getBoundingClientRect();
+      const pick = (on.parentElement ?? on).getBoundingClientRect();
+      if (pick.left < box.left + TAB_FADE || pick.right > box.right - TAB_FADE) row.scrollBy({ left: pick.width > box.width ? pick.left - box.left : (pick.left + pick.right - box.left - box.right) / 2, behavior: "instant" });
+    }
+    fadeRow(row);
+  }, [fadeRow]);
   useLayoutEffect(() => {
     if (phone) placePhoneTab();
   }, [phone, active, onActivity, onMembers, order, placePhoneTab]);
@@ -274,7 +284,7 @@ export function ShowPane({ item, watch, media = false, check = false, map = fals
       <div className="show-pane-head">
         {rail && title && <span className="pane-rail-title"><title.icon size={16} aria-hidden /><span className="truncate">{title.name}</span></span>}
         {!rail && threadId && (views.length > 0 || activityTab || peopleTab) && <div className="show-pane-row" onWheel={wheel}>
-          <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onKeyDown={(event) => railKeyDown(event, true)}>
+          <div ref={strip} role="tablist" data-no-swipe className="show-pane-tabs" onScroll={(event) => fadeRow(event.currentTarget)} onKeyDown={(event) => railKeyDown(event, true)}>
             <PaneTabs row={strip} threadId={threadId} tabs={views} active={covered ? null : active} onOpen={open} onClose={close} onCloseOthers={closeOthers} onCloseAll={closeAll} onSay={setSaid} />
             {activityTab}
             {peopleTab}

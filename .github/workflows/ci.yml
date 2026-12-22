@@ -60,6 +60,7 @@ jobs:
       - run: pnpm build
       - run: pnpm check:electron
       - run: node scripts/check-skin-contrast.mjs
+      - run: node scripts/check-skin-clipping.mjs
       - run: pnpm broker:test
 
   vitest:

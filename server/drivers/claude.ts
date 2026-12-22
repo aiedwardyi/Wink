@@ -80,6 +80,7 @@ import { accountLaunch, claudeAccountAdmission, claudeSkillDescriptionCap, type 
 import { baseAccount } from "../worker-resume.ts";
 import { FREE_ACCESS, guestText, type AccessTurn, type TurnAccess } from "./turn-access.ts";
 
+const helperReplySchema = z.object({ result: z.string().optional().catch(undefined), is_error: z.boolean().optional().catch(undefined), usage: z.any().optional() });
 const claudeAuthSchema = z.object({ loggedIn: z.boolean(), email: z.unknown().optional(), orgName: z.unknown().optional(), authMethod: z.string().optional(), configDirectory: z.string().optional() });
 // One line per login folder: its checks and its logout run one after another, never side by side, and a check asked
 // once a logout is queued starts after it. A check is never killed: it can be renewing the OAuth token, and a renewal cut short signs the account out.
@@ -2505,6 +2506,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       ephemeral = false,
       lean = false,
       onUsage?: UsageObserver,
+      system?: string,
     ): Promise<string> =>
       new Promise((resolve, reject) => {
         if (!admitted || accountBlocked) return reject(new Error("Sign in to this Claude account before using helpers"));
@@ -2516,6 +2518,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
             ...(lean ? ["--safe-mode", "--tools", "", "--strict-mcp-config"] : []),
             ...(effort ? ["--effort", effort] : []),
             ...(ephemeral ? ["--no-session-persistence"] : []),
+            ...(system ? ["--system-prompt", system] : []),
           ],
           {
             ...launchPolicy,
@@ -2528,16 +2531,23 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         helpers += 1;
         let stdout = "";
         let stderr = "";
+        let answered = false;
         let settled = false;
+        const answer = (text: string, usage?: Parameters<UsageObserver>[0]) => {
+          if (answered) return;
+          answered = true;
+          try { onUsage?.(usage); } catch {}
+          resolve(text.trim());
+        };
         const finish = (error?: Error, text = "", usage?: Parameters<UsageObserver>[0]) => {
           if (settled) return;
           settled = true;
           helpers -= 1;
-          try { onUsage?.(usage); } catch {}
+          if (error && !answered) try { onUsage?.(usage); } catch {}
           clearTimeout(timer);
           signal?.removeEventListener("abort", onAbort);
           if (error) reject(error);
-          else resolve(text.trim());
+          else answer(text, usage);
         };
         const onAbort = () => {
           killCliTree(child);
@@ -2550,11 +2560,26 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         timer.unref?.();
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
+        /** The one result line, or undefined while it is not whole. */
+        const readReply = (): z.infer<typeof helperReplySchema> | undefined => {
+          try {
+            const reply = JSON.parse(stdout);
+            // with "verbose" on in the CLI's config, json mode prints every message as an array
+            return helperReplySchema.safeParse(Array.isArray(reply) ? reply.findLast((item) => item?.type === "result") : reply).data ?? {};
+          } catch {
+            return undefined;
+          }
+        };
+        const usageOf = (usage: any) => usage ? { ...claudeUsage(usage)!, cacheCreation: usage.cache_creation_input_tokens } : undefined;
         child.stdout.on("data", (chunk: string) => {
           stdout += chunk;
           if (stdout.length > 1_000_000) {
             killCliTree(child);
             finish(new Error("Claude review output exceeded 1 MB"));
+          } else if (!settled && chunk.endsWith("\n")) {
+            // The CLI needs most of a second to exit after its answer; only that answer is waited for.
+            const reply = readReply();
+            if (reply?.is_error === false && reply.result !== undefined) answer(reply.result, usageOf(reply.usage));
           }
         });
         child.stderr.on("data", (chunk: string) => {
@@ -2563,16 +2588,10 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         child.on("error", (error) => finish(error));
         child.on("close", (code) => {
           if (code !== 0) return finish(new Error(stderr.trim() || `Claude review exited ${code}`));
-          let reply: { result?: unknown; usage?: any } | undefined;
-          try {
-            reply = JSON.parse(stdout);
-          } catch {
-            return finish(new Error("Claude review returned no JSON"));
-          }
-          // with "verbose" on in the CLI's config, json mode prints every message as an array
-          if (Array.isArray(reply)) reply = reply.findLast((item) => item?.type === "result");
-          if (typeof reply?.result !== "string") return finish(new Error("Claude review returned no result"));
-          finish(undefined, reply.result, reply.usage ? { ...claudeUsage(reply.usage)!, cacheCreation: reply.usage.cache_creation_input_tokens } : undefined);
+          const reply = readReply();
+          if (!reply) return finish(new Error("Claude review returned no JSON"));
+          if (reply.result === undefined) return finish(new Error("Claude review returned no result"));
+          finish(undefined, reply.result, usageOf(reply.usage));
         });
         if (signal?.aborted) onAbort();
         else {
@@ -2591,15 +2610,16 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
       ephemeral = false,
       lean = false,
       onUsage?: UsageObserver,
+      system?: string,
     ): Promise<string> => {
-      if (!lean || leanRejected) return runHelper(prompt, signal, timeoutMs, effort, ephemeral, false, onUsage);
+      if (!lean || leanRejected) return runHelper(prompt, signal, timeoutMs, effort, ephemeral, false, onUsage, system);
       const deadline = Date.now() + timeoutMs;
-      return runHelper(prompt, signal, timeoutMs, effort, ephemeral, true, onUsage).catch((error: unknown) => {
+      return runHelper(prompt, signal, timeoutMs, effort, ephemeral, true, onUsage, system).catch((error: unknown) => {
         const flag = error instanceof Error ? /unknown option '(--safe-mode|--tools|--strict-mcp-config)'/.exec(error.message)?.[1] : undefined;
         if (!flag) throw error;
         if (!leanRejected) console.warn(`${config.cli} rejects ${flag}; running notes and approval reviews without lean flags`);
         leanRejected = true;
-        return runHelper(prompt, signal, Math.max(0, deadline - Date.now()), effort, ephemeral, false, onUsage);
+        return runHelper(prompt, signal, Math.max(0, deadline - Date.now()), effort, ephemeral, false, onUsage, system);
       });
     };
 
@@ -2706,7 +2726,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeConfig> = {
         },
       },
       generateText: (prompt, opts) =>
-        traceHelperCall("claude", opts?.onUsage, (onUsage) => generateReview(prompt, opts?.signal, opts?.timeoutMs ?? SUMMARY_TIMEOUT_MS, "low", opts?.ephemeral, opts?.lean, onUsage)),
+        traceHelperCall("claude", opts?.onUsage, (onUsage) => generateReview(prompt, opts?.signal, opts?.timeoutMs ?? SUMMARY_TIMEOUT_MS, "low", opts?.ephemeral, opts?.lean, onUsage, opts?.system)),
       fork: (side) => {
         const spawn = lastSpawn.get(side.threadId);
         return spawn && admitted && !accountBlocked ? forkClaude({ ...spawn, cursor: sessions.get(side.threadId)?.sessionId ?? spawn.cursor }, side) : null;

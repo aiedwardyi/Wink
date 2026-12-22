@@ -423,7 +423,7 @@ export function createVerifySite(deps: VerifySiteDeps) {
     const captured = scoped ? callerSnapshot(scoped.botId, scoped.threadId) : null;
     if (!scoped) return json(res, 403, { error: "unknown sender" });
     if (!captured) return json(res, 409, { error: "This turn has ended, so it can't run Live Verify." });
-    if (captured.depth > 0) return json(res, 403, { error: `${VERIFY_TOOL} is unavailable in peer turns.` });
+    if (turnRegistry.get(captured.turnId)?.limited) return json(res, 403, { error: `${VERIFY_TOOL} is unavailable in peer turns.` });
     // A request body that ends normally closes req too; only a dropped connection cancels.
     const caller = new AbortController();
     req.once("aborted", () => caller.abort());

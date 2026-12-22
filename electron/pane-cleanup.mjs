@@ -1824,6 +1824,19 @@ export function createPaneCleanup({ home, tempRoot = os.tmpdir(), worktreeRoot =
       peak?.live(entries.filter((entry) => !entry.closedAt && entry.instance === instance).length);
     },
     mark,
+    /** Whether nothing in a folder is lost with its helper: no repository, or a clean one whose commits a branch holds. */
+    async saved(cwd) {
+      try {
+        if (!(await fsp.stat(cwd)).isDirectory()) return false;
+        let repo = path.resolve(cwd);
+        while (await absent(path.join(repo, ".git"))) {
+          if (path.dirname(repo) === repo) return true;
+          repo = path.dirname(repo);
+        }
+        if (await git(repo, ["status", "--porcelain", "--untracked-files=normal"])) return false;
+        return Boolean(await git(repo, ["symbolic-ref", "-q", "HEAD"]).catch(() => git(repo, ["for-each-ref", "--contains", "HEAD", "--count=1", "refs/heads", "refs/remotes"])));
+      } catch { return false; }
+    },
     exited(session) {
       const entry = entries.findLast((candidate) => candidate.id === session.id);
       if (entry && !entry.closedAt) { entry.closedAt = now(); save(); }
@@ -1922,6 +1935,7 @@ export function createPaneCleanupWorker({ warn = () => {}, instance = process.de
     opened: (session) => post({ type: "opened", session: pick(session) }),
     mark: (scratch) => post({ type: "mark", scratch }),
     exited: (session) => post({ type: "exited", session: pick(session) }),
+    saved: (cwd) => call("saved", { cwd }),
     closed: (session, keep = false) => call("closed", { session: pick(session), keep }),
     start(openPanes) {
       panes = openPanes;
@@ -1950,7 +1964,7 @@ if (!isMainThread && workerData?.paneCleanup) {
   // The worker has its thread to itself, so that thread's CPU at rest is what the watchers cost.
   const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1_000; };
   const cleanup = createPaneCleanup({ ...options, cpu, peakFile: path.join(dataDir, "worker-peak.json"), pinned: () => readCleanupPins(dataDir), warn: (error) => parentPort.postMessage({ type: "warn", error: error?.stack || String(error) }) });
-  parentPort.on("message", async ({ type, id, session, keep, scratch, panes: open }) => {
+  parentPort.on("message", async ({ type, id, session, keep, cwd, scratch, panes: open }) => {
     if (type === "panes") {
       asks.get(id)?.(open);
       asks.delete(id);
@@ -1965,7 +1979,7 @@ if (!isMainThread && workerData?.paneCleanup) {
     else if (type === "flush") await cleanup.flush();
     // Clean up answers at once; Settings asks again until it is done.
     else if (type === "clean") void cleanup.clean();
-    const value = ["storage", "clean"].includes(type) ? cleanup.storage() : undefined;
+    const value = type === "saved" ? await cleanup.saved(cwd) : ["storage", "clean"].includes(type) ? cleanup.storage() : undefined;
     if (id) parentPort.postMessage({ type: "done", id, value });
   });
 }

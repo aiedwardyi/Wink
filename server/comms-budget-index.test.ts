@@ -5,6 +5,7 @@ import { _resetCommsRoots, commit, release, reserve, ROOT_TURNS, rootForStart, t
 import { webhookWake } from "./webhook-work.ts";
 import { paneWakeStart } from "./pane-wake.ts";
 import { traceClaimedTurn } from "./turn-timing.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
 
 const source = ts.createSourceFile("index.ts", readFileSync(new URL("./index.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true);
 const compact = (text: string) => text.replace(/\s+/g, " ").trim();
@@ -51,7 +52,7 @@ it("settles the dispatch's reservation once the dispatch ends, committed or not"
 
 it("releases a start's credit on a busy rejection and a failure before dispatch, but leaves a dispatching one alone", async () => {
   const rootId = spentRoot(2);
-  const startTurn = new Function("deps", `const { tryClaimTurnStart, busyRejection, startClaimedTurn, traceClaimedTurn, release, dispatchingReservations, takeStartingHold, turnStartClaims, store, continueQueuedDrainIfIdle, botHasActiveTurn, drainQueuedSends, paneWake } = deps;\n${js(fn("startTurn").getText(source))}\nreturn startTurn;`);
+  const startTurn = new Function("deps", `const { tryClaimTurnStart, busyRejection, startClaimedTurn, traceClaimedTurn, release, dispatchingReservations, takeStartingHold, turnStartClaims, store, continueQueuedDrainIfIdle, botHasActiveTurn, drainQueuedSends, paneWake, voiceRequests, isBusyRejection } = deps;\n${js(fn("startTurn").getText(source))}\nreturn startTurn;`);
   const dispatchingReservations = new Set<Reservation>();
   let claim = false;
   let claimed: (reservation?: Reservation) => Promise<unknown> = async () => undefined;
@@ -60,6 +61,7 @@ it("releases a start's credit on a busy rejection and a failure before dispatch,
     startClaimedTurn: (_botId: string, _text: string, opts?: { reservation?: Reservation }) => claimed(opts?.reservation),
     takeStartingHold: () => () => {},
     traceClaimedTurn, release, dispatchingReservations, turnStartClaims: new Set(), store: { bot: () => undefined }, continueQueuedDrainIfIdle: () => {},
+    voiceRequests: new VoiceRequests(() => {}), isBusyRejection: (error: { busy?: boolean }) => error.busy === true,
   }) as (botId: string, text: string, opts?: { threadId?: string; reservation?: Reservation }) => Promise<unknown>;
   const take = () => (reserve(rootId, "wake") as { reservation: Reservation }).reservation;
 
@@ -70,7 +72,7 @@ it("releases a start's credit on a busy rejection and a failure before dispatch,
   const first = take();
   const second = take();
   expect(reserve(rootId, "wake")).toEqual({ ok: false, reason: "reserved" });
-  claimed = async (reservation) => { if (reservation) dispatchingReservations.add(reservation); };
+  claimed = async (reservation) => { if (reservation) dispatchingReservations.add(reservation); return {}; };
   await run("bot", "wake", { threadId: "t", reservation: first });
   expect(reserve(rootId, "wake")).toEqual({ ok: false, reason: "reserved" });
   commit(first);

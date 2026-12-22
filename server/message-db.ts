@@ -533,15 +533,15 @@ const FILE_TAG_MARKS = ["<file:", "<attached-file"] as const;
 export const LINK_MARKS = [...MARKDOWN_LINK_MARKS, ...FILE_TAG_MARKS] as const;
 
 /** Rows with link syntax, oldest first. */
-export function linkRows(threadId: string): Array<{ id: string; role: string; text: string; fromBotId: string | null }> {
+export function linkRows(threadId: string): Array<{ id: string; role: string; text: string; fromBotId: string | null; author?: Message["author"] }> {
   // instr and JSON quoting preserve the suffix after a NUL, where LIKE and node:sqlite's TEXT result stop.
-  // SAFETY: id, role and textJson are TEXT, fromBotId is nullable TEXT.
+  // SAFETY: id, role and textJson are TEXT, fromBotId and authorJson are nullable TEXT.
   const rows = db().prepare(
-    "SELECT id, role, json_quote(text) AS textJson, json_extract(json, '$.from.botId') AS fromBotId " +
+    "SELECT id, role, json_quote(text) AS textJson, json_extract(json, '$.from.botId') AS fromBotId, json_extract(json, '$.author') AS authorJson " +
       "FROM messages WHERE thread_id = ? AND (instr(text, ?) OR instr(text, ?) " +
       "OR (instr(text, '<') AND (instr(lower(text), ?) OR instr(lower(text), ?)))) ORDER BY rowid",
-  ).all(threadId, ...MARKDOWN_LINK_MARKS, ...FILE_TAG_MARKS) as Array<{ id: string; role: string; textJson: string; fromBotId: string | null }>;
-  return rows.map(({ textJson, ...row }) => ({ ...row, text: JSON.parse(textJson) }));
+  ).all(threadId, ...MARKDOWN_LINK_MARKS, ...FILE_TAG_MARKS) as Array<{ id: string; role: string; textJson: string; fromBotId: string | null; authorJson: string | null }>;
+  return rows.map(({ textJson, authorJson, ...row }) => ({ ...row, text: JSON.parse(textJson), author: authorJson ? JSON.parse(authorJson) : undefined }));
 }
 
 /** One stored row by key, without loading its thread. */

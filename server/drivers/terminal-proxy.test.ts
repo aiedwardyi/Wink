@@ -840,6 +840,35 @@ describe("terminal proxy", () => {
     expect(urls.filter((entry) => entry === "note")).toHaveLength(1);
   });
 
+  describe("a pane Wink closed after its report", () => {
+    const closed = { error: "Unknown terminal: Wink closed it after its report. terminal_send a line to it to open it again.", reopens: true };
+    const reopened = { sessionId: "p2", generation: 5, screenText: "back", panes: [{ sessionId: "p2", generation: 5, label: "worker", main: false }] };
+    const bridge = (): FetchMock => vi.fn(async (url: string | URL | Request, init?: RequestInit) =>
+      String(url).includes("/launch-note") || init?.method === "POST" ? new Response(JSON.stringify(reopened)) : new Response(JSON.stringify(closed), { status: 409 }));
+    const harness = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
+
+    it.each(["and the docs?\n", "claude and the docs?\n"])("opens again with one line: %s", async (text) => {
+      const fetchImpl = bridge();
+      const result = await callTool("terminal_send", fetchImpl, harness, { text, sessionId: "p1", generation: 2 });
+      expect(result.isError).toBeUndefined();
+      expect(result.content[0].text).toContain("Terminal session: p2 (generation 5)");
+      const sends = fetchImpl.mock.calls.filter(([url]) => String(url).endsWith("/terminal/send"));
+      expect(sends).toHaveLength(1);
+      expect(JSON.parse(String(sends[0]![1]?.body)).text.trim()).toBe(text.trim());
+      await vi.waitFor(() => expect(fetchImpl.mock.calls.filter(([url]) => String(url).includes("/launch-note"))).toHaveLength(1));
+      const [, note] = fetchImpl.mock.calls.find(([url]) => String(url).includes("/launch-note"))!;
+      expect(JSON.parse(String(note?.body))).toMatchObject({ sessionId: "p2", resumed: true });
+    });
+
+    it.each([{ text: "half a line" }, { key: "enter" }])("stays closed for %o and says how to open it", async (input) => {
+      const fetchImpl = bridge();
+      const result = await callTool("terminal_send", fetchImpl, harness, { ...input, sessionId: "p1", generation: 2 });
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("terminal_send a line to it to open it again");
+      expect(methods(fetchImpl)).not.toContain("POST");
+    });
+  });
+
   it("posts no resumed note when the write is refused", async () => {
     const harness = { ...CONFIG, harness: "http://127.0.0.1:2", commsToken: "comms" };
     const snap = { sessionId: "p1", generation: 3, screenText: "ok", panes: [{ sessionId: "p1", generation: 3, label: "worker", main: false }] };

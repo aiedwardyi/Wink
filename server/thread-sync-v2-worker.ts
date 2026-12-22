@@ -19,8 +19,8 @@ const migration = createThreadMigration(options, engine);
 
 const writer = String(messageDatabase().prepare("SELECT writer FROM sync_v2_identity WHERE id = 1").get()!.writer);
 
-function noticesOf(scope: SyncScope) {
-  const conflicted = engine.conflicted(scope);
+function noticesOf(scope: SyncScope, after: number, through: number) {
+  const conflicted = engine.conflicted(scope, after, through);
   return { conflicted, notices: conflicted ? noticesOnPath(messageDatabase(), scope.threadId) : [] };
 }
 

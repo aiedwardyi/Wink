@@ -74,7 +74,7 @@ export interface LiveIngestResult extends LivePacketIngestResult {
 interface PathReader {
   settledQuestions(scope: SyncScope, after: number): Promise<SettledQuestions>;
   onPath(threadId: string, ids: string[]): Promise<boolean>;
-  notices(scope: SyncScope): Promise<SyncNotices>;
+  notices(scope: SyncScope, after: number, through: number): Promise<SyncNotices>;
   split(scope: SyncScope, main: string, own: string, leaf: string | null): Promise<SyncSplit | undefined>;
   merge(scope: SyncScope, main: string, others: string[], own: string | null): Promise<SyncMerge | undefined>;
 }
@@ -354,31 +354,33 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       .run(metadata.title, metadata.createdAt, task.threadId));
   }
 
-  /** The newest conflict change notifyConflict has not looked at. */
-  function newConflict(task: StoredTask, db: DatabaseSync): number | undefined {
-    const conflict = db.prepare("SELECT cursor FROM sync_v2_changes WHERE thread = ? AND conflict = 1 AND cursor <= ? ORDER BY cursor DESC LIMIT 1")
-      .get(task.threadId, task.cursor)?.cursor;
-    const checked = db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(task.threadId)?.cursor;
-    return conflict === undefined || checked === conflict ? undefined : Number(conflict);
+  /** The conflict changes notifyConflict has not looked at: after its last check, through the newest. */
+  function newConflict(task: StoredTask, db: DatabaseSync): { after: number; through: number } | undefined {
+    const through = Number(db.prepare("SELECT cursor FROM sync_v2_changes WHERE thread = ? AND conflict = 1 AND cursor <= ? ORDER BY cursor DESC LIMIT 1")
+      .get(task.threadId, task.cursor)?.cursor ?? 0);
+    const after = Number(db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(task.threadId)?.cursor ?? 0);
+    return through > after ? { after, through } : undefined;
   }
 
   async function checkConflict(task: StoredTask, transport: PathReader): Promise<void> {
-    while (!host.running(task.threadId) && withMessageTransaction((db) => newConflict(task, db)) !== undefined) {
+    while (!host.running(task.threadId)) {
+      const unchecked = withMessageTransaction((db) => newConflict(task, db));
+      if (!unchecked) return;
       const stamp = chatStamp(task.threadId);
-      const { conflicted, notices } = await transport.notices(task);
+      const { conflicted, notices } = await transport.notices(task, unchecked.after, unchecked.through);
       if (chatStamp(task.threadId) === stamp) return notifyConflict(task, notices, () => conflicted);
     }
   }
 
-  /** `onPath`: a worker already walked the active path; those notice ids are read again by key. A rewind in the seconds before boot's worker replies can leave one off the path; the next conflict change notices again. */
-  function notifyConflict(task: StoredTask, onPath: string[], conflicted = () => engine.conflicted(task)): void {
+  /** `onPath`: a worker already walked the active path; those notice ids are read again by key. A rewind in the seconds before boot's worker replies can leave one off the path; the next row that clashes notices again. */
+  function notifyConflict(task: StoredTask, onPath: string[], conflicted = (after: number, through: number) => engine.conflicted(task, after, through)): void {
     if (host.running(task.threadId)) return;
     withMessageTransaction((db) => {
-      const conflict = newConflict(task, db);
-      if (conflict === undefined) return;
+      const unchecked = newConflict(task, db);
+      if (!unchecked) return;
       db.prepare("INSERT INTO sync_v2_notices VALUES (?, ?) ON CONFLICT(thread) DO UPDATE SET cursor = excluded.cursor")
-        .run(task.threadId, conflict);
-      if (!conflicted()) return;
+        .run(task.threadId, unchecked.through);
+      if (!conflicted(unchecked.after, unchecked.through)) return;
       if (!onPath.some((id) => host.store.row(task.threadId, id))) addNotice(task, db);
     });
   }
@@ -668,12 +670,12 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
 
   function resolveReparentConflicts(task: StoredTask): void {
     const resolved = withMessageTransaction((db) => {
-      if (newConflict(task, db) === undefined) return [];
-      const checked = Number(db.prepare("SELECT cursor FROM sync_v2_notices WHERE thread = ?").get(task.threadId)?.cursor ?? 0);
+      const unchecked = newConflict(task, db);
+      if (!unchecked) return [];
       const ids = new Set<string>();
       const stmt = db.prepare(`SELECT cursor, kind, row_id AS id FROM sync_v2_changes
         WHERE thread = ? AND conflict = 1 AND cursor > ? AND cursor <= ? ORDER BY cursor LIMIT 128`);
-      for (let after = checked; ;) {
+      for (let after = unchecked.after; ;) {
         // SAFETY: Selects integer cursor, sync kind, and row id from sync_v2_changes.
         const page = stmt.all(task.threadId, after, task.cursor) as Array<{ cursor: number; kind: string; id: string }>;
         for (const entry of page) {
@@ -891,10 +893,10 @@ export function createThreadSyncV2Store(host: SyncStoreHost, enabled = true) {
       const transport = await client();
       return transport ? transport.onPath(threadId, ids) : onActivePath(messageDatabase(), threadId, ids);
     },
-    async notices(scope) {
+    async notices(scope, after, through) {
       const transport = await client();
-      if (transport) return transport.notices(scope);
-      const conflicted = engine.conflicted(scope);
+      if (transport) return transport.notices(scope, after, through);
+      const conflicted = engine.conflicted(scope, after, through);
       return { conflicted, notices: conflicted ? noticesOnPath(messageDatabase(), scope.threadId) : [] };
     },
     async split(scope, main, own, leaf) {

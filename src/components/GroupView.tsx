@@ -18,6 +18,7 @@ import { VerifyCard } from "./VerifyCard";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquareReply } from "lucide-react";
 import { isVoiceLine } from "../../shared/live-call";
+import { fromTeammate } from "../../shared/room-routing";
 import {
   api,
   useStore,
@@ -35,7 +36,7 @@ import { readingFor } from "@/lib/tts/reading";
 import { botFace, BotAvatar, RoomBotAvatar, roomBotFace } from "./Avatar";
 import { buildPeopleRoster, type PeopleRosterIdentity } from "./WorkerRows";
 import { CallWidgetSlot } from "./CallSlots";
-import { DockedPresence, MessageBoundary, TurnPresence, replySlot, roomTurnDriver, sinceAt, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
+import { DockedPresence, MessageBoundary, TurnPresence, replySlot, roomTurnDriver, useReplyDock, useReplyKeys, type ReplyDock } from "./TurnPresence";
 import { showToolCallsEnabled } from "@/lib/feature-flags";
 import { isArcadeSkin, isTerminalToolSkin, useSkin } from "@/lib/skins";
 import { useOfflineJobs } from "@/lib/use-offline-jobs";
@@ -47,8 +48,8 @@ import { isRinging } from "@/lib/routine-ring";
 import { useSidebarSide } from "@/lib/sidebar-preferences";
 import { DEFAULT_MAUS_COLOR, normalizeState } from "@/lib/mascot";
 import { groupPresenceResponder, groupResponseHint } from "@/lib/group-routing";
-import { localActivity } from "@/lib/activity-pages";
-import { helperJobs, type GroupJobsInput } from "@/lib/group-jobs";
+import { hostActivity, localActivity } from "@/lib/activity-pages";
+import { helperJobs, roomAway, type GroupJobsInput } from "@/lib/group-jobs";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { LinkedText } from "./LinkedText";
 import { ChatOptionChips } from "./ChatOptionChips";
@@ -96,13 +97,14 @@ import { ActivityRun } from "./ActivityRun";
 import { FolderFix } from "./FolderFix";
 import { CHAT_IMAGE } from "@/lib/chat-image";
 import { cn } from "@/lib/cn";
+import { copyNumbered, selectedText } from "@/lib/selected-text";
 import { trackButton } from "@/lib/usage-stats";
 import { useSearchFindSeed } from "@/lib/chat-find";
 import { useFindCurrentId } from "@/lib/chat-find";
 import { useFocusMessage } from "@/lib/focus-message";
 import { createEarlierWindow, screenImageUrl, useEarlierPage, useForwardWindow, useJumpWindow, useOlderMessages, useThreadMessage } from "@/lib/message-pages";
 import { useOlderOnScroll } from "@/lib/use-older-on-scroll";
-import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, type TranscriptScroll } from "@/lib/bottom-follow";
+import { BOTTOM_FOLLOW_THRESHOLD, captureTranscriptScroll, newestBelowView, onStopFollow, restoreTranscriptScroll, shouldResumeBottomFollow, spaceAfterNewestRow, transcriptUnderfilled, wheelLeavesBottom, type TranscriptScroll } from "@/lib/bottom-follow";
 import { CHAT_COLUMN_CLASS } from "@/lib/chat-column";
 import { CHAT_PEEK_WINDOW_SIZE, ChatPeekPart, peekRows, useChatPeekRows, useChatPeekSettled, useChatPreview } from "@/lib/chat-preview";
 import { useIsPhone } from "@/lib/use-phone-swipe";
@@ -112,6 +114,7 @@ import { picturedReplies, useGroupTab } from "@/lib/show-pane";
 import { useI18n } from "@/lib/i18n";
 import { useRoomTurnStage } from "@/lib/room-turn";
 import { useLiveReplies, useLiveReply, useThreadTurn } from "@/lib/thread-stream";
+import { roomStepClock, stepClock } from "@/lib/turn-origin";
 import { liveReply } from "@/lib/turn-stage";
 import { splitAttachedImages } from "@/lib/composer-attachments";
 import { usePresence } from "@/lib/use-presence";
@@ -567,7 +570,7 @@ export const Transcript = memo(function Transcript({
               tabIndex={-1}
               {...messageMenuProps(menuTarget, onMessageMenu)}
             >
-              <RoomLineTranslation base={roomBase ?? ""} entryId={translateId} text={translateText} canTranslate={canTranslate && !streaming}>{(translation) => (
+              <RoomLineTranslation base={roomBase ?? ""} entryId={streaming ? undefined : translateId} text={translateText} canTranslate={canTranslate}>{(translation) => (
               <div
                 data-orbit-message-body
                 data-strip={m.reactions?.length ? "" : undefined}
@@ -618,7 +621,7 @@ export const Transcript = memo(function Transcript({
                   ) : markdownText.trim() || (roomBase && m.roomFiles) ? (
                     <MessageBoundary fallbackText={markdownText}>
                       {roomBase && m.roomFiles && <AttachedImageGallery pictures={roomPictures(roomBase, m.roomFiles)} className="justify-start" />}
-                      {markdownText.trim() && <ChatMarkdown savedPictures={m.pictures} text={markdownText} streaming={streaming} whole={m.streamWhole} baseDir={botFolder} threadId={group.threadId} pictured={streaming ? tailPictures.has(m.from?.botId ?? "") : pictured.has(m.id)} reply />}
+                      {markdownText.trim() && <ChatMarkdown savedPictures={m.pictures} text={markdownText} streaming={streaming} whole={m.streamWhole} baseDir={botFolder} threadId={group.threadId} localLinks={!fromTeammate(m.author)} pictured={streaming ? tailPictures.has(m.from?.botId ?? "") : pictured.has(m.id)} reply />}
                       {translation && <RoomTranslationText translation={translation} markdown />}
                       {roomBase && m.roomFiles && <RoomFileRows base={roomBase} files={m.roomFiles} threadId={group.threadId} className={cn(m.text && "mt-2")} />}
                     </MessageBoundary>
@@ -1269,10 +1272,12 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const dockSlot = docked?.slot;
   const dockLive = docked?.live ?? false;
   const since = turnOrigin(group.threadId);
+  // The working line counts from the latest step; `since` stays the turn's own start.
+  const stepSince = useMemo(() => stepClock(turnOrigin, group.threadId), [turnOrigin, group.threadId]);
   const room = group.room && "people" in group.room ? group.room : undefined;
   const teamWorking = (room?.working ?? []).flatMap((work, at, all) => {
     const bot = room?.teamBots?.find((candidate) => candidate.id === work.id);
-    return bot && all.findIndex((each) => each.id === work.id) === at ? [{ ...work, bot }] : [];
+    return bot && all.findIndex((each) => each.id === work.id) === at ? [{ id: work.id, bot, since: roomStepClock(group.hosted?.roomId, work) }] : [];
   });
   const replying = useMemo(() => (group.replying ?? []).map(({ id, since: at, slot }): Message => {
     const bot = members.find((candidate) => candidate.id === id);
@@ -1281,7 +1286,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
   const silent = useStreamSelect((stream) => replying.flatMap(({ id }) => liveReply(stream, id) ? [] : id).join());
   const replyWorking = (group.replying ?? []).flatMap((work) => {
     const bot = silent.split(",").includes(work.slot) && members.find((candidate) => candidate.id === work.id);
-    return bot ? [{ ...work, bot }] : [];
+    return bot ? [{ id: work.id, bot, since: stepClock(turnOrigin, work.slot, work.since) }] : [];
   });
   const hostName = state.config?.profile?.name ?? "";
   const busyBotId = group.busyBotId;
@@ -1309,6 +1314,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     me: { id: "host", host: true },
     working, online, queued: queuedIds, needs: new Set(readWaitingIds()),
   }), [members, room, hostName, working, online, queuedIds, readWaitingIds]);
+  const away = useMemo(() => roomAway({
+    bots: [...members, ...(room?.teamBots ?? [])], people: room?.people ?? [], host: hostName, hostSeats: room?.hostSeats, me: { id: "host", host: true }, online, answers: group.defaultResponder, heard: history.at(-1)?.at,
+  }, () => hostActivity(group.threadId, history, hostName).lines), [members, room?.teamBots, room?.people, room?.hostSeats, hostName, online, group.defaultResponder, group.threadId, history]);
   const offline = useOfflineJobs(group);
   const helpers = useHelperReceipts(group.helpers, group.threadId);
   const helperRows = useMemo(() => helpers?.length ? helperJobs({ helpers, bots: [...members, ...(room?.teamBots ?? [])], people: room?.people ?? [], host: hostName, me: { id: "host", host: true }, online }) : undefined, [helpers, members, room?.teamBots, room?.people, hostName, online]);
@@ -1334,7 +1342,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     live: dockLive,
     driverKind: dockDriver,
     label: activityLabel,
-    since: noReply ? undefined : sinceAt(since),
+    since: noReply ? undefined : stepSince,
     quiet: noReply?.quiet,
     wrap: Boolean(noReply),
     avatar: (
@@ -1347,7 +1355,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         trackPointer={false}
       />
     ),
-  } : null, [dockSlot, dockLive, dockDriver, activityLabel, since, noReply, dockSpeaker, group.name, toolInFlight]);
+  } : null, [dockSlot, dockLive, dockDriver, activityLabel, stepSince, noReply, dockSpeaker, group.name, toolInFlight]);
 
   // the window holding a focus target commits before useFocusMessage scrolls
   const appliedFocus = useRef<number | null>(null);
@@ -1435,7 +1443,8 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
     // a growing composer shrinks the viewport; re-pin before paint
     if (scrollRef.current) observer.observe(scrollRef.current);
     return () => observer.disconnect();
-  }, [measure, setupPending]);
+    // as in ChatView: a new observer for each task
+  }, [measure, setupPending, transcriptKey]);
 
   // A plain tail too short to scroll pages older rows in until it fills or the thread runs out.
   // A widening window still to commit is not short of rows.
@@ -1599,8 +1608,9 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
         className="isolate min-h-0 flex-1 overflow-x-hidden overflow-y-auto"
         style={{ overflowAnchor: follow ? "none" : "auto" }}
         onWheel={(e) => {
-          if (e.deltaY < 0) breakFollow();
-          else {
+          if (e.deltaY < 0) {
+            if (wheelLeavesBottom(e.currentTarget, e.nativeEvent)) breakFollow();
+          } else {
             advanceLater(e.deltaY > 0);
             resumeFollow(atEnd());
           }
@@ -1642,12 +1652,13 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
           if (!shouldFocusComposerOnTranscriptClick(e.target, e, window.getSelection()?.isCollapsed ?? true, e.currentTarget)) return;
           focusComposer();
         }}
+        onCopy={copyNumbered}
         onContextMenu={(e) => {
           // rows above open their own menu; this catches a selection in the gaps
           if (e.defaultPrevented || isTouchPrimary() || !(e.target instanceof Element)) return;
           if (contextClickKind(e.target, e.clientX, e.clientY) !== "selection") return;
           e.preventDefault();
-          setMenu({ kind: "selection", x: e.clientX, y: e.clientY, opener: e.currentTarget, text: window.getSelection()?.toString() ?? "" });
+          setMenu({ kind: "selection", x: e.clientX, y: e.clientY, opener: e.currentTarget, text: selectedText() });
         }}
       >
         {preview && messages.length === 0 ? null : setupPending ? (
@@ -1746,7 +1757,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               instant={responding}
               quiet={noReply?.quiet}
               wrap={Boolean(noReply)}
-              since={noReply ? undefined : sinceAt(since)}
+              since={noReply ? undefined : stepSince}
             />
           )}
           {!jump.messages && [...replyWorking, ...teamWorking].map(({ id, since: started, bot }) => (
@@ -1756,7 +1767,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
               avatar={<RoomBotAvatar bot={bot} state="thinking" size={36} forward={false} lookAround={1} trackPointer={false} />}
               visible
               label={t("teamRoom.botWorking", { name: bot.name })}
-              since={sinceAt(started)}
+              since={started}
             />
           ))}
         </div>
@@ -1806,6 +1817,7 @@ export const GroupView = memo(function GroupView({ group: live, hidden = false }
             onConsumeReply={consumeReply}
             onRestoreReply={restoreReply}
             heldSlot={heldSlot}
+            away={away}
           />
         </>
       )}

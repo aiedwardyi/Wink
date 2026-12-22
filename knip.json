@@ -70,6 +70,7 @@
     "scripts/check-ko-keys.mjs",
     "scripts/check-packaged-assets.mjs",
     "scripts/check-real-fixtures.mjs",
+    "scripts/check-skin-clipping.mjs",
     "scripts/check-skin-contrast.mjs",
     "scripts/check-stats-relay.mjs",
     "scripts/check-test-profile-paths.mjs",

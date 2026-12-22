@@ -10,7 +10,9 @@ import {
   partitionSidebarItemKeys,
   preferredStartupSelectionId,
   sectionIdFor,
+  sidebarOrderedItems,
   sidebarPriorityFor,
+  sidebarRowDrop,
   sameSidebarOrder,
   sidebarItemKey,
   UNASSIGNED_SECTION_ID,
@@ -128,6 +130,78 @@ describe("sidebar item order", () => {
     );
     expect(next).toEqual({ [UNASSIGNED_SECTION_ID]: [], "section:Work": ["bot:b1", "group:g1"] });
     expect(sameSidebarOrder({ sectionOrder: [], itemOrder: next }, { sectionOrder: [], itemOrder: next })).toBe(true);
+  });
+});
+
+describe("pinned order", () => {
+  const sections = ["section:A", "section:B"];
+  const items = { "section:A": ["group:team", "bot:regular", "bot:one"], "section:B": ["bot:two"] };
+  const priorities = { "group:team": "pinned", "bot:one": "pinned", "bot:two": "pinned", "bot:regular": null } as const;
+  const pinnedWith = (pinnedOrder?: string[], order: Record<string, string[]> = items) =>
+    partitionSidebarItemKeys(sections, order, priorities, pinnedOrder).pinned;
+
+  it("stays section by section until the person moves a pin", () => {
+    expect(pinnedWith()).toEqual(["group:team", "bot:one", "bot:two"]);
+    expect(normalizeSidebarOrder({ sectionOrder: sections, itemOrder: items }, sections, items).pinnedOrder).toBeUndefined();
+  });
+
+  it("mixes groups and bots from different sections in the saved order", () => {
+    expect(pinnedWith(["bot:two", "group:team", "bot:one"])).toEqual(["bot:two", "group:team", "bot:one"]);
+  });
+
+  it("puts a new pin after the pin it follows by section", () => {
+    expect(pinnedWith(["bot:two", "group:team"])).toEqual(["bot:two", "group:team", "bot:one"]);
+    expect(pinnedWith(["bot:two", "bot:one"])).toEqual(["bot:two", "group:team", "bot:one"]);
+  });
+
+  it("skips a removed bot, a group the person left and a row that is no longer pinned", () => {
+    const saved = ["bot:gone", "bot:two", "group:left", "bot:regular", "group:team", "bot:one"];
+    expect(pinnedWith(saved)).toEqual(["bot:two", "group:team", "bot:one"]);
+    expect(normalizeSidebarOrder({ sectionOrder: sections, itemOrder: items, pinnedOrder: saved }, sections, items).pinnedOrder)
+      .toEqual(["bot:two", "bot:regular", "group:team", "bot:one"]);
+  });
+
+  it("drops any pin at any place, leaving the regular rows where they are", () => {
+    const pins = ["group:team", "bot:one", "bot:two"];
+    const sectionOf = (key: string) => key === "bot:two" ? "section:B" : "section:A";
+    for (const [from, key] of pins.entries()) {
+      for (const [to, over] of pins.entries()) {
+        const drop = sidebarRowDrop(items, { key, sectionId: sectionOf(key) }, { key: over, sectionId: sectionOf(over) }, priorities, pins);
+        if (from === to) {
+          expect(drop).toBeNull();
+          continue;
+        }
+        const expected = pins.filter((pin) => pin !== key);
+        expected.splice(to, 0, key);
+        expect(drop?.pinnedOrder).toEqual(expected);
+        expect(drop?.edge).toBe(from < to ? "bottom" : "top");
+        expect(drop?.targetSectionId).toBeUndefined();
+        expect(drop?.itemOrder["section:A"]?.[1]).toBe("bot:regular");
+        expect(pinnedWith(drop?.pinnedOrder, drop?.itemOrder)).toEqual(expected);
+      }
+    }
+  });
+
+  it("still refuses a drop between the pins and the Chief of Staff", () => {
+    const withChief = { ...priorities, "bot:one": "chief" as const };
+    const chief = { key: "bot:one", sectionId: "section:A" };
+    const team = { key: "group:team", sectionId: "section:A" };
+    expect(sidebarRowDrop(items, team, chief, withChief, ["group:team", "bot:two"])).toBeNull();
+    expect(sidebarRowDrop(items, chief, team, withChief, ["group:team", "bot:two"])).toBeNull();
+  });
+
+  it("gives chat swipes and startup the same order", () => {
+    const bots = [{ id: "one", section: "A", pinned: true }, { id: "two", section: "B", pinned: true }];
+    const groups = [{ id: "team", section: "A", pinned: true }];
+    const order = { sectionOrder: sections, itemOrder: items, pinnedOrder: ["bot:two", "group:team", "bot:one"] };
+    expect(sidebarOrderedItems(bots, groups, order).map((item) => item.id)).toEqual(["two", "team", "one"]);
+    expect(preferredStartupSelectionId(bots, groups, order)).toBe("two");
+  });
+
+  it("counts a changed pinned order as a change", () => {
+    const order = { sectionOrder: sections, itemOrder: items };
+    expect(sameSidebarOrder(order, { ...order, pinnedOrder: ["bot:two", "group:team"] })).toBe(false);
+    expect(sameSidebarOrder({ ...order, pinnedOrder: ["bot:two"] }, { ...order, pinnedOrder: ["bot:two"] })).toBe(true);
   });
 });
 

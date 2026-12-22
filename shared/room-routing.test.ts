@@ -63,6 +63,27 @@ describe("roomResponder", () => {
 
   it("ignores an address glued to a word", () => {
     expect(roomResponder("mail me at user@Wink", bots, [])).toBeNull();
+    expect(roomResponder("mail me at user**@Wink**", bots, [])).toBeNull();
+  });
+});
+
+describe("a tag a bot wrote in bold or copied with an invisible character", () => {
+  const tagged = ["**@Wink:** run the tests", "Next: **@Wink** run the tests", "***@Wink***", "__@Wink:__ run the tests",
+    ...["\u200B", "\u200D", "\u2060", "\uFEFF"].map((mark) => `Next: @${mark}Wink run the tests`), "**@\u200BWink:** run the tests"];
+
+  it.each(tagged)("wakes the named bot: %j", (text) => {
+    expect(roomResponder(text, bots, [])).toBe(wink);
+    expect(botLineResponder(text, bots, [], helper.id)).toBe(wink);
+    expect(roomResponders(text, bots, { kind: "mentions" })).toEqual([wink]);
+  });
+
+  it("still wakes nobody for a bold name with no @", () => {
+    expect(roomResponders("**Wink:** run the tests", bots, { kind: "mentions" })).toEqual([]);
+  });
+
+  it("drops an invisible character with its tag and leaves a bold tag's marks paired", () => {
+    expect(roomWords("@\u200BWink run the tests", bots)).toBe("run the tests");
+    expect(roomWords("**@Wink:** run the tests", bots)).toBe("**@Wink:** run the tests");
   });
 });
 

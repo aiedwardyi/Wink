@@ -422,6 +422,7 @@ ipcMain.handle("terminal:prestart", (event, input) => terminalHost.prestart(even
 ipcMain.handle("terminal:cancel-open", (event, botId) => terminalHost.cancelOpen(event, botId));
 ipcMain.handle("terminal:write", (event, id, data) => terminalHost.write(event, id, data));
 ipcMain.handle("terminal:acknowledge", (event, id) => terminalHost.acknowledge(event, id));
+ipcMain.handle("terminal:watch", (event, id) => terminalHost.watch(event, id));
 ipcMain.handle("terminal:resize", (event, id, cols, rows) => terminalHost.resize(event, id, cols, rows));
 ipcMain.handle("terminal:close", (event, id) => terminalHost.close(event, id));
 ipcMain.handle("terminal:read-bot", (event, botId, options) => {
@@ -432,7 +433,7 @@ ipcMain.handle("terminal:read-bot", (event, botId, options) => {
 ipcMain.handle("terminal:send-bot", (event, botId, input) => {
   const origin = app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : new URL(DEV_URL).origin;
   if (!trustedTerminalSender(event, mainWindow?.webContents, origin)) throw new Error("Untrusted terminal caller");
-  return terminalHost.sendBot(botId, input);
+  return terminalHost.sendBot(botId, input, { typed: true });
 });
 ipcMain.handle("terminal:open-bot", (event, botId, input) => {
   const origin = app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : new URL(DEV_URL).origin;
@@ -1690,6 +1691,7 @@ function createWindow() {
   win.webContents.session.webRequest.onBeforeSendHeaders({ urls: ["*://*/*"] }, (details, callback) => {
     callback({ requestHeaders: appAuthorization.headers(details, mainWindow?.webContents) });
   });
+  win.webContents.on("did-navigate", () => terminalHost.unwatch());
   win.webContents.on("will-navigate", (event, url) => {
     const origin = app.isPackaged ? `http://127.0.0.1:${SERVER_PORT}` : new URL(DEV_URL).origin;
     if (new URL(url).origin !== origin) event.preventDefault();

@@ -982,11 +982,19 @@ describe("full screen chart", () => {
     };
     const mouse = (target: EventTarget, type: string, [clientX, clientY]: [number, number]) =>
       act(() => void target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0 })));
+    const FRAMES = ["setTimeout", "clearTimeout", "requestAnimationFrame", "cancelAnimationFrame", "performance"] as const satisfies string[];
+    /** Runs the clock frame by frame, so React renders between frames as it does in a browser. */
+    const run = (ms: number, each?: () => void) => {
+      for (let at = 0; at < ms; at += 16) {
+        act(() => vi.advanceTimersByTime(16));
+        each?.();
+      }
+    };
     const zoomed = () => Number(svg().getAttribute("data-mi-zoom"));
-    const spot = (dot: SVGGElement) => dot.style.transform.match(/-?[\d.]+/g)!.map(Number) as [number, number];
+    const spot = (dot: SVGElement) => dot.style.transform.match(/-?[\d.]+/g)!.map(Number) as [number, number];
 
     it("zooms on the wheel, hides the tooltip, pans, and resets on double-click and index change", async () => {
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      vi.useFakeTimers({ toFake: FRAMES });
       await rebuild(false, { width: 780, height: 330 });
       expect(button("Full Screen")).toBeNull();
       const dot = [...svg().querySelectorAll<SVGGElement>("[data-mi-point]")].find((el) => el.style.opacity === "1")!;
@@ -995,7 +1003,7 @@ describe("full screen chart", () => {
       expect(host.querySelector('[role="tooltip"]')).not.toBeNull();
       expect(wheel(-300, [x, y], 1000).defaultPrevented).toBe(true);
       expect(host.querySelector('[role="tooltip"]')).toBeNull();
-      act(() => vi.advanceTimersByTime(200));
+      run(200);
       expect(zoomed()).toBeGreaterThan(1);
       expect(spot(dot)[0]).toBeCloseTo(x);
       expect(spot(dot)[1]).toBeCloseTo(y);
@@ -1010,7 +1018,7 @@ describe("full screen chart", () => {
       expect(zoomed()).toBe(1);
       expect(svg().querySelector("style")?.textContent).toContain("transform 0s");
       wheel(-300, [x, y], 2000);
-      act(() => vi.advanceTimersByTime(200));
+      run(200);
       expect(zoomed()).toBeGreaterThan(1);
       pick("Benchmark", "Coding");
       expect(zoomed()).toBe(1);
@@ -1024,20 +1032,20 @@ describe("full screen chart", () => {
       let old: [number, number];
 
       beforeEach(async () => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        vi.useFakeTimers({ toFake: FRAMES });
         await rebuild(false, { width: 780, height: 330 });
         // happy-dom has no layout, so give the hit rect the box it has in a browser.
         hit().getBoundingClientRect = () => ({ left: Number(hit().getAttribute("x")), top: Number(hit().getAttribute("y")) }) as DOMRect;
         dot = badges().find((el) => el.style.opacity === "1")!;
         old = spot(dot);
         wheel(-300, [old[0] + 20, old[1]], 1000);
-        act(() => vi.advanceTimersByTime(40));
+        run(40);
       });
 
       it("opens no tooltip for a dot's old spot, then follows it to the new spot", () => {
         hover(hit(), old);
         expect(tooltip()).toBeNull();
-        act(() => vi.advanceTimersByTime(200));
+        run(200);
         expect(spot(dot)[0]).not.toBeCloseTo(old[0]);
         hover(hit(), spot(dot));
         expect(tooltip()).not.toBeNull();
@@ -1045,12 +1053,63 @@ describe("full screen chart", () => {
 
       it("keeps hover off through a drag that outlasts the wheel", () => {
         mouse(hit(), "mousedown", old);
-        act(() => vi.advanceTimersByTime(200));
+        run(200);
         hover(window, old);
         hover(hit(), old);
         expect(tooltip()).toBeNull();
         mouse(window, "mouseup", old);
       });
+    });
+
+    it("carries axis marks and names with the picture through slow wheel steps", async () => {
+      vi.useFakeTimers({ toFake: FRAMES });
+      await rebuild(false, { width: 780, height: 330 });
+      for (const benchmark of ["Intelligence", "Coding", "Design", "Security", "General Work", "Legal"]) {
+        pick("Benchmark", benchmark);
+        run(700);
+        const points = () => [...svg().querySelectorAll<SVGGElement>("[data-mi-point]")].filter((el) => el.style.opacity === "1");
+        const top = points().sort((a, b) => spot(a)[1] - spot(b)[1])[0]!;
+        const at = spot(top);
+        // Any two dots give the picture's place and size; an axis mark has to sit where they put its value.
+        const whole = (el: SVGGElement) => [Number(el.dataset.miX), Number(el.dataset.miY)] as const;
+        const view = () => {
+          const [a, ...rest] = points();
+          const b = rest.sort((p, q) => Math.abs(whole(q)[0] - whole(a!)[0]) - Math.abs(whole(p)[0] - whole(a!)[0]))[0];
+          if (!a || !b || Math.abs(whole(a)[0] - whole(b)[0]) < 0.02) return undefined;
+          const size = (spot(b)[0] - spot(a)[0]) / (whole(b)[0] - whole(a)[0]);
+          return { size, left: spot(a)[0] - whole(a)[0] * size };
+        };
+        const marks = () => new Map([...svg().querySelectorAll<SVGGElement>("g[data-mi-enter]")]
+          .filter((el) => el.querySelector("line[y1]") && el.style.opacity === "1").map((el) => [el.textContent!, spot(el)[0]]));
+        const start = view()!;
+        const values = new Map([...marks()].map(([text, x]) => [text, (x - start.left) / start.size]));
+        const names = () => new Map([...svg().querySelectorAll<SVGTextElement>("text[data-mi-x]")].map((el) => [el.textContent!, { shown: el.style.opacity === "1", at: spot(el) }]));
+        let before = names();
+        const gone = new Map<string, number>();
+        let frame = 0;
+        for (let step = 0; step < 6; step++) {
+          wheel(-100, [at[0], at[1]], 10_000 + step * 250);
+          run(250, () => {
+            frame++;
+            const now = view();
+            if (now) for (const [text, x] of marks()) {
+              const value = values.get(text);
+              if (value !== undefined) expect(Math.abs(x - now.left - value * now.size), `${benchmark} mark ${text}`).toBeLessThan(1);
+            }
+            const after = names();
+            for (const [name, { shown, at: [x, y] }] of after) {
+              const old = before.get(name)!;
+              if (shown && old.shown) expect(Math.hypot(x - old.at[0], y - old.at[1]), `${benchmark} name ${name}`).toBeLessThan(60);
+              if (!shown && old.shown) gone.set(name, frame);
+              if (shown && !old.shown && gone.has(name)) expect(frame - gone.get(name)!, `${benchmark} name ${name} blinks`).toBeGreaterThan(30);
+            }
+            before = after;
+          });
+        }
+        mouse(svg(), "dblclick", at);
+        run(400);
+        expect(zoomed()).toBe(1);
+      }
     });
 
     it("leaves the phone chart to the page scroll", async () => {

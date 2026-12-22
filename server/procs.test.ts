@@ -6,7 +6,7 @@ import { constants, getPriority, setPriority, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resetPathCacheForTests } from "./env-path.ts";
+import { preferCli, resetPathCacheForTests, useUpdatedCli } from "./env-path.ts";
 import { cliAbsent, clearVersionCache, cliVersion, describeSpawnFailure, execCli, resolveCli, setCliPriority, spawnCli } from "./procs.ts";
 import { removeTempDir } from "./testing/cleanup.ts";
 
@@ -264,6 +264,14 @@ describe("cliVersion PATH fallback on timeout", () => {
       expect(fallback).toBe("2.0.0");
       expect(JSON.stringify(resolveCli("dual-cli"))).toContain("path-two");
 
+      resetPathCacheForTests();
+      clearVersionCache();
+      // The copy an update installed is only slow this once: an older one answers for now without replacing it.
+      const updated = join(dirs[0]!, process.platform === "win32" ? "dual-cli.cmd" : "dual-cli");
+      useUpdatedCli("dual-cli", updated);
+      expect(await new Promise<string | null>((resolve) => cliVersion("dual-cli", { timeout: 150 }, resolve))).toBe("2.0.0");
+      expect(JSON.stringify(resolveCli("dual-cli"))).toContain("path-one");
+      preferCli("dual-cli", null);
       resetPathCacheForTests();
       clearVersionCache();
       const stopped = await new Promise<{ version: string | null; timedOut?: boolean }>((resolve) =>

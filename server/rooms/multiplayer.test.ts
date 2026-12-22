@@ -23,12 +23,14 @@ import { PANE_WAKE_PROMPT } from "../pane-wake.ts";
 import { composeUserTurnPrompt } from "../replies.ts";
 import { _queuedCount, _resetSteerQueue, cancelQueuedRoomParticipations, continueQueuedDrainIfIdle, drainSteeredMessages, queuedRoomBotIds, queueRoomParticipation, type RoomDrain } from "../steer-queue.ts";
 import { mentionedBots, roomResponders, Store, type GroupRecord, type Message } from "../store.ts";
+import { roomChain } from "./chain.ts";
 import { ASK_DENY_NOTE, askById, askFromHost, askRiders, asksWork, closeAsksDb, configureRoomAsks, endAsk, failTeammateAskTurn, hopWorks, hostedTurnRefused, moveAsk, readOnlyAskTurn, roomAsks, settleAsk, startAsk, teammateAskTurn, type HostedGroup, type RoomAsk, type RoomAskDeps } from "./asks.ts";
 import { closeInvitesDb, joinRoom, ownerRoomCode, roomCode } from "./invites.ts";
 import { addPerson, appendRoomEntry, closeRoomsDb, createRoom, recentRoomEntries, setPersonWorks, type RoomPerson } from "./db.ts";
 import { doorEntry, goLive, openDoorStream } from "./door-streams.ts";
 import { askAnswer, askNote, COLLAB_LINE, GROUP_REPLY_LINE, hostedBotAnswered, hostedTurnRoot, publishTurnAnswer, teammatesLine } from "./multiplayer.ts";
 import { voteInstruction } from "./verdict.ts";
+import { linkRoomEntry } from "./mirror.ts";
 import { peopleOnlyRoom } from "./people-only.ts";
 import { captureHostBotPicture, hostedSend, hostSend } from "./send.ts";
 import { addTeamBot, removeTeamBot } from "./team-bots.ts";
@@ -108,7 +110,7 @@ describe("the host bot's room prompt", () => {
     const system = find(run)!;
     const deps = {
       bot: store.bot(wink), group: { ...group, hosted: room.hosted }, roster: "@Wink", userName: "Edward", teammatesLine: teammates,
-      detailedRepliesEnabled: () => false, cfg: {}, reactionSystemGuidance: () => "", coordinationPrompt: "", canMessage: false, integrations: {},
+      detailedRepliesEnabled: () => false, cfg: {}, reactionSystemGuidance: () => "", coordinationPrompt: "", fullTools: false, peerLimited: false, integrations: {},
     };
     return new Function(...Object.keys(deps), `${js(system.getText(index))}\nreturn system;`)(...Object.values(deps));
   }
@@ -166,7 +168,7 @@ describe("a group turn's reply line", () => {
   const sent = property("text", "accountNote.text");
   // the text a local or hosted room member's turn sends, from runClaimedGroupMemberTurn itself
   function roomTurnText(authority?: string, cfg: object = {}, member = false): string {
-    const deps = { member, voteInstruction, roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", roomPauseNotice: () => "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
+    const deps = { member, voteInstruction, roomContext: "Edward: hi", askNote, authority, bot: { name: "Wink" }, riders: [], cardContinuation: undefined, accountNote: { text: "" }, topics: "", finishedNotice: "", roomPauseNotice: () => "", GROUP_REPLY_LINE, cfg, detailedRepliesEnabled };
     return new Function(...Object.keys(deps), `${js(declared(room, "text").getText(index))}\nreturn ${sent.initializer.getText(index)};`)(...Object.values(deps));
   }
   // the current message a 1:1-engine turn sends, from startClaimedTurn itself
@@ -359,7 +361,7 @@ describe("a teammate's line in a shared bot group", () => {
     ["host", "idle"], ["teammate", "idle"], ["host", "busy Lead"], ["teammate", "busy Lead"],
     ["teammate", "busy Helper"], ["teammate", "no handoff"], ["teammate", "Helper selection fails"],
   ].flatMap(([sender, scenario]) => ["@Lead @Helper both of you", "@everyone thoughts?", "any thoughts?"]
-    .map((text) => ({ sender, scenario, text }))))("$sender / $scenario / $text publishes one Helper answer", async ({ sender, scenario, text }) => {
+    .map((text) => ({ sender, scenario, text }))))("$sender / $scenario / $text runs Helper once per new tag", async ({ sender, scenario, text }) => {
     const lead = store.patchBot(wink, { name: "Lead" })!;
     const helper = store.patchBot(store.createBot().id, { name: "Helper" })!;
     group = store.patchGroup(group.id, { memberIds: [lead.id, helper.id], defaultResponder: { kind: "everyone" } }) as HostedGroup;
@@ -396,8 +398,9 @@ describe("a teammate's line in a shared bot group", () => {
       const replyText = botId === lead.id ? scenario === "no handoff" ? "My part is done." : "@Helper can you check?" : "Checked.";
       store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from: { botId, name: bot.name, color: bot.color } });
       const published = publishTurnAnswer(store, group, threadId, bot, since, askId as string | undefined, turnRootId as string | undefined);
+      const asked = { askId: askId ?? (chainAsk as { askId?: string } | undefined)?.askId, answerId: botEntries().at(-1)!.id };
       await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, run, {
-        group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked: askId ?? chainAsk,
+        group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked,
       });
       return true;
     };
@@ -423,8 +426,8 @@ describe("a teammate's line in a shared bot group", () => {
     const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
       && statement.expression.expression.getText(index) === "configureRoomAsks")!;
     const configure = (wired: RoomAskDeps) => configureRoomAsks({ ...deps, hostName: () => "Host", dispatch: wired.dispatch });
-    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", "noteRoomAsk", js(config.getText(index)))(
-      configure, store, undefined, enqueueDrainedRoomTurn, endAsk, () => {},
+    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", "noteRoomAsk", "ownerLine", js(config.getText(index)))(
+      configure, store, undefined, enqueueDrainedRoomTurn, endAsk, () => {}, () => false,
     );
 
     const queued = sender === "host" ? (startGroupTurn(group.id, text), []) : hostedSend(group, said(sora), text).asks;
@@ -440,8 +443,9 @@ describe("a teammate's line in a shared bot group", () => {
     }
     expect(queuedRoomBotIds(group.id, group.threadId)).toEqual([]);
     expect(writeChatError).not.toHaveBeenCalled();
-    expect(botEntries().filter((entry) => entry.author.id === helper.id).map((entry) => entry.text)).toEqual(["Checked."]);
-    if (scenario === "busy Lead") expect(runs).toEqual([["Helper", 0], ["Lead", 0]]);
+    // Lead's tag comes after Helper's own answer, so it is a new request
+    expect(botEntries().filter((entry) => entry.author.id === helper.id).map((entry) => entry.text)).toEqual(scenario === "busy Lead" ? ["Checked.", "Checked."] : ["Checked."]);
+    if (scenario === "busy Lead") expect(runs).toEqual([["Helper", 0], ["Lead", 0], ["Helper", 1]]);
     if (scenario === "idle" || scenario === "busy Helper") expect(runs).toEqual([["Lead", 0], ["Helper", 1]]);
     if (scenario === "no handoff") expect(runs).toEqual([["Lead", 0], ["Helper", 0]]);
     if (scenario === "Helper selection fails") {
@@ -484,8 +488,9 @@ describe("a teammate's line in a shared bot group", () => {
       store.appendMessage(threadId, { role: "bot", kind: "text", text: replyText, from: { botId, name: bot.name, color: bot.color } });
       completed();
       const published = publishTurnAnswer(store, group, threadId, bot, since, askId as string | undefined, turnRootId as string | undefined);
+      const asked = { askId: askId ?? (chainAsk as { askId?: string } | undefined)?.askId, answerId: botEntries().at(-1)!.id };
       await handoff(store, roomResponders, (from: string, to: string) => `${from}>${to}`, run, {
-        group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked: askId ?? chainAsk,
+        group, groupId, threadId, bot, hop, spoken, replyText, published, dispatchedInstructionId, rootId, asked,
       });
       return true;
     };
@@ -506,8 +511,8 @@ describe("a teammate's line in a shared bot group", () => {
     const config = index.statements.find((statement) => ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
       && statement.expression.expression.getText(index) === "configureRoomAsks")!;
     const configure = (wired: RoomAskDeps) => configureRoomAsks({ ...deps, hostName: () => "Host", dispatch: wired.dispatch });
-    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", "noteRoomAsk", js(config.getText(index)))(
-      configure, store, undefined, enqueueDrainedRoomTurn, endAsk, () => {},
+    new Function("configureRoomAsks", "store", "roomAlert", "enqueueDrainedRoomTurn", "endAsk", "noteRoomAsk", "ownerLine", js(config.getText(index)))(
+      configure, store, undefined, enqueueDrainedRoomTurn, endAsk, () => {}, () => false,
     );
     const noop = () => {};
     const roomReplies = new RoomReplies(store, noop);
@@ -858,6 +863,47 @@ describe("a teammate's request under the host's setting for the bot", () => {
     expect(hopWorks(askById(lead.id), answer.id)).toBe(true);
     setPersonWorks(group.hosted.roomId, sora.id, false);
     expect(hopWorks(askById(lead.id), answer.id)).toBe(false);
+  });
+
+  it("runs a bot that already answered for a later post's tag, once", async () => {
+    setPersonWorks(group.hosted.roomId, sora.id, true);
+    const relay = store.patchBot(store.createBot().id, { name: "Relay" })!;
+    group = store.patchGroup(group.id, { memberIds: [wink, relay.id] }) as HostedGroup;
+    const { entry, asks } = hostedSend(group, said(sora), "@Wink @Relay finish this");
+    const [mine, theirs] = [wink, relay.id].map((id) => asks.find((ask) => ask.botId === id)!);
+    const answer = (askId?: string) => {
+      const since = store.messagesFor(group.threadId).length;
+      store.appendMessage(group.threadId, { role: "bot", kind: "text", text: "Done.", from: { botId: relay.id, name: "Relay", color: "teal" } });
+      expect(publishTurnAnswer(store, group, group.threadId, relay, since, askId, askId ? undefined : entry.id)).toBe(true);
+    };
+    expect(startAsk(theirs!.id)).toBe(true);
+    answer(theirs!.id);
+    const claimed = vi.fn(async (..._args: unknown[]) => { answer(); return true; });
+    const run = load("runGroupMemberTurn", {
+      store, hostedTurnRefused, askById, hostedTurnRoot, hostedBotAnswered, botHasActiveTurn: () => false,
+      threadHasLiveTurn: () => false, roomLanes: { claim: () => true, releaser: () => () => {} }, laneKey: (id: string) => id,
+      newId: () => "rl-1", roomLimits: { holdingId: () => false, finish: vi.fn() },
+      runClaimedGroupMemberTurn: claimed, takeStartingHold: () => () => {},
+      summaryBuild: { onSettled: vi.fn() }, drainQueuedSends: vi.fn(), paneWake: { settled: vi.fn() },
+      drainConnectorResumes: vi.fn(), drainSecretResumes: vi.fn(), drainWaitingOn: vi.fn(),
+      commsBus: {}, approvalBus: {}, runDelegatedTurn: vi.fn(),
+    });
+    const wakes: Array<[string, string, RoomDrain]> = [];
+    const route = load("routeGroupPost", {
+      store, MAX_COMMS_DEPTH: 1, stoppedSenders: new WeakMap(), peopleOnlyRoom, groupMentionTargets, chainEdge: (from: string, to: string) => `${from}>${to}`,
+      roomChain, guestStartedTurn: () => false, callerForumScope: () => "private",
+      enqueueDrainedRoomTurn: (...wake: [string, string, RoomDrain]) => { wakes.push(wake); }, appendDispatchError: vi.fn(), askEndLine,
+    });
+    const text = "@Relay the numbers changed, please recheck.";
+    const row = store.appendMessage(group.threadId, { role: "bot", kind: "text", text, from: { botId: wink, name: "Wink", color: "teal" } });
+    linkRoomEntry(store, group, row, entry.id);
+    route(group, { botId: wink, threadId: group.threadId, depth: 0, attended: true, roomMentionChain: { spoken: new Set(), readOnly: false, chainAsk: mine!.id } }, text, row.id);
+    expect(wakes).toHaveLength(1);
+    const [botId, threadId, room] = wakes[0]!;
+    for (let i = 0; i < 2; i++) {
+      expect(await run(group.id, threadId, botId, room.hop, new Set(), undefined, undefined, () => false, room.instructionId, undefined, null, undefined, room.chainAsk, undefined, false, room.post)).toBe(true);
+    }
+    expect(claimed).toHaveBeenCalledOnce();
   });
 
   it("keeps About You out of a chained turn that carries a teammate's ask and prior answer", () => {
@@ -1386,7 +1432,7 @@ describe("group post handoffs", () => {
 
   afterEach(_resetSteerQueue);
 
-  function fixture(hosted: boolean, progress = "", scenario: "busy" | "signedOut" | "stop" = "busy") {
+  function fixture(hosted: boolean, progress = "", scenario: "busy" | "signedOut" | "stop" | "chatter" = "busy", chatter: (name: string) => Array<[GroupRecord, string]> = () => []) {
     const [a, b, c] = ["A", "B", "C"].map(name => store.patchBot(store.createBot().id, { name })!);
     const group = store.createGroup("Draft", [a.id, b.id, c.id], false, undefined, undefined,
       hosted ? { roomId: createRoom("Draft").id } : undefined);
@@ -1395,14 +1441,17 @@ describe("group post handoffs", () => {
     if (scenario === "busy") expect(lanes.claim(b.id, "elsewhere")).toBe(true);
     else store.patchGroup(group.id, { defaultResponder: { kind: "everyone" } });
     const runs: string[] = [];
+    const wakes: string[] = [];
+    const guests = new Set<string>();
     const failures: unknown[] = [];
     const scope = {
-      store, randomUUID, fixes, runs, progress, scenario, groupResponders, taggedQuestion, groupMentionTargets, hostSend, peopleOnlyRoom,
+      store, randomUUID, fixes, runs, progress, scenario, chatter, wakes, groupResponders, taggedQuestion, groupMentionTargets, hostSend, peopleOnlyRoom,
       askEndLine, cancelQueuedRoomParticipations, turnRegistry: new TurnRegistry(),
       roomResponders, hostedTurnRefused, hostedTurnRoot, hostedBotAnswered, publishTurnAnswer,
       roomLanes: lanes, laneKey, drainSteeredMessages, queueRoomParticipation, queuedRoomBotIds, otherBot: b.id,
       broadcast: noop, groupClears: () => ({}), groupPlans: () => [], viewTaskState: noop, roomReplies: { active: () => [], snapshot: () => [] },
       hostedRoomView: noop, liveBotChain: noop, localHelpers: () => [], roomAskDeps: () => ({ hostName: () => "Owner" }),
+      guestStartedTurn: (botId: string) => guests.has(botId), roomChain, callerForumScope: () => "private",
       rootForStart: () => null, roomSetupPending: () => false, noteTalked: noop, resumePaneWakes: noop, taskPacketForWrite: () => null,
       seedTaskResumePacket: ({ messageId }: { messageId: string }) => ({ instructionId: messageId }), persistTaskPacket: noop,
       botHasActiveTurn: () => false, threadHasLiveTurn: () => false, takeStartingHold: () => noop,
@@ -1432,7 +1481,11 @@ describe("group post handoffs", () => {
         const dispatchedInstructionId = instructionId;
         const since = store.messagesFor(threadId).length;
         runs.push(bot.name + (post ? "/post" : "/normal"));
-        if (bot.name === "A") {
+        if (scenario === "chatter") {
+          wakes.push(bot.name + "@" + group.name + " " + hop + (roomChain(spoken).guest ? " guest" : ""));
+          if (wakes.length > 40) throw new Error("the bots never stop waking each other");
+          for (const [target, line] of chatter(bot.name)) await postLine({ botId, threadId, depth: hop, turnLineId: instructionId, roomMentionChain: { spoken } }, target, line, turnRootId);
+        } else if (bot.name === "A") {
           await postLine({ botId, threadId, depth: hop, turnLineId: instructionId, roomMentionChain: { spoken } }, group, progress, turnRootId);
           roomLanes.release(otherBot, "elsewhere");
           drainQueuedSends();
@@ -1466,7 +1519,7 @@ describe("group post handoffs", () => {
       settled: (id: string) => Promise<void>;
       drainQueuedSends: () => void;
     }>(scope, js(body) + "\nreturn { startGroupTurn, postLine, publicGroupState, settled, drainQueuedSends };", "room flow");
-    return { ...api, a, b, group, runs, lanes, failures, store };
+    return { ...api, a, b, c, group, runs, wakes, guests, lanes, failures, store };
   }
 
   it.each(["Draft ready.", "@B please check this"])("preserves B's direct turn and B's final @C after progress %s", async progress => {
@@ -1515,6 +1568,50 @@ describe("group post handoffs", () => {
     const rows = room.store.messagesFor(group.threadId);
     expect(rows.at(-1)?.turnLineId).toBe(rows[0]!.id);
     expect(stoppable, JSON.stringify({ working: pending.working, waiting: pending.waitingBotIds, chain: pending.botChain })).toBe(true);
+  });
+
+  it.each([false, true])("a bot answering another bot posts once and wakes each bot it tags once (shared %s)", async hosted => {
+    const room = fixture(hosted, "", "chatter");
+    const { b, group } = room;
+    await room.postLine({ botId: b.id, threadId: b.threadId, depth: 1 }, group, "@A @C the PC is free, @C start now");
+    await room.settled(group.id);
+    expect(room.failures).toEqual([]);
+    expect(room.store.messagesFor(group.threadId).filter(row => row.text?.includes("the PC is free"))).toHaveLength(1);
+    expect(room.wakes).toEqual(["A@Draft 2", "C@Draft 2"]);
+  });
+
+  it.each([false, true])("two bots that always tag each other stop after one wake each way (shared %s)", async hosted => {
+    const room: ReturnType<typeof fixture> = fixture(hosted, "", "chatter", name => name === "C" ? [] : [[room.group, name === "A" ? "@B your turn" : "@A your turn"]]);
+    const { b, group } = room;
+    await room.postLine({ botId: b.id, threadId: b.threadId, depth: 1 }, group, "@A your turn");
+    await room.settled(group.id);
+    expect(room.failures).toEqual([]);
+    expect(room.wakes).toEqual(["A@Draft 2", "B@Draft 3"]);
+  });
+
+  it("a post from a guest's chain marks every bot it wakes, in the next group too", async () => {
+    const groups: GroupRecord[] = [];
+    const room = fixture(false, "", "chatter", name => name === "A" ? groups.map(target => [target, "@C your turn"]) : []);
+    const { a, b, c } = room;
+    groups.push(room.store.createGroup("Second", [a.id, b.id, c.id], false));
+    room.guests.add(b.id);
+    await room.postLine({ botId: b.id, threadId: b.threadId, depth: 0 }, room.group, "@A your turn");
+    await room.settled(room.group.id);
+    await room.settled(groups[0]!.id);
+    expect(room.failures).toEqual([]);
+    expect(room.wakes).toEqual(["A@Draft 1 guest", "C@Second 2 guest"]);
+  });
+
+  it("two bots that tag each other across two groups stop too", async () => {
+    const groups: GroupRecord[] = [];
+    const room = fixture(false, "", "chatter", name => name === "C" ? [] : groups.map(target => [target, name === "A" ? "@B your turn" : "@A your turn"]));
+    const { a, b, c, group } = room;
+    groups.push(group, room.store.createGroup("Second", [a.id, b.id, c.id], false));
+    await room.postLine({ botId: b.id, threadId: b.threadId, depth: 1 }, group, "@A your turn");
+    for (let i = 0; i < 4; i++) for (const target of groups) await room.settled(target.id);
+    expect(room.failures).toEqual([]);
+    expect(new Set(room.wakes.map(wake => wake.split(" ")[0]))).toEqual(new Set(["A@Draft", "B@Draft", "A@Second", "B@Second"]));
+    expect(room.wakes.length).toBeLessThanOrEqual(4);
   });
 
   it("Stop drops a private handoff before the busy bot becomes free", async () => {

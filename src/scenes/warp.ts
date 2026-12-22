@@ -2,7 +2,7 @@
 // nebula is a still plate; each frame adds the streaks, which pour out of the
 // star the ship flies at, so a still costs nothing and a frame stays
 // cheap. Moves while Wink works, glides to a still on reply.
-import type { SceneApi, SceneModule } from "./scene-host";
+import type { ChatSceneModule, SceneApi } from "./scene-host";
 import tallUrl from "./plates/warp-tall.webp";
 import wideUrl from "./plates/warp-wide.webp";
 
@@ -165,7 +165,7 @@ const FRAME_UNIFORMS = ["uSize", "uBuf", "uF", "uT", "uFlow", "uLaneX", "uLaneW"
 function create(api: SceneApi) {
   const canvas = document.createElement("canvas");
   api.layer.append(canvas);
-  const main = api.layer.parentElement;
+  let main = api.layer.parentElement;
   let width = 0;
   let height = 0;
   let clock = 0;
@@ -302,6 +302,17 @@ function create(api: SceneApi) {
       }
       if (event.name === "reply") roll(api.time() + 1400);
     },
+    leave: () => sizes.disconnect(),
+    enter(working) {
+      if (!ready || gl?.isContextLost()) return false;
+      main = api.layer.parentElement;
+      flowTarget = 0;
+      settleAt = -1;
+      capAt = Infinity;
+      if (!working) flow = 0;
+      sizes.observe(api.layer);
+      return true;
+    },
     dispose() {
       sizes.disconnect();
       wanted = null;
@@ -309,9 +320,9 @@ function create(api: SceneApi) {
       canvas.remove();
       api.layer.style.background = "";
     },
-  } satisfies ReturnType<SceneModule["create"]>;
+  } satisfies ReturnType<ChatSceneModule["create"]>;
 }
 
 // A turn can run for minutes, so it also rests while the window is in the background.
-const warp: SceneModule = { pauseOnBlur: true, create };
+const warp: ChatSceneModule = { pauseOnBlur: true, create };
 export default warp;

@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { markPage } from "../../shared/web-read.ts";
+import { markPage, type WebReadResult } from "../../shared/web-read.ts";
 import { CATALOG_ONLY } from "../testing/agents-tools.ts";
 import { spawnTestNode as spawn } from "../testing/harness-auth.ts";
 import { handle } from "./agents-proxy.ts";
@@ -110,12 +110,12 @@ let lastKeepGoingBody: { fromBotId: string; fromThreadId: string; on: boolean; s
 let keepGoingResponse: { status: number; body: unknown } = { status: 200, body: { ok: true } };
 let taskStateNotice: string | undefined;
 let lastVerify: { auth?: string; body: unknown } | null = null;
-let verifyResponse: unknown = { status: "completed", text: "Live Verify: site/index.html - 22 checks, 22 passed, 0 issues, 0 blocked, 0 not run (21 s).\nNo issues found." };
+let verifyResponse = { status: "completed", text: "Live Verify: site/index.html - 22 checks, 22 passed, 0 issues, 0 blocked, 0 not run (21 s).\nNo issues found." };
 let verifyHold: ((closed: boolean) => void) | null = null;
 let postHold: ((closed: boolean) => void) | null = null;
 let postHeld: import("node:http").ServerResponse | null = null;
 let webReadBodies: any[] = [];
-let webReadResponse: unknown = null;
+let webReadResponse: WebReadResult | null = null;
 
 let child: ChildProcess;
 const pending = new Map<number, (msg: any) => void>();
@@ -1503,17 +1503,63 @@ describe("agents-proxy identity gate", () => {
     expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(DEFAULT_TOOL_NAMES);
   });
 
-  it.each([1, 2])("lists only safe peer tools at depth %s", async (depth) => {
-    const { list } = await probeWithIdentity({ OMB_BOT_ID: "bot-new", OMB_THREAD_ID: "thread-new", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: String(depth), OMB_TEAM_REPORTS: "1" });
-    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([
-      "check_delegation", "list_bots", "list_routines", "update_task_state", "wait_delegation",
-    ]);
+  const peer = { OMB_BOT_ID: "bot-asker", OMB_THREAD_ID: "thread-asker-routine", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: "1", OMB_TEAM_REPORTS: "1" };
+  const startsBot = ["ask_bot", "delegate_bot", "create_bot", "create_channel"];
+
+  it.each([1, 2])("lists every tool but the ones that start a bot at depth %s", async (depth) => {
+    const { list } = await probeWithIdentity({ ...peer, OMB_TURN_DEPTH: String(depth) });
+    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual(
+      [...DEFAULT_TOOL_NAMES.filter((name) => !startsBot.includes(name)), "report_issue"].sort(),
+    );
   });
 
-  it.each(["ask_bot", "delegate_bot", "create_bot", "create_channel", "ask_user", "react", "show_image", "generate_image", "call_api", "request_credential", "propose_routine", "propose_routine_action", "wake_me", "set_keep_going", "report_issue", "post_to_group"])("refuses %s from a peer turn before calling the harness", async (name) => {
-    const { call } = await probeWithIdentity({ OMB_BOT_ID: "bot-new", OMB_THREAD_ID: "thread-new", OMB_COMMS_TOKEN: TOKEN, OMB_TURN_DEPTH: "1", OMB_TEAM_REPORTS: "1" }, name);
+  it.each(["0", "1"].flatMap((catalog) => startsBot.map((name) => [name, catalog])))("refuses %s from a peer turn before calling the harness and says what to do instead (catalog %s)", async (name, catalog) => {
+    lastAuth = undefined;
+    const env = { ...peer, OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}`, OMB_WINK_TOOL_CATALOG: catalog! };
+    const viaGateway = catalog === "1" && CATALOG_ONLY.includes(name!);
+    const { call } = await probeWithIdentity(env, viaGateway ? "call_wink_tool" : name, viaGateway ? { name, arguments: {} } : {});
+    expect(call.result).toMatchObject({ isError: true, content: [{ text: `${name} is off while you answer another bot: write in your reply what you need and from whom, and the bot that asked can arrange it.` }] });
+    expect(lastAuth).toBeUndefined();
+  });
+
+  it.each([
+    ["post_to_group", { group: "Crew", text: "The PC is free." }],
+    ["wake_me", { at: "2026-12-23T09:00:00+09:00", note: "Check the deploy" }],
+    ["ask_user", { question: "Ship it?" }],
+    ["react", { emoji: "👍" }],
+    ["show_image", { path: "/proj/image.png" }],
+    ["generate_image", { prompt: "A logo" }],
+    ["call_api", { credential_id: "ttsKey", method: "GET", url: "https://api.example.com/audio" }],
+    ["request_credential", { credential_id: "geminiApiKey" }],
+    ["usage_status", {}],
+    ["pc_load", {}],
+    ["link_room_fix", { sessionId: "pane-1", title: "Login bug" }],
+    ["board_search", { query: "login" }],
+    ["board_post", { kind: "tip", title: "Login", body: "Sign in first." }],
+    ["propose_routine", { name: "Brief", instructions: "Check things.", schedule: { type: "daily", time: "09:00" } }],
+    ["propose_routine_action", { routine_id: "routine-1", action: "pause" }],
+  ])("runs %s from a peer turn", async (name, args) => {
+    lastAuth = undefined;
+    const { call } = await probeWithIdentity({ ...peer, OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}` }, name, args);
+    expect(call.result.isError, call.result.content[0].text).toBeFalsy();
+    expect(lastAuth).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("keeps the old short list on a peer turn that traces back to a guest or a webhook", async () => {
+    const limited = { ...peer, OMB_PEER_LIMITED: "1", OMB_OWNER_CHATS: "1", OMB_HARNESS_URL: `http://127.0.0.1:${stubPort}` };
+    lastAuth = undefined;
+    const { list, call } = await probeWithIdentity(limited, "post_to_group", { group: "Crew", text: "Hi" });
+    expect(list.result.tools.map((t: { name: string }) => t.name).sort()).toEqual([
+      "check_delegation", "list_bots", "list_routines", "search_my_chats", "update_task_state", "wait_delegation",
+    ]);
     expect(call.result.isError).toBe(true);
-    expect(call.result.content[0].text).toContain("unavailable in peer turns");
+    expect((await probeWithIdentity(limited, "call_api", {})).call.result.isError).toBe(true);
+    expect(lastAuth).toBeUndefined();
+  });
+
+  it("changes nothing on a turn a person started, even with the limit set", async () => {
+    const { list } = await probeWithIdentity({ ...peer, OMB_TURN_DEPTH: "0", OMB_TEAM_REPORTS: "0", OMB_PEER_LIMITED: "1" });
+    expect(list.result.tools.map((t: { name: string }) => t.name)).toEqual(DEFAULT_TOOL_NAMES);
   });
 
   it.each([
@@ -1626,10 +1672,12 @@ describe("agents-proxy catalog", () => {
     expect(gateway.call.result.isError).toBe(true);
   });
 
-  it.each([1, 2])("offers no catalog at depth %s, where no folded tool is allowed", async (depth) => {
-    const { list, call } = await probeWithIdentity(identity(depth), "find_wink_tool", { query: "routine bot image api credential" });
-    expect(names(list).sort()).toEqual(["check_delegation", "list_bots", "update_task_state", "wait_delegation", "list_routines"].sort());
-    expect(JSON.parse(call.result.content[0].text).tools).toEqual([]);
+  it.each([1, 2])("offers the catalog at depth %s without the tools that start a bot", async (depth) => {
+    const { list, call } = await probeWithIdentity(identity(depth), "find_wink_tool", { query: "create bot image api credential" });
+    expect(names(list)).toEqual((await probeWithIdentity(identity())).list.result.tools.map((t: { name: string }) => t.name).filter((name: string) => !["ask_bot", "delegate_bot"].includes(name)));
+    const found = JSON.parse(call.result.content[0].text).tools.map((t: { name: string }) => t.name);
+    expect(found).toContain("generate_image");
+    expect(found).not.toContain("create_bot");
     const refused = await probeWithIdentity(identity(depth), "call_wink_tool", { name: "create_bot", arguments: { name: "X", role: "Y", instructions: "Z" } });
     expect(refused.call.result.isError).toBe(true);
   });
@@ -1757,18 +1805,17 @@ describe("agents-proxy verify_site", () => {
     expect(names(list).sort()).toEqual(expected.sort());
   });
 
-  it.each<Record<string, string>>([{ OMB_TEAM_REPORTS: "0", OMB_LIVE_VERIFY: "1" }, { OMB_TEAM_REPORTS: "1", OMB_LIVE_VERIFY: "1" }, { OMB_TEAM_REPORTS: "1" }])("keeps the five peer tools and never lists verify_site at depth > 0 (%o)", async (flags) => {
-    const { list, call } = await probe(identity(1, flags), "verify_site", { entry: "site" });
-    expect(names(list).sort()).toEqual(["check_delegation", "list_bots", "list_routines", "update_task_state", "wait_delegation"]);
-    expect(call.result?.isError ?? call.error).toBeTruthy();
+  it.each<Record<string, string>>([{ OMB_TEAM_REPORTS: "0", OMB_LIVE_VERIFY: "1" }, { OMB_TEAM_REPORTS: "1", OMB_LIVE_VERIFY: "1" }, { OMB_TEAM_REPORTS: "1" }])("lists verify_site at depth > 0 only with its env (%o)", async (flags) => {
+    const { list } = await probe(identity(1, flags), "verify_site", { entry: "site" });
+    expect(names(list).includes("verify_site")).toBe(flags.OMB_LIVE_VERIFY === "1");
   });
 
-  it("refuses a direct peer call before calling the harness", async () => {
+  it("runs a direct peer call", async () => {
     lastVerify = null;
+    verifyResponse = { status: "completed", text: "No issues found." };
     const { call } = await probe(identity(1, { OMB_LIVE_VERIFY: "1" }), "verify_site", { entry: "site" });
-    expect(call.result.isError).toBe(true);
-    expect(call.result.content[0].text).toContain("unavailable in peer turns");
-    expect(lastVerify).toBeNull();
+    expect(call.result.isError).toBeFalsy();
+    expect(lastVerify).not.toBeNull();
   });
 
   it.each([
@@ -1816,12 +1863,16 @@ describe("web_read in the agents proxy", () => {
     expect(tool(catalog, "find_wink_tool").description).toContain("web_read");
   });
 
-  it("is not offered on peer turns, so a borrowed reader cannot borrow again", async () => {
+  it("reads on peer turns, but never borrows another bot there", async () => {
     webReadBodies = [];
-    const { list, call } = await probeWithIdentity(identity(1), "web_read", { url: "https://example.com/" });
-    expect(names(list)).not.toContain("web_read");
-    expect(call.result?.isError ?? call.error).toBeTruthy();
-    expect(webReadBodies).toEqual([]);
+    lastAskBody = null;
+    webReadResponse = { status: "blocked", url: "https://www.g2.com/x", route: "stop", text: "Partial.", tried: ["step 2 fetch: blocked"], reader: { botId: "bot-helper", name: "Helper", engine: "codex" } };    const { list, call } = await probeWithIdentity(identity(1), "web_read", { url: "https://www.g2.com/x", own_tool_failed: true });
+    expect(names(list)).toContain("web_read");
+    expect(webReadBodies).toEqual([{ url: "https://www.g2.com/x", own_tool_failed: true }]);
+    expect(lastAskBody).toBeNull();
+    expect(call.result.isError).toBeFalsy();
+    expect(call.result.content[0].text).toContain("Partial.");
+    expect(call.result.content[0].text).toContain("this turn answers another bot, so it can't start one");
   });
 
   it("reads on a turn another person started, but never borrows the host's other bots", async () => {

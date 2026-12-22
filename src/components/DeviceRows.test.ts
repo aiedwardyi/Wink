@@ -45,6 +45,94 @@ async function removeLaptop(host: Element) {
   await act(async () => [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Remove")!.click());
 }
 
+describe("This PC's CPU and memory", () => {
+  const GB = 1024 ** 3;
+  const load = { cpu: 37, memUsed: 12 * GB, memTotal: 32 * GB };
+  const LABELS = ["CPU: 37% in use", "Memory: 38% in use"];
+  const labels = (host: Element) => [...all(host)[0]!.querySelectorAll("[data-load]")].map((meter) => meter.getAttribute("aria-label"));
+  const shown = (host: Element) => all(host)[0]!.querySelector("[data-pc-load]") ? "lines" : all(host)[0]!.querySelector("[data-load-room]") ? "room" : "";
+  const requests = () => vi.mocked(window.fetch).mock.calls.map(([path]) => path);
+
+  it("shows the same lines as the other PCs, every 30 seconds, in the requests the list already makes", async () => {
+    vi.useFakeTimers();
+    const loads = { a: load, b: load };
+    const { host, root } = await renderView(DEVICES, loads);
+    try {
+      expect(labels(host)).toEqual(LABELS);
+      expect(all(host)[0]!.querySelector("[data-pc-load]")!.outerHTML).toBe(rows(host)[0]!.querySelector("[data-pc-load]")!.outerHTML);
+      loads.a = { ...load, cpu: 93 };
+      await tick(29_000);
+      expect(labels(host)).toEqual(LABELS);
+      await tick();
+      expect(labels(host)[0]).toBe("CPU: 93% in use");
+      expect(requests()).toHaveLength(32);
+      expect(requests().flatMap((path, second) => path === "/api/devices?load=1" ? second : [])).toEqual([1, 31]);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it.each([
+    ["is the only one", DEVICES.slice(0, 1), { loads: { a: load } }],
+    ["has only offline or checking PCs beside it", [DEVICES[0]!, DEVICES[2]!, DEVICES[3]!], { loads: { a: load } }],
+    ["is not in the synced list", [], { ownLoad: load }],
+  ])("shows them when this PC %s", async (_case, devices, answer) => {
+    vi.useFakeTimers();
+    const { host, root } = await renderView(devices);
+    try {
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json({ devices, ...(url === "/api/devices?load=1" && answer) })));
+      expect(shown(host)).toBe("room");
+      await tick();
+      expect(labels(host)).toEqual(LABELS);
+      await tick(30_000);
+      expect(requests()).toHaveLength(31);
+      expect(requests().filter((path) => path === "/api/devices?load=1")).toHaveLength(2);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it.each([["the first visit", null], ["the saved list", DEVICES.slice(0, 1)]])("keeps their room from %s until late numbers arrive", async (_case, saved) => {
+    vi.useFakeTimers();
+    if (saved) localStorage.setItem("omb-devices", JSON.stringify(saved));
+    const devices = DEVICES.slice(0, 1);
+    let roster!: (body: Response) => void;
+    let numbers!: (body: Response) => void;
+    vi.stubGlobal("fetch", vi.fn((url: string) => new Promise((resolve) => { if (url === "/api/devices?load=1") numbers = resolve; else roster = resolve; })));
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    try {
+      await act(async () => root.render(createElement(I18nProvider, null, createElement(YourDevices, { alone: false }))));
+      expect(shown(host)).toBe("room");
+      await act(async () => roster(Response.json({ devices })));
+      expect(shown(host)).toBe("room");
+      await tick(5_000);
+      expect(shown(host)).toBe("room");
+      await act(async () => numbers(Response.json({ devices, loads: { a: load } })));
+      expect(labels(host)).toEqual(LABELS);
+      expect(all(host)[0]!.querySelector("[data-fold]")?.getAttribute("data-fold")).toBe("open");
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
+  it("asks again no faster than with another PC online while the numbers fail", async () => {
+    vi.useFakeTimers();
+    const loadRequests = async (devices: typeof DEVICES) => {
+      const { root } = await renderView(devices);
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => url === "/api/devices?load=1" ? Response.json({}, { status: 503 }) : Response.json({ devices })));
+      await tick(20_000);
+      const asked = requests().filter((path) => path === "/api/devices?load=1").length;
+      await act(async () => root.unmount());
+      window.dispatchEvent(new CustomEvent("orbit-devices-change", { detail: { reset: true } }));
+      return asked;
+    };
+    const others = await loadRequests(DEVICES);
+    expect(others).toBeGreaterThan(0);
+    expect(await loadRequests(DEVICES.slice(0, 1))).toBe(others);
+  });
+});
+
 describe("Your computers", () => {
   it("puts this PC first, then the computers you can open, with offline ones last", async () => {
     const office = { ...DEVICES[1]!, deviceId: "e", name: "Office" };
@@ -455,7 +543,7 @@ describe("Your computers", () => {
     await act(async () => root.unmount());
   });
 
-  it("waits for live online presence before polling load for saved PCs", async () => {
+  it("waits for a live list before polling load, and for a returning PC to be online before asking again", async () => {
     vi.useFakeTimers();
     localStorage.setItem("omb-devices", JSON.stringify(DEVICES));
     let roster: Response | undefined;
@@ -476,13 +564,17 @@ describe("Your computers", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       expect(home!.textContent).toBe("HomeOfflineRemove");
       expect(loadRequests()).toHaveLength(0);
+      // This PC's own numbers, which fail here.
+      await tick();
+      expect(home!.textContent).toBe("HomeOfflineRemove");
+      expect(loadRequests()).toHaveLength(1);
 
       roster = Response.json({ devices: DEVICES });
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
       expect(home!.textContent).toBe("HomeOnlineOpen");
-      expect(loadRequests()).toHaveLength(0);
-      await tick();
       expect(loadRequests()).toHaveLength(1);
+      await tick();
+      expect(loadRequests()).toHaveLength(2);
     } finally {
       await act(async () => root.unmount());
       vi.useRealTimers();

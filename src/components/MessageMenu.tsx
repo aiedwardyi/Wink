@@ -13,6 +13,7 @@ import { useI18n } from "@/lib/i18n";
 import { isBottomFollowScroll } from "@/lib/bottom-follow";
 import { cn } from "@/lib/cn";
 import { MENU_ITEM_HOVER } from "@/lib/menu-style";
+import { selectedText } from "@/lib/selected-text";
 import { useBackLayer } from "@/lib/use-back-layer";
 import { useListMenuDismiss } from "@/lib/use-hold-menu";
 import { ReactionIcon } from "./ReactionIcon";
@@ -210,7 +211,7 @@ export function messageMenuProps(target: MessageMenuTarget | null, onMessageMenu
       e.preventDefault();
       e.stopPropagation();
       onMessageMenu(kind === "selection"
-        ? { kind, x: e.clientX, y: e.clientY, opener: e.currentTarget, text: window.getSelection()?.toString() ?? "" }
+        ? { kind, x: e.clientX, y: e.clientY, opener: e.currentTarget, text: selectedText() }
         : { kind, x: e.clientX, y: e.clientY, opener: e.currentTarget, target });
     },
     onKeyDown: (e) => {

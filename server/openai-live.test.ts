@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { exchangeVoiceOffer, voiceTrialSettings } from "./openai-live.ts";
+import { exchangeVoiceOffer, VoiceSessions, voiceTrialSettings } from "./openai-live.ts";
 
 const offer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n";
 const answer = offer.replace("111", "111 9");
@@ -29,7 +29,7 @@ describe("OpenAI live session exchange", () => {
     expect(policy).not.toContain("a".repeat(81));
   });
 
-  it("is off without both a deliberate mode and a server key", () => {
+  it("is off without a key saved in Wink or a deliberate mode", () => {
     expect(voiceTrialSettings({ OPENAI_API_KEY: "ignored" })).toBeUndefined();
     expect(voiceTrialSettings({ WINK_OPENAI_LIVE: "true", OPENAI_API_KEY: "ignored" })).toBeUndefined();
     expect(voiceTrialSettings({ WINK_OPENAI_LIVE: "low", OPENAI_API_KEY: "  " })).toBeUndefined();
@@ -38,7 +38,10 @@ describe("OpenAI live session exchange", () => {
 
   it("uses the saved key only for an enabled trial without an explicit key", async () => {
     const env = { WINK_OPENAI_LIVE: "low" };
-    expect(voiceTrialSettings({}, "saved")).toBeUndefined();
+    expect(voiceTrialSettings({}, " saved ")).toEqual({ mode: "default", key: "saved" });
+    expect(voiceTrialSettings({ WINK_OPENAI_LIVE: "", OPENAI_API_KEY: "explicit" }, "saved")).toEqual({ mode: "default", key: "saved" });
+    expect(voiceTrialSettings({}, "  ")).toBeUndefined();
+    expect(voiceTrialSettings({ WINK_OPENAI_LIVE: "off", OPENAI_API_KEY: "explicit" }, "saved")).toBeUndefined();
     expect(voiceTrialSettings({ WINK_OPENAI_LIVE: "true" }, "saved")).toBeUndefined();
     expect(voiceTrialSettings(env, "  ")).toBeUndefined();
     expect(voiceTrialSettings({ ...env, OPENAI_API_KEY: " explicit " }, "saved")).toEqual({ mode: "low", key: "explicit" });
@@ -104,6 +107,54 @@ describe("OpenAI live session exchange", () => {
       expect((await exchangeVoiceOffer(config, { ...request, sdp }, available, send)).status).toBe(400);
     }
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it.each(["another chat", "ended or left", "no audio answer"])("ends the session at OpenAI when nobody takes it (%s)", async why => {
+    const log = (["log", "warn", "error", "info"] as const).map(name => vi.spyOn(console, name).mockImplementation(() => {}));
+    let owner: string | undefined = "chosen";
+    const send = vi.fn(async (url: string, _init: RequestInit) => {
+      if (url.endsWith("/hangup")) return new Response(null, { status: 200 });
+      if (why === "no audio answer") return Response.json({ session: { id: "ses/1" }, transport: {} });
+      owner = why === "another chat" ? "different" : undefined;
+      return Response.json({ session: { id: "ses/1" }, transport: { type: "webrtc", sdp: answer } });
+    });
+    const opened = vi.fn();
+    const reply = await exchangeVoiceOffer(config, request, () => owner, send, "", opened);
+    expect(reply.status).toBeGreaterThanOrEqual(400);
+    expect(JSON.stringify(reply)).not.toContain("ses/1");
+    expect(opened).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(2);
+    const [url, init] = send.mock.calls[1]!;
+    expect(url).toBe("https://api.openai.com/v1/live/sessions/ses%2F1/hangup");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBeUndefined();
+    expect(new Headers(init.headers).get("authorization")).toBe("Bearer test-only");
+    for (const spy of log) expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("ends each open call once, and all of them when access is gone", async () => {
+    const calls = new VoiceSessions();
+    const [one, two] = [vi.fn(), vi.fn()];
+    calls.connecting("a");
+    calls.end("a");
+    expect(calls.has("a")).toBe(false);
+    calls.opened("a", one);
+    calls.opened("b", two);
+    calls.end("a");
+    calls.end("a");
+    calls.endAll();
+    calls.endAll();
+    expect([one, two].map(fn => fn.mock.calls.length)).toEqual([1, 1]);
+  });
+
+  it("forgets a call OpenAI already closed without hanging it up", () => {
+    const calls = new VoiceSessions();
+    const one = vi.fn();
+    calls.opened("a", one);
+    calls.end("a", true);
+    calls.endAll();
+    expect(calls.has("a")).toBe(false);
+    expect(one).not.toHaveBeenCalled();
   });
 
   it("rechecks ownership after negotiation and never returns raw upstream errors", async () => {

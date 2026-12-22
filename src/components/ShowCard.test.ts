@@ -63,6 +63,14 @@ describe("video cards", () => {
     expect(card().textContent).toBe(`${path.split("\\").pop()}${ext.toUpperCase()}`);
   });
 
+  it("shows the first frame when one report says off screen and then on screen", async () => {
+    await mount("C:\\w\\clip.webm");
+    await act(async () => { for (const observer of observers) observer.see([{ isIntersecting: false }]); });
+    expect(card().querySelector("img")).toBeNull();
+    await act(async () => { for (const observer of observers) observer.see([{ isIntersecting: false }, { isIntersecting: true }]); });
+    expect(card().querySelector("img")?.getAttribute("src")).toBe("blob:poster");
+  });
+
   it("opens the clip in the viewer and plays it", async () => {
     const path = "C:\\pokkey\\out\\ep2-p3-whole-5-sound-4.mp4";
     await mount(path);

@@ -32,7 +32,8 @@ const shown = (r: Pick<WebReadResult, "status" | "route" | "tried" | "text" | "n
 
 const LATE = Symbol("late");
 
-export async function webRead(args: Json, api: Api, askBot: AskBot, guestTurn = false, callMs = WEB_READ_CALL_MS): Promise<{ text: string; isError?: boolean }> {
+/** No `askBot`: the turn answers another bot, so step 4 is skipped. */
+export async function webRead(args: Json, api: Api, askBot: AskBot | undefined, guestTurn = false, callMs = WEB_READ_CALL_MS): Promise<{ text: string; isError?: boolean }> {
   const url = typeof args.url === "string" ? args.url.trim() : "";
   if (!url) return { text: "web_read needs url.", isError: true };
   const late = `no reply within web_read's ${Math.round(callMs / 1000)} s limit`;
@@ -47,7 +48,7 @@ export async function webRead(args: Json, api: Api, askBot: AskBot, guestTurn = 
   const tried = [...r.tried];
   let reply: Json;
   try {
-    const answered = await within(askBot(reader.botId, readerPrompt(r.url, r.searchOnly)));
+    const answered = askBot ? await within(askBot(reader.botId, readerPrompt(r.url, r.searchOnly))) : { error: "skipped, this turn answers another bot, so it can't start one" };
     reply = answered === LATE ? { error: late } : answered;
   } catch (error) {
     reply = { error: (error as Error).message };

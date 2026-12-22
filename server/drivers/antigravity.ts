@@ -65,6 +65,7 @@ import { AGY_INLINE_BYTES, makePromptDir, writePromptOverflow } from "./antigrav
 import { removeWorkspaceDir } from "../workspace.ts";
 import { QUIET_TOOL } from "../quiet-turn.ts";
 import { unrestated } from "../turn-reply.ts";
+import { voiceTurn } from "../voice-answer.ts";
 import { GEMINI_KEY_ENV, GEMINI_KEY_MODEL, GEMINI_KEY_REJECTED, GEMINI_KEY_SETTINGS, geminiFreeTierQuota, geminiKeyRuns, geminiModelsMatch, isGeminiKeyRefusal } from "../gemini-key-mode.ts";
 import { FREE_ACCESS, guestText, type TurnAccess } from "./turn-access.ts";
 import { warmPool, type Lease } from "./warm-pool.ts";
@@ -1435,6 +1436,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
       let toolRan = false;
       let lastStepType: string | undefined;
       let lastStepState: string | undefined;
+      let textAfterTool = false;
       // every text_delta so far, and the shown text already streamed from it
       let deltaText = "";
       let streamed = "";
@@ -1524,6 +1526,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               emit({ ...base(threadId, turnId), type: "turn.stage", stage: "system" });
             } else if (payload.step_type === "tool") {
               toolRan = true;
+              textAfterTool = false;
               cancelledTool ||= isCancelledTool(payload);
               const itemId = `${conversationId ?? o.conversation_id ?? "conv"}:${payload.step_index}`;
               if (payload.state === "ACTIVE") {
@@ -1550,6 +1553,7 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
             } else if (payload.step_type === "agent_response") {
               if (typeof payload.text_delta === "string") {
                 steps.set(payload.step_index, (steps.get(payload.step_index) ?? "") + payload.text_delta);
+                textAfterTool = true;
                 if (quietEnd) quietSteps.add(payload.step_index);
                 else streamDelta(payload.text_delta);
               }
@@ -1614,7 +1618,10 @@ export const AntigravityDriver: ProviderDriver<AntigravityConfig> = {
               // item.completed carries the reply; a result that disagrees with the stream adds no delta
               const rest = response.startsWith(streamed) ? response.slice(streamed.length) : "";
               if (rest) emit({ ...base(threadId, turnId), type: "content.delta", streamKind: "assistant_text", delta: rest });
-              emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: response });
+              // the lines said before a tool are in the same text: a voice call reads only the last step
+              const last = stripAntigravitySystemNotices(parts.at(-1) ?? "");
+              const final = !toolRan && parts.length < 2 ? undefined : textAfterTool && last.trim() && response.endsWith(last) ? last : null;
+              emit({ ...base(threadId, turnId), type: "item.completed", itemType: "assistant_text", text: response, ...(turn[voiceTurn] && { final }) });
             }
             const conversation = conversationId ?? resumeCursor;
             if (busyReason && !recoveredTransient && !quietEnd && conversation && busyResumes < BUSY_RESUME_DELAYS_MS.length) {

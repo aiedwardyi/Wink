@@ -4095,3 +4095,43 @@ for (const problem of ["missing branch", "failed proof", "missing store", "neste
     assert.equal(fs.readFileSync(path.join(f.session.cwd, "file"), "utf8"), "saved");
   });
 }
+
+test("a folder is saved only when clean, on a branch or without a repository", async (t) => {
+  const f = fixture(t);
+  const { main, target } = repo(f);
+  const plain = path.join(f.home, "plain");
+  const inner = path.join(target, "inner");
+  fs.mkdirSync(plain);
+  fs.mkdirSync(inner);
+  const saved = (cwd) => f.cleanup.saved(cwd);
+  assert.deepEqual([await saved(main), await saved(target), await saved(inner), await saved(plain)], [true, true, true, true]);
+  assert.equal(await saved(path.join(f.home, "gone")), false);
+  const file = path.join(target, "file");
+  fs.writeFileSync(file, "changed");
+  assert.equal(await saved(target), false);
+  assert.equal(await saved(inner), false);
+  git(target, "add", "file");
+  assert.equal(await saved(target), false);
+  git(target, "commit", "--quiet", "-m", "saved");
+  assert.equal(await saved(target), true);
+  fs.writeFileSync(path.join(target, "new"), "new");
+  assert.equal(await saved(target), false);
+  fs.rmSync(path.join(target, "new"));
+  git(target, "checkout", "--quiet", "--detach");
+  assert.equal(await saved(target), true);
+  git(target, "commit", "--quiet", "--allow-empty", "-m", "on no branch");
+  assert.equal(await saved(target), false);
+  fs.rmSync(path.join(target, ".git"));
+  fs.writeFileSync(path.join(target, ".git"), "gitdir: nowhere");
+  assert.equal(await saved(target), false);
+});
+
+test("the cleanup thread answers whether a folder is saved", async (t) => {
+  const f = fixture(t);
+  const { target } = repo(f);
+  const worker = createPaneCleanupWorker({ home: f.home, tempRoot: f.tempRoot, worktreeRoot: f.worktreeRoot, dataDir: path.join(f.home, ".orbit"), instance: "app", warn: (error) => f.warnings.push(error) });
+  t.after(() => worker.dispose());
+  assert.equal(await worker.saved(target), true);
+  fs.writeFileSync(path.join(target, "file"), "changed");
+  assert.equal(await worker.saved(target), false);
+});

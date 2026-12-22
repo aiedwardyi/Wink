@@ -36,6 +36,10 @@ const DEVICES_CHANGE = "orbit-devices-change";
 const SAVED = "omb-devices";
 type VisibleLoad = { value: PcLoad };
 type Connection = { presence: string; since: number };
+/** Which PCs' CPU and memory a view draws; one that draws none never asks for them. */
+type LoadScope = "none" | "others" | "all";
+// This PC's reading, listed or not. No device id is empty.
+const THIS_PC = "";
 const EMPTY_LOADS: ReadonlyMap<string, VisibleLoad> = new Map();
 let lastLoads = EMPTY_LOADS;
 let requested = 0;
@@ -98,7 +102,7 @@ function updateLoads(request: number, devices: DeviceItem[], snapshot?: Record<s
   if (request > lastRoster) {
     lastRoster = request;
     const online = new Map<string, Connection>();
-    const retained = new Set<string>();
+    const retained = new Set([THIS_PC]);
     for (const device of devices) {
       if (device.offline || device.current) continue;
       const id = device.deviceId;
@@ -113,23 +117,32 @@ function updateLoads(request: number, devices: DeviceItem[], snapshot?: Record<s
   }
   if (snapshot && request > lastSnapshot) {
     lastSnapshot = request;
+    const fill = (id: string, value: PcLoad) => {
+      const previous = next.get(id)?.value;
+      if (previous?.cpu === value.cpu && previous.memUsed === value.memUsed && previous.memTotal === value.memTotal) return;
+      next.set(id, { value });
+    };
+    if (snapshot[THIS_PC]) fill(THIS_PC, snapshot[THIS_PC]);
     for (const device of devices) {
       const id = device.deviceId;
       const value = snapshot[id];
       const live = connections.get(id);
       // A slow reply can only fill a row on the same uninterrupted connection.
       if (!value || !live || live.since > request || live.presence !== connection(device) || device.offline || device.checking) continue;
-      const previous = next.get(id)?.value;
-      if (previous?.cpu === value.cpu && previous.memUsed === value.memUsed && previous.memTotal === value.memTotal) continue;
-      next.set(id, { value });
+      fill(id, value);
     }
   }
   if (next.size !== lastLoads.size || [...next].some(([id, load]) => lastLoads.get(id) !== load)) publishLoads(next);
 }
 
-export function useDevices(enabled: boolean, watching = false, saved = false, listOnly = true) {
+/** A row's reading; no device is this PC before it is listed. */
+export function loadOf(loads: ReadonlyMap<string, VisibleLoad>, device?: DeviceItem): PcLoad | undefined {
+  return loads.get(!device || device.current ? THIS_PC : device.deviceId)?.value;
+}
+
+export function useDevices(enabled: boolean, watching = false, saved = false, scope: LoadScope = "none") {
   const [roster, setRoster] = useState(() => saved ? savedDevices() : null);
-  const showLoads = watching && !listOnly;
+  const showLoads = watching && scope !== "none";
   const loads = useSyncExternalStore(subscribeLoads, () => showLoads ? lastLoads : EMPTY_LOADS, () => EMPTY_LOADS);
   const wasWatching = useRef(false);
   const refresh = useRef<(() => Promise<void>) | undefined>(undefined);
@@ -152,6 +165,7 @@ export function useDevices(enabled: boolean, watching = false, saved = false, li
     };
     const reset = () => {
       applied = requested;
+      lastRosterAt = -Infinity;
       online = new Map();
       loadDueAt = 0;
       cancelLoad();
@@ -160,7 +174,7 @@ export function useDevices(enabled: boolean, watching = false, saved = false, li
       if (document.visibilityState !== "visible") return;
       const now = performance.now();
       // Require a new reply since the previous poll so a stalled roster cannot trigger load.
-      const withLoad = polling && online.size > 0 && applied > lastPollRoster
+      const withLoad = polling && (scope === "all" || online.size > 0) && applied > lastPollRoster
         && now - lastRosterAt < PC_LOAD_MS && now >= loadDueAt;
       if (polling) lastPollRoster = applied;
       const controller = withLoad ? new AbortController() : undefined;
@@ -172,11 +186,13 @@ export function useDevices(enabled: boolean, watching = false, saved = false, li
       const request = ++requested;
       const active = () => watchingPage && document.visibilityState === "visible" && !controller?.signal.aborted;
       try {
-        const body: { devices: DeviceItem[]; loads?: Record<string, PcLoad> } = controller
+        const body: { devices: DeviceItem[]; loads?: Record<string, PcLoad>; ownLoad?: PcLoad } = controller
           ? await api("/api/devices?load=1", { signal: controller.signal }) : await api("/api/devices");
         if (!active() || (!withLoad && request <= applied)) return;
         const devices = rosterOnly(body.devices ?? []);
-        updateLoads(request, devices, withLoad ? body.loads : undefined);
+        const here = devices.find((device) => device.current);
+        const own = here ? body.loads?.[here.deviceId] : body.ownLoad;
+        updateLoads(request, devices, withLoad && own ? { ...body.loads, [THIS_PC]: own } : withLoad ? body.loads : undefined);
         if (request <= applied) return;
         if (showLoads) {
           if (!withLoad && [...connections].some(([id, live]) => online.get(id) !== live)) {
@@ -221,7 +237,7 @@ export function useDevices(enabled: boolean, watching = false, saved = false, li
       document.removeEventListener("visibilitychange", visibility);
       window.removeEventListener(DEVICES_CHANGE, refreshRoster);
     };
-  }, [enabled, watching, showLoads]);
+  }, [enabled, watching, showLoads, scope]);
 
   return [roster ?? [], reload, roster !== null, loads] as const;
 }

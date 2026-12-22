@@ -4,7 +4,7 @@ import { location, parseSource, readSource, runCheck, testFile, trackedFiles, wa
 // On Windows a console child started without windowsHide by a parent that has no console opens a terminal window.
 const starts = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]);
 const scanned = /^(?:server|electron|shared|test\/fixtures)\/(?!vendor\/).+\.[cm]?[jt]s$/;
-const testScripts = /^scripts\/(?:check-electron|model-index\/refresh|sim-tourney|smoke-cua-container|smoke-packaged-server|test-floor|vitest-shards|bundle-server)\.mjs$/;
+const testScripts = /^scripts\/(?:check-electron|check-skin-clipping|model-index\/refresh|sim-tourney|smoke-cua-container|smoke-packaged-server|test-floor|vitest-shards|bundle-server)\.mjs$/;
 const moduleName = /^(?:node:)?child_process$/;
 const allowlist = [
   { file: "electron/build-speech-helper.mjs", starts: 4, reason: "macOS build step: swiftc, lipo and codesign do not exist on Windows." },

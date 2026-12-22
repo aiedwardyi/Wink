@@ -14,6 +14,8 @@ import { createFixtureHome } from "./testing/test-home.ts";
 import { turnStartedByUser } from "./turn-context.ts";
 import { createWorkerLaunch } from "./worker-launch.ts";
 import { createWorkerTurns } from "./worker-turn.ts";
+import { VoiceRequests } from "./voice-outcome.ts";
+import { voiceTurn } from "./voice-answer.ts";
 
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 function section(from: string, to: string) {
@@ -87,7 +89,7 @@ function fixture(routed = false) {
     crossChatPause: { orderOf: () => undefined, pauseFor: () => null, noteFor: () => null, noteTurnDispatched: () => {} },
     runningTurnIdByThread: new Map<string, string>(), interruptedTurnIds: new Set(), disownedTurnIds: new Set(),
     turnRegistry: { started: noop }, limitWaits: { bind: noop }, holdNotes: false, paneNoteIds: [], trace: null, cwd: undefined,
-    turnCwdByThread: new Map(), wordlessReply: { dispatched: noop },
+    turnCwdByThread: new Map(), wordlessReply: { dispatched: noop }, voiceRequests: new VoiceRequests(() => {}), voiceTurn,
     paneDeliveries: { dispatch: (_bot: string, _thread: string, _ids: string[], send: () => Promise<TurnStartResult>) => send() },
   };
   const fold = (batch: "folded" | "late", sendId?: string) => {

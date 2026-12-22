@@ -66,6 +66,13 @@ export function peerAgentsSystemPrompt(inRoom = false): string {
   ].filter(Boolean).join(" ");
 }
 
+/** What a turn that answers another bot can't do, and where its reply goes. */
+export function peerTurnPrompt(turnLimit: "ask" | "delegation" | "room"): string {
+  if (turnLimit === "ask") return "This turn answers another bot's request, so you can't start another bot from it. Your reply goes back as the answer.";
+  if (turnLimit === "delegation") return "This turn is a delegated task, so you can't start another bot from it. Your reply goes back to the sender.";
+  return "This turn answers another bot in this room, so you can't start another bot from it. Reply here.";
+}
+
 /** Dynamic system context for a section's Chief of Staff.
  * It names the current team on every turn, while list_bots remains the
  * authoritative tool for IDs and live availability at delegation time. */
@@ -99,13 +106,9 @@ export function chiefOfStaffSystemPrompt(
     : "";
 
   const delegation = !canDelegate
-    ? turnLimit === "ask"
-      ? "This turn answers another bot's request, so you can't message bots from it. Your reply goes back as the answer."
-      : turnLimit === "delegation"
-        ? "This turn is a delegated task, so you can't message bots from it. Your reply goes back to the sender."
-        : turnLimit === "room"
-          ? "This turn answers another bot in this room, so you can't message bots from it. Reply here."
-          : "Your current engine cannot contact teammates. Be honest about that limitation and ask the user to choose a delegation-compatible engine before promising coordinated work."
+    ? turnLimit
+      ? peerTurnPrompt(turnLimit)
+      : "Your current engine cannot contact teammates. Be honest about that limitation and ask the user to choose a delegation-compatible engine before promising coordinated work."
     : hasTeam && coordinationAsked
       ? [
           "Use list_bots to confirm the live roster and IDs. Use ask_bot when a teammate is better suited to part of the request.",

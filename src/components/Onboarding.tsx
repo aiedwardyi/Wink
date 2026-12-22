@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2 } from "lucide-react";
-import type { InstanceInfo } from "@/state/store";
+import { useStore } from "@/state/store";
 import { isRetiredEngineKind } from "../../shared/model-selection.ts";
 import { OrbitMark } from "./OrbitMark";
 import { claudeNeedsNewerMac, isEmptyEngineLaunch, supportedForSetup } from "@/lib/engine-rail";
@@ -16,11 +16,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   const { locale, setPreference, t } = useI18n();
   const [step, setStep] = useState(0);
   const [connectSession, setConnectSession] = useState(false);
-  const [instances, setInstances] = useState<InstanceInfo[] | null>(null);
+  const { state, refreshInstances, instancesVersion } = useStore();
+  const [checked, setChecked] = useState(false);
+  // The app's own rows, shown once setup's first check has answered.
+  const instances = checked ? state.instances : null;
   const [instancesError, setInstancesError] = useState(false);
   const [signedOut, setSignedOut] = useState(false);
   const browser = !window.ogb;
-  const refreshInstancesRef = useRef<() => Promise<void>>(async () => {});
+  const checkRef = useRef<(mode: false | "passive") => Promise<void>>(async () => {});
   const dialogRef = useRef<HTMLDivElement>(null);
   const focusedStep = useRef<number | "welcome" | undefined>(undefined);
   const verifiedVersion = useRef(0);
@@ -33,29 +36,18 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
   useEffect(() => {
     let active = true;
     let pending: Promise<void> | undefined;
-    let queued: Promise<void> | undefined;
-    let recheck: ReturnType<typeof setTimeout> | undefined;
-    const refresh = (probe: boolean, fresh = false): Promise<void> => {
-      if (queued) return queued;
-      // The check in flight may have begun before an install finished; a fresh one runs right after it.
-      if (pending) return !fresh ? pending : queued = pending.then(() => {
-        queued = undefined;
-        if (active) return refresh(true);
-      });
+    const check = (mode: false | "passive") => {
       const version = verifiedVersion.current;
       setInstancesError(false);
-      pending = fetch(probe ? "/api/instances?refresh=1" : "/api/instances")
-        .then((response) => {
-          // A browser without this PC's cookie, not a broken engine check.
-          if (response.status === 401) return null;
-          if (!response.ok) throw new Error(`engine check failed with ${response.status}`);
-          return response.json();
-        })
-        .then(async (data) => {
+      const asked: Promise<void> = refreshInstances(mode)
+        .then(async (answer) => {
           if (!active) return;
-          if (data && browser) {
+          if (answer === "failed") throw new Error("engine check failed");
+          // A browser without this PC's cookie, not a broken engine check.
+          let refused = answer === "signedOut";
+          if (!refused && browser) {
             const response = await fetch("/api/bots?messages=0");
-            if (response.status === 401) data = null;
+            if (response.status === 401) refused = true;
             else {
               if (!response.ok) throw new Error(`setup check failed with ${response.status}`);
               const { bots } = await response.json();
@@ -64,29 +56,32 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             }
           }
           if (!active) return;
-          setSignedOut(!data);
-          if (data && version === verifiedVersion.current) setInstances(data.instances ?? []);
-          // Setup reads no instances frames; ask again until every first check lands.
-          if ((data?.instances as InstanceInfo[] | undefined)?.some((row) => row.snapshot.state === "checking")) recheck = setTimeout(() => void refresh(false), 500);
+          setSignedOut(refused);
+          if (!refused) setChecked(true);
         })
         .catch(() => {
-          if (active) {
-            setSignedOut(false);
-            if (version === verifiedVersion.current) setInstancesError(true);
-          }
-        }).finally(() => { pending = undefined; });
-      return pending;
+          if (!active) return;
+          setSignedOut(false);
+          if (pending === asked && version === verifiedVersion.current) setInstancesError(true);
+        }).finally(() => { if (pending === asked) pending = undefined; });
+      return pending = asked;
     };
-    refreshInstancesRef.current = () => refresh(true, true);
-    void refresh(false);
-    const onFocus = () => { void refresh(true); };
+    checkRef.current = check;
+    void check(false);
+    const onFocus = () => { if (!pending) void check("passive"); };
     window.addEventListener("focus", onFocus);
     return () => {
       active = false;
-      clearTimeout(recheck);
       window.removeEventListener("focus", onFocus);
     };
-  }, []);
+  }, [refreshInstances]);
+
+  // Ask again until every first check lands.
+  useEffect(() => {
+    if (!instances?.some((row) => row.snapshot.state === "checking")) return;
+    const recheck = setTimeout(() => void checkRef.current(false), 500);
+    return () => clearTimeout(recheck);
+  }, [instances]);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -135,16 +130,14 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
     window.matchMedia?.("(pointer: coarse)").matches);
 
   const retryInstances = () => {
-    setInstancesError(false);
-    return refreshInstancesRef.current();
+    return checkRef.current("passive");
   };
 
-  const updateVerified = (verified: InstanceInfo) => {
+  // The sign-in poll already put the signed-in row in the store; a check still out from before it must not take it back.
+  const updateVerified = () => {
     verifiedVersion.current += 1;
+    instancesVersion.current += 1;
     setInstancesError(false);
-    setInstances((current) => current?.map((row) => row.instanceId === verified.instanceId ? verified
-      : verified.accountMain && row.instanceId === verified.accountOf
-        ? { ...row, pickerSnapshot: verified.snapshot, pickerModels: verified.models } : row) ?? null);
   };
 
   const back = () => {

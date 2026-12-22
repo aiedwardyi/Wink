@@ -1,3 +1,10 @@
+# Model Index refresh, 2026-12-22 15:41 UTC
+
+- [GDPval-AA 2.1](https://artificialanalysis.ai/evaluations/gdpval-aa): the same 67 rows, 65 with a new Elo (about 3 points up on average, 8.9 at most). No model was added or dropped.
+- Muse Ember 1.1 now has High and XHigh rows on [Intelligence Index 5.1](https://artificialanalysis.ai/evaluations/artificial-analysis-intelligence-index), [Terminal-Bench 4.1](https://artificialanalysis.ai/evaluations/terminalbench-4-1) and [FrontierCode 2.0](https://artificialanalysis.ai/evaluations/frontiercode-2-0). Its Low and Medium efforts now show the High score, not the Max score.
+- Rams Index, Legal Research Bench, CyberBench and list prices: no change.
+- `node scripts/model-index/refresh.mjs --aa-public` ran against all live sources.
+
 # Claude Opus 5.6 and Claude Sonnet 5.6, 2026-12-22
 
 Mapped `claude-opus-5-6` and `claude-sonnet-5-6`. Each model has 22 new rows across six of eight charts. Removed Opus 5.5 and Sonnet 5.5 from current and archived snapshots.

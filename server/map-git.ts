@@ -240,12 +240,20 @@ export async function mapRepoFiles(cwd: string, workingTree = false): Promise<st
 
 interface MapLatest { path?: string; at: number }
 
-export async function latestMapFile(cwd: string, files: readonly MapFile[]): Promise<MapLatest> {
+/** Finds the newest edit and stamps each file. `revision` names this read. */
+export async function latestMapFile(cwd: string, files: readonly MapFile[], fork: string, revision: string): Promise<MapLatest> {
+  const times = await Promise.all(files.map(async file => {
+    const path = resolve(cwd, file.path);
+    const info = await stat(path).catch(() => lstat(path)).catch(() => null);
+    const at = info?.mtimeMs ?? 0;
+    // A tool can put the old edit time back, but not the change time. A submodule's folder keeps both, and a whole-second
+    // time may come from a disk too coarse to tell two writes apart: those count as changed on every read.
+    const sure = !info || (info.isFile() && at % 1000 !== 0);
+    file.stamp = createHash("sha256").update([fork, info?.size, at, info?.ctimeMs, info?.ino, sure ? "" : revision].join("\0")).digest("base64url").slice(0, 12);
+    return at;
+  }));
   let latest: MapLatest = { at: 0 };
-  for (const file of files) {
-    const at = await stat(resolve(cwd, file.path)).then(value => value.mtimeMs, () => 0);
-    if (!latest.path || at > latest.at) latest = { path: file.path, at };
-  }
+  files.forEach((file, i) => { if (!latest.path || times[i]! > latest.at) latest = { path: file.path, at: times[i]! }; });
   return latest;
 }
 

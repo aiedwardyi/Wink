@@ -14,7 +14,7 @@ import { api } from "@/state/store";
 import { AddDevice, ReachCard } from "./AddDevice";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DevicePicture } from "./DevicePicture";
-import { DeviceRow, DevicesSection, PendingRow, ROW_ICON, YourDevices } from "./DeviceRows";
+import { DeviceRow, DevicesSection, PendingRow, ROW_ICON, RowButton, YourDevices } from "./DeviceRows";
 import { ErrorDetails } from "./ErrorDetails";
 import { Fold } from "./Fold";
 import { RoomCode } from "./RoomCode";
@@ -61,11 +61,10 @@ function OlderSignIns({ phones, row }: { phones: Phone[]; row: (phone: Phone) =>
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" aria-expanded={open} aria-controls="older-sign-ins" onClick={() => setOpen(!open)}
-        className="flex w-full items-center gap-3 border-hairline/70 px-3 py-2.5 text-[13px] font-medium leading-5 text-ink-secondary not-first:border-t hover:bg-raised/50 hover:text-ink">
-        <ChevronDown aria-hidden="true" className={cn(ROW_ICON, "transition-transform motion-reduce:transition-none", !open && "-rotate-90")} />
+      <RowButton open={open} controls="older-sign-ins" onPress={() => setOpen(!open)}
+        icon={<ChevronDown aria-hidden="true" className={cn(ROW_ICON, "transition-transform motion-reduce:transition-none", !open && "-rotate-90")} />}>
         {t(open ? "settings.devices.hideOlder" : "settings.devices.showOlder", { count: phones.length })}
-      </button>
+      </RowButton>
       <Fold open={open} id="older-sign-ins" soft keep>{open && <div className="border-t border-hairline/70">{phones.map(row)}</div>}</Fold>
     </>
   );

@@ -311,8 +311,8 @@ describe("show-image route", () => {
   });
 
   it("tells bots about show_image only when the agents integration is mounted", () => {
-    expect(indexSource).toContain('const showImagePrompt = canMessage ? ` ${slimStaticText(SHOW_IMAGE_GUIDANCE, instance.driverKind)}` : "";');
-    expect(indexSource).toContain("canMessage && SHOW_IMAGE_GUIDANCE");
+    expect(indexSource).toContain('const showImagePrompt = fullTools ? ` ${slimStaticText(SHOW_IMAGE_GUIDANCE, instance.driverKind)}` : "";');
+    expect(indexSource).toContain("fullTools && SHOW_IMAGE_GUIDANCE");
   });
 
   it("puts the always-reply, say-once and default-voice rules in every bot's base prompt", () => {

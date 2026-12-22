@@ -60,7 +60,7 @@ describe("picker scores stay in sync with the Model Index", () => {
   });
 
   it.each([
-    ["muse-ember-1.1", "low", "max", "at Max", "최대 기준"],
+    ["muse-ember-1.1", "low", "high", "at High", "높음 기준"],
     ["grok-4.7", "medium", "low", "at Low", "낮음 기준"],
   ])("cites the measured effort for %s at %s in both languages", (model, effort, at, en, ko) => {
     for (const stat of ["intelligence", "coding"] as const) {
